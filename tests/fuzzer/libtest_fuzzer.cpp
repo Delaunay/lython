@@ -1,546 +1,229 @@
-// #include "ast/nodes.h"
-
-
-#include <string>
-#include <vector>
-#include <iostream>
-#include <random>
-#include <cassert>
-#include <functional>
+//
+// Python grammar fuzzer
+//
+//  Usage: fuzzer [rule...] [options]
+//
+//      rule            grammar rule(s) to generate (default: all rules)
+//      -n <count>      number of samples per rule          (default: 1)
+//      -s <seed>       seed of the first sample, sample i uses seed + i
+//      -d <depth>      max rule nesting before only cheapest choices are made
+//      -b <budget>     max number of tokens before only cheapest choices are made
+//      -o <dir>        write each sample to <dir>/<rule>_<i>.py instead of stdout
+//      -r <path>       replay a decision path (comma separated ints)
+//      -p              print the decision path of each sample
+//      -l              list the available rules
+//
+//  Examples:
+//      fuzzer module -n 100 -o out/       # 100 random python files
+//      fuzzer expr -n 10 -s 42            # 10 reproducible expressions
+//
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
 
 #include "libtest_fuzzer.h"
 
-void test_match_value() {
-    std::cout << "match_value\n"; 
-    lython::Branch* def = lython::match_value();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_singleton() {
-    std::cout << "match_singleton\n"; 
-    lython::Branch* def = lython::match_singleton();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_sequence() {
-    std::cout << "match_sequence\n"; 
-    lython::Branch* def = lython::match_sequence();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_mapping() {
-    std::cout << "match_mapping\n"; 
-    lython::Branch* def = lython::match_mapping();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_class() {
-    std::cout << "match_class\n"; 
-    lython::Branch* def = lython::match_class();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_star() {
-    std::cout << "match_star\n"; 
-    lython::Branch* def = lython::match_star();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_as() {
-    std::cout << "match_as\n"; 
-    lython::Branch* def = lython::match_as();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match_or() {
-    std::cout << "match_or\n"; 
-    lython::Branch* def = lython::match_or();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_statement() {
-    std::cout << "statement\n"; 
-    lython::Branch* def = lython::statement();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_functiondef() {
-    std::cout << "functiondef\n"; 
-    lython::Branch* def = lython::functiondef();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_classdef() {
-    std::cout << "classdef\n"; 
-    lython::Branch* def = lython::classdef();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_return_() {
-    std::cout << "return_\n"; 
-    lython::Branch* def = lython::return_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_del() {
-    std::cout << "del\n"; 
-    lython::Branch* def = lython::del();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_assign() {
-    std::cout << "assign\n"; 
-    lython::Branch* def = lython::assign();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_typealias() {
-    std::cout << "typealias\n"; 
-    lython::Branch* def = lython::typealias();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_aug_assign() {
-    std::cout << "aug_assign\n"; 
-    lython::Branch* def = lython::aug_assign();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_ann_assign() {
-    std::cout << "ann_assign\n"; 
-    lython::Branch* def = lython::ann_assign();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_for_() {
-    std::cout << "for_\n"; 
-    lython::Branch* def = lython::for_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_while_() {
-    std::cout << "while_\n"; 
-    lython::Branch* def = lython::while_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_if_() {
-    std::cout << "if_\n"; 
-    lython::Branch* def = lython::if_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_with() {
-    std::cout << "with\n"; 
-    lython::Branch* def = lython::with();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_match() {
-    std::cout << "match\n"; 
-    lython::Branch* def = lython::match();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_raise() {
-    std::cout << "raise\n"; 
-    lython::Branch* def = lython::raise();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_try_() {
-    std::cout << "try_\n"; 
-    lython::Branch* def = lython::try_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_try_star() {
-    std::cout << "try_star\n"; 
-    lython::Branch* def = lython::try_star();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_assert_() {
-    std::cout << "assert_\n"; 
-    lython::Branch* def = lython::assert_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_import() {
-    std::cout << "import\n"; 
-    lython::Branch* def = lython::import();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_import_from() {
-    std::cout << "import_from\n"; 
-    lython::Branch* def = lython::import_from();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_global() {
-    std::cout << "global\n"; 
-    lython::Branch* def = lython::global();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_nonlocal() {
-    std::cout << "nonlocal\n"; 
-    lython::Branch* def = lython::nonlocal();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_expression() {
-    std::cout << "expression\n"; 
-    lython::Branch* def = lython::expression();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_pass() {
-    std::cout << "pass\n"; 
-    lython::Branch* def = lython::pass();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_break_() {
-    std::cout << "break_\n"; 
-    lython::Branch* def = lython::break_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_continue_() {
-    std::cout << "continue_\n"; 
-    lython::Branch* def = lython::continue_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_expr() {
-    std::cout << "expr\n"; 
-    lython::Branch* def = lython::expr();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_bool_() {
-    std::cout << "bool_\n"; 
-    lython::Branch* def = lython::bool_();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_namedexpr() {
-    std::cout << "namedexpr\n"; 
-    lython::Branch* def = lython::namedexpr();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_binary() {
-    std::cout << "binary\n"; 
-    lython::Branch* def = lython::binary();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_unary() {
-    std::cout << "unary\n"; 
-    lython::Branch* def = lython::unary();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_compare() {
-    std::cout << "compare\n"; 
-    lython::Branch* def = lython::compare();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_lambda() {
-    std::cout << "lambda\n"; 
-    lython::Branch* def = lython::lambda();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_ifexp() {
-    std::cout << "ifexp\n"; 
-    lython::Branch* def = lython::ifexp();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_await() {
-    std::cout << "await\n"; 
-    lython::Branch* def = lython::await();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_yield() {
-    std::cout << "yield\n"; 
-    lython::Branch* def = lython::yield();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_yield_from() {
-    std::cout << "yield_from\n"; 
-    lython::Branch* def = lython::yield_from();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_call() {
-    std::cout << "call\n"; 
-    lython::Branch* def = lython::call();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_formatted_value() {
-    std::cout << "formatted_value\n"; 
-    lython::Branch* def = lython::formatted_value();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_joined_str() {
-    std::cout << "joined_str\n"; 
-    lython::Branch* def = lython::joined_str();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_constant() {
-    std::cout << "constant\n"; 
-    lython::Branch* def = lython::constant();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_attribute() {
-    std::cout << "attribute\n"; 
-    lython::Branch* def = lython::attribute();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_subscript() {
-    std::cout << "subscript\n"; 
-    lython::Branch* def = lython::subscript();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_starred() {
-    std::cout << "starred\n"; 
-    lython::Branch* def = lython::starred();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_name() {
-    std::cout << "name\n"; 
-    lython::Branch* def = lython::name();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_list() {
-    std::cout << "list\n"; 
-    lython::Branch* def = lython::list();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_slice() {
-    std::cout << "slice\n"; 
-    lython::Branch* def = lython::slice();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_tuple() {
-    std::cout << "tuple\n"; 
-    lython::Branch* def = lython::tuple();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_dict() {
-    std::cout << "dict\n"; 
-    lython::Branch* def = lython::dict();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_set() {
-    std::cout << "set\n"; 
-    lython::Branch* def = lython::set();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_listcomp() {
-    std::cout << "listcomp\n"; 
-    lython::Branch* def = lython::listcomp();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_setcomp() {
-    std::cout << "setcomp\n"; 
-    lython::Branch* def = lython::setcomp();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_dictcomp() {
-    std::cout << "dictcomp\n"; 
-    lython::Branch* def = lython::dictcomp();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
-}
-void test_generatorexp() {
-    std::cout << "generatorexp\n"; 
-    lython::Branch* def = lython::generatorexp();
-    lython::Generator gen;
-    def->generate(gen, 0);
-    gen.write("\n\n");
+using namespace lython;
+
+struct Rule {
+    const char* name;
+    Branch* (*fun)();
+};
+
+// clang-format off
+static Array<Rule> const rules = {
+    {"module", module},
+    {"mod", mod},
+    // patterns
+    {"pattern", pattern},
+    {"match_value", match_value},
+    {"match_singleton", match_singleton},
+    {"match_sequence", match_sequence},
+    {"match_mapping", match_mapping},
+    {"match_class", match_class},
+    {"match_star", match_star},
+    {"match_as", match_as},
+    {"match_or", match_or},
+    // statements
+    {"statement", statement},
+    {"functiondef", functiondef},
+    {"classdef", classdef},
+    {"return_", return_},
+    {"del", del},
+    {"assign", assign},
+    {"typealias", typealias},
+    {"aug_assign", aug_assign},
+    {"ann_assign", ann_assign},
+    {"for_", for_},
+    {"while_", while_},
+    {"if_", if_},
+    {"with", with},
+    {"match", match},
+    {"raise", raise},
+    {"try_", try_},
+    {"try_star", try_star},
+    {"assert_", assert_},
+    {"import", import},
+    {"import_from", import_from},
+    {"global", global},
+    {"nonlocal", nonlocal},
+    {"expression", expression},
+    {"pass", pass},
+    {"break_", break_},
+    {"continue_", continue_},
+    // expressions
+    {"expr", expr},
+    {"bool_", bool_},
+    {"namedexpr", namedexpr},
+    {"binary", binary},
+    {"unary", unary},
+    {"compare", compare},
+    {"lambda", lambda},
+    {"ifexp", ifexp},
+    {"await", await},
+    {"yield", yield},
+    {"yield_from", yield_from},
+    {"call", call},
+    {"formatted_value", formatted_value},
+    {"joined_str", joined_str},
+    {"constant", constant},
+    {"attribute", attribute},
+    {"subscript", subscript},
+    {"starred", starred},
+    {"name", name},
+    {"list", list},
+    {"slice", slice},
+    {"tuple", tuple},
+    {"dict", dict},
+    {"set", set},
+    {"listcomp", listcomp},
+    {"setcomp", setcomp},
+    {"dictcomp", dictcomp},
+    {"generatorexp", generatorexp},
+    // lython extension
+    {"xml", xml},
+};
+// clang-format on
+
+static Rule const* find_rule(Str const& name) {
+    for (Rule const& r: rules) {
+        if (name == r.name) {
+            return &r;
+        }
+    }
+    return nullptr;
 }
 
+static Array<int> parse_path(const char* str) {
+    Array<int>        path;
+    std::stringstream ss(str);
+    Str               item;
+    while (std::getline(ss, item, ',')) {
+        if (!item.empty()) {
+            path.push_back(std::atoi(item.c_str()));
+        }
+    }
+    return path;
+}
 
-#include <cstring>
+static void usage(const char* prog) {
+    std::cerr << "Usage: " << prog
+              << " [rule...] [-n count] [-s seed] [-d depth] [-b budget] [-o dir] [-r path] [-p] [-l]\n";
+}
 
-int main(int argc, const char* argv[]) 
-{
-    using namespace lython;
+int main(int argc, const char* argv[]) {
+    Array<Rule const*> selected;
 
-    auto enabled = [&](const char* name) -> bool {
-        if (argc >= 2) {
-            int size = std::min(
-                strlen(argv[1]),
-                strlen(name)
-            );
+    int        count      = 1;
+    unsigned   seed       = std::random_device()();
+    int        max_depth  = 10;
+    int        budget     = 250;
+    Str        output_dir = "";
+    bool       print_path = false;
+    bool       replay     = false;
+    Array<int> replay_path;
 
-            if (strncmp(argv[1], name, size) == 0) {
-                return true;
+    for (int i = 1; i < argc; i++) {
+        Str  arg       = argv[i];
+        bool has_value = i + 1 < argc;
+
+        if (arg == "-h" || arg == "--help") {
+            usage(argv[0]);
+            return 0;
+        } else if (arg == "-l") {
+            for (Rule const& r: rules) {
+                std::cout << r.name << "\n";
+            }
+            return 0;
+        } else if (arg == "-p") {
+            print_path = true;
+        } else if (arg == "-n" && has_value) {
+            count = std::atoi(argv[++i]);
+        } else if (arg == "-s" && has_value) {
+            seed = unsigned(std::strtoul(argv[++i], nullptr, 10));
+        } else if (arg == "-d" && has_value) {
+            max_depth = std::atoi(argv[++i]);
+        } else if (arg == "-b" && has_value) {
+            budget = std::atoi(argv[++i]);
+        } else if (arg == "-o" && has_value) {
+            output_dir = argv[++i];
+        } else if (arg == "-r" && has_value) {
+            replay      = true;
+            replay_path = parse_path(argv[++i]);
+        } else if (Rule const* r = find_rule(arg)) {
+            selected.push_back(r);
+        } else {
+            std::cerr << "Unknown rule or option: " << arg << "\n";
+            usage(argv[0]);
+            return 1;
+        }
+    }
+
+    if (selected.empty()) {
+        for (Rule const& r: rules) {
+            selected.push_back(&r);
+        }
+    }
+
+    for (Rule const* rule: selected) {
+        Branch* root = rule->fun();
+
+        for (int i = 0; i < count; i++) {
+            unsigned  sample_seed = seed + unsigned(i);
+            Generator gen(sample_seed, max_depth, budget);
+            if (replay) {
+                gen.set_replay(replay_path);
+            }
+
+            Str code = generate(root, gen);
+            if (code.empty() || code.back() != '\n') {
+                code += "\n";
+            }
+
+            std::stringstream header;
+            header << "# rule: " << rule->name << " seed: " << sample_seed << "\n";
+            if (print_path) {
+                header << "# path: ";
+                for (size_t k = 0; k < gen.path.size(); k++) {
+                    header << (k ? "," : "") << gen.path[k];
+                }
+                header << "\n";
+            }
+
+            if (output_dir.empty()) {
+                std::cout << header.str() << code << "\n";
             } else {
-                return false;
+                Str           path = output_dir + "/" + rule->name + "_" + std::to_string(i) + ".py";
+                std::ofstream out(path);
+                if (!out) {
+                    std::cerr << "Could not open " << path << "\n";
+                    return 1;
+                }
+                out << header.str() << code;
             }
         }
-        return true;
-    };
-
-#if 0
-    lython::Branch* def = lython::number();
-    
-    for (int i = 0; i < 1; i++) {
-        lython::Generator gen;
-        def->generate(gen, 0);
-        gen.write("\n\n");
     }
-#else
-
-    if (enabled("match_value"))     { test_match_value();   }
-    if (enabled("match_singleton")) { test_match_singleton(); }
-    if (enabled("match_sequence"))  { test_match_sequence(); }
-    if (enabled("match_mapping"))   { test_match_mapping(); }
-    if (enabled("match_class"))     { test_match_class();   }
-    if (enabled("match_star"))      { test_match_star();    }
-    if (enabled("match_as"))        { test_match_as();      }
-    if (enabled("match_or"))        { test_match_or();      }
-    if (enabled("statement"))       { test_statement();     }
-    if (enabled("functiondef"))     { test_functiondef();   }
-    if (enabled("classdef"))        { test_classdef();      }
-    if (enabled("return_"))         { test_return_();       }
-    if (enabled("del"))             { test_del();           }
-    if (enabled("assign"))          { test_assign();        }
-    if (enabled("typealias"))       { test_typealias();     }
-    if (enabled("aug_assign"))      { test_aug_assign();    }
-    if (enabled("ann_assign"))      { test_ann_assign();    }
-    if (enabled("for_"))            { test_for_();          }
-    if (enabled("while_"))          { test_while_();        }
-    if (enabled("if_"))             { test_if_();           }
-    if (enabled("with"))            { test_with();          }
-    if (enabled("match"))           { test_match();         }
-    if (enabled("raise"))           { test_raise();         }
-    if (enabled("try_"))            { test_try_();          }
-    if (enabled("try_star"))        { test_try_star();      }
-    if (enabled("assert_"))         { test_assert_();       }
-    if (enabled("import"))          { test_import();        }
-    if (enabled("import_from"))     { test_import_from();   }
-    if (enabled("global"))          { test_global();        }
-    if (enabled("nonlocal"))        { test_nonlocal();      }
-    if (enabled("expression"))      { test_expression();    }
-    if (enabled("pass"))            { test_pass();          }
-    if (enabled("break_"))          { test_break_();        }
-    if (enabled("continue_"))       { test_continue_();     }
-    if (enabled("expr"))            { test_expr();          }
-    if (enabled("bool_"))           { test_bool_();         }
-    if (enabled("namedexpr"))       { test_namedexpr();     }
-    if (enabled("binary"))          { test_binary();        }
-    if (enabled("unary"))           { test_unary();         }
-    if (enabled("compare"))         { test_compare();       }
-    if (enabled("lambda"))          { test_lambda();        }
-    if (enabled("ifexp"))           { test_ifexp();         }
-    if (enabled("await"))           { test_await();         }
-    if (enabled("yield"))           { test_yield();         }
-    if (enabled("yield_from"))      { test_yield_from();    }
-    if (enabled("call"))            { test_call();          }
-    if (enabled("formatted_value")) { test_formatted_value(); }
-    if (enabled("joined_str"))      { test_joined_str();    }
-    if (enabled("constant"))        { test_constant();      }
-    if (enabled("attribute"))       { test_attribute();     }
-    if (enabled("subscript"))       { test_subscript();     }
-    if (enabled("starred"))         { test_starred();       }
-    if (enabled("name"))            { test_name();          }
-    if (enabled("list"))            { test_list();          }
-    if (enabled("slice"))           { test_slice();         }
-    if (enabled("tuple"))           { test_tuple();         }
-    if (enabled("dict"))            { test_dict();          }
-    if (enabled("set"))             { test_set();           }
-    if (enabled("listcomp"))        { test_listcomp();      }
-    if (enabled("setcomp"))         { test_setcomp();       }
-    if (enabled("dictcomp"))        { test_dictcomp();      }
-    if (enabled("generatorexp"))    { test_generatorexp();  }
-#endif
 
     return 0;
 }

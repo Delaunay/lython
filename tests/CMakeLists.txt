@@ -31,6 +31,7 @@ ADD_EXECUTABLE(fuzzer
   fuzzer/gr_statement.cpp 
   fuzzer/gr_pattern.cpp 
   fuzzer/gr_mod.cpp 
+  fuzzer/gr_xml.cpp 
   ${TEST_HEADERS}
 )
 TARGET_LINK_LIBRARIES(fuzzer ${TEST_LIBRARIES})

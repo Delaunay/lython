@@ -1,30 +1,41 @@
 #include "libtest_fuzzer.h"
 
-
 namespace lython {
+
+// A python file
+Branch* module() {
+    return Builder::make("module", [](Builder& self) {
+        self.one_or_more(6).statement().end();
+    });
+}
 
 Branch* mod() {
     //
     //  Python Module
     //
-    return Builder::make("mod", [](Builder& self){
+    return Builder::make("mod", [](Builder& self) {
         self.either()
             // Module
-            .group("module")
-                .multiple().body().end()
-                .end()
+            .expect(module())
             // Interactive
             .group("interactive")
-                .end()
+                .statement()
+            .end()
             // Expression
             .group("expression")
-                .expr()
-                .end()
-            // FunctionType
+                .expr().newline()
+            .end()
+            // FunctionType: (int, str) -> bool
             .group("function_type")
-                .multiple().expr().end().keyword(" -> ").expr()
-                .end()
+                .atom("(")
+                .join(", ").multiple(3).expr().end().end()
+                .atom(")")
+                .keyword("->")
+                .expr()
+                .newline()
+            .end()
         .end();
     });
 }
-}
+
+}  // namespace lython
