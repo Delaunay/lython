@@ -700,6 +700,15 @@ bool Circle::withitem(WithItem const& self, int depth) {
 
 ReturnType Circle::comment(Comment const* n, int depth) { return false; }
 
+ReturnType Circle::xml(XML const* self, int depth) {
+    for (Keyword const& attr: self->attributes) {
+        if (exec(attr.value, depth)) {
+            return true;
+        }
+    }
+    return any_of(self->children, depth);
+}
+
 
 ReturnType Circle::exported(Exported const * n, int depth) {
     //return exec(n->node, depth);

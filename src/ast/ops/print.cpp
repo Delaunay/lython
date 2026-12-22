@@ -321,6 +321,46 @@ ReturnType Printer::listexpr(ListExpr const* self, int depth, std::ostream& out,
     return false;
 }
 
+// <tag attr="str" attr={value} attr=<elem/>>text {child} <elem/></tag>
+// <>fragment</>
+ReturnType Printer::xml(XML const* self, int depth, std::ostream& out, int level) {
+    out << "<" << self->tag;
+
+    for (Keyword const& attr: self->attributes) {
+        out << " " << attr.arg << "=";
+        Constant const* cst = cast<Constant>(attr.value);
+        if ((cst != nullptr && cst->value.is_type<String>()) || cast<XML>(attr.value) != nullptr) {
+            exec(attr.value, depth, out, level);
+        } else {
+            out << "{";
+            exec(attr.value, depth, out, level);
+            out << "}";
+        }
+    }
+
+    if (self->self_closing) {
+        out << "/>";
+        return false;
+    }
+    out << ">";
+
+    for (ExprNode const* child: self->children) {
+        Constant const* cst = cast<Constant>(child);
+        if (cst != nullptr && cst->value.is_type<String>()) {
+            out << cst->value.as<String>();
+        } else if (cast<XML>(child) != nullptr) {
+            exec(child, depth, out, level);
+        } else {
+            out << "{";
+            exec(child, depth, out, level);
+            out << "}";
+        }
+    }
+
+    out << "</" << self->tag << ">";
+    return false;
+}
+
 ReturnType Printer::setexpr(SetExpr const* self, int depth, std::ostream& out, int level) {
     out << "{" << join<ExprNode*>(", ", self->elts) << "}";
     return false;

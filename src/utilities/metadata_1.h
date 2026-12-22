@@ -1,6 +1,7 @@
 #ifndef LYTHON_METADATA_H
 #define LYTHON_METADATA_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <functional>

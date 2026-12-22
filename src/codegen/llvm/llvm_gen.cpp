@@ -649,6 +649,8 @@ ExprRet LLVMGen::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::classtype(ClassType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::comment(Comment_t* n, int depth) { return ExprRet(); }
+// TODO: inline XML has no native representation yet
+ExprRet LLVMGen::xml(XML_t* n, int depth) { return ExprRet(); }
 
 StmtRet LLVMGen::functiondef(FunctionDef_t* n, int depth) {
     Array<Type*> arg_types(n->args.size(), Type::getDoubleTy(*context));

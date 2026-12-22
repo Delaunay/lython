@@ -1,0 +1,160 @@
+name: nightly
+
+# Builds a Release binary of lython every night and publishes it as the
+# rolling `nightly` pre-release: https://github.com/Delaunay/lython/releases/tag/nightly
+
+on:
+  schedule:
+    - cron: "0 4 * * *"   # every day at 04:00 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even if master has not changed since the last nightly"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  LLVM_VERSION: 16
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Has master changed since the last nightly?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}" --jq .sha)
+          last=$(gh api "repos/${{ github.repository }}/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || echo none)
+          echo "head=$head last_nightly=$last"
+          if [ "$head" != "$last" ] || [ "${{ inputs.force }}" = "true" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-linux:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # genrev needs history for the revision info
+
+      - name: Submodules
+        run: git submodule update --init --depth 1 dependencies/xxHash
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends    \
+              "llvm-${LLVM_VERSION}-dev"                    \
+              "libclang-${LLVM_VERSION}-dev"                \
+              "libclang-cpp${LLVM_VERSION}-dev"             \
+              zlib1g-dev libzstd-dev libedit-dev ninja-build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # conan for C++ deps; libclang + argklass for lython/header/header.py (generates src/generated.cpp)
+      - name: Install python tools
+        run: |
+          pip install conan libclang==18.1.1 argklass
+          conan profile detect --force
+
+      - name: Cache conan packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ runner.os }}-release-${{ hashFiles('.github/ci/conanfile.txt', 'conan/release') }}
+
+      - name: Install dependencies
+        run: |
+          conan install .github/ci/conanfile.txt \
+              --output-folder=build --build=missing \
+              -pr:b ./conan/release -pr:h ./conan/release
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/build/Release -G Ninja                                      \
+              -DCMAKE_TOOLCHAIN_FILE=build/build/Release/generators/conan_toolchain.cmake  \
+              -DCMAKE_BUILD_TYPE=Release                                                  \
+              -DLLVM_DIR=/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm                     \
+              -DClang_DIR=/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/clang                   \
+              -DBUILD_TESTING=OFF                                                         \
+              -DBUILD_BENCHMARKS=OFF                                                      \
+              -DWITH_COVERAGE=OFF
+
+      # Only the CLI is shipped; the test suite runs in tests.yml
+      - name: Compile
+        run: cmake --build build/build/Release --parallel --target lython
+
+      - name: Smoke test
+        run: |
+          build/build/Release/bin/lython --version
+          build/build/Release/bin/lython internal --file code/python_test.ly
+
+      - name: Package
+        id: package
+        run: |
+          name="lython-nightly-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp build/build/Release/bin/lython "dist/$name/"
+          strip "dist/$name/lython"
+          cp LICENSE README.rst "dist/$name/"
+          git log -1 --format='%H %cI %s' > "dist/$name/REVISION"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          ldd "dist/$name/lython" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lython-nightly-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          short=$(echo "${{ github.sha }}" | cut -c1-7)
+          notes="Automated nightly build of \`${short}\` ($(date -u +%Y-%m-%d)).
+
+          These binaries are built from the latest master and are **not** a stable release.
+
+          \`\`\`
+          tar xzf lython-nightly-linux-x86_64.tar.gz
+          ./lython-nightly-linux-x86_64/lython --help
+          \`\`\`"
+
+          # Move the rolling `nightly` tag to this commit and recreate the release
+          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
+          gh release create nightly dist/* \
+              --target "${{ github.sha }}" \
+              --title "Nightly ${short} ($(date -u +%Y-%m-%d))" \
+              --notes "$notes" \
+              --prerelease

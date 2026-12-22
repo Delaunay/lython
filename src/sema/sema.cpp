@@ -1148,6 +1148,18 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
 
 TypeExpr* SemanticAnalyser::comment(Comment* n, int depth) { return nullptr; }
 
+TypeExpr* SemanticAnalyser::xml(XML* n, int depth) {
+    // Resolve names / check the embedded expressions
+    for (Keyword& attr: n->attributes) {
+        exec(attr.value, depth);
+    }
+    for (ExprNode* child: n->children) {
+        exec(child, depth);
+    }
+    // TODO: there is no XML runtime type yet
+    return nullptr;
+}
+
 TypeExpr* SemanticAnalyser::listexpr(ListExpr* n, int depth) {
     TypeExpr* val_t = nullptr;
 

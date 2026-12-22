@@ -111,7 +111,7 @@ STDLIB_TEST_MACRO(hashtable)
 ADD_TEST(
   NAME lython_internal
   WORKING_DIRECTORY .
-  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython internal --file ../code/python_test.ly
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython internal --file ${CMAKE_SOURCE_DIR}/code/python_test.ly
 )
 
 # ADD_TEST(

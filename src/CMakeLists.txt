@@ -84,11 +84,15 @@ SET(ADD_HEADERS
 
 FIND_PACKAGE(Python)
 
+FILE(GLOB_RECURSE AST_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/ast/*.h)
+
 ADD_CUSTOM_COMMAND(
     OUTPUT generated.cpp
     COMMAND ${CMAKE_COMMAND} -E rm -f generated.cpp
     COMMAND Python::Interpreter
     ARGS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${CMAKE_SOURCE_DIR}/src/ast generated.cpp
+    # regenerate when the AST headers change (otherwise a stale generated.cpp breaks the build)
+    DEPENDS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${AST_HEADERS}
 )
 
 SET(ADD_SOURCE
@@ -118,6 +122,7 @@ SET(ADD_SOURCE
     lowering/SSA.cpp
     parser/parser.cpp
     parser/parser_ext.cpp
+    parser/parser_xml.cpp
     parser/parsing_error.cpp
     parser/format_spec.cpp
     printer/error_printer.cpp

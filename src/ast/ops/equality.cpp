@@ -262,6 +262,11 @@ struct Equality {
 
     bool comment(Comment* a, Comment* b, int depth) { return true; }
 
+    bool xml(XML* a, XML* b, int depth) {
+        return a->tag == b->tag && a->self_closing == b->self_closing &&
+               exec(a->attributes, b->attributes, depth) && exec(a->children, b->children, depth);
+    }
+
     bool dicttype(DictType* a, DictType* b, int depth) {
         return exec(a->key, b->key, depth) && exec(a->value, b->value, depth);
     }

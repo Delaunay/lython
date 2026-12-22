@@ -80,6 +80,7 @@ ExprRet VMGen::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet VMGen::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet VMGen::classtype(ClassType_t* n, int depth) { return ExprRet(); }
 ExprRet VMGen::comment(Comment_t* n, int depth) { return ExprRet(); }
+ExprRet VMGen::xml(XML_t* n, int depth) { return ExprRet(); }
 ExprRet VMGen::name(Name_t* n, int depth) { return ExprRet(); }
 
 // JUMP
@@ -599,6 +600,7 @@ ExprRet VMExec::ifexp(IfExp_t* n, int depth) {
 
 
 ExprRet VMExec::joinedstr(JoinedStr_t* n, int depth) { return ExprRet(); }
+ExprRet VMExec::xml(XML_t* n, int depth) { return ExprRet(); }
 ExprRet VMExec::formattedvalue(FormattedValue_t* n, int depth) { return ExprRet(); }
 
 ExprRet VMExec::yield(Yield_t* n, int depth) { 

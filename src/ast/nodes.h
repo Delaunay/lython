@@ -431,6 +431,21 @@ struct Comment: public ExprNode {
     String comment;
 };
 
+// Inline XML/HTML element (lython extension, JSX like)
+//
+//      <Tag key="value" other={expr}> text {expr} <Child/> </Tag>
+//      <> fragment children </>
+//
+// Children are XML elements, Constant strings (text) or arbitrary expressions ({expr})
+struct XML: public ExprNode {
+    XML(): ExprNode(NodeKind::XML) {}
+
+    Identifier       tag;          // empty for a fragment <> ... </>
+    Array<Keyword>   attributes;   // in source order
+    Array<ExprNode*> children;
+    bool             self_closing = false;
+};
+
 struct Constant: public ExprNode {
     Value        value;
     ValueDeleter deleter = nullptr;
@@ -1327,26 +1342,6 @@ T* checked_cast(Node* obj) {
         fmt::format("Cast type is not compatible {} != {}", str(obj->kind), str(nodekind<T>())));
     return cast<T>(obj);
 }
-
-// enum class XMLNodeType {
-//     Element,
-//     Text,
-//     Comment,
-//     CData,
-//     ProcessingInstruction,
-//     Document,
-// };
-
-
-struct XMLNode: public ExprNode {
-    XMLNode(): ExprNode(NodeKind::XML)
-    {}
-
-    // <Tag K=V ...> children </Tag>
-    String tag;
-    Array<ExprNode*> children;
-    Dict<String, ExprNode*> properties;
-};
 
 }  // namespace lython
 #endif

@@ -764,6 +764,8 @@ Value TreeEvaluator::placeholder(Placeholder_t* n, int depth) { return nullptr; 
 Value TreeEvaluator::constant(Constant_t* n, int depth) { return n->value; }
 
 Value TreeEvaluator::comment(Comment_t* n, int depth) { return nullptr; }
+// TODO: inline XML evaluation (build an element tree / render to string)
+Value TreeEvaluator::xml(XML_t* n, int depth) { return nullptr; }
 
 Value* TreeEvaluator::fetch_name(Name_t* n, int depth) {
     lyassert(variables.size() > 0, "");

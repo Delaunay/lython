@@ -55,6 +55,8 @@ class Preprocessor:
                 "-std=c++20",
                 "-nostdinc",
                 # "-I", str(folder_or_file),
+                # <repo>/src, resolved from this file so it works on any machine / CI
+                "-I", str(Path(__file__).resolve().parents[2] / "src"),
                 "-I", "K:/lython/src",
                 "-I", "/home/newton/work/lython/src",
                 "-DKMETA_PROCESSING=1",
