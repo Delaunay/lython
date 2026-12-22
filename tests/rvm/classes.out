@@ -1,0 +1,19 @@
+Point(3, 4) Point(4, 5) True True 5.0 2 2
+Point(0, 0) Point(5, 6) Point(3, 4) [Point(3, 4)]
+rex says woof! 1 True True Puppy
+['Puppy', 'Dog', 'Animal', 'object']
+DBCA ['D', 'B', 'C', 'A', 'object']
+False 0
+3 10 True [10, 2, 3] True [20, 4, 6]
+[1, 2, 3, 4] 55
+25
+error: too cold
+12 True False
+Vec(2, 4) Vec(3, 3) [Vec(1,), Vec(3,), Vec(5,)] True True
+2
+['Child', 'Base', 'Child'] True default
+3 1 {'x': 1, 'y': 2, 'z': 3}
+False
+10
+dynamic woof
+1

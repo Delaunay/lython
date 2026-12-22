@@ -1,0 +1,2838 @@
+//
+// Builtin types, functions and modules
+//
+
+#include "rvm/object.h"
+#include "rvm/vm.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <numeric>
+
+namespace lython {
+namespace rvm {
+
+namespace {
+
+// Arguments of a native method, handles unbound calls: str.join(sep, items)
+struct Params {
+    Params(VM& vm, TValue bound, CallArgs const& args, const char* name): vm(vm), raw(args), name(name) {
+        if (bound.is_undef()) {
+            if (args.npos == 0) {
+                vm.raise(vm.b.TypeError, std::string(name) + "() needs an argument");
+            }
+            self = args.pos[0];
+            pos  = args.pos + 1;
+            n    = args.npos - 1;
+        } else {
+            self = bound;
+            pos  = args.pos;
+            n    = args.npos;
+        }
+    }
+
+    TValue operator[](int i) const { return pos[i]; }
+    int    size() const { return n; }
+
+    TValue get(int i, TValue def = TValue::none()) const { return i < n ? pos[i] : def; }
+
+    TValue const* kw(const char* key) const { return raw.keyword(key); }
+
+    // positional or keyword
+    TValue arg(int i, const char* key, TValue def = TValue::none()) const {
+        if (i < n) {
+            return pos[i];
+        }
+        if (TValue const* v = kw(key)) {
+            return *v;
+        }
+        return def;
+    }
+
+    void count(int min, int max) const {
+        if (n < min || n > max) {
+            if (min == max) {
+                vm.raise(vm.b.TypeError,
+                         std::string(name) + "() takes exactly " + std::to_string(min) + " argument" +
+                             (min == 1 ? "" : "s") + " (" + std::to_string(n) + " given)");
+            }
+            vm.raise(vm.b.TypeError,
+                     std::string(name) + "() takes from " + std::to_string(min) + " to " + std::to_string(max) +
+                         " arguments (" + std::to_string(n) + " given)");
+        }
+    }
+
+    VM&             vm;
+    CallArgs const& raw;
+    const char*     name;
+    TValue          self;
+    TValue const*   pos = nullptr;
+    int             n   = 0;
+};
+
+// Arguments of a builtin function (no self)
+struct Fn {
+    Fn(VM& vm, CallArgs const& args, const char* name): vm(vm), raw(args), name(name) {}
+
+    TValue operator[](int i) const { return raw.pos[i]; }
+    int    size() const { return raw.npos; }
+    TValue get(int i, TValue def = TValue::none()) const { return i < raw.npos ? raw.pos[i] : def; }
+
+    TValue const* kw(const char* key) const { return raw.keyword(key); }
+
+    TValue arg(int i, const char* key, TValue def = TValue::none()) const {
+        if (i < raw.npos) {
+            return raw.pos[i];
+        }
+        if (TValue const* v = kw(key)) {
+            return *v;
+        }
+        return def;
+    }
+
+    void count(int min, int max) const {
+        int n = raw.npos;
+        if (n < min || n > max) {
+            if (min == max) {
+                vm.raise(vm.b.TypeError,
+                         std::string(name) + "() takes exactly " + std::to_string(min) + " argument" +
+                             (min == 1 ? "" : "s") + " (" + std::to_string(n) + " given)");
+            }
+            if (n < min) {
+                vm.raise(vm.b.TypeError,
+                         std::string(name) + "() expected at least " + std::to_string(min) + " argument" +
+                             (min == 1 ? "" : "s") + ", got " + std::to_string(n));
+            }
+            vm.raise(vm.b.TypeError,
+                     std::string(name) + "() expected at most " + std::to_string(max) + " argument" +
+                         (max == 1 ? "" : "s") + ", got " + std::to_string(n));
+        }
+    }
+
+    VM&             vm;
+    CallArgs const& raw;
+    const char*     name;
+};
+
+TValue obj(GCObject* o) { return TValue::object(o); }
+
+int64_t int_arg(VM& vm, TValue v, const char* what) {
+    if (v.is_integral()) {
+        return v.as_int();
+    }
+    TValue method;
+    if (vm.special(v, vm.names.__index__, method)) {
+        return vm.call(method, {}).as_int();
+    }
+    vm.raise(vm.b.TypeError, std::string(what) + ": '" + vm.type_name(v) + "' object cannot be interpreted as an integer");
+}
+
+double float_arg(VM& vm, TValue v, const char* what) {
+    if (v.is_number()) {
+        return v.as_float();
+    }
+    TValue method;
+    if (vm.special(v, vm.names.__float__, method)) {
+        return vm.call(method, {}).as_float();
+    }
+    vm.raise(vm.b.TypeError, std::string(what) + "() argument must be a real number, not '" + vm.type_name(v) + "'");
+}
+
+String* str_arg(VM& vm, TValue v, const char* what) {
+    if (!v.is<String>()) {
+        vm.raise(vm.b.TypeError, std::string(what) + "() argument must be str, not " + vm.type_name(v));
+    }
+    return v.as<String>();
+}
+
+TValue key_error(VM& vm, TValue key) {
+    TValue exc = vm.make_exception(vm.b.KeyError, "");
+    exc.as<Instance>()->attrs.set(obj(vm.names.args), obj(vm.new_tuple({key})));
+    return exc;
+}
+
+std::string trim(std::string const& s, std::string const& chars, bool left, bool right) {
+    std::size_t start = 0;
+    std::size_t end   = s.size();
+    if (left) {
+        while (start < end && chars.find(s[start]) != std::string::npos) {
+            start++;
+        }
+    }
+    if (right) {
+        while (end > start && chars.find(s[end - 1]) != std::string::npos) {
+            end--;
+        }
+    }
+    return s.substr(start, end - start);
+}
+
+const std::string whitespace = " \t\n\r\x0b\x0c";
+
+}  // namespace
+
+// =============================================================================
+// Formatting
+// =============================================================================
+
+struct FormatSpec {
+    char        fill      = ' ';
+    char        align     = 0;  // < > ^ =
+    char        sign      = '-';
+    bool        alternate = false;
+    bool        zero      = false;
+    int         width     = -1;
+    char        grouping  = 0;
+    int         precision = -1;
+    char        type      = 0;
+};
+
+static FormatSpec parse_spec(VM& vm, std::string const& spec) {
+    FormatSpec  s;
+    std::size_t i = 0;
+    auto        is_align = [](char c) { return c == '<' || c == '>' || c == '^' || c == '='; };
+
+    if (spec.size() >= 2 && is_align(spec[1])) {
+        s.fill  = spec[0];
+        s.align = spec[1];
+        i       = 2;
+    } else if (!spec.empty() && is_align(spec[0])) {
+        s.align = spec[0];
+        i       = 1;
+    }
+    if (i < spec.size() && (spec[i] == '+' || spec[i] == '-' || spec[i] == ' ')) {
+        s.sign = spec[i++];
+    }
+    if (i < spec.size() && spec[i] == '#') {
+        s.alternate = true;
+        i++;
+    }
+    if (i < spec.size() && spec[i] == '0') {
+        s.zero = true;
+        i++;
+    }
+    if (i < spec.size() && std::isdigit((unsigned char)spec[i])) {
+        s.width = 0;
+        while (i < spec.size() && std::isdigit((unsigned char)spec[i])) {
+            s.width = s.width * 10 + (spec[i++] - '0');
+        }
+    }
+    if (i < spec.size() && (spec[i] == ',' || spec[i] == '_')) {
+        s.grouping = spec[i++];
+    }
+    if (i < spec.size() && spec[i] == '.') {
+        i++;
+        s.precision = 0;
+        if (i >= spec.size() || !std::isdigit((unsigned char)spec[i])) {
+            vm.raise(vm.b.ValueError, "Format specifier missing precision");
+        }
+        while (i < spec.size() && std::isdigit((unsigned char)spec[i])) {
+            s.precision = s.precision * 10 + (spec[i++] - '0');
+        }
+    }
+    if (i < spec.size()) {
+        s.type = spec[i++];
+    }
+    if (i != spec.size()) {
+        vm.raise(vm.b.ValueError, "Invalid format specifier '" + spec + "'");
+    }
+    return s;
+}
+
+static std::string group_digits(std::string const& digits, char sep, int every) {
+    std::string out;
+    int         count = 0;
+    for (auto it = digits.rbegin(); it != digits.rend(); ++it) {
+        if (count > 0 && count % every == 0) {
+            out += sep;
+        }
+        out += *it;
+        count++;
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+static std::string pad(FormatSpec const& s, std::string const& sign, std::string const& body, char default_align) {
+    int64_t length = 0;
+    for (unsigned char c: sign + body) {
+        length += (c & 0xC0) != 0x80;
+    }
+
+    char fill  = s.fill;
+    char align = s.align ? s.align : default_align;
+    if (s.zero && !s.align) {
+        fill  = '0';
+        align = '=';
+    }
+
+    if (s.width < 0 || length >= s.width) {
+        return sign + body;
+    }
+
+    std::size_t missing = std::size_t(s.width - length);
+    switch (align) {
+    case '<': return sign + body + std::string(missing, fill);
+    case '^': return std::string(missing / 2, fill) + sign + body + std::string(missing - missing / 2, fill);
+    case '=': return sign + std::string(missing, fill) + body;
+    default: return std::string(missing, fill) + sign + body;
+    }
+}
+
+static std::string format_int(VM& vm, int64_t value, FormatSpec const& s) {
+    bool     negative = value < 0;
+    uint64_t magnitude = negative ? uint64_t(0) - uint64_t(value) : uint64_t(value);
+
+    std::string digits;
+    std::string prefix;
+    int         base = 10;
+    switch (s.type) {
+    case 'b': base = 2; prefix = "0b"; break;
+    case 'o': base = 8; prefix = "0o"; break;
+    case 'x': base = 16; prefix = "0x"; break;
+    case 'X': base = 16; prefix = "0X"; break;
+    case 'c': return pad(s, "", utf8_encode(uint32_t(value)), '<');
+    default: break;
+    }
+
+    const char* chars = s.type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    if (magnitude == 0) {
+        digits = "0";
+    }
+    while (magnitude > 0) {
+        digits += chars[magnitude % uint64_t(base)];
+        magnitude /= uint64_t(base);
+    }
+    std::reverse(digits.begin(), digits.end());
+
+    if (s.grouping) {
+        digits = group_digits(digits, s.grouping, base == 10 ? 3 : 4);
+    }
+
+    std::string sign = negative ? "-" : s.sign == '+' ? "+" : s.sign == ' ' ? " " : "";
+    if (s.alternate) {
+        sign += prefix;
+    }
+    return pad(s, sign, digits, '>');
+}
+
+static std::string format_float(VM& vm, double value, FormatSpec const& s) {
+    bool negative = std::signbit(value) && !std::isnan(value);
+    double magnitude = std::fabs(value);
+
+    std::string body;
+    char        type      = s.type;
+    int         precision = s.precision;
+
+    if (std::isinf(magnitude) || std::isnan(magnitude)) {
+        body = std::isnan(magnitude) ? "nan" : "inf";
+        if (type == 'F' || type == 'E' || type == 'G') {
+            std::transform(body.begin(), body.end(), body.begin(), ::toupper);
+        }
+        if (type == '%') {
+            body += "%";
+        }
+    } else {
+        char buf[512];
+        switch (type) {
+        case 'f':
+        case 'F': snprintf(buf, sizeof(buf), "%.*f", precision < 0 ? 6 : precision, magnitude); body = buf; break;
+        case 'e':
+        case 'E':
+            snprintf(buf, sizeof(buf), type == 'e' ? "%.*e" : "%.*E", precision < 0 ? 6 : precision, magnitude);
+            body = buf;
+            break;
+        case 'g':
+        case 'G':
+        case 'n':
+            snprintf(buf, sizeof(buf), s.alternate ? (type == 'G' ? "%#.*G" : "%#.*g") : (type == 'G' ? "%.*G" : "%.*g"),
+                     precision < 0 ? 6 : (precision == 0 ? 1 : precision), magnitude);
+            body = buf;
+            break;
+        case '%':
+            snprintf(buf, sizeof(buf), "%.*f", precision < 0 ? 6 : precision, magnitude * 100);
+            body = std::string(buf) + "%";
+            break;
+        case 0:
+            if (precision < 0) {
+                body = float_repr(magnitude);
+            } else {
+                snprintf(buf, sizeof(buf), "%.*g", precision == 0 ? 1 : precision, magnitude);
+                body = buf;
+                if (body.find_first_of(".e") == std::string::npos) {
+                    body += ".0";
+                }
+            }
+            break;
+        default:
+            vm.raise(vm.b.ValueError,
+                     std::string("Unknown format code '") + type + "' for object of type 'float'");
+        }
+
+        if (s.grouping) {
+            std::size_t end = body.find_first_of(".eE%");
+            if (end == std::string::npos) {
+                end = body.size();
+            }
+            body = group_digits(body.substr(0, end), s.grouping, 3) + body.substr(end);
+        }
+    }
+
+    std::string sign = negative ? "-" : s.sign == '+' ? "+" : s.sign == ' ' ? " " : "";
+    return pad(s, sign, body, '>');
+}
+
+std::string VM::format(TValue v, std::string const& spec) {
+    TValue method;
+    if (v.is<Instance>() && special(v, names.__format__, method)) {
+        TValue r = call(method, {str(spec)});
+        return to_str(r);
+    }
+    if (spec.empty()) {
+        return to_str(v);
+    }
+
+    FormatSpec s = parse_spec(*this, spec);
+
+    if (v.is_number()) {
+        bool integral_type = s.type == 0 || std::strchr("bcdoxXn", s.type) != nullptr;
+        if (v.is_integral() && integral_type) {
+            if (s.type == 0 && v.is_bool()) {
+                return pad(s, "", v.b ? "True" : "False", '<');
+            }
+            return format_int(*this, v.as_int(), s);
+        }
+        if (v.is_float() && s.type != 0 && std::strchr("bcdoxX", s.type) != nullptr) {
+            raise(b.ValueError, std::string("Unknown format code '") + s.type + "' for object of type 'float'");
+        }
+        return format_float(*this, v.as_float(), s);
+    }
+
+    if (s.type != 0 && s.type != 's') {
+        raise(b.ValueError,
+              std::string("Unknown format code '") + s.type + "' for object of type '" + type_name(v) + "'");
+    }
+
+    std::string text = to_str(v);
+    if (s.precision >= 0) {
+        auto chars = utf8_chars(text);
+        if (int(chars.size()) > s.precision) {
+            std::string cut;
+            for (int i = 0; i < s.precision; i++) {
+                cut += chars[std::size_t(i)];
+            }
+            text = cut;
+        }
+    }
+    return pad(s, "", text, '<');
+}
+
+std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
+    std::vector<TValue> values;
+    Dict*               mapping = nullptr;
+    if (args.is<Tuple>()) {
+        values = args.as<Tuple>()->items;
+    } else if (args.is<Dict>()) {
+        mapping = args.as<Dict>();
+        values.push_back(args);
+    } else {
+        values.push_back(args);
+    }
+
+    std::size_t next = 0;
+    auto        take = [&]() {
+        if (next >= values.size()) {
+            vm.raise(vm.b.TypeError, "not enough arguments for format string");
+        }
+        return values[next++];
+    };
+
+    std::string out;
+    bool        used_mapping = false;
+    for (std::size_t i = 0; i < fmt.size(); i++) {
+        char c = fmt[i];
+        if (c != '%') {
+            out += c;
+            continue;
+        }
+        i++;
+        if (i >= fmt.size()) {
+            vm.raise(vm.b.ValueError, "incomplete format");
+        }
+        if (fmt[i] == '%') {
+            out += '%';
+            continue;
+        }
+
+        TValue value;
+        bool   has_value = false;
+        if (fmt[i] == '(') {
+            std::size_t close = fmt.find(')', i);
+            if (close == std::string::npos || mapping == nullptr) {
+                vm.raise(vm.b.TypeError, "format requires a mapping");
+            }
+            std::string key = fmt.substr(i + 1, close - i - 1);
+            TValue*     v   = mapping->table.find(vm.str(key));
+            if (v == nullptr) {
+                vm.raise_value(key_error(vm, vm.str(key)));
+            }
+            value        = *v;
+            has_value    = true;
+            used_mapping = true;
+            i            = close + 1;
+        }
+
+        FormatSpec spec;
+        bool       left = false;
+        for (; i < fmt.size() && std::strchr("-+ #0", fmt[i]); i++) {
+            switch (fmt[i]) {
+            case '-': left = true; break;
+            case '+': spec.sign = '+'; break;
+            case ' ': spec.sign = ' '; break;
+            case '#': spec.alternate = true; break;
+            case '0': spec.zero = true; break;
+            }
+        }
+        if (i < fmt.size() && fmt[i] == '*') {
+            spec.width = int(take().as_int());
+            i++;
+        } else if (i < fmt.size() && std::isdigit((unsigned char)fmt[i])) {
+            spec.width = 0;
+            while (i < fmt.size() && std::isdigit((unsigned char)fmt[i])) {
+                spec.width = spec.width * 10 + (fmt[i++] - '0');
+            }
+        }
+        if (i < fmt.size() && fmt[i] == '.') {
+            i++;
+            spec.precision = 0;
+            if (i < fmt.size() && fmt[i] == '*') {
+                spec.precision = int(take().as_int());
+                i++;
+            } else {
+                while (i < fmt.size() && std::isdigit((unsigned char)fmt[i])) {
+                    spec.precision = spec.precision * 10 + (fmt[i++] - '0');
+                }
+            }
+        }
+        while (i < fmt.size() && std::strchr("hlL", fmt[i])) {
+            i++;
+        }
+        if (i >= fmt.size()) {
+            vm.raise(vm.b.ValueError, "incomplete format");
+        }
+
+        char type = fmt[i];
+        if (!has_value) {
+            value = take();
+        }
+        if (left) {
+            spec.align = '<';
+            spec.zero  = false;
+        }
+
+        switch (type) {
+        case 's':
+        case 'r':
+        case 'a': {
+            std::string text = type == 's' ? vm.to_str(value) : vm.repr(value);
+            if (spec.precision >= 0 && int(text.size()) > spec.precision) {
+                text = text.substr(0, std::size_t(spec.precision));
+            }
+            spec.zero = false;
+            out += pad(spec, "", text, '>');
+            break;
+        }
+        case 'd':
+        case 'i':
+        case 'u': {
+            if (!value.is_number()) {
+                vm.raise(vm.b.TypeError, "%d format: a real number is required, not " + vm.type_name(value));
+            }
+            spec.type = 'd';
+            out += format_int(vm, value.is_float() ? int64_t(value.f) : value.as_int(), spec);
+            break;
+        }
+        case 'x':
+        case 'X':
+        case 'o': {
+            spec.type = type;
+            out += format_int(vm, int_arg(vm, value, "%x format"), spec);
+            break;
+        }
+        case 'c': {
+            if (value.is<String>()) {
+                out += pad(spec, "", value.as<String>()->data, '>');
+            } else {
+                out += pad(spec, "", utf8_encode(uint32_t(int_arg(vm, value, "%c"))), '>');
+            }
+            break;
+        }
+        case 'f':
+        case 'F':
+        case 'e':
+        case 'E':
+        case 'g':
+        case 'G': {
+            spec.type = type;
+            out += format_float(vm, float_arg(vm, value, "%f format"), spec);
+            break;
+        }
+        default:
+            vm.raise(vm.b.ValueError, std::string("unsupported format character '") + type + "'");
+        }
+    }
+
+    if (!used_mapping && mapping == nullptr && next < values.size()) {
+        vm.raise(vm.b.TypeError, "not all arguments converted during string formatting");
+    }
+    return out;
+}
+
+std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first) {
+    std::string out;
+    int         auto_index = 0;
+
+    for (std::size_t i = 0; i < fmt.size(); i++) {
+        char c = fmt[i];
+        if (c == '}') {
+            if (i + 1 < fmt.size() && fmt[i + 1] == '}') {
+                out += '}';
+                i++;
+                continue;
+            }
+            vm.raise(vm.b.ValueError, "Single '}' encountered in format string");
+        }
+        if (c != '{') {
+            out += c;
+            continue;
+        }
+        if (i + 1 < fmt.size() && fmt[i + 1] == '{') {
+            out += '{';
+            i++;
+            continue;
+        }
+
+        // find the matching brace (format specs can nest one level)
+        std::size_t depth = 1;
+        std::size_t j     = i + 1;
+        for (; j < fmt.size() && depth > 0; j++) {
+            if (fmt[j] == '{') {
+                depth++;
+            } else if (fmt[j] == '}') {
+                depth--;
+            }
+        }
+        if (depth != 0) {
+            vm.raise(vm.b.ValueError, "expected '}' before end of string");
+        }
+        std::string field = fmt.substr(i + 1, j - i - 2);
+        i                 = j - 1;
+
+        std::string spec;
+        char        conversion = 0;
+        std::size_t colon      = field.find(':');
+        if (colon != std::string::npos) {
+            spec  = field.substr(colon + 1);
+            field = field.substr(0, colon);
+        }
+        std::size_t bang = field.find('!');
+        if (bang != std::string::npos) {
+            conversion = bang + 1 < field.size() ? field[bang + 1] : 0;
+            field      = field.substr(0, bang);
+        }
+
+        // field name: arg_name ("." attribute | "[" index "]")*
+        std::size_t end = field.find_first_of(".[");
+        std::string arg_name = field.substr(0, end);
+
+        TValue value;
+        if (arg_name.empty() || std::isdigit((unsigned char)arg_name[0])) {
+            int index = arg_name.empty() ? auto_index++ : std::atoi(arg_name.c_str());
+            if (first + index >= args.npos) {
+                vm.raise(vm.b.IndexError, "Replacement index " + std::to_string(index) + " out of range for positional args tuple");
+            }
+            value = args.pos[first + index];
+        } else {
+            TValue const* v = args.keyword(arg_name.c_str());
+            if (v == nullptr) {
+                vm.raise_value(key_error(vm, vm.str(arg_name)));
+            }
+            value = *v;
+        }
+
+        while (end != std::string::npos && end < field.size()) {
+            if (field[end] == '.') {
+                std::size_t next = field.find_first_of(".[", end + 1);
+                value = vm.getattr(value, vm.intern(field.substr(end + 1, next - end - 1)));
+                end   = next;
+            } else {
+                std::size_t close = field.find(']', end);
+                std::string key   = field.substr(end + 1, close - end - 1);
+                TValue      k     = !key.empty() && std::all_of(key.begin(), key.end(), ::isdigit)
+                                        ? TValue::integer(std::atoll(key.c_str()))
+                                        : vm.str(key);
+                value = vm.getitem(value, k);
+                end   = close + 1 < field.size() ? close + 1 : std::string::npos;
+            }
+        }
+
+        if (conversion == 'r' || conversion == 'a') {
+            value = vm.str(vm.repr(value));
+        } else if (conversion == 's') {
+            value = vm.str(vm.to_str(value));
+        }
+
+        if (spec.find('{') != std::string::npos) {
+            spec = str_format(vm, spec, args, first);
+        }
+        out += vm.format(value, spec);
+    }
+    return out;
+}
+
+// =============================================================================
+// Constructors
+// =============================================================================
+
+static TValue parse_int(VM& vm, std::string const& text, int base) {
+    std::string s = trim(text, whitespace, true, true);
+    std::string original = s;
+    bool        negative = false;
+    if (!s.empty() && (s[0] == '+' || s[0] == '-')) {
+        negative = s[0] == '-';
+        s        = s.substr(1);
+    }
+    if (s.size() > 2 && s[0] == '0') {
+        char p = char(std::tolower(s[1]));
+        if ((p == 'x' && (base == 16 || base == 0)) || (p == 'o' && (base == 8 || base == 0)) ||
+            (p == 'b' && (base == 2 || base == 0))) {
+            base = p == 'x' ? 16 : p == 'o' ? 8 : 2;
+            s    = s.substr(2);
+        }
+    }
+    if (base == 0) {
+        base = 10;
+    }
+
+    int64_t value = 0;
+    bool    any   = false;
+    for (char c: s) {
+        if (c == '_') {
+            continue;
+        }
+        int digit = std::isdigit((unsigned char)c) ? c - '0' : std::isalpha((unsigned char)c) ? std::tolower(c) - 'a' + 10 : 99;
+        if (digit >= base) {
+            any = false;
+            break;
+        }
+        value = value * base + digit;
+        any   = true;
+    }
+    if (!any) {
+        vm.raise(vm.b.ValueError,
+                 "invalid literal for int() with base " + std::to_string(base) + ": " + string_repr(text));
+    }
+    return TValue::integer(negative ? -value : value);
+}
+
+static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "int");
+    a.count(0, 2);
+    if (a.size() == 0) {
+        return TValue::integer(0);
+    }
+    TValue v = a[0];
+    if (a.size() == 2 || a.kw("base")) {
+        int base = int(a.arg(1, "base", TValue::integer(10)).as_int());
+        return parse_int(vm, str_arg(vm, v, "int")->data, base);
+    }
+    if (v.is_integral()) {
+        return TValue::integer(v.as_int());
+    }
+    if (v.is_float()) {
+        if (std::isnan(v.f)) {
+            vm.raise(vm.b.ValueError, "cannot convert float NaN to integer");
+        }
+        if (std::isinf(v.f)) {
+            vm.raise(vm.b.OverflowError, "cannot convert float infinity to integer");
+        }
+        return TValue::integer(int64_t(v.f));
+    }
+    if (v.is<String>()) {
+        return parse_int(vm, v.as<String>()->data, 10);
+    }
+    TValue method;
+    if (vm.special(v, vm.names.__int__, method) || vm.special(v, vm.names.__index__, method)) {
+        return vm.call(method, {});
+    }
+    vm.raise(vm.b.TypeError,
+             "int() argument must be a string, a bytes-like object or a real number, not '" + vm.type_name(v) + "'");
+}
+
+static TValue ctor_float(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "float");
+    a.count(0, 1);
+    if (a.size() == 0) {
+        return TValue::number(0);
+    }
+    TValue v = a[0];
+    if (v.is_number()) {
+        return TValue::number(v.as_float());
+    }
+    if (v.is<String>()) {
+        std::string s = trim(v.as<String>()->data, whitespace, true, true);
+        std::string lower = s;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower == "inf" || lower == "+inf" || lower == "infinity") {
+            return TValue::number(INFINITY);
+        }
+        if (lower == "-inf" || lower == "-infinity") {
+            return TValue::number(-INFINITY);
+        }
+        if (lower == "nan" || lower == "+nan" || lower == "-nan") {
+            return TValue::number(NAN);
+        }
+        std::string clean;
+        for (char c: s) {
+            if (c != '_') {
+                clean += c;
+            }
+        }
+        char*  end   = nullptr;
+        double value = std::strtod(clean.c_str(), &end);
+        if (clean.empty() || end != clean.c_str() + clean.size()) {
+            vm.raise(vm.b.ValueError, "could not convert string to float: " + string_repr(v.as<String>()->data));
+        }
+        return TValue::number(value);
+    }
+    return TValue::number(float_arg(vm, v, "float"));
+}
+
+static TValue ctor_str(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "str");
+    a.count(0, 1);
+    if (a.size() == 0) {
+        return vm.str("");
+    }
+    return vm.str(vm.to_str(a[0]));
+}
+
+static TValue ctor_bool(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "bool");
+    a.count(0, 1);
+    return TValue::boolean(a.size() > 0 && vm.truthy(a[0]));
+}
+
+static TValue ctor_list(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "list");
+    a.count(0, 1);
+    if (a.size() == 0) {
+        return obj(vm.new_list());
+    }
+    return obj(vm.new_list(vm.to_vector(a[0])));
+}
+
+static TValue ctor_tuple(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "tuple");
+    a.count(0, 1);
+    if (a.size() == 0) {
+        return obj(vm.new_tuple());
+    }
+    if (a[0].is<Tuple>()) {
+        return a[0];
+    }
+    return obj(vm.new_tuple(vm.to_vector(a[0])));
+}
+
+static void dict_update(VM& vm, Dict* dict, TValue src) {
+    if (src.is<Dict>()) {
+        for (auto& e: src.as<Dict>()->table.entries) {
+            if (e.alive) {
+                dict->table.set(e.key, e.value);
+            }
+        }
+        return;
+    }
+    if (src.is<Instance>() && vm.hasattr(src, vm.intern("keys"))) {
+        TValue keys = vm.call(vm.getattr(src, vm.intern("keys")), {});
+        for (TValue const& k: vm.to_vector(keys)) {
+            dict->table.set(k, vm.getitem(src, k));
+        }
+        return;
+    }
+    for (TValue const& item: vm.to_vector(src)) {
+        std::vector<TValue> pair = vm.to_vector(item);
+        if (pair.size() != 2) {
+            vm.raise(vm.b.ValueError,
+                     "dictionary update sequence element has length " + std::to_string(pair.size()) + "; 2 is required");
+        }
+        dict->table.set(pair[0], pair[1]);
+    }
+}
+
+static TValue ctor_dict(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "dict");
+    a.count(0, 1);
+    Dict* dict = vm.new_dict();
+    if (a.size() == 1) {
+        dict_update(vm, dict, a[0]);
+    }
+    for (int i = 0; i < args.nkw; i++) {
+        dict->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+    }
+    return obj(dict);
+}
+
+static TValue ctor_set(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "set");
+    a.count(0, 1);
+    Set* set = vm.new_set();
+    if (a.size() == 1) {
+        for (TValue const& v: vm.to_vector(a[0])) {
+            set->table.set(v, TValue::none());
+        }
+    }
+    return obj(set);
+}
+
+static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "type");
+    if (a.size() == 1) {
+        return obj(vm.class_of(a[0]));
+    }
+    a.count(3, 3);
+    std::vector<Class*> bases;
+    for (TValue const& base: vm.to_vector(a[1])) {
+        if (!base.is<Class>()) {
+            vm.raise(vm.b.TypeError, "bases must be types");
+        }
+        bases.push_back(base.as<Class>());
+    }
+    Class* result = vm.new_class(str_arg(vm, a[0], "type")->data, bases);
+    if (!a[2].is<Dict>()) {
+        vm.raise(vm.b.TypeError, "type() argument 3 must be dict");
+    }
+    for (auto& e: a[2].as<Dict>()->table.entries) {
+        if (e.alive) {
+            result->dict.set(e.key, e.value);
+        }
+    }
+    return obj(result);
+}
+
+static TValue ctor_range(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "range");
+    a.count(1, 3);
+    Range* r = vm.alloc<Range>();
+    if (a.size() == 1) {
+        r->stop = int_arg(vm, a[0], "range");
+    } else {
+        r->start = int_arg(vm, a[0], "range");
+        r->stop  = int_arg(vm, a[1], "range");
+        if (a.size() == 3) {
+            r->step = int_arg(vm, a[2], "range");
+        }
+    }
+    if (r->step == 0) {
+        vm.raise(vm.b.ValueError, "range() arg 3 must not be zero");
+    }
+    return obj(r);
+}
+
+static TValue ctor_slice(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "slice");
+    a.count(1, 3);
+    Slice* s = vm.alloc<Slice>();
+    if (a.size() == 1) {
+        s->stop = a[0];
+    } else {
+        s->start = a[0];
+        s->stop  = a[1];
+        s->step  = a.get(2);
+    }
+    return obj(s);
+}
+
+static TValue ctor_property(VM& vm, TValue cls, CallArgs const& args) {
+    Fn        a(vm, args, "property");
+    Property* p = vm.alloc<Property>();
+    p->fget     = a.arg(0, "fget");
+    p->fset     = a.arg(1, "fset");
+    p->fdel     = a.arg(2, "fdel");
+    return obj(p);
+}
+
+static TValue ctor_staticmethod(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "staticmethod");
+    a.count(1, 1);
+    StaticMethod* m = vm.alloc<StaticMethod>();
+    m->fn           = a[0];
+    return obj(m);
+}
+
+static TValue ctor_classmethod(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "classmethod");
+    a.count(1, 1);
+    ClassMethod* m = vm.alloc<ClassMethod>();
+    m->fn          = a[0];
+    return obj(m);
+}
+
+static TValue ctor_super(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "super");
+    if (a.size() == 0) {
+        vm.raise(vm.b.RuntimeError, "super(): no arguments");
+    }
+    a.count(2, 2);
+    if (!a[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "super() argument 1 must be a type");
+    }
+    Super* s = vm.alloc<Super>();
+    s->start = a[0].as<Class>();
+    s->self  = a[1];
+    return obj(s);
+}
+
+// =============================================================================
+// Builtin functions
+// =============================================================================
+
+static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
+    Fn          a(vm, args, "print");
+    std::string sep  = " ";
+    std::string end  = "\n";
+    if (TValue const* v = a.kw("sep"); v && !v->is_none()) {
+        sep = vm.to_str(*v);
+    }
+    if (TValue const* v = a.kw("end"); v && !v->is_none()) {
+        end = vm.to_str(*v);
+    }
+
+    std::string line;
+    for (int i = 0; i < a.size(); i++) {
+        if (i > 0) {
+            line += sep;
+        }
+        line += vm.to_str(a[i]);
+    }
+    line += end;
+    (*vm.out) << line;
+    if (TValue const* v = a.kw("flush"); v && vm.truthy(*v)) {
+        vm.out->flush();
+    }
+    return TValue::none();
+}
+
+static TValue fn_len(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "len");
+    a.count(1, 1);
+    return TValue::integer(vm.len(a[0]));
+}
+
+static TValue fn_repr(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "repr");
+    a.count(1, 1);
+    return vm.str(vm.repr(a[0]));
+}
+
+static TValue fn_ascii(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "ascii");
+    a.count(1, 1);
+    std::string out;
+    for (auto c: utf8_chars(vm.repr(a[0]))) {
+        uint32_t cp = utf8_decode(c);
+        if (cp < 0x80) {
+            out += char(cp);
+        } else {
+            char buf[16];
+            snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : cp < 0x10000 ? "\\u%04x" : "\\U%08x", cp);
+            out += buf;
+        }
+    }
+    return vm.str(out);
+}
+
+static TValue fn_isinstance(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "isinstance");
+    a.count(2, 2);
+    return TValue::boolean(vm.isinstance_any(a[0], a[1]));
+}
+
+static TValue fn_issubclass(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "issubclass");
+    a.count(2, 2);
+    if (!a[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "issubclass() arg 1 must be a class");
+    }
+    auto check = [&](TValue cls) {
+        if (!cls.is<Class>()) {
+            vm.raise(vm.b.TypeError, "issubclass() arg 2 must be a class or tuple of classes");
+        }
+        return vm.issubclass(a[0].as<Class>(), cls.as<Class>());
+    };
+    if (a[1].is<Tuple>()) {
+        for (TValue const& cls: a[1].as<Tuple>()->items) {
+            if (check(cls)) {
+                return TValue::boolean(true);
+            }
+        }
+        return TValue::boolean(false);
+    }
+    return TValue::boolean(check(a[1]));
+}
+
+static TValue fn_hasattr(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "hasattr");
+    a.count(2, 2);
+    return TValue::boolean(vm.hasattr(a[0], str_arg(vm, a[1], "hasattr")));
+}
+
+static TValue fn_getattr(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "getattr");
+    a.count(2, 3);
+    String* name = str_arg(vm, a[1], "getattr");
+    if (a.size() == 3) {
+        TValue out;
+        try {
+            if (vm.try_getattr(a[0], name, out)) {
+                return out;
+            }
+        } catch (ScriptError& err) {
+            if (!vm.isinstance(err.exception, vm.b.AttributeError)) {
+                throw;
+            }
+        }
+        return a[2];
+    }
+    return vm.getattr(a[0], name);
+}
+
+static TValue fn_setattr(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "setattr");
+    a.count(3, 3);
+    vm.setattr(a[0], str_arg(vm, a[1], "setattr"), a[2]);
+    return TValue::none();
+}
+
+static TValue fn_delattr(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "delattr");
+    a.count(2, 2);
+    vm.delattr(a[0], str_arg(vm, a[1], "delattr"));
+    return TValue::none();
+}
+
+static TValue fn_getitem(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "getitem");
+    a.count(2, 2);
+    return vm.getitem(a[0], a[1]);
+}
+
+static TValue fn_setitem(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "setitem");
+    a.count(3, 3);
+    vm.setitem(a[0], a[1], a[2]);
+    return TValue::none();
+}
+
+static TValue fn_delitem(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "delitem");
+    a.count(2, 2);
+    vm.delitem(a[0], a[1]);
+    return TValue::none();
+}
+
+static TValue fn_iter(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "iter");
+    a.count(1, 2);
+    if (a.size() == 2) {
+        Iterator* it  = vm.alloc<Iterator>();
+        it->iter_kind = IterKind::Callable;
+        it->fn        = a[0];
+        it->source    = a[1];
+        return obj(it);
+    }
+    return vm.iter(a[0]);
+}
+
+static TValue fn_next(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "next");
+    a.count(1, 2);
+    TValue out;
+    if (vm.next(a[0], out)) {
+        return out;
+    }
+    if (a.size() == 2) {
+        return a[1];
+    }
+    TValue exc = vm.make_exception(vm.b.StopIteration, "");
+    if (a[0].is<Generator>() && !a[0].as<Generator>()->retval.is_none()) {
+        TValue value = a[0].as<Generator>()->retval;
+        exc.as<Instance>()->attrs.set(obj(vm.names.args), obj(vm.new_tuple({value})));
+        exc.as<Instance>()->attrs.set(obj(vm.names.value), value);
+    } else {
+        exc.as<Instance>()->attrs.set(obj(vm.names.value), TValue::none());
+    }
+    vm.raise_value(exc);
+}
+
+static TValue fn_abs(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "abs");
+    a.count(1, 1);
+    TValue v = a[0];
+    if (v.is_integral()) {
+        return TValue::integer(std::llabs(v.as_int()));
+    }
+    if (v.is_float()) {
+        return TValue::number(std::fabs(v.f));
+    }
+    TValue method;
+    if (vm.special(v, vm.names.__abs__, method)) {
+        return vm.call(method, {});
+    }
+    vm.raise(vm.b.TypeError, "bad operand type for abs(): '" + vm.type_name(v) + "'");
+}
+
+static TValue minmax(VM& vm, CallArgs const& args, bool is_max, const char* name) {
+    Fn a(vm, args, name);
+    if (a.size() == 0) {
+        vm.raise(vm.b.TypeError, std::string(name) + " expected at least 1 argument, got 0");
+    }
+    std::vector<TValue> items;
+    if (a.size() == 1) {
+        items = vm.to_vector(a[0]);
+    } else {
+        items.assign(args.pos, args.pos + args.npos);
+    }
+
+    TValue const* key = a.kw("key");
+    if (items.empty()) {
+        if (TValue const* def = a.kw("default")) {
+            return *def;
+        }
+        vm.raise(vm.b.ValueError, std::string(name) + "() iterable argument is empty");
+    }
+
+    TValue best     = items[0];
+    TValue best_key = key && !key->is_none() ? vm.call(*key, {best}) : best;
+    for (std::size_t i = 1; i < items.size(); i++) {
+        TValue k = key && !key->is_none() ? vm.call(*key, {items[i]}) : items[i];
+        bool   better = is_max ? vm.less(best_key, k) : vm.less(k, best_key);
+        if (better) {
+            best     = items[i];
+            best_key = k;
+        }
+    }
+    return best;
+}
+
+static TValue fn_min(VM& vm, TValue, CallArgs const& args) { return minmax(vm, args, false, "min"); }
+static TValue fn_max(VM& vm, TValue, CallArgs const& args) { return minmax(vm, args, true, "max"); }
+
+static TValue fn_sum(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "sum");
+    a.count(1, 2);
+    TValue total = a.arg(1, "start", TValue::integer(0));
+    TValue it    = vm.iter(a[0]);
+    TValue v;
+    while (vm.next(it, v)) {
+        if (total.is_int() && v.is_int()) {
+            total.i += v.i;
+        } else {
+            total = vm.binop(OpCode::ADD, total, v);
+        }
+    }
+    return total;
+}
+
+static TValue fn_any(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "any");
+    a.count(1, 1);
+    TValue it = vm.iter(a[0]);
+    TValue v;
+    while (vm.next(it, v)) {
+        if (vm.truthy(v)) {
+            return TValue::boolean(true);
+        }
+    }
+    return TValue::boolean(false);
+}
+
+static TValue fn_all(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "all");
+    a.count(1, 1);
+    TValue it = vm.iter(a[0]);
+    TValue v;
+    while (vm.next(it, v)) {
+        if (!vm.truthy(v)) {
+            return TValue::boolean(false);
+        }
+    }
+    return TValue::boolean(true);
+}
+
+static TValue fn_enumerate(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "enumerate");
+    a.count(1, 2);
+    Iterator* it  = vm.alloc<Iterator>();
+    it->iter_kind = IterKind::Enumerate;
+    it->subs.push_back(vm.iter(a[0]));
+    it->index = int_arg(vm, a.arg(1, "start", TValue::integer(0)), "enumerate");
+    return obj(it);
+}
+
+static TValue fn_zip(VM& vm, TValue, CallArgs const& args) {
+    Fn        a(vm, args, "zip");
+    Iterator* it  = vm.alloc<Iterator>();
+    it->iter_kind = IterKind::Zip;
+    for (int i = 0; i < a.size(); i++) {
+        it->subs.push_back(vm.iter(a[i]));
+    }
+    return obj(it);
+}
+
+static TValue fn_map(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "map");
+    if (a.size() < 2) {
+        vm.raise(vm.b.TypeError, "map() must have at least two arguments.");
+    }
+    Iterator* it  = vm.alloc<Iterator>();
+    it->iter_kind = IterKind::Map;
+    it->fn        = a[0];
+    for (int i = 1; i < a.size(); i++) {
+        it->subs.push_back(vm.iter(a[i]));
+    }
+    return obj(it);
+}
+
+static TValue fn_filter(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "filter");
+    a.count(2, 2);
+    Iterator* it  = vm.alloc<Iterator>();
+    it->iter_kind = IterKind::Filter;
+    it->fn        = a[0];
+    it->subs.push_back(vm.iter(a[1]));
+    return obj(it);
+}
+
+static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool reverse) {
+    std::vector<TValue> keys;
+    bool                has_key = !key.is_none() && !key.is_undef();
+    if (has_key) {
+        keys.reserve(items.size());
+        for (TValue const& v: items) {
+            keys.push_back(vm.call(key, {v}));
+        }
+    } else {
+        keys = items;
+    }
+
+    std::vector<std::size_t> order(items.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        return reverse ? vm.less(keys[y], keys[x]) : vm.less(keys[x], keys[y]);
+    });
+
+    std::vector<TValue> sorted;
+    sorted.reserve(items.size());
+    for (std::size_t i: order) {
+        sorted.push_back(items[i]);
+    }
+    items = std::move(sorted);
+}
+
+static TValue fn_sorted(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "sorted");
+    a.count(1, 1);
+    std::vector<TValue> items   = vm.to_vector(a[0]);
+    TValue const*       key     = a.kw("key");
+    TValue const*       reverse = a.kw("reverse");
+    sort_values(vm, items, key ? *key : TValue::none(), reverse && vm.truthy(*reverse));
+    return obj(vm.new_list(std::move(items)));
+}
+
+static TValue fn_reversed(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "reversed");
+    a.count(1, 1);
+    TValue v = a[0];
+    if (v.is<Instance>()) {
+        TValue method;
+        if (vm.special(v, vm.intern("__reversed__"), method)) {
+            return vm.call(method, {});
+        }
+    }
+    Iterator* it  = vm.alloc<Iterator>();
+    it->iter_kind = IterKind::Reversed;
+    it->source    = v;
+    it->index     = vm.len(v) - 1;
+    return obj(it);
+}
+
+static TValue fn_round(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "round");
+    a.count(1, 2);
+    TValue v      = a[0];
+    TValue digits = a.arg(1, "ndigits");
+    if (v.is_integral()) {
+        if (digits.is_none() || digits.as_int() >= 0) {
+            return TValue::integer(v.as_int());
+        }
+        int64_t p = 1;
+        for (int64_t i = 0; i < -digits.as_int(); i++) {
+            p *= 10;
+        }
+        double r = std::nearbyint(double(v.as_int()) / double(p));
+        return TValue::integer(int64_t(r) * p);
+    }
+    double x = float_arg(vm, v, "round");
+    if (digits.is_none()) {
+        // banker's rounding like python
+        double r = std::nearbyint(x);
+        return TValue::integer(int64_t(r));
+    }
+    int64_t n = digits.as_int();
+    char    buf[512];
+    snprintf(buf, sizeof(buf), "%.*f", int(std::max<int64_t>(n, 0)), x);
+    if (n >= 0) {
+        return TValue::number(std::strtod(buf, nullptr));
+    }
+    double p = std::pow(10.0, double(-n));
+    return TValue::number(std::nearbyint(x / p) * p);
+}
+
+static TValue fn_divmod(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "divmod");
+    a.count(2, 2);
+    TValue q = vm.binop(OpCode::IDIV, a[0], a[1]);
+    TValue r = vm.binop(OpCode::MOD, a[0], a[1]);
+    return obj(vm.new_tuple({q, r}));
+}
+
+static TValue fn_pow(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "pow");
+    a.count(2, 3);
+    if (a.size() == 3 && !a[2].is_none()) {
+        int64_t base = int_arg(vm, a[0], "pow");
+        int64_t exp  = int_arg(vm, a[1], "pow");
+        int64_t mod  = int_arg(vm, a[2], "pow");
+        if (mod == 0) {
+            vm.raise(vm.b.ValueError, "pow() 3rd argument cannot be 0");
+        }
+        __int128 result = 1;
+        __int128 b      = ((base % mod) + mod) % mod;
+        while (exp > 0) {
+            if (exp & 1) {
+                result = (result * b) % mod;
+            }
+            b = (b * b) % mod;
+            exp >>= 1;
+        }
+        return TValue::integer(int64_t(result));
+    }
+    return vm.binop(OpCode::POW, a[0], a[1]);
+}
+
+static TValue fn_hash(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "hash");
+    a.count(1, 1);
+    return TValue::integer(int64_t(vm.hash(a[0])));
+}
+
+static TValue fn_id(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "id");
+    a.count(1, 1);
+    if (a[0].is_obj()) {
+        return TValue::integer(int64_t(uintptr_t(a[0].o)));
+    }
+    return TValue::integer(int64_t(vm.hash(a[0])));
+}
+
+static TValue fn_chr(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "chr");
+    a.count(1, 1);
+    int64_t cp = int_arg(vm, a[0], "chr");
+    if (cp < 0 || cp > 0x10FFFF) {
+        vm.raise(vm.b.ValueError, "chr() arg not in range(0x110000)");
+    }
+    return vm.str(utf8_encode(uint32_t(cp)));
+}
+
+static TValue fn_ord(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "ord");
+    a.count(1, 1);
+    String* s = str_arg(vm, a[0], "ord");
+    if (s->length != 1) {
+        vm.raise(vm.b.TypeError, "ord() expected a character, but string of length " + std::to_string(s->length) + " found");
+    }
+    return TValue::integer(utf8_decode(s->data));
+}
+
+static TValue int_to_base(VM& vm, CallArgs const& args, char type, const char* name) {
+    Fn a(vm, args, name);
+    a.count(1, 1);
+    FormatSpec spec;
+    spec.alternate = true;
+    spec.type      = type;
+    return vm.str(format_int(vm, int_arg(vm, a[0], name), spec));
+}
+
+static TValue fn_hex(VM& vm, TValue, CallArgs const& args) { return int_to_base(vm, args, 'x', "hex"); }
+static TValue fn_oct(VM& vm, TValue, CallArgs const& args) { return int_to_base(vm, args, 'o', "oct"); }
+static TValue fn_bin(VM& vm, TValue, CallArgs const& args) { return int_to_base(vm, args, 'b', "bin"); }
+
+static TValue fn_format(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "format");
+    a.count(1, 2);
+    std::string spec = a.size() == 2 ? str_arg(vm, a[1], "format")->data : "";
+    return vm.str(vm.format(a[0], spec));
+}
+
+static TValue fn_callable(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "callable");
+    a.count(1, 1);
+    TValue v = a[0];
+    if (!v.is_obj()) {
+        return TValue::boolean(false);
+    }
+    switch (v.o->kind) {
+    case ObjType::Closure:
+    case ObjType::Native:
+    case ObjType::BoundMethod:
+    case ObjType::Class: return TValue::boolean(true);
+    case ObjType::Instance: return TValue::boolean(vm.lookup(v.as<Instance>()->cls, vm.names.__call__) != nullptr);
+    default: return TValue::boolean(false);
+    }
+}
+
+static TValue fn_vars(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "vars");
+    a.count(1, 1);
+    return vm.getattr(a[0], vm.names.__dict__);
+}
+
+// Helpers introduced by the lowering pass
+// ---------------------------------------
+
+static TValue fn_unpack(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_unpack");
+    a.count(2, 2);
+    std::vector<TValue> items = vm.to_vector(a[0]);
+    int64_t             n     = a[1].as_int();
+    if (int64_t(items.size()) < n) {
+        vm.raise(vm.b.ValueError,
+                 "not enough values to unpack (expected " + std::to_string(n) + ", got " +
+                     std::to_string(items.size()) + ")");
+    }
+    if (int64_t(items.size()) > n) {
+        vm.raise(vm.b.ValueError, "too many values to unpack (expected " + std::to_string(n) + ")");
+    }
+    if (a[0].is<Tuple>()) {
+        return a[0];
+    }
+    return obj(vm.new_tuple(std::move(items)));
+}
+
+static TValue fn_unpack_ex(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_unpack_ex");
+    a.count(3, 3);
+    std::vector<TValue> items  = vm.to_vector(a[0]);
+    std::size_t         before = std::size_t(a[1].as_int());
+    std::size_t         after  = std::size_t(a[2].as_int());
+    if (items.size() < before + after) {
+        vm.raise(vm.b.ValueError,
+                 "not enough values to unpack (expected at least " + std::to_string(before + after) + ", got " +
+                     std::to_string(items.size()) + ")");
+    }
+    std::vector<TValue> out(items.begin(), items.begin() + long(before));
+    out.push_back(obj(vm.new_list(std::vector<TValue>(items.begin() + long(before), items.end() - long(after)))));
+    out.insert(out.end(), items.end() - long(after), items.end());
+    return obj(vm.new_tuple(std::move(out)));
+}
+
+static TValue fn_is_sequence(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_is_sequence");
+    a.count(1, 1);
+    TValue v = a[0];
+    return TValue::boolean(v.is<List>() || v.is<Tuple>() || v.is<Range>());
+}
+
+static TValue fn_is_mapping(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_is_mapping");
+    a.count(1, 1);
+    return TValue::boolean(a[0].is<Dict>());
+}
+
+static TValue fn_mapping_rest(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_mapping_rest");
+    a.count(2, 2);
+    Dict* rest = vm.new_dict();
+    dict_update(vm, rest, a[0]);
+    for (TValue const& key: vm.to_vector(a[1])) {
+        rest->table.erase(key);
+    }
+    return obj(rest);
+}
+
+// =============================================================================
+// Methods
+// =============================================================================
+
+#define METHOD(name) static TValue name(VM& vm, TValue bound, CallArgs const& args)
+
+// object
+METHOD(object_init) { return TValue::none(); }
+
+// exceptions
+METHOD(exception_init) {
+    Params p(vm, bound, args, "__init__");
+    if (!p.self.is<Instance>()) {
+        return TValue::none();
+    }
+    std::vector<TValue> values(p.pos, p.pos + p.n);
+    p.self.as<Instance>()->attrs.set(obj(vm.names.args), obj(vm.new_tuple(values)));
+    if (vm.isinstance(p.self, vm.b.StopIteration)) {
+        p.self.as<Instance>()->attrs.set(obj(vm.names.value), values.empty() ? TValue::none() : values[0]);
+    }
+    return TValue::none();
+}
+
+// str
+METHOD(str_join) {
+    Params p(vm, bound, args, "join");
+    p.count(1, 1);
+    std::string const& sep = str_arg(vm, p.self, "join")->data;
+    std::string        out;
+    bool               first = true;
+    for (TValue const& item: vm.to_vector(p[0])) {
+        if (!item.is<String>()) {
+            vm.raise(vm.b.TypeError, "sequence item: expected str instance, " + vm.type_name(item) + " found");
+        }
+        if (!first) {
+            out += sep;
+        }
+        first = false;
+        out += item.as<String>()->data;
+    }
+    return vm.str(out);
+}
+
+METHOD(str_split) {
+    Params             p(vm, bound, args, "split");
+    std::string const& s        = str_arg(vm, p.self, "split")->data;
+    TValue             sep      = p.arg(0, "sep");
+    int64_t            maxsplit = p.arg(1, "maxsplit", TValue::integer(-1)).as_int();
+
+    std::vector<TValue> parts;
+    if (sep.is_none()) {
+        std::size_t i = 0;
+        while (i < s.size()) {
+            while (i < s.size() && whitespace.find(s[i]) != std::string::npos) {
+                i++;
+            }
+            if (i >= s.size()) {
+                break;
+            }
+            if (maxsplit >= 0 && int64_t(parts.size()) >= maxsplit) {
+                std::string rest = trim(s.substr(i), whitespace, false, true);
+                parts.push_back(vm.str(rest));
+                break;
+            }
+            std::size_t j = i;
+            while (j < s.size() && whitespace.find(s[j]) == std::string::npos) {
+                j++;
+            }
+            parts.push_back(vm.str(s.substr(i, j - i)));
+            i = j;
+        }
+        return obj(vm.new_list(std::move(parts)));
+    }
+
+    std::string const& d = str_arg(vm, sep, "split")->data;
+    if (d.empty()) {
+        vm.raise(vm.b.ValueError, "empty separator");
+    }
+    std::size_t start = 0;
+    while (true) {
+        if (maxsplit >= 0 && int64_t(parts.size()) >= maxsplit) {
+            break;
+        }
+        std::size_t pos = s.find(d, start);
+        if (pos == std::string::npos) {
+            break;
+        }
+        parts.push_back(vm.str(s.substr(start, pos - start)));
+        start = pos + d.size();
+    }
+    parts.push_back(vm.str(s.substr(start)));
+    return obj(vm.new_list(std::move(parts)));
+}
+
+METHOD(str_rsplit) {
+    Params             p(vm, bound, args, "rsplit");
+    std::string const& s        = str_arg(vm, p.self, "rsplit")->data;
+    TValue             sep      = p.arg(0, "sep");
+    int64_t            maxsplit = p.arg(1, "maxsplit", TValue::integer(-1)).as_int();
+    if (sep.is_none() || maxsplit < 0) {
+        return str_split(vm, bound, args);
+    }
+    std::string const&       d = str_arg(vm, sep, "rsplit")->data;
+    std::vector<std::string> parts;
+    std::size_t              end = s.size();
+    while (int64_t(parts.size()) < maxsplit) {
+        std::size_t pos = end >= d.size() ? s.rfind(d, end - d.size()) : std::string::npos;
+        if (pos == std::string::npos) {
+            break;
+        }
+        parts.push_back(s.substr(pos + d.size(), end - pos - d.size()));
+        end = pos;
+    }
+    parts.push_back(s.substr(0, end));
+    std::reverse(parts.begin(), parts.end());
+    std::vector<TValue> values;
+    for (auto& part: parts) {
+        values.push_back(vm.str(part));
+    }
+    return obj(vm.new_list(std::move(values)));
+}
+
+METHOD(str_splitlines) {
+    Params              p(vm, bound, args, "splitlines");
+    std::string const&  s = str_arg(vm, p.self, "splitlines")->data;
+    std::vector<TValue> lines;
+    std::size_t         start = 0;
+    for (std::size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\n' || s[i] == '\r') {
+            lines.push_back(vm.str(s.substr(start, i - start)));
+            if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') {
+                i++;
+            }
+            start = i + 1;
+        }
+    }
+    if (start < s.size()) {
+        lines.push_back(vm.str(s.substr(start)));
+    }
+    return obj(vm.new_list(std::move(lines)));
+}
+
+static TValue strip_impl(VM& vm, TValue bound, CallArgs const& args, bool left, bool right, const char* name) {
+    Params      p(vm, bound, args, name);
+    TValue      chars = p.get(0);
+    std::string set   = chars.is_none() ? whitespace : str_arg(vm, chars, name)->data;
+    return vm.str(trim(str_arg(vm, p.self, name)->data, set, left, right));
+}
+
+METHOD(str_strip) { return strip_impl(vm, bound, args, true, true, "strip"); }
+METHOD(str_lstrip) { return strip_impl(vm, bound, args, true, false, "lstrip"); }
+METHOD(str_rstrip) { return strip_impl(vm, bound, args, false, true, "rstrip"); }
+
+METHOD(str_replace) {
+    Params p(vm, bound, args, "replace");
+    p.count(2, 3);
+    std::string        s     = str_arg(vm, p.self, "replace")->data;
+    std::string const& old   = str_arg(vm, p[0], "replace")->data;
+    std::string const& with  = str_arg(vm, p[1], "replace")->data;
+    int64_t            count = p.get(2, TValue::integer(-1)).as_int();
+
+    std::string out;
+    std::size_t start = 0;
+    int64_t     done  = 0;
+    if (old.empty()) {
+        // insert between every character
+        auto chars = utf8_chars(s);
+        for (auto c: chars) {
+            if (count < 0 || done < count) {
+                out += with;
+                done++;
+            }
+            out += c;
+        }
+        if (count < 0 || done < count) {
+            out += with;
+        }
+        return vm.str(out);
+    }
+    while (count < 0 || done < count) {
+        std::size_t pos = s.find(old, start);
+        if (pos == std::string::npos) {
+            break;
+        }
+        out += s.substr(start, pos - start) + with;
+        start = pos + old.size();
+        done++;
+    }
+    out += s.substr(start);
+    return vm.str(out);
+}
+
+static TValue affix_impl(VM& vm, TValue bound, CallArgs const& args, bool prefix, const char* name) {
+    Params             p(vm, bound, args, name);
+    std::string const& s = str_arg(vm, p.self, name)->data;
+    auto               check = [&](TValue v) {
+        std::string const& a = str_arg(vm, v, name)->data;
+        if (a.size() > s.size()) {
+            return false;
+        }
+        return prefix ? s.compare(0, a.size(), a) == 0 : s.compare(s.size() - a.size(), a.size(), a) == 0;
+    };
+    if (p[0].is<Tuple>()) {
+        for (TValue const& v: p[0].as<Tuple>()->items) {
+            if (check(v)) {
+                return TValue::boolean(true);
+            }
+        }
+        return TValue::boolean(false);
+    }
+    return TValue::boolean(check(p[0]));
+}
+
+METHOD(str_startswith) { return affix_impl(vm, bound, args, true, "startswith"); }
+METHOD(str_endswith) { return affix_impl(vm, bound, args, false, "endswith"); }
+
+// byte offset -> code point index
+static int64_t char_index(String* s, std::size_t byte) {
+    if (byte == std::string::npos) {
+        return -1;
+    }
+    if (s->ascii) {
+        return int64_t(byte);
+    }
+    int64_t index = 0;
+    for (std::size_t i = 0; i < byte; i++) {
+        index += (static_cast<unsigned char>(s->data[i]) & 0xC0) != 0x80;
+    }
+    return index;
+}
+
+METHOD(str_find) {
+    Params  p(vm, bound, args, "find");
+    String* s = str_arg(vm, p.self, "find");
+    return TValue::integer(char_index(s, s->data.find(str_arg(vm, p[0], "find")->data)));
+}
+
+METHOD(str_rfind) {
+    Params  p(vm, bound, args, "rfind");
+    String* s = str_arg(vm, p.self, "rfind");
+    return TValue::integer(char_index(s, s->data.rfind(str_arg(vm, p[0], "rfind")->data)));
+}
+
+METHOD(str_index) {
+    TValue r = str_find(vm, bound, args);
+    if (r.i < 0) {
+        vm.raise(vm.b.ValueError, "substring not found");
+    }
+    return r;
+}
+
+METHOD(str_count) {
+    Params             p(vm, bound, args, "count");
+    std::string const& s   = str_arg(vm, p.self, "count")->data;
+    std::string const& sub = str_arg(vm, p[0], "count")->data;
+    if (sub.empty()) {
+        return TValue::integer(str_arg(vm, p.self, "count")->length + 1);
+    }
+    int64_t     n   = 0;
+    std::size_t pos = 0;
+    while ((pos = s.find(sub, pos)) != std::string::npos) {
+        n++;
+        pos += sub.size();
+    }
+    return TValue::integer(n);
+}
+
+// case mapping for ascii, latin-1, greek and cyrillic
+static uint32_t to_upper(uint32_t c) {
+    if (c < 0x80) {
+        return uint32_t(std::toupper(int(c)));
+    }
+    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F)) {
+        return c - 0x20;
+    }
+    if (c >= 0x450 && c <= 0x45F) {
+        return c - 0x50;
+    }
+    return c;
+}
+
+static uint32_t to_lower(uint32_t c) {
+    if (c < 0x80) {
+        return uint32_t(std::tolower(int(c)));
+    }
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F)) {
+        return c + 0x20;
+    }
+    if (c >= 0x400 && c <= 0x40F) {
+        return c + 0x50;
+    }
+    return c;
+}
+
+static TValue map_chars(VM& vm, TValue bound, CallArgs const& args, const char* name, uint32_t (*fn)(uint32_t)) {
+    Params      p(vm, bound, args, name);
+    String*     self = str_arg(vm, p.self, name);
+    std::string out;
+    out.reserve(self->data.size());
+    for (auto c: utf8_chars(self->data)) {
+        out += utf8_encode(fn(utf8_decode(c)));
+    }
+    return vm.str(out);
+}
+
+METHOD(str_upper) { return map_chars(vm, bound, args, "upper", to_upper); }
+METHOD(str_lower) { return map_chars(vm, bound, args, "lower", to_lower); }
+
+METHOD(str_capitalize) {
+    Params      p(vm, bound, args, "capitalize");
+    std::string s = str_arg(vm, p.self, "capitalize")->data;
+    for (std::size_t i = 0; i < s.size(); i++) {
+        s[i] = char(i == 0 ? std::toupper(s[i]) : std::tolower(s[i]));
+    }
+    return vm.str(s);
+}
+
+METHOD(str_title) {
+    Params      p(vm, bound, args, "title");
+    std::string s     = str_arg(vm, p.self, "title")->data;
+    bool        start = true;
+    for (char& c: s) {
+        if (std::isalpha((unsigned char)c)) {
+            c     = char(start ? std::toupper(c) : std::tolower(c));
+            start = false;
+        } else {
+            start = true;
+        }
+    }
+    return vm.str(s);
+}
+
+static TValue char_class(VM& vm, TValue bound, CallArgs const& args, const char* name, int (*fn)(int)) {
+    Params             p(vm, bound, args, name);
+    std::string const& s = str_arg(vm, p.self, name)->data;
+    if (s.empty()) {
+        return TValue::boolean(false);
+    }
+    for (char c: s) {
+        if (!fn((unsigned char)c)) {
+            return TValue::boolean(false);
+        }
+    }
+    return TValue::boolean(true);
+}
+
+METHOD(str_isdigit) { return char_class(vm, bound, args, "isdigit", ::isdigit); }
+METHOD(str_isalpha) { return char_class(vm, bound, args, "isalpha", ::isalpha); }
+METHOD(str_isalnum) { return char_class(vm, bound, args, "isalnum", ::isalnum); }
+METHOD(str_isspace) { return char_class(vm, bound, args, "isspace", ::isspace); }
+
+METHOD(str_isupper) {
+    Params             p(vm, bound, args, "isupper");
+    std::string const& s     = str_arg(vm, p.self, "isupper")->data;
+    bool               cased = false;
+    for (char c: s) {
+        if (std::islower((unsigned char)c)) {
+            return TValue::boolean(false);
+        }
+        cased |= std::isupper((unsigned char)c) != 0;
+    }
+    return TValue::boolean(cased);
+}
+
+METHOD(str_islower) {
+    Params             p(vm, bound, args, "islower");
+    std::string const& s     = str_arg(vm, p.self, "islower")->data;
+    bool               cased = false;
+    for (char c: s) {
+        if (std::isupper((unsigned char)c)) {
+            return TValue::boolean(false);
+        }
+        cased |= std::islower((unsigned char)c) != 0;
+    }
+    return TValue::boolean(cased);
+}
+
+METHOD(str_format_method) {
+    Params p(vm, bound, args, "format");
+    // positional arguments start after self when unbound
+    int first = bound.is_undef() ? 1 : 0;
+    return vm.str(str_format(vm, str_arg(vm, p.self, "format")->data, args, first));
+}
+
+METHOD(str_partition) {
+    Params             p(vm, bound, args, "partition");
+    std::string const& s   = str_arg(vm, p.self, "partition")->data;
+    std::string const& sep = str_arg(vm, p[0], "partition")->data;
+    std::size_t        pos = s.find(sep);
+    if (pos == std::string::npos) {
+        return obj(vm.new_tuple({p.self, vm.str(""), vm.str("")}));
+    }
+    return obj(vm.new_tuple({vm.str(s.substr(0, pos)), p[0], vm.str(s.substr(pos + sep.size()))}));
+}
+
+static TValue justify(VM& vm, TValue bound, CallArgs const& args, char align, const char* name) {
+    Params      p(vm, bound, args, name);
+    String*     s = str_arg(vm, p.self, name);
+    FormatSpec  spec;
+    spec.width = int(p[0].as_int());
+    spec.align = align;
+    if (p.size() > 1) {
+        spec.fill = str_arg(vm, p[1], name)->data[0];
+    }
+    return vm.str(pad(spec, "", s->data, align));
+}
+
+METHOD(str_center) { return justify(vm, bound, args, '^', "center"); }
+METHOD(str_ljust) { return justify(vm, bound, args, '<', "ljust"); }
+METHOD(str_rjust) { return justify(vm, bound, args, '>', "rjust"); }
+
+METHOD(str_zfill) {
+    Params      p(vm, bound, args, "zfill");
+    std::string s     = str_arg(vm, p.self, "zfill")->data;
+    int64_t     width = p[0].as_int();
+    if (int64_t(s.size()) >= width) {
+        return p.self;
+    }
+    std::string sign;
+    if (!s.empty() && (s[0] == '-' || s[0] == '+')) {
+        sign = s.substr(0, 1);
+        s    = s.substr(1);
+    }
+    return vm.str(sign + std::string(std::size_t(width) - s.size() - sign.size(), '0') + s);
+}
+
+METHOD(str_encode) {
+    Params p(vm, bound, args, "encode");
+    return p.self;
+}
+
+// list
+METHOD(list_append) {
+    Params p(vm, bound, args, "append");
+    p.count(1, 1);
+    p.self.as<List>()->items.push_back(p[0]);
+    return TValue::none();
+}
+
+METHOD(list_extend) {
+    Params p(vm, bound, args, "extend");
+    p.count(1, 1);
+    std::vector<TValue> items = vm.to_vector(p[0]);
+    auto&               dest  = p.self.as<List>()->items;
+    dest.insert(dest.end(), items.begin(), items.end());
+    return TValue::none();
+}
+
+METHOD(list_pop) {
+    Params p(vm, bound, args, "pop");
+    p.count(0, 1);
+    auto& items = p.self.as<List>()->items;
+    if (items.empty()) {
+        vm.raise(vm.b.IndexError, "pop from empty list");
+    }
+    int64_t i = p.size() > 0 ? p[0].as_int() : int64_t(items.size()) - 1;
+    if (i < 0) {
+        i += int64_t(items.size());
+    }
+    if (i < 0 || i >= int64_t(items.size())) {
+        vm.raise(vm.b.IndexError, "pop index out of range");
+    }
+    TValue v = items[std::size_t(i)];
+    items.erase(items.begin() + i);
+    return v;
+}
+
+METHOD(list_insert) {
+    Params p(vm, bound, args, "insert");
+    p.count(2, 2);
+    auto&   items = p.self.as<List>()->items;
+    int64_t n     = int64_t(items.size());
+    int64_t i     = p[0].as_int();
+    if (i < 0) {
+        i = std::max<int64_t>(0, i + n);
+    }
+    i = std::min(i, n);
+    items.insert(items.begin() + i, p[1]);
+    return TValue::none();
+}
+
+METHOD(list_remove) {
+    Params p(vm, bound, args, "remove");
+    p.count(1, 1);
+    auto& items = p.self.as<List>()->items;
+    for (std::size_t i = 0; i < items.size(); i++) {
+        if (vm.equal(items[i], p[0])) {
+            items.erase(items.begin() + long(i));
+            return TValue::none();
+        }
+    }
+    vm.raise(vm.b.ValueError, "list.remove(x): x not in list");
+}
+
+static TValue sequence_index(VM& vm, std::vector<TValue> const& items, TValue v, const char* what) {
+    for (std::size_t i = 0; i < items.size(); i++) {
+        if (vm.equal(items[i], v)) {
+            return TValue::integer(int64_t(i));
+        }
+    }
+    vm.raise(vm.b.ValueError, std::string(what));
+}
+
+static TValue sequence_count(VM& vm, std::vector<TValue> const& items, TValue v) {
+    int64_t n = 0;
+    for (TValue const& item: items) {
+        n += vm.equal(item, v);
+    }
+    return TValue::integer(n);
+}
+
+METHOD(list_index) {
+    Params p(vm, bound, args, "index");
+    return sequence_index(vm, p.self.as<List>()->items, p[0], (vm.repr(p[0]) + " is not in list").c_str());
+}
+
+METHOD(list_count) {
+    Params p(vm, bound, args, "count");
+    return sequence_count(vm, p.self.as<List>()->items, p[0]);
+}
+
+METHOD(list_sort) {
+    Params        p(vm, bound, args, "sort");
+    TValue const* key     = p.kw("key");
+    TValue const* reverse = p.kw("reverse");
+    // sort a copy: the comparison may call script code that observes the list
+    std::vector<TValue> items = p.self.as<List>()->items;
+    sort_values(vm, items, key ? *key : TValue::none(), reverse && vm.truthy(*reverse));
+    p.self.as<List>()->items = std::move(items);
+    return TValue::none();
+}
+
+METHOD(list_reverse) {
+    Params p(vm, bound, args, "reverse");
+    auto&  items = p.self.as<List>()->items;
+    std::reverse(items.begin(), items.end());
+    return TValue::none();
+}
+
+METHOD(list_copy) {
+    Params p(vm, bound, args, "copy");
+    return obj(vm.new_list(p.self.as<List>()->items));
+}
+
+METHOD(list_clear) {
+    Params p(vm, bound, args, "clear");
+    p.self.as<List>()->items.clear();
+    return TValue::none();
+}
+
+// tuple
+METHOD(tuple_index) {
+    Params p(vm, bound, args, "index");
+    return sequence_index(vm, p.self.as<Tuple>()->items, p[0], "tuple.index(x): x not in tuple");
+}
+
+METHOD(tuple_count) {
+    Params p(vm, bound, args, "count");
+    return sequence_count(vm, p.self.as<Tuple>()->items, p[0]);
+}
+
+// dict
+static Dict* dict_self(VM& vm, Params& p) {
+    if (!p.self.is<Dict>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + p.name + "' requires a 'dict' object");
+    }
+    return p.self.as<Dict>();
+}
+
+METHOD(dict_get) {
+    Params p(vm, bound, args, "get");
+    p.count(1, 2);
+    if (TValue* v = dict_self(vm, p)->table.find(p[0])) {
+        return *v;
+    }
+    return p.get(1);
+}
+
+static TValue dict_view(VM& vm, TValue bound, CallArgs const& args, int mode, const char* name) {
+    Params              p(vm, bound, args, name);
+    Dict*               d = dict_self(vm, p);
+    std::vector<TValue> out;
+    out.reserve(d->table.size());
+    for (auto& e: d->table.entries) {
+        if (!e.alive) {
+            continue;
+        }
+        switch (mode) {
+        case 0: out.push_back(e.key); break;
+        case 1: out.push_back(e.value); break;
+        default: out.push_back(obj(vm.new_tuple({e.key, e.value})));
+        }
+    }
+    return obj(vm.new_list(std::move(out)));
+}
+
+METHOD(dict_keys) { return dict_view(vm, bound, args, 0, "keys"); }
+METHOD(dict_values) { return dict_view(vm, bound, args, 1, "values"); }
+METHOD(dict_items) { return dict_view(vm, bound, args, 2, "items"); }
+
+METHOD(dict_pop) {
+    Params p(vm, bound, args, "pop");
+    p.count(1, 2);
+    Dict* d = dict_self(vm, p);
+    if (TValue* v = d->table.find(p[0])) {
+        TValue value = *v;
+        d->table.erase(p[0]);
+        return value;
+    }
+    if (p.size() == 2) {
+        return p[1];
+    }
+    vm.raise_value(key_error(vm, p[0]));
+}
+
+METHOD(dict_popitem) {
+    Params p(vm, bound, args, "popitem");
+    Dict*  d = dict_self(vm, p);
+    for (auto it = d->table.entries.rbegin(); it != d->table.entries.rend(); ++it) {
+        if (it->alive) {
+            TValue key   = it->key;
+            TValue value = it->value;
+            d->table.erase(key);
+            return obj(vm.new_tuple({key, value}));
+        }
+    }
+    vm.raise(vm.b.KeyError, "popitem(): dictionary is empty");
+}
+
+METHOD(dict_setdefault) {
+    Params p(vm, bound, args, "setdefault");
+    p.count(1, 2);
+    Dict* d = dict_self(vm, p);
+    if (TValue* v = d->table.find(p[0])) {
+        return *v;
+    }
+    d->table.set(p[0], p.get(1));
+    return p.get(1);
+}
+
+METHOD(dict_update) {
+    Params p(vm, bound, args, "update");
+    Dict*  d = dict_self(vm, p);
+    if (p.size() > 0) {
+        dict_update(vm, d, p[0]);
+    }
+    for (int i = 0; i < args.nkw; i++) {
+        d->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+    }
+    return TValue::none();
+}
+
+METHOD(dict_copy) {
+    Params p(vm, bound, args, "copy");
+    Dict*  d = vm.new_dict();
+    dict_update(vm, d, p.self);
+    return obj(d);
+}
+
+METHOD(dict_clear) {
+    Params p(vm, bound, args, "clear");
+    dict_self(vm, p)->table.clear();
+    return TValue::none();
+}
+
+static TValue dict_fromkeys(VM& vm, TValue bound, CallArgs const& args) {
+    // called on the class: dict.fromkeys(keys, value)
+    Fn    a(vm, args, "fromkeys");
+    Dict* d = vm.new_dict();
+    for (TValue const& k: vm.to_vector(a[0])) {
+        d->table.set(k, a.get(1));
+    }
+    return obj(d);
+}
+
+// set
+static Set* set_self(VM& vm, Params& p) {
+    if (!p.self.is<Set>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + p.name + "' requires a 'set' object");
+    }
+    return p.self.as<Set>();
+}
+
+METHOD(set_add) {
+    Params p(vm, bound, args, "add");
+    p.count(1, 1);
+    set_self(vm, p)->table.set(p[0], TValue::none());
+    return TValue::none();
+}
+
+METHOD(set_remove) {
+    Params p(vm, bound, args, "remove");
+    p.count(1, 1);
+    if (!set_self(vm, p)->table.erase(p[0])) {
+        vm.raise_value(key_error(vm, p[0]));
+    }
+    return TValue::none();
+}
+
+METHOD(set_discard) {
+    Params p(vm, bound, args, "discard");
+    p.count(1, 1);
+    set_self(vm, p)->table.erase(p[0]);
+    return TValue::none();
+}
+
+METHOD(set_pop) {
+    Params p(vm, bound, args, "pop");
+    Set*   s = set_self(vm, p);
+    for (auto& e: s->table.entries) {
+        if (e.alive) {
+            TValue key = e.key;
+            s->table.erase(key);
+            return key;
+        }
+    }
+    vm.raise(vm.b.KeyError, "pop from an empty set");
+}
+
+METHOD(set_clear) {
+    Params p(vm, bound, args, "clear");
+    set_self(vm, p)->table.clear();
+    return TValue::none();
+}
+
+METHOD(set_copy) {
+    Params p(vm, bound, args, "copy");
+    Set*   s = vm.new_set();
+    s->table = set_self(vm, p)->table;
+    return obj(s);
+}
+
+METHOD(set_update) {
+    Params p(vm, bound, args, "update");
+    Set*   s = set_self(vm, p);
+    for (int i = 0; i < p.size(); i++) {
+        for (TValue const& v: vm.to_vector(p[i])) {
+            s->table.set(v, TValue::none());
+        }
+    }
+    return TValue::none();
+}
+
+static TValue set_binop(VM& vm, TValue bound, CallArgs const& args, OpCode op, const char* name) {
+    Params p(vm, bound, args, name);
+    TValue result = obj(vm.new_set());
+    result.as<Set>()->table = set_self(vm, p)->table;
+    for (int i = 0; i < p.size(); i++) {
+        Set* other = vm.new_set();
+        for (TValue const& v: vm.to_vector(p[i])) {
+            other->table.set(v, TValue::none());
+        }
+        result = vm.binop(op, result, obj(other));
+    }
+    return result;
+}
+
+METHOD(set_union) { return set_binop(vm, bound, args, OpCode::BOR, "union"); }
+METHOD(set_intersection) { return set_binop(vm, bound, args, OpCode::BAND, "intersection"); }
+METHOD(set_difference) { return set_binop(vm, bound, args, OpCode::SUB, "difference"); }
+METHOD(set_symmetric_difference) { return set_binop(vm, bound, args, OpCode::BXOR, "symmetric_difference"); }
+
+static TValue to_set(VM& vm, TValue v) {
+    if (v.is<Set>()) {
+        return v;
+    }
+    Set* s = vm.new_set();
+    for (TValue const& item: vm.to_vector(v)) {
+        s->table.set(item, TValue::none());
+    }
+    return obj(s);
+}
+
+METHOD(set_issubset) {
+    Params p(vm, bound, args, "issubset");
+    return vm.compare(OpCode::LE, obj(set_self(vm, p)), to_set(vm, p[0]));
+}
+
+METHOD(set_issuperset) {
+    Params p(vm, bound, args, "issuperset");
+    return vm.compare(OpCode::GE, obj(set_self(vm, p)), to_set(vm, p[0]));
+}
+
+METHOD(set_isdisjoint) {
+    Params p(vm, bound, args, "isdisjoint");
+    Set*   s     = set_self(vm, p);
+    TValue other = to_set(vm, p[0]);
+    for (auto& e: s->table.entries) {
+        if (e.alive && other.as<Set>()->table.find(e.key)) {
+            return TValue::boolean(false);
+        }
+    }
+    return TValue::boolean(true);
+}
+
+// int / float
+METHOD(int_bit_length) {
+    Params   p(vm, bound, args, "bit_length");
+    uint64_t v = uint64_t(std::llabs(p.self.as_int()));
+    int64_t  n = 0;
+    while (v) {
+        n++;
+        v >>= 1;
+    }
+    return TValue::integer(n);
+}
+
+METHOD(float_is_integer) {
+    Params p(vm, bound, args, "is_integer");
+    double v = p.self.as_float();
+    return TValue::boolean(std::isfinite(v) && std::floor(v) == v);
+}
+
+// generator
+METHOD(generator_send) {
+    Params p(vm, bound, args, "send");
+    p.count(1, 1);
+    Generator* gen = p.self.as<Generator>();
+    TValue     out;
+    if (!vm.resume(gen, p[0], out)) {
+        TValue exc = vm.make_exception(vm.b.StopIteration, "");
+        exc.as<Instance>()->attrs.set(obj(vm.names.value), gen->retval);
+        vm.raise_value(exc);
+    }
+    return out;
+}
+
+METHOD(generator_next) {
+    Params p(vm, bound, args, "__next__");
+    TValue out;
+    if (!vm.next(p.self, out)) {
+        vm.raise(vm.b.StopIteration, "");
+    }
+    return out;
+}
+
+METHOD(generator_close) {
+    Params p(vm, bound, args, "close");
+    if (p.self.is<Generator>()) {
+        p.self.as<Generator>()->finished = true;
+    }
+    return TValue::none();
+}
+
+METHOD(iter_self) {
+    Params p(vm, bound, args, "__iter__");
+    return p.self;
+}
+
+// property
+static TValue property_with(VM& vm, TValue bound, CallArgs const& args, int which, const char* name) {
+    Params    p(vm, bound, args, name);
+    Property* src  = p.self.as<Property>();
+    Property* copy = vm.alloc<Property>();
+    copy->fget     = which == 0 ? p[0] : src->fget;
+    copy->fset     = which == 1 ? p[0] : src->fset;
+    copy->fdel     = which == 2 ? p[0] : src->fdel;
+    return obj(copy);
+}
+
+METHOD(property_getter) { return property_with(vm, bound, args, 0, "getter"); }
+METHOD(property_setter) { return property_with(vm, bound, args, 1, "setter"); }
+METHOD(property_deleter) { return property_with(vm, bound, args, 2, "deleter"); }
+
+#undef METHOD
+
+// =============================================================================
+// math module
+// =============================================================================
+
+#define MATH1(name, expr)                                                     \
+    static TValue math_##name(VM& vm, TValue, CallArgs const& args) {         \
+        Fn a(vm, args, #name);                                                \
+        a.count(1, 1);                                                        \
+        double x = float_arg(vm, a[0], #name);                                \
+        return expr;                                                          \
+    }
+
+MATH1(sqrt, (x < 0 ? (vm.raise(vm.b.ValueError, "math domain error"), TValue()) : TValue::number(std::sqrt(x))))
+MATH1(exp, TValue::number(std::exp(x)))
+MATH1(sin, TValue::number(std::sin(x)))
+MATH1(cos, TValue::number(std::cos(x)))
+MATH1(tan, TValue::number(std::tan(x)))
+MATH1(asin, TValue::number(std::asin(x)))
+MATH1(acos, TValue::number(std::acos(x)))
+MATH1(atan, TValue::number(std::atan(x)))
+MATH1(fabs, TValue::number(std::fabs(x)))
+MATH1(log2, (x <= 0 ? (vm.raise(vm.b.ValueError, "math domain error"), TValue()) : TValue::number(std::log2(x))))
+MATH1(log10, (x <= 0 ? (vm.raise(vm.b.ValueError, "math domain error"), TValue()) : TValue::number(std::log10(x))))
+MATH1(isnan, TValue::boolean(std::isnan(x)))
+MATH1(isinf, TValue::boolean(std::isinf(x)))
+MATH1(isfinite, TValue::boolean(std::isfinite(x)))
+MATH1(degrees, TValue::number(x * 180.0 / M_PI))
+MATH1(radians, TValue::number(x * M_PI / 180.0))
+#undef MATH1
+
+static TValue math_floor(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "floor");
+    a.count(1, 1);
+    if (a[0].is_integral()) {
+        return TValue::integer(a[0].as_int());
+    }
+    return TValue::integer(int64_t(std::floor(float_arg(vm, a[0], "floor"))));
+}
+
+static TValue math_ceil(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "ceil");
+    a.count(1, 1);
+    if (a[0].is_integral()) {
+        return TValue::integer(a[0].as_int());
+    }
+    return TValue::integer(int64_t(std::ceil(float_arg(vm, a[0], "ceil"))));
+}
+
+static TValue math_trunc(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "trunc");
+    a.count(1, 1);
+    return TValue::integer(int64_t(std::trunc(float_arg(vm, a[0], "trunc"))));
+}
+
+static TValue math_log(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "log");
+    a.count(1, 2);
+    double x = float_arg(vm, a[0], "log");
+    if (x <= 0) {
+        vm.raise(vm.b.ValueError, "math domain error");
+    }
+    if (a.size() == 2) {
+        return TValue::number(std::log(x) / std::log(float_arg(vm, a[1], "log")));
+    }
+    return TValue::number(std::log(x));
+}
+
+static TValue math_pow(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "pow");
+    a.count(2, 2);
+    return TValue::number(std::pow(float_arg(vm, a[0], "pow"), float_arg(vm, a[1], "pow")));
+}
+
+static TValue math_atan2(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "atan2");
+    a.count(2, 2);
+    return TValue::number(std::atan2(float_arg(vm, a[0], "atan2"), float_arg(vm, a[1], "atan2")));
+}
+
+static TValue math_hypot(VM& vm, TValue, CallArgs const& args) {
+    Fn     a(vm, args, "hypot");
+    double total = 0;
+    for (int i = 0; i < a.size(); i++) {
+        double x = float_arg(vm, a[i], "hypot");
+        total += x * x;
+    }
+    return TValue::number(std::sqrt(total));
+}
+
+static TValue math_gcd(VM& vm, TValue, CallArgs const& args) {
+    Fn      a(vm, args, "gcd");
+    int64_t g = 0;
+    for (int i = 0; i < a.size(); i++) {
+        g = std::gcd(g, int_arg(vm, a[i], "gcd"));
+    }
+    return TValue::integer(g);
+}
+
+static TValue math_factorial(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "factorial");
+    a.count(1, 1);
+    int64_t n = int_arg(vm, a[0], "factorial");
+    if (n < 0) {
+        vm.raise(vm.b.ValueError, "factorial() not defined for negative values");
+    }
+    int64_t r = 1;
+    for (int64_t i = 2; i <= n; i++) {
+        r *= i;
+    }
+    return TValue::integer(r);
+}
+
+static TValue math_isclose(VM& vm, TValue, CallArgs const& args) {
+    Fn     a(vm, args, "isclose");
+    double x       = float_arg(vm, a[0], "isclose");
+    double y       = float_arg(vm, a[1], "isclose");
+    double rel_tol = a.kw("rel_tol") ? a.kw("rel_tol")->as_float() : 1e-9;
+    double abs_tol = a.kw("abs_tol") ? a.kw("abs_tol")->as_float() : 0.0;
+    if (x == y) {
+        return TValue::boolean(true);
+    }
+    double diff = std::fabs(x - y);
+    return TValue::boolean(diff <= std::max(rel_tol * std::max(std::fabs(x), std::fabs(y)), abs_tol));
+}
+
+static TValue module_math(VM& vm, TValue, CallArgs const&) {
+    Module* mod = vm.new_module("math");
+    Dict*   g   = mod->globals;
+    vm.def(g, "sqrt", math_sqrt);
+    vm.def(g, "exp", math_exp);
+    vm.def(g, "sin", math_sin);
+    vm.def(g, "cos", math_cos);
+    vm.def(g, "tan", math_tan);
+    vm.def(g, "asin", math_asin);
+    vm.def(g, "acos", math_acos);
+    vm.def(g, "atan", math_atan);
+    vm.def(g, "atan2", math_atan2);
+    vm.def(g, "fabs", math_fabs);
+    vm.def(g, "log", math_log);
+    vm.def(g, "log2", math_log2);
+    vm.def(g, "log10", math_log10);
+    vm.def(g, "pow", math_pow);
+    vm.def(g, "floor", math_floor);
+    vm.def(g, "ceil", math_ceil);
+    vm.def(g, "trunc", math_trunc);
+    vm.def(g, "hypot", math_hypot);
+    vm.def(g, "gcd", math_gcd);
+    vm.def(g, "factorial", math_factorial);
+    vm.def(g, "isnan", math_isnan);
+    vm.def(g, "isinf", math_isinf);
+    vm.def(g, "isfinite", math_isfinite);
+    vm.def(g, "isclose", math_isclose);
+    vm.def(g, "degrees", math_degrees);
+    vm.def(g, "radians", math_radians);
+    g->table.set(vm.str("pi"), TValue::number(M_PI));
+    g->table.set(vm.str("e"), TValue::number(M_E));
+    g->table.set(vm.str("tau"), TValue::number(2 * M_PI));
+    g->table.set(vm.str("inf"), TValue::number(INFINITY));
+    g->table.set(vm.str("nan"), TValue::number(NAN));
+    return obj(mod);
+}
+
+// =============================================================================
+// Registration
+// =============================================================================
+
+void VM::init_builtins() {
+    auto type = [&](const char* name, NativeFn ctor, std::vector<Class*> bases = {}) {
+        Class* cls      = new_class(name, std::move(bases));
+        cls->ctor       = ctor;
+        cls->is_builtin = true;
+        builtins->table.set(str(name), obj(cls));
+        return cls;
+    };
+
+    b.object = type("object", nullptr);
+    b.object->mro = {b.object};
+    def(b.object, "__init__", object_init);
+
+    b.type         = type("type", ctor_type);
+    b.integer      = type("int", ctor_int);
+    b.boolean      = type("bool", ctor_bool, {b.integer});
+    b.floating     = type("float", ctor_float);
+    b.str          = type("str", ctor_str);
+    b.list         = type("list", ctor_list);
+    b.tuple        = type("tuple", ctor_tuple);
+    b.dict         = type("dict", ctor_dict);
+    b.set          = type("set", ctor_set);
+    b.range        = type("range", ctor_range);
+    b.slice        = type("slice", ctor_slice);
+    b.property     = type("property", ctor_property);
+    b.staticmethod = type("staticmethod", ctor_staticmethod);
+    b.classmethod  = type("classmethod", ctor_classmethod);
+    b.super        = type("super", ctor_super);
+    builtins->table.set(str("frozenset"), obj(b.set));
+
+    auto internal = [&](const char* name) {
+        Class* cls      = new_class(name, {});
+        cls->is_builtin = true;
+        return cls;
+    };
+    b.none      = internal("NoneType");
+    b.function  = internal("function");
+    b.native    = internal("builtin_function_or_method");
+    b.method    = internal("method");
+    b.generator = internal("generator");
+    b.iterator  = internal("iterator");
+    b.module    = internal("module");
+    b.code      = internal("code");
+    b.cell      = internal("cell");
+
+    // Exceptions
+    auto exception = [&](const char* name, Class* base) {
+        Class* cls = new_class(name, base ? std::vector<Class*>{base} : std::vector<Class*>{});
+        builtins->table.set(str(name), obj(cls));
+        return cls;
+    };
+    b.BaseException = exception("BaseException", nullptr);
+    def(b.BaseException, "__init__", exception_init);
+
+    b.Exception           = exception("Exception", b.BaseException);
+    b.GeneratorExit       = exception("GeneratorExit", b.BaseException);
+    exception("KeyboardInterrupt", b.BaseException);
+    exception("SystemExit", b.BaseException);
+    b.ArithmeticError     = exception("ArithmeticError", b.Exception);
+    b.ZeroDivisionError   = exception("ZeroDivisionError", b.ArithmeticError);
+    b.OverflowError       = exception("OverflowError", b.ArithmeticError);
+    b.AssertionError      = exception("AssertionError", b.Exception);
+    b.AttributeError      = exception("AttributeError", b.Exception);
+    b.ImportError         = exception("ImportError", b.Exception);
+    b.ModuleNotFoundError = exception("ModuleNotFoundError", b.ImportError);
+    b.LookupError         = exception("LookupError", b.Exception);
+    b.IndexError          = exception("IndexError", b.LookupError);
+    b.KeyError            = exception("KeyError", b.LookupError);
+    b.NameError           = exception("NameError", b.Exception);
+    b.UnboundLocalError   = exception("UnboundLocalError", b.NameError);
+    b.RuntimeError        = exception("RuntimeError", b.Exception);
+    b.NotImplementedError = exception("NotImplementedError", b.RuntimeError);
+    b.RecursionError      = exception("RecursionError", b.RuntimeError);
+    b.StopIteration       = exception("StopIteration", b.Exception);
+    b.TypeError           = exception("TypeError", b.Exception);
+    b.ValueError          = exception("ValueError", b.Exception);
+    exception("OSError", b.Exception);
+    exception("UnicodeError", b.ValueError);
+
+    // Functions
+    def("print", fn_print);
+    def("len", fn_len);
+    def("repr", fn_repr);
+    def("ascii", fn_ascii);
+    def("isinstance", fn_isinstance);
+    def("issubclass", fn_issubclass);
+    def("hasattr", fn_hasattr);
+    def("getattr", fn_getattr);
+    def("setattr", fn_setattr);
+    def("delattr", fn_delattr);
+    def("getitem", fn_getitem);
+    def("setitem", fn_setitem);
+    def("delitem", fn_delitem);
+    def("iter", fn_iter);
+    def("next", fn_next);
+    def("abs", fn_abs);
+    def("min", fn_min);
+    def("max", fn_max);
+    def("sum", fn_sum);
+    def("any", fn_any);
+    def("all", fn_all);
+    def("enumerate", fn_enumerate);
+    def("zip", fn_zip);
+    def("map", fn_map);
+    def("filter", fn_filter);
+    def("sorted", fn_sorted);
+    def("reversed", fn_reversed);
+    def("round", fn_round);
+    def("divmod", fn_divmod);
+    def("pow", fn_pow);
+    def("hash", fn_hash);
+    def("id", fn_id);
+    def("chr", fn_chr);
+    def("ord", fn_ord);
+    def("hex", fn_hex);
+    def("oct", fn_oct);
+    def("bin", fn_bin);
+    def("format", fn_format);
+    def("callable", fn_callable);
+    def("vars", fn_vars);
+
+    def("__builtin_unpack", fn_unpack);
+    def("__builtin_unpack_ex", fn_unpack_ex);
+    def("__builtin_is_sequence", fn_is_sequence);
+    def("__builtin_is_mapping", fn_is_mapping);
+    def("__builtin_mapping_rest", fn_mapping_rest);
+
+    def("__native_module_math", module_math);
+
+    builtins->table.set(str("__name__"), str("builtins"));
+
+    // Methods
+    def(b.str, "join", str_join);
+    def(b.str, "split", str_split);
+    def(b.str, "rsplit", str_rsplit);
+    def(b.str, "splitlines", str_splitlines);
+    def(b.str, "strip", str_strip);
+    def(b.str, "lstrip", str_lstrip);
+    def(b.str, "rstrip", str_rstrip);
+    def(b.str, "replace", str_replace);
+    def(b.str, "startswith", str_startswith);
+    def(b.str, "endswith", str_endswith);
+    def(b.str, "find", str_find);
+    def(b.str, "rfind", str_rfind);
+    def(b.str, "index", str_index);
+    def(b.str, "count", str_count);
+    def(b.str, "upper", str_upper);
+    def(b.str, "lower", str_lower);
+    def(b.str, "capitalize", str_capitalize);
+    def(b.str, "title", str_title);
+    def(b.str, "isdigit", str_isdigit);
+    def(b.str, "isnumeric", str_isdigit);
+    def(b.str, "isdecimal", str_isdigit);
+    def(b.str, "isalpha", str_isalpha);
+    def(b.str, "isalnum", str_isalnum);
+    def(b.str, "isspace", str_isspace);
+    def(b.str, "isupper", str_isupper);
+    def(b.str, "islower", str_islower);
+    def(b.str, "format", str_format_method);
+    def(b.str, "partition", str_partition);
+    def(b.str, "center", str_center);
+    def(b.str, "ljust", str_ljust);
+    def(b.str, "rjust", str_rjust);
+    def(b.str, "zfill", str_zfill);
+    def(b.str, "encode", str_encode);
+
+    def(b.list, "append", list_append);
+    def(b.list, "extend", list_extend);
+    def(b.list, "pop", list_pop);
+    def(b.list, "insert", list_insert);
+    def(b.list, "remove", list_remove);
+    def(b.list, "index", list_index);
+    def(b.list, "count", list_count);
+    def(b.list, "sort", list_sort);
+    def(b.list, "reverse", list_reverse);
+    def(b.list, "copy", list_copy);
+    def(b.list, "clear", list_clear);
+
+    def(b.tuple, "index", tuple_index);
+    def(b.tuple, "count", tuple_count);
+
+    def(b.dict, "get", dict_get);
+    def(b.dict, "keys", dict_keys);
+    def(b.dict, "values", dict_values);
+    def(b.dict, "items", dict_items);
+    def(b.dict, "pop", dict_pop);
+    def(b.dict, "popitem", dict_popitem);
+    def(b.dict, "setdefault", dict_setdefault);
+    def(b.dict, "update", dict_update);
+    def(b.dict, "copy", dict_copy);
+    def(b.dict, "clear", dict_clear);
+    {
+        StaticMethod* fromkeys = alloc<StaticMethod>();
+        fromkeys->fn           = obj(new_native("fromkeys", dict_fromkeys));
+        b.dict->dict.set(str("fromkeys"), obj(fromkeys));
+    }
+
+    def(b.set, "add", set_add);
+    def(b.set, "remove", set_remove);
+    def(b.set, "discard", set_discard);
+    def(b.set, "pop", set_pop);
+    def(b.set, "clear", set_clear);
+    def(b.set, "copy", set_copy);
+    def(b.set, "update", set_update);
+    def(b.set, "union", set_union);
+    def(b.set, "intersection", set_intersection);
+    def(b.set, "difference", set_difference);
+    def(b.set, "symmetric_difference", set_symmetric_difference);
+    def(b.set, "issubset", set_issubset);
+    def(b.set, "issuperset", set_issuperset);
+    def(b.set, "isdisjoint", set_isdisjoint);
+
+    def(b.integer, "bit_length", int_bit_length);
+    def(b.floating, "is_integer", float_is_integer);
+
+    def(b.generator, "send", generator_send);
+    def(b.generator, "close", generator_close);
+    def(b.generator, "__next__", generator_next);
+    def(b.generator, "__iter__", iter_self);
+    def(b.iterator, "__next__", generator_next);
+    def(b.iterator, "__iter__", iter_self);
+
+    def(b.property, "getter", property_getter);
+    def(b.property, "setter", property_setter);
+    def(b.property, "deleter", property_deleter);
+}
+
+}  // namespace rvm
+}  // namespace lython

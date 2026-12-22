@@ -1,0 +1,36 @@
+#pragma once
+
+// Helpers shared by the object protocol and the builtins
+
+#include "rvm/value.h"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace lython {
+namespace rvm {
+
+struct VM;
+
+// utf-8
+int                           utf8_char_size(unsigned char c);
+std::vector<std::string_view> utf8_chars(std::string_view text);
+uint32_t                      utf8_decode(std::string_view c);
+std::string                   utf8_encode(uint32_t cp);
+
+// python's repr of floats and strings
+std::string float_repr(double d);
+std::string string_repr(std::string_view s);
+
+// resolve slice bounds for a sequence of `length` items
+void slice_indices(VM& vm, Slice* s, int64_t length, int64_t& start, int64_t& stop, int64_t& step);
+
+// "%d %s" % args
+std::string percent_format(VM& vm, std::string const& fmt, TValue args);
+
+// "{} {name}".format(*args, **kwargs)
+std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first);
+
+}  // namespace rvm
+}  // namespace lython

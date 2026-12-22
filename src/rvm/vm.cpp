@@ -1,0 +1,1726 @@
+#include "rvm/vm.h"
+#include "rvm/compiler.h"
+#include "rvm/object.h"
+
+#include "ast/nodes.h"
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
+#include "lowering/SSA.h"
+#include "parser/parser.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <iostream>
+#include <sstream>
+
+namespace lython {
+namespace rvm {
+
+VM*& current_vm() {
+    static thread_local VM* vm = nullptr;
+    return vm;
+}
+
+namespace {
+// make `vm` the current vm for the duration of a public entry point
+struct ActiveVM {
+    ActiveVM(VM* vm): previous(current_vm()) { current_vm() = vm; }
+    ~ActiveVM() { current_vm() = previous; }
+    VM* previous;
+};
+}  // namespace
+
+// =============================================================================
+// Opcodes
+// =============================================================================
+
+const char* opcode_name(OpCode op) {
+    static const char* names[] = {
+#define X(name, _) #name,
+        RVM_OPCODES(X)
+#undef X
+    };
+    return int(op) < int(OpCode::Count) ? names[int(op)] : "?";
+}
+
+OpMode opcode_mode(OpCode op) {
+    static const OpMode modes[] = {
+#define X(_, mode) OpMode::mode,
+        RVM_OPCODES(X)
+#undef X
+    };
+    return int(op) < int(OpCode::Count) ? modes[int(op)] : OpMode::ABC;
+}
+
+// =============================================================================
+// Life cycle
+// =============================================================================
+
+VM::VM() {
+    ActiveVM active(this);
+    out = &std::cout;
+
+#define X(name) names.name = intern(#name);
+    RVM_NAMES(X)
+#undef X
+
+    builtins = new_dict();
+    modules  = new_dict();
+    init_builtins();
+}
+
+VM::~VM() {
+    ActiveVM active(this);
+
+    for (Frame* frame: frames) {
+        if (frame->generator == nullptr) {
+            delete frame;
+        }
+    }
+    for (Frame* frame: frame_pool) {
+        delete frame;
+    }
+
+    GCObject* obj = gc_objects;
+    while (obj != nullptr) {
+        GCObject* next = obj->gcnext;
+        delete obj;
+        obj = next;
+    }
+}
+
+// =============================================================================
+// Allocation
+// =============================================================================
+
+String* VM::intern(std::string_view text) {
+    auto it = strings.find(text);
+    if (it != strings.end()) {
+        return it->second;
+    }
+
+    String* s = alloc<String>();
+    s->data   = std::string(text);
+    s->hash   = std::hash<std::string_view>()(s->data);
+
+    int64_t length = 0;
+    bool    ascii  = true;
+    for (unsigned char c: s->data) {
+        if (c >= 0x80) {
+            ascii = false;
+        }
+        // count every byte that is not a continuation byte
+        if ((c & 0xC0) != 0x80) {
+            length += 1;
+        }
+    }
+    s->length = length;
+    s->ascii  = ascii;
+
+    strings.emplace(std::string_view(s->data), s);
+    return s;
+}
+
+List* VM::new_list(std::vector<TValue> items) {
+    List* list  = alloc<List>();
+    list->items = std::move(items);
+    return list;
+}
+
+Tuple* VM::new_tuple(std::vector<TValue> items) {
+    Tuple* tuple = alloc<Tuple>();
+    tuple->items = std::move(items);
+    return tuple;
+}
+
+Dict* VM::new_dict() { return alloc<Dict>(); }
+Set*  VM::new_set() { return alloc<Set>(); }
+
+Native* VM::new_native(std::string const& name, NativeFn fn, TValue self) {
+    Native* native = alloc<Native>();
+    native->name   = name;
+    native->fn     = fn;
+    native->self   = self;
+    return native;
+}
+
+Class* VM::new_class(std::string const& name, std::vector<Class*> bases) {
+    Class* cls = alloc<Class>();
+    cls->name  = name;
+    if (bases.empty() && b.object != nullptr) {
+        bases.push_back(b.object);
+    }
+    cls->bases = std::move(bases);
+    build_mro(cls);
+    return cls;
+}
+
+Module* VM::new_module(std::string const& name) {
+    Module* mod  = alloc<Module>();
+    mod->name    = name;
+    mod->globals = new_dict();
+    mod->globals->table.set(TValue::object(names.__name__), str(name));
+    return mod;
+}
+
+Closure* VM::new_closure(Proto* proto, Dict* globals) {
+    Closure* cl = alloc<Closure>();
+    cl->proto   = proto;
+    cl->globals = globals;
+    cl->upvals.resize(proto->upvals.size(), nullptr);
+    return cl;
+}
+
+// C3 linearization
+void VM::build_mro(Class* cls) {
+    std::vector<std::vector<Class*>> seqs;
+    for (Class* base: cls->bases) {
+        seqs.push_back(base->mro);
+    }
+    seqs.push_back(cls->bases);
+
+    std::vector<Class*> mro = {cls};
+    for (;;) {
+        seqs.erase(std::remove_if(seqs.begin(), seqs.end(), [](auto& s) { return s.empty(); }), seqs.end());
+        if (seqs.empty()) {
+            break;
+        }
+
+        Class* candidate = nullptr;
+        for (auto& seq: seqs) {
+            Class* head    = seq.front();
+            bool   in_tail = false;
+            for (auto& other: seqs) {
+                if (std::find(other.begin() + 1, other.end(), head) != other.end()) {
+                    in_tail = true;
+                    break;
+                }
+            }
+            if (!in_tail) {
+                candidate = head;
+                break;
+            }
+        }
+
+        if (candidate == nullptr) {
+            raise(b.TypeError, "Cannot create a consistent method resolution order (MRO)");
+        }
+
+        mro.push_back(candidate);
+        for (auto& seq: seqs) {
+            if (!seq.empty() && seq.front() == candidate) {
+                seq.erase(seq.begin());
+            }
+        }
+    }
+    cls->mro = std::move(mro);
+}
+
+void VM::def(Class* cls, const char* name, NativeFn fn) {
+    cls->dict.set(str(name), TValue::object(new_native(name, fn)));
+}
+
+void VM::def(Dict* dict, const char* name, NativeFn fn) {
+    dict->table.set(str(name), TValue::object(new_native(name, fn)));
+}
+
+// =============================================================================
+// Frames
+// =============================================================================
+
+Frame* VM::new_frame(Closure* cl) {
+    Frame* frame = nullptr;
+    if (!frame_pool.empty()) {
+        frame = frame_pool.back();
+        frame_pool.pop_back();
+    } else {
+        frame = new Frame();
+    }
+
+    frame->closure = cl;
+    frame->proto   = cl->proto;
+    frame->regs.assign(std::size_t(cl->proto->maxstack), TValue::none());
+    frame->pc = 0;
+    frame->handlers.clear();
+    frame->open_upvals = nullptr;
+    frame->ns          = nullptr;
+    frame->globals     = cl->globals;
+    frame->ret_reg     = -1;
+    frame->ctor_self   = TValue::undef();
+    frame->generator   = nullptr;
+    frame->yield_reg   = -1;
+    return frame;
+}
+
+void VM::free_frame(Frame* frame) {
+    if (frame_pool.size() < 256) {
+        frame->closure = nullptr;
+        frame->regs.clear();
+        frame_pool.push_back(frame);
+    } else {
+        delete frame;
+    }
+}
+
+void VM::push_frame(Frame* frame) {
+    if (int(frames.size()) >= max_depth) {
+        if (frame->generator == nullptr) {
+            free_frame(frame);
+        }
+        raise(b.RecursionError, "maximum recursion depth exceeded");
+    }
+    frames.push_back(frame);
+}
+
+void VM::pop_frame() {
+    Frame* frame = frames.back();
+    frames.pop_back();
+    close_upvals(frame, 0);
+    if (frame->generator == nullptr) {
+        free_frame(frame);
+    }
+}
+
+// open upvalues are sorted by decreasing register
+UpVal* VM::find_upval(Frame* frame, int reg) {
+    UpVal** cursor = &frame->open_upvals;
+    while (*cursor != nullptr && (*cursor)->reg >= reg) {
+        if ((*cursor)->reg == reg) {
+            return *cursor;
+        }
+        cursor = &(*cursor)->next_open;
+    }
+
+    UpVal* uv     = alloc<UpVal>();
+    uv->reg       = reg;
+    uv->v         = &frame->regs[std::size_t(reg)];
+    uv->next_open = *cursor;
+    *cursor       = uv;
+    return uv;
+}
+
+void VM::close_upvals(Frame* frame, int level) {
+    while (frame->open_upvals != nullptr && frame->open_upvals->reg >= level) {
+        UpVal* uv          = frame->open_upvals;
+        uv->closed         = *uv->v;
+        uv->v              = &uv->closed;
+        frame->open_upvals = uv->next_open;
+        uv->next_open      = nullptr;
+    }
+}
+
+// =============================================================================
+// Calls
+// =============================================================================
+
+void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
+    Proto*  p    = cl->proto;
+    TValue* regs = frame->regs.data();
+
+    // fast path: exact positional call
+    if (args.nkw == 0 && args.npos == p->nargs && !p->has_vararg && !p->has_kwarg && p->nkwonly == 0) {
+        for (int i = 0; i < args.npos; i++) {
+            regs[i] = args.pos[i];
+        }
+        return;
+    }
+
+    int nparams = p->nargs + p->nkwonly;
+    for (int i = 0; i < nparams; i++) {
+        regs[i] = TValue::undef();
+    }
+
+    // positional
+    int npos = std::min(args.npos, p->nargs);
+    for (int i = 0; i < npos; i++) {
+        regs[i] = args.pos[i];
+    }
+
+    if (args.npos > p->nargs) {
+        if (!p->has_vararg) {
+            raise(b.TypeError,
+                  p->name + "() takes " + std::to_string(p->nargs) + " positional argument" +
+                      (p->nargs == 1 ? "" : "s") + " but " + std::to_string(args.npos) +
+                      (args.npos == 1 ? " was" : " were") + " given");
+        }
+    }
+    if (p->has_vararg) {
+        std::vector<TValue> extra;
+        for (int i = p->nargs; i < args.npos; i++) {
+            extra.push_back(args.pos[i]);
+        }
+        regs[p->vararg_reg] = TValue::object(new_tuple(std::move(extra)));
+    }
+
+    Dict* kwargs = nullptr;
+    if (p->has_kwarg) {
+        kwargs              = new_dict();
+        regs[p->kwarg_reg] = TValue::object(kwargs);
+    }
+
+    // keywords
+    for (int k = 0; k < args.nkw; k++) {
+        String* name  = args.kwnames->items[std::size_t(k)].as<String>();
+        int     found = -1;
+        for (int i = p->nposonly; i < nparams; i++) {
+            if (p->params[std::size_t(i)] == name) {
+                found = i;
+                break;
+            }
+        }
+
+        if (found < 0) {
+            if (kwargs != nullptr) {
+                kwargs->table.set(TValue::object(name), args.kw[k]);
+                continue;
+            }
+            raise(b.TypeError, p->name + "() got an unexpected keyword argument '" + name->data + "'");
+        }
+        if (!regs[found].is_undef()) {
+            raise(b.TypeError, p->name + "() got multiple values for argument '" + name->data + "'");
+        }
+        regs[found] = args.kw[k];
+    }
+
+    // defaults
+    int ndefaults = int(cl->defaults.size());
+    for (int i = 0; i < p->nargs; i++) {
+        if (!regs[i].is_undef()) {
+            continue;
+        }
+        int d = i - (p->nargs - ndefaults);
+        if (d >= 0) {
+            regs[i] = cl->defaults[std::size_t(d)];
+            continue;
+        }
+        raise(b.TypeError,
+              p->name + "() missing required positional argument: '" + p->params[std::size_t(i)]->data + "'");
+    }
+    for (int i = p->nargs; i < nparams; i++) {
+        if (!regs[i].is_undef()) {
+            continue;
+        }
+        String* name = p->params[std::size_t(i)];
+        if (cl->kwdefaults != nullptr) {
+            if (TValue* v = cl->kwdefaults->table.find_str(name)) {
+                regs[i] = *v;
+                continue;
+            }
+        }
+        raise(b.TypeError, p->name + "() missing required keyword-only argument: '" + name->data + "'");
+    }
+}
+
+static std::vector<TValue> prepend(TValue self, CallArgs const& args) {
+    std::vector<TValue> values;
+    values.reserve(std::size_t(args.npos) + 1);
+    values.push_back(self);
+    values.insert(values.end(), args.pos, args.pos + args.npos);
+    return values;
+}
+
+Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& done) {
+    done = false;
+
+    if (fn.is<Closure>()) {
+        Closure* cl    = fn.as<Closure>();
+        Frame*   frame = new_frame(cl);
+        try {
+            bind_args(frame, cl, args);
+        } catch (...) {
+            free_frame(frame);
+            throw;
+        }
+
+        if (cl->proto->is_generator) {
+            Generator* gen = alloc<Generator>();
+            gen->frame.reset(frame);
+            frame->generator = gen;
+            result           = TValue::object(gen);
+            done             = true;
+            return nullptr;
+        }
+        if (cl->proto->is_class_body) {
+            frame->ns = new_dict();
+        }
+        return frame;
+    }
+
+    if (fn.is_obj()) {
+        switch (fn.o->kind) {
+        case ObjType::Native: {
+            Native* native = fn.as<Native>();
+            NoGC    guard(*this);
+            result = native->fn(*this, native->self, args);
+            done   = true;
+            return nullptr;
+        }
+
+        case ObjType::BoundMethod: {
+            BoundMethod*        method = fn.as<BoundMethod>();
+            std::vector<TValue> values = prepend(method->self, args);
+            CallArgs            bound  = args;
+            bound.pos                  = values.data();
+            bound.npos                 = int(values.size());
+            return prepare_call(method->func, bound, result, done);
+        }
+
+        case ObjType::Class: {
+            Class* cls = fn.as<Class>();
+
+            // builtin types (int, str, list...) have a native constructor
+            for (Class* c: cls->mro) {
+                if (c->ctor != nullptr) {
+                    NoGC guard(*this);
+                    result = c->ctor(*this, fn, args);
+                    done   = true;
+                    return nullptr;
+                }
+            }
+
+            TValue instance;
+            TValue* new_ = lookup(cls, names.__new__);
+            if (new_ != nullptr && !new_->is<Native>()) {
+                std::vector<TValue> values = prepend(fn, args);
+                CallArgs            a      = args;
+                a.pos                      = values.data();
+                a.npos                     = int(values.size());
+                TValue fnew                = new_->is<StaticMethod>() ? new_->as<StaticMethod>()->fn : *new_;
+                instance                   = call(fnew, a);
+                if (!isinstance(instance, cls)) {
+                    result = instance;
+                    done   = true;
+                    return nullptr;
+                }
+            } else {
+                Instance* inst = alloc<Instance>();
+                inst->cls      = cls;
+                instance       = TValue::object(inst);
+            }
+
+            TValue* init = lookup(cls, names.__init__);
+            if (init != nullptr && init == b.object->dict.find_str(names.__init__)) {
+                init = nullptr;  // object.__init__ does nothing
+            }
+            if (init != nullptr && init->is<Closure>()) {
+                std::vector<TValue> values = prepend(instance, args);
+                CallArgs            a      = args;
+                a.pos                      = values.data();
+                a.npos                     = int(values.size());
+                Frame* frame               = prepare_call(*init, a, result, done);
+                if (frame != nullptr) {
+                    frame->ctor_self = instance;
+                }
+                return frame;
+            }
+            if (init != nullptr) {
+                std::vector<TValue> values = prepend(instance, args);
+                CallArgs            a      = args;
+                a.pos                      = values.data();
+                a.npos                     = int(values.size());
+                call(*init, a);
+            }
+            result = instance;
+            done   = true;
+            return nullptr;
+        }
+
+        case ObjType::Instance: {
+            TValue method;
+            if (special(fn, names.__call__, method)) {
+                return prepare_call(method, args, result, done);
+            }
+            break;
+        }
+
+        case ObjType::StaticMethod: return prepare_call(fn.as<StaticMethod>()->fn, args, result, done);
+
+        default: break;
+        }
+    }
+
+    raise(b.TypeError, "'" + type_name(fn) + "' object is not callable");
+}
+
+TValue VM::call(TValue fn, CallArgs const& args) {
+    ActiveVM active(this);
+    NoGC     guard(*this);
+
+    TValue result;
+    bool   done  = false;
+    Frame* frame = prepare_call(fn, args, result, done);
+    if (done) {
+        return result;
+    }
+
+    frame->ret_reg = -1;
+    push_frame(frame);
+    return run(frames.size() - 1).value;
+}
+
+TValue VM::call(TValue fn, std::initializer_list<TValue> args) {
+    std::vector<TValue> values(args);
+    CallArgs            a;
+    a.pos  = values.data();
+    a.npos = int(values.size());
+    return call(fn, a);
+}
+
+bool VM::resume(Generator* gen, TValue sent, TValue& out) {
+    if (gen->finished) {
+        return false;
+    }
+    if (gen->running) {
+        raise(b.ValueError, "generator already executing");
+    }
+
+    Frame* frame = gen->frame.get();
+    if (!gen->started) {
+        if (!sent.is_none()) {
+            raise(b.TypeError, "can't send non-None value to a just-started generator");
+        }
+    } else if (frame->yield_reg >= 0) {
+        frame->regs[std::size_t(frame->yield_reg)] = sent;
+    }
+
+    gen->started   = true;
+    gen->running   = true;
+    frame->ret_reg = -1;
+    push_frame(frame);
+
+    Status status;
+    try {
+        status = run(frames.size() - 1);
+    } catch (...) {
+        gen->running  = false;
+        gen->finished = true;
+        throw;
+    }
+
+    gen->running = false;
+    if (status.yielded) {
+        out = status.value;
+        return true;
+    }
+
+    gen->finished = true;
+    gen->retval   = status.value;
+    return false;
+}
+
+// =============================================================================
+// Interpreter
+// =============================================================================
+
+std::string VM::traceback_entry(Frame* frame) {
+    Proto* p    = frame->proto;
+    int    pc   = std::max(frame->pc - 1, 0);
+    int    line = pc < int(p->lines.size()) ? p->lines[std::size_t(pc)] : -1;
+
+    std::string entry = "  File \"" + p->source + "\"";
+    if (line > 0) {
+        entry += ", line " + std::to_string(line);
+    }
+    return entry + ", in " + p->name;
+}
+
+static TValue exception_value(VM& vm, TValue exc) {
+    // `raise ValueError` instantiates the class
+    if (exc.is<Class>()) {
+        exc = vm.call(exc, {});
+    }
+    if (!(exc.is<Instance>() && vm.isinstance(exc, vm.b.BaseException))) {
+        vm.raise(vm.b.TypeError, "exceptions must derive from BaseException");
+    }
+    return exc;
+}
+
+VM::Status VM::run(std::size_t base) {
+    for (;;) {
+        Frame* frame = frames.back();
+        try {
+            // ----------------------------------------------------------------
+            // Dispatch loop
+            // ----------------------------------------------------------------
+            Proto*             p    = frame->proto;
+            Closure*           cl   = frame->closure;
+            Instruction const* code = p->code.data();
+            TValue*            R    = frame->regs.data();
+            TValue const*      K    = p->k.data();
+
+#define RVM_LOAD_FRAME()          \
+    frame = frames.back();        \
+    p     = frame->proto;         \
+    cl    = frame->closure;       \
+    code  = p->code.data();       \
+    R     = frame->regs.data();   \
+    K     = p->k.data();
+
+#define RVM_SAFEPOINT()                        \
+    if (gc_requested && nogc == 0) {           \
+        collect();                             \
+    }
+
+            for (;;) {
+                Instruction i = code[frame->pc++];
+                int         a = get_A(i);
+
+                if (trace) {
+                    std::cerr << p->name << ":" << (frame->pc - 1) << " " << opcode_name(get_op(i)) << " " << a
+                              << " " << get_B(i) << " " << get_C(i) << "\n";
+                }
+
+                switch (get_op(i)) {
+                case OpCode::MOVE: R[a] = R[get_B(i)]; break;
+                case OpCode::LOADK: R[a] = K[get_Bx(i)]; break;
+                case OpCode::LOADBOOL:
+                    R[a] = TValue::boolean(get_B(i) != 0);
+                    if (get_C(i)) {
+                        frame->pc += 1;
+                    }
+                    break;
+                case OpCode::LOADNONE:
+                    for (int j = 0; j <= get_B(i); j++) {
+                        R[a + j] = TValue::none();
+                    }
+                    break;
+                case OpCode::LOADUNDEF: R[a] = TValue::undef(); break;
+
+                case OpCode::GETUPVAL: R[a] = *cl->upvals[std::size_t(get_B(i))]->v; break;
+                case OpCode::SETUPVAL: *cl->upvals[std::size_t(get_B(i))]->v = R[a]; break;
+
+                case OpCode::GETGLOBAL: {
+                    TValue key = K[get_Bx(i)];
+                    if (TValue* v = frame->globals->table.find(key)) {
+                        R[a] = *v;
+                    } else if (TValue* v = builtins->table.find(key)) {
+                        R[a] = *v;
+                    } else {
+                        raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
+                    }
+                    break;
+                }
+                case OpCode::SETGLOBAL: frame->globals->table.set(K[get_Bx(i)], R[a]); break;
+                case OpCode::DELGLOBAL: {
+                    TValue key = K[get_Bx(i)];
+                    if (!frame->globals->table.erase(key)) {
+                        raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
+                    }
+                    break;
+                }
+
+                case OpCode::GETNAME: {
+                    TValue key = K[get_Bx(i)];
+                    if (TValue* v = frame->ns->table.find(key)) {
+                        R[a] = *v;
+                    } else if (TValue* v = frame->globals->table.find(key)) {
+                        R[a] = *v;
+                    } else if (TValue* v = builtins->table.find(key)) {
+                        R[a] = *v;
+                    } else {
+                        raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
+                    }
+                    break;
+                }
+                case OpCode::SETNAME: frame->ns->table.set(K[get_Bx(i)], R[a]); break;
+                case OpCode::DELNAME: {
+                    TValue key = K[get_Bx(i)];
+                    if (!frame->ns->table.erase(key)) {
+                        raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
+                    }
+                    break;
+                }
+
+                case OpCode::GETATTR: R[a] = getattr(R[get_B(i)], K[get_C(i)].as<String>()); break;
+                case OpCode::GETATTRR: {
+                    TValue name = R[get_C(i)];
+                    if (!name.is<String>()) {
+                        raise(b.TypeError, "attribute name must be string, not '" + type_name(name) + "'");
+                    }
+                    R[a] = getattr(R[get_B(i)], name.as<String>());
+                    break;
+                }
+                case OpCode::SETATTR: setattr(R[a], K[get_B(i)].as<String>(), R[get_C(i)]); break;
+                case OpCode::SETATTRR: {
+                    TValue name = R[get_B(i)];
+                    if (!name.is<String>()) {
+                        raise(b.TypeError, "attribute name must be string, not '" + type_name(name) + "'");
+                    }
+                    setattr(R[a], name.as<String>(), R[get_C(i)]);
+                    break;
+                }
+                case OpCode::DELATTR: {
+                    TValue name = R[get_B(i)];
+                    if (!name.is<String>()) {
+                        raise(b.TypeError, "attribute name must be string, not '" + type_name(name) + "'");
+                    }
+                    delattr(R[a], name.as<String>());
+                    break;
+                }
+
+                case OpCode::GETITEM: {
+                    TValue obj = R[get_B(i)];
+                    TValue key = R[get_C(i)];
+                    // fast path: list[int]
+                    if (obj.is<List>() && key.is_int()) {
+                        auto&   items = obj.as<List>()->items;
+                        int64_t idx   = key.i < 0 ? key.i + int64_t(items.size()) : key.i;
+                        if (idx >= 0 && idx < int64_t(items.size())) {
+                            R[a] = items[std::size_t(idx)];
+                            break;
+                        }
+                    }
+                    R[a] = getitem(obj, key);
+                    break;
+                }
+                case OpCode::SETITEM: setitem(R[a], R[get_B(i)], R[get_C(i)]); break;
+                case OpCode::DELITEM: delitem(R[a], R[get_B(i)]); break;
+
+#define RVM_ARITH(OPC, EXPR_INT, EXPR_FLOAT)                         \
+    case OpCode::OPC: {                                              \
+        TValue x = R[get_B(i)];                                      \
+        TValue y = R[get_C(i)];                                      \
+        if (x.type == VType::Int && y.type == VType::Int) {          \
+            R[a] = EXPR_INT;                                         \
+        } else if (x.type == VType::Float && y.type == VType::Float) { \
+            R[a] = EXPR_FLOAT;                                       \
+        } else {                                                     \
+            R[a] = binop(OpCode::OPC, x, y);                         \
+        }                                                            \
+        break;                                                       \
+    }
+                    RVM_ARITH(ADD,
+                              TValue::integer(int64_t(uint64_t(x.i) + uint64_t(y.i))),
+                              TValue::number(x.f + y.f))
+                    RVM_ARITH(SUB,
+                              TValue::integer(int64_t(uint64_t(x.i) - uint64_t(y.i))),
+                              TValue::number(x.f - y.f))
+                    RVM_ARITH(MUL,
+                              TValue::integer(int64_t(uint64_t(x.i) * uint64_t(y.i))),
+                              TValue::number(x.f * y.f))
+#undef RVM_ARITH
+
+                case OpCode::DIV:
+                case OpCode::IDIV:
+                case OpCode::MOD:
+                case OpCode::POW:
+                case OpCode::MATMUL:
+                case OpCode::SHL:
+                case OpCode::SHR:
+                case OpCode::BAND:
+                case OpCode::BOR:
+                case OpCode::BXOR: R[a] = binop(get_op(i), R[get_B(i)], R[get_C(i)]); break;
+
+                case OpCode::AUG: {
+                    TValue x  = R[a];
+                    TValue y  = R[get_B(i)];
+                    OpCode op = OpCode(get_C(i));
+                    if (x.type == VType::Int && y.type == VType::Int) {
+                        if (op == OpCode::ADD) {
+                            R[a] = TValue::integer(int64_t(uint64_t(x.i) + uint64_t(y.i)));
+                            break;
+                        }
+                        if (op == OpCode::SUB) {
+                            R[a] = TValue::integer(int64_t(uint64_t(x.i) - uint64_t(y.i)));
+                            break;
+                        }
+                    }
+                    R[a] = inplace(op, x, y);
+                    break;
+                }
+
+                case OpCode::UNM:
+                case OpCode::UPLUS:
+                case OpCode::INVERT: R[a] = unary(get_op(i), R[get_B(i)]); break;
+                case OpCode::NOT: R[a] = TValue::boolean(!truthy(R[get_B(i)])); break;
+
+#define RVM_COMPARE(OPC, OP)                                             \
+    case OpCode::OPC: {                                                  \
+        TValue x = R[get_B(i)];                                          \
+        TValue y = R[get_C(i)];                                          \
+        if (x.type == VType::Int && y.type == VType::Int) {              \
+            R[a] = TValue::boolean(x.i OP y.i);                          \
+        } else if (x.type == VType::Float && y.type == VType::Float) {   \
+            R[a] = TValue::boolean(x.f OP y.f);                          \
+        } else {                                                         \
+            R[a] = compare(OpCode::OPC, x, y);                           \
+        }                                                                \
+        break;                                                           \
+    }
+                    RVM_COMPARE(EQ, ==)
+                    RVM_COMPARE(NE, !=)
+                    RVM_COMPARE(LT, <)
+                    RVM_COMPARE(LE, <=)
+                    RVM_COMPARE(GT, >)
+                    RVM_COMPARE(GE, >=)
+#undef RVM_COMPARE
+
+                case OpCode::IS: R[a] = TValue::boolean(R[get_B(i)].same(R[get_C(i)])); break;
+                case OpCode::ISNOT: R[a] = TValue::boolean(!R[get_B(i)].same(R[get_C(i)])); break;
+                case OpCode::IN: R[a] = TValue::boolean(contains(R[get_C(i)], R[get_B(i)])); break;
+                case OpCode::NOTIN: R[a] = TValue::boolean(!contains(R[get_C(i)], R[get_B(i)])); break;
+
+                case OpCode::JMP: {
+                    int offset = get_sBx(i);
+                    frame->pc += offset;
+                    if (offset < 0) {
+                        RVM_SAFEPOINT();
+                    }
+                    break;
+                }
+
+                case OpCode::TEST: {
+                    TValue v      = R[a];
+                    bool   truth  = v.type == VType::Bool ? v.b : truthy(v);
+                    if (truth != (get_C(i) != 0)) {
+                        frame->pc += 1;
+                    }
+                    break;
+                }
+
+                case OpCode::CALL:
+                case OpCode::CALLKW:
+                case OpCode::CALLEX: {
+                    RVM_SAFEPOINT();
+
+                    CallArgs            args;
+                    std::vector<TValue> expanded;
+                    std::vector<TValue> kwvalues;
+                    Tuple*              kwnames = nullptr;
+
+                    if (get_op(i) == OpCode::CALL) {
+                        args.pos  = &R[a + 1];
+                        args.npos = get_B(i);
+                    } else if (get_op(i) == OpCode::CALLKW) {
+                        Instruction extra = code[frame->pc++];
+                        args.pos          = &R[a + 1];
+                        args.npos         = get_B(i);
+                        args.kw           = &R[a + 1 + get_B(i)];
+                        args.nkw          = get_C(i);
+                        args.kwnames      = K[get_Ax(extra)].as<Tuple>();
+                    } else {
+                        expanded  = to_vector(R[a + 1]);
+                        args.pos  = expanded.data();
+                        args.npos = int(expanded.size());
+
+                        if (get_B(i)) {
+                            TValue kw = R[a + 2];
+                            if (!kw.is<Dict>()) {
+                                raise(b.TypeError, "argument after ** must be a mapping, not " + type_name(kw));
+                            }
+                            std::vector<TValue> keys;
+                            for (auto& e: kw.as<Dict>()->table.entries) {
+                                if (!e.alive) {
+                                    continue;
+                                }
+                                if (!e.key.is<String>()) {
+                                    raise(b.TypeError, "keywords must be strings");
+                                }
+                                keys.push_back(e.key);
+                                kwvalues.push_back(e.value);
+                            }
+                            kwnames = new_tuple(std::move(keys));
+                            R[a + 2] = TValue::object(kwnames);  // keep it alive
+                            args.kwnames = kwnames;
+                            args.kw      = kwvalues.data();
+                            args.nkw     = int(kwvalues.size());
+                        }
+                    }
+
+                    TValue result;
+                    bool   done     = false;
+                    Frame* callee   = prepare_call(R[a], args, result, done);
+                    if (done) {
+                        R[a] = result;
+                        break;
+                    }
+                    callee->ret_reg = a;
+                    push_frame(callee);
+                    RVM_LOAD_FRAME();
+                    break;
+                }
+
+                case OpCode::RETURN: {
+                    TValue value = get_B(i) ? R[a] : TValue::none();
+                    if (!frame->ctor_self.is_undef()) {
+                        if (!value.is_none()) {
+                            raise(b.TypeError, "__init__() should return None, not '" + type_name(value) + "'");
+                        }
+                        value = frame->ctor_self;
+                    }
+
+                    int  ret_reg = frame->ret_reg;
+                    bool at_base = frames.size() - 1 == base;
+                    pop_frame();
+                    if (at_base) {
+                        return Status{value, false};
+                    }
+                    RVM_LOAD_FRAME();
+                    R[ret_reg] = value;
+                    break;
+                }
+
+                case OpCode::YIELD: {
+                    // generator frames are always executed at the base of a run
+                    frame->yield_reg = a;
+                    TValue value     = R[get_B(i)];
+                    frames.pop_back();
+                    return Status{value, true};
+                }
+
+                case OpCode::CLOSURE: {
+                    Proto*   proto = p->protos[std::size_t(get_Bx(i))];
+                    Closure* fn    = new_closure(proto, frame->globals);
+                    for (std::size_t u = 0; u < proto->upvals.size(); u++) {
+                        UpvalDesc const& desc = proto->upvals[u];
+                        fn->upvals[u] = desc.instack ? find_upval(frame, desc.index) : cl->upvals[desc.index];
+                    }
+                    R[a] = TValue::object(fn);
+                    break;
+                }
+
+                case OpCode::DEFAULTS: {
+                    Closure* fn = R[a].as<Closure>();
+                    fn->defaults = R[get_B(i)].as<Tuple>()->items;
+                    if (get_C(i)) {
+                        fn->kwdefaults = R[get_B(i) + 1].as<Dict>();
+                    }
+                    break;
+                }
+
+                case OpCode::NEWLIST: {
+                    int b_ = get_B(i);
+                    R[a]   = TValue::object(new_list(std::vector<TValue>(R + b_, R + b_ + get_C(i))));
+                    break;
+                }
+                case OpCode::NEWTUPLE: {
+                    int b_ = get_B(i);
+                    R[a]   = TValue::object(new_tuple(std::vector<TValue>(R + b_, R + b_ + get_C(i))));
+                    break;
+                }
+                case OpCode::NEWSET: {
+                    int  b_  = get_B(i);
+                    int  n   = get_C(i);
+                    Set* set = new_set();
+                    for (int j = 0; j < n; j++) {
+                        set->table.set(R[b_ + j], TValue::none());
+                    }
+                    R[a] = TValue::object(set);
+                    break;
+                }
+                case OpCode::NEWDICT: {
+                    int   b_   = get_B(i);
+                    int   n    = get_C(i);
+                    Dict* dict = new_dict();
+                    for (int j = 0; j < n; j++) {
+                        dict->table.set(R[b_ + 2 * j], R[b_ + 2 * j + 1]);
+                    }
+                    R[a] = TValue::object(dict);
+                    break;
+                }
+                case OpCode::LISTAPPEND: R[a].as<List>()->items.push_back(R[get_B(i)]); break;
+                case OpCode::LISTEXTEND: {
+                    std::vector<TValue> items = to_vector(R[get_B(i)]);
+                    auto&               dest  = R[a].as<List>()->items;
+                    dest.insert(dest.end(), items.begin(), items.end());
+                    break;
+                }
+                case OpCode::LISTCONVERT: {
+                    auto& items = R[get_B(i)].as<List>()->items;
+                    if (get_C(i) == 0) {
+                        R[a] = TValue::object(new_tuple(items));
+                    } else {
+                        Set* set = new_set();
+                        for (TValue const& item: items) {
+                            set->table.set(item, TValue::none());
+                        }
+                        R[a] = TValue::object(set);
+                    }
+                    break;
+                }
+                case OpCode::DICTUPDATE: {
+                    TValue src = R[get_B(i)];
+                    if (!src.is<Dict>()) {
+                        raise(b.TypeError, "'" + type_name(src) + "' object is not a mapping");
+                    }
+                    HashTable& dest = R[a].as<Dict>()->table;
+                    for (auto& e: src.as<Dict>()->table.entries) {
+                        if (e.alive) {
+                            dest.set(e.key, e.value);
+                        }
+                    }
+                    break;
+                }
+
+                case OpCode::GETITER: R[a] = iter(R[get_B(i)]); break;
+
+                case OpCode::FORITER: {
+                    TValue it = R[a];
+                    TValue value;
+                    bool   has = false;
+
+                    if (it.is<Iterator>() && it.as<Iterator>()->iter_kind == IterKind::Range) {
+                        Iterator* rit = it.as<Iterator>();
+                        if (rit->step > 0 ? rit->index < rit->stop : rit->index > rit->stop) {
+                            value = TValue::integer(rit->index);
+                            rit->index += rit->step;
+                            has = true;
+                        }
+                    } else if (it.is<Generator>()) {
+                        // the generator runs on top of this frame, nothing is held natively
+                        has = resume(it.as<Generator>(), TValue::none(), value);
+                    } else {
+                        NoGC guard(*this);
+                        has = next(it, value);
+                    }
+
+                    if (has) {
+                        R[get_B(i)] = value;
+                        frame->pc += 1;  // skip the exit jump
+                    }
+                    break;
+                }
+
+                case OpCode::SETUPEXCEPT: frame->handlers.push_back({frame->pc + get_sBx(i), a}); break;
+                case OpCode::POPEXCEPT: frame->handlers.pop_back(); break;
+
+                case OpCode::RAISE: {
+                    TValue exc = exception_value(*this, R[a]);
+                    if (get_B(i)) {
+                        exc.as<Instance>()->attrs.set(str("__cause__"), R[get_C(i)]);
+                    }
+                    last_exception = TValue::undef();
+                    throw ScriptError{exc};
+                }
+                case OpCode::RERAISE: throw ScriptError{R[a]};
+
+                case OpCode::EXCMATCH:
+                    R[a] = TValue::boolean(isinstance_any(R[get_B(i)], R[get_C(i)]));
+                    break;
+
+                case OpCode::BUILDCLASS: {
+                    TValue name  = R[a];
+                    TValue bases = R[get_B(i)];
+                    TValue ns    = R[get_C(i)];
+
+                    std::vector<Class*> parents;
+                    for (TValue const& base: bases.as<Tuple>()->items) {
+                        if (!base.is<Class>()) {
+                            raise(b.TypeError, "bases must be types, not '" + type_name(base) + "'");
+                        }
+                        parents.push_back(base.as<Class>());
+                    }
+
+                    Class* cls = new_class(name.as<String>()->data, std::move(parents));
+                    for (auto& e: ns.as<Dict>()->table.entries) {
+                        if (!e.alive) {
+                            continue;
+                        }
+                        cls->dict.set(e.key, e.value);
+
+                        // record the defining class for zero argument super()
+                        TValue fn = e.value;
+                        if (fn.is<StaticMethod>()) {
+                            fn = fn.as<StaticMethod>()->fn;
+                        } else if (fn.is<ClassMethod>()) {
+                            fn = fn.as<ClassMethod>()->fn;
+                        } else if (fn.is<Property>()) {
+                            Property* prop = fn.as<Property>();
+                            for (TValue acc: {prop->fget, prop->fset, prop->fdel}) {
+                                if (acc.is<Closure>() && acc.as<Closure>()->owner == nullptr) {
+                                    acc.as<Closure>()->owner = cls;
+                                }
+                            }
+                        }
+                        if (fn.is<Closure>() && fn.as<Closure>()->owner == nullptr) {
+                            fn.as<Closure>()->owner = cls;
+                        }
+                    }
+                    R[a] = TValue::object(cls);
+                    break;
+                }
+
+                case OpCode::LOADLOCALS: R[a] = TValue::object(frame->ns); break;
+
+                case OpCode::SUPER: {
+                    if (cl->owner == nullptr) {
+                        raise(b.RuntimeError, "super(): __class__ cell not found");
+                    }
+                    Super* sup = alloc<Super>();
+                    sup->start = cl->owner;
+                    sup->self  = R[get_B(i)];
+                    R[a]       = TValue::object(sup);
+                    break;
+                }
+
+                case OpCode::CONVERT: {
+                    TValue v = R[get_B(i)];
+                    switch (get_C(i)) {
+                    case 's': R[a] = str(to_str(v)); break;
+                    case 'r': R[a] = str(repr(v)); break;
+                    default: {
+                        std::string text = repr(v);
+                        std::string ascii;
+                        for (auto c: utf8_chars(text)) {
+                            uint32_t cp = utf8_decode(c);
+                            if (cp < 0x80) {
+                                ascii += char(cp);
+                            } else {
+                                char buf[16];
+                                snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : cp < 0x10000 ? "\\u%04x" : "\\U%08x", cp);
+                                ascii += buf;
+                            }
+                        }
+                        R[a] = str(ascii);
+                    }
+                    }
+                    break;
+                }
+
+                case OpCode::FORMAT: {
+                    std::string spec;
+                    if (get_C(i) != NO_REG) {
+                        spec = to_str(R[get_C(i)]);
+                    }
+                    R[a] = str(format(R[get_B(i)], spec));
+                    break;
+                }
+
+                case OpCode::BUILDSTRING: {
+                    std::string out_;
+                    int         b_ = get_B(i);
+                    for (int j = 0; j < get_C(i); j++) {
+                        out_ += to_str(R[b_ + j]);
+                    }
+                    R[a] = str(out_);
+                    break;
+                }
+
+                case OpCode::IMPORT: {
+                    NoGC guard(*this);
+                    R[a] = import(K[get_Bx(i)].as<String>()->data, frame->globals);
+                    break;
+                }
+
+                case OpCode::EXTRAARG:
+                case OpCode::NOP:
+                case OpCode::Count: break;
+                }
+
+                stats.instructions += 1;
+            }
+#undef RVM_LOAD_FRAME
+#undef RVM_SAFEPOINT
+        } catch (ScriptError& err) {
+            // ----------------------------------------------------------------
+            // Unwind to the closest handler
+            // ----------------------------------------------------------------
+            if (!last_exception.same(err.exception)) {
+                traceback.clear();
+                last_exception = err.exception;
+            }
+
+            for (;;) {
+                Frame* top = frames.back();
+
+                if (!top->handlers.empty()) {
+                    Handler h = top->handlers.back();
+                    top->handlers.pop_back();
+                    top->regs[std::size_t(h.reg)] = err.exception;
+                    top->pc                       = h.pc;
+                    break;
+                }
+
+                traceback.push_back(traceback_entry(top));
+                bool at_base = frames.size() - 1 == base;
+                if (top->generator != nullptr) {
+                    top->generator->finished = true;
+                    top->generator->running  = false;
+                }
+                pop_frame();
+                if (at_base) {
+                    throw;
+                }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Modules
+// =============================================================================
+
+RunResult VM::run_module(Proto* proto, Module* module) {
+    ActiveVM active(this);
+    RunResult result;
+
+    protos.push_back(proto);
+    modules->table.set(str(module->name), TValue::object(module));
+
+    Closure* cl = new_closure(proto, module->globals);
+    Frame*   frame = new_frame(cl);
+    pins.push_back(TValue::object(cl));
+
+    std::size_t depth = frames.size();
+    try {
+        push_frame(frame);
+        result.value = run(frames.size() - 1).value;
+    } catch (ScriptError& err) {
+        result.ok = false;
+
+        std::string text = "Traceback (most recent call last):\n";
+        for (auto it = traceback.rbegin(); it != traceback.rend(); ++it) {
+            text += *it + "\n";
+        }
+        text += format_exception(err.exception) + "\n";
+        result.error = text;
+        traceback.clear();
+    }
+
+    // should not happen, but keep the stack consistent
+    while (frames.size() > depth) {
+        pop_frame();
+    }
+    pins.pop_back();
+    return result;
+}
+
+static std::string read_file(std::string const& path, bool& ok) {
+    FILE* file = fopen(path.c_str(), "rb");
+    if (file == nullptr) {
+        ok = false;
+        return "";
+    }
+    std::string content;
+    char        buffer[4096];
+    std::size_t n;
+    while ((n = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        content.append(buffer, n);
+    }
+    fclose(file);
+    ok = true;
+    return content;
+}
+
+static std::string dirname(std::string const& path) {
+    std::size_t pos = path.find_last_of('/');
+    if (pos == std::string::npos) {
+        return ".";
+    }
+    return path.substr(0, pos);
+}
+
+Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error) {
+    StringBuffer reader(lython::String(code.c_str()));
+    Lexer        lex(reader);
+    Parser       parser(lex);
+
+    lython::Module* mod = parser.parse_module();
+    if (parser.has_errors()) {
+        StringStream ss;
+        parser.show_diagnostics(ss);
+        error = std::string("SyntaxError: ") + ss.str().c_str();
+        delete mod;
+        return nullptr;
+    }
+
+    StaticSingleAssignment ssa;
+    lython::Module*        lowered = cast<lython::Module>(ssa.module(mod, 0));
+
+    Compiler compiler(vm, filename);
+    Proto*   proto = compiler.compile_module(lowered);
+    if (proto == nullptr) {
+        error = "SyntaxError: " + compiler.error;
+    }
+
+    delete lowered;
+    delete mod;
+    return proto;
+}
+
+RunResult VM::run_source(std::string const& code, std::string const& filename) {
+    ActiveVM active(this);
+
+    if (filename != "<string>" && path.empty()) {
+        path.push_back(dirname(filename));
+    }
+
+    std::string error;
+    Proto*      proto = compile_source(*this, code, filename, error);
+    if (proto == nullptr) {
+        RunResult result;
+        result.ok    = false;
+        result.error = error + "\n";
+        return result;
+    }
+
+    Module* module = new_module("__main__");
+    pins.push_back(TValue::object(module));
+    RunResult result = run_module(proto, module);
+    pins.pop_back();
+    return result;
+}
+
+TValue VM::import(std::string const& name, Dict* globals) {
+    if (TValue* mod = modules->table.find(str(name))) {
+        return *mod;
+    }
+
+    // native modules
+    if (TValue* factory = builtins->table.find(str("__native_module_" + name))) {
+        TValue mod = call(*factory, {});
+        modules->table.set(str(name), mod);
+        return mod;
+    }
+
+    std::string relative = name;
+    std::replace(relative.begin(), relative.end(), '.', '/');
+
+    std::vector<std::string> candidates;
+    std::vector<std::string> search = path;
+    search.push_back(".");
+    for (std::string const& dir: search) {
+        candidates.push_back(dir + "/" + relative + ".py");
+        candidates.push_back(dir + "/" + relative + ".ly");
+        candidates.push_back(dir + "/" + relative + "/__init__.py");
+    }
+
+    for (std::string const& candidate: candidates) {
+        bool        ok   = false;
+        std::string code = read_file(candidate, ok);
+        if (!ok) {
+            continue;
+        }
+
+        std::string error;
+        Proto*      proto = compile_source(*this, code, candidate, error);
+        if (proto == nullptr) {
+            raise(b.ImportError, "cannot compile module '" + name + "': " + error);
+        }
+
+        Module* module = new_module(name);
+        modules->table.set(str(name), TValue::object(module));
+
+        // run the module body
+        protos.push_back(proto);
+        Closure* cl = new_closure(proto, module->globals);
+        call(TValue::object(cl), {});
+
+        // bind the submodule on its parent package
+        std::size_t dot = name.rfind('.');
+        if (dot != std::string::npos) {
+            TValue parent = import(name.substr(0, dot), globals);
+            setattr(parent, intern(name.substr(dot + 1)), TValue::object(module));
+        }
+        return TValue::object(module);
+    }
+
+    raise(b.ModuleNotFoundError, "No module named '" + name + "'");
+}
+
+// =============================================================================
+// Garbage collector
+// =============================================================================
+
+void VM::mark_object(GCObject* obj, std::vector<GCObject*>& gray) {
+    if (obj == nullptr || obj->marked) {
+        return;
+    }
+    obj->marked = true;
+    gray.push_back(obj);
+}
+
+void VM::mark_value(TValue const& v, std::vector<GCObject*>& gray) {
+    if (v.type == VType::Obj) {
+        mark_object(v.o, gray);
+    }
+}
+
+void VM::mark_table(HashTable& table, std::vector<GCObject*>& gray) {
+    for (auto& e: table.entries) {
+        if (e.alive) {
+            mark_value(e.key, gray);
+            mark_value(e.value, gray);
+        }
+    }
+}
+
+void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
+    mark_object(frame->closure, gray);
+    mark_object(frame->proto, gray);
+    for (TValue const& v: frame->regs) {
+        mark_value(v, gray);
+    }
+    mark_object(frame->ns, gray);
+    mark_object(frame->globals, gray);
+    mark_value(frame->ctor_self, gray);
+    for (UpVal* uv = frame->open_upvals; uv != nullptr; uv = uv->next_open) {
+        mark_object(uv, gray);
+    }
+}
+
+void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
+    switch (obj->kind) {
+    case ObjType::String:
+    case ObjType::Range: break;
+    case ObjType::List:
+        for (TValue const& v: static_cast<List*>(obj)->items) {
+            mark_value(v, gray);
+        }
+        break;
+    case ObjType::Tuple:
+        for (TValue const& v: static_cast<Tuple*>(obj)->items) {
+            mark_value(v, gray);
+        }
+        break;
+    case ObjType::Dict: mark_table(static_cast<Dict*>(obj)->table, gray); break;
+    case ObjType::Set: mark_table(static_cast<Set*>(obj)->table, gray); break;
+    case ObjType::Proto: {
+        Proto* p = static_cast<Proto*>(obj);
+        for (TValue const& v: p->k) {
+            mark_value(v, gray);
+        }
+        for (Proto* child: p->protos) {
+            mark_object(child, gray);
+        }
+        for (String* name: p->params) {
+            mark_object(name, gray);
+        }
+        break;
+    }
+    case ObjType::Closure: {
+        Closure* cl = static_cast<Closure*>(obj);
+        mark_object(cl->proto, gray);
+        for (UpVal* uv: cl->upvals) {
+            mark_object(uv, gray);
+        }
+        for (TValue const& v: cl->defaults) {
+            mark_value(v, gray);
+        }
+        mark_object(cl->kwdefaults, gray);
+        mark_object(cl->globals, gray);
+        mark_object(cl->owner, gray);
+        break;
+    }
+    case ObjType::UpVal: mark_value(*static_cast<UpVal*>(obj)->v, gray); break;
+    case ObjType::Native: mark_value(static_cast<Native*>(obj)->self, gray); break;
+    case ObjType::BoundMethod: {
+        BoundMethod* m = static_cast<BoundMethod*>(obj);
+        mark_value(m->self, gray);
+        mark_value(m->func, gray);
+        break;
+    }
+    case ObjType::Class: {
+        Class* cls = static_cast<Class*>(obj);
+        for (Class* base: cls->bases) {
+            mark_object(base, gray);
+        }
+        for (Class* base: cls->mro) {
+            mark_object(base, gray);
+        }
+        mark_table(cls->dict, gray);
+        break;
+    }
+    case ObjType::Instance: {
+        Instance* inst = static_cast<Instance*>(obj);
+        mark_object(inst->cls, gray);
+        mark_table(inst->attrs, gray);
+        break;
+    }
+    case ObjType::Generator: {
+        Generator* gen = static_cast<Generator*>(obj);
+        if (gen->frame) {
+            mark_frame(gen->frame.get(), gray);
+        }
+        mark_value(gen->retval, gray);
+        break;
+    }
+    case ObjType::Iterator: {
+        Iterator* it = static_cast<Iterator*>(obj);
+        mark_value(it->source, gray);
+        mark_value(it->fn, gray);
+        for (TValue const& v: it->subs) {
+            mark_value(v, gray);
+        }
+        break;
+    }
+    case ObjType::Slice: {
+        Slice* s = static_cast<Slice*>(obj);
+        mark_value(s->start, gray);
+        mark_value(s->stop, gray);
+        mark_value(s->step, gray);
+        break;
+    }
+    case ObjType::Module: mark_object(static_cast<Module*>(obj)->globals, gray); break;
+    case ObjType::Property: {
+        Property* prop = static_cast<Property*>(obj);
+        mark_value(prop->fget, gray);
+        mark_value(prop->fset, gray);
+        mark_value(prop->fdel, gray);
+        break;
+    }
+    case ObjType::StaticMethod: mark_value(static_cast<StaticMethod*>(obj)->fn, gray); break;
+    case ObjType::ClassMethod: mark_value(static_cast<ClassMethod*>(obj)->fn, gray); break;
+    case ObjType::Super: {
+        Super* sup = static_cast<Super*>(obj);
+        mark_object(sup->start, gray);
+        mark_value(sup->self, gray);
+        break;
+    }
+    }
+}
+
+void VM::collect() {
+    std::vector<GCObject*> gray;
+
+    // Roots
+    mark_object(builtins, gray);
+    mark_object(modules, gray);
+    for (Proto* proto: protos) {
+        mark_object(proto, gray);
+    }
+    for (TValue const& v: pins) {
+        mark_value(v, gray);
+    }
+    for (Frame* frame: frames) {
+        mark_frame(frame, gray);
+    }
+    mark_value(last_exception, gray);
+
+#define X(name) mark_object(names.name, gray);
+    RVM_NAMES(X)
+#undef X
+
+    for (Class* cls: {b.object,      b.type,      b.none,       b.boolean,     b.integer,   b.floating,
+                      b.str,         b.list,      b.tuple,      b.dict,        b.set,       b.function,
+                      b.native,      b.method,    b.generator,  b.iterator,    b.range,     b.slice,
+                      b.module,      b.property,  b.staticmethod, b.classmethod, b.super,   b.code,
+                      b.cell}) {
+        mark_object(cls, gray);
+    }
+
+    // Propagate
+    while (!gray.empty()) {
+        GCObject* obj = gray.back();
+        gray.pop_back();
+        traverse(obj, gray);
+    }
+
+    // Unreachable generators: close the upvalues still referenced by live closures
+    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+        if (!obj->marked && obj->kind == ObjType::Generator) {
+            Generator* gen = static_cast<Generator*>(obj);
+            if (!gen->frame) {
+                continue;
+            }
+            for (UpVal* uv = gen->frame->open_upvals; uv != nullptr; uv = uv->next_open) {
+                if (uv->marked) {
+                    uv->closed = *uv->v;
+                    uv->v      = &uv->closed;
+                }
+            }
+            gen->frame->open_upvals = nullptr;
+        }
+    }
+
+    // Weak string table
+    for (auto it = strings.begin(); it != strings.end();) {
+        if (!it->second->marked) {
+            it = strings.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // Sweep
+    std::size_t alive  = 0;
+    GCObject**  cursor = &gc_objects;
+    while (*cursor != nullptr) {
+        GCObject* obj = *cursor;
+        if (obj->marked) {
+            obj->marked = false;
+            cursor      = &obj->gcnext;
+            alive += 1;
+        } else {
+            *cursor = obj->gcnext;
+            delete obj;
+            stats.freed += 1;
+        }
+    }
+
+    gc_count     = alive;
+    gc_threshold = std::max<std::size_t>(1 << 16, alive * 2);
+    gc_requested = false;
+    stats.collections += 1;
+}
+
+// =============================================================================
+// Disassembler
+// =============================================================================
+
+void VM::disassemble(Proto* proto, std::ostream& os, int depth) {
+    std::string indent(std::size_t(depth) * 4, ' ');
+
+    os << indent << "function <" << proto->name << "> params=" << proto->nargs << " kwonly=" << proto->nkwonly
+       << (proto->has_vararg ? " *args" : "") << (proto->has_kwarg ? " **kwargs" : "")
+       << " registers=" << proto->maxstack << " upvalues=" << proto->upvals.size()
+       << (proto->is_generator ? " generator" : "") << (proto->is_class_body ? " class" : "") << "\n";
+
+    for (std::size_t r = 0; r < proto->regnames.size(); r++) {
+        if (!proto->regnames[r].empty()) {
+            os << indent << "  r" << r << " = " << proto->regnames[r] << "\n";
+        }
+    }
+    for (std::size_t u = 0; u < proto->upvals.size(); u++) {
+        UpvalDesc const& desc = proto->upvals[u];
+        os << indent << "  u" << u << " = " << desc.name << (desc.instack ? " (register " : " (upvalue ")
+           << int(desc.index) << ")\n";
+    }
+
+    for (std::size_t pc = 0; pc < proto->code.size(); pc++) {
+        Instruction i  = proto->code[pc];
+        OpCode      op = get_op(i);
+
+        char buf[128];
+        switch (opcode_mode(op)) {
+        case OpMode::ABC: snprintf(buf, sizeof(buf), "%-12s %3d %3d %3d", opcode_name(op), get_A(i), get_B(i), get_C(i)); break;
+        case OpMode::ABx: snprintf(buf, sizeof(buf), "%-12s %3d %7d", opcode_name(op), get_A(i), get_Bx(i)); break;
+        case OpMode::AsBx: snprintf(buf, sizeof(buf), "%-12s %3d %7d", opcode_name(op), get_A(i), get_sBx(i)); break;
+        case OpMode::Ax: snprintf(buf, sizeof(buf), "%-12s %11d", opcode_name(op), get_Ax(i)); break;
+        }
+
+        int line = pc < proto->lines.size() ? proto->lines[pc] : -1;
+        os << indent << "  " << std::to_string(pc);
+        os << std::string(pc < 10 ? 4 : pc < 100 ? 3 : 2, ' ') << "[" << (line > 0 ? std::to_string(line) : "-")
+           << "]\t" << buf;
+
+        // comments
+        switch (op) {
+        case OpCode::LOADK:
+        case OpCode::GETGLOBAL:
+        case OpCode::SETGLOBAL:
+        case OpCode::DELGLOBAL:
+        case OpCode::GETNAME:
+        case OpCode::SETNAME:
+        case OpCode::DELNAME:
+        case OpCode::IMPORT: os << "\t; " << repr(proto->k[std::size_t(get_Bx(i))]); break;
+        case OpCode::GETATTR: os << "\t; " << proto->k[std::size_t(get_C(i))].as<String>()->data; break;
+        case OpCode::SETATTR: os << "\t; " << proto->k[std::size_t(get_B(i))].as<String>()->data; break;
+        case OpCode::JMP:
+        case OpCode::SETUPEXCEPT: os << "\t; to " << (int(pc) + 1 + get_sBx(i)); break;
+        case OpCode::CLOSURE: os << "\t; " << proto->protos[std::size_t(get_Bx(i))]->name; break;
+        case OpCode::EXTRAARG: os << "\t; " << repr(proto->k[std::size_t(get_Ax(i))]); break;
+        case OpCode::AUG: os << "\t; " << opcode_name(OpCode(get_C(i))); break;
+        default: break;
+        }
+        os << "\n";
+    }
+
+    for (Proto* child: proto->protos) {
+        os << "\n";
+        disassemble(child, os, depth + 1);
+    }
+}
+
+}  // namespace rvm
+}  // namespace lython

@@ -1,0 +1,166 @@
+#pragma once
+
+#include <cstdint>
+
+namespace lython {
+namespace rvm {
+
+//
+// Instruction encoding (32 bits, lua style)
+//
+//   iABC   [ C:8 | B:8 | A:8 | OP:8 ]
+//   iABx   [   Bx:16   | A:8 | OP:8 ]
+//   iAsBx  [  sBx:16   | A:8 | OP:8 ]      sBx = Bx - MAXARG_sBx
+//   iAx    [      Ax:24      | OP:8 ]
+//
+// R[x]  register x of the current frame
+// K[x]  constant x of the current prototype
+// U[x]  upvalue x of the current closure
+// G[k]  global named k (module globals then builtins)
+//
+// Registers are allocated by the compiler:
+//
+//   [params..., named locals..., temporaries..., scratch...]
+//
+// clang-format off
+#define RVM_OPCODES(X)                                                                         \
+    X(MOVE,        ABC)   /* R[A] = R[B]                                                    */ \
+    X(LOADK,       ABx)   /* R[A] = K[Bx]                                                   */ \
+    X(LOADBOOL,    ABC)   /* R[A] = bool(B); if C: pc++                                     */ \
+    X(LOADNONE,    ABC)   /* R[A .. A+B] = None                                             */ \
+    X(LOADUNDEF,   ABC)   /* R[A] = <unbound>  (del local)                                  */ \
+    X(GETUPVAL,    ABC)   /* R[A] = U[B]                                                    */ \
+    X(SETUPVAL,    ABC)   /* U[B] = R[A]                                                    */ \
+    X(GETGLOBAL,   ABx)   /* R[A] = G[K[Bx]]                                                */ \
+    X(SETGLOBAL,   ABx)   /* G[K[Bx]] = R[A]                                                */ \
+    X(DELGLOBAL,   ABx)   /* del G[K[Bx]]                                                   */ \
+    X(GETNAME,     ABx)   /* R[A] = NS[K[Bx]] or G[K[Bx]]   (class body)                    */ \
+    X(SETNAME,     ABx)   /* NS[K[Bx]] = R[A]                                               */ \
+    X(DELNAME,     ABx)   /* del NS[K[Bx]]                                                  */ \
+    X(GETATTR,     ABC)   /* R[A] = R[B].K[C]                                               */ \
+    X(GETATTRR,    ABC)   /* R[A] = getattr(R[B], R[C])                                     */ \
+    X(SETATTR,     ABC)   /* R[A].K[B] = R[C]                                               */ \
+    X(SETATTRR,    ABC)   /* setattr(R[A], R[B], R[C])                                      */ \
+    X(DELATTR,     ABC)   /* delattr(R[A], R[B])                                            */ \
+    X(GETITEM,     ABC)   /* R[A] = R[B][R[C]]                                              */ \
+    X(SETITEM,     ABC)   /* R[A][R[B]] = R[C]                                              */ \
+    X(DELITEM,     ABC)   /* del R[A][R[B]]                                                 */ \
+    X(ADD,         ABC)   /* R[A] = R[B] + R[C]                                             */ \
+    X(SUB,         ABC)                                                                        \
+    X(MUL,         ABC)                                                                        \
+    X(DIV,         ABC)                                                                        \
+    X(IDIV,        ABC)                                                                        \
+    X(MOD,         ABC)                                                                        \
+    X(POW,         ABC)                                                                        \
+    X(MATMUL,      ABC)                                                                        \
+    X(SHL,         ABC)                                                                        \
+    X(SHR,         ABC)                                                                        \
+    X(BAND,        ABC)                                                                        \
+    X(BOR,         ABC)                                                                        \
+    X(BXOR,        ABC)                                                                        \
+    X(AUG,         ABC)   /* R[A] = R[A] <op C>= R[B]   (in place)                           */ \
+    X(UNM,         ABC)   /* R[A] = -R[B]                                                   */ \
+    X(UPLUS,       ABC)   /* R[A] = +R[B]                                                   */ \
+    X(NOT,         ABC)   /* R[A] = not R[B]                                                */ \
+    X(INVERT,      ABC)   /* R[A] = ~R[B]                                                   */ \
+    X(EQ,          ABC)   /* R[A] = R[B] == R[C]                                            */ \
+    X(NE,          ABC)                                                                        \
+    X(LT,          ABC)                                                                        \
+    X(LE,          ABC)                                                                        \
+    X(GT,          ABC)                                                                        \
+    X(GE,          ABC)                                                                        \
+    X(IS,          ABC)                                                                        \
+    X(ISNOT,       ABC)                                                                        \
+    X(IN,          ABC)   /* R[A] = R[B] in R[C]                                            */ \
+    X(NOTIN,       ABC)                                                                        \
+    X(JMP,         AsBx)  /* pc += sBx                                                      */ \
+    X(TEST,        ABC)   /* if truthy(R[A]) != C: pc++   (skips the following JMP)         */ \
+    X(CALL,        ABC)   /* R[A] = R[A](R[A+1] .. R[A+B])                                  */ \
+    X(CALLKW,      ABC)   /* R[A] = R[A](R[A+1] .. R[A+B], kw=R[A+B+1] .. R[A+B+C])         */ \
+                          /*   followed by EXTRAARG Ax: K[Ax] tuple of keyword names        */ \
+    X(CALLEX,      ABC)   /* R[A] = R[A](*R[A+1], **R[A+2] if B)                            */ \
+    X(RETURN,      ABC)   /* return R[A] if B else None                                     */ \
+    X(CLOSURE,     ABx)   /* R[A] = closure(PROTO[Bx])                                      */ \
+    X(DEFAULTS,    ABC)   /* R[A].defaults = R[B] (tuple); if C: R[A].kwdefaults = R[B+1]   */ \
+    X(NEWLIST,     ABC)   /* R[A] = [R[B] .. R[B+C-1]]                                      */ \
+    X(NEWTUPLE,    ABC)   /* R[A] = (R[B] .. R[B+C-1])                                      */ \
+    X(NEWSET,      ABC)   /* R[A] = {R[B] .. R[B+C-1]}                                      */ \
+    X(NEWDICT,     ABC)   /* R[A] = {R[B]: R[B+1], ...} C pairs                             */ \
+    X(LISTAPPEND,  ABC)   /* R[A].append(R[B])                                              */ \
+    X(LISTEXTEND,  ABC)   /* R[A].extend(R[B])                                              */ \
+    X(LISTCONVERT, ABC)   /* R[A] = tuple(R[B]) if C == 0 else set(R[B])                    */ \
+    X(DICTUPDATE,  ABC)   /* R[A].update(R[B])                                              */ \
+    X(GETITER,     ABC)   /* R[A] = iter(R[B])                                              */ \
+    X(FORITER,     ABC)   /* R[B] = next(R[A]); pc++  |  exhausted: fallthrough (JMP exit)  */ \
+    X(SETUPEXCEPT, AsBx)  /* push handler: on raise R[A] = exception; pc += sBx             */ \
+    X(POPEXCEPT,   ABC)   /* pop handler                                                    */ \
+    X(RAISE,       ABC)   /* raise R[A] (from R[C] if B)                                    */ \
+    X(RERAISE,     ABC)   /* raise R[A] without touching its traceback                      */ \
+    X(EXCMATCH,    ABC)   /* R[A] = isinstance(R[B], R[C])  (class or tuple of classes)     */ \
+    X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value                                  */ \
+    X(BUILDCLASS,  ABC)   /* R[A] = class(name=R[A], bases=R[B], namespace=R[C])            */ \
+    X(LOADLOCALS,  ABC)   /* R[A] = class body namespace                                    */ \
+    X(SUPER,       ABC)   /* R[A] = super(<defining class>, R[B])                           */ \
+    X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \
+    X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = 255: no spec)                  */ \
+    X(BUILDSTRING, ABC)   /* R[A] = R[B] + ... + R[B+C-1]                                   */ \
+    X(IMPORT,      ABx)   /* R[A] = import K[Bx]                                            */ \
+    X(EXTRAARG,    Ax)                                                                         \
+    X(NOP,         ABC)
+// clang-format on
+
+enum class OpCode : uint8_t
+{
+#define X(name, _) name,
+    RVM_OPCODES(X)
+#undef X
+        Count
+};
+
+enum class OpMode : uint8_t
+{
+    ABC,
+    ABx,
+    AsBx,
+    Ax
+};
+
+const char* opcode_name(OpCode op);
+OpMode      opcode_mode(OpCode op);
+
+using Instruction = uint32_t;
+
+constexpr int MAXARG_A   = 255;
+constexpr int MAXARG_B   = 255;
+constexpr int MAXARG_C   = 255;
+constexpr int MAXARG_Bx  = 0xFFFF;
+constexpr int MAXARG_sBx = MAXARG_Bx >> 1;
+constexpr int MAXARG_Ax  = 0xFFFFFF;
+
+// registers above this are reserved (255 is used as "no register")
+constexpr int MAX_REGISTERS = 250;
+constexpr int NO_REG        = 255;
+
+inline OpCode get_op(Instruction i) { return OpCode(i & 0xFF); }
+inline int    get_A(Instruction i) { return int((i >> 8) & 0xFF); }
+inline int    get_B(Instruction i) { return int((i >> 16) & 0xFF); }
+inline int    get_C(Instruction i) { return int((i >> 24) & 0xFF); }
+inline int    get_Bx(Instruction i) { return int((i >> 16) & 0xFFFF); }
+inline int    get_sBx(Instruction i) { return get_Bx(i) - MAXARG_sBx; }
+inline int    get_Ax(Instruction i) { return int((i >> 8) & 0xFFFFFF); }
+
+inline Instruction make_ABC(OpCode op, int a, int b, int c) {
+    return uint32_t(op) | (uint32_t(a) << 8) | (uint32_t(b) << 16) | (uint32_t(c) << 24);
+}
+inline Instruction make_ABx(OpCode op, int a, int bx) {
+    return uint32_t(op) | (uint32_t(a) << 8) | (uint32_t(bx) << 16);
+}
+inline Instruction make_AsBx(OpCode op, int a, int sbx) { return make_ABx(op, a, sbx + MAXARG_sBx); }
+inline Instruction make_Ax(OpCode op, int ax) { return uint32_t(op) | (uint32_t(ax) << 8); }
+
+inline Instruction set_sBx(Instruction i, int sbx) {
+    return (i & 0xFFFF) | (uint32_t(sbx + MAXARG_sBx) << 16);
+}
+
+}  // namespace rvm
+}  // namespace lython

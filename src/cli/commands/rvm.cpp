@@ -1,0 +1,94 @@
+#include "cli/commands/rvm.h"
+
+#include "ast/nodes.h"
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
+#include "logging/logging.h"
+#include "lowering/SSA.h"
+#include "parser/parser.h"
+#include "rvm/compiler.h"
+#include "rvm/vm.h"
+#include "utilities/printing.h"
+#include "utilities/strings.h"
+
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+namespace lython {
+
+RegisterVMCmd::RegisterVMCmd(): Command("rvm") {}
+
+argparse::ArgumentParser* RegisterVMCmd::parser() {
+    argparse::ArgumentParser* p = new_parser();
+    p->add_description("Execute a file with the register VM");
+
+    p->add_argument("--file").help("file to execute").required();
+    p->add_argument("--dis").help("print the bytecode").default_value(false).implicit_value(true);
+    p->add_argument("--lowered").help("print the lowered code").default_value(false).implicit_value(true);
+    p->add_argument("--stats").help("print execution statistics").default_value(false).implicit_value(true);
+    p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
+    p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
+    return p;
+}
+
+int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
+    std::string file = args.get<std::string>("--file");
+    if (!args.get<bool>("--verbose")) {
+        outlog().disable_all();
+    }
+
+    std::ifstream input(file);
+    if (!input) {
+        std::cerr << "cannot open " << file << "\n";
+        return 1;
+    }
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    std::string code = buffer.str();
+
+    rvm::VM vm;
+    vm.trace = args.get<bool>("--trace");
+
+    if (args.get<bool>("--lowered")) {
+        StringBuffer reader(String(code.c_str()));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+
+        StaticSingleAssignment ssa;
+        Module*                lowered = cast<Module>(ssa.module(mod, 0));
+        std::cout << str(lowered) << "\n";
+        delete lowered;
+        delete mod;
+    }
+
+    if (args.get<bool>("--dis")) {
+        std::string     error;
+        rvm::Proto*     proto = rvm::compile_source(vm, code, file, error);
+        if (proto == nullptr) {
+            std::cerr << error << "\n";
+            return 1;
+        }
+        vm.disassemble(proto, std::cout);
+        return 0;
+    }
+
+    rvm::RunResult result = vm.run_source(code, file);
+    std::cout.flush();
+
+    if (args.get<bool>("--stats")) {
+        std::cerr << "instructions: " << vm.stats.instructions << "\n"
+                  << "collections:  " << vm.stats.collections << "\n"
+                  << "freed:        " << vm.stats.freed << "\n"
+                  << "objects:      " << vm.object_count() << "\n";
+    }
+
+    if (!result.ok) {
+        std::cerr << result.error;
+        return 1;
+    }
+    return 0;
+}
+
+}  // namespace lython

@@ -1,0 +1,48 @@
+value error zero
+finally 0
+lookup KeyError('one') KeyError
+finally 1
+ok 5
+finally 2
+caught division by zero
+index list index out of range
+key 'missing'
+name name 'undefined_name' is not defined
+type can only concatenate str (not "int") to str
+attr 'NoneType' object has no attribute 'attr'
+code 42 42 True ('code 42',)
+cleanup runs
+try
+2
+[0, 'f', 'f', 2, 'f', 'f']
+handling
+reraised inner
+inner finally
+outer caught
+right
+cause ValueError('origin')
+assert math is broken
+invalid literal for int() with base 10: 'abc'
+too many values to unpack (expected 2)
+deep bottom
+enter a
+enter b
+body a
+exit b None
+exit a None
+enter swallow
+exit swallow KeyError
+after swallow
+enter propagate
+exit propagate ValueError
+propagated kept
+enter ret
+exit ret None
+returned
+enter 0
+exit 0 None
+enter 1
+exit 1 None
+loop done
+bare class Exception()
+5 True

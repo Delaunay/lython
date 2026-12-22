@@ -1,0 +1,27 @@
+zero
+negative
+pair 1 2
+list starting 1 with 2 more
+dict k ['a']
+text
+none
+other
+shape 2
+i = 8
+for else 2
+walrus 5
+[5, 3, 1]
+[1, 2, 3] {1: 1, 2: 4, 3: 9}
+[1, 2, 5, 5, 6, 9]
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]
+[[1, 4], [2, 5], [3, 6]]
+4.0 2 3 3.1416 6
+120
+599994
+[('o', 4), ('e', 3), ('h', 2)]
+[1, 2] True
+a deleted
+1-2-3!
+nested 2    5|
+-5
+True list 8 a-b

@@ -1,0 +1,135 @@
+#include <catch2/catch_all.hpp>
+
+#include "logging/logging.h"
+#include "revision_data.h"
+#include "rvm/compiler.h"
+#include "rvm/vm.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+using namespace lython;
+
+namespace {
+
+std::string read(std::string const& path) {
+    std::ifstream     file(path);
+    std::stringstream ss;
+    ss << file.rdbuf();
+    return ss.str();
+}
+
+struct Execution {
+    rvm::RunResult result;
+    std::string    output;
+};
+
+Execution execute(std::string const& code, std::string const& filename = "<string>") {
+    outlog().disable_all();
+
+    std::stringstream out;
+    rvm::VM           vm;
+    vm.out = &out;
+
+    Execution exec;
+    exec.result = vm.run_source(code, filename);
+    exec.output = out.str();
+    return exec;
+}
+
+}  // namespace
+
+// Every tests/rvm/<name>.py program must print exactly what CPython prints
+// (tests/rvm/<name>.out was generated with `python3 <name>.py > <name>.out`)
+TEST_CASE("RVM_programs") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+
+    std::vector<std::filesystem::path> programs;
+    for (auto const& entry: std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+    REQUIRE(!programs.empty());
+
+    for (auto const& program: programs) {
+        SECTION(program.stem().string()) {
+            std::filesystem::path expected_path = program;
+            expected_path.replace_extension(".out");
+
+            Execution exec = execute(read(program.string()), program.string());
+            INFO(exec.result.error);
+            REQUIRE(exec.result.ok);
+            REQUIRE(exec.output == read(expected_path.string()));
+        }
+    }
+}
+
+TEST_CASE("RVM_uncaught_exception") {
+    Execution exec = execute("def f(x):\n    return x[3]\n\nprint(1)\nf([])\n");
+    REQUIRE(!exec.result.ok);
+    REQUIRE(exec.output == "1\n");
+    REQUIRE(exec.result.error.find("Traceback (most recent call last):") == 0);
+    REQUIRE(exec.result.error.find("in f\n") != std::string::npos);
+    REQUIRE(exec.result.error.find("IndexError: list index out of range") != std::string::npos);
+}
+
+TEST_CASE("RVM_compile_errors") {
+    REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop\n");
+    REQUIRE(execute("return 1\n").result.error == "SyntaxError: 'return' outside function\n");
+    REQUIRE(execute("def f():\n    nonlocal x\n").result.error.find("no binding for nonlocal 'x'") !=
+            std::string::npos);
+}
+
+TEST_CASE("RVM_host_api") {
+    outlog().disable_all();
+    rvm::VM           vm;
+    std::stringstream out;
+    vm.out = &out;
+
+    rvm::RunResult r = vm.run_source("def add(a, b=10):\n    return a + b\n"
+                                     "def gen(n):\n    for i in range(n):\n        yield i * i\n");
+    REQUIRE(r.ok);
+
+    rvm::Module* main = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>();
+    rvm::TValue  add  = *main->globals->table.find(vm.str("add"));
+    rvm::TValue  gen  = *main->globals->table.find(vm.str("gen"));
+
+    // call a script function from C++
+    REQUIRE(vm.call(add, {rvm::TValue::integer(1), rvm::TValue::integer(2)}).as_int() == 3);
+    REQUIRE(vm.call(add, {rvm::TValue::integer(1)}).as_int() == 11);
+
+    // drive a generator from C++
+    rvm::TValue      it = vm.call(gen, {rvm::TValue::integer(4)});
+    std::vector<int> values;
+    rvm::TValue      v;
+    while (vm.next(it, v)) {
+        values.push_back(int(v.as_int()));
+    }
+    REQUIRE(values == std::vector<int>{0, 1, 4, 9});
+
+    // script errors surface as rvm::ScriptError
+    REQUIRE_THROWS_AS(vm.call(add, {vm.str("a"), rvm::TValue::integer(1)}), rvm::ScriptError);
+
+    // explicit collection keeps reachable values
+    vm.collect();
+    REQUIRE(vm.call(add, {rvm::TValue::integer(5), rvm::TValue::integer(5)}).as_int() == 10);
+}
+
+TEST_CASE("RVM_disassemble") {
+    outlog().disable_all();
+    rvm::VM     vm;
+    std::string error;
+    rvm::Proto* proto = rvm::compile_source(vm, "def f(a):\n    return a + 1\n", "<test>", error);
+    REQUIRE(proto != nullptr);
+
+    std::stringstream ss;
+    vm.disassemble(proto, ss);
+    std::string text = ss.str();
+    REQUIRE(text.find("function <f> params=1") != std::string::npos);
+    REQUIRE(text.find("ADD") != std::string::npos);
+    REQUIRE(text.find("RETURN") != std::string::npos);
+}

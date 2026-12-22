@@ -65,6 +65,8 @@ SET(ADD_HEADERS
     stdlib/garbage_windows.cpp
     vm/tree.h
     vm/vm.h
+    rvm/vm.h
+    rvm/compiler.h
 
     # vm/garbage_collector.h
     utilities/names.h
@@ -134,6 +136,10 @@ SET(ADD_SOURCE
     sema/importlib.cpp
     vm/tree.cpp
     vm/vm.cpp
+    rvm/vm.cpp
+    rvm/object.cpp
+    rvm/builtins.cpp
+    rvm/compiler.cpp
 
     # vm/garbage_collector.cpp
     utilities/allocator.cpp
@@ -205,6 +211,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/profile.cpp
     cli/commands/tests.cpp
     cli/commands/vm.cpp
+    cli/commands/rvm.cpp
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
 TARGET_LINK_LIBRARIES(lython liblython liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})

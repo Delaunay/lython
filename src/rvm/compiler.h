@@ -1,0 +1,203 @@
+#pragma once
+
+//
+// Compile lowered code (see lowering/SSA.h) into register VM prototypes
+//
+// The input is expected to be in A-Normal Form: operands are atoms, each
+// statement performs at most one operation. A few constructs the lowering pass
+// keeps are lowered here into jumps:
+//
+//   for            GETITER + FORITER loop
+//   while/if       TEST + JMP
+//   try/finally    exception handlers (SETUPEXCEPT), finally bodies are inlined on
+//                  the exits (break, continue, return) and on the exceptional path
+//   with           try/except calling __enter__/__exit__
+//   yield from     FORITER + YIELD loop
+//   class          the body is a function executed with a namespace
+//
+// Scopes
+//
+//   function   parameters and assigned names live in registers,
+//              variables of enclosing functions are reached through upvalues
+//   class      named variables live in the class namespace (GETNAME/SETNAME)
+//   module     named variables are globals
+//
+// Temporaries introduced by the lowering pass (`LY_*`) always live in
+// registers. Their registers are reused when their live ranges do not overlap
+// (lua functions are limited to 250 registers).
+//
+
+#include "ast/nodes.h"
+#include "rvm/opcodes.h"
+#include "rvm/value.h"
+
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace lython {
+
+namespace rvm {
+
+struct VM;
+struct ScopeAnalysis;
+
+struct CompileError {
+    std::string message;
+    int         line = -1;
+};
+
+struct Compiler {
+    Compiler(VM& vm, std::string source);
+    ~Compiler();
+
+    // returns nullptr on error, see `error`
+    Proto* compile_module(lython::Module* mod);
+
+    std::string error;
+
+    enum class ScopeKind
+    {
+        Module,
+        Function,
+        Class,
+    };
+
+    struct Block {
+        enum Kind
+        {
+            Loop,
+            Except,   // try body with handlers
+            Finally,  // try body/handlers with a finally clause
+            With,     // with body
+            Handler,  // except handler body
+        } kind;
+
+        int              continue_target = -1;
+        std::vector<int> breaks;
+
+        Array<StmtNode*>* finalbody = nullptr;
+        int   exit_reg  = -1;        // with: bound __exit__
+        int   exc_reg   = -1;        // handler: exception being handled
+    };
+
+    struct FuncState {
+        FuncState* parent = nullptr;
+        Proto*     proto  = nullptr;
+        ScopeKind  kind   = ScopeKind::Function;
+
+        std::unordered_map<std::string, int> locals;  // named variables living in registers
+        std::set<std::string>                globals;
+        std::set<std::string>                nonlocals;
+        std::set<std::string>                assigned;  // class body names
+
+        int freereg = 0;  // first free scratch register
+        int nfixed  = 0;  // registers reserved for variables
+
+        std::vector<Block> blocks;
+
+        std::map<std::string, int> kstrings;
+        std::map<int64_t, int>     kints;
+        std::map<uint64_t, int>    kfloats;
+        int                        knone  = -1;
+        int                        ktrue  = -1;
+        int                        kfalse = -1;
+
+        int line = -1;
+    };
+
+    enum class VarKind
+    {
+        Local,
+        Upval,
+        Global,
+        Name,
+    };
+
+    struct Var {
+        VarKind     kind;
+        int         index = -1;
+        std::string name;
+    };
+
+    private:
+    VM&         vm;
+    std::string source;
+    FuncState*  fs = nullptr;
+
+    // names assigned at module level, the intrinsics (getattr, ...) are not
+    // used when the module redefines them
+    std::set<std::string> module_names;
+
+    // Function states
+    Proto* open_function(FuncState& state, ScopeKind kind, std::string const& name, ScopeAnalysis& scope);
+    void   close_function(FuncState& state);
+    void   allocate_variables(ScopeAnalysis& scope, std::vector<std::string> const& params);
+
+    // Code emission
+    int  emit(Instruction i);
+    int  emit_ABC(OpCode op, int a, int b, int c);
+    int  emit_ABx(OpCode op, int a, int bx);
+    int  emit_jump(OpCode op = OpCode::JMP, int a = 0);
+    void patch(int jump, int target);
+    void patch_here(int jump);
+    int  here() const;
+
+    // Registers
+    int  alloc_reg(int n = 1);
+    void free_to(int reg);
+
+    // Constants
+    int constant(TValue value);
+    int constant_str(std::string const& value);
+    int constant_int(int64_t value);
+    int constant_float(double value);
+    int constant_node(ExprNode* node);
+
+    // Variables
+    Var  resolve(std::string const& name);
+    int  upvalue_index(FuncState* state, std::string const& name);
+    void store_name(std::string const& name, int src);
+    void load_name(std::string const& name, int target);
+    bool is_intrinsic(std::string const& name);
+
+    // Statements
+    void compile_body(Array<StmtNode*>& body);
+    void compile_stmt(StmtNode* stmt);
+    void compile_if(If* n);
+    void compile_while(While* n);
+    void compile_for(For* n);
+    void compile_try(Try* n);
+    void compile_with(With* n, int item);
+    void compile_function(FunctionDef* n);
+    void compile_class(ClassDef* n);
+    void compile_return(StmtNode* n, ExprNode* value);
+    void compile_jump_out(bool is_break);
+    void store_target(ExprNode* target, int src);
+
+    // emit the cleanup of the blocks above `level` (POPEXCEPT, finally bodies, __exit__)
+    void unwind_blocks(int level);
+
+    // Expressions
+    void compile_expr(ExprNode* expr, int target);
+    int  operand(ExprNode* expr);  // register holding the value of expr (may allocate)
+    void compile_call(Call* call, int target, bool discard);
+    bool compile_intrinsic(Call* call, int target, bool discard);
+    void compile_sequence(ExprNode* expr, int target);
+    void compile_dict(ExprNode* expr, int target);
+    void compile_fstring(JoinedStr* str, int target);
+
+    // emit TEST + JMP, the jump is taken when truthy(test) == jump_if
+    int compile_test_jump(ExprNode* test, bool jump_if);
+
+    [[noreturn]] void fail(std::string const& message);
+};
+
+// parse, lower and compile, returns nullptr on error (see error)
+Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error);
+
+}  // namespace rvm
+}  // namespace lython

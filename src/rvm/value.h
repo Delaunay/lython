@@ -1,0 +1,470 @@
+#pragma once
+
+//
+// Register VM: value & object model
+//
+// Lua inspired: a small tagged value (`TValue`) holding immediates
+// (None, bool, int, float) inline and everything else as a pointer
+// to a garbage collected object.
+//
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace lython {
+namespace rvm {
+
+struct GCObject;
+struct VM;
+
+enum class VType : uint8_t
+{
+    Undef,  // unbound local (after `del x`), never visible to the user
+    None,
+    Bool,
+    Int,
+    Float,
+    Obj,
+};
+
+struct TValue {
+    VType type;
+    union {
+        bool      b;
+        int64_t   i;
+        double    f;
+        GCObject* o;
+    };
+
+    TValue(): type(VType::None), i(0) {}
+
+    static TValue none() { return TValue(); }
+    static TValue undef() {
+        TValue v;
+        v.type = VType::Undef;
+        return v;
+    }
+    static TValue boolean(bool value) {
+        TValue v;
+        v.type = VType::Bool;
+        v.i    = 0;
+        v.b    = value;
+        return v;
+    }
+    static TValue integer(int64_t value) {
+        TValue v;
+        v.type = VType::Int;
+        v.i    = value;
+        return v;
+    }
+    static TValue number(double value) {
+        TValue v;
+        v.type = VType::Float;
+        v.f    = value;
+        return v;
+    }
+    static TValue object(GCObject* obj) {
+        TValue v;
+        v.type = VType::Obj;
+        v.o    = obj;
+        return v;
+    }
+
+    bool is_none() const { return type == VType::None; }
+    bool is_undef() const { return type == VType::Undef; }
+    bool is_bool() const { return type == VType::Bool; }
+    bool is_int() const { return type == VType::Int; }
+    bool is_float() const { return type == VType::Float; }
+    bool is_obj() const { return type == VType::Obj; }
+
+    // int or bool (bool is a subclass of int in python)
+    bool    is_integral() const { return type == VType::Int || type == VType::Bool; }
+    bool    is_number() const { return is_integral() || type == VType::Float; }
+    int64_t as_int() const { return type == VType::Bool ? int64_t(b) : i; }
+    double  as_float() const { return type == VType::Float ? f : double(as_int()); }
+
+    template <typename T>
+    bool is() const;
+
+    template <typename T>
+    T* as() const {
+        return static_cast<T*>(o);
+    }
+
+    // identity (python `is`)
+    bool same(TValue const& other) const;
+};
+
+// =============================================================================
+// Objects
+// =============================================================================
+
+enum class ObjType : uint8_t
+{
+    String,
+    List,
+    Tuple,
+    Dict,
+    Set,
+    Proto,
+    Closure,
+    UpVal,
+    Native,
+    BoundMethod,
+    Class,
+    Instance,
+    Generator,
+    Iterator,
+    Slice,
+    Range,
+    Module,
+    Property,
+    StaticMethod,
+    ClassMethod,
+    Super,
+};
+
+struct GCObject {
+    ObjType   kind;
+    bool      marked = false;
+    GCObject* gcnext = nullptr;
+
+    GCObject(ObjType k): kind(k) {}
+    virtual ~GCObject() = default;
+};
+
+#define RVM_OBJECT(Name)                                         \
+    static constexpr ObjType type_kind = ObjType::Name;          \
+    Name(): GCObject(ObjType::Name) {}
+
+template <typename T>
+bool TValue::is() const {
+    return type == VType::Obj && o->kind == T::type_kind;
+}
+
+inline bool TValue::same(TValue const& other) const {
+    if (type != other.type) {
+        return false;
+    }
+    switch (type) {
+    case VType::Undef:
+    case VType::None: return true;
+    case VType::Bool: return b == other.b;
+    case VType::Int: return i == other.i;
+    case VType::Float: return f == other.f;
+    case VType::Obj: return o == other.o;
+    }
+    return false;
+}
+
+// Strings are interned (like lua), equal strings share the same object
+struct String: public GCObject {
+    RVM_OBJECT(String)
+
+    std::string data;  // utf-8
+    std::size_t hash   = 0;
+    int64_t     length = 0;  // number of code points
+    bool        ascii  = true;
+};
+
+struct List: public GCObject {
+    RVM_OBJECT(List)
+
+    std::vector<TValue> items;
+};
+
+struct Tuple: public GCObject {
+    RVM_OBJECT(Tuple)
+
+    std::vector<TValue> items;
+};
+
+// hashing & equality using python semantics (defined in object.cpp)
+struct KeyHash {
+    std::size_t operator()(TValue const& v) const;
+};
+struct KeyEq {
+    bool operator()(TValue const& a, TValue const& b) const;
+};
+
+// Insertion ordered hash table used by dict, set, instances and classes
+struct HashTable {
+    struct Entry {
+        TValue key;
+        TValue value;
+        bool   alive = true;
+    };
+
+    std::vector<Entry>                                    entries;
+    std::unordered_map<TValue, uint32_t, KeyHash, KeyEq> index;
+    std::size_t                                           live = 0;
+
+    TValue* find(TValue const& key);
+    void    set(TValue const& key, TValue const& value);
+    bool    erase(TValue const& key);
+    void    clear();
+    void    compact();
+
+    std::size_t size() const { return live; }
+
+    // Lookup by interned string, fast path for attributes
+    TValue* find_str(String* key) { return find(TValue::object(key)); }
+};
+
+struct Dict: public GCObject {
+    RVM_OBJECT(Dict)
+
+    HashTable table;
+};
+
+struct Set: public GCObject {
+    RVM_OBJECT(Set)
+
+    HashTable table;
+};
+
+struct UpvalDesc {
+    bool        instack = false;  // captures a register of the enclosing function
+    uint8_t     index   = 0;      // register or upvalue index in the enclosing function
+    std::string name;
+};
+
+// Function prototype, the result of the compilation of a function
+struct Proto: public GCObject {
+    RVM_OBJECT(Proto)
+
+    std::string           name;
+    std::string           source;
+    std::vector<uint32_t> code;
+    std::vector<int>      lines;
+    std::vector<TValue>   k;
+    std::vector<Proto*>   protos;
+    std::vector<UpvalDesc> upvals;
+
+    // Signature
+    //  registers: [posonly..., args..., kwonly..., *vararg, **kwarg, locals...]
+    std::vector<String*> params;  // posonly + args + kwonly
+    int                  nposonly    = 0;
+    int                  nargs       = 0;  // posonly + args
+    int                  nkwonly     = 0;
+    bool                 has_vararg  = false;
+    bool                 has_kwarg   = false;
+    int                  vararg_reg  = -1;
+    int                  kwarg_reg   = -1;
+
+    int  maxstack      = 1;
+    bool is_generator  = false;
+    bool is_class_body = false;
+    bool is_module     = false;
+
+    // debug information: name of each register holding a named variable
+    std::vector<std::string> regnames;
+};
+
+struct UpVal: public GCObject {
+    RVM_OBJECT(UpVal)
+
+    TValue* v = nullptr;  // points to the register while open, to `closed` once closed
+    TValue  closed;
+    UpVal*  next_open = nullptr;
+    int     reg       = -1;
+
+    bool is_open() const { return v != &closed; }
+};
+
+struct Class;
+
+struct Closure: public GCObject {
+    RVM_OBJECT(Closure)
+
+    Proto*              proto = nullptr;
+    std::vector<UpVal*> upvals;
+    std::vector<TValue> defaults;
+    Dict*               kwdefaults = nullptr;
+    Dict*               globals    = nullptr;
+    Class*              owner      = nullptr;  // class defining this method (zero argument super)
+};
+
+// Arguments of a call
+struct CallArgs {
+    TValue const* pos     = nullptr;
+    int           npos    = 0;
+    Tuple const*  kwnames = nullptr;  // tuple of interned strings
+    TValue const* kw      = nullptr;
+    int           nkw     = 0;
+
+    TValue const& operator[](int i) const { return pos[i]; }
+    int           size() const { return npos; }
+
+    // look for a keyword argument
+    TValue const* keyword(const char* name) const;
+};
+
+using NativeFn = TValue (*)(VM& vm, TValue self, CallArgs const& args);
+
+struct Native: public GCObject {
+    RVM_OBJECT(Native)
+
+    std::string name;
+    NativeFn    fn   = nullptr;
+    TValue      self = TValue::undef();  // bound receiver
+};
+
+struct BoundMethod: public GCObject {
+    RVM_OBJECT(BoundMethod)
+
+    TValue self;
+    TValue func;
+};
+
+struct Class: public GCObject {
+    RVM_OBJECT(Class)
+
+    std::string         name;
+    std::vector<Class*> bases;
+    std::vector<Class*> mro;
+    HashTable           dict;
+
+    // builtin types: constructor used when the class is called
+    NativeFn ctor = nullptr;
+    bool     is_builtin = false;
+};
+
+struct Instance: public GCObject {
+    RVM_OBJECT(Instance)
+
+    Class*    cls = nullptr;
+    HashTable attrs;
+};
+
+struct Handler {
+    int pc;
+    int reg;
+};
+
+// Activation record, each frame has its own registers so it can be
+// suspended (generators/coroutines like lua)
+struct Frame {
+    Closure*             closure = nullptr;
+    Proto*               proto   = nullptr;
+    std::vector<TValue>  regs;
+    int                  pc = 0;
+    std::vector<Handler> handlers;
+    UpVal*               open_upvals = nullptr;
+    Dict*                ns          = nullptr;  // class body namespace
+    Dict*                globals     = nullptr;
+    int                  ret_reg     = -1;       // destination register in the caller
+    TValue               ctor_self   = TValue::undef();  // __init__ frames return self
+    struct Generator*    generator   = nullptr;
+    int                  yield_reg   = -1;
+};
+
+struct Generator: public GCObject {
+    RVM_OBJECT(Generator)
+
+    std::unique_ptr<Frame> frame;
+    bool                   started  = false;
+    bool                   running  = false;
+    bool                   finished = false;
+    TValue                 retval;
+};
+
+enum class IterKind : uint8_t
+{
+    Seq,  // list, tuple, str (index based)
+    Range,
+    Table,  // dict keys / set
+    Enumerate,
+    Zip,
+    Map,
+    Filter,
+    Reversed,
+    Callable,  // iter(callable, sentinel)
+};
+
+struct Iterator: public GCObject {
+    RVM_OBJECT(Iterator)
+
+    IterKind            iter_kind = IterKind::Seq;
+    TValue              source;
+    TValue              fn;
+    std::vector<TValue> subs;
+    int64_t             index = 0;
+    int64_t             stop  = 0;
+    int64_t             step  = 1;
+};
+
+struct Slice: public GCObject {
+    RVM_OBJECT(Slice)
+
+    TValue start;
+    TValue stop;
+    TValue step;
+};
+
+struct Range: public GCObject {
+    RVM_OBJECT(Range)
+
+    int64_t start = 0;
+    int64_t stop  = 0;
+    int64_t step  = 1;
+
+    int64_t length() const {
+        if (step > 0 && start < stop) {
+            return (stop - start + step - 1) / step;
+        }
+        if (step < 0 && start > stop) {
+            return (start - stop - step - 1) / (-step);
+        }
+        return 0;
+    }
+};
+
+struct Module: public GCObject {
+    RVM_OBJECT(Module)
+
+    std::string name;
+    Dict*       globals = nullptr;
+};
+
+struct Property: public GCObject {
+    RVM_OBJECT(Property)
+
+    TValue fget;
+    TValue fset;
+    TValue fdel;
+};
+
+struct StaticMethod: public GCObject {
+    RVM_OBJECT(StaticMethod)
+
+    TValue fn;
+};
+
+struct ClassMethod: public GCObject {
+    RVM_OBJECT(ClassMethod)
+
+    TValue fn;
+};
+
+struct Super: public GCObject {
+    RVM_OBJECT(Super)
+
+    Class* start = nullptr;  // lookup starts after this class in the mro of self
+    TValue self;
+};
+
+#undef RVM_OBJECT
+
+// Script level exception, thrown as a C++ exception
+// it unwinds the native stack until the VM finds a handler
+struct ScriptError {
+    TValue exception;
+};
+
+}  // namespace rvm
+}  // namespace lython
