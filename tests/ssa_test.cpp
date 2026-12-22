@@ -103,3 +103,28 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 #undef VM
 
 #undef GENTEST
+
+// Test pyramid: lowering runs every input of the later stages (rvm programs included).
+// The lowered module must print as code that parses again.
+TEST_CASE("SSA_Pipeline_Inputs") {
+    for (PipelineInput const& input: pipeline_inputs()) {
+        INFO(input.name << "\n" << input.code);
+
+        bool    ok  = false;
+        Module* mod = parse_case(input.code, ok);
+
+        // parse failures are reported by Parser_Pipeline_Inputs
+        if (!ok) {
+            continue;
+        }
+
+        StaticSingleAssignment ssa;
+        Module*                lowered = cast<Module>(ssa.module(mod, 0));
+        String                 code    = str(lowered);
+        INFO("lowered:\n" << code);
+
+        bool reparsed = false;
+        parse_case(code, reparsed);
+        CHECK(reparsed);
+    }
+}

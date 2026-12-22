@@ -18,3 +18,17 @@ def fun():
 # >> call
 fun()# <<
 
+
+# > 
+# >> code
+def fun(a: Dict[i32, i32], b: Dict[i32, i32]) -> Dict[i32, i32]:
+    return {**a, **b}
+# <<
+
+
+# > 
+# >> code
+def fun(a: Dict[i32, i32]) -> Dict[i32, i32]:
+    return {1: 2, **a, 3: 4}
+# <<
+

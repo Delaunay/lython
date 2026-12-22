@@ -7,7 +7,7 @@ match a:
     case 1 | 2:
         return "case 2"
     case ClassName(f, g, h=i):
-        return 'case 3'
+        return "case 3"
     case j if j > k:
         return "case 4"
     case b as c if c == k:

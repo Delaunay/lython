@@ -21,8 +21,12 @@ class Unlex {
     bool  should_stop  = false;
     int32 indent_level = 0;
     bool  emptyline    = true;  // To generate indent when needed
-    bool  open_parens  = false;
-    bool  prev_is_op   = false;
+
+    // spacing state, describes the previous token
+    bool prev_atom      = false;  // ends an operand: name, literal, `)`, `]`, `}`
+    bool prev_glue      = false;  // nothing is printed between it and the next token
+    bool prev_raw       = false;  // string prefix containing `r`
+    bool prev_fstring   = false;  // string prefix containing `f`
 };
 
 }  // namespace lython

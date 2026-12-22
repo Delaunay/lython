@@ -1,3 +1,4 @@
+#include "lexer/literals.h"
 #include "utilities/printing.h"
 
 #include "ast/nodes.h"
@@ -12,6 +13,19 @@
 #include "dependencies/formatter.h"
 
 namespace lython {
+
+// Docstrings hold the decoded value, real newlines are fine between triple quotes
+static String docstring_literal(String const& value) {
+    String body;
+    for (char c: value) {
+        if (c == '\\' || c == '"') {
+            body.push_back('\\');
+        }
+        body.push_back(c);
+    }
+    return "\"\"\"" + body + "\"\"\"";
+}
+
 
 struct PrintTrait {
     using Trace   = std::false_type;
@@ -388,6 +402,11 @@ ReturnType Printer::dictexpr(DictExpr const* self, int depth, std::ostream& out,
     strs.reserve(self->keys.size());
 
     for (int i = 0; i < self->keys.size(); i++) {
+        // {**a}
+        if (self->keys[i] == nullptr) {
+            strs.push_back(fmtstr("**{}", str(self->values[i])));
+            continue;
+        }
         strs.push_back(fmtstr("{}: {}", str(self->keys[i]), str(self->values[i])));
     }
 
@@ -667,6 +686,13 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
 }
 
 ReturnType Printer::constant(Constant const* self, int depth, std::ostream& out, int level) {
+    static int strtid = meta::type_id<String>();
+
+    // the constant holds the decoded value, print it back as a valid literal
+    if (self->value.tag == strtid) {
+        out << quote_string(self->value.as<String const&>());
+        return false;
+    }
     out << self->value;
     return false;
 }
@@ -731,7 +757,7 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
 
     if (self->docstring.has_value()) {
         Docstring const& doc = self->docstring.value();
-        out << indent(level + 1) << "\"\"\"" << doc.docstring << "\"\"\"";
+        out << indent(level + 1) << docstring_literal(doc.docstring);
 
         maybe_inline_comment(doc.comment, depth, out, level, LOC);
         out << "\n";
@@ -798,7 +824,7 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
 
     if (self->docstring.has_value()) {
         Docstring const& doc = self->docstring.value();
-        out << indent(level + 1) << "\"\"\"" << doc.docstring << "\"\"\"";
+        out << indent(level + 1) << docstring_literal(doc.docstring);
 
         maybe_inline_comment(doc.comment, depth, out, level, LOC);
         out << "\n";
@@ -811,8 +837,7 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
 }
 
 ReturnType Printer::inlinestmt(Inline const* self, int depth, std::ostream& out, int level) {
-    out << indent(level);
-
+    // the indentation was already printed by print_body
     int k = 0;
     for (auto const& stmt: self->body) {
         exec(stmt, depth, out, level);
@@ -980,9 +1005,10 @@ ReturnType Printer::whilestmt(While const* self, int depth, std::ostream& out, i
 }
 
 ReturnType Printer::returnstmt(Return const* self, int depth, std::ostream& out, int level) {
-    out << "return ";
+    out << "return";
 
     if (self->value.has_value()) {
+        out << " ";
         exec(self->value.value(), depth, out, -1);
     }
 
@@ -1116,7 +1142,7 @@ ReturnType Printer::joinedstr(JoinedStr const* self, int depth, std::ostream& ou
 
     for (auto* val: self->values) {
         if (Constant* cst = cast<Constant>(val)) {
-            out << cst->value.as<String>();
+            out << escape_string(cst->value.as<String>(), '"', true);
         } else {
             exec(val, depth, out, level);
         }
@@ -1131,6 +1157,10 @@ Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out
     out << "{";
     exec(self->value, depth, out, indent);
 
+    if (self->conversion.has_value() && self->conversion.value() != ConversionKind::None) {
+        out << "!" << char(self->conversion.value());
+    }
+
     // f"{a}" has no format spec
     if (self->format_spec == nullptr) {
         out << "}";
@@ -1141,7 +1171,7 @@ Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out
 
     for (auto* val: self->format_spec->values) {
         if (Constant* cst = cast<Constant>(val)) {
-            out << cst->value.as<String>();
+            out << escape_string(cst->value.as<String>(), '"', true);
         } else {
             out << "{";
             exec(val, depth, out, indent);

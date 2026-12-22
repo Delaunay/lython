@@ -92,7 +92,9 @@
     X(tok_or, -59)         \
     X(tok_decorator, '@')  \
     X(tok_comment, '#')    \
-    X(tok_formatstr, -60)
+    X(tok_formatstr, -60)  \
+    X(tok_imaginary, -61)  \
+    X(tok_ellipsis, -62)
 
 #define LYTHON_KEYWORDS(X)      \
     X("def", tok_def)           \

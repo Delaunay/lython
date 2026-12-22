@@ -211,6 +211,7 @@ class Lexer: public AbstractLexer {
     int32           _nesting = 0;  // number of open ( [ {
     char            _quote;
     int             _quotes = 0;
+    bool            _raw_string = false;  // the next string has a `r` prefix
 
     // shortcuts
 
@@ -229,11 +230,22 @@ class Lexer: public AbstractLexer {
         return _reader.peek();
     }
 
+    // f"", r"", b"", u"", rb"", br"", fr"", rf"" (any case)
+    static bool is_string_prefix(String const& name) {
+        if (name.empty() || name.size() > 2) {
+            return false;
+        }
+        String lower;
+        for (char c: name) {
+            lower.push_back(char(::std::tolower((unsigned char)c)));
+        }
+        return lower == "f" || lower == "r" || lower == "b" || lower == "u" || lower == "rb" ||
+               lower == "br" || lower == "fr" || lower == "rf";
+    }
+
     // what characters are allowed in identifiers
     bool is_identifier(char c) {
-        if (::std::isalnum(c) || c == '_' || c == '?' || c == '!' || c == '-')
-            return true;
-        return false;
+        return ::std::isalnum((unsigned char)c) || c == '_';
     }
 };
 

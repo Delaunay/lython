@@ -73,3 +73,42 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH)
 
 #undef GENTEST
 */
+// Test pyramid: the lexer runs every input of the later stages
+// (parser/sema/lowering cases, rvm programs)
+Array<Token> tokenize(String const& code) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    return lex.extract_token();
+}
+
+String token_stream(Array<Token> const& tokens) {
+    StringStream ss;
+    for (Token const& tok: tokens) {
+        ss << int(tok.type()) << ":" << tok.identifier() << " ";
+    }
+    return ss.str();
+}
+
+TEST_CASE("Lexer_Pipeline_Inputs") {
+    for (PipelineInput const& input: pipeline_inputs()) {
+        INFO(input.name << "\n" << input.code);
+
+        Array<Token> tokens = tokenize(input.code);
+
+        for (Token const& tok: tokens) {
+            CHECK(tok.type() != tok_incorrect);
+        }
+
+        // lexing the unlexed output gives back the same tokens
+        String unlexed;
+        {
+            StringBuffer reader(input.code);
+            Lexer        lex(reader);
+            StringStream ss;
+            lex.print(ss);
+            unlexed = ss.str();
+        }
+        INFO("unlexed:\n" << unlexed);
+        CHECK(token_stream(tokenize(unlexed)) == token_stream(tokens));
+    }
+}

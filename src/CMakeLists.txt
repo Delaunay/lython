@@ -54,6 +54,7 @@ SET(ADD_HEADERS
     lexer/buffer.h
     lexer/token.h
     lexer/unlex.h
+    lexer/literals.h
     lowering/lowering.h
     parser/parser.h
     parser/parsing_error.h
@@ -120,6 +121,7 @@ SET(ADD_SOURCE
     lexer/buffer.cpp
     lexer/token.cpp
     lexer/unlex.cpp
+    lexer/literals.cpp
     lowering/lowering.cpp
     lowering/SSA.cpp
     parser/parser.cpp

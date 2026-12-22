@@ -1,3 +1,4 @@
+#include "lexer/literals.h"
 #include "ast/values/value.h"
 
 namespace lython {
@@ -50,16 +51,11 @@ std::ostream& ostream_op(std::ostream& os, int16 const& v) { return os << v; }
 std::ostream& ostream_op(std::ostream& os, uint8 const& v) { return os << v; }
 std::ostream& ostream_op(std::ostream& os, int8 const& v) { return os << v; }
 std::ostream& ostream_op(std::ostream& os, float32 const& v) { 
-    if (v == static_cast<int>(v))
-        return os << fmt::format("{:.1f}", v); 
-
-    return os << v; 
+    // python repr, shortest round trip (1.0, 1e+20, 0.1)
+    return os << float_repr(v); 
 }
 std::ostream& ostream_op(std::ostream& os, float64 const& v) { 
-    if (v == static_cast<int>(v))
-        return os << fmt::format("{:.1f}", v); 
-
-    return os << v;  
+    return os << float_repr(v);  
 }
 std::ostream& ostream_op(std::ostream& os, Function const& v) { return os << "Function"; }
 std::ostream& ostream_op(std::ostream& os, _None const& v) { return os << "None"; }

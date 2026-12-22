@@ -1,4 +1,5 @@
 #include "libtest.h"
+#include "revision_data.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
@@ -7,6 +8,8 @@
 #include <fstream>
 #include <iostream>
 #include <regex>
+#include <algorithm>
+#include <sstream>
 #include <filesystem>
 
 namespace lython {
@@ -281,6 +284,16 @@ Array<VMTestCase> load_cases_v2(const char* path) {
         buffer.push_back(str(line));
     }
 
+    // Keep the legacy `code` field usable for the tests that still read it
+    for (VMTestCase& c: cases) {
+        for (Section const& section: c.values) {
+            if (section.name == "code" && section.content.size() > 0) {
+                c.code = section.content[0];
+                break;
+            }
+        }
+    }
+
     return cases;
 }
 
@@ -437,6 +450,53 @@ Array<VMTestCase> load_cases(const char* path, std::istream& in) {
 
 String reg_modules_path() { return String(_SOURCE_DIRECTORY) + "/tests/cases"; }
 
+Array<String> case_file_names(String const& folder) {
+    std::filesystem::path path = std::filesystem::path(reg_modules_path().c_str()) / folder.c_str();
+    Array<String>         names;
+
+    if (!std::filesystem::exists(path)) {
+        return names;
+    }
+    for (auto const& entry: std::filesystem::directory_iterator(path)) {
+        if (entry.path().extension() == ".py") {
+            names.push_back(String(entry.path().stem().string().c_str()));
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+Array<PipelineInput> pipeline_inputs() {
+    Array<PipelineInput> inputs;
+
+    for (String const& name: case_file_names("cases")) {
+        Array<VMTestCase> cases = get_test_cases("cases", name);
+        for (int i = 0; i < cases.size(); i++) {
+            if (cases[i].code.empty()) {
+                continue;
+            }
+            inputs.push_back({"cases/" + name + ":" + String(std::to_string(i).c_str()), cases[i].code});
+        }
+    }
+
+    std::filesystem::path rvm = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    Array<std::filesystem::path> programs;
+    for (auto const& entry: std::filesystem::directory_iterator(rvm)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+
+    for (auto const& program: programs) {
+        std::ifstream     file(program);
+        std::stringstream ss;
+        ss << file.rdbuf();
+        inputs.push_back({String(("rvm/" + program.filename().string()).c_str()), String(ss.str().c_str())});
+    }
+    return inputs;
+}
+
 Array<VMTestCase> get_test_cases(String const& folder, String const& name, Array<VMTestCase> const& maybe_cases) {
     return transition(folder, name, maybe_cases);
 }
@@ -551,16 +611,25 @@ Array<VMTestCase> transition(String const& folder, String const& name, Array<VMT
         }
     }
 
-    // write new version
+    // Normalize the file to the current format, only touch it if something changed
     if (file_existed) {
-        std::ofstream fout((path).c_str());
-        int           i = 0;
+        std::stringstream fresh;
+        int               i = 0;
         for (auto& c: loaded_cases) {
-            write_case(fout, i, c);
+            write_case(fresh, i, c);
             i += 1;
         }
-        fout.flush();
-        fout.close();
+
+        std::stringstream current;
+        {
+            std::ifstream fin(path.c_str());
+            current << fin.rdbuf();
+        }
+
+        if (fresh.str() != current.str()) {
+            std::ofstream fout((path).c_str());
+            fout << fresh.str();
+        }
     }
 
     return cases;

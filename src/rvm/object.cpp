@@ -121,7 +121,8 @@ std::string float_repr(double d) {
     }
 
     std::string out;
-    if (exponent >= -5 && exponent < 16) {
+    // python: fixed notation when -4 <= exponent < 16 (repr(1e-05) == "1e-05")
+    if (exponent >= -4 && exponent < 16) {
         int n = int(digits.size());
         if (exponent >= 0) {
             std::string ipart = digits.substr(0, std::min(n, exponent + 1));

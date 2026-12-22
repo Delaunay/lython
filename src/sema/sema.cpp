@@ -646,8 +646,27 @@ TypeExpr* SemanticAnalyser::dictexpr(DictExpr* n, int depth) {
     TypeExpr* val_t = nullptr;
 
     for (int i = 0; i < n->keys.size(); i++) {
-        auto* key_type = exec(n->keys[i], depth);
-        auto* val_type = exec(n->values[i], depth);
+        TypeExpr* key_type = nullptr;
+        TypeExpr* val_type = nullptr;
+
+        if (n->keys[i] == nullptr) {
+            // {**other}: take the key and value types of the unpacked dict
+            DictType* other = cast<DictType>(exec(n->values[i], depth));
+            if (other == nullptr) {
+                continue;
+            }
+            key_type = other->key;
+            val_type = other->value;
+
+            if (key_t == nullptr || val_t == nullptr) {
+                key_t = key_type;
+                val_t = val_type;
+            }
+            continue;
+        } else {
+            key_type = exec(n->keys[i], depth);
+            val_type = exec(n->values[i], depth);
+        }
 
         if (key_t != nullptr && val_t != nullptr) {
             typecheck(n->keys[i], key_type, nullptr, key_t, LOC);
@@ -1218,7 +1237,7 @@ TypeExpr* SemanticAnalyser::formattedvalue(FormattedValue* n, int depth) {
     // Here checking the type of the format spec is probably not the priority
     // but validating the format spec
     // the sinple case is if there is a single format_spec
-    if (n->format_spec->values.size() == 1) {
+    if (n->format_spec != nullptr && n->format_spec->values.size() == 1) {
         Constant* cst = cast<Constant>(n->format_spec->values[0]);
 
         if (cst != nullptr) {
@@ -1250,6 +1269,9 @@ TypeExpr* SemanticAnalyser::formattedvalue(FormattedValue* n, int depth) {
     // then we are limited in our ability to validate it
     // we probably can extract the type it if it is defined the rest
     // will remain undefined
+    if (n->format_spec == nullptr) {
+        return nullptr;
+    }
     for (auto* value: n->format_spec->values) {
         Constant* cst = cast<Constant>(value);
         if (cst != nullptr) {

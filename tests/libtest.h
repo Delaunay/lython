@@ -108,6 +108,20 @@ Array<VMTestCase> get_test_cases(String const& folder, String const& name, Array
 Array<VMTestCase> get_test_cases(String const& folder, String const& name);
 
 
+// Test pyramid: every stage of the pipeline (lexer, parser, sema, lowering, vm) runs
+// the inputs of the stages above it, so a failure deep in the pipeline also shows up
+// in the earliest stage that breaks.
+struct PipelineInput {
+    String name;  // <folder>/<file>:<case index>  or  rvm/<program>.py
+    String code;
+};
+
+// tests/cases/<folder>/*.py file names (without extension), sorted
+Array<String> case_file_names(String const& folder);
+
+// Code of every case in tests/cases/cases and every tests/rvm/*.py program
+Array<PipelineInput> pipeline_inputs();
+
 Array<VMTestCase>  transition(String const& folder, String const& name, Array<VMTestCase> const& cases);
 
 // Name Error

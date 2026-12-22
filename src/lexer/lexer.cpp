@@ -1,6 +1,7 @@
 #include "lexer.h"
 #include "unlex.h"
 #include "utilities/strings.h"
+#include "lexer/literals.h"
 
 namespace lython {
 
@@ -61,7 +62,8 @@ Array<OpConfig> const& all_operators() {
         {"->",      10, false, tok_arrow},
         {":=",      10, false, tok_walrus},
         {":",       10, false, (TokenType)':'},
-        {".",       60, true , tok_dot}
+        {".",       60, true , tok_dot},
+        {"...",     60, true , tok_ellipsis}
     };
     // clang-format on
     return ops;
@@ -131,6 +133,9 @@ void Lexer::set_mode(int mode) {
 
 Token const& Lexer::format_tokenizer() {
     char c = peek();
+    if (c == EOF) {
+        return make_token(tok_eof);
+    }
     nextc();
     return make_token(c);
 }
@@ -257,8 +262,13 @@ Token const& Lexer::next_token() {
     }
 
     // remove white space
-    while (c == ' ') {
+    while (c == ' ' || c == '\t' || c == '\r') {
         c = nextc();
+    }
+
+    // trailing white space: let the newline / eof logic handle it
+    if (c == '\n' || c == EOF) {
+        return next_token();
     }
 
     // Identifiers
@@ -308,8 +318,16 @@ Token const& Lexer::next_token() {
             }
         }
 
-        // is it followed by a quote
-        if (peek() == '"' || peek() == '\'') {
+        // string prefix: f"", r"", b"", rb"", fr"", ...
+        if ((peek() == '"' || peek() == '\'') && is_string_prefix(identifier)) {
+            bool raw = false;
+            bool fmt = false;
+            for (char p: identifier) {
+                raw = raw || p == 'r' || p == 'R';
+                fmt = fmt || p == 'f' || p == 'F';
+            }
+            // f-strings are read by the parser one character at a time
+            _raw_string = raw && !fmt;
             return make_token(tok_formatstr, identifier);
         }
 
@@ -347,34 +365,56 @@ Token const& Lexer::next_token() {
 
     // Numbers
     // -----------------------------------------------
+    //  decimal 1_000, 0x1F 0o17 0b101, float 1.5 1e20 1.5E-3, imaginary 2j 1.5j
     if (std::isdigit(c)) {
         String    num;
         TokenType ntype = tok_int;
 
-        while (std::isdigit(c)) {
+        auto read_digits = [&](bool hex) {
+            while (c == '_' || (hex ? std::isxdigit(c) : std::isdigit(c))) {
+                num.push_back(c);
+                c = nextc();
+            }
+        };
+
+        if (c == '0') {
             num.push_back(c);
             c = nextc();
+
+            if (c == 'x' || c == 'X' || c == 'o' || c == 'O' || c == 'b' || c == 'B') {
+                num.push_back(c);
+                c = nextc();
+                read_digits(true);
+                return make_token(tok_int, num);
+            }
         }
+
+        read_digits(false);
 
         if (c == '.') {
             ntype = tok_float;
             num.push_back(c);
             c = nextc();
-            while (std::isdigit(c)) {
+            read_digits(false);
+        }
+
+        if (c == 'e' || c == 'E') {
+            ntype = tok_float;
+            num.push_back(c);
+            c = nextc();
+            if (c == '+' || c == '-') {
                 num.push_back(c);
                 c = nextc();
             }
+            read_digits(false);
         }
 
-        /*/ Incorrect Numbers
-            while (c != ' ' && c != '\n' && c != EOF){
-                num.push_back(c);
-                c = nextc();
-                ntype = tok_incorrect;
-            }*/
+        if (c == 'j' || c == 'J') {
+            ntype = tok_imaginary;
+            num.push_back(c);
+            c = nextc();
+        }
 
-        // std::cout << '"' << num << '"' << ntype << ',' << tok_incorrect << std::endl;
-        // throw 0;
         return make_token(ntype, num);
     }
 
@@ -383,55 +423,75 @@ Token const& Lexer::next_token() {
 
     // Regular string
     // --------------
+    //  The token holds the decoded value (escapes processed) except for raw strings.
+    //  Unterminated strings and malformed escapes give a tok_incorrect holding the error
     if (c == '"' || c == '\'') {
-        char      end = c;
-        String    str;
+        char      quote = c;
+        bool      raw   = _raw_string;
+        String    body;
         TokenType tok = tok_string;
-        char      c2  = nextc();
-        char      c3  = '\0';
+        _raw_string   = false;
 
-        if (c2 == end) {
-            char c3 = nextc();
-            if (c3 == end) {
-                tok = tok_docstring;
-            } else {
-                str.push_back(c2);
-                str.push_back(c3);
+        c = nextc();
+        if (c == quote) {
+            c = nextc();
+            if (c != quote) {
+                // empty string
+                return make_token(tok_string, body);
             }
-        } else {
-            str.push_back(c2);
+            tok = tok_docstring;
+            c   = nextc();
         }
 
-        if (tok == tok_string)
-            while ((c = nextc()) != end && c != EOF) {
-                str.push_back(c);
+        bool triple = tok == tok_docstring;
+        while (true) {
+            if (c == EOF || (c == '\n' && !triple)) {
+                return make_token(tok_incorrect, "unterminated string literal");
             }
-        else {
-            while (c != EOF) {
+
+            if (c == '\\') {
+                body.push_back(c);
                 c = nextc();
-
-                if (c == end) {
-                    c2 = nextc();
-                    if (c2 == end) {
-                        c3 = nextc();
-                        if (c3 == end) {
-                            break;
-                        } else {
-                            str.push_back(c);
-                            str.push_back(c2);
-                            str.push_back(c3);
-                        }
-                    } else {
-                        str.push_back(c);
-                        str.push_back(c2);
-                    }
-                } else {
-                    str.push_back(c);
+                if (c == EOF) {
+                    continue;
                 }
+                body.push_back(c);
+                c = nextc();
+                continue;
             }
+
+            if (c == quote) {
+                if (!triple) {
+                    consume();
+                    break;
+                }
+
+                int count = 0;
+                while (c == quote && count < 3) {
+                    count += 1;
+                    c = nextc();
+                }
+                if (count == 3) {
+                    break;
+                }
+                body.append(std::size_t(count), quote);
+                continue;
+            }
+
+            body.push_back(c);
+            c = nextc();
         }
-        consume();
-        return make_token(tok, str);
+
+        if (raw) {
+            return make_token(tok, body);
+        }
+
+        String value;
+        String error;
+        if (!unescape_string(body, value, error)) {
+            return make_token(tok_incorrect, error);
+        }
+        return make_token(tok, value);
     }
 
     c = peek();

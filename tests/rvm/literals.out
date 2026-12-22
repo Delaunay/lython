@@ -1,0 +1,16 @@
+3 'a\nb'
+'it\'s "quoted"' 'tab\tend' 'back\\slash'
+'AéA' 1
+'\\d+\\n' 2
+triple "quoted" continued
+'q'|   q|'q'
+  3.14|3.14159|
+{braces} 	 q
+  'nested'
+1e+20 1.5e-05 1e+16 1000000000000000.0 0.0001 2500.0
+255 15 5 1000000
+3000000000 6000000000 9223372036854775807
+{'x': 1, 'y': 2}
+{'z': 0, 'x': 1, 'w': 3, 'y': 2}
+finally runs
+body

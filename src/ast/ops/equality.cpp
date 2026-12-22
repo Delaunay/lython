@@ -396,7 +396,8 @@ struct Equality {
         return true                                                          //
             && exec(a->value, b->value, depth)                               //
             && exec(a->conversion, b->conversion, depth)                     //
-            && exec(a->format_spec->values, b->format_spec->values, depth);  //
+            && (a->format_spec == nullptr) == (b->format_spec == nullptr)   //
+            && (a->format_spec == nullptr || exec(a->format_spec->values, b->format_spec->values, depth));
     }
     bool attribute(Attribute* a, Attribute* b, int depth) {
         return exec(a->value, b->value, depth) && exec(a->attr, b->attr, depth) /* &&

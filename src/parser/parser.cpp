@@ -1,4 +1,5 @@
 #include "parser/parser.h"
+#include "lexer/literals.h"
 #include "utilities/printing.h"
 #include "utilities/guard.h"
 #include "utilities/strings.h"
@@ -1293,10 +1294,14 @@ StmtNode* Parser::parse_try(Node* parent, int depth) {
 
     auto last = parse_body(stmt, stmt->body, depth + 1);
 
-    expect_token(tok_except, false, stmt, LOC);
-    parse_except_handler(stmt, stmt->handlers, depth + 1);
+    // try: ... finally: ... has no handlers
+    if (token().type() != tok_finally) {
+        expect_token(tok_except, false, stmt, LOC);
+        parse_except_handler(stmt, stmt->handlers, depth + 1);
+    }
 
-    if (token().type() == tok_else) {
+    // else is only allowed after an except
+    if (token().type() == tok_else && stmt->handlers.size() > 0) {
         next_token();  // else
         expect_token(':', true, stmt, LOC);
 
@@ -1699,26 +1704,13 @@ ExprNode* Parser::parse_name(Node* parent, int depth) {
 #define LY_INT8_MAX  sizeof("255") / sizeof(char)
 
 bool Parser::is_valid_value() {
-    String const& value    = token().identifier();
-    int           has_sign = value[0] == '-' || value[0] == '+';
-
     switch (token().type()) {
-    case tok_string: {
-        return true;
-    }
-    case tok_int: {
-        if (value.size() > 18 + has_sign) {
-            return false;
-        }
-        return true;
-    }
-    case tok_float: {
-        // Max numbers of digits
-        if (value.size() > 16 + has_sign) {
-            return false;
-        }
-        return true;
-    }
+    case tok_string:
+    case tok_docstring:
+    case tok_int:
+    case tok_float:
+    case tok_imaginary:
+    case tok_ellipsis:
     case tok_none:
     case tok_true:
     case tok_false: return true;
@@ -1728,29 +1720,49 @@ bool Parser::is_valid_value() {
 }
 
 Value Parser::get_value(Node* parent) {
-    if (!is_valid_value()) {
-        ParsingError& error = parser_kwerror(  //
-            LOC,                               //
-            "SyntaxError",                     //
-            "Value is out of range"            //
-        );
+    auto value_error = [&](String const& message) {
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", message);
         add_wip_expr(error, parent);
         PARSER_THROW(SyntaxError, error);
+    };
+
+    if (!is_valid_value()) {
+        value_error("Value is out of range");
     }
+
+    String const& text = token().identifier();
+    String        error;
 
     switch (token().type()) {
 
-    case tok_string: {
-        return make_value<String>(token().identifier());
+    case tok_string:
+    case tok_docstring: {
+        return make_value<String>(text);
     }
     case tok_int: {
-        // FIXME handle different sizes
-        // SEMA should probably accept different size as well
-        return make_value<int32>(int32(token().as_integer()));
+        // int32 when it fits, then int64, then uint64
+        Value value;
+        if (!parse_int_literal(text, value, error)) {
+            value_error(error);
+        }
+        return value;
     }
     case tok_float: {
-        return make_value<float64>(token().as_float());
+        float64 value = 0;
+        if (!parse_float_literal(text, value, error)) {
+            value_error(error);
+        }
+        return make_value<float64>(value);
     }
+    case tok_imaginary: {
+        float64 value = 0;
+        if (!parse_float_literal(text.substr(0, text.size() - 1), value, error)) {
+            value_error(error);
+        }
+        return make_imaginary(value);
+    }
+    case tok_ellipsis: return make_ellipsis();
+
     case tok_none: return make_value<_None>();
 
     case tok_true: return make_value<bool>(true);
@@ -2024,6 +2036,14 @@ ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind
             break;
         }
 
+        // trailing comma of a tuple without parenthesis: `x = 1,`  `for a, in b`
+        if (!kind) {
+            int8 next = parser->token().type();
+            if (in(next, tok_newline, tok_eof, tok_comment, tok_assign, tok_in, ')', ']', '}', ':', ';')) {
+                break;
+            }
+        }
+
         expr->elts.push_back(parser->parse_expression(parent, depth + 1));
 
         if (parser->token().type() == ',') {
@@ -2049,12 +2069,19 @@ ExprNode* parse_dictliteral(
     expr->keys.push_back(key);
     expr->values.push_back(value);
 
-    // {a: b, c: d}
+    // {a: b, c: d, **e}
     while (parser->token().type() != kind) {
-        expr->keys.push_back(parser->parse_expression(parent, depth + 1));
-        parser->expect_token(':', true, expr, LOC);
+        // dictionary unpacking: the key is null (like python's ast)
+        if (is_starstar(parser->token())) {
+            parser->next_token();
+            expr->keys.push_back(nullptr);
+            expr->values.push_back(parser->parse_expression(parent, depth + 1));
+        } else {
+            expr->keys.push_back(parser->parse_expression(parent, depth + 1));
+            parser->expect_token(':', true, expr, LOC);
 
-        expr->values.push_back(parser->parse_expression(parent, depth + 1));
+            expr->values.push_back(parser->parse_expression(parent, depth + 1));
+        }
 
         if (parser->token().type() == ',') {
             parser->next_token();
@@ -2088,6 +2115,19 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
         parser->end_code_loc(empty, parser->token());
         parser->next_token();
         return empty;
+    }
+
+    // {**a, ...} dictionary starting with an unpacking
+    if (tok == '{' && is_starstar(parser->token())) {
+        parser->next_token();
+        ExprNode* unpacked = parser->parse_expression(parent, depth + 1);
+
+        if (parser->token().type() == ',') {
+            parser->next_token();
+        }
+        ExprNode* dict = parse_dictliteral(parser, parent, nullptr, unpacked, kind, depth);
+        parser->start_code_loc(dict, start_tok);
+        return dict;
     }
 
     // Warning: the parent is wrong but we need to parse the expression right now
@@ -2926,6 +2966,9 @@ ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
     case tok_false:
     case tok_int:
     case tok_float:
+    case tok_imaginary:
+    case tok_ellipsis:
+    case tok_docstring:
     case tok_string: return parse_constant(parent, depth);
     case tok_formatstr: return parse_special_string(parent, depth);
 
@@ -2974,6 +3017,13 @@ ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
     // Left Unary operator
     // + <expr> | - <expr> | ! <expr> | ~ <expr>
 
+    // the lexer explains what is wrong (unterminated string, invalid escape)
+    if (token().type() == tok_incorrect && !token().identifier().empty()) {
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", token().identifier());
+        add_wip_expr(error, parent);
+        PARSER_THROW(SyntaxError, error);
+    }
+
     ParsingError& error = parser_kwerror(  //
         LOC,                               //
         "SyntaxError",                     //
@@ -3015,7 +3065,14 @@ ExprNode* Parser::parse_expression_1(
 
     case tok_if: return parse_ifexp(parent, primary, depth);
     case tok_in:
-    case tok_operator: return parse_operators(parent, primary, min_precedence, depth);
+    case tok_operator: {
+        // unary only operators (`~`, `!`) cannot follow an operand:
+        // the expression ends here (f"{a!r}") or the caller reports the error
+        if (!is_binary_operator_family(get_operator_config(token()))) {
+            return nullptr;
+        }
+        return parse_operators(parent, primary, min_precedence, depth);
+    }
 
     // <expr>[
     case tok_square: return parse_subscript(parent, primary, depth);
@@ -3047,23 +3104,22 @@ ExprNode* Parser::parse_expression_1(
 ExprNode* Parser::parse_special_string(Node* parent, int depth) {
     TRACE_START();
 
-    String format_type = token().identifier();
+    // f, r, b, u, rb, br, fr, rf (any case)
+    String const& prefix = token().identifier();
 
-    if (format_type == "f") {
+    bool fstring = false;
+    for (char c: prefix) {
+        fstring = fstring || c == 'f' || c == 'F';
+    }
+
+    if (fstring) {
         return parse_joined_string(parent, depth);
     }
 
-    if (format_type == "b") {
-        next_token();
-        return parse_constant(parent, depth);
-    }
-
-    if (format_type == "r") {
-        next_token();
-        return parse_constant(parent, depth);
-    }
-
-    return nullptr;
+    // raw strings are not decoded by the lexer.
+    // NB: bytes literals are parsed as str, there is no bytes type yet
+    next_token();
+    return parse_constant(parent, depth);
 }
 
 struct SetLexerMode {
@@ -3078,13 +3134,26 @@ struct SetLexerMode {
     AbstractLexer& lexer;
 };
 
-// FIXME: this can be simplified if the fmtstr lexer tokenize more
+// The literal parts of the f-string are read one character at a time,
+// the values `{...}` are parsed with the regular lexer.
+// Constants hold the decoded text: escapes are processed and `{{` `}}` are single braces
 ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
     Token tok = token();  // `f`
+
+    bool raw = false;
+    for (char c: tok.identifier()) {
+        raw = raw || c == 'r' || c == 'R';
+    }
 
     JoinedStr* expr = parent->new_object<JoinedStr>();
     start_code_loc(expr, token());
     int8 endquote;
+
+    auto fstring_error = [&](String const& message) {
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", message);
+        add_wip_expr(error, parent);
+        PARSER_THROW(SyntaxError, error);
+    };
 
     {
         SetLexerMode _(_lex, LexerMode::Character);
@@ -3096,18 +3165,38 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
 
         auto pushbuffer = [&]() {
             if (!buffer.empty()) {
-                Constant* cst = expr->new_object<Constant>(buffer);
+                String value = buffer;
+                String error;
+                if (!raw && !unescape_string(buffer, value, error)) {
+                    fstring_error(error);
+                }
+                Constant* cst = expr->new_object<Constant>(value);
                 expr->values.push_back(cst);
                 buffer.clear();
             }
         };
 
         while (tok.type() != endquote) {
+            if (tok.type() == tok_eof || tok.type() == '\n') {
+                fstring_error("unterminated f-string");
+                break;
+            }
+
+            // keep the escape as is, it is decoded with the rest of the literal
+            if (tok.type() == '\\') {
+                buffer.push_back('\\');
+                tok = next_token();
+                if (tok.type() == tok_eof) {
+                    continue;
+                }
+                buffer.push_back(tok.type());
+                tok = next_token();
+                continue;
+            }
 
             if (tok.type() == '{') {
                 char c = _lex.peekc();
                 if (c == '{') {
-                    buffer.push_back('{');
                     buffer.push_back('{');
 
                     tok = next_token();
@@ -3119,6 +3208,17 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
                 // Parse FormattedValue
                 expr->values.push_back(parse_formatted_value_string(expr, depth + 1));
                 tok = token();
+                continue;
+            }
+
+            if (tok.type() == '}') {
+                char c = _lex.peekc();
+                if (c != '}') {
+                    fstring_error("f-string: single '}' is not allowed");
+                }
+                buffer.push_back('}');
+                tok = next_token();
+                tok = next_token();
                 continue;
             }
 
@@ -3134,7 +3234,7 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
 }
 
 ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
-    // {<value>(:<formatspec>)?}
+    // {<value>(!<conversion>)?(:<formatspec>)?}
     TRACE_START();
 
     FormattedValue* expr = parent->new_object<FormattedValue>();
@@ -3145,6 +3245,26 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
         SetLexerMode _(_lex, LexerMode::Default);
         expect_token('{', true, expr, LOC);
         expr->value = parse_expression(expr, depth + 1);
+
+        // conversion: !r !s !a
+        if (is_operator(token(), "!")) {
+            Token conv = next_token();
+            String name = conv.identifier();
+
+            if (conv.type() == tok_identifier && name == "r") {
+                expr->conversion = ConversionKind::Representation;
+            } else if (conv.type() == tok_identifier && name == "s") {
+                expr->conversion = ConversionKind::String;
+            } else if (conv.type() == tok_identifier && name == "a") {
+                expr->conversion = ConversionKind::ASCII;
+            } else {
+                ParsingError& error = parser_kwerror(
+                    LOC, "SyntaxError", "f-string: invalid conversion character: expected 's', 'r', or 'a'");
+                add_wip_expr(error, parent);
+                PARSER_THROW(SyntaxError, error);
+            }
+            next_token();  // `:` or `}`
+        }
     }
 
     if (token().type() == ':') {
@@ -3209,7 +3329,11 @@ JoinedStr* Parser::parse_format_spec(Node* parent, int depth) {
 
     pushbuffer();
 
-    next_token();  // Current token becomes '}'
+    // Current token becomes '}'
+    // (after a nested value `{c:{w}}` the current token is already the closing brace)
+    if (token().type() != '}') {
+        next_token();
+    }
 
     {
         SetLexerMode _(_lex, LexerMode::Default);

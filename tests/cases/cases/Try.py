@@ -35,3 +35,13 @@ fun()# <<
 # >> error:: NameError: name 'Exception' is not defined
 # >> error:: TypeError: expression `Exception` is not compatible with type `Type`
 
+
+# > 
+# >> code
+def fun():
+    try:
+        pass
+    finally:
+        pass
+# <<
+

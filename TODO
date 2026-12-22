@@ -3,3 +3,109 @@
 * [ ] LLVM code gen
 * [ ] WEBASM code gen
 * [ ] Multi View browser code editor
+* [ ] SQL as a first class citizen
+
+Lexer / Parser
+--------------
+* [ ] Floats without a leading digit (.5) are not lexed (the `.` is taken as an operator)
+* [ ] f-strings: self documenting `{x=}`, triple quoted f-strings, reusing the outer quote inside
+      a replacement field (python 3.12) are not supported
+* [ ] Imaginary literals (2j) and Ellipsis (...) parse, but there is no complex / Ellipsis type:
+      sema gives them no type and the register VM rejects them ("unsupported constant")
+* [ ] Bytes literals (b"") are parsed as str
+* [ ] The printer normalizes literals: raw strings are printed escaped (r"\d" -> "\\d"),
+      0xff / 1_000 are printed in decimal, the printer picks the quotes
+* [ ] Integer literals larger than 64 bits are a SyntaxError (no arbitrary precision)
+* [ ] Error diagnostics rebuild the line from tokens: an invalid string literal shows the lexer
+      error message instead of the literal
+
+Tests
+-----
+* [ ] value_test does not compile (uses the removed meta::register_property / meta::new_member)
+* [ ] vm_test: NativeModule "Native Object Attribute" / "Native Object Method" fail
+* [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
+      again (the hand written allow list was dropped): it does not check that invalid prefixes
+      are rejected
+
+Sema (src/sema)
+---------------
+
+We could have  a file of builtin definition with `name: Type` the builtin file gets read once
+or could be read at compile time and generate code to have it builtin. 
+the actual implementation can change depending on the execution backend.
+The builtin definition will include types like float and int
+as well as the container and their methods.
+
+* [ ] No builtin functions (range, len, sum, print, ...): needs a builtins module shared with the VM/codegen.
+      range is overloaded (1-3 args) which a single Arrow cannot express, and a body-less FunctionDef
+      would make reorder_arguments drop the call arguments (must be flagged native)
+      -> SEMA_ListComp/GeneratorExp/SetComp/DictComp/Call/For still fail on `range`/`sum`
+* [ ] No builtin exception classes (Exception, ValueError, ...) and `int`/`float` are not types:
+      the case data expects NameError for them, decide if that stays
+* [ ] Methods of builtin containers (list.append, dict.get, str.split, ...) are not modeled,
+      calls on them are not checked (no "not callable" error, unknown return type)
+* [ ] binop / unaryop on user types: magic methods (__add__, __radd__, __neg__) are not looked up,
+      the result type is the lhs type; augassign reports an error when only one side is unknown
+* [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`
+      after unresolved names (the case data encodes this, decide if it should be suppressed)
+* [ ] Class bases are not inherited (attributes/methods of the base classes are not visible)
+* [ ] Decorator signatures are not checked; with does not check __exit__
+* [ ] Unannotated functions return the type of their first `return`: returns are not unified,
+      missing returns on some paths are not detected
+* [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array
+* [ ] global/nonlocal only check the name exists somewhere: nonlocal does not require an enclosing
+      function binding, `global x` for a not yet defined x is reported (python allows it)
+* [ ] Rebinding a name with a different type is not reported
+* [ ] Subscript assignment (a[i] = v) does not check v against the element type;
+      tuple indexing is only resolved for non negative int literals (x[-1] is a UnaryOp)
+* [ ] match: MatchAs/MatchStar bind names without a type, class patterns are not checked
+* [ ] Format specs are parsed but not validated against the value type (formattedvalue returns no type)
+* [ ] No forward pass: a function used before its definition at module level is a NameError
+* [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
+* [ ] `is` / `in` / user comparisons can now pass sema with no native_operator set:
+      VM and codegen must handle a null native operator for those
+* [ ] Unpacking count mismatch is a TypeError instance whose message starts with "ValueError:"
+* [ ] 15 node kinds have no sema cases (SEMA_* tests with no assertions)
+* [ ] `expected` in tests/cases/cases means the VM result when the case has a call, the type otherwise:
+      migrate to `result` / `type` sections
+* [ ] `lython lint` was only built through a scratch main, the full CLI build was not checked locally
+
+Lowering (src/lowering/SSA.*)
+-----------------------------
+* [ ] Rename StaticSingleAssignment / SSA.* : the pass does ANF + desugaring, SSA is left to LLVM mem2reg
+* [ ] Carry lineno / col_offset on the lowered nodes (tracebacks lose line numbers)
+* [ ] Async comprehensions and await inside comprehensions (lowered to a non async function)
+* [ ] Walrus inside a comprehension binds in the comprehension function instead of the enclosing scope
+* [ ] Temporaries emitted in a class body become class attributes
+* [ ] Calls modifying a global/nonlocal between two operand reads are not detected (f(x, g()) where g rebinds x)
+* [ ] match: check len(__match_args__) and duplicate mapping keys (TypeError / ValueError)
+* [ ] Generated names (LY_<n>) can clash with user names
+* [ ] Helper builtins to implement in the VM / codegen: getitem, setitem, delitem, __builtin_unpack,
+      __builtin_unpack_ex, __builtin_is_sequence, __builtin_is_mapping, __builtin_mapping_rest
+* [ ] Lowering pass (src/lowering/lowering.*): operators to calls, methods to functions (decide if it hides types from sema)
+
+Printer
+-------
+* [ ] `not` is printed as `!`, the output is not valid python
+* [ ] Annotations on *args / **kwargs are dropped (`def f(*args: i32)` prints `def f(*args)`)
+
+Register VM (src/rvm)
+---------------------
+* [ ] async def / await / async for / async with are not supported (compile error)
+* [ ] Generators: throw() is missing, close() does not run pending finally blocks,
+      `yield from` does not forward send() and evaluates to None instead of the sub-generator return value
+* [ ] Reading a local before assignment (or after `del x`) gives None / a confusing error instead of UnboundLocalError
+* [ ] int is 64-bit and wraps on overflow (no arbitrary precision)
+* [ ] Sets iterate in insertion order (CPython iterates in hash order)
+* [ ] dict.keys() / values() / items() return lists instead of views
+* [ ] Missing types: bytes, complex, real frozenset (aliased to set), Ellipsis, NotImplemented
+* [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values
+* [ ] No metaclasses, __slots__, __init_subclass__, __set_name__, generic descriptors
+      (only property, staticmethod and classmethod are handled)
+* [ ] Zero argument super() only works in methods defined directly in a class body
+* [ ] Imports: no relative imports, no `from m import *`; the only native module is `math`
+* [ ] str: case mapping and is*() predicates only cover ASCII, Latin-1, Greek and Cyrillic
+* [ ] GC never runs while native code is on the stack (sorted(key=...), map callbacks, dunder calls from natives)
+* [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
+      fib(27) takes 0.48s in a debug build vs 0.04s for CPython
+* [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)

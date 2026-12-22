@@ -1,5 +1,5 @@
-
 #include "lexer/unlex.h"
+#include "lexer/literals.h"
 
 namespace lython {
 
@@ -15,16 +15,61 @@ std::ostream& Unlex::format(std::ostream& out, Array<Token> const& tokens) {
     return out;
 }
 
+static bool is_operator_token(Token const& token) {
+    switch (token.type()) {
+    case tok_operator:
+    case tok_in:
+    case tok_assign:
+    case tok_augassign:
+    case tok_walrus:
+    case tok_arrow: return true;
+    default: return false;
+    }
+}
+
+// operators that are unary when they do not follow an operand
+static bool can_be_unary(String const& name) {
+    return name == "+" || name == "-" || name == "~" || name == "*" || name == "**" || name == "!";
+}
+
+// Text of a string literal, the token holds the decoded value
+static String string_literal(Token const& token, bool raw, bool fstring) {
+    String const& value = token.identifier();
+
+    if (token.type() == tok_docstring) {
+        if (raw) {
+            return "\"\"\"" + value + "\"\"\"";
+        }
+        // real newlines are fine inside triple quotes
+        String body;
+        for (char c: value) {
+            if (c == '\\' || c == '"') {
+                body.push_back('\\');
+            }
+            body.push_back(c);
+        }
+        return "\"\"\"" + body + "\"\"\"";
+    }
+
+    if (raw) {
+        char quote = value.find('"') != String::npos ? '\'' : '"';
+        return String(1, quote) + value + String(1, quote);
+    }
+
+    if (fstring) {
+        // braces are kept as written, the f-string body is not interpreted here
+        return "\"" + escape_string(value, '"', false) + "\"";
+    }
+    return quote_string(value);
+}
+
 std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
     if (indent > 0)
         indent_level = indent;
 
     // because indent_level is static we need a token to reset the value
     if (token.type() == tok_eof) {
-        indent_level = 0;
-        emptyline    = true;
-        open_parens  = false;
-        prev_is_op   = false;
+        reset();
         return out;
     }
 
@@ -41,6 +86,8 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
 
     if (token.type() == tok_newline) {
         emptyline = true;
+        prev_atom = false;
+        prev_glue = false;
 
         if (stop_on_newline) {
             should_stop = stop_on_newline;
@@ -51,84 +98,115 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
         return out;
     }
 
-    if (token.type() == tok_operator || token.type() == tok_dot || token.type() == tok_in ||
-        token.type() == tok_assign) {
-        if (token.operator_name() == "." || token.operator_name() == "@") {
-            out << token.operator_name();
-        } else {
-            out << " " << token.operator_name() << " ";
-        }
+    int8 type = token.type();
 
-        prev_is_op = true;
+    // What we are about to print
+    // --------------------------
+    String text;
+    bool   atom    = false;  // this token ends an operand
+    bool   glue    = false;  // no space after this token
+    bool   nospace = false;  // no space before this token
+    bool   raw     = false;
+    bool   fstring = false;
+
+    if (type == tok_comment) {
+        out << (emptyline ? "" : "  ") << "#" << token.identifier();
+        emptyline = false;
+        prev_atom = false;
+        prev_glue = false;
         return out;
     }
 
-    // Indentation
-    if (emptyline && indent_level > 0)
-        out << String(std::size_t(indent_level * LYTHON_INDENT), ' ');
+    if (is_operator_token(token)) {
+        String const& name = token.operator_name();
+        text               = name.empty() ? keyword_as_string()[type] : name;
 
-    String const& str = keyword_as_string()[token.type()];
+        if (type == tok_operator && can_be_unary(name) && !prev_atom) {
+            // unary: -a, *args, **kwargs
+            glue = true;
+        }
+    } else if (type == tok_dot) {
+        text    = ".";
+        glue    = true;
+        nospace = true;
+    } else if (type == tok_ellipsis) {
+        text = "...";
+        atom = true;
+    } else if (type == tok_formatstr) {
+        text = token.identifier();
+        glue = true;
+        for (char c: text) {
+            raw     = raw || c == 'r' || c == 'R';
+            fstring = fstring || c == 'f' || c == 'F';
+        }
+    } else if (type == tok_string || type == tok_docstring) {
+        text = string_literal(token, prev_raw, prev_fstring);
+        atom = true;
+    } else if (type == tok_identifier || type == tok_int || type == tok_float ||
+               type == tok_imaginary || type == tok_incorrect) {
+        text = token.identifier();
+        atom = true;
+    } else if (keyword_as_string()[type].size() > 0) {
+        text = keyword_as_string()[type];
+        // None, True, False
+        atom = type == tok_none || type == tok_true || type == tok_false;
+    } else if (type > 0) {
+        char c = char(type);
+        text   = String(1, c);
 
-    if (str.size() > 0) {
-        emptyline = false;
-
-        switch (token.type()) {
-        case tok_arrow:
-        case tok_as: out << " "; break;
-
-        case tok_import:
-            if (!emptyline) {
-                out << " ";
-            }
+        switch (c) {
+        case '(':
+        case '[':
+        case '{':
+            glue    = true;
+            // call / subscript: f(x), a[i]
+            nospace = prev_atom;
             break;
+        case ')':
+        case ']':
+        case '}':
+            atom    = true;
+            nospace = true;
+            break;
+        case ',':
+        case ':':
+        case ';': nospace = true; break;
+        case '@':
+            // decorator
+            glue = emptyline;
+            break;
+        default: break;
         }
-
-        return out << str;
+    } else {
+        text = token.identifier();
     }
 
-    // Single Char
-    if (token.type() > 0) {
-
-        if (token.type() == '(' || token.type() == '[')
-            open_parens = true;
-        else
-            open_parens = false;
-
-        emptyline = false;
-        out << token.type();
-        return out;
-    }
-
-    // Everything else
-    // we printout what the lexer read in identifier (no risk of error)
-
-    // no space if the line is empty and no space if it is just after
-    // a open parens
-    if (!prev_is_op && !emptyline && !open_parens) {
+    // Print
+    // -----
+    if (emptyline) {
+        if (indent_level > 0) {
+            out << String(std::size_t(indent_level * LYTHON_INDENT), ' ');
+        }
+    } else if (!prev_glue && !nospace) {
         out << ' ';
     }
-    prev_is_op = false;
 
-    if (token.type() == tok_string)
-        out << '"' << token.identifier() << '"';
-    else if (token.type() == tok_docstring)
-        out << "\"\"\"" << token.identifier() << "\"\"\"";
-    else if (token.type() == tok_int || token.type() == tok_float)
-        out << token.identifier();
-    else
-        out << token.identifier();
+    out << text;
 
-    open_parens = false;
-    emptyline   = false;
-    prev_is_op  = false;
-
+    emptyline    = false;
+    prev_atom    = atom;
+    prev_glue    = glue;
+    prev_raw     = raw;
+    prev_fstring = fstring;
     return out;
 }
 
 void Unlex::reset() {
     indent_level = 0;
     emptyline    = true;
-    open_parens  = false;
-    prev_is_op   = false;
+    prev_atom    = false;
+    prev_glue    = false;
+    prev_raw     = false;
+    prev_fstring = false;
 }
 }  // namespace lython
