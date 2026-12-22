@@ -113,15 +113,19 @@ class Parser {
     Pattern* parse_match_star(Node* parent, int depth);
     Pattern* parse_match_mapping(Node* parent, int depth);
 
+    Pattern* parse_match_group_or_sequence(Node* parent, int depth);
     Pattern* parse_match_or(Node* parent, Pattern* primary, int depth);
     Pattern* parse_match_as_or_class(Node* parent, int depth);
     Pattern* parse_match_as(Node* parent, int depth);
     Pattern* parse_match_as(Node* parent, Pattern* primary, int depth);
     Pattern* parse_match_class(Node* parent, int depth);
+    Pattern* parse_match_class(Node* parent, ExprNode* cls, int depth);
 
     // Pattern Dispatch
-    Pattern* parse_pattern(Node* parent, int depth);
-    Pattern* parse_pattern_1(Node* parent, int depth);
+    Pattern* parse_case_patterns(Node* parent, int depth);      // top level of a case (open sequence)
+    Pattern* parse_pattern(Node* parent, int depth);            // or_pattern ['as' NAME]
+    Pattern* parse_pattern_1(Node* parent, int depth);          // closed pattern
+    Pattern* parse_maybe_star_pattern(Node* parent, int depth); // '*' NAME | pattern
 
     StmtNode* parse_one(Node* parent, int depth, bool interactive = false);
 
@@ -216,6 +220,8 @@ class Parser {
         Node* parent, ExprNode* primary, int min_precedence, int depth, bool comma = false);
 
     ExprNode* parse_operators(Node* parent, ExprNode* lhs, int min_precedence, int depth);
+    ExprNode* parse_operand(Node* parent, int depth);  // primary + call/attribute/subscript
+    ExprNode* parse_target(Node* parent, int depth);   // assignment / for target
 
     // Helpers
     // -------

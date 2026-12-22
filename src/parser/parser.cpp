@@ -29,6 +29,12 @@ namespace lython {
 template <typename Literal>
 ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind, int depth);
 
+template <typename Comp>
+ExprNode* parse_comprehension(Parser* parser, Node* parent, ExprNode* child, char kind, int depth);
+
+bool is_star(Token const& tok);
+bool is_starstar(Token const& tok);
+
 StmtNode* not_implemented_stmt(Node* parent) { return parent->new_object<NotImplementedStmt>(); }
 
 ExprNode* not_implemented_expr(Node* parent) { return parent->new_object<NotImplementedExpr>(); }
@@ -418,29 +424,87 @@ ExprNode* Parser::parse_star_expression(Node* parent, int depth) {
     return parse_expression(parent, depth);
 }
 
+// target := NAME | operand.attr | operand[index] | '*' target | '(' targets ')' | '[' targets ']'
+ExprNode* Parser::parse_target(Node* parent, int depth) {
+    auto start_tok = token();
+
+    // *rest
+    if (is_star(token())) {
+        auto star = parent->new_object<Starred>();
+        start_code_loc(star, start_tok);
+        next_token();
+        star->value = parse_target(star, depth + 1);
+        star->ctx   = ExprContext::Store;
+        end_code_loc(star, token());
+        return star;
+    }
+
+    // (a, b) or [a, b]
+    if (token().type() == tok_parens || token().type() == tok_square) {
+        int  close   = token().type() == tok_parens ? ')' : ']';
+        bool is_list = close == ']';
+        next_token();
+
+        Array<ExprNode*> elts;
+        bool             comma = false;
+
+        while (token().type() != close) {
+            elts.push_back(parse_target(parent, depth + 1));
+
+            if (token().type() == tok_comma) {
+                comma = true;
+                next_token();
+            } else {
+                break;
+            }
+        }
+        expect_token(close, true, parent, LOC);
+
+        // (a) is just a group
+        if (!is_list && !comma && elts.size() == 1) {
+            return elts[0];
+        }
+
+        ExprNode* seq = nullptr;
+        if (is_list) {
+            auto list  = parent->new_object<ListExpr>();
+            list->elts = elts;
+            list->ctx  = ExprContext::Store;
+            seq        = list;
+        } else {
+            auto tuple  = parent->new_object<TupleExpr>();
+            tuple->elts = elts;
+            tuple->ctx  = ExprContext::Store;
+            seq         = tuple;
+        }
+        start_code_loc(seq, start_tok);
+        end_code_loc(seq, token());
+        return seq;
+    }
+
+    // a, a.b, a[i]
+    auto target = parse_operand(parent, depth + 1);
+    set_context(target, ExprContext::Store);
+    return target;
+}
+
 ExprNode* Parser::parse_star_targets(Node* parent, int depth) {
     auto start_tok = token();
 
-    // auto kind      = 0;
-    // bool has_parens = false;
-    if (token().type() == tok_parens) {
-        next_token();
-        // kind = tok_parens;
-        // has_parens = true;
-    }
-
     Array<ExprNode*> elts;
-    auto             r = parse_expression_primary(parent, depth + 1);
-    elts.push_back(r);
+    elts.push_back(parse_target(parent, depth + 1));
 
     while (token().type() == tok_comma) {
         next_token();
-        elts.push_back(parse_expression_primary(parent, depth + 1));
-    };
+
+        // trailing comma: for a, in b
+        if (token().type() == tok_in || token().type() == tok_assign) {
+            break;
+        }
+        elts.push_back(parse_target(parent, depth + 1));
+    }
 
     if (elts.size() == 1) {
-        start_code_loc(elts[0], start_tok);
-        end_code_loc(elts[0], token());
         return elts[0];
     }
 
@@ -655,6 +719,39 @@ StmtNode* Parser::parse_if(Node* parent, int depth) {
     return stmt;
 }
 
+// Pattern grammar (PEP 634)
+// --------------------------
+//
+//  case_block     := "case" patterns [guard] ':' block
+//  patterns       := open_sequence | pattern
+//  pattern        := or_pattern ['as' NAME]
+//  or_pattern     := closed ('|' closed)*
+//  closed         := literal | capture | wildcard | value | group
+//                  | sequence | mapping | class
+//  open_sequence  := maybe_star (',' maybe_star)* [',']
+//  maybe_star     := '*' NAME | pattern
+//
+
+static bool is_operator(Token const& tok, const char* op) {
+    return (tok.type() == tok_operator || tok.type() == tok_star || tok.type() == tok_binaryop ||
+            tok.type() == tok.operator_name()[0]) &&
+           tok.operator_name() == op;
+}
+
+// pattern separator list, used by sequence and parenthesized patterns
+// stops at `close` (not consumed)
+static void parse_pattern_list(Parser* self, MatchSequence* pat, int close, int depth) {
+    while (self->token().type() != close) {
+        pat->patterns.push_back(self->parse_maybe_star_pattern(pat, depth + 1));
+
+        if (self->token().type() == tok_comma) {
+            self->next_token();
+        } else {
+            break;
+        }
+    }
+}
+
 // [<pattern>, <pattern>, ...]
 Pattern* Parser::parse_match_sequence(Node* parent, int depth) {
     TRACE_START();
@@ -663,20 +760,49 @@ Pattern* Parser::parse_match_sequence(Node* parent, int depth) {
     start_code_loc(pat, token());
     next_token();
 
-    while (token().type() != ']') {
-        auto child = parse_pattern(pat, depth + 1);
-        pat->patterns.push_back(child);
-
-        if (token().type() == tok_comma) {
-            next_token();
-        } else {
-            break;
-        }
-    }
+    parse_pattern_list(this, pat, ']', depth);
 
     end_code_loc(pat, token());
     expect_token(']', true, pat, LOC);
     TRACE_END();
+    return pat;
+}
+
+// ()  | (<pattern>) | (<pattern>,) | (<pattern>, <pattern>, ...)
+Pattern* Parser::parse_match_group_or_sequence(Node* parent, int depth) {
+    TRACE_START();
+
+    Token start = token();
+    next_token();
+
+    // () empty sequence
+    if (token().type() == ')') {
+        auto pat = parent->new_object<MatchSequence>();
+        start_code_loc(pat, start);
+        end_code_loc(pat, token());
+        next_token();
+        return pat;
+    }
+
+    Pattern* first = parse_maybe_star_pattern(parent, depth + 1);
+
+    // (<pattern>) is just a group
+    if (token().type() == ')' && first->kind != NodeKind::MatchStar) {
+        next_token();
+        return first;
+    }
+
+    auto pat = parent->new_object<MatchSequence>();
+    start_code_loc(pat, start);
+    pat->patterns.push_back(first);
+
+    if (token().type() == tok_comma) {
+        next_token();
+        parse_pattern_list(this, pat, ')', depth);
+    }
+
+    end_code_loc(pat, token());
+    expect_token(')', true, pat, LOC);
     return pat;
 }
 
@@ -688,39 +814,44 @@ Pattern* Parser::parse_match_star(Node* parent, int depth) {
     start_code_loc(pat, token());
     next_token();
 
-    pat->name = get_identifier();
+    // *_ is a wildcard and does not bind anything
+    String name = get_identifier();
+    if (name != "_") {
+        pat->name = Identifier(name);
+    }
     expect_token(tok_identifier, true, pat, LOC);
 
     end_code_loc(pat, token());
     return pat;
 }
 
-// <expr>(<pattern>..., <identifier>=<pattern>)
-Pattern* Parser::parse_match_class(Node* parent, int depth) {
+Pattern* Parser::parse_maybe_star_pattern(Node* parent, int depth) {
+    if (is_operator(token(), "*")) {
+        return parse_match_star(parent, depth);
+    }
+    return parse_pattern(parent, depth);
+}
+
+// <name_or_attr>(<pattern>..., <identifier>=<pattern>)
+Pattern* Parser::parse_match_class(Node* parent, ExprNode* cls, int depth) {
     TRACE_START();
 
     auto pat = parent->new_object<MatchClass>();
-
     start_code_loc(pat, token());
-    pat->cls = parse_expression_primary(pat, depth);
+    pat->cls = cls;
 
     expect_token(tok_parens, true, pat, LOC);
 
     bool keyword = false;
     while (token().type() != ')') {
-
         // keyword arguments are starting
         if (token().type() == tok_identifier && peek_token().type() == tok_assign) {
             keyword = true;
         }
 
-        // positional arguments
         if (!keyword) {
             pat->patterns.push_back(parse_pattern(pat, depth + 1));
-        }
-
-        // keywords
-        else if (keyword) {
+        } else {
             pat->kwd_attrs.push_back(get_identifier());
             expect_token(tok_identifier, true, pat, LOC);
             expect_token(tok_assign, true, pat, LOC);
@@ -730,19 +861,16 @@ Pattern* Parser::parse_match_class(Node* parent, int depth) {
         if (token().type() == tok_comma) {
             next_token();
         } else {
-            end_code_loc(pat, token());
-            expect_token(')', true, pat, LOC);
             break;
         }
     }
 
+    end_code_loc(pat, token());
+    expect_token(')', true, pat, LOC);
     return pat;
 }
 
-// This one does not make much sense
-// {'a': Point(x, y)}
-// { 1 + 1: 2}
-// { <expr>: <pattern> }
+// { <literal|value>: <pattern>, ..., **<identifier> }
 Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
     TRACE_START();
 
@@ -752,10 +880,15 @@ Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
 
     while (token().type() != '}') {
 
-        if (token().operator_name() == "**") {
+        if (is_operator(token(), "**")) {
             next_token();
-            pat->rest = token().identifier();
+            pat->rest = Identifier(get_identifier());
             expect_token(tok_identifier, true, pat, LOC);
+
+            // allow trailing comma
+            if (token().type() == tok_comma) {
+                next_token();
+            }
             break;
         }
 
@@ -779,7 +912,7 @@ Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
     return pat;
 }
 
-// <pattern> | <pattern> | ...
+// <closed> | <closed> | ...
 Pattern* Parser::parse_match_or(Node* parent, Pattern* child, int depth) {
     TRACE_START();
 
@@ -789,157 +922,201 @@ Pattern* Parser::parse_match_or(Node* parent, Pattern* child, int depth) {
     // TODO: this is the loc of '|' not the start of the expression
     start_code_loc(pat, token());
 
-    if (token().operator_name() != "|") {
-        kwerror((this->parsinglog), "Unexpected operator {}", token().operator_name());
-    }
-
-    next_token();
-
-    while (token().type() != ':') {
-        child = parse_pattern(pat, depth + 1);
-        pat->patterns.push_back(child);
-
-        if (token().type() == tok_operator && token().operator_name() == "|") {
-            next_token();
-        } else {
-            // could be ":" or "if"
-            // expect_token(':', false, pat, LOC);
-            break;
-        }
+    while (is_operator(token(), "|")) {
+        next_token();
+        pat->patterns.push_back(parse_pattern_1(pat, depth + 1));
     }
 
     end_code_loc(pat, token());
     return pat;
 }
 
+// <pattern> as <identifier>
 Pattern* Parser::parse_match_as(Node* parent, Pattern* primary, int depth) {
-    auto pat     = parent->new_object<MatchAs>();   
+    auto pat     = parent->new_object<MatchAs>();
     pat->pattern = primary;
 
     start_code_loc(pat, token());
-    expect_token(tok_as, true, pat, LOC);;
-    pat->name = get_identifier();
+    expect_token(tok_as, true, pat, LOC);
+    pat->name = Identifier(get_identifier());
 
     end_code_loc(pat, token());
     expect_token(tok_identifier, true, pat, LOC);
     return pat;
 }
 
-// <Pattern> as <identifier>
-Pattern* Parser::parse_match_as(Node* parent, int depth){
-    // case a as b => MatchAs(pattern=MatchAs(a), name=c)
-    auto pat     = parent->new_object<MatchAs>();
+// <identifier>          => capture
+// _                     => wildcard
+// <name>.<attr>...      => value
+// <name>.<attr>...(...) => class
+Pattern* Parser::parse_match_as_or_class(Node* parent, int depth) {
+    TRACE_START();
 
-    // TODO: this is the loc of 'as' not the start of the expression
-    start_code_loc(pat, token());
-    pat->name = get_identifier();
-    next_token();
+    Token  start = token();
+    String name  = get_identifier();
 
-    // case a as b
-    if (token().type() == tok_as) {
-        end_code_loc(pat, token());
-        expect_token(tok_as, true, pat, LOC);
+    bool dotted = peek_token().type() == tok_dot;
+    bool call   = peek_token().type() == tok_parens;
 
-        auto toppat = parent->new_object<MatchAs>();
-        start_code_loc(toppat, token());
-
-        toppat->pattern = pat;
-        toppat->name = get_identifier();
-
-        end_code_loc(toppat, token());
-        expect_token(tok_identifier, true, toppat, LOC);
-        return toppat;
-    }
-
-    return pat;
-}
-
-Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
-
-    switch (token().type()) {
-    case tok_square: return parse_match_sequence(parent, depth);
-
-    // TODO: make sure those are correct
-    case tok_curly: return parse_match_mapping(parent, depth);
-
-    // rest operator
-    // case '_': 
-
-    case tok_operator:
-    case tok_star:
-        if (token().operator_name() == "**" || token().operator_name() == "*") {
-            return parse_match_star(parent, depth);
+    // capture or wildcard
+    if (!dotted && !call) {
+        auto pat = parent->new_object<MatchAs>();
+        start_code_loc(pat, start);
+        if (name != "_") {
+            pat->name = Identifier(name);
         }
-
-    // Constants
-    // The values represented can be simple types such as a number, string or None,
-    // but also immutable container types (tuples and frozensets)
-    // if all of their elements are constant.
-    case tok_int:
-    case tok_string:
-    case tok_float: {
-        auto pat   = parent->new_object<MatchSingleton>();
-        pat->value= get_value(pat);
+        end_code_loc(pat, token());
         next_token();
         return pat;
     }
 
-    case tok_identifier: {
-        // case name()
-        if (peek_token().type() == tok_parens) {
-            return parse_match_class(parent, depth);
+    // value or class: name_or_attr
+    Name* nm = parent->new_object<Name>();
+    start_code_loc(nm, start);
+    nm->id  = Identifier(name);
+    nm->ctx = ExprContext::Load;
+    end_code_loc(nm, token());
+    next_token();
+
+    ExprNode* value = nm;
+    while (token().type() == tok_dot) {
+        next_token();
+
+        auto attr   = parent->new_object<Attribute>();
+        attr->value = value;
+        attr->ctx   = ExprContext::Load;
+        attr->attr  = Identifier(get_identifier());
+        start_code_loc(attr, start);
+        end_code_loc(attr, token());
+        expect_token(tok_identifier, true, attr, LOC);
+        value = attr;
+    }
+
+    if (token().type() == tok_parens) {
+        return parse_match_class(parent, value, depth);
+    }
+
+    auto pat   = parent->new_object<MatchValue>();
+    pat->value = value;
+    return pat;
+}
+
+// Kept for API compatibility
+Pattern* Parser::parse_match_as(Node* parent, int depth) {
+    return parse_match_as_or_class(parent, depth);
+}
+
+Pattern* Parser::parse_match_class(Node* parent, int depth) {
+    return parse_match_as_or_class(parent, depth);
+}
+
+// closed pattern
+Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
+    TRACE_START();
+
+    switch (token().type()) {
+    case tok_square: return parse_match_sequence(parent, depth);
+    case tok_parens: return parse_match_group_or_sequence(parent, depth);
+    case tok_curly: return parse_match_mapping(parent, depth);
+    case tok_identifier: return parse_match_as_or_class(parent, depth);
+
+    // None, True, False are compared by identity
+    case tok_none:
+    case tok_true:
+    case tok_false: {
+        auto pat   = parent->new_object<MatchSingleton>();
+        start_code_loc(pat, token());
+        pat->value = get_value(pat);
+        end_code_loc(pat, token());
+        next_token();
+        return pat;
+    }
+
+    // Literals are compared by equality
+    case tok_int:
+    case tok_string:
+    case tok_float: {
+        auto pat   = parent->new_object<MatchValue>();
+        start_code_loc(pat, token());
+        pat->value = parse_constant(pat, depth + 1);
+        end_code_loc(pat, token());
+        return pat;
+    }
+
+    default: break;
+    }
+
+    // Negative number: -1, -1.5
+    if (is_operator(token(), "-")) {
+        auto pat = parent->new_object<MatchValue>();
+        start_code_loc(pat, token());
+
+        auto neg = pat->new_object<UnaryOp>();
+        neg->op  = UnaryOperator::USub;
+        next_token();
+
+        if (token().type() != tok_int && token().type() != tok_float) {
+            ParsingError& error = parser_kwerror(LOC, "SyntaxError", "Expected a number after `-`");
+            add_wip_expr(error, parent);
+            PARSER_THROW(SyntaxError, error);
         }
 
-        // case name ...
-        return parse_match_as(parent, depth);
+        neg->operand = parse_constant(neg, depth + 1);
+        pat->value   = neg;
+        end_code_loc(pat, token());
+        return pat;
     }
-    // MatchClass is expecting a expression not an identifier
-    // this is interesting does that mean if I call a function returning a type
-    // it will match on that type ?
 
-    // Value
-    // default: {
-    //     // in this context we are storing components inside the pattern
-    //     //_context.push_back(ExprContext::Store);
-    //     auto value = parse_expression_primary(parent, depth + 1);
-    //     //_context.pop_back();
-    //     Pattern* pat = nullptr;
-
-    //     // <expr> if|:
-    //     if (token().type() != '(') {
-    //         pat                       = parent->new_object<MatchValue>();
-    //         ((MatchValue*)pat)->value = value;
-    //         set_context(value, ExprContext::Store);
-    //     } else {
-    //         pat = parse_match_class(parent, value, depth + 1);
-    //     }
-    //     value->move(pat);
-    //     return pat;
-    // }
-    }
-    kwerror((this->parsinglog), "unknown pattern for");
+    ParsingError& error = parser_kwerror(LOC, "SyntaxError", "Invalid pattern");
+    add_wip_expr(error, parent);
+    PARSER_THROW(SyntaxError, error);
     return nullptr;
 }
 
+// or_pattern ['as' NAME]
 Pattern* Parser::parse_pattern(Node* parent, int depth) {
     TRACE_START();
 
-    auto primary = parse_pattern_1(parent, depth);
+    Pattern* pat = parse_pattern_1(parent, depth);
 
-    switch (token().type()) {
-
-    case tok_as: 
-        return parse_match_as(parent, primary, depth);
-
-    case tok_operator:
-    case '|':
-        if (token().operator_name() == "|") {
-            return parse_match_or(parent, primary, depth);
-        }
+    if (is_operator(token(), "|")) {
+        pat = parse_match_or(parent, pat, depth);
     }
+
+    if (token().type() == tok_as) {
+        pat = parse_match_as(parent, pat, depth);
+    }
+
     // could be ":" or "if"
-    // expect_token(':', false, primary, LOC);
-    return primary;
+    return pat;
+}
+
+// open_sequence | pattern
+Pattern* Parser::parse_case_patterns(Node* parent, int depth) {
+    Token    start = token();
+    Pattern* first = parse_maybe_star_pattern(parent, depth);
+
+    if (token().type() != tok_comma) {
+        return first;
+    }
+
+    // case a, *b:
+    auto seq = parent->new_object<MatchSequence>();
+    start_code_loc(seq, start);
+    seq->patterns.push_back(first);
+
+    while (token().type() == tok_comma) {
+        next_token();
+
+        // trailing comma
+        if (token().type() == ':' || token().type() == tok_if) {
+            break;
+        }
+        seq->patterns.push_back(parse_maybe_star_pattern(seq, depth + 1));
+    }
+
+    end_code_loc(seq, token());
+    return seq;
 }
 
 Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
@@ -951,7 +1128,7 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
         MatchCase case_;
         expect_token(tok_case, true, parent, LOC);
         // Patern
-        case_.pattern = parse_pattern(parent, depth);
+        case_.pattern = parse_case_patterns(parent, depth);
 
         // Guard
         if (token().type() == tok_if) {
@@ -1439,6 +1616,15 @@ StmtNode* Parser::parse_assign(Node* parent, ExprNode* expr, int depth) {
     next_token();
 
     stmt->value = parse_expression(stmt, depth + 1, true);
+
+    // a = b = value: what we parsed was another target
+    while (token().type() == tok_assign) {
+        set_context(stmt->value, ExprContext::Store);
+        stmt->targets.push_back(stmt->value);
+        next_token();
+        stmt->value = parse_expression(stmt, depth + 1, true);
+    }
+
     end_code_loc(stmt, token());
     return stmt;
 }
@@ -1680,6 +1866,11 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
             next_token();
         }
 
+        // trailing comma: def f(a, b,):
+        if (token().type() == kind) {
+            break;
+        }
+
         if (token().type() == tok_operator && token().identifier() == "/") {
             args.posonlyargs = args.args;
             args.args.clear();
@@ -1689,6 +1880,12 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
 
         if (is_star(token())) {
             next_token();
+
+            // bare `*`: only keyword arguments from that point onward
+            if (token().type() == tok_comma || token().type() == kind) {
+                keywords = true;
+                continue;
+            }
             vararg = true;
         }
 
@@ -1822,16 +2019,22 @@ ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind
     // [a, b, c]
     // (a, b, c)
     while (true) {
+        // trailing comma: [a, b, ]
+        if (kind && parser->token().type() == kind) {
+            break;
+        }
+
         expr->elts.push_back(parser->parse_expression(parent, depth + 1));
 
         if (parser->token().type() == ',') {
             parser->next_token();
         } else {
-            if (kind) {
-                parser->expect_token(kind, true, expr, LOC);
-            }
             break;
         }
+    }
+
+    if (kind) {
+        parser->expect_token(kind, true, expr, LOC);
     }
 
     parser->end_code_loc(expr, parser->token());
@@ -1856,11 +2059,11 @@ ExprNode* parse_dictliteral(
         if (parser->token().type() == ',') {
             parser->next_token();
         } else {
-            parser->expect_token(kind, true, expr, LOC);
             break;
         }
     }
 
+    parser->expect_token(kind, true, expr, LOC);
     parser->end_code_loc(expr, parser->token());
     return expr;
 }
@@ -1872,6 +2075,20 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
     auto start_tok = parser->token();
     SHOW_TOK(parser, start_tok);
     parser->expect_token(tok, true, nullptr, LOC);  // eat (  [  {
+
+    // Empty literal: () [] {}
+    if (parser->token().type() == kind) {
+        ExprNode* empty = nullptr;
+        if (tok == '{') {
+            empty = parent->new_object<DictExpr>();  // {} is a dict
+        } else {
+            empty = parent->new_object<Literal>();
+        }
+        parser->start_code_loc(empty, start_tok);
+        parser->end_code_loc(empty, parser->token());
+        parser->next_token();
+        return empty;
+    }
 
     // Warning: the parent is wrong but we need to parse the expression right now
     auto      child      = parser->parse_expression(parent, depth + 1);
@@ -1896,8 +2113,12 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
             expr = parse_comprehension<Comp>(parser, parent, child, kind, depth);
             kwerror((parser->parsinglog), "Done {}", str(expr));
         }
-    } else if (parser->token().type() == ',') {
-        parser->next_token();
+    } else if (parser->token().type() == ',' || (kind != ')' && parser->token().type() == kind)) {
+        // [a, ...]  or single element [a]  {a: b}
+        // (a) is not a tuple, it is handled below
+        if (parser->token().type() == ',') {
+            parser->next_token();
+        }
 
         if (dictionary) {
             expr = parse_dictliteral(parser, parent, child, value, kind, depth);
@@ -2047,8 +2268,16 @@ ExprNode* Parser::parse_prefix_unary(Node* parent, int depth) {
 
     next_token();
 
+    // the operand only includes the operators that bind tighter than the unary operator
+    //  - a + b     => (-a) + b
+    //  - a ** b    => -(a ** b)
+    //  not a == b  => not (a == b)
+    // the operator table holds the binary precedence of + and -
+    // unary + - ~ bind tighter (13), `not` is looser than comparisons (5)
+    int unary_precedence = conf.unarykind == UnaryOperator::Not ? conf.precedence : 13;
+
     expr->op      = conf.unarykind;
-    expr->operand = parse_expression(expr, depth + 1);
+    expr->operand = parse_operators(expr, parse_operand(expr, depth + 1), unary_precedence + 1, depth + 1);
 
     end_code_loc(expr, token());
     return expr;
@@ -2064,15 +2293,41 @@ Token Parser::parse_call_args(Node*             expr,
     while (token().type() != ')') {
 
         // if not in keyword mode check if next argument is one
-        if (keyword == false) {
+        // only peek after an identifier: peeking lexes the next token with the current lexer mode
+        // which breaks f-strings: print(f"{a}") would lex the quote outside of the f-string mode
+        if (keyword == false && token().type() == tok_identifier) {
             auto lookahead = _lex.peek_token();
-            if (token().type() == tok_identifier && lookahead.type() == tok_assign) {
+            if (lookahead.type() == tok_assign) {
                 keyword = true;
             }
         }
 
-        if (!keyword) {
+        // f(**kwargs)
+        if (is_starstar(token())) {
+            next_token();
+            auto kwarg  = Keyword();
+            kwarg.value = parse_expression(expr, depth + 1);
+            keywords.push_back(kwarg);
+            keyword = true;
+        }
+        // f(*args)
+        else if (is_star(token())) {
+            auto star   = expr->new_object<Starred>();
+            star->ctx   = ExprContext::Load;
+            next_token();
+            star->value = parse_expression(star, depth + 1);
+            args.push_back(star);
+        }
+        else if (!keyword) {
             auto arg = parse_expression(expr, depth + 1);
+
+            // f(x for x in y): a generator as only argument does not need parenthesis
+            // parse_comprehension eats the closing parenthesis
+            if (token().type() == tok_for && args.empty()) {
+                auto last = token();
+                args.push_back(lython::parse_comprehension<GeneratorExp>(this, expr, arg, ')', depth + 1));
+                return last;
+            }
             args.push_back(arg);
         } else {
             auto kwarg = Keyword();
@@ -2156,7 +2411,12 @@ ExprNode* Parser::parse_subscript(Node* parent, ExprNode* primary, int depth) {
         PopGuard _(parsing_context, ParsingContext::Slice);
 
         while (token().type() != ']') {
-            elts.push_back(parse_expression(expr, depth + 1));
+            // slice without lower bound: a[:2]
+            if (token().type() == ':') {
+                elts.push_back(parse_slice(expr, nullptr, depth + 1));
+            } else {
+                elts.push_back(parse_expression(expr, depth + 1));
+            }
 
             if (token().type() == ',') {
                 next_token();
@@ -2230,15 +2490,31 @@ ExprNode* Parser::parse_slice(Node* parent, ExprNode* primary, int depth) {
     auto expr = parent->new_object<Slice>();
     start_code_loc(expr, token());
 
-    expr->lower = primary;
+    if (primary != nullptr) {
+        expr->lower = primary;
+    }
     expect_token(':', true, expr, LOC);
 
-    expr->upper = parse_expression(expr, depth + 1);
+    // every part of a slice is optional: a[:], a[1:], a[::2]
+    auto slice_part_end = [this]() {
+        int tok = token().type();
+        return tok == ':' || tok == ']' || tok == ',';
+    };
+
+    // a[1:8:2] the `:` after the upper bound is not a new slice
+    PopGuard _(parsing_context, ParsingContext::None);
+
+    if (!slice_part_end()) {
+        expr->upper = parse_expression(expr, depth + 1);
+    }
 
     if (token().type() == ':') {
         next_token();
-        expr->step = parse_expression(expr, depth + 1);
+        if (!slice_part_end()) {
+            expr->step = parse_expression(expr, depth + 1);
+        }
     }
+    end_code_loc(expr, token());
     return expr;
 }
 
@@ -2494,20 +2770,12 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
 
         else if (op_conf.cmpkind != CmpOperator::None) {
             // parent is a Comparison (1 < ?expr < ) and we are doing chained comparison
+            // a < b < c: continue the chain only if the left hand side is the comparison
+            // a < (b < c) is a new comparison
             Compare* lhs_parent = cast<Compare>(parent);
-            if (lhs_parent != nullptr) {
+            if (lhs_parent != nullptr && lhs == lhs_parent) {
                 comp = lhs_parent;
-                if (comp->safe_comparator_add(lhs)) {
-                    comp->ops.push_back(op_conf.cmpkind);
-                } else {
-                    ParsingError& err = parser_kwerror(        //
-                        LOC,                                   //
-                        "SyntaxError",                         //
-                        fmtstr("Unable to parse comparators")  //
-                    );
-                    add_wip_expr(err, parent);
-                    PARSER_THROW(SyntaxError, err);
-                }
+                comp->ops.push_back(op_conf.cmpkind);
             } else {
                 comp       = parent->new_object<Compare>();
                 comp->left = lhs;
@@ -2520,21 +2788,10 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
         else if (op_conf.boolkind != BoolOperator::None) {
             BoolOp* lhs_parent = cast<BoolOp>(parent);
 
-            if (lhs_parent != nullptr && lhs_parent->op == op_conf.boolkind) {
+            // a and b and c: extend the boolop only if the left hand side is the boolop
+            if (lhs_parent != nullptr && lhs_parent->op == op_conf.boolkind && lhs == lhs_parent) {
                 boolop = lhs_parent;
-
-                if (boolop->safe_value_add(lhs)) {
-                    boolop->opcount += 1;
-                } else {
-                    ParsingError& err = parser_kwerror(                   //
-                        LOC,                                              //
-                        "SyntaxError",                                    //
-                        fmtstr("Unable to finish parsing bool operator")  //
-                    );
-                    add_wip_expr(err, parent);
-                    PARSER_THROW(SyntaxError, err);
-                }
-
+                boolop->opcount += 1;
             } else {
                 boolop          = parent->new_object<BoolOp>();
                 boolop->op      = op_conf.boolkind;
@@ -2548,7 +2805,8 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
         next_token();
         // in the case of 1 < 2 < 3
 
-        auto* rhs = parse_expression(parent, depth);
+        // Only parse the operand, the operators are handled by the precedence climbing
+        auto* rhs = parse_operand(parent, depth);
         lookahead = token();
 
         auto lookconf    = get_operator_config(lookahead);
@@ -2558,9 +2816,9 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
         // lookahead is a binary operator whose precedence is greater
         // than op's, or a right-associative operator
         // whose precedence is equal to op's
-        while (lookahead.type() == tok_operator && is_binary_operator_family(lookconf) &&
+        while (is_binary_operator_family(lookconf) &&
                (lookpred > oppred || (right_assoc && lookpred == oppred))) {
-            rhs = parse_expression_1(parent, rhs, oppred, depth + 1);
+            rhs = parse_operators(parent, rhs, lookpred > oppred ? oppred + 1 : oppred, depth + 1);
 
             lookahead = token();
 
@@ -2611,6 +2869,22 @@ Comment* Parser::parse_comment(Node* parent, int depth) {
     // }
 
     return com;
+}
+
+// Primary expression followed by its postfix operations: call, attribute, subscript
+// a.b(c)[d]
+ExprNode* Parser::parse_operand(Node* parent, int depth) {
+    ExprNode* expr = parse_expression_primary(parent, depth);
+
+    while (expr != nullptr) {
+        switch (token().type()) {
+        case tok_parens: expr = parse_call(parent, expr, depth); break;
+        case tok_dot: expr = parse_attribute(parent, expr, depth); break;
+        case tok_square: expr = parse_subscript(parent, expr, depth); break;
+        default: return expr;
+        }
+    }
+    return expr;
 }
 
 ExprNode* Parser::parse_expression(Node* parent, int depth, bool comma) {
@@ -2688,8 +2962,13 @@ ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
     }
 
     // *<expr>
-    case tok_star:
-    case tok_operator: return parse_prefix_unary(parent, depth);
+    case tok_star: return parse_prefix_unary(parent, depth);
+    case tok_operator:
+        // <Tag ...> inline XML (JSX like) extension
+        if (token().operator_name() == "<" || token().operator_name() == "<>") {
+            return parse_xml(parent, depth);
+        }
+        return parse_prefix_unary(parent, depth);
     }
 
     // Left Unary operator
@@ -2751,6 +3030,8 @@ ExprNode* Parser::parse_expression_1(
             auto expr = parse_literal<TupleExpr>(this, parent, primary, '\0', depth);
             return expr;
         }
+        // do not fall through to the slice case
+        return nullptr;
     }
 
     // ':' is only valid inside a subscript
@@ -2857,6 +3138,7 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
     TRACE_START();
 
     FormattedValue* expr = parent->new_object<FormattedValue>();
+    expr->format_spec    = nullptr;  // not initialized by the node
     start_code_loc(expr, token());
 
     {

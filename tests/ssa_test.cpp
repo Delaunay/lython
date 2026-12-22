@@ -1,15 +1,13 @@
-
 #include <catch2/catch_all.hpp>
 #include <sstream>
 
 // Kiwi
+#include "lexer/buffer.h"
 #include "logging/logging.h"
 #include "lowering/SSA.h"
-#include "utilities/printing.h"
-#include "lexer/buffer.h"
 #include "parser/parser.h"
 #include "revision_data.h"
-#include "sema/sema.h"
+#include "utilities/printing.h"
 #include "utilities/strings.h"
 
 // Test
@@ -17,79 +15,73 @@
 
 using namespace lython;
 
-void ssa_it(TestCase const& testcase) {
+// Plain copy of the tree, used to check TreeWalk copies every field
+struct CopyWalk: public TreeWalk<CopyWalk, false, SSAVisitorTrait> {};
 
-
-    StringBuffer reader(testcase.get_code());
+Module* parse_case(String const& code, bool& ok) {
+    StringBuffer reader(code);
     Lexer        lex(reader);
     Parser       parser(lex);
 
-    kwinfo(outlog(), "{}", "Parse");
     Module* mod = parser.parse_module();
-    lyassert(mod->body.size() > 0, "Should parse more than one expression");
-
-    // SSA inherit from the copy tree
-    {
-        using CopyWalk = TreeWalk<StaticSingleAssignment, false, SSAVisitorTrait>;
-
-        kwinfo(outlog(), "{}", "SSA");
-        CopyWalk cpy;
-        auto newmod = cpy.module(mod, 0);
-        Module* cpy_mod = cast<Module>(newmod);
-
-        std::cout << "\n";
-        std::cout << str(mod);
-        std::cout << "\n====\n";
-        std::cout << str(cpy_mod);
-        std::cout << "\n";
-
-        REQUIRE(str(mod) == str(cpy_mod));
-    }
-
-    // SSA
-    if (testcase.has("SSA"))
-    {
-        kwinfo(outlog(), "{}", "SSA");
-        StaticSingleAssignment ssa;
-        auto newmod = ssa.module(mod, 0);
-        Module* ssa_mod = cast<Module>(newmod);
-
-        std::cout << "\n";
-        std::cout << str(mod);
-        std::cout << "\n====\n";
-        std::cout << str(ssa_mod);
-        std::cout << "\n";
-
-        REQUIRE(str(ssa_mod) == testcase.get_one("SSA"));
-    }
-
+    ok          = !parser.has_errors() && mod->body.size() > 0;
+    return mod;
 }
 
-void run_testcase(String const& folder, String const& name, Array<TestCase> cases) {
-    kwinfo(outlog(), "Testing {}", name);
+// TreeWalk copy must print exactly like the original
+void copy_it(TestCase const& testcase) {
+    bool    ok  = false;
+    Module* mod = parse_case(testcase.get_code(), ok);
 
-    Array<String> errors;
-    TypeExpr*     deduced_type = nullptr;
+    // invalid code is tested by the parser tests
+    if (!ok) {
+        return;
+    }
 
-    cases = get_test_cases(folder, name, cases);
+    CopyWalk copier;
+    Module*  copy = cast<Module>(copier.module(mod, 0));
 
-    int i = 0;
-    for (TestCase const& c: cases) {
-        StringStream ss;
-        ss << name << "_" << i;
-        String filename = ss.str();
+    REQUIRE(str(mod) == str(copy));
+}
 
-        SECTION(filename.c_str()) {
-            ssa_it(c);
+// Lowered code must match the `SSA` section
+void lower_it(TestCase const& testcase) {
+    bool    ok  = false;
+    Module* mod = parse_case(testcase.get_code(), ok);
+    REQUIRE(ok);
+
+    StaticSingleAssignment ssa;
+    Module*                lowered = cast<Module>(ssa.module(mod, 0));
+
+    String expected = testcase.get_one("SSA");
+    String got      = str(lowered);
+
+    if (expected != got) {
+        std::cout << "\n" << testcase.get_code() << "\n==== expected\n" << expected << "\n==== got\n" << got << "\n";
+    }
+    REQUIRE(expected == got);
+}
+
+void run_testcase(String const& name) {
+    // Copy round trip on every test case
+    Array<TestCase> cases = get_test_cases("cases", name);
+    for (int i = 0; i < cases.size(); i++) {
+        SECTION(("copy_" + name + "_" + str(i)).c_str()) { copy_it(cases[i]); }
+    }
+
+    // Lowering, tests/cases/SSA/<name>.py
+    Array<TestCase> lowering = get_test_cases("SSA", name);
+    for (int i = 0; i < lowering.size(); i++) {
+        if (!lowering[i].has("SSA")) {
+            continue;
         }
-        i += 1;
+        SECTION(("lower_" + name + "_" + str(i)).c_str()) { lower_it(lowering[i]); }
     }
 }
 
-#define GENTEST(name)                                               \
-    TEMPLATE_TEST_CASE("SSA_" #name, #name, name) {                 \
-        auto cases = get_test_cases("cases", #name);                                           \
-        run_testcase("SSA", str(lython::nodekind<TestType>()), cases); \
+#define GENTEST(name)                                         \
+    TEMPLATE_TEST_CASE("SSA_" #name, #name, name) {           \
+        run_testcase(str(lython::nodekind<TestType>()));      \
     }
 
 #define X(name, _)

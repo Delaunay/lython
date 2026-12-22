@@ -8,16 +8,20 @@ Array<OpConfig> const& all_operators() {
     // clang-format off
     static Array<OpConfig> ops = {
         // Predecence, Left Associative, is_binary, is_bool, can_be_unary, kind
+        //
+        // Precedence follows python, higher binds tighter
+        //    or 3, and 4, not 5, comparisons 6, | 7, ^ 8, & 9, << >> 10,
+        //    + - 11, * / // % 12, unary + - ~ 13, ** 14
         // Arithmetic
-        {"+",       20, true , tok_operator, BinaryOperator::Add, UnaryOperator::UAdd},
-        {"-",       20, true , tok_operator, BinaryOperator::Sub, UnaryOperator::USub},
-        {"%",       10, true , tok_operator, BinaryOperator::Mod},
-        {"*",       30, true , tok_operator, BinaryOperator::Mult},
-        {"**",      40, true , tok_operator, BinaryOperator::Pow},
-        {"/",       30, true , tok_operator, BinaryOperator::Div},
-        {"//",      30, true , tok_operator, BinaryOperator::FloorDiv},
-        {".*",      20, true , tok_operator, BinaryOperator::EltMult},
-        {"./",      20, true , tok_operator, BinaryOperator::EltDiv},
+        {"+",       11, true , tok_operator, BinaryOperator::Add, UnaryOperator::UAdd},
+        {"-",       11, true , tok_operator, BinaryOperator::Sub, UnaryOperator::USub},
+        {"%",       12, true , tok_operator, BinaryOperator::Mod},
+        {"*",       12, true , tok_operator, BinaryOperator::Mult},
+        {"**",      14, false, tok_operator, BinaryOperator::Pow},
+        {"/",       12, true , tok_operator, BinaryOperator::Div},
+        {"//",      12, true , tok_operator, BinaryOperator::FloorDiv},
+        {".*",      12, true , tok_operator, BinaryOperator::EltMult},
+        {"./",      12, true , tok_operator, BinaryOperator::EltDiv},
         //*/ Shorthand
         {"+=",      50, true , tok_augassign, BinaryOperator::Add},
         {"-=",      50, true , tok_augassign, BinaryOperator::Sub},
@@ -30,29 +34,29 @@ Array<OpConfig> const& all_operators() {
         // Assignment
         {"=",       50, true , tok_assign},
         // Logic
-        {"~",       40, false, tok_operator, BinaryOperator::None, UnaryOperator::Invert},
-        {"<<",      40, false, tok_operator, BinaryOperator::LShift},
-        {">>",      40, false, tok_operator, BinaryOperator::RShift},
-        {"^",       40, false, tok_operator, BinaryOperator::BitXor},
-        {"&",       40, true , tok_operator, BinaryOperator::BitAnd},
-        {"and",     40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::And},
-        {"|",       40, true , tok_operator, BinaryOperator::BitOr},
-        {"or",      40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::Or},
-        {"!",       40, true , tok_operator, BinaryOperator::None, UnaryOperator::Not},
-        {"not",     40, true , tok_operator, BinaryOperator::None, UnaryOperator::Not},
+        {"~",       13, true , tok_operator, BinaryOperator::None, UnaryOperator::Invert},
+        {"<<",      10, true , tok_operator, BinaryOperator::LShift},
+        {">>",      10, true , tok_operator, BinaryOperator::RShift},
+        {"^",        8, true , tok_operator, BinaryOperator::BitXor},
+        {"&",        9, true , tok_operator, BinaryOperator::BitAnd},
+        {"and",      4, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::And},
+        {"|",        7, true , tok_operator, BinaryOperator::BitOr},
+        {"or",       3, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::Or},
+        {"!",        5, true , tok_operator, BinaryOperator::None, UnaryOperator::Not},
+        {"not",      5, true , tok_operator, BinaryOperator::None, UnaryOperator::Not},
         // Comparison
-        {"==",      40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Eq},
-        {"!=",      40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::NotEq},
-        {">=",      40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::GtE},
-        {"<=",      40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::LtE},
-        {">",       40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Gt},
-        {"<",       40, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Lt},
+        {"==",       6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Eq},
+        {"!=",       6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::NotEq},
+        {">=",       6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::GtE},
+        {"<=",       6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::LtE},
+        {">",        6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Gt},
+        {"<",        6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Lt},
         // membership
-        {"in",      40, false, tok_in      , BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::In},
-        {"not in",  40, false, tok_in      , BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::NotIn},
+        {"in",       6, true , tok_in      , BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::In},
+        {"not in",   6, true , tok_in      , BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::NotIn},
         // identity
-        {"is",      40, false, tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Is},
-        {"is not",  40, false, tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::IsNot},
+        {"is",       6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::Is},
+        {"is not",   6, true , tok_operator, BinaryOperator::None, UnaryOperator::None, BoolOperator::None, CmpOperator::IsNot},
         // Not an operator but we use same data structure for parsing
         {"->",      10, false, tok_arrow},
         {":=",      10, false, tok_walrus},
@@ -147,6 +151,15 @@ Token const& Lexer::next_token() {
     }
 
     char c = peek();
+
+    // Implicit line joining: newlines and indentation inside ( [ { are ignored
+    //
+    //  x = [1,
+    //       2]
+    //
+    while (_nesting > 0 && (c == '\n' || c == ' ' || c == '\t' || c == '\r')) {
+        c = nextc();
+    }
 
     // newline
     if (c == '\n') {

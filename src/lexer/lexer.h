@@ -178,6 +178,15 @@ class Lexer: public AbstractLexer {
 
     Token const& make_token(int8 t) {
         _token = Token(t, line(), col());
+
+        // track brackets for implicit line joining, f-string braces do not count
+        if (!_fmtstr) {
+            if (t == '(' || t == '[' || t == '{') {
+                _nesting += 1;
+            } else if ((t == ')' || t == ']' || t == '}') && _nesting > 0) {
+                _nesting -= 1;
+            }
+        }
         return _token;
     }
 
@@ -199,6 +208,7 @@ class Lexer: public AbstractLexer {
     LexerOperators  _operators;
     Array<Token>    _buffer;
     bool            _fmtstr = false;
+    int32           _nesting = 0;  // number of open ( [ {
     char            _quote;
     int             _quotes = 0;
 

@@ -171,17 +171,31 @@ std::ostream& operator<<(std::ostream& out, Comprehension const& self) {
     return out;
 }
 
+// print a sub expression, with parenthesis if it binds looser than its parent
+#define PRINT_OPERAND(expr, parens)       \
+    {                                     \
+        bool _parens = (parens);          \
+        if (_parens) {                    \
+            out << '(';                   \
+        }                                 \
+        exec(expr, depth, out, _parens ? -1 : level); \
+        if (_parens) {                    \
+            out << ')';                   \
+        }                                 \
+    }
+
 ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& out, int level) {
-    exec(self->value, depth, out, level);
+    PRINT_OPERAND(self->value, get_precedence(self->value) < 1000);
     out << ".";
     out << self->attr;
     return false;
 }
 
 ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& out, int level) {
-    exec(self->value, depth, out, level);
+    PRINT_OPERAND(self->value, get_precedence(self->value) < 1000);
     out << "[";
-    exec(self->slice, depth, out, level);
+    // a[1, 2]: the tuple does not need parenthesis
+    exec(self->slice, depth, out, -1);
     out << "]";
     return false;
 }
@@ -308,10 +322,13 @@ ReturnType Printer::slice(Slice const* self, int depth, std::ostream& out, int l
 }
 
 ReturnType Printer::tupleexpr(TupleExpr const* self, int depth, std::ostream& out, int level) {
-    if (level == -1) {
-        out << join<ExprNode*>(", ", self->elts);
+    // (a,) needs a trailing comma, () needs its parenthesis
+    String trailing = self->elts.size() == 1 ? "," : "";
+
+    if (level == -1 && !self->elts.empty()) {
+        out << join<ExprNode*>(", ", self->elts) << trailing;
     } else {
-        out << "(" << join<ExprNode*>(", ", self->elts) << ")";
+        out << "(" << join<ExprNode*>(", ", self->elts) << trailing << ")";
     }
     return false;
 }
@@ -405,14 +422,11 @@ Printer::matchmapping(MatchMapping const* self, int depth, std::ostream& out, in
         strs.push_back(fmtstr("{}: {}", str(self->keys[i]), str(self->patterns[i])));
     }
 
-    String remains;
     if (self->rest.has_value()) {
-        StringStream ss;
-        ss << ", **" << self->rest.value();
-        remains = ss.str();
+        strs.push_back(fmtstr("**{}", self->rest.value()));
     }
 
-    out << "{" << join(", ", strs) << remains << "}";
+    out << "{" << join(", ", strs) << "}";
     return false;
 }
 
@@ -441,6 +455,8 @@ ReturnType Printer::matchstar(MatchStar const* self, int depth, std::ostream& ou
 
     if (self->name.has_value()) {
         out << self->name.value();
+    } else {
+        out << "_";
     }
     return false;
 }
@@ -455,6 +471,9 @@ ReturnType Printer::matchas(MatchAs const* self, int depth, std::ostream& out, i
         }
     } else if (self->name.has_value()) {
         out << self->name.value();
+    } else {
+        // wildcard
+        out << "_";
     }
 
     return false;
@@ -520,16 +539,17 @@ ReturnType Printer::lambda(Lambda const* self, int depth, std::ostream& out, int
     out << "lambda ";
     arguments(self->args, depth, out, 0);
     out << ": ";
-    exec(self->body, depth, out, level);
+    PRINT_OPERAND(self->body, get_precedence(self->body) < get_precedence(self));
     return false;
 }
 
 ReturnType Printer::ifexp(IfExp const* self, int depth, std::ostream& out, int level) {
-    exec(self->body, depth, out, level);
+    // body and test bind tighter than the conditional expression
+    PRINT_OPERAND(self->body, get_precedence(self->body) <= get_precedence(self));
     out << " if ";
-    exec(self->test, depth, out, level);
+    PRINT_OPERAND(self->test, get_precedence(self->test) <= get_precedence(self));
     out << " else ";
-    exec(self->orelse, depth, out, level);
+    PRINT_OPERAND(self->orelse, get_precedence(self->orelse) < get_precedence(self));
     return false;
 }
 
@@ -601,7 +621,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
     // StringStream fname = fmt(self->func, depth, level);
     // out << fname.str() << "(";
 
-    exec(self->func, depth, out, level);
+    PRINT_OPERAND(self->func, get_precedence(self->func) < 1000);
     out << "(";
     int k = 0;
 
@@ -609,7 +629,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
         if (k > 0) {
             out << ", ";
         }
-        exec(self->args[i], depth, out, level);
+        exec(self->args[i], depth, out, 0);  // never top level: f((a, b))
         k += 1;
     }
 
@@ -618,7 +638,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
         if (k > 0) {
             out << ", ";
         }
-        exec(self->varargs[i], depth, out, level);
+        exec(self->varargs[i], depth, out, 0);
         k += 1;
     }
 
@@ -630,10 +650,15 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
 
         auto const& key = self->keywords[i];
 
-        out << self->keywords[i].arg;
-        out << "=";
+        // f(**kwargs) has no name
+        if (self->keywords[i].arg) {
+            out << self->keywords[i].arg;
+            out << "=";
+        } else {
+            out << "**";
+        }
 
-        exec(key.value, depth, out, level);
+        exec(key.value, depth, out, 0);
         k += 1;
     }
 
@@ -854,7 +879,9 @@ ReturnType Printer::trystmt(Try const* self, int depth, std::ostream& out, int l
 }
 
 ReturnType Printer::compare(Compare const* self, int depth, std::ostream& out, int level) {
-    exec(self->left, depth, out, level);
+    // comparison are chained: a < (b < c) needs parenthesis
+    int sself = get_precedence(self);
+    PRINT_OPERAND(self->left, get_precedence(self->left) <= sself);
     int n = int(self->comparators.size());
 
     for (int i = 0; i < self->ops.size(); i++) {
@@ -862,7 +889,7 @@ ReturnType Printer::compare(Compare const* self, int depth, std::ostream& out, i
 
         // this can happen when the user does not finish writing the expression
         if (i < n) {
-            exec(self->comparators[i], depth, out, level);
+            PRINT_OPERAND(self->comparators[i], get_precedence(self->comparators[i]) <= sself);
         }
     }
 
@@ -870,9 +897,11 @@ ReturnType Printer::compare(Compare const* self, int depth, std::ostream& out, i
 }
 
 ReturnType Printer::binop(BinOp const* self, int depth, std::ostream& out, int level) {
-    auto sself   = get_precedence(self);
-    auto lhspred = get_precedence(self->left) < sself;
-    auto rhspred = get_precedence(self->right) < sself;
+    // a - (b - c) needs parenthesis, ** is right associative: (a ** b) ** c
+    bool right_assoc = self->op == BinaryOperator::Pow;
+    auto sself       = get_precedence(self);
+    auto lhspred     = right_assoc ? get_precedence(self->left) <= sself : get_precedence(self->left) < sself;
+    auto rhspred     = right_assoc ? get_precedence(self->right) < sself : get_precedence(self->right) <= sself;
 
     if (lhspred) {
         out << '(';
@@ -913,7 +942,7 @@ ReturnType Printer::boolop(BoolOp const* self, int depth, std::ostream& out, int
     for (int i = 0; i < m; i++) {
 
         if (i < n) {
-            exec(self->values[i], depth, out, level);
+            PRINT_OPERAND(self->values[i], get_precedence(self->values[i]) <= get_precedence(self));
         }
 
         if (i < m - 1) {
@@ -927,7 +956,7 @@ ReturnType Printer::boolop(BoolOp const* self, int depth, std::ostream& out, int
 ReturnType Printer::unaryop(UnaryOp const* self, int depth, std::ostream& out, int level) {
     print_op(out, self->op);
     out << " ";
-    exec(self->operand, depth, out, level);
+    PRINT_OPERAND(self->operand, get_precedence(self->operand) < get_precedence(self));
 
     return false;
 }
@@ -982,8 +1011,11 @@ ReturnType Printer::augassign(AugAssign const* self, int depth, std::ostream& ou
 }
 
 ReturnType Printer::assign(Assign const* self, int depth, std::ostream& out, int level) {
-    exec(self->targets[0], depth, out, -1);
-    out << " = ";
+    // a = b = value
+    for (ExprNode* target: self->targets) {
+        exec(target, depth, out, -1);
+        out << " = ";
+    }
     exec(self->value, depth, out, -1);
     return false;
 }
@@ -1098,6 +1130,13 @@ ReturnType
 Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out, int indent) {
     out << "{";
     exec(self->value, depth, out, indent);
+
+    // f"{a}" has no format spec
+    if (self->format_spec == nullptr) {
+        out << "}";
+        return false;
+    }
+
     out << ":";
 
     for (auto* val: self->format_spec->values) {
@@ -1344,25 +1383,38 @@ void Printer::arguments(Arguments const& self, int depth, std::ostream& out, int
     });
 }
 
+// Python precedence, higher binds tighter (see lexer.cpp)
 int get_precedence(Node const* node) {
     if (node == nullptr) {
         return 1000;
     }
-    if (node->kind == NodeKind::BinOp) {
-        BinOp* op = (BinOp*)(node);
-        // clang-format off
-        switch (op->op) {
-            case BinaryOperator::Add: return 1;
-            case BinaryOperator::Sub: return 1;
-            case BinaryOperator::Mult: return 2;
-            case BinaryOperator::Div: return 2;
-            case BinaryOperator::Pow: return 3;
-            case BinaryOperator::BitXor: return 3;
+
+    // clang-format off
+    switch (node->kind) {
+    case NodeKind::TupleExpr: return -1;  // a, b needs parenthesis everywhere but at the top level
+    case NodeKind::NamedExpr: return 0;
+    case NodeKind::Lambda:    return 1;
+    case NodeKind::IfExp:     return 2;
+    case NodeKind::BoolOp:    return ((BoolOp*)(node))->op == BoolOperator::Or ? 3 : 4;
+    case NodeKind::Compare:   return 6;
+    case NodeKind::UnaryOp:   return ((UnaryOp*)(node))->op == UnaryOperator::Not ? 5 : 13;
+    case NodeKind::Await:     return 15;
+    case NodeKind::BinOp: {
+        switch (((BinOp*)(node))->op) {
+            case BinaryOperator::BitOr:    return 7;
+            case BinaryOperator::BitXor:   return 8;
+            case BinaryOperator::BitAnd:   return 9;
+            case BinaryOperator::LShift:
+            case BinaryOperator::RShift:   return 10;
+            case BinaryOperator::Add:
+            case BinaryOperator::Sub:      return 11;
+            case BinaryOperator::Pow:      return 14;
+            default:                       return 12;  // * / // % @
         }
-        // clang-format on
-        return 10;
     }
-    return 1000;
+    default: return 1000;
+    }
+    // clang-format on
 }
 
 std::ostream& operator<<(std::ostream& out, VMNode const& obj) {

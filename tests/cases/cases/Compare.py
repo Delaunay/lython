@@ -132,13 +132,6 @@ fun()# <<
 # >> code
 e = a < b < c < d# <<
 
-# >> SSA
-LY_0 = a < b
-LY_1 = b < c
-LY_2 = c < d
-LY_3 = __and__(LY_0, LY_1)
-e = __and__(LY_3, LY_2)# <<
-
 # >> error:: NameError: name 'a' is not defined
 # >> error:: NameError: name 'b' is not defined
 # >> error:: TypeError: unsupported operand type(s) for Lt: 'None' and 'None'
