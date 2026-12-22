@@ -1,3 +1,4 @@
+# version=2
 # > case: VM_ClassDef
 # >> code
 class Point:
@@ -16,7 +17,7 @@ Point(1.0, 2.0)# <<
 (x=1.0, y=2.0)# <<
 
 
-# >> case: VM_ClassDef_2
+# > case: VM_ClassDef_2
 # >> code
 class Point:
     def __init__(self, x: f64, y: f64):
@@ -46,6 +47,15 @@ class a(b, c=d):
 
 # >> call
 fun()# <<
+
+# >> error:: NameError: name 'b' is not defined
+# >> error:: NameError: name 'd' is not defined
+# >> error:: NameError: name 'e' is not defined
+# >> error:: e is not callable
+# >> error:: NameError: name 'g' is not defined
+# >> error:: NameError: name 'h' is not defined
+# >> error:: NameError: name 'j' is not defined
+# >> error:: NameError: name 'f' is not defined
 
 # > 
 # >> code

@@ -3,8 +3,7 @@
 # >> code
 a = b := c# <<
 
-# >> call
-NameError: name 'c' is not defined# <<
+# >> error:: NameError: name 'c' is not defined
 
 # > case: VM_NamedExpr
 # >> code

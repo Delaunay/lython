@@ -3,16 +3,20 @@
 # >> code
 yield a# <<
 
-# >> call
-NameError: name 'a' is not defined# <<
+# >> error:: SyntaxError: 'yield' outside function
+# >> error:: NameError: name 'a' is not defined
 
 # > 
 # >> code
 yield 1, 2# <<
 
+# >> error:: SyntaxError: 'yield' outside function
+
 # > 
 # >> code
 yield# <<
+
+# >> error:: SyntaxError: 'yield' outside function
 
 # > case: VM_Generator
 # >> code
@@ -37,4 +41,13 @@ fun()# <<
 # >> expected
 45# <<
 
+# > sema: iterate a generator
+# >> code
+def gen() -> i32:
+    yield 1
 
+for v in gen():
+    pass
+# <<
+
+# >> type:: i32

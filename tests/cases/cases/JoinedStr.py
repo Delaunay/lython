@@ -3,8 +3,7 @@
 # >> code
 a = f"str1 {b:4d}"# <<
 
-# >> call
-NameError: name 'b' is not defined# <<
+# >> error:: NameError: name 'b' is not defined
 
 # > 
 # >> code

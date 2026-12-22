@@ -1,3 +1,4 @@
+# version=2
 # > case: VM_exception_stop_recursion
 # >> code
 def fun(a: i32) -> i32:

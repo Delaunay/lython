@@ -3,10 +3,10 @@
 # >> code
 a.b# <<
 
-# >> call
-NameError: name 'a' is not defined# <<
+# >> error:: NameError: name 'a' is not defined
 
 
+# > 
 # >> code
 class Point:
     x: i32
@@ -29,6 +29,8 @@ a.x
 # >> SSA
 getattr(a, "x")# <<
 
+# >> error:: NameError: name 'a' is not defined
+
 # > case
 # >> code
 a.x = b
@@ -36,3 +38,7 @@ a.x = b
 
 # >> SSA
 setattr(a, "x", b)# <<
+
+# >> error:: NameError: name 'b' is not defined
+# >> error:: NameError: name 'a' is not defined
+

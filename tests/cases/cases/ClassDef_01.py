@@ -8,8 +8,7 @@ a = CustomAnd()
 a and True
 # <<
 
-# >> call
-TypeError: unsupported operand type(s) for and: 'CustomAnd' and 'bool'# <<
+# >> error:: TypeError: unsupported operand type(s) for and: 'CustomAnd' and 'bool'
 
 # > 
 # >> code

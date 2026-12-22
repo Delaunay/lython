@@ -3,6 +3,6 @@
 # >> code
 yield from a# <<
 
-# >> call
-NameError: name 'a' is not defined# <<
+# >> error:: SyntaxError: 'yield' outside function
+# >> error:: NameError: name 'a' is not defined
 

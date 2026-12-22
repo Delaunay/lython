@@ -3,8 +3,7 @@
 # >> code
 lambda a: b# <<
 
-# >> call
-NameError: name 'b' is not defined# <<
+# >> error:: NameError: name 'b' is not defined
 
 
 # > 

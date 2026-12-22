@@ -212,6 +212,32 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     TypeExpr* attribute_assign(Attribute* n, int depth, TypeExpr* expected);
 
+    // Convert a type annotation to its canonical type expression
+    // i.e `list[i32]` -> `Array[i32]`, `Tuple[i32, f64]` -> `Tuple[i32, f64]`
+    // so it can be compared with the deduced types
+    TypeExpr* resolve_type(ExprNode* annotation, int depth);
+
+    // Type of the elements produced when iterating over a value of type `container`
+    TypeExpr* element_type(TypeExpr* container);
+
+    // Type produced when iterating over the expression `iter` of type `iter_t`
+    // (containers, generator calls, objects implementing __next__)
+    TypeExpr* iterated_type(ExprNode* iter, TypeExpr* iter_t, int depth);
+
+    // Bind the names of an assignment target (Name, Tuple, List, Starred, Attribute, Subscript)
+    // `type` is the type of the value being assigned, it is destructured for unpacking
+    void bind_target(ExprNode* target, ExprNode* value, TypeExpr* type, int depth);
+
+    // Analyse the `for x in iter if cond` clauses of a comprehension
+    void exec_generators(Array<Comprehension>& generators, int depth);
+
+    // Return types of the functions being analysed (innermost last)
+    Array<Array<TypeExpr*>> return_types;
+    Array<Arrow*>           function_types;
+
+    // Number of loops we are inside of in the current function (break/continue check)
+    Array<int> loop_depth = Array<int>(1, 0);
+
     void add_arguments(Arguments& args, Arrow*, ClassDef* def, int);
 
 #define FUNCTION_GEN(name, fun) virtual TypeExpr* fun(name* n, int depth);

@@ -104,6 +104,21 @@ struct NameError: public SemaException {
 };
 
 /*
+ * Statements that are syntactically valid but not allowed where they are
+ *
+ * Examples
+ * --------
+ * >>> break
+ *   File "<stdin>", line 1
+ * SyntaxError: 'break' outside loop
+ */
+struct SemaSyntaxError: public SemaException {
+    SemaSyntaxError(std::string const& msg): SemaException("SyntaxError: " + msg) {}
+
+    std::string message() const override { return cached_message; }
+};
+
+/*
  * Examples
  * --------
  * >>> x = 1

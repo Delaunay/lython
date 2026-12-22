@@ -53,3 +53,5 @@ def fun(v: Tuple[i32, i32]) -> i32:
 # >> call
 fun((1, 2, 3))# <<
 
+# >> error:: ValueError: expected 3 values to unpack, got 2
+

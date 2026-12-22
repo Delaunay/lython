@@ -18,8 +18,7 @@ for a, (b, c), d in b:
     pass
 # <<
 
-# >> call
-NameError: name 'b' is not defined# <<
+# >> error:: NameError: name 'b' is not defined
 
 
 # > 
@@ -45,3 +44,30 @@ def fun():
 # >> call
 fun()# <<
 
+# >> error:: NameError: name 'b' is not defined
+
+# > sema: for over array
+# >> code
+x = [1, 2]
+for i in x:
+    pass
+# <<
+
+# >> type:: i32
+
+# > sema: for over dict keys
+# >> code
+x = {"a": 1.0}
+for k in x:
+    pass
+# <<
+
+# >> type:: str
+
+# > sema: for unpacking
+# >> code
+for a, b in [(1, 2.0)]:
+    pass
+# <<
+
+# >> type:: f64

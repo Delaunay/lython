@@ -62,6 +62,278 @@ bool SemanticAnalyser::typecheck(
     return match;
 }
 
+// Python generic aliases that map to the lython container types
+enum class GenericKind
+{
+    None,
+    Array,
+    Dict,
+    Set,
+    Tuple,
+};
+
+static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
+    Name* name = cast<Name>(expr);
+    if (name == nullptr) {
+        return GenericKind::None;
+    }
+
+    // user definitions shadow the aliases
+    if (bindings.find(name->id) != nullptr) {
+        return GenericKind::None;
+    }
+
+    String id = str(name->id);
+    if (id == "list" || id == "List" || id == "Array") {
+        return GenericKind::Array;
+    }
+    if (id == "dict" || id == "Dict") {
+        return GenericKind::Dict;
+    }
+    if (id == "set" || id == "Set") {
+        return GenericKind::Set;
+    }
+    if (id == "tuple" || id == "Tuple") {
+        return GenericKind::Tuple;
+    }
+    return GenericKind::None;
+}
+
+TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
+    if (annotation == nullptr) {
+        return nullptr;
+    }
+
+    GenericKind      kind = generic_kind(bindings, annotation);
+    Array<ExprNode*> params;
+
+    if (Subscript* sub = cast<Subscript>(annotation)) {
+        kind = generic_kind(bindings, sub->value);
+
+        if (TupleExpr* tuple = cast<TupleExpr>(sub->slice)) {
+            params = tuple->elts;
+        } else if (sub->slice != nullptr) {
+            params.push_back(sub->slice);
+        }
+    }
+
+    if (kind == GenericKind::None) {
+        return annotation;
+    }
+
+    // Resolve the type parameters, invalid parameters are reported by is_type
+    auto param = [&](int i) -> TypeExpr* {
+        if (i >= params.size()) {
+            return nullptr;
+        }
+        TypeExpr* type = resolve_type(params[i], depth + 1);
+        if (!is_type(type, depth + 1, LOC)) {
+            return nullptr;
+        }
+        return type;
+    };
+
+    switch (kind) {
+    case GenericKind::Array: {
+        ArrayType* type = annotation->new_object<ArrayType>();
+        type->value     = param(0);
+        return type;
+    }
+    case GenericKind::Set: {
+        SetType* type = annotation->new_object<SetType>();
+        type->value   = param(0);
+        return type;
+    }
+    case GenericKind::Dict: {
+        DictType* type = annotation->new_object<DictType>();
+        type->key      = param(0);
+        type->value    = param(1);
+        return type;
+    }
+    case GenericKind::Tuple: {
+        TupleType* type = annotation->new_object<TupleType>();
+        for (int i = 0; i < params.size(); i++) {
+            type->types.push_back(param(i));
+        }
+        return type;
+    }
+    default: break;
+    }
+    return annotation;
+}
+
+TypeExpr* SemanticAnalyser::element_type(TypeExpr* container) {
+    if (container == nullptr) {
+        return nullptr;
+    }
+
+    switch (container->kind) {
+    case NodeKind::ArrayType: return cast<ArrayType>(container)->value;
+    case NodeKind::SetType: return cast<SetType>(container)->value;
+    // iterating over a dictionary yields its keys
+    case NodeKind::DictType: return cast<DictType>(container)->key;
+    case NodeKind::TupleType: {
+        // only homogeneous tuples have a known element type
+        TupleType* tuple = cast<TupleType>(container);
+        TypeExpr*  type  = nullptr;
+        for (int i = 0; i < tuple->types.size(); i++) {
+            if (i == 0) {
+                type = tuple->types[i];
+            } else if (!equal(type, tuple->types[i])) {
+                return nullptr;
+            }
+        }
+        return type;
+    }
+    case NodeKind::Name: {
+        // iterating over a string yields strings
+        if (str(cast<Name>(container)->id) == "str") {
+            return container;
+        }
+        return nullptr;
+    }
+    default: break;
+    }
+    return nullptr;
+}
+
+TypeExpr* SemanticAnalyser::iterated_type(ExprNode* iter, TypeExpr* iter_t, int depth) {
+    if (iter_t == nullptr) {
+        return nullptr;
+    }
+
+    // Builtin containers
+    if (TypeExpr* elt_t = element_type(iter_t)) {
+        return elt_t;
+    }
+
+    // Calling a generator: `def gen() -> i32: yield 1` produces i32
+    if (Call* call = cast<Call>(iter)) {
+        if (Name* fun = cast<Name>(call->func)) {
+            if (BindingEntry* entry = bindings.find(fun->id)) {
+                FunctionDef* def = cast<FunctionDef>(entry->value);
+                if (def != nullptr && def->generator) {
+                    return iter_t;
+                }
+            }
+        }
+    }
+
+    // Object implementing __iter__ + __next__
+    ClassDef*    cls  = nullptr;
+    FunctionDef* next = nullptr;
+    std::tie(cls, next) = find_method(iter_t, "__next__", depth);
+    if (next != nullptr && next->type != nullptr) {
+        return next->type->returns;
+    }
+    return nullptr;
+}
+
+void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* type, int depth) {
+    if (target == nullptr) {
+        return;
+    }
+
+    switch (target->kind) {
+    case NodeKind::Name: {
+        add_name(target, value, type);
+        return;
+    }
+    case NodeKind::TupleExpr:
+    case NodeKind::ListExpr: {
+        Array<ExprNode*>& elts = target->kind == NodeKind::TupleExpr
+                                     ? cast<TupleExpr>(target)->elts
+                                     : cast<ListExpr>(target)->elts;
+
+        TupleType* tuple     = cast<TupleType>(type);
+        int        starred   = -1;
+        int        elt_count = int(elts.size());
+
+        for (int i = 0; i < elt_count; i++) {
+            if (elts[i]->kind == NodeKind::Starred) {
+                starred = i;
+            }
+        }
+
+        // Check the number of values to unpack when it is known
+        if (tuple != nullptr) {
+            int value_count = int(tuple->types.size());
+
+            if (starred == -1 && value_count != elt_count) {
+                SEMA_ERROR(target,
+                           TypeError,
+                           fmt::format("ValueError: expected {} values to unpack, got {}",
+                                       elt_count,
+                                       value_count));
+            } else if (starred != -1 && value_count < elt_count - 1) {
+                SEMA_ERROR(target,
+                           TypeError,
+                           fmt::format("ValueError: expected at least {} values to unpack, got {}",
+                                       elt_count - 1,
+                                       value_count));
+            }
+        }
+
+        for (int i = 0; i < elt_count; i++) {
+            ExprNode* elt    = elts[i];
+            TypeExpr* elt_t  = nullptr;
+
+            if (tuple != nullptr) {
+                // index from the end after the starred expression
+                int idx = i;
+                if (starred != -1 && i > starred) {
+                    idx = int(tuple->types.size()) - (elt_count - i);
+                }
+
+                if (i == starred) {
+                    // a, *b = 1, 2, 3 => b: Array[i32]
+                    // the element type is known if the captured values are homogeneous
+                    int        rest_count = int(tuple->types.size()) - (elt_count - 1);
+                    TupleType  captured;
+                    for (int k = 0; k < rest_count; k++) {
+                        captured.types.push_back(tuple->types[starred + k]);
+                    }
+
+                    ArrayType* rest = elt->new_object<ArrayType>();
+                    rest->value     = element_type(&captured);
+                    elt_t           = rest;
+                } else if (idx >= 0 && idx < tuple->types.size()) {
+                    elt_t = tuple->types[idx];
+                }
+            } else {
+                elt_t = element_type(type);
+
+                if (i == starred) {
+                    ArrayType* rest = elt->new_object<ArrayType>();
+                    rest->value     = elt_t;
+                    elt_t           = rest;
+                }
+            }
+
+            bind_target(elt, nullptr, elt_t, depth);
+        }
+        return;
+    }
+    case NodeKind::Starred: {
+        bind_target(cast<Starred>(target)->value, value, type, depth);
+        return;
+    }
+    case NodeKind::Attribute: {
+        auto* attr_t = attribute_assign(cast<Attribute>(target), depth, type);
+        typecheck(target, attr_t, value, type, LOC);
+        return;
+    }
+    case NodeKind::Subscript: {
+        // a[i] = value, the container must exist
+        exec_with_ctx(ExprContext::Load, target, depth);
+        return;
+    }
+    default:
+        kwerror(semalog, "Assignment to an unsupported expression {}", str(target->kind));
+        exec(target, depth);
+    }
+}
+
 bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation const& loc) {
     TypeExpr* value_t_t = exec(type, depth);
 
@@ -253,13 +525,38 @@ TypeExpr* SemanticAnalyser::compare(Compare* n, int depth) {
         n->native_operator.push_back(handler);
 
         if (!handler) {
-            SEMA_ERROR(n, UnsupportedOperand, str(op), prev_t, cmp_t);
-        }
-        //
-        // prev <op> cmp
+            bool supported = false;
 
-        // TODO: typecheck op
-        // op: (prev_t -> cmp_t -> bool)
+            // Unknown types are reported as unsupported (the lookup already failed)
+            if (prev_t != nullptr && cmp_t != nullptr) {
+                if (in(op, CmpOperator::Is, CmpOperator::IsNot)) {
+                    // identity is defined for every object
+                    supported = true;
+                } else if (in(op, CmpOperator::In, CmpOperator::NotIn)) {
+                    // a in container: a must be an element of the container
+                    TypeExpr* elt_t = element_type(cmp_t);
+                    if (elt_t != nullptr) {
+                        typecheck(prev, prev_t, nullptr, elt_t, LOC);
+                        supported = true;
+                    } else {
+                        ClassDef*    cls = nullptr;
+                        FunctionDef* fun = nullptr;
+                        std::tie(cls, fun) = find_method(cmp_t, "__contains__", depth);
+                        supported          = fun != nullptr;
+                    }
+                } else {
+                    // user defined comparison: prev.__lt__(cmp)
+                    ClassDef*    cls = nullptr;
+                    FunctionDef* fun = nullptr;
+                    std::tie(cls, fun) = find_method(prev_t, String(operator_magic_name(op)), depth);
+                    supported          = fun != nullptr;
+                }
+            }
+
+            if (!supported) {
+                SEMA_ERROR(n, UnsupportedOperand, str(op), prev_t, cmp_t);
+            }
+        }
 
         // --
         prev   = cmp;
@@ -273,6 +570,14 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
 
     auto* lhs_t = exec(n->left, depth);
     auto* rhs_t = exec(n->right, depth);
+
+    // Unknown types (unannotated arguments, unresolved names) cannot be checked
+    if (lhs_t == nullptr) {
+        return rhs_t;
+    }
+    if (rhs_t == nullptr) {
+        return lhs_t;
+    }
 
     typecheck(n->left, lhs_t, n->right, rhs_t, LOC);
 
@@ -375,16 +680,21 @@ TypeExpr* SemanticAnalyser::setexpr(SetExpr* n, int depth) {
     type->value   = val_t;
     return type;
 }
-TypeExpr* SemanticAnalyser::listcomp(ListComp* n, int depth) {
-    Scope scope(bindings);
-    for (auto& gen: n->generators) {
-        exec_with_ctx(ExprContext::Store, gen.target, depth);
-        exec(gen.iter, depth);
+void SemanticAnalyser::exec_generators(Array<Comprehension>& generators, int depth) {
+    for (auto& gen: generators) {
+        // the iterable is evaluated before the target is bound
+        TypeExpr* iter_t = exec(gen.iter, depth);
+        bind_target(gen.target, nullptr, iterated_type(gen.iter, iter_t, depth), depth);
 
         for (auto* if_: gen.ifs) {
             exec(if_, depth);
         }
     }
+}
+
+TypeExpr* SemanticAnalyser::listcomp(ListComp* n, int depth) {
+    Scope scope(bindings);
+    exec_generators(n->generators, depth);
 
     auto* val_type = exec(n->elt, depth);
 
@@ -394,14 +704,7 @@ TypeExpr* SemanticAnalyser::listcomp(ListComp* n, int depth) {
 }
 TypeExpr* SemanticAnalyser::generateexpr(GeneratorExp* n, int depth) {
     Scope scope(bindings);
-    for (auto& gen: n->generators) {
-        exec_with_ctx(ExprContext::Store, gen.target, depth);
-        exec(gen.iter, depth);
-
-        for (auto* if_: gen.ifs) {
-            exec(if_, depth);
-        }
-    }
+    exec_generators(n->generators, depth);
 
     auto* val_type = exec(n->elt, depth);
     auto* type     = n->new_object<ArrayType>();
@@ -410,32 +713,18 @@ TypeExpr* SemanticAnalyser::generateexpr(GeneratorExp* n, int depth) {
 }
 TypeExpr* SemanticAnalyser::setcomp(SetComp* n, int depth) {
     Scope scope(bindings);
-    for (auto& gen: n->generators) {
-        exec_with_ctx(ExprContext::Store, gen.target, depth);
-        exec(gen.iter, depth);
-
-        for (auto* if_: gen.ifs) {
-            exec(if_, depth);
-        }
-    }
+    exec_generators(n->generators, depth);
 
     auto* val_type = exec(n->elt, depth);
 
-    auto* type  = n->new_object<ArrayType>();
+    auto* type  = n->new_object<SetType>();
     type->value = val_type;
     return type;
 }
 
 TypeExpr* SemanticAnalyser::dictcomp(DictComp* n, int depth) {
     Scope scope(bindings);
-    for (auto& gen: n->generators) {
-        exec_with_ctx(ExprContext::Store, gen.target, depth);
-        exec(gen.iter, depth);
-
-        for (auto* if_: gen.ifs) {
-            exec(if_, depth);
-        }
-    }
+    exec_generators(n->generators, depth);
 
     auto* key_type = exec(n->key, depth);
     auto* val_type = exec(n->value, depth);
@@ -447,6 +736,9 @@ TypeExpr* SemanticAnalyser::dictcomp(DictComp* n, int depth) {
 }
 TypeExpr* SemanticAnalyser::await(Await* n, int depth) { return exec(n->value, depth); }
 TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
+    if (return_types.size() == 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function");
+    }
     get_context().yield = true;
 
     auto r = exec<TypeExpr*>(n->value, depth);
@@ -455,7 +747,13 @@ TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
     }
     return nullptr;
 }
-TypeExpr* SemanticAnalyser::yieldfrom(YieldFrom* n, int depth) { return exec(n->value, depth); }
+TypeExpr* SemanticAnalyser::yieldfrom(YieldFrom* n, int depth) {
+    if (return_types.size() == 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function");
+    }
+    get_context().yield = true;
+    return element_type(exec(n->value, depth));
+}
 
 //  def fun(a: int, b:int) -> float:
 //      pass
@@ -794,7 +1092,11 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     ClassDef* cls    = nullptr;
     auto*     arrow  = get_arrow(n->func, type, depth, offset, cls);
 
-    if (arrow == nullptr) {
+    // Methods of builtin containers (list.append, ...) are not modeled yet,
+    // an attribute with an unknown type is not reported as not callable
+    bool unknown_method = type == nullptr && n->func->kind == NodeKind::Attribute;
+
+    if (arrow == nullptr && !unknown_method) {
         SEMA_ERROR(n, TypeError, fmt::format("{} is not callable", str(n->func)));
     }
 
@@ -1050,10 +1352,14 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
     // self: Ref[class_t]
     n->ctx = ExprContext::Store;
     
-    auto* type_t  = exec(n->value, depth);
+    auto* type_t  = exec_with_ctx(ExprContext::Load, n->value, depth);
     auto* class_t = get_class(type_t, depth);
 
     if (class_t == nullptr) {
+        // the lookup of the value failed and already reported the error
+        if (type_t == nullptr) {
+            return nullptr;
+        }
         SEMA_ERROR(n, NameError, n->value, str(n->value));
         return nullptr;
     }
@@ -1077,15 +1383,77 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
 }
 
 TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
-    auto* class_t = exec(n->value, depth);
-    exec(n->slice, depth);
-    // check that __getitem__ is defined in class_t
+    // Generic type: list[i32], Dict[str, i32], ...
+    if (generic_kind(bindings, n->value) != GenericKind::None) {
+        resolve_type(n, depth);
+        return Type_t();
+    }
+
+    auto* value_t = exec_with_ctx(ExprContext::Load, n->value, depth);
+    auto* slice_t = exec_with_ctx(ExprContext::Load, n->slice, depth);
+
+    if (value_t == nullptr) {
+        return nullptr;
+    }
+
+    // Slicing returns the same container
+    bool is_slice = n->slice != nullptr && n->slice->kind == NodeKind::Slice;
+
+    switch (value_t->kind) {
+    case NodeKind::ArrayType: {
+        return is_slice ? value_t : cast<ArrayType>(value_t)->value;
+    }
+    case NodeKind::DictType: {
+        auto* dict = cast<DictType>(value_t);
+        if (slice_t != nullptr && dict->key != nullptr) {
+            typecheck(n->slice, slice_t, nullptr, dict->key, LOC);
+        }
+        return dict->value;
+    }
+    case NodeKind::TupleType: {
+        auto* tuple = cast<TupleType>(value_t);
+        if (is_slice) {
+            return nullptr;
+        }
+        // constant index, we know which element is accessed
+        if (Constant* cst = cast<Constant>(n->slice)) {
+            if (cst->value.is_type<int32>()) {
+                int idx = cst->value.as<int32>();
+                if (idx < 0) {
+                    idx += int(tuple->types.size());
+                }
+                if (idx >= 0 && idx < tuple->types.size()) {
+                    return tuple->types[idx];
+                }
+                SEMA_ERROR(n, TypeError, "IndexError: tuple index out of range");
+                return nullptr;
+            }
+        }
+        return element_type(tuple);
+    }
+    case NodeKind::Name: {
+        if (str(cast<Name>(value_t)->id) == "str") {
+            return value_t;
+        }
+        break;
+    }
+    default: break;
+    }
+
+    // User defined type, look for __getitem__
+    ClassDef*    cls    = nullptr;
+    FunctionDef* getter = nullptr;
+    std::tie(cls, getter) = find_method(value_t, "__getitem__", depth);
+
+    if (getter != nullptr && getter->type != nullptr) {
+        return getter->type->returns;
+    }
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::starred(Starred* n, int depth) {
-    // value should be of an expandable type
-    auto* value_t = exec(n->value, depth);
-    return nullptr;
+    // value should be of an expandable type,
+    // *a expands to the elements of a, the container type is forwarded
+    return exec(n->value, depth);
 }
 TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     BindingEntry const* entry = lookup(n);
@@ -1099,6 +1467,11 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     if (n->ctx == ExprContext::Store) {
         add_name(n, nullptr, nullptr);
         return nullptr;
+    }
+
+    // Generic type used without parameters: `a: list = []`
+    if (generic_kind(bindings, n) != GenericKind::None) {
+        return Type_t();
     }
 
     SEMA_ERROR(n, NameError, n, n->id);
@@ -1222,8 +1595,30 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
     }
 
     args.visit([&](ArgumentIter<false> const& iter) {
+        // *args: Array[T], **kwargs: Dict[str, T]
+        // they are not part of the positional signature
         if (in(iter.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
-            kwdebug(semalog, "Unsupported argument type");
+            TypeExpr* ann_t = nullptr;
+            if (iter.arg.annotation.has_value()) {
+                ann_t = resolve_type(iter.arg.annotation.value(), depth);
+                if (!is_type(ann_t, depth, LOC)) {
+                    ann_t = nullptr;
+                }
+            }
+
+            TypeExpr* arg_t = nullptr;
+            if (iter.kind == ArgumentKind::VarArg) {
+                ArrayType* type = arrow->new_object<ArrayType>();
+                type->value     = ann_t;
+                arg_t           = type;
+            } else {
+                DictType* type = arrow->new_object<DictType>();
+                type->key      = make_ref(type, "str", Type_t());
+                type->value    = ann_t;
+                arg_t          = type;
+            }
+
+            add_name(iter.arg.arg, nullptr, arg_t);
             return;
         }
 
@@ -1233,7 +1628,7 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         bool ann_v = false;
 
         if(iter.arg.annotation.has_value()) {
-            ann_t = exec(iter.arg.annotation.value(), depth);
+            ann_t = resolve_type(iter.arg.annotation.value(), depth);
             ann_v = is_type(ann_t, depth, LOC);
         }
 
@@ -1242,10 +1637,10 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         }
 
         if (ann_v && val_t) {
-            typecheck(nullptr, iter.arg.annotation.value(), iter.value, val_t, LOC);
+            typecheck(nullptr, ann_t, iter.value, val_t, LOC);
         }
 
-        TypeExpr* arg_t = ann_v ? iter.arg.annotation.value(): val_t;
+        TypeExpr* arg_t = ann_v ? ann_t: val_t;
 
         // First argument might be self: cls
         if (def != nullptr && i == 0 && class_t) {
@@ -1279,10 +1674,10 @@ Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, in
         PopGuard ctx(semactx, SemaContext{false, true});
 
         if (n->returns.has_value()) {
-            auto* return_t = n->returns.value();
+            auto* return_t = resolve_type(n->returns.value(), depth);
 
             if (is_type(return_t, depth, LOC)) {
-                type->returns = n->returns.value();
+                type->returns = return_t;
             }
         }
 
@@ -1342,7 +1737,12 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         return n->type;
     }
 
-    String funname = generate_function_name(n);
+    // Methods are inserted with their class namespace (Point.__init__),
+    // functions nested inside functions are regular local names
+    StmtNode* parent  = current_namespace();
+    String    funname = (parent == nullptr || parent->kind == NodeKind::ClassDef)
+                            ? generate_function_name(n)
+                            : String(str(n->name));
 
     PopGuard  _(namespaces, str(n->name));
     PopGuard  nested_stmt(nested, (StmtNode*)n);
@@ -1353,39 +1753,49 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     // circular typing
     bindings.add(funname, n, nullptr);
 
-    // Enter function context
-    Scope scope(bindings);
+    Arrow* fun_type = nullptr;
+    {
+        // Enter function context
+        Scope scope(bindings);
 
-    // Create the function type from the arguments
-    // this will also add the arguments to the context
-    Arrow*    fun_type = functiondef_arrow(n, lst, depth);
-    TypeExpr* return_t = fun_type->returns;
+        // Create the function type from the arguments
+        // this will also add the arguments to the context
+        fun_type           = functiondef_arrow(n, lst, depth);
+        TypeExpr* return_t = fun_type->returns;
 
-    // Update the function type at the very end
-    bindings.set_type(funname, fun_type);
+        // Update the function type at the very end
+        bindings.set_type(funname, fun_type);
 
-    // Infer return type from the body
-    PopGuard ctx(semactx, SemaContext());
-    auto     return_effective = exec_body(n->body, depth);
+        // Infer return type from the body
+        PopGuard ctx(semactx, SemaContext());
+        PopGuard returns(return_types, Array<TypeExpr*>());
+        PopGuard funtypes(function_types, fun_type);
+        PopGuard loops(loop_depth, 0);
 
-    if (return_t != nullptr) {
-        // Annotated type takes precedence
-        typecheck(nullptr,                  // lhs
-                  return_t,                 // lhs_t
-                  nullptr,                  // rhs
-                  oneof(return_effective),  // rhs_t
-                  LOC);
+        exec_body(n->body, depth);
+
+        // The return statements are checked against the annotation as they are found;
+        // without annotation the function returns the type of its first return
+        if (return_t == nullptr) {
+            Array<TypeExpr*> const& returned = return_types[return_types.size() - 1];
+
+            if (returned.size() > 0) {
+                fun_type->returns = returned[0];
+            } else if (!get_context().yield) {
+                fun_type->returns = None_t();
+            }
+        }
+
+        n->type      = fun_type;
+        n->generator = get_context().yield;
     }
 
-    // do decorator last since we need to know our function signature to
-    // typecheck them
+    // Decorators are evaluated in the enclosing scope, they cannot see the arguments
+    // TODO: check the decorator signature
     for (auto decorator: n->decorator_list) {
-        auto* deco_t = exec(decorator.expr, depth);
-        // TODO check the signature here
+        exec(decorator.expr, depth);
     }
 
-    n->type      = fun_type;
-    n->generator = get_context().yield;
     return fun_type;
 }
 
@@ -1429,7 +1839,8 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             auto* ann = cast<AnnAssign>(stmt);
             target    = ann->target;
             value     = ann->value.fold(nullptr);
-            target_t  = is_type(ann->annotation, depth, LOC) ? ann->annotation : nullptr;
+            target_t  = resolve_type(ann->annotation, depth);
+            target_t  = is_type(target_t, depth, LOC) ? target_t : nullptr;
             break;
         }
         case NodeKind::Pass: continue;
@@ -1494,7 +1905,7 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
             auto* ann = cast<AnnAssign>(stmt);
             attr_expr = ann->target;
             value     = ann->value.has_value() ? ann->value.value() : nullptr;
-            type      = ann->annotation;
+            type      = resolve_type(ann->annotation, depth);
             break;
         }
         default: break;
@@ -1616,11 +2027,27 @@ TypeExpr* SemanticAnalyser::invalidstmt(InvalidStatement_t* n, int depth) {
     return None_t();
 }
 TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
+    TypeExpr* return_t = None_t();
+
     auto v = exec<TypeExpr*>(n->value, depth);
     if (v.has_value()) {
-        return v.value();
+        return_t = v.value();
     }
-    return None_t();
+
+    if (return_types.size() == 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "'return' outside function");
+        return return_t;
+    }
+
+    // Check the returned value against the annotation of the enclosing function
+    Arrow* fun_t = function_types[function_types.size() - 1];
+
+    if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr) {
+        typecheck(n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
+    }
+
+    return_types[return_types.size() - 1].push_back(return_t);
+    return return_t;
 }
 TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
     for (auto* target: n->targets) {
@@ -1631,41 +2058,10 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
 TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
     auto* type = exec(n->value, depth);
 
-    // TODO: check if the assigned name already exist or not
-    //
-    if (n->targets.size() == 1) {
-        auto* target = n->targets[0];
-
-        if (target->kind == NodeKind::Name) {
-            add_name(target, n->value, type);
-        } else if (target->kind == NodeKind::Attribute) {
-            // Deduce the type of the attribute from the value
-            auto* target_t = attribute_assign(cast<Attribute>(n->targets[0]), depth, type);
-
-            typecheck(target, target_t, n->value, type, LOC);
-        } else {
-            kwerror(semalog, "Assignment to an unsupported expression {}", str(target->kind));
-        }
-
-    } else {
-        auto* types = cast<TupleType>(type);
-        if (types == nullptr) {
-            // TODO: unexpected type
-            return type;
-        }
-
-        if (types->types.size() != n->targets.size()) {
-            // TODO: Add type mismatch
-            return type;
-        }
-
-        for (auto i = 0; i < types->types.size(); i++) {
-            auto* target = n->targets[0];
-            auto* name   = cast<Name>(target);
-            auto* type   = types->types[0];
-
-            add_name(n->targets[0], n->value, type);
-        }
+    // a = b = value  => targets: [a, b]
+    // a, b = value   => targets: [(a, b)]
+    for (auto* target: n->targets) {
+        bind_target(target, n->value, type, depth);
     }
 
     return type;
@@ -1692,8 +2088,8 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
 //! Annotation takes priority over the deduced type
 //! this enbles users to use annotation to debug
 TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
-    TypeExpr* constraint = n->annotation;
-    bool      ann_valid  = is_type(n->annotation, depth, LOC);
+    TypeExpr* constraint = resolve_type(n->annotation, depth);
+    bool      ann_valid  = is_type(constraint, depth, LOC);
 
     ExprNode* value   = n->value.fold(nullptr);
     TypeExpr* value_t = exec<TypeExpr*>(n->value, depth).fold(nullptr);
@@ -1746,26 +2142,27 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
 TypeExpr* SemanticAnalyser::forstmt(For* n, int depth) {
     // This assume a function call
     // type could be an object with a __iter__ + __next__
-    auto* iter_return_t = exec(n->iter, depth);
+    auto* iter_t = exec(n->iter, depth);
 
-    // exec_with_ctx(ExprContext::Store, n->target, depth);
+    // The target receives the elements of the iterable
+    bind_target(n->target, nullptr, iterated_type(n->iter, iter_t, depth), depth);
 
-    // Handle unpacking here
-    if (Name* name = cast<Name>(n->target)) {
-        add_name(name, nullptr, iter_return_t);
-    }
-
-    // kwdebug(semalog, "iter type: {}: {}", str(n->iter), str(iter_t));
-
-    // TODO: check consistency of return types
+    loop_depth[loop_depth.size() - 1] += 1;
     auto return_t1 = exec<TypeExpr*>(n->body, depth);
+    loop_depth[loop_depth.size() - 1] -= 1;
+
+    // the else clause is not part of the loop
     auto return_t2 = exec<TypeExpr*>(n->orelse, depth);
 
     return oneof(return_t1);
 }
 TypeExpr* SemanticAnalyser::whilestmt(While* n, int depth) {
     exec(n->test, depth);
+
+    loop_depth[loop_depth.size() - 1] += 1;
     exec<TypeExpr*>(n->body, depth);
+    loop_depth[loop_depth.size() - 1] -= 1;
+
     auto types = exec<TypeExpr*>(n->orelse, depth);
     return oneof(types);
 }
@@ -1785,16 +2182,19 @@ TypeExpr* SemanticAnalyser::with(With* n, int depth) {
         auto* type = exec(item.context_expr, depth);
 
         if (item.optional_vars.has_value()) {
-            auto* expr = item.optional_vars.value();
-            if (expr->kind == NodeKind::Name) {
-                auto* name = cast<Name>(expr);
-                if (name != nullptr) {
-                    // name->varid = bindings.add(name->id, expr, type);
+            // `with ctx as var`: var receives the result of ctx.__enter__()
+            TypeExpr*    var_t = type;
+            ClassDef*    cls   = nullptr;
+            FunctionDef* enter = nullptr;
+
+            if (type != nullptr) {
+                std::tie(cls, enter) = find_method(type, "__enter__", depth);
+                if (enter != nullptr && enter->type != nullptr) {
+                    var_t = enter->type->returns;
                 }
-            } else {
-                // FIXME: is this even possible ?
-                exec(item.optional_vars.value(), depth);
             }
+
+            bind_target(item.optional_vars.value(), nullptr, var_t, depth);
         }
     }
 
@@ -1871,11 +2271,15 @@ TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
 TypeExpr* SemanticAnalyser::exprstmt(Expr* n, int depth) { return exec(n->value, depth); }
 TypeExpr* SemanticAnalyser::pass(Pass* n, int depth) { return None_t(); }
 TypeExpr* SemanticAnalyser::breakstmt(Break* n, int depth) {
-    // check that we are inside a loop
+    if (loop_depth[loop_depth.size() - 1] <= 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "'break' outside loop");
+    }
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::continuestmt(Continue* n, int depth) {
-    // check that we are inside a loop
+    if (loop_depth[loop_depth.size() - 1] <= 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "'continue' not properly in loop");
+    }
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::match(Match* n, int depth) {

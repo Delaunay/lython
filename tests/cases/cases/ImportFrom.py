@@ -3,8 +3,7 @@
 # >> code
 from aa.b import c as d, e.f as g# <<
 
-# >> call
-ModuleNotFoundError: No module named 'aa.b'# <<
+# >> error:: ModuleNotFoundError: No module named 'aa.b'
 
 # > 
 # >> code
@@ -17,6 +16,8 @@ from aa.b import c as d, e.f as g# <<
 
 # >> call
 fun()# <<
+
+# >> error:: ModuleNotFoundError: No module named 'aa.b'
 
 # > 
 # >> code

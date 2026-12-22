@@ -3,15 +3,13 @@
 # >> code
 a = b# <<
 
-# >> call
-NameError: name 'b' is not defined# <<
+# >> error:: NameError: name 'b' is not defined
 
 # > 
 # >> code
 a, b = c# <<
 
-# >> call
-NameError: name 'c' is not defined# <<
+# >> error:: NameError: name 'c' is not defined
 
 # > 
 # >> code
@@ -154,4 +152,38 @@ fun()# <<
 # >> expected
 f64# <<
 
+# > sema: tuple unpacking
+# >> code
+a, b = 1, 2.0
+# <<
 
+# >> type:: f64
+
+# > sema: nested unpacking
+# >> code
+a, (b, c) = 1, (2.0, "s")
+# <<
+
+# >> type:: str
+
+# > sema: starred unpacking
+# >> code
+a, *b = 1, 2, 3
+# <<
+
+# >> type:: Array[i32]
+
+# > sema: unpacking count mismatch
+# >> code
+a, b = 1, 2, 3
+# <<
+
+# >> error:: ValueError: expected 2 values to unpack, got 3
+# >> type:: i32
+
+# > sema: chained assignment
+# >> code
+a = b = 1
+# <<
+
+# >> type:: i32

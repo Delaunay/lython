@@ -68,3 +68,25 @@ def fun(a: i32) -> i32:
 # >> call:: fun(2)
 # >> result:: 6
 # >> type:: i32
+
+# > sema: generic list annotation
+# >> code
+a: list[i32] = [1, 2]
+# <<
+
+# >> type:: Array[i32]
+
+# > sema: generic dict annotation
+# >> code
+a: Dict[str, f64] = {"a": 1.0}
+# <<
+
+# >> type:: Dict[str, f64]
+
+# > sema: generic annotation mismatch
+# >> code
+a: list[i32] = [1.0]
+# <<
+
+# >> error:: TypeError: expression `a` of type `Array[i32]` is not compatible with expression `[1.0]` of type `Array[f64]`
+# >> type:: Array[i32]

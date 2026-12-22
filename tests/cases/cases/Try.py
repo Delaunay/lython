@@ -32,3 +32,6 @@ def fun():
 # >> call
 fun()# <<
 
+# >> error:: NameError: name 'Exception' is not defined
+# >> error:: TypeError: expression `Exception` is not compatible with type `Type`
+

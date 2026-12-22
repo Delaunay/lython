@@ -407,12 +407,19 @@ Array<VMTestCase> load_cases(const char* path, std::istream& in) {
             return load_cases_v2(path);
         }
     }
-    
+
+    // v2 file missing its version header
+    if (line.rfind("# > ", 0) == 0) {
+        std::cout << "using v2 (no header)\n";
+        return load_cases_v2(path);
+    }
+
     std::cout << "using v1\n";
     in.seekg(0, in.beg);
     Array<VMTestCase> old_cases = load_cases_v1(in);
-    
-    {
+
+    // Upgrade the file to v2, never overwrite a file we failed to parse
+    if (old_cases.size() > 0) {
         std::ofstream fout(path);
         int           i = 0;
         for (auto& c: old_cases) {

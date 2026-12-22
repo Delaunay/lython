@@ -29,6 +29,11 @@ def fun(a: int, c: int):
 # >> call
 fun()# <<
 
+# >> error:: NameError: name 'int' is not defined
+# >> error:: TypeError: expression `int` is not compatible with type `Type`
+# >> error:: NameError: name 'int' is not defined
+# >> error:: TypeError: expression `int` is not compatible with type `Type`
+
 # > 
 # >> code
 def fun():
@@ -40,3 +45,18 @@ def fun():
 
 # >> call
 fun()# <<
+
+# >> error:: NameError: name 'a' is not defined
+# >> error:: NameError: name 'c' is not defined
+
+# > sema: with uses __enter__
+# >> code
+class Ctx:
+    def __enter__(self) -> i32:
+        return 1
+
+with Ctx() as v:
+    pass
+# <<
+
+# >> type:: i32

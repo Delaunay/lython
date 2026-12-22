@@ -3,8 +3,7 @@
 # >> code
 *a# <<
 
-# >> call
-NameError: name 'a' is not defined# <<
+# >> error:: NameError: name 'a' is not defined
 
 
 # > 
