@@ -15,9 +15,9 @@ x = a or f(b) or c# <<
 
 # >> SSA
 LY_0 = a
-if ! LY_0:
+if not LY_0:
     LY_0 = f(b)
-    if ! LY_0:
+    if not LY_0:
         LY_0 = c
 x = LY_0# <<
 
@@ -29,7 +29,7 @@ x = a and b or c# <<
 LY_0 = a
 if LY_0:
     LY_0 = b
-if ! LY_0:
+if not LY_0:
     LY_0 = c
 x = LY_0# <<
 

@@ -19,7 +19,7 @@
 # >> error:: TypeError: unsupported operand type(s) for Invert: 'None' and 'None'
 # > 
 # >> code
-! a# <<
+not a# <<
 
 # >> error:: NameError: name 'a' is not defined
 # >> error:: TypeError: unsupported operand type(s) for Not: 'None' and 'None'
@@ -55,7 +55,7 @@ fun()# <<
 # > 
 # >> code
 def fun(a: i32) -> i32:
-    return ! a
+    return not a
 # <<
 
 # >> call

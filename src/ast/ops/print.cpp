@@ -1336,7 +1336,7 @@ void print_op(std::ostream& out, UnaryOperator op) {
     switch (op) {
     case UnaryOperator::None:   out << "<Unary:None>"; return;
     case UnaryOperator::Invert: out << "~"; return;
-    case UnaryOperator::Not:    out << "!"; return;
+    case UnaryOperator::Not:    out << "not"; return;
     case UnaryOperator::UAdd:   out << "+"; return;
     case UnaryOperator::USub:   out << "-"; return;
     }

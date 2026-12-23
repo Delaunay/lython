@@ -940,7 +940,7 @@ Array<TestCase> const& UnaryOp_examples() {
              NE("a"),
              UO("Invert", "None", "None"),
          }},
-        {"! a",
+        {"not a",
          {
              NE("a"),
              UO("Not", "None", "None"),

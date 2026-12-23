@@ -19,24 +19,24 @@ LY_2 = LY_0 == 0
 if LY_2:
     LY_1 = True
     a()
-if ! LY_1:
+if not LY_1:
     LY_3 = False
     LY_4 = LY_0 == 1
     if LY_4:
         LY_3 = True
-    if ! LY_3:
+    if not LY_3:
         LY_5 = LY_0 == 2
         if LY_5:
             LY_3 = True
     if LY_3:
         LY_1 = True
         b()
-if ! LY_1:
+if not LY_1:
     LY_6 = LY_0 is None
     if LY_6:
         LY_1 = True
         c()
-if ! LY_1:
+if not LY_1:
     d()# <<
 
 # > sequence
@@ -63,7 +63,7 @@ if LY_2:
         if LY_7:
             LY_1 = True
             a(x)
-if ! LY_1:
+if not LY_1:
     LY_8 = __builtin_is_sequence(LY_0)
     if LY_8:
         LY_9 = len(LY_0)
@@ -128,7 +128,7 @@ if LY_2:
                 if LY_10:
                     LY_1 = True
                     a(x)
-if ! LY_1:
+if not LY_1:
     LY_11 = isinstance(LY_0, str)
     if LY_11:
         s = LY_0
@@ -160,7 +160,7 @@ if LY_2:
                 pair = LY_0
                 LY_1 = True
                 a(pair)
-if ! LY_1:
+if not LY_1:
     other = LY_0
     b(other)# <<
 

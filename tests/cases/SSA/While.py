@@ -22,7 +22,7 @@ LY_2 = False
 while True:
     LY_0 = f(i)
     LY_1 = LY_0 < 10
-    if ! LY_1:
+    if not LY_1:
         LY_2 = True
         break
     i += 1

@@ -905,7 +905,7 @@ Array<VMTestCase> const& UnaryOp_vm_examples() {
         },
         {
             "def fun(a: i32) -> i32:\n"
-            "    return ! a\n",
+            "    return not a\n",
             "fun()",
         },
     };
