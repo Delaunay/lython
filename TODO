@@ -63,7 +63,7 @@ Lowering (src/lowering/anf.*)
       collector would be cheaper)
 * [ ] Helper builtins (getitem, setitem, delitem, __builtin_unpack, __builtin_unpack_ex,
       __builtin_is_sequence, __builtin_is_mapping, __builtin_mapping_rest, __builtin_match_args,
-      __builtin_check_keys) are implemented by the register VM only, not by the codegen
+      __builtin_check_keys, __builtin_yield_from) are implemented by the register VM only, not by the codegen
 * [ ] Lowering pass (src/lowering/lowering.*): operators to calls, methods to functions (decide if it hides types from sema)
 
 Tree VM (src/vm)
@@ -98,8 +98,8 @@ Register VM (src/rvm)
 * [ ] bytes: no `%` formatting, bytes.fromhex, bytearray, memoryview; only utf-8, ascii and latin-1 codecs
 * [ ] range() and sequence repetition with a big int raise TypeError / OverflowError instead of MemoryError
 * [ ] async def / await / async for / async with are not supported (compile error)
-* [ ] Generators: throw() is missing, close() does not run pending finally blocks,
-      `yield from` does not forward send() and evaluates to None instead of the sub-generator return value
+* [ ] Generators: `yield from` does not forward throw() / close() to the sub generator;
+      a StopIteration value raised by a user iterator class is lost by next()
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops; an inner
       function doing `nonlocal x; del x` is not seen by the enclosing function
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)

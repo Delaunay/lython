@@ -1140,10 +1140,45 @@ ExprRet ANF::yield(Yield_t* n, int depth) {
     return yield;
 }
 
+// result = yield from value
+//
+//  LY_0 = iter(value)
+//  LY_1 = None                                     # value sent to the sub iterator
+//  while True:
+//      LY_2 = __builtin_yield_from(LY_0, LY_1)     # (done, yielded or returned value)
+//      LY_3 = getitem(LY_2, 0)
+//      if LY_3:
+//          break
+//      LY_4 = getitem(LY_2, 1)
+//      LY_1 = yield LY_4
+//  result = getitem(LY_2, 1)
+//
+// send() is forwarded and the value of the expression is the return value of the
+// sub generator (throw() and close() are not forwarded)
 ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
-    YieldFrom* yield = new_object<YieldFrom>();
-    yield->value     = atom(n->value, depth);
-    return yield;
+    StringRef it   = assign_temp_id(make_call("iter", {atom(n->value, depth)}));
+    StringRef sent = new_temp();
+    StringRef step = new_temp();
+    emit_assign(sent, const_none());
+
+    While* loop = new_object<While>();
+    loop->test  = const_bool(true);
+    with_body(loop->body, [&]() {
+        emit_assign(step, make_call("__builtin_yield_from", {load(it), load(sent)}));
+        StringRef done = assign_temp_id(make_call("getitem", {load(step), const_int(0)}));
+
+        If* finished = make_if(load(done));
+        finished->body.push_back(new_object<Break>());
+        emit(finished);
+
+        StringRef value = assign_temp_id(make_call("getitem", {load(step), const_int(1)}));
+        Yield*    yield = new_object<Yield>();
+        yield->value    = some<ExprNode*>(load(value));
+        emit_assign(sent, yield);
+    });
+    emit(loop);
+
+    return make_call("getitem", {load(step), const_int(1)});
 }
 
 // f"{a + b:>{w}}"  =>  LY_0 = a + b; f"{LY_0:>{w}}"

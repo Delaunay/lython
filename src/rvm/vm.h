@@ -166,7 +166,8 @@ struct VM {
 
     // Generators
     //   returns false once the generator is exhausted
-    bool resume(Generator* gen, TValue sent, TValue& out);
+    // `thrown` (generator.throw / close) is raised where the generator is suspended
+    bool resume(Generator* gen, TValue sent, TValue& out, TValue thrown = TValue::undef());
 
     // Configuration
     // -------------

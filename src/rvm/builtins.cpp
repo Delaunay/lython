@@ -3004,21 +3004,102 @@ METHOD(generator_send) {
     return out;
 }
 
+// StopIteration carrying the return value of a finished generator
+[[noreturn]] static void stop_iteration(VM& vm, Generator* gen) {
+    TValue exc = vm.make_exception(vm.b.StopIteration, "");
+    exc.as<Instance>()->attrs.set(obj(vm.names.value), gen->retval);
+    vm.raise_value(exc);
+}
+
 METHOD(generator_next) {
     Params p(vm, bound, args, "__next__");
     TValue out;
     if (!vm.next(p.self, out)) {
+        if (p.self.is<Generator>()) {
+            stop_iteration(vm, p.self.as<Generator>());
+        }
         vm.raise(vm.b.StopIteration, "");
     }
     return out;
 }
 
+// gen.throw(exc) / gen.throw(cls[, value]): raise in the generator where it is suspended
+METHOD(generator_throw) {
+    Params p(vm, bound, args, "throw");
+    p.count(1, 2);
+    Generator* gen = p.self.as<Generator>();
+    TValue     exc = p[0];
+    if (exc.is<Class>()) {
+        exc = p.size() > 1 ? vm.call(exc, {p[1]}) : vm.call(exc, {});
+    }
+    if (gen->finished) {
+        vm.raise_value(exc);
+    }
+    TValue out;
+    if (!vm.resume(gen, TValue::none(), out, exc)) {
+        stop_iteration(vm, gen);
+    }
+    return out;
+}
+
+// gen.close(): GeneratorExit is raised in the generator so its finally blocks run
 METHOD(generator_close) {
-    Params p(vm, bound, args, "close");
-    if (p.self.is<Generator>()) {
-        p.self.as<Generator>()->finished = true;
+    Params     p(vm, bound, args, "close");
+    Generator* gen = p.self.as<Generator>();
+    if (!gen->started || gen->finished) {
+        gen->finished = true;
+        return TValue::none();
+    }
+    bool yielded = false;
+    try {
+        TValue out;
+        yielded = vm.resume(gen, TValue::none(), out, vm.make_exception(vm.b.GeneratorExit, ""));
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.GeneratorExit) ||
+            vm.isinstance(err.exception, vm.b.StopIteration)) {
+            return TValue::none();
+        }
+        throw;
+    }
+    if (yielded) {
+        gen->finished = true;
+        vm.raise(vm.b.RuntimeError, "generator ignored GeneratorExit");
     }
     return TValue::none();
+}
+
+// One step of `yield from it`: sends `sent` (next() for None) and returns (done, value),
+// value is the yielded value or the return value of the sub iterator
+static TValue fn_yield_from(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_yield_from");
+    a.count(2, 2);
+    TValue it   = a[0];
+    TValue sent = a[1];
+    TValue out;
+    bool   more = false;
+
+    auto result = [&](bool done, TValue value) {
+        return obj(vm.new_tuple({TValue::boolean(done), value}));
+    };
+
+    if (it.is<Generator>()) {
+        Generator* gen = it.as<Generator>();
+        more           = vm.resume(gen, sent, out);
+        return more ? result(false, out) : result(true, gen->retval);
+    }
+    if (sent.is_none()) {
+        more = vm.next(it, out);
+        return more ? result(false, out) : result(true, TValue::none());
+    }
+    try {
+        out = vm.call(vm.getattr(it, vm.intern("send")), {sent});
+        return result(false, out);
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.StopIteration)) {
+            return result(true, vm.getattr(err.exception, vm.names.value));
+        }
+        throw;
+    }
 }
 
 METHOD(iter_self) {
@@ -3347,6 +3428,7 @@ void VM::init_builtins() {
     def("vars", fn_vars);
 
     def("__builtin_unpack", fn_unpack);
+    def("__builtin_yield_from", fn_yield_from);
     def("__builtin_unpack_ex", fn_unpack_ex);
     def("__builtin_is_sequence", fn_is_sequence);
     def("__builtin_is_mapping", fn_is_mapping);
@@ -3458,6 +3540,7 @@ void VM::init_builtins() {
 
     def(b.generator, "send", generator_send);
     def(b.generator, "close", generator_close);
+    def(b.generator, "throw", generator_throw);
     def(b.generator, "__next__", generator_next);
     def(b.generator, "__iter__", iter_self);
     def(b.iterator, "__next__", generator_next);

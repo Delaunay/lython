@@ -589,7 +589,7 @@ TValue VM::call(TValue fn, std::initializer_list<TValue> args) {
     return call(fn, a);
 }
 
-bool VM::resume(Generator* gen, TValue sent, TValue& out) {
+bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
     if (gen->finished) {
         return false;
     }
@@ -598,7 +598,9 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out) {
     }
 
     Frame* frame = gen->frame.get();
-    if (!gen->started) {
+    if (!thrown.is_undef()) {
+        frame->pending_throw = thrown;
+    } else if (!gen->started) {
         if (!sent.is_none()) {
             raise(b.TypeError, "can't send non-None value to a just-started generator");
         }
@@ -670,6 +672,13 @@ VM::Status VM::run(std::size_t base) {
             Instruction const* code = p->code.data();
             TValue*            R    = frame->regs.data();
             TValue const*      K    = p->k.data();
+
+            // generator.throw(): the exception is raised at the suspended yield
+            if (!frame->pending_throw.is_undef()) {
+                TValue thrown        = frame->pending_throw;
+                frame->pending_throw = TValue::undef();
+                raise_value(thrown);
+            }
 
 #define RVM_LOAD_FRAME()          \
     frame = frames.back();        \

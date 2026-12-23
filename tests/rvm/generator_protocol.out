@@ -1,0 +1,19 @@
+1
+sub got a
+2
+sub got b
+outer got done
+10
+20
+stop done
+1
+cleanup
+closed
+ready
+caught bad
+ready
+caught worse
+ready
+RuntimeError generator ignored GeneratorExit
+KeyError 'k'
+[]

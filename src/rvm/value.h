@@ -367,6 +367,7 @@ struct Frame {
     TValue               ctor_self   = TValue::undef();  // __init__ frames return self
     struct Generator*    generator   = nullptr;
     int                  yield_reg   = -1;
+    TValue               pending_throw = TValue::undef();  // generator.throw(): raised on resume
 };
 
 struct Generator: public GCObject {
