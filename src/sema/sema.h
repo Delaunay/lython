@@ -225,6 +225,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     ClassDef* find_class(ExprNode* ref);
 
+    TypeExpr* builtin_call(Call* n, String const& name, int depth);
+
     void check_yielded(ExprNode* value, TypeExpr* value_t);
 
     void check_decorators(Array<Decorator>& decorators, TypeExpr* value_t, int depth);

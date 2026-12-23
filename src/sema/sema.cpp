@@ -1303,11 +1303,193 @@ bool SemanticAnalyser::reorder_arguments(Call* call, FunctionDef* def) {
     return is_ok;
 }
 
+static bool is_type_named(TypeExpr* type, std::initializer_list<const char*> names) {
+    Name* name = cast<Name>(type);
+    if (name == nullptr) {
+        return false;
+    }
+    String id = str(name->id);
+    for (const char* n: names) {
+        if (id == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_integer_type(TypeExpr* type) {
+    return is_type_named(type, {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool"});
+}
+
+static bool is_number_type(TypeExpr* type) {
+    return is_integer_type(type) || is_type_named(type, {"f32", "f64"});
+}
+
+// Calls to the builtin functions: their result depends on their arguments
+// (`sum(list[f64])` is a f64, range takes 1 to 3 arguments, ...)
+TypeExpr* SemanticAnalyser::builtin_call(Call* n, String const& name, int depth) {
+    Array<TypeExpr*> args;
+    for (auto* arg: n->args) {
+        args.push_back(exec(arg, depth));
+    }
+    for (auto& kw: n->keywords) {
+        exec(kw.value, depth);
+    }
+
+    int  count   = int(args.size());
+    auto type_of = [&](const char* id) { return make_ref(n, id, Type_t()); };
+    auto arity   = [&](int min, int max) -> bool {
+        if (count < min) {
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmt::format("TypeError: {} expected at least {} argument{}, got {}",
+                                   name, min, min == 1 ? "" : "s", count));
+            return false;
+        }
+        if (max >= 0 && count > max) {
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmt::format("TypeError: {} expected at most {} argument{}, got {}",
+                                   name, max, max == 1 ? "" : "s", count));
+            return false;
+        }
+        return true;
+    };
+    auto array_of = [&](TypeExpr* elt) -> TypeExpr* {
+        if (elt == nullptr) {
+            return nullptr;
+        }
+        ArrayType* array = n->new_object<ArrayType>();
+        array->value     = elt;
+        return array;
+    };
+    // the elements of an iterable argument
+    auto elements = [&](int i) -> TypeExpr* { return i < count ? element_type(args[i]) : nullptr; };
+
+    if (name == "print") {
+        return None_t();
+    }
+    if (name == "len") {
+        if (arity(1, 1) && args[0] != nullptr) {
+            bool sized = in(args[0]->kind, NodeKind::ArrayType, NodeKind::DictType,
+                            NodeKind::SetType, NodeKind::TupleType) ||
+                         is_type_named(args[0], {"str", "bytes"});
+            if (!sized) {
+                ClassDef*    cls = nullptr;
+                FunctionDef* fun = nullptr;
+                std::tie(cls, fun) = find_method(args[0], "__len__", depth);
+                sized              = fun != nullptr;
+            }
+            if (!sized && args[0]->kind == NodeKind::Name) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmt::format("TypeError: object of type '{}' has no len()", str(args[0])));
+            }
+        }
+        return type_of("i32");
+    }
+    if (name == "range") {
+        if (arity(1, 3)) {
+            for (int i = 0; i < count; i++) {
+                if (args[i] != nullptr && !is_integer_type(args[i])) {
+                    SEMA_ERROR(n->args[i],
+                               TypeError,
+                               fmt::format("TypeError: '{}' object cannot be interpreted as an integer",
+                                           str(args[i])));
+                }
+            }
+        }
+        return array_of(type_of("i32"));
+    }
+    if (name == "sum") {
+        if (!arity(1, 2)) {
+            return nullptr;
+        }
+        TypeExpr* elt = elements(0);
+        return elt != nullptr ? elt : (count == 2 ? args[1] : nullptr);
+    }
+    if (name == "min" || name == "max") {
+        if (!arity(1, -1)) {
+            return nullptr;
+        }
+        // max(iterable) or max(a, b, ...)
+        return count == 1 ? elements(0) : args[0];
+    }
+    if (name == "abs") {
+        return arity(1, 1) ? args[0] : nullptr;
+    }
+    if (name == "round") {
+        if (!arity(1, 2)) {
+            return nullptr;
+        }
+        return count == 1 ? type_of("i32") : args[0];
+    }
+    if (name == "sorted" || name == "reversed") {
+        return arity(1, 1) ? array_of(elements(0)) : nullptr;
+    }
+    if (name == "enumerate") {
+        if (!arity(1, 2) || elements(0) == nullptr) {
+            return nullptr;
+        }
+        TupleType* pair = n->new_object<TupleType>();
+        pair->types.push_back(type_of("i32"));
+        pair->types.push_back(elements(0));
+        return array_of(pair);
+    }
+    if (name == "zip") {
+        TupleType* tuple = n->new_object<TupleType>();
+        for (int i = 0; i < count; i++) {
+            TypeExpr* elt = elements(i);
+            if (elt == nullptr) {
+                return nullptr;
+            }
+            tuple->types.push_back(elt);
+        }
+        return array_of(tuple);
+    }
+    if (name == "repr" || name == "chr" || name == "input") {
+        return type_of("str");
+    }
+    if (name == "isinstance" || name == "any" || name == "all" || name == "callable" ||
+        name == "hasattr") {
+        return type_of("bool");
+    }
+    if (name == "ord" || name == "hash" || name == "id") {
+        return type_of("i32");
+    }
+
+    // accepted, the result is not modeled
+    return nullptr;
+}
+
 TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     // Get the type of the function
     // if function function is an attribute obj.attr
     // this returns the type of the function
     auto* type = exec(n->func, depth);
+
+    // len(x), print(...), range(a, b), ...
+    if (Name* name = cast<Name>(n->func)) {
+        if (type == builtin_function_t()) {
+            return builtin_call(n, str(name->id), depth);
+        }
+
+        // str(x), bool(x), f64(x): conversion to a builtin type
+        BindingEntry const* entry = bindings.find(name->id);
+        if (entry != nullptr && entry->value != nullptr && entry->value->kind == NodeKind::BuiltinType &&
+            equal(type, Type_t())) {
+            for (auto* arg: n->args) {
+                exec(arg, depth);
+            }
+            if (n->args.size() > 1) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmt::format("TypeError: {}() takes at most 1 argument ({} given)",
+                                       str(name->id), n->args.size()));
+            }
+            return make_ref(n, str(name->id), Type_t());
+        }
+    }
 
     // 
     bool is_call_valid = false;

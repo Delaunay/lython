@@ -17,17 +17,15 @@ as well as the container and their methods.
 
 * [ ] Integer literals above 64 bits are typed `bigint` (not `int`, which is still undefined):
       decide on the name once `int`/`float` become types
-* [ ] Builtin functions: only `range` is declared, and only as `range(stop: i32) -> Array[i32]`
-      (no start/step, no generic int); `sum`, `len`, `print`, ... are NameErrors
+* [ ] Builtin functions are typed by hand in SemanticAnalyser::builtin_call (a builtin definition
+      file would be better, see above); iter, next, map, filter, divmod, pow, type, super, ...
+      are accepted but their result is unknown; keyword arguments are not checked
 * [ ] Native classes: `.attribute<T>("x")` on NativeClassBinder is a no-op, attributes come from
       meta::ReflectionTrait (register_member) instead; methods (`.def<&T::m>`) are not meta members
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
       did); audit node ownership so deleting a module does not leave dangling types
-* [ ] range is overloaded (1-3 args) which a single Arrow cannot express, and a body-less FunctionDef
-      would make reorder_arguments drop the call arguments (must be flagged native)
-      -> SEMA_ListComp/GeneratorExp/SetComp/DictComp/Call/For still fail on `sum`, ...
 * [ ] No builtin exception classes (Exception, ValueError, ...) and `int`/`float` are not types:
       the case data expects NameError for them, decide if that stays
 * [ ] Methods of builtin containers (list.append, dict.get, str.split, ...) are not modeled,

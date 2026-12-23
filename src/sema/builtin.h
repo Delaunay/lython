@@ -12,8 +12,12 @@ ExprNode* False();
 ExprNode* True();
 ExprNode* None();
 
-// Builtin functions
-TypeExpr* range_t();  // (i32) -> Array[i32]
+// Builtin functions (len, print, range, ...) are bound with this type,
+// sema types their calls from the arguments (see SemanticAnalyser::builtin_call)
+TypeExpr* builtin_function_t();
+
+// names of the builtin functions
+Array<String> const& builtin_functions();
 
 struct undefined_Type;
 struct undefined_None;

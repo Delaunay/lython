@@ -20,7 +20,9 @@ Bindings::Bindings() {
     add(String("False"), False(), bool_t());
 
     // Builtin functions
-    add(String("range"), nullptr, range_t());
+    for (String const& name: builtin_functions()) {
+        add(name, nullptr, builtin_function_t());
+    }
 }
 
 std::ostream& print(std::ostream& out, int i, BindingEntry const& entry);

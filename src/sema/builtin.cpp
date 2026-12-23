@@ -33,22 +33,23 @@ ExprNode* False() {
     return &constant;
 }
 
-TypeExpr* range_t() {
-    // Types are referenced by name, like resolved annotations are
-    static Name      i32;
-    static ArrayType array;
-    static Arrow     arrow;
-    static bool      init = false;
-    if (!init) {
-        i32.id      = StringRef("i32");
-        i32.type    = Type_t();
-        array.value = &i32;
-        arrow.args.push_back(&i32);
-        arrow.names.push_back(StringRef("stop"));
-        arrow.returns = &array;
-        init          = true;
-    }
-    return &arrow;
+TypeExpr* builtin_function_t() {
+    static BuiltinType type = make_type("builtin_function");
+    return &type;
+}
+
+Array<String> const& builtin_functions() {
+    static Array<String> names = {
+        // typed from their arguments
+        "abs", "all", "any", "chr", "enumerate", "hash", "id", "input", "isinstance",
+        "len", "max", "min", "ord", "print", "range", "repr", "reversed", "round", "sorted",
+        "sum", "zip",
+        // str(x), bool(x), i32(x) are calls to the builtin types
+        // accepted, result unknown
+        "bin", "callable", "divmod", "filter", "format", "getattr", "hasattr", "hex", "iter",
+        "map", "next", "oct", "open", "pow", "setattr", "super", "type", "vars",
+    };
+    return names;
 }
 
 }  // namespace lython
