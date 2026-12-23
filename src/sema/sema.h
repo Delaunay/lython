@@ -259,6 +259,17 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // used to find the bindings of the enclosing functions for `nonlocal`
     Array<int> function_scopes;
 
+    // names declared `global` / `nonlocal` in the functions being analysed (one per scope):
+    // assigning them updates the outer binding instead of creating a local one
+    struct ScopeDeclarations {
+        Array<StringRef> globals;
+        Array<StringRef> nonlocals;
+    };
+    Array<ScopeDeclarations> scope_declarations;
+
+    // the binding an assignment to `name` updates when it was declared global/nonlocal
+    BindingEntry* declared_binding(StringRef name);
+
     // Number of loops we are inside of in the current function (break/continue check)
     Array<int> loop_depth = Array<int>(1, 0);
 

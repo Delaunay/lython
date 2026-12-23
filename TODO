@@ -56,8 +56,8 @@ as well as the container and their methods.
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `is` / `in` / user comparisons can now pass sema with no native_operator set:
       VM and codegen must handle a null native operator for those
-* [ ] `global x` does not make later assignments to x in the function bind the module variable
-      (sema binds them locally, types only)
+* [ ] `global x` for a module variable that does not exist yet binds it locally in sema
+      (the module level does not see it), `global x` after a use of x is not an error
 * [ ] 15 node kinds have no sema cases (SEMA_* tests with no assertions)
 * [ ] `expected` in tests/cases/cases means the VM result when the case has a call, the type otherwise:
       migrate to `result` / `type` sections

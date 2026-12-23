@@ -22,8 +22,49 @@ bool SemanticAnalyser::add_name(StringRef name, ExprNode* value, ExprNode* type)
     return true;
 }
 
+BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
+    if (scope_declarations.empty() || function_scopes.empty()) {
+        return nullptr;
+    }
+    ScopeDeclarations const& decl = scope_declarations[scope_declarations.size() - 1];
+
+    // global: the module level binding (before the first function scope)
+    // nonlocal: the binding of an enclosing function
+    int start = 0;
+    int end   = 0;
+    if (contains(decl.globals, name)) {
+        end = function_scopes[0];
+    } else if (contains(decl.nonlocals, name)) {
+        start = function_scopes[0];
+        end   = function_scopes[function_scopes.size() - 1];
+    } else {
+        return nullptr;
+    }
+
+    for (int i = end - 1; i >= start; i--) {
+        if (bindings.bindings[i].name == name) {
+            return &bindings.bindings[i];
+        }
+    }
+    return nullptr;
+}
+
 bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type) {
     auto* name = cast<Name>(expr);
+
+    // global x; x = value: the module variable is assigned, its type must match
+    if (name != nullptr) {
+        if (BindingEntry* entry = declared_binding(name->id)) {
+            name->ctx = ExprContext::Store;
+            if (entry->type == nullptr) {
+                entry->type = type;
+            } else if (type != nullptr) {
+                typecheck(name, entry->type, value, type, LOC);
+            }
+            name->type = entry->type;
+            return true;
+        }
+    }
 
     if (name != nullptr) {
         name->ctx      = ExprContext::Store;
@@ -1887,6 +1928,7 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         // Enter function context
         Scope scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // Create the function type from the arguments
         // this will also add the arguments to the context
@@ -2391,7 +2433,15 @@ TypeExpr* SemanticAnalyser::assertstmt(Assert* n, int depth) {
 
 // `global x` is valid even when x is not defined yet (it can be assigned afterwards),
 // reading an undefined name is reported where it is used
-TypeExpr* SemanticAnalyser::global(Global* n, int depth) { return nullptr; }
+TypeExpr* SemanticAnalyser::global(Global* n, int depth) {
+    // module level `global x` does nothing
+    if (!scope_declarations.empty()) {
+        for (auto& name: n->names) {
+            scope_declarations[scope_declarations.size() - 1].globals.push_back(name);
+        }
+    }
+    return nullptr;
+}
 
 TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
     if (function_scopes.size() == 0) {
@@ -2414,6 +2464,8 @@ TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
         }
         if (!found) {
             SEMA_ERROR(n, SemaSyntaxError, fmt::format("no binding for nonlocal '{}' found", str(name)));
+        } else if (!scope_declarations.empty()) {
+            scope_declarations[scope_declarations.size() - 1].nonlocals.push_back(name);
         }
     }
     return nullptr;

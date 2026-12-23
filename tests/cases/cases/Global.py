@@ -26,3 +26,16 @@ def fun():
 
 # >> call
 fun()# <<
+
+
+# > 
+# >> code
+a: i32 = 1
+def fun():
+    global a
+    a = "s"
+    a = 2
+    return a
+# <<
+
+# >> error:: TypeError: expression `a` of type `i32` is not compatible with expression `"s"` of type `str`
