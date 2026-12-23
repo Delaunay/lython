@@ -156,19 +156,30 @@ Value TreeEvaluator::compare(Compare_t* n, int depth) {
         if (is_concrete(left) && is_concrete(right)) {
             Value value;
 
-            if (!bnative) {
-                auto KW_IDT(_) = new_scope();
-                add_variable(StringRef(), left);
-                add_variable(StringRef(), right);
-                value = exec(n->resolved_operator[i], depth);
+            Function native   = bnative && i < int(n->native_operator.size()) ? n->native_operator[i] : nullptr;
+            StmtNode* resolved = i < int(n->resolved_operator.size()) ? n->resolved_operator[i] : nullptr;
+            CmpOperator op     = n->ops[i];
 
-            } else if (bnative) {
-                Function native = n->native_operator[i];
-                lyassert(native, "Operator needs to be set");
-
+            if (native != nullptr) {
                 value = binary_invoke((void*)this, native, left, right);
                 kwdebug(
                     treelog, "{} = {} {} {}", str(value), str(left), str(n->ops[i]), str(right));
+
+            } else if (op == CmpOperator::Is || op == CmpOperator::IsNot) {
+                // identity has no native operator: same value
+                bool same = left == right;
+                value     = Value(op == CmpOperator::Is ? same : !same);
+
+            } else if (resolved != nullptr) {
+                auto KW_IDT(_) = new_scope();
+                add_variable(StringRef(), left);
+                add_variable(StringRef(), right);
+                value = exec(resolved, depth);
+
+            } else {
+                // `in`, user comparisons: not implemented by the tree evaluator
+                kwerror(treelog, "Unsupported comparison {} for {} and {}", str(op), str(left), str(right));
+                return Value();
             }
 
             result = result && value.as<bool>();

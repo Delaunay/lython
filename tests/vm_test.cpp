@@ -281,3 +281,48 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH)
 
 #undef GENTEST
 #endif
+// The `case: VM_*` cases of tests/cases/cases are run by the tree evaluator:
+// the call must evaluate to the `result` section.
+// Hidden ([.], run with `vm_test VM_Cases`): the tree evaluator fails most of them (see TODO)
+TEST_CASE("VM_Cases", "[.]") {
+    auto section = [](VMTestCase const& c, String const& name) -> String {
+        for (Section const& s: c.values) {
+            if (s.name == name && !s.content.empty()) {
+                return s.content[0];
+            }
+        }
+        return String();
+    };
+
+    int count = 0;
+    for (String const& file: case_file_names("cases")) {
+        Array<VMTestCase> cases = get_test_cases("cases", file);
+        for (VMTestCase const& c: cases) {
+            // `# > case: VM_<name>`
+            if (c.name.find("case: VM_") == String::npos) {
+                continue;
+            }
+            String code   = section(c, "code");
+            String call   = section(c, "call");
+            String result = section(c, "result");
+            if (result.empty()) {
+                result = section(c, "results");
+            }
+            if (result.empty()) {
+                result = section(c, "expected");
+            }
+            if (code.empty() || call.empty() || result.empty()) {
+                continue;
+            }
+            count += 1;
+
+            SECTION((file + ":" + c.name).c_str()) {
+                Module* mod    = nullptr;
+                String  output = eval_it(code, call, mod);
+                delete mod;
+                REQUIRE(output == result);
+            }
+        }
+    }
+    REQUIRE(count > 0);
+}

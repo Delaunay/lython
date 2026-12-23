@@ -33,7 +33,7 @@ as well as the container and their methods.
 * [ ] Methods of builtin containers (list.append, dict.get, str.split, ...) are not modeled,
       calls on them are not checked (no "not callable" error, unknown return type)
 * [ ] Builtin binary operators return the type of the left operand (`1 / 2` is `i32`,
-      `i32 + f64` is a TypeError); comparisons do not look up __lt__, __eq__ on user types
+      `i32 + f64` is a TypeError)
 * [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`
       after unresolved names (the case data encodes this, decide if it should be suppressed)
 * [ ] Inheritance: the first base wins for every attribute (no real MRO), the self argument of an
@@ -50,8 +50,8 @@ as well as the container and their methods.
       are analysed at the end of the module; unannotated functions (their return type is
       inferred from the body) and methods still cannot use a name defined after them
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
-* [ ] `is` / `in` / user comparisons can now pass sema with no native_operator set:
-      VM and codegen must handle a null native operator for those
+* [ ] `in` / user comparisons can pass sema with no native_operator set: the tree evaluator
+      gives up on them (`is` compares the values), the codegen does not handle them
 * [ ] `global x` for a module variable that does not exist yet binds it locally in sema
       (the module level does not see it), `global x` after a use of x is not an error
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
@@ -77,6 +77,9 @@ Lowering (src/lowering/anf.*)
 
 Tree VM (src/vm)
 ----------------
+* [ ] The tree evaluator is not tested: vm_test reads tests/cases/vm (missing), the `case: VM_*`
+      cases of tests/cases/cases run by the hidden VM_Cases test nearly all fail (calls evaluate
+      to `obj`, then an abort)
 * [ ] Storing to an attribute of a native object (`p.x = 1`) is not supported, only loading
 * [ ] Native methods are only callable when sema resolved them (Attribute::resolved)
 

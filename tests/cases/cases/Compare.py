@@ -154,3 +154,29 @@ a = "a" in [1, 2]
 
 # >> error:: TypeError: expression `"a"` of type `str` is not compatible with type `i32`
 # >> type:: bool
+
+
+# > case: VM_Compare_Is
+# >> code
+def fun(a: i32, b: i32) -> bool:
+    return a is b and a is not b + 1
+# <<
+
+# >> call
+fun(1, 1)# <<
+
+# >> results
+True# <<
+
+
+# > case: VM_Compare_IsNot
+# >> code
+def fun(a: i32, b: i32) -> bool:
+    return a is not b
+# <<
+
+# >> call
+fun(1, 1)# <<
+
+# >> results
+False# <<
