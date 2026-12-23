@@ -73,6 +73,21 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
+        // x = 1; x = "s": a variable keeps the type of its first assignment in its scope
+        // (not in class bodies, whose names are attributes, nor for comprehension variables)
+        if (BindingEntry const* previous = scope_binding(name->id)) {
+            if (previous->type != nullptr && type != nullptr && !compatible(previous->type, type)) {
+                SEMA_ERROR(name,
+                           TypeError,
+                           fmt::format("TypeError: incompatible types in assignment: `{}` has type "
+                                       "`{}`, got `{}`",
+                                       str(name->id),
+                                       str(previous->type),
+                                       str(type)));
+                type = previous->type;
+            }
+        }
+
         name->ctx      = ExprContext::Store;
         name->type     = type;
         add_name(name->id, value, type);
@@ -80,6 +95,25 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     return false;
+}
+
+// The binding of `name` in the current function or module scope (nullptr in class bodies,
+// for comprehension variables or when the name is not bound in this scope yet)
+BindingEntry const* SemanticAnalyser::scope_binding(StringRef name) {
+    if (comprehension_targets > 0) {
+        return nullptr;
+    }
+    StmtNode* ns = current_namespace();
+    if (ns != nullptr && ns->kind == NodeKind::ClassDef) {
+        return nullptr;
+    }
+    int start = function_scopes.empty() ? module_start : function_scopes[function_scopes.size() - 1];
+    for (int i = int(bindings.bindings.size()) - 1; i >= start && i >= 0; i--) {
+        if (bindings.bindings[i].name == name) {
+            return &bindings.bindings[i];
+        }
+    }
+    return nullptr;
 }
 
 Name* SemanticAnalyser::make_ref(Node* parent, StringRef const& name, ExprNode* type) {
@@ -949,7 +983,10 @@ void SemanticAnalyser::exec_generators(Array<Comprehension>& generators, int dep
     for (auto& gen: generators) {
         // the iterable is evaluated before the target is bound
         TypeExpr* iter_t = exec(gen.iter, depth);
+        // the comprehension variables have their own scope
+        comprehension_targets += 1;
         bind_target(gen.target, nullptr, iterated_type(gen.iter, iter_t, depth), depth);
+        comprehension_targets -= 1;
 
         for (auto* if_: gen.ifs) {
             exec(if_, depth);
@@ -3746,6 +3783,11 @@ TypeExpr* SemanticAnalyser::settype(SetType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::classtype(ClassType* n, int depth) { return Type_t(); }
 
 TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
+    // the builtins are before: a module can rebind them with any type
+    // (restored at the end: imported modules are analysed on the way)
+    int old_module_start = module_start;
+    module_start         = int(bindings.bindings.size());
+
     // TODO: Add a forward pass that simply add functions & variables
     // to the context so the SEMA can look everything up
 
@@ -3772,6 +3814,8 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         }
     }
     stmt->__init__ = entry;
+
+    module_start = old_module_start;
 
     // every module level name is known now
     std::size_t error_count = errors.size();

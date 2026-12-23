@@ -43,7 +43,6 @@ and still allow the more accurate fp32 fp16, i8, i16 etc...
 * [ ] Returns of different types are an error for unannotated functions (no union types);
       the termination analysis does not know NoReturn functions (sys.exit) or exhaustive matches
 * [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array
-* [ ] Rebinding a name with a different type is not reported
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Forward references: only the bodies of module level functions with a return annotation

@@ -187,3 +187,28 @@ a = b = 1
 # <<
 
 # >> type:: i32
+
+
+# > 
+# >> code
+x = 1
+x = 2
+x = "s"
+len = 3
+def fun(a: i32) -> i32:
+    x = "local"
+    x = 1.5
+    total = 0
+    for total in range(3):
+        pass
+    for total in "ab":
+        pass
+    ys = [x for x in range(2)]
+    return a
+class A:
+    x = "attr"
+# <<
+
+# >> error:: TypeError: incompatible types in assignment: `x` has type `i32`, got `str`
+# >> error:: TypeError: incompatible types in assignment: `x` has type `str`, got `f64`
+# >> error:: TypeError: incompatible types in assignment: `total` has type `i32`, got `str`

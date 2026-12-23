@@ -295,6 +295,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
+
+    BindingEntry const* scope_binding(StringRef name);
+    int                 module_start          = 0;  // first binding of the module (after the builtins)
+    int                 comprehension_targets = 0;
     void          check_declared_before_use(StmtNode* n, StringRef name, const char* kind);
 
     // Number of loops we are inside of in the current function (break/continue check)
