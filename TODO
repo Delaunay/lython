@@ -1,13 +1,6 @@
 
-* [ ] HTML parsing extension
-* [ ] LLVM code gen
-* [ ] WEBASM code gen
-* [ ] Multi View browser code editor
-* [ ] SQL as a first class citizen
-
 Lexer / Parser
 --------------
-* [ ] Implicit string concatenation ("a" "b", b"a" b"b", "a" f"{b}") is not supported
 * [ ] Raw / prefixed docstrings (r"""...""") are parsed as an expression statement, not a docstring
 * [ ] Error underlines count bytes, not characters: non ASCII text before the error shifts the `^`
 * [ ] A newline inside a replacement field of a triple quoted f-string (f"""{\n x}""") is a newline token

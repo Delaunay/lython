@@ -60,3 +60,10 @@ def fun(d: dict[str, i32], x: i32) -> str:
     return f"{d["k"]}" + f'{d['k']}' + f"{f"{x}"}" + rf'\d{x}' + F"" + f''
 # <<
 
+
+
+# > 
+# >> code
+def fun(x: i32) -> str:
+    return "x=" f"{x}" ' ' rf'\d{x}' "end"
+# <<

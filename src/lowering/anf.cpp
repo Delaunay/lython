@@ -878,6 +878,7 @@ ExprRet ANF::joinedstr(JoinedStr_t* n, int depth) {
     JoinedStr* joined = new_object<JoinedStr>();
     joined->prefix    = n->prefix;
     joined->quote     = n->quote;
+    joined->parts     = n->parts;  // the values are lowered one to one
 
     // f"{x=}": the value is replaced by a temporary, the text `x=` stays a constant
     // and the `!r` conversion becomes explicit

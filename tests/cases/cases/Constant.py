@@ -190,3 +190,10 @@ def fun() -> str:
     return '''triple "single"'''
 # <<
 
+
+
+# > 
+# >> code
+def fun() -> str:
+    return "implicit" ' concat' r"\d"
+# <<

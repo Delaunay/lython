@@ -713,6 +713,19 @@ struct JoinedStr: public ExprNode {
     String prefix;
     String quote;
 
+    // implicit concatenation "a" f"{b}" rf'{c}': one part per literal as written,
+    // `start` is the index of its first value.
+    // An f-string part is printed with its prefix and quote, the value of a string literal
+    // part is a single Constant that holds the literal as written in its `source`.
+    // Empty when the JoinedStr is a single f-string
+    struct Part {
+        int    start   = 0;
+        bool   fstring = false;
+        String prefix;
+        String quote;
+    };
+    Array<Part> parts;
+
     JoinedStr(): ExprNode(NodeKind::JoinedStr) {}
 };
 

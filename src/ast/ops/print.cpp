@@ -1156,29 +1156,60 @@ static String fstring_literal(Constant const* cst, char quote) {
 }
 
 ReturnType Printer::joinedstr(JoinedStr const* self, int depth, std::ostream& out, int level) {
+    // the values [begin, end) of one f-string literal
+    auto print_values = [&](std::size_t begin, std::size_t end, String const& quote) {
+        for (std::size_t i = begin; i < end; i++) {
+            ExprNode* val = self->values[i];
+
+            if (Constant* cst = cast<Constant>(val)) {
+                // the text of a self documenting expression f"{x=}" is printed by the
+                // FormattedValue
+                if (i + 1 < end) {
+                    FormattedValue* next = cast<FormattedValue>(self->values[i + 1]);
+                    if (next != nullptr && !next->debug_text.empty() && cst->value.is_type<String>() &&
+                        cst->value.as<String>() == next->debug_text) {
+                        continue;
+                    }
+                }
+                out << fstring_literal(cst, quote[0]);
+            } else {
+                exec(val, depth, out, level);
+            }
+        }
+    };
+
+    // implicit concatenation: "a" f"{b}"
+    if (!self->parts.empty()) {
+        for (std::size_t p = 0; p < self->parts.size(); p++) {
+            JoinedStr::Part const& part = self->parts[p];
+            std::size_t begin = std::min(std::size_t(part.start), self->values.size());
+            std::size_t end   = p + 1 < self->parts.size()
+                                    ? std::min(std::size_t(self->parts[p + 1].start), self->values.size())
+                                    : self->values.size();
+            if (p > 0) {
+                out << " ";
+            }
+
+            if (part.fstring) {
+                String quote = part.quote.empty() ? String("\"") : part.quote;
+                out << (part.prefix.empty() ? String("f") : part.prefix) << quote;
+                print_values(begin, end, quote);
+                out << quote;
+                continue;
+            }
+
+            for (std::size_t i = begin; i < end; i++) {
+                exec(self->values[i], depth, out, level);
+            }
+        }
+        return false;
+    }
+
     String prefix = self->prefix.empty() ? String("f") : self->prefix;
     String quote  = self->quote.empty() ? String("\"") : self->quote;
 
     out << prefix << quote;
-
-    for (std::size_t i = 0; i < self->values.size(); i++) {
-        ExprNode* val = self->values[i];
-
-        if (Constant* cst = cast<Constant>(val)) {
-            // the text of a self documenting expression f"{x=}" is printed by the FormattedValue
-            if (i + 1 < self->values.size()) {
-                FormattedValue* next = cast<FormattedValue>(self->values[i + 1]);
-                if (next != nullptr && !next->debug_text.empty() && cst->value.is_type<String>() &&
-                    cst->value.as<String>() == next->debug_text) {
-                    continue;
-                }
-            }
-            out << fstring_literal(cst, quote[0]);
-        } else {
-            exec(val, depth, out, level);
-        }
-    }
-
+    print_values(0, self->values.size(), quote);
     out << quote;
     return false;
 }

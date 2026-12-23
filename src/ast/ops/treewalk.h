@@ -393,6 +393,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         JoinedStr_st cpy = new_from(n, depth, args...);
         cpy->prefix      = n->prefix;
         cpy->quote       = n->quote;
+        cpy->parts       = n->parts;
         KW_COPY(cpy->values, n->values);
         return cpy;
     }

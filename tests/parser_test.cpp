@@ -74,6 +74,27 @@ TEST_CASE("Parser") {
     IMPORT_TEST(TEST_PARSING);
 }
 
+bool reparse(String const& code, String& printed);
+
+bool parse_fails(String const& code) {
+    String printed;
+    return !reparse(code, printed);
+}
+
+TEST_CASE("Parser_ImplicitConcat") {
+    String printed;
+    REQUIRE(reparse("a = (\"a\"\n     'b')", printed));
+    REQUIRE(strip(printed) == "a = \"a\" 'b'");
+
+    // bytes and str cannot be mixed
+    REQUIRE(parse_fails("a = b\"a\" \"b\""));
+    REQUIRE(parse_fails("a = \"a\" b\"b\""));
+    REQUIRE(parse_fails("a = f\"{a}\" b\"b\""));
+
+    // f-strings are not patterns
+    REQUIRE(parse_fails("match a:\n    case \"a\" f\"b\":\n        pass\n"));
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

@@ -1061,11 +1061,27 @@ Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
 
     // Literals are compared by equality
     case tok_int:
-    case tok_string:
     case tok_float: {
         auto pat   = parent->new_object<MatchValue>();
         start_code_loc(pat, token());
         pat->value = parse_constant(pat, depth + 1);
+        end_code_loc(pat, token());
+        return pat;
+    }
+
+    // "a", b"a", "a" "b"
+    case tok_string:
+    case tok_docstring:
+    case tok_formatstr: {
+        auto pat = parent->new_object<MatchValue>();
+        start_code_loc(pat, token());
+        pat->value = parse_strings(pat, depth + 1);
+        if (pat->value->kind == NodeKind::JoinedStr) {
+            ParsingError& error = parser_kwerror(
+                LOC, "SyntaxError", "patterns may only match literals and attribute lookups");
+            add_wip_expr(error, parent);
+            PARSER_THROW(SyntaxError, error);
+        }
         end_code_loc(pat, token());
         return pat;
     }
@@ -3003,10 +3019,13 @@ ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
     case tok_int:
     case tok_float:
     case tok_imaginary:
-    case tok_ellipsis:
+    case tok_ellipsis: return parse_constant(parent, depth);
+
+    // "a", b"a", f"{a}", "a" "b" f"{c}"
     case tok_docstring:
-    case tok_string: return parse_constant(parent, depth);
-    case tok_formatstr: return parse_special_string(parent, depth);
+    case tok_string:
+    case tok_formatstr:
+    case tok_fstring: return parse_strings(parent, depth);
 
     // List: [a, b]
     // Comprehension [a for a in b]
@@ -3029,9 +3048,6 @@ ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
     // <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
     // lambda <name>:
     case tok_lambda: return parse_lambda(parent, depth);
-
-    // f"
-    case tok_fstring: return parse_joined_string(parent, depth);
 
     // not python syntax
     // if <expr> else <expr>
@@ -3135,6 +3151,128 @@ ExprNode* Parser::parse_expression_1(
     }
 
     return nullptr;
+}
+
+static bool is_string_token(Token const& tok) {
+    switch (tok.type()) {
+    case tok_string:
+    case tok_docstring:
+    case tok_formatstr:
+    case tok_fstring: return true;
+    }
+    return false;
+}
+
+ExprNode* Parser::parse_string_atom(Node* parent, int depth) {
+    switch (token().type()) {
+    case tok_formatstr: return parse_special_string(parent, depth);
+    case tok_fstring: return parse_joined_string(parent, depth);
+    default: return parse_constant(parent, depth);
+    }
+}
+
+// Implicit concatenation: "a" "b" is "ab", b"a" b"b" is b"ab", "a" f"{b}" is f"a{b}".
+// Only string literals: a single Constant, the literals as written are kept in its `source`.
+// With an f-string: a JoinedStr, `parts` records where each literal starts so it is printed
+// back as written
+ExprNode* Parser::parse_strings(Node* parent, int depth) {
+    TRACE_START();
+
+    ExprNode* first = parse_string_atom(parent, depth);
+    if (!is_string_token(token())) {
+        return first;
+    }
+
+    Array<ExprNode*> atoms = {first};
+    while (is_string_token(token())) {
+        atoms.push_back(parse_string_atom(parent, depth));
+    }
+
+    bool has_bytes   = false;
+    bool has_str     = false;
+    bool has_fstring = false;
+
+    for (ExprNode* atom: atoms) {
+        if (Constant* cst = cast<Constant>(atom)) {
+            bool bytes = cst->value.is_type<Bytes>();
+            has_bytes  = has_bytes || bytes;
+            has_str    = has_str || !bytes;
+        } else {
+            has_fstring = true;
+            has_str     = true;
+        }
+    }
+
+    if (has_bytes && has_str) {
+        ParsingError& error =
+            parser_kwerror(LOC, "SyntaxError", "cannot mix bytes and nonbytes literals");
+        add_wip_expr(error, parent);
+        PARSER_THROW(SyntaxError, error);
+    }
+
+    ExprNode* last = atoms[atoms.size() - 1];
+
+    if (!has_fstring) {
+        Constant* result = cast<Constant>(first);
+        String    data;
+        String    source;
+
+        for (ExprNode* atom: atoms) {
+            Constant* cst = cast<Constant>(atom);
+            data += has_bytes ? cst->value.as<Bytes>().data : cst->value.as<String>();
+            if (!source.empty()) {
+                source += " ";
+            }
+            source += cst->source;
+        }
+
+        result->value          = has_bytes ? make_bytes(data) : make_value<String>(data);
+        result->source         = source;
+        result->end_lineno     = last->end_lineno;
+        result->end_col_offset = last->end_col_offset;
+
+        for (std::size_t i = 1; i < atoms.size(); i++) {
+            parent->remove_child(atoms[i], true);
+        }
+        return result;
+    }
+
+    JoinedStr* joined = parent->new_object<JoinedStr>();
+    joined->lineno         = first->lineno;
+    joined->col_offset     = first->col_offset;
+    joined->end_lineno     = last->end_lineno;
+    joined->end_col_offset = last->end_col_offset;
+
+    for (ExprNode* atom: atoms) {
+        JoinedStr::Part part;
+        part.start = int(joined->values.size());
+
+        if (JoinedStr* fstr = cast<JoinedStr>(atom)) {
+            part.fstring = true;
+            part.prefix  = fstr->prefix;
+            part.quote   = fstr->quote;
+            for (ExprNode* value: fstr->values) {
+                value->move(joined);
+                joined->values.push_back(value);
+            }
+            fstr->values.clear();
+            parent->remove_child(atom, true);
+        } else {
+            atom->move(joined);
+            joined->values.push_back(atom);
+        }
+        joined->parts.push_back(part);
+    }
+
+    // the prefix and quote of the first f-string, for passes that ignore `parts`
+    for (JoinedStr::Part const& part: joined->parts) {
+        if (part.fstring) {
+            joined->prefix = part.prefix;
+            joined->quote  = part.quote;
+            break;
+        }
+    }
+    return joined;
 }
 
 ExprNode* Parser::parse_special_string(Node* parent, int depth) {

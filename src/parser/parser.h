@@ -175,6 +175,8 @@ class Parser {
     ExprNode* parse_ifexp_ext(Node* parent, int depth);
 
     ExprNode*  parse_special_string(Node* parent, int depth);
+    ExprNode*  parse_strings(Node* parent, int depth);
+    ExprNode*  parse_string_atom(Node* parent, int depth);
     ExprNode*  parse_joined_string(Node* parent, int depth);
     ExprNode*  parse_formatted_value_string(Node* parent, int depth);
     JoinedStr* parse_format_spec(Node* parent, int depth);
