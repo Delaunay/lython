@@ -5,28 +5,40 @@
 * [ ] Multi View browser code editor
 * [ ] SQL as a first class citizen
 
+Lexer / Parser
+--------------
+* [ ] Implicit string concatenation ("a" "b", b"a" b"b", "a" f"{b}") is not supported
+* [ ] Raw / prefixed docstrings (r"""...""") are parsed as an expression statement, not a docstring
+* [ ] Error underlines count bytes, not characters: non ASCII text before the error shifts the `^`
+* [ ] A newline inside a replacement field of a triple quoted f-string (f"""{\n x}""") is a newline token
+* [ ] f"{x=:=^10}": a format spec starting with `=` after a self documenting `=` is lexed as `:=`
+* [ ] Unlex round trip: a comment on the first line of an indented block is emitted before the
+      INDENT token (lexer_test fails on `def f():\n    # c\n    x = 1`)
+* [ ] Error messages built from printed keys keep the source quotes:
+      `duplicate key ("a")` where CPython says `duplicate key ('a')`
 
-Tests
------
-* [ ] value_test does not compile (uses the removed meta::register_property / meta::new_member)
-* [ ] vm_test: NativeModule "Native Object Attribute" / "Native Object Method" fail
-* [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
-      again (the hand written allow list was dropped): it does not check that invalid prefixes
-      are rejected
-
-Sema (src/sema)
----------------
+Sema
+----
 
 We could have  a file of builtin definition with `name: Type` the builtin file gets read once
-or could be read at compile time and generate code to have it builtin. 
+or could be read at compile time and generate code to have it builtin.
 the actual implementation can change depending on the execution backend.
 The builtin definition will include types like float and int
 as well as the container and their methods.
 
-* [ ] No builtin functions (range, len, sum, print, ...): needs a builtins module shared with the VM/codegen.
-      range is overloaded (1-3 args) which a single Arrow cannot express, and a body-less FunctionDef
+* [ ] Integer literals above 64 bits are typed `bigint` (not `int`, which is still undefined):
+      decide on the name once `int`/`float` become types
+* [ ] Builtin functions: only `range` is declared, and only as `range(stop: i32) -> Array[i32]`
+      (no start/step, no generic int); `sum`, `len`, `print`, ... are NameErrors
+* [ ] Native classes: `.attribute<T>("x")` on NativeClassBinder is a no-op, attributes come from
+      meta::ReflectionTrait (register_member) instead; methods (`.def<&T::m>`) are not meta members
+* [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
+      native constructor without it
+* [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
+      did); audit node ownership so deleting a module does not leave dangling types
+* [ ] range is overloaded (1-3 args) which a single Arrow cannot express, and a body-less FunctionDef
       would make reorder_arguments drop the call arguments (must be flagged native)
-      -> SEMA_ListComp/GeneratorExp/SetComp/DictComp/Call/For still fail on `range`/`sum`
+      -> SEMA_ListComp/GeneratorExp/SetComp/DictComp/Call/For still fail on `sum`, ...
 * [ ] No builtin exception classes (Exception, ValueError, ...) and `int`/`float` are not types:
       the case data expects NameError for them, decide if that stays
 * [ ] Methods of builtin containers (list.append, dict.get, str.split, ...) are not modeled,
@@ -40,52 +52,71 @@ as well as the container and their methods.
 * [ ] Unannotated functions return the type of their first `return`: returns are not unified,
       missing returns on some paths are not detected
 * [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array
-* [ ] global/nonlocal only check the name exists somewhere: nonlocal does not require an enclosing
-      function binding, `global x` for a not yet defined x is reported (python allows it)
 * [ ] Rebinding a name with a different type is not reported
-* [ ] Subscript assignment (a[i] = v) does not check v against the element type;
-      tuple indexing is only resolved for non negative int literals (x[-1] is a UnaryOp)
+* [ ] Subscript assignment (a[i] = v) does not check v against the element type
 * [ ] match: MatchAs/MatchStar bind names without a type, class patterns are not checked
 * [ ] Format specs are parsed but not validated against the value type (formattedvalue returns no type)
 * [ ] No forward pass: a function used before its definition at module level is a NameError
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `is` / `in` / user comparisons can now pass sema with no native_operator set:
       VM and codegen must handle a null native operator for those
-* [ ] Unpacking count mismatch is a TypeError instance whose message starts with "ValueError:"
+* [ ] `global x` does not make later assignments to x in the function bind the module variable
+      (sema binds them locally, types only)
 * [ ] 15 node kinds have no sema cases (SEMA_* tests with no assertions)
 * [ ] `expected` in tests/cases/cases means the VM result when the case has a call, the type otherwise:
       migrate to `result` / `type` sections
-* [ ] `lython lint` was only built through a scratch main, the full CLI build was not checked locally
 
-Lowering (src/lowering/SSA.*)
+Lowering (src/lowering/anf.*)
 -----------------------------
-* [ ] Rename StaticSingleAssignment / SSA.* : the pass does ANF + desugaring, SSA is left to LLVM mem2reg
-* [ ] Carry lineno / col_offset on the lowered nodes (tracebacks lose line numbers)
 * [ ] Async comprehensions and await inside comprehensions (lowered to a non async function)
 * [ ] Walrus inside a comprehension binds in the comprehension function instead of the enclosing scope
-* [ ] Temporaries emitted in a class body become class attributes
+* [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
+      (the register VM keeps them in registers, other backends would not)
 * [ ] Calls modifying a global/nonlocal between two operand reads are not detected (f(x, g()) where g rebinds x)
-* [ ] match: check len(__match_args__) and duplicate mapping keys (TypeError / ValueError)
-* [ ] Generated names (LY_<n>) can clash with user names
-* [ ] Helper builtins to implement in the VM / codegen: getitem, setitem, delitem, __builtin_unpack,
-      __builtin_unpack_ex, __builtin_is_sequence, __builtin_is_mapping, __builtin_mapping_rest
+* [ ] The pass has no error channel: errors it could detect are left to the parser or raised at runtime
+* [ ] The temporary prefix is chosen by printing the whole module and searching it (an identifier
+      collector would be cheaper)
+* [ ] Helper builtins (getitem, setitem, delitem, __builtin_unpack, __builtin_unpack_ex,
+      __builtin_is_sequence, __builtin_is_mapping, __builtin_mapping_rest, __builtin_match_args,
+      __builtin_check_keys) are implemented by the register VM only, not by the codegen
 * [ ] Lowering pass (src/lowering/lowering.*): operators to calls, methods to functions (decide if it hides types from sema)
 
-Printer
--------
-* [ ] `not` is printed as `!`, the output is not valid python
-* [ ] Annotations on *args / **kwargs are dropped (`def f(*args: i32)` prints `def f(*args)`)
+Tree VM (src/vm)
+----------------
+* [ ] Storing to an attribute of a native object (`p.x = 1`) is not supported, only loading
+* [ ] Native methods are only callable when sema resolved them (Attribute::resolved)
+
+Values / meta
+-------------
+* [ ] meta::register_members is not thread safe (plain static flag to allow re-entrance)
+* [ ] getattr always copies the attribute, getattrref returns a pointer; the VM does not use
+      references yet so `p.inner.x = 1` cannot mutate `p`
+
+Tests / CI
+----------
+* [ ] garbage_test relies on clearing the stack before collecting (conservative scan),
+      it is sensitive to stack layout / compiler flags
+* [ ] Coverage evolution page: function coverage is NaN, parse_coverage.py does not record it
+* [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
+      again (the hand written allow list was dropped): it does not check that invalid prefixes
+      are rejected
 
 Register VM (src/rvm)
 ---------------------
+* [ ] Big int true division (`/`) converts both operands to float: not correctly rounded like CPython
+* [ ] complex: no format specs beyond the default and padding; comparing with a huge int is approximate
+* [ ] bytes: no `%` formatting, bytes.fromhex, bytearray, memoryview; only utf-8, ascii and latin-1 codecs
+* [ ] range() and sequence repetition with a big int raise TypeError / OverflowError instead of MemoryError
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators: throw() is missing, close() does not run pending finally blocks,
       `yield from` does not forward send() and evaluates to None instead of the sub-generator return value
-* [ ] Reading a local before assignment (or after `del x`) gives None / a confusing error instead of UnboundLocalError
-* [ ] int is 64-bit and wraps on overflow (no arbitrary precision)
+* [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops; an inner
+      function doing `nonlocal x; del x` is not seen by the enclosing function
+* [ ] `except E as e` does not unbind `e` at the end of the handler
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
 * [ ] dict.keys() / values() / items() return lists instead of views
-* [ ] Missing types: bytes, complex, real frozenset (aliased to set), Ellipsis, NotImplemented
+* [ ] Missing types: real frozenset (aliased to set), NotImplemented
+* [ ] No globals() / locals()
 * [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values
 * [ ] No metaclasses, __slots__, __init_subclass__, __set_name__, generic descriptors
       (only property, staticmethod and classmethod are handled)
@@ -96,3 +127,5 @@ Register VM (src/rvm)
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
+
+
