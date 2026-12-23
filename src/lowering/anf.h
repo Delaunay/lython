@@ -102,6 +102,9 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     Array<LoweredScope> scopes;
     FunctionDef*        pending_comprehension = nullptr;
 
+    // names declared global or nonlocal somewhere in the module: a call can rebind them
+    Array<StringRef> rebindable;
+
     ModRet module(Module_t* n, int depth) override;
 
     // Expressions

@@ -59,7 +59,6 @@ Lowering (src/lowering/anf.*)
 * [ ] Async comprehensions and await inside comprehensions (lowered to a non async function)
 * [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
       (the register VM keeps them in registers, other backends would not)
-* [ ] Calls modifying a global/nonlocal between two operand reads are not detected (f(x, g()) where g rebinds x)
 * [ ] The pass has no error channel: errors it could detect are left to the parser or raised at runtime
 * [ ] The temporary prefix is chosen by printing the whole module and searching it (an identifier
       collector would be cheaper)

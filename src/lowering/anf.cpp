@@ -7,6 +7,8 @@
 
 namespace lython {
 
+static void collect_rebindable(Array<StmtNode*> const& body, Array<StringRef>& out);
+
 using ANF     = ANormalForm;
 using StmtRet = ANF::StmtRet;
 using ExprRet = ANF::ExprRet;
@@ -97,6 +99,9 @@ ANF::ModRet ANF::module(Module_t* n, int depth) {
         temp_prefix = ss.str();
     }
     unique_count = 0;
+
+    rebindable.clear();
+    collect_rebindable(n->body, rebindable);
 
     Module_st cpy  = new_from(n, depth);
     cpy->docstring = n->docstring;
@@ -401,13 +406,127 @@ ANF::Pin ANF::pin() {
     return p;
 }
 
+// Does the lowered statement run user code (a call can rebind a global or nonlocal)
+static bool stmt_runs_code(StmtNode* stmt);
+
+static bool body_runs_code(Array<StmtNode*> const& body, std::size_t from) {
+    for (std::size_t i = from; i < body.size(); i++) {
+        if (stmt_runs_code(body[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool runs_code(ExprNode* value) {
+    if (value == nullptr) {
+        return false;
+    }
+    switch (value->kind) {
+    case NodeKind::Call:
+    case NodeKind::Await:
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom: return true;
+    default: return false;
+    }
+}
+
+static bool stmt_runs_code(StmtNode* stmt) {
+    switch (stmt->kind) {
+    case NodeKind::Assign: return runs_code(cast<Assign>(stmt)->value);
+    case NodeKind::Expr: return runs_code(cast<Expr>(stmt)->value);
+    case NodeKind::If: {
+        If* branch = cast<If>(stmt);
+        if (body_runs_code(branch->body, 0) || body_runs_code(branch->orelse, 0)) {
+            return true;
+        }
+        for (auto const& body: branch->bodies) {
+            if (body_runs_code(body, 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case NodeKind::While: {
+        While* loop = cast<While>(stmt);
+        return body_runs_code(loop->body, 0) || body_runs_code(loop->orelse, 0);
+    }
+    // iterators, context managers, class bodies, ...
+    case NodeKind::For:
+    case NodeKind::With:
+    case NodeKind::Try:
+    case NodeKind::ClassDef:
+    case NodeKind::Raise:
+    case NodeKind::Match: return true;
+    default: return false;
+    }
+}
+
+// The names declared global / nonlocal anywhere in `body`
+static void collect_rebindable(Array<StmtNode*> const& body, Array<StringRef>& out) {
+    auto add = [&](Array<Identifier> const& names) {
+        for (Identifier const& name: names) {
+            if (std::find(out.begin(), out.end(), name) == out.end()) {
+                out.push_back(name);
+            }
+        }
+    };
+    for (StmtNode* stmt: body) {
+        switch (stmt->kind) {
+        case NodeKind::Global: add(cast<Global>(stmt)->names); break;
+        case NodeKind::Nonlocal: add(cast<Nonlocal>(stmt)->names); break;
+        case NodeKind::FunctionDef: collect_rebindable(cast<FunctionDef>(stmt)->body, out); break;
+        case NodeKind::ClassDef: collect_rebindable(cast<ClassDef>(stmt)->body, out); break;
+        case NodeKind::Inline: collect_rebindable(cast<Inline>(stmt)->body, out); break;
+        case NodeKind::If: {
+            If* n = cast<If>(stmt);
+            collect_rebindable(n->body, out);
+            collect_rebindable(n->orelse, out);
+            for (auto const& b: n->bodies) {
+                collect_rebindable(b, out);
+            }
+            break;
+        }
+        case NodeKind::For:
+            collect_rebindable(cast<For>(stmt)->body, out);
+            collect_rebindable(cast<For>(stmt)->orelse, out);
+            break;
+        case NodeKind::While:
+            collect_rebindable(cast<While>(stmt)->body, out);
+            collect_rebindable(cast<While>(stmt)->orelse, out);
+            break;
+        case NodeKind::With: collect_rebindable(cast<With>(stmt)->body, out); break;
+        case NodeKind::Try: {
+            Try* n = cast<Try>(stmt);
+            collect_rebindable(n->body, out);
+            for (auto const& h: n->handlers) {
+                collect_rebindable(h.body, out);
+            }
+            collect_rebindable(n->orelse, out);
+            collect_rebindable(n->finalbody, out);
+            break;
+        }
+        case NodeKind::Match:
+            for (auto const& c: cast<Match>(stmt)->cases) {
+                collect_rebindable(c.body, out);
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
 ExprNode* ANF::protect(ExprNode* value, Pin const& p) {
     Name* name = cast<Name>(value);
     if (name == nullptr || is_temp(name) || p.body == nullptr) {
         return value;
     }
 
-    if (!body_stores_to(*p.body, p.mark, name->id)) {
+    // f(x, g()) where g rebinds the global x: x is read before g runs
+    bool rebound = std::find(rebindable.begin(), rebindable.end(), name->id) != rebindable.end() &&
+                   body_runs_code(*p.body, p.mark);
+
+    if (!rebound && !body_stores_to(*p.body, p.mark, name->id)) {
         return value;
     }
 
@@ -859,6 +978,11 @@ ExprNode* ANF::lower_comprehension(
         // in a class body the walrus is a SyntaxError in python, it stays local
         if (decl != nullptr) {
             def->body.insert(def->body.begin(), decl);
+            for (StringRef name: walrus) {
+                if (std::find(rebindable.begin(), rebindable.end(), name) == rebindable.end()) {
+                    rebindable.push_back(name);
+                }
+            }
         }
     }
 

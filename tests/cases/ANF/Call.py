@@ -33,3 +33,22 @@ fun(*args, k=v + 1, **kwargs)# <<
 LY_0 = v + 1
 fun(*args, k=LY_0, **kwargs)# <<
 
+
+# > a call can rebind a global read by a previous operand
+# >> code
+def g():
+    global x
+    x = 2
+    return 3
+fun(x, g(), y)# <<
+
+# >> ANF
+def g():
+    global x
+    x = 2
+    return 3
+
+
+LY_1 = x
+LY_0 = g()
+fun(LY_1, LY_0, y)# <<
