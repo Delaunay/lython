@@ -54,9 +54,40 @@ fun()# <<
 class Ctx:
     def __enter__(self) -> i32:
         return 1
+    def __exit__(self, t, v, tb):
+        return None
 
 with Ctx() as v:
     pass
 # <<
 
 # >> type:: i32
+
+
+# > 
+# >> code
+class Ctx:
+    def __enter__(self) -> i32:
+        return 1
+    def __exit__(self, t, v, tb):
+        return None
+class NoExit:
+    def __enter__(self) -> i32:
+        return 1
+class BadExit:
+    def __enter__(self) -> i32:
+        return 1
+    def __exit__(self):
+        return None
+def use(a: Ctx, b: NoExit, c: BadExit):
+    with a as x:
+        y: str = x
+    with b:
+        pass
+    with c:
+        pass
+# <<
+
+# >> error:: TypeError: expression `y` of type `str` is not compatible with expression `x` of type `i32`
+# >> error:: TypeError: 'NoExit' object does not support the context manager protocol
+# >> error:: TypeError: BadExit.__exit__() takes 1 positional arguments but 4 were given

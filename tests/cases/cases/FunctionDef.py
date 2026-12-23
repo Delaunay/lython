@@ -135,3 +135,24 @@ def gen_sum() -> i32:
 # >> error:: TypeError: expression `"s"` of type `str` is not compatible with type `i32`
 # >> error:: NameError: name 'third' is not defined
 # >> error:: third is not callable
+
+
+# > 
+# >> code
+def ok(f):
+    return f
+def two(a, b):
+    return a
+@ok
+def g(x: i32) -> i32:
+    return x
+@two
+def h(x: i32) -> i32:
+    return x
+@two
+class C:
+    pass
+# <<
+
+# >> error:: TypeError: two() takes 2 positional arguments but 1 was given
+# >> error:: TypeError: two() takes 2 positional arguments but 1 was given

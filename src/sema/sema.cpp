@@ -2271,11 +2271,43 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
     // Decorators are evaluated in the enclosing scope, they cannot see the arguments
     // TODO: check the decorator signature
-    for (auto decorator: n->decorator_list) {
-        exec(decorator.expr, depth);
+    check_decorators(n->decorator_list, fun_type, depth);
+    return fun_type;
+}
+
+// @a @b def f: f = a(b(f)), the decorators are applied from the bottom.
+// Each decorator must be callable with one argument accepting the decorated value
+void SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeExpr* value_t, int depth) {
+    Array<TypeExpr*> types;
+    for (auto& decorator: decorators) {
+        types.push_back(exec(decorator.expr, depth));
     }
 
-    return fun_type;
+    for (int i = int(decorators.size()) - 1; i >= 0; i--) {
+        Arrow* deco_t = cast<Arrow>(types[i]);
+        if (deco_t == nullptr) {
+            value_t = nullptr;  // unknown or not a function (class, callable object)
+            continue;
+        }
+
+        ExprNode* expr = decorators[i].expr;
+        if (deco_t->arg_count() != 1) {
+            SEMA_ERROR(expr,
+                       TypeError,
+                       fmt::format("TypeError: {}() takes {} positional arguments but 1 was given",
+                                   str(expr),
+                                   deco_t->arg_count()));
+        } else if (value_t != nullptr && deco_t->args[0] != nullptr &&
+                   !compatible(deco_t->args[0], value_t)) {
+            SEMA_ERROR(expr,
+                       TypeError,
+                       fmt::format("TypeError: decorator {} expects `{}`, got `{}`",
+                                   str(expr),
+                                   str(deco_t->args[0]),
+                                   str(value_t)));
+        }
+        value_t = deco_t->returns;
+    }
 }
 
 void SemanticAnalyser::record_attributes(ClassDef*               n,
@@ -2503,11 +2535,7 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
 
     // ----
 
-    for (auto deco: n->decorator_list) {
-        auto* deco_t = exec(deco.expr, depth);
-        // TODO: check signature here
-    }
-
+    check_decorators(n->decorator_list, nullptr, depth);
     return Type_t();
 }
 
@@ -2701,6 +2729,32 @@ TypeExpr* SemanticAnalyser::ifstmt(If* n, int depth) {
 TypeExpr* SemanticAnalyser::with(With* n, int depth) {
     for (auto& item: n->items) {
         auto* type = exec(item.context_expr, depth);
+
+        // user classes must implement the protocol: __enter__(self), __exit__(self, type, value, tb)
+        if (ClassDef* cls = find_class(type)) {
+            FunctionDef* enter = nullptr;
+            FunctionDef* exit  = nullptr;
+            ClassDef*    owner = nullptr;
+            std::tie(owner, enter) = find_method(type, "__enter__", depth);
+            std::tie(owner, exit)  = find_method(type, "__exit__", depth);
+
+            if (enter == nullptr || exit == nullptr) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmt::format("TypeError: '{}' object does not support the context "
+                                       "manager protocol",
+                                       str(cls->name)));
+            } else if (Arrow* exit_t = cast<Arrow>(exit->type)) {
+                if (exit_t->arg_count() != 4 && !exit->args.vararg.has_value()) {
+                    SEMA_ERROR(n,
+                               TypeError,
+                               fmt::format("TypeError: {}.__exit__() takes {} positional "
+                                           "arguments but 4 were given",
+                                           str(cls->name),
+                                           exit_t->arg_count()));
+                }
+            }
+        }
 
         if (item.optional_vars.has_value()) {
             // `with ctx as var`: var receives the result of ctx.__enter__()
