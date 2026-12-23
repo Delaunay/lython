@@ -92,6 +92,12 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
                 static_cast<CommonAttributes&>(*obj) = static_cast<CommonAttributes const&>(*original);
             }
         }
+        // and the inline comment of statements (shared, like the other comments)
+        if constexpr (std::is_base_of_v<StmtNode, A>) {
+            if (original != nullptr) {
+                obj->comment = original->comment;
+            }
+        }
         return ScopedOwner<A>(obj, this);
     }
 
