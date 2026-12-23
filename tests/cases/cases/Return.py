@@ -71,3 +71,60 @@ def fun(a: i32):
 # <<
 
 # >> type:: (i32) -> i32
+
+
+# > 
+# >> code
+class Fail:
+    pass
+def missing(x: i32) -> i32:
+    if x > 0:
+        return 1
+def all_paths(x: i32) -> i32:
+    if x > 0:
+        return 1
+    elif x < 0:
+        return -1
+    else:
+        return 0
+def raises(x: i32) -> i32:
+    if x > 0:
+        return 1
+    raise Fail()
+def forever(x: i32) -> i32:
+    while True:
+        x += 1
+def loop_break(x: i32) -> i32:
+    while True:
+        break
+def handled(x: i32) -> i32:
+    try:
+        return 1
+    except Fail:
+        return 2
+def matched(x: i32) -> i32:
+    match x:
+        case 1:
+            return 1
+        case _:
+            return 2
+def stub(x: i32) -> i32:
+    ...
+def mixed(x: i32):
+    if x > 0:
+        return 1
+    return "a"
+def falls(x: i32):
+    if x > 0:
+        return 1
+def same(x: i32):
+    if x > 0:
+        return 1
+    return 2
+a: i32 = same(1)
+# <<
+
+# >> error:: TypeError: missing return statement in missing (declared to return `i32`)
+# >> error:: TypeError: missing return statement in loop_break (declared to return `i32`)
+# >> error:: TypeError: inconsistent return types in mixed: `i32` and `str`
+# >> error:: TypeError: inconsistent return types in falls: `i32` and `None`

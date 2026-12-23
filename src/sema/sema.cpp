@@ -1883,6 +1883,148 @@ Array<TypeExpr*> SemanticAnalyser::exec_body(Array<StmtNode*>& body, int depth) 
     return types;
 }
 
+// Control flow: true when running `body` never reaches its end
+// (every path returns, raises or loops forever)
+static bool always_terminates(Array<StmtNode*> const& body);
+
+// a `break` that exits the loop whose body is `body` (not a nested loop)
+static bool has_break(Array<StmtNode*> const& body) {
+    for (StmtNode* stmt: body) {
+        switch (stmt->kind) {
+        case NodeKind::Break: return true;
+        case NodeKind::If: {
+            If* n = cast<If>(stmt);
+            if (has_break(n->body) || has_break(n->orelse)) {
+                return true;
+            }
+            for (auto const& b: n->bodies) {
+                if (has_break(b)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        case NodeKind::Inline:
+            if (has_break(cast<Inline>(stmt)->body)) {
+                return true;
+            }
+            break;
+        case NodeKind::With:
+            if (has_break(cast<With>(stmt)->body)) {
+                return true;
+            }
+            break;
+        case NodeKind::Try: {
+            Try* n = cast<Try>(stmt);
+            if (has_break(n->body) || has_break(n->orelse) || has_break(n->finalbody)) {
+                return true;
+            }
+            for (auto const& h: n->handlers) {
+                if (has_break(h.body)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        case NodeKind::Match:
+            for (auto const& c: cast<Match>(stmt)->cases) {
+                if (has_break(c.body)) {
+                    return true;
+                }
+            }
+            break;
+        default: break;  // nested loops own their breaks
+        }
+    }
+    return false;
+}
+
+static bool is_constant_bool(ExprNode* expr, bool value) {
+    Constant* cst = cast<Constant>(expr);
+    return cst != nullptr && cst->value.is_type<bool>() && cst->value.as<bool>() == value;
+}
+
+static bool stmt_terminates(StmtNode* stmt) {
+    switch (stmt->kind) {
+    case NodeKind::Return:
+    case NodeKind::Raise: return true;
+    case NodeKind::Assert: return is_constant_bool(cast<Assert>(stmt)->test, false);
+    case NodeKind::If: {
+        If* n = cast<If>(stmt);
+        if (n->orelse.empty() || !always_terminates(n->body) || !always_terminates(n->orelse)) {
+            return false;
+        }
+        for (auto const& b: n->bodies) {
+            if (!always_terminates(b)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case NodeKind::While: {
+        // while True: without break
+        While* n = cast<While>(stmt);
+        return is_constant_bool(n->test, true) && !has_break(n->body);
+    }
+    case NodeKind::With: return always_terminates(cast<With>(stmt)->body);
+    case NodeKind::Inline: return always_terminates(cast<Inline>(stmt)->body);
+    case NodeKind::Try: {
+        Try* n = cast<Try>(stmt);
+        if (always_terminates(n->finalbody)) {
+            return true;
+        }
+        if (!always_terminates(n->body) && !always_terminates(n->orelse)) {
+            return false;
+        }
+        for (auto const& h: n->handlers) {
+            if (!always_terminates(h.body)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case NodeKind::Match: {
+        // every case terminates and one of them always matches (`case _:`)
+        Match* n           = cast<Match>(stmt);
+        bool   irrefutable = false;
+        for (auto const& c: n->cases) {
+            if (!always_terminates(c.body)) {
+                return false;
+            }
+            MatchAs* as = cast<MatchAs>(c.pattern);
+            irrefutable = irrefutable || (as != nullptr && !as->pattern.has_value() && !c.guard.has_value());
+        }
+        return irrefutable;
+    }
+    default: return false;
+    }
+}
+
+static bool always_terminates(Array<StmtNode*> const& body) {
+    for (StmtNode* stmt: body) {
+        if (stmt_terminates(stmt)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `pass`, `...` or a docstring: a stub, the missing return is not reported
+static bool trivial_body(Array<StmtNode*> const& body) {
+    for (StmtNode* stmt: body) {
+        if (stmt->kind == NodeKind::Pass) {
+            continue;
+        }
+        if (Expr* expr = cast<Expr>(stmt)) {
+            if (expr->value != nullptr && expr->value->kind == NodeKind::Constant) {
+                continue;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
 TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     if (n->native != nullptr) {
         bindings.add(n->name, n, n->type);
@@ -1946,13 +2088,51 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
         exec_body(n->body, depth);
 
-        // The return statements are checked against the annotation as they are found;
-        // without annotation the function returns the type of its first return
+        // The end of the body is reachable: the function can return None
+        bool falls_through = !get_context().yield && n->native == nullptr &&
+                             !always_terminates(n->body);
+
+        // The return statements are checked against the annotation as they are found
+        if (return_t != nullptr) {
+            if (falls_through && !trivial_body(n->body) && !equal(return_t, None_t()) &&
+                !n->body.empty()) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmt::format("TypeError: missing return statement in {} "
+                                       "(declared to return `{}`)",
+                                       str(n->name),
+                                       str(return_t)));
+            }
+        }
+
+        // without annotation the returns must agree on a type (there are no union types)
         if (return_t == nullptr) {
-            Array<TypeExpr*> const& returned = return_types[return_types.size() - 1];
+            Array<TypeExpr*> returned = return_types[return_types.size() - 1];
+            if (falls_through && returned.size() > 0) {
+                returned.push_back(None_t());
+            }
+
+            TypeExpr* unified = nullptr;
+            for (TypeExpr* type: returned) {
+                if (type == nullptr) {
+                    continue;
+                }
+                if (unified == nullptr || compatible(type, unified)) {
+                    // the first type, or a base class of the types so far
+                    unified = type;
+                } else if (!compatible(unified, type)) {
+                    SEMA_ERROR(n,
+                               TypeError,
+                               fmt::format("TypeError: inconsistent return types in {}: `{}` and `{}`",
+                                           str(n->name),
+                                           str(unified),
+                                           str(type)));
+                    break;
+                }
+            }
 
             if (returned.size() > 0) {
-                fun_type->returns = returned[0];
+                fun_type->returns = unified;
             } else if (!get_context().yield) {
                 fun_type->returns = None_t();
             }
@@ -2403,13 +2583,27 @@ TypeExpr* SemanticAnalyser::trystmt(Try* n, int depth) {
 
         TypeExpr* exception_type = nullptr;
 
+        // except E: / except (E1, E2): the handler names classes
         if (handler.type.has_value()) {
             exception_type = handler.type.value();
 
-            TypeExpr* type = exec(exception_type, depth);
-            typecheck(exception_type, type, nullptr, make_ref(n, "Type"), LOC);
+            Array<ExprNode*> classes;
+            if (TupleExpr* tuple = cast<TupleExpr>(exception_type)) {
+                classes        = tuple->elts;
+                exception_type = nullptr;  // one of the classes
+            } else {
+                classes.push_back(exception_type);
+            }
+
+            for (ExprNode* cls: classes) {
+                TypeExpr* type = exec(cls, depth);
+                if (type != nullptr) {
+                    typecheck(cls, type, nullptr, Type_t(), LOC);
+                }
+            }
         }
 
+        // except E as e: e is an instance of E
         if (handler.name.has_value()) {
             bindings.add(handler.name.value(), nullptr, exception_type);
         }
@@ -2418,7 +2612,7 @@ TypeExpr* SemanticAnalyser::trystmt(Try* n, int depth) {
     }
 
     return_t3 = exec<TypeExpr*>(n->orelse, depth);
-    return_t4 = exec<TypeExpr*>(n->orelse, depth);
+    return_t4 = exec<TypeExpr*>(n->finalbody, depth);
 
     // TODO:
     return oneof(return_t1);

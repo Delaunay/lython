@@ -12,7 +12,6 @@ finally:
 # <<
 
 # >> error:: NameError: name 'Exception' is not defined
-# >> error:: TypeError: expression `Exception` is not compatible with type `Type`
 
 
 
@@ -33,7 +32,6 @@ def fun():
 fun()# <<
 
 # >> error:: NameError: name 'Exception' is not defined
-# >> error:: TypeError: expression `Exception` is not compatible with type `Type`
 
 
 # > 
@@ -45,3 +43,27 @@ def fun():
         pass
 # <<
 
+
+
+# > 
+# >> code
+class Fail:
+    pass
+class Other:
+    pass
+def fun(x: i32) -> i32:
+    try:
+        x = 1
+    except Fail as e:
+        f: Fail = e
+    except (Fail, Other):
+        x = 2
+    except x:
+        x = 3
+    finally:
+        y: str = 1
+    return x
+# <<
+
+# >> error:: TypeError: expression `x` of type `i32` is not compatible with type `Type`
+# >> error:: TypeError: expression `y` of type `str` is not compatible with expression `1` of type `i32`
