@@ -130,4 +130,5 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./coverage
-          exclude_assets: ".github,.git"
+          # Do not list .git here: it is matched inside the gh-pages clone and deletes its repo
+          exclude_assets: ".github"
