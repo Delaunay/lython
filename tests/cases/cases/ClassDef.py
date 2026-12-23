@@ -26,3 +26,56 @@ class Name:
         self.x = 2
 # <<
 
+
+# > 
+# >> code
+class Base:
+    x: i32 = 1
+    def __init__(self, v: i32):
+        self.v = v
+    def get(self) -> i32:
+        return self.v
+
+
+class Derived(Base):
+    def twice(self) -> i32:
+        return self.get() * 2
+
+
+class Over(Base):
+    def get(self) -> i32:
+        return 3
+
+
+def use(b: Base) -> i32:
+    return b.get()
+
+
+d = Derived(2)
+a = d.twice() + d.x + d.v + use(d) + use(Over(1))
+# <<
+
+# >> type:: i32
+
+# > 
+# >> code
+class Base:
+    def __init__(self, v: i32):
+        self.v = v
+
+
+class Derived(Base):
+    def twice(self) -> i32:
+        return self.v * 2
+
+
+def use(d: Derived) -> i32:
+    return d.twice()
+
+
+a = Derived(1).missing
+b = use(Base(1))
+# <<
+
+# >> error:: AttributeError: 'Derived' has no attribute 'missing'
+# >> error:: TypeError: expression `use(Base(1))` of type `(Base) -> i32` is not compatible with expression `use` of type `(Derived) -> i32`

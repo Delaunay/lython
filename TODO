@@ -41,7 +41,8 @@ as well as the container and their methods.
       the result type is the lhs type; augassign reports an error when only one side is unknown
 * [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`
       after unresolved names (the case data encodes this, decide if it should be suppressed)
-* [ ] Class bases are not inherited (attributes/methods of the base classes are not visible)
+* [ ] Inheritance: the first base wins for every attribute (no real MRO), the self argument of an
+      inherited method stays typed as the base class
 * [ ] Decorator signatures are not checked; with does not check __exit__
 * [ ] Unannotated functions return the type of their first `return`: returns are not unified,
       missing returns on some paths are not detected
@@ -90,6 +91,8 @@ Tests / CI
 ----------
 * [ ] garbage_test relies on clearing the stack before collecting (conservative scan),
       it is sensitive to stack layout / compiler flags
+* [ ] Runs are not cancelled anymore: two master runs finishing together can race when they
+      publish the coverage history to gh-pages (one push fails, one point is lost)
 * [ ] Coverage evolution page: function coverage is NaN, parse_coverage.py does not record it
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes

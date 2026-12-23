@@ -923,6 +923,9 @@ struct ClassDef: public StmtNode {
         StmtNode* stmt   = nullptr;
         ExprNode* type   = nullptr;
 
+        // copied from a base class, a definition in the class replaces it
+        bool inherited = false;
+
         operator bool() { return name != StringRef(); }
 
         KIGNORE()
@@ -957,6 +960,17 @@ struct ClassDef: public StmtNode {
         return -1;
     }
 
+    // the attributes and methods of a base class the class does not define yet
+    // (bases are inherited in order: the first base wins, like python's MRO for simple cases)
+    void inherit(ClassDef const* base) {
+        for (Attr const& attr: base->attributes) {
+            if (get_attribute(attr.name) == -1) {
+                attributes.emplace_back(attr.name, int(attributes.size()), attr.stmt, attr.type);
+                attributes.back().inherited = true;
+            }
+        }
+    }
+
     bool insert_method(StringRef name, StmtNode* stmt = nullptr, ExprNode* type = nullptr) {
         int attrid = get_attribute(name);
 
@@ -966,6 +980,14 @@ struct ClassDef: public StmtNode {
         }
 
         Attr& v = attributes[attrid];
+
+        // overriding a method of a base class
+        if (v.inherited) {
+            v.stmt      = stmt;
+            v.type      = type;
+            v.inherited = false;
+            return false;
+        }
 
         if (!v.type && type) {
             v.type = type;
@@ -983,6 +1005,14 @@ struct ClassDef: public StmtNode {
         }
 
         Attr& v = attributes[attrid];
+
+        // redefining an attribute of a base class
+        if (v.inherited) {
+            v.stmt      = stmt;
+            v.type      = type != nullptr ? type : v.type;
+            v.inherited = false;
+            return false;
+        }
 
         if (v.type == nullptr && type != nullptr) {
             v.type = type;

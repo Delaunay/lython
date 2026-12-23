@@ -207,6 +207,14 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
                            FunctionDef**           ctor,
                            int                     depth);
 
+    // a value of type `actual` can be used where `expected` is: same type, subclass,
+    // or a function whose arguments are compatible
+    bool compatible(TypeExpr* expected, TypeExpr* actual, int depth = 0);
+
+    ClassDef* find_class(ExprNode* ref);
+
+    // `derived` is `base` or inherits from it
+    bool is_subclass(ClassDef* derived, ClassDef* base, int depth = 0);
     ClassDef* get_class(ExprNode* classref, int depth);
     TypeExpr* resolve_variable(ExprNode* node);
 

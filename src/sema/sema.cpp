@@ -54,7 +54,7 @@ bool SemanticAnalyser::typecheck(
                       int(rhs_t->kind));
     }
 
-    auto match = equal(lhs_t, rhs_t);
+    auto match = compatible(lhs_t, rhs_t);
 
     if (!match) {
         SEMA_ERROR(lhs, TypeError, lhs, lhs_t, rhs, rhs_t, loc);
@@ -845,6 +845,61 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
 #endif
 }
 
+// The class a name refers to, without reporting an error when it is not one
+ClassDef* SemanticAnalyser::find_class(ExprNode* ref) {
+    Name* name = cast<Name>(ref);
+    if (name == nullptr) {
+        return nullptr;
+    }
+    BindingEntry const* entry = bindings.find(name->id);
+    return entry != nullptr ? cast<ClassDef>(entry->value) : nullptr;
+}
+
+bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int depth) {
+    if (equal(expected, actual)) {
+        return true;
+    }
+    if (expected == nullptr || actual == nullptr || depth > 64) {
+        return false;
+    }
+
+    // an instance of a subclass can be used where its base class is expected
+    if (expected->kind == NodeKind::Name && actual->kind == NodeKind::Name) {
+        return is_subclass(find_class(actual), find_class(expected));
+    }
+
+    // calls: the arguments are checked one by one
+    Arrow* exp_arrow = cast<Arrow>(expected);
+    Arrow* act_arrow = cast<Arrow>(actual);
+    if (exp_arrow != nullptr && act_arrow != nullptr) {
+        if (exp_arrow->args.size() != act_arrow->args.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < exp_arrow->args.size(); i++) {
+            if (!compatible(exp_arrow->args[i], act_arrow->args[i], depth + 1)) {
+                return false;
+            }
+        }
+        return compatible(exp_arrow->returns, act_arrow->returns, depth + 1);
+    }
+    return false;
+}
+
+bool SemanticAnalyser::is_subclass(ClassDef* derived, ClassDef* base, int depth) {
+    if (derived == nullptr || base == nullptr || depth > 64) {
+        return false;
+    }
+    if (derived == base) {
+        return true;
+    }
+    for (ExprNode* expr: derived->bases) {
+        if (is_subclass(find_class(expr), base, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 ClassDef* SemanticAnalyser::get_class(ExprNode* classref, int depth) {
     auto* cls_name = cast<Name>(classref);
 
@@ -863,24 +918,17 @@ Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, in
     static StringRef __init_name("__init__");
     static StringRef __new_name("__new__");
 
-    // Find __new__ and __init__
+    // Find __new__ and __init__, they can be inherited
     FunctionDef* __new  = nullptr;
     FunctionDef* __init = nullptr;
 
-    for (StmtNode* stmt: cls->body) {
-        if (FunctionDef* def = cast<FunctionDef>(stmt)) {
-            if (def->name == __init_name) {
-                __init = def;
-            }
-            if (def->name == __new_name) {
-                __new = def;
-                break;
-            }
-        }
-
-        if (__new && __init) {
-            break;
-        }
+    int init_id = cls->get_attribute(__init_name);
+    if (init_id != -1) {
+        __init = cast<FunctionDef>(cls->attributes[init_id].stmt);
+    }
+    int new_id = cls->get_attribute(__new_name);
+    if (new_id != -1) {
+        __new = cast<FunctionDef>(cls->attributes[new_id].stmt);
     }
 
     kwdebug(semalog, "__init__ {} __new__ {}", (__init) != nullptr, __new != nullptr);
@@ -1179,7 +1227,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         kwdebug(semalog, "fun type: {}, {}", str(got), n->args.size());
         kwdebug(semalog, "fun type: {}", str(arrow));
 
-        typecheck(n, got, n->func, arrow, LOC);
+        // the arguments can be subclasses of the expected types
+        if (!compatible(arrow, got)) {
+            SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
+        }
     }
 
     if (arrow != nullptr) {
@@ -2007,9 +2058,16 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     int   id      = bindings.add(n->name, n, Type_t());
     Name* class_t = make_ref(n, str(n->name), Type_t());
 
-    // TODO: go through bases and add their elements
+    // the attributes and methods of the bases are visible from the class
     for (auto* base: n->bases) {
-        exec(base, depth);
+        // an undefined base was already reported
+        TypeExpr* base_t = exec(base, depth);
+        if (base_t == nullptr) {
+            continue;
+        }
+        if (ClassDef* base_cls = get_class(base, depth)) {
+            n->inherit(base_cls);
+        }
     }
 
     //
@@ -2057,6 +2115,9 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
                 fun_t->set_arg_type(0, class_t);
             }
         }
+
+        // the method type is known now (it was not when the attributes were recorded)
+        n->insert_method(fun->name, fun, fun_t);
     }
 
     // ----
