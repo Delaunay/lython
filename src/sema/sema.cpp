@@ -2433,11 +2433,11 @@ TypeExpr* SemanticAnalyser::continuestmt(Continue* n, int depth) {
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::match(Match* n, int depth) {
-    exec(n->subject, depth);
+    TypeExpr* subject_t = exec(n->subject, depth);
 
     Array<TypeExpr*> types;
     for (auto& b: n->cases) {
-        exec(b.pattern, depth + 1);
+        exec_pattern(b.pattern, subject_t, depth + 1);
         exec<TypeExpr*>(b.guard, depth + 1);
         types = exec<TypeExpr*>(b.body, depth + 1);
     }
@@ -2454,46 +2454,166 @@ TypeExpr* SemanticAnalyser::matchvalue(MatchValue* n, int depth) {
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::matchsingleton(MatchSingleton* n, int depth) { return nullptr; }
+
+// [a, *rest, b]: the sub-patterns match the elements of the subject
 TypeExpr* SemanticAnalyser::matchsequence(MatchSequence* n, int depth) {
+    TypeExpr*  subject = match_subject();
+    TupleType* tuple   = cast<TupleType>(subject);
+
+    bool has_star = false;
     for (auto* elt: n->patterns) {
-        exec(elt, depth);
+        has_star = has_star || elt->kind == NodeKind::MatchStar;
+    }
+
+    for (int i = 0; i < int(n->patterns.size()); i++) {
+        Pattern*  elt   = n->patterns[i];
+        TypeExpr* elt_t = element_type(subject);
+
+        // (a, b) matched against tuple[i32, str]: each element has its own type
+        if (tuple != nullptr && !has_star && n->patterns.size() == tuple->types.size()) {
+            elt_t = tuple->types[i];
+        }
+        exec_pattern(elt, elt_t, depth);
     }
     return nullptr;
 }
+
+// {"k": v, **rest}: the sub-patterns match the values, rest is a dict like the subject
 TypeExpr* SemanticAnalyser::matchmapping(MatchMapping* n, int depth) {
+    TypeExpr* subject = match_subject();
+    DictType* dict    = cast<DictType>(subject);
+
+    for (auto* key: n->keys) {
+        exec(key, depth);
+    }
     for (auto* pat: n->patterns) {
-        exec(pat, depth);
+        exec_pattern(pat, dict != nullptr ? dict->value : nullptr, depth);
+    }
+    if (n->rest.has_value()) {
+        bindings.add(n->rest.value(), n, dict);
     }
     return nullptr;
 }
+
+// The names of the attributes matched by the positional sub-patterns of a class pattern,
+// returns false when the class does not define a constant __match_args__
+static bool match_args(ClassDef* cls, Array<StringRef>& names) {
+    int attrid = cls->get_attribute(StringRef("__match_args__"));
+    if (attrid == -1) {
+        names.clear();
+        return true;  // no __match_args__: no positional sub-patterns
+    }
+
+    ExprNode* value = nullptr;
+    StmtNode* stmt  = cls->attributes[attrid].stmt;
+    if (Assign* assign = cast<Assign>(stmt)) {
+        value = assign->value;
+    } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
+        value = ann->value.fold(nullptr);
+    }
+
+    TupleExpr* tuple = cast<TupleExpr>(value);
+    if (tuple == nullptr) {
+        return false;
+    }
+    for (ExprNode* elt: tuple->elts) {
+        Constant* cst = cast<Constant>(elt);
+        if (cst == nullptr || !cst->value.is_type<String>()) {
+            return false;
+        }
+        names.push_back(StringRef(cst->value.as<String>()));
+    }
+    return true;
+}
+
+// Point(x, y=0): the class must be a class, the sub-patterns match its attributes
 TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
-    exec(n->cls, depth);
-    for (auto* pat: n->patterns) {
-        exec(pat, depth);
+    TypeExpr* cls_t = exec(n->cls, depth);
+    ClassDef* cls   = nullptr;
+
+    if (cls_t != nullptr) {
+        if (!equal(cls_t, Type_t())) {
+            SEMA_ERROR(n, TypeError, "TypeError: called match pattern must be a class");
+        } else {
+            cls = find_class(n->cls);
+        }
     }
-    for (auto* pat: n->kwd_patterns) {
-        exec(pat, depth);
+
+    // type of the attribute `name` of the class
+    auto attr_type = [&](StringRef name) -> TypeExpr* {
+        if (cls == nullptr) {
+            return nullptr;
+        }
+        int attrid = cls->get_attribute(name);
+        if (attrid == -1) {
+            return nullptr;
+        }
+        ExprNode* type = cls->attributes[attrid].type;
+        return type != nullptr && type->kind != NodeKind::Arrow ? type : nullptr;
+    };
+
+    Array<StringRef> names;
+    bool             known = cls != nullptr && match_args(cls, names);
+
+    if (known && n->patterns.size() > names.size()) {
+        SEMA_ERROR(n,
+                   TypeError,
+                   fmt::format("TypeError: {}() accepts {} positional sub-pattern{} ({} given)",
+                               str(cls->name),
+                               names.size(),
+                               names.size() == 1 ? "" : "s",
+                               n->patterns.size()));
+    }
+
+    for (int i = 0; i < int(n->patterns.size()); i++) {
+        TypeExpr* type = known && i < int(names.size()) ? attr_type(names[i]) : nullptr;
+        exec_pattern(n->patterns[i], type, depth);
+    }
+    for (int i = 0; i < int(n->kwd_patterns.size()); i++) {
+        TypeExpr* type = i < int(n->kwd_attrs.size()) ? attr_type(n->kwd_attrs[i]) : nullptr;
+        exec_pattern(n->kwd_patterns[i], type, depth);
     }
     return nullptr;
 }
+
+// *rest captures a list of the elements
 TypeExpr* SemanticAnalyser::matchstar(MatchStar* n, int depth) {
-    // TODO: need to get the type from the target
     if (n->name.has_value()) {
-        bindings.add(n->name.value(), n, nullptr);
+        TypeExpr* elt_t = match_subject();
+        ArrayType* rest = nullptr;
+        if (elt_t != nullptr) {
+            rest        = n->new_object<ArrayType>();
+            rest->value = elt_t;
+        }
+        bindings.add(n->name.value(), n, rest);
     }
     return nullptr;
 }
+
+// `case x`, `case Point() as p`: the name has the type of the subject,
+// narrowed to the class of a class pattern
 TypeExpr* SemanticAnalyser::matchas(MatchAs* n, int depth) {
-    // TODO: need to get the type from the target
-    if (n->name.has_value()) {
-        bindings.add(n->name.value(), n, nullptr);
+    TypeExpr* type = match_subject();
+
+    if (n->pattern.has_value()) {
+        Pattern* pattern = n->pattern.value();
+        exec_pattern(pattern, type, depth);
+
+        if (MatchClass* cls = cast<MatchClass>(pattern)) {
+            if (find_class(cls->cls) != nullptr) {
+                type = make_ref(n, str(cast<Name>(cls->cls)->id), Type_t());
+            }
+        }
     }
-    exec<TypeExpr*>(n->pattern, depth);
+
+    if (n->name.has_value()) {
+        bindings.add(n->name.value(), n, type);
+    }
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::matchor(MatchOr* n, int depth) {
     for (auto* pat: n->patterns) {
-        exec(pat, depth);
+        exec_pattern(pat, match_subject(), depth);
     }
     return nullptr;
 }

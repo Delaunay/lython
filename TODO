@@ -9,6 +9,7 @@ Printer
 -------
 * [ ] No blank lines are printed after a class whose body ends with an assignment
       (`class A:\n    x = 1\ndef h(): ...`)
+* [ ] Sequence patterns are always printed with brackets: `case (a, b):` is printed `case [a, b]:`
 * [ ] A docstring with an inline comment is printed with 3 spaces before the `#`
 
 Sema
@@ -48,7 +49,8 @@ as well as the container and their methods.
       missing returns on some paths are not detected
 * [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array
 * [ ] Rebinding a name with a different type is not reported
-* [ ] match: MatchAs/MatchStar bind names without a type, class patterns are not checked
+* [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
+      mapping patterns on a class subject are not checked
 * [ ] Format specs are parsed but not validated against the value type (formattedvalue returns no type)
 * [ ] No forward pass: a function used before its definition at module level is a NameError
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation

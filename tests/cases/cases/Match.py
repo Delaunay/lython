@@ -99,3 +99,51 @@ def fun(dct):
 # >> call
 fun()# <<
 
+
+
+# > 
+# >> code
+class Point:
+    __match_args__ = "x", "y"
+    def __init__(self, x: i32, y: f64):
+        self.x = x
+        self.y = y
+
+class NoArgs:
+    v: str = "a"
+
+def f(p: Point, items: list[i32], t: tuple[i32, str], d: dict[str, f64]) -> f64:
+    match p:
+        case Point(a, b) as q:
+            r: f64 = b + q.y
+            s: i32 = a
+        case Point(x=c, y=e):
+            r2: i32 = c
+    match items:
+        case [first, *rest]:
+            u: i32 = first
+            w: list[i32] = rest
+    match t:
+        case [n, m]:
+            k: str = m
+    match d:
+        case {"k": val, **others}:
+            z: f64 = val
+            o: dict[str, f64] = others
+    match p:
+        case NoArgs(v):
+            pass
+        case Point(1, 2, 3):
+            pass
+        case p(x):
+            pass
+    match items:
+        case [bad]:
+            bb: str = bad
+    return 1.0
+# <<
+
+# >> error:: TypeError: NoArgs() accepts 0 positional sub-patterns (1 given)
+# >> error:: TypeError: Point() accepts 2 positional sub-patterns (3 given)
+# >> error:: TypeError: called match pattern must be a class
+# >> error:: TypeError: expression `bb` of type `str` is not compatible with expression `bad` of type `i32`

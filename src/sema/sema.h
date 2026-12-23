@@ -99,6 +99,18 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool     forwardpass = false;
     Array<std::unique_ptr<SemaException>> errors;
     Array<StmtNode*>                      nested;
+
+    // type of the value matched by the pattern being analysed (nullptr when unknown)
+    Array<TypeExpr*> match_subjects;
+
+    TypeExpr* match_subject() const {
+        return match_subjects.empty() ? nullptr : match_subjects[match_subjects.size() - 1];
+    }
+    void exec_pattern(Pattern* pattern, TypeExpr* subject, int depth) {
+        match_subjects.push_back(subject);
+        exec(pattern, depth);
+        match_subjects.pop_back();
+    }
     Array<String>                         namespaces;
     Dict<StringRef, bool>                 flags;
     ImportLib*                            importsys = nullptr;
