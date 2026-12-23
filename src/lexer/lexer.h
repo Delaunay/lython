@@ -82,6 +82,11 @@ class AbstractLexer {
     virtual int get_mode() const  { return 0; }
     virtual void set_mode(int mode) {}
 
+    // number of open brackets, newlines are ignored inside them (implicit line joining).
+    // The replacement fields of f-strings f"{\n x}" count as a bracket
+    virtual int32 nesting() const { return 0; }
+    virtual void  set_nesting(int32 n) {}
+
     // record the source characters read by the lexer (f"{x = }")
     virtual void   start_capture() {}
     virtual String stop_capture() { return String(); }
@@ -166,6 +171,9 @@ class Lexer: public AbstractLexer {
 
     int get_mode() const override final;
     void set_mode(int mode) override final;
+
+    int32 nesting() const override final { return _nesting; }
+    void  set_nesting(int32 n) override final { _nesting = n; }
     Token const& format_tokenizer() ;
     Token const& next_token() override;
     Token const& peek_token() override final {

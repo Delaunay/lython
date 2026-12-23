@@ -3504,8 +3504,12 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
     expr->format_spec    = nullptr;  // not initialized by the node
     start_code_loc(expr, token());
 
+    // newlines are allowed inside the replacement field f"{\n x \n}"
+    int32 nesting = _lex.nesting();
+
     {
         SetLexerMode _(_lex, LexerMode::Default);
+        _lex.set_nesting(nesting + 1);
 
         // record the text of the expression for f"{x = }"
         _lex.start_capture();
@@ -3556,6 +3560,9 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
         next_token();  // eat ':' so we get next character
         expr->format_spec = parse_format_spec(expr, depth);
     }
+
+    // the closing `}` was read in character mode (format spec) or decremented the nesting
+    _lex.set_nesting(nesting);
 
     end_code_loc(expr, token());
     expect_token('}', true, expr, LOC);

@@ -129,6 +129,10 @@ int Lexer::get_mode() const {
 
 void Lexer::set_mode(int mode) {
     _fmtstr = mode > 0;
+    if (_fmtstr) {
+        // the parser reads the f-string itself
+        _string_prefix.clear();
+    }
 }
 
 Token const& Lexer::format_tokenizer() {
@@ -386,8 +390,9 @@ Token const& Lexer::next_token() {
                 fmt        = fmt || lower == 'f';
                 prefix.push_back(lower);
             }
-            // f-strings are read by the parser one character at a time
-            _string_prefix = fmt ? String() : prefix;
+            // f-strings are read by the parser one character at a time (it switches to
+            // the character mode), the lexer alone reads them as a single string token
+            _string_prefix = prefix;
             return make_token(tok_formatstr, identifier);
         }
 
@@ -446,6 +451,8 @@ Token const& Lexer::next_token() {
         String    prefix = _string_prefix;
         bool      raw    = prefix.find('r') != String::npos;
         bool      bytes  = prefix.find('b') != String::npos;
+        bool      fstr   = prefix.find('f') != String::npos;
+        int       fields = 0;  // f-string: number of open replacement fields `{`
         String    body;
         TokenType tok    = tok_string;
         _string_prefix.clear();
@@ -473,7 +480,8 @@ Token const& Lexer::next_token() {
 
         bool triple = tok == tok_docstring;
         while (true) {
-            if (c == EOF || (c == '\n' && !triple)) {
+            // f"{\n x}": newlines are allowed inside the replacement fields
+            if (c == EOF || (c == '\n' && !triple && fields == 0)) {
                 return literal(tok_incorrect,
                                triple ? "unterminated triple-quoted string literal"
                                       : "unterminated string literal",
@@ -488,6 +496,45 @@ Token const& Lexer::next_token() {
                 }
                 body.push_back(c);
                 c = nextc();
+                continue;
+            }
+
+            if (fstr && c == '{') {
+                body.push_back(c);
+                c = nextc();
+                if (c == '{' && fields == 0) {
+                    body.push_back(c);  // `{{` escape
+                    c = nextc();
+                } else {
+                    fields += 1;
+                }
+                continue;
+            }
+
+            if (fstr && c == '}' && fields > 0) {
+                fields -= 1;
+                body.push_back(c);
+                c = nextc();
+                continue;
+            }
+
+            // f"{d["k"]}": a string inside a replacement field, it can reuse the quote
+            if (fields > 0 && (c == '"' || c == '\'')) {
+                char inner = c;
+                body.push_back(c);
+                c = nextc();
+                while (c != inner && c != EOF && c != '\n') {
+                    if (c == '\\') {
+                        body.push_back(c);
+                        c = nextc();
+                    }
+                    body.push_back(c);
+                    c = nextc();
+                }
+                if (c == inner) {
+                    body.push_back(c);
+                    c = nextc();
+                }
                 continue;
             }
 
@@ -533,7 +580,8 @@ Token const& Lexer::next_token() {
             return literal(tok, value, source);
         }
 
-        if (raw) {
+        // the parser decodes the literal parts of f-strings
+        if (raw || fstr) {
             return literal(tok, body, source);
         }
 
