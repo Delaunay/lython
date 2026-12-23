@@ -95,6 +95,47 @@ TEST_CASE("Parser_ImplicitConcat") {
     REQUIRE(parse_fails("match a:\n    case \"a\" f\"b\":\n        pass\n"));
 }
 
+// Any string literal starting a body is its docstring (not bytes, not f-strings)
+TEST_CASE("Parser_Docstring") {
+    auto check = [](String const& code, bool is_doc, String const& value, std::size_t body) {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        REQUIRE(mod.body.size() == 1);
+
+        Optional<Docstring>* doc   = nullptr;
+        Array<StmtNode*>*    stmts = nullptr;
+        if (FunctionDef* fun = cast<FunctionDef>(mod.body[0])) {
+            doc   = &fun->docstring;
+            stmts = &fun->body;
+        } else if (ClassDef* cls = cast<ClassDef>(mod.body[0])) {
+            doc   = &cls->docstring;
+            stmts = &cls->body;
+        }
+        REQUIRE(doc != nullptr);
+        REQUIRE(doc->has_value() == is_doc);
+        if (is_doc) {
+            REQUIRE(doc->value().docstring == value);
+        }
+        REQUIRE(stmts->size() == body);
+
+        // printed back as written
+        REQUIRE(strip(str(&mod)) == strip(code));
+    };
+
+    check("def f():\n    \"\"\"doc\"\"\"\n", true, "doc", 0);
+    check("def f():\n    r\"\"\"a\\d\"\"\"\n    return 1\n", true, "a\\d", 1);
+    check("def f():\n    'single'\n    return 1\n", true, "single", 1);
+    check("def f():\n    \"a\" \"b\"\n    return 1\n", true, "ab", 1);
+    check("def f():\n    b\"x\"\n    return 1\n", false, "", 2);
+    check("def f():\n    f\"x\"\n    return 1\n", false, "", 2);
+    check("class A:\n    \"\"\"doc\"\"\"\n", true, "doc", 0);
+    check("class A:\n    R'doc'\n    x = 1\n", true, "doc", 1);
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

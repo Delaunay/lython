@@ -258,6 +258,30 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
     return nullptr;
 }
 
+// The docstring is the first statement of the body when it is a string literal:
+// """doc""", 'doc', r"doc", "a" "b" (not bytes, not f-strings).
+// It is removed from the body, the body can be left empty
+Optional<Docstring> Parser::extract_docstring(Array<StmtNode*>& body) {
+    if (body.empty()) {
+        return Optional<Docstring>();
+    }
+
+    Expr* stmt = cast<Expr>(body[0]);
+    if (stmt == nullptr) {
+        return Optional<Docstring>();
+    }
+
+    Constant* cst = cast<Constant>(stmt->value);
+    if (cst == nullptr || !cst->value.is_type<String>()) {
+        return Optional<Docstring>();
+    }
+
+    Docstring doc(cst->value.as<String>(), stmt->comment);
+    doc.source = cst->source;
+    body.erase(body.begin());
+    return doc;
+}
+
 Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
     TRACE_START();
 
@@ -339,22 +363,8 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
     expect_comment_or_newline(stmt, depth, LOC);
     expect_token(tok_indent, true, stmt, LOC);
 
-    if (token().type() == tok_docstring) {
-        Comment* comment   = nullptr;
-        String   docstring = token().identifier();
-        String   source    = token().source();
-
-        next_token();
-        if (token().type() == tok_comment) {
-            comment = parse_comment(parent, depth + 1);
-        }
-
-        stmt->docstring        = Docstring(docstring, comment);
-        stmt->docstring.value().source = source;
-        expect_newline(stmt, LOC);
-    }
-
-    auto last = parse_body(stmt, stmt->body, depth + 1);
+    auto last      = parse_body(stmt, stmt->body, depth + 1);
+    stmt->docstring = extract_docstring(stmt->body);
     end_code_loc(stmt, last);
     async_mode.pop_back();
 
@@ -382,22 +392,8 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
     expect_comment_or_newline(stmt, depth, LOC);
     expect_token(tok_indent, true, stmt, LOC);
 
-    if (token().type() == tok_docstring) {
-        Comment* comment   = nullptr;
-        String   docstring = token().identifier();
-        String   source    = token().source();
-        next_token();
-
-        if (token().type() == tok_comment) {
-            comment = parse_comment(parent, depth + 1);
-        }
-
-        stmt->docstring        = Docstring(docstring, comment);
-        stmt->docstring.value().source = source;
-        expect_newline(stmt, LOC);
-    }
-
-    auto last = parse_body(stmt, stmt->body, depth + 1);
+    auto last      = parse_body(stmt, stmt->body, depth + 1);
+    stmt->docstring = extract_docstring(stmt->body);
 
     for (auto child: stmt->body) {
         // this checks we do not have expression inside the body of a class

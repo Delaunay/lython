@@ -1,7 +1,6 @@
 
 Lexer / Parser
 --------------
-* [ ] Raw / prefixed docstrings (r"""...""") are parsed as an expression statement, not a docstring
 * [ ] Error underlines count bytes, not characters: non ASCII text before the error shifts the `^`
 * [ ] A newline inside a replacement field of a triple quoted f-string (f"""{\n x}""") is a newline token
 * [ ] f"{x=:=^10}": a format spec starting with `=` after a self documenting `=` is lexed as `:=`
@@ -9,6 +8,12 @@ Lexer / Parser
       INDENT token (lexer_test fails on `def f():\n    # c\n    x = 1`)
 * [ ] Error messages built from printed keys keep the source quotes:
       `duplicate key ("a")` where CPython says `duplicate key ('a')`
+
+Printer
+-------
+* [ ] No blank lines are printed after a class whose body ends with an assignment
+      (`class A:\n    x = 1\ndef h(): ...`)
+* [ ] A docstring with an inline comment is printed with 3 spaces before the `#`
 
 Sema
 ----

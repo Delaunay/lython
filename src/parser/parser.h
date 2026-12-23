@@ -176,6 +176,8 @@ class Parser {
 
     ExprNode*  parse_special_string(Node* parent, int depth);
     ExprNode*  parse_strings(Node* parent, int depth);
+
+    Optional<Docstring> extract_docstring(Array<StmtNode*>& body);
     ExprNode*  parse_string_atom(Node* parent, int depth);
     ExprNode*  parse_joined_string(Node* parent, int depth);
     ExprNode*  parse_formatted_value_string(Node* parent, int depth);
