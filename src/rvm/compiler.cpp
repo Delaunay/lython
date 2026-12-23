@@ -715,7 +715,8 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
     Proto* proto = fs->proto;
     int    next  = 0;
 
-    auto reserve = [&](std::string const& name) {
+    // named variables are recorded in regnames (error messages, locals())
+    auto reserve = [&](std::string const& name, bool named = true) {
         if (fs->locals.count(name)) {
             return;
         }
@@ -723,7 +724,9 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
         if (int(proto->regnames.size()) <= next) {
             proto->regnames.resize(std::size_t(next) + 1);
         }
-        proto->regnames[std::size_t(next)] = name;
+        if (named) {
+            proto->regnames[std::size_t(next)] = name;
+        }
         next += 1;
     };
 
@@ -753,7 +756,7 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
         }
         // captured temporaries need a dedicated register
         if (temp && captured.count(name)) {
-            reserve(name);
+            reserve(name, false);
         }
     }
 

@@ -1243,6 +1243,52 @@ static TValue fn_len(VM& vm, TValue, CallArgs const& args) {
     return TValue::integer(vm.len(a[0]));
 }
 
+// The frame of the python function calling a builtin
+static Frame* calling_frame(VM& vm) {
+    return vm.frames.empty() ? nullptr : vm.frames.back();
+}
+
+// globals(): the global namespace of the calling code (the dict itself, writes are visible)
+static TValue fn_globals(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "globals");
+    a.count(0, 0);
+    Frame* frame = calling_frame(vm);
+    if (frame == nullptr || frame->globals == nullptr) {
+        return TValue::object(vm.new_dict());
+    }
+    return TValue::object(frame->globals);
+}
+
+// locals(): the namespace at module and class level, a snapshot of the named
+// registers inside a function
+static TValue fn_locals(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "locals");
+    a.count(0, 0);
+    Frame* frame = calling_frame(vm);
+    if (frame == nullptr) {
+        return TValue::object(vm.new_dict());
+    }
+    if (frame->ns != nullptr) {
+        return TValue::object(frame->ns);
+    }
+    if (frame->proto != nullptr && frame->proto->is_module && frame->globals != nullptr) {
+        return TValue::object(frame->globals);
+    }
+
+    Dict* out = vm.new_dict();
+    if (frame->proto != nullptr) {
+        std::vector<std::string> const& names = frame->proto->regnames;
+        for (std::size_t i = 0; i < names.size() && i < frame->regs.size(); i++) {
+            TValue const& value = frame->regs[i];
+            if (names[i].empty() || value.is_undef()) {
+                continue;
+            }
+            out->table.set(vm.str(names[i]), value);
+        }
+    }
+    return TValue::object(out);
+}
+
 static TValue fn_repr(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "repr");
     a.count(1, 1);
@@ -3253,6 +3299,8 @@ void VM::init_builtins() {
     // Functions
     def("print", fn_print);
     def("len", fn_len);
+    def("globals", fn_globals);
+    def("locals", fn_locals);
     def("repr", fn_repr);
     def("ascii", fn_ascii);
     def("isinstance", fn_isinstance);
