@@ -1,5 +1,4 @@
-
-
+# version=2
 # > 
 # >> code
 class P:
