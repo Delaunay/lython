@@ -345,6 +345,9 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
         stmt = parent->new_object<AsyncFunctionDef>();
     }
 
+    // popped even when a SyntaxError is thrown
+    PopGuard<Array<FunctionDef*>, FunctionDef*> current_function(function_stack, stmt);
+
     start_code_loc(stmt, start);
     next_token();
 
@@ -1941,6 +1944,11 @@ ExprNode* Parser::parse_yield(Node* parent, int depth) {
         return parse_yield_from(parent, depth);
     }
 
+    // the function is a generator, sema needs to know it before analysing its body
+    if (!function_stack.empty()) {
+        function_stack.back()->generator = true;
+    }
+
     auto expr = parent->new_object<Yield>();
     start_code_loc(expr, token());
     next_token();
@@ -1961,6 +1969,10 @@ ExprNode* Parser::parse_yield(Node* parent, int depth) {
 
 ExprNode* Parser::parse_yield_from(Node* parent, int depth) {
     TRACE_START();
+
+    if (!function_stack.empty()) {
+        function_stack.back()->generator = true;
+    }
 
     auto expr = parent->new_object<YieldFrom>();
     start_code_loc(expr, token());

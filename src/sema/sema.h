@@ -267,6 +267,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     };
     Array<ScopeDeclarations> scope_declarations;
 
+    // functions whose body is analysed at the end of the module
+    bool                defer_bodies = false;
+    Array<FunctionDef*> deferred_bodies;
+    void                deferred_functiondefs(int depth);
+    void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
+
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
 

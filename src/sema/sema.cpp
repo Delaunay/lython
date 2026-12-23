@@ -2032,6 +2032,93 @@ static bool trivial_body(Array<StmtNode*> const& body) {
     return true;
 }
 
+// Analyse the body of a function, its arguments are bound
+void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth) {
+    // Infer return type from the body
+    PopGuard ctx(semactx, SemaContext());
+    PopGuard returns(return_types, Array<TypeExpr*>());
+    PopGuard funtypes(function_types, fun_type);
+    PopGuard loops(loop_depth, 0);
+
+    exec_body(n->body, depth);
+
+    // The end of the body is reachable: the function can return None
+    bool falls_through = !get_context().yield && n->native == nullptr &&
+                         !always_terminates(n->body);
+
+    // The return statements are checked against the annotation as they are found
+    if (return_t != nullptr) {
+        if (falls_through && !trivial_body(n->body) && !equal(return_t, None_t()) &&
+            !n->body.empty()) {
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmt::format("TypeError: missing return statement in {} "
+                                   "(declared to return `{}`)",
+                                   str(n->name),
+                                   str(return_t)));
+        }
+    }
+
+    // without annotation the returns must agree on a type (there are no union types)
+    if (return_t == nullptr) {
+        Array<TypeExpr*> returned = return_types[return_types.size() - 1];
+        if (falls_through && returned.size() > 0) {
+            returned.push_back(None_t());
+        }
+
+        TypeExpr* unified = nullptr;
+        for (TypeExpr* type: returned) {
+            if (type == nullptr) {
+                continue;
+            }
+            if (unified == nullptr || compatible(type, unified)) {
+                // the first type, or a base class of the types so far
+                unified = type;
+            } else if (!compatible(unified, type)) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmt::format("TypeError: inconsistent return types in {}: `{}` and `{}`",
+                                       str(n->name),
+                                       str(unified),
+                                       str(type)));
+                break;
+            }
+        }
+
+        if (returned.size() > 0) {
+            fun_type->returns = unified;
+        } else if (!get_context().yield) {
+            fun_type->returns = None_t();
+        }
+    }
+
+    n->type      = fun_type;
+    n->generator = get_context().yield;
+}
+
+// The bodies deferred to the end of the module (see functiondef)
+void SemanticAnalyser::deferred_functiondefs(int depth) {
+    Array<FunctionDef*> pending = deferred_bodies;
+    deferred_bodies.clear();
+
+    for (FunctionDef* n: pending) {
+        Arrow* fun_type = cast<Arrow>(n->type);
+
+        PopGuard _(namespaces, str(n->name));
+        PopGuard nested_stmt(nested, (StmtNode*)n);
+        Scope    scope(bindings);
+        PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fdecl(scope_declarations, ScopeDeclarations());
+
+        // the arguments with the types of the signature
+        for (int i = 0; i < int(fun_type->names.size()) && i < fun_type->arg_count(); i++) {
+            bindings.add(fun_type->names[i], nullptr, fun_type->args[i]);
+        }
+
+        functiondef_body(n, fun_type, fun_type->returns, depth);
+    }
+}
+
 TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     if (n->native != nullptr) {
         bindings.add(n->name, n, n->type);
@@ -2087,66 +2174,14 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         // Update the function type at the very end
         bindings.set_type(funname, fun_type);
 
-        // Infer return type from the body
-        PopGuard ctx(semactx, SemaContext());
-        PopGuard returns(return_types, Array<TypeExpr*>());
-        PopGuard funtypes(function_types, fun_type);
-        PopGuard loops(loop_depth, 0);
-
-        exec_body(n->body, depth);
-
-        // The end of the body is reachable: the function can return None
-        bool falls_through = !get_context().yield && n->native == nullptr &&
-                             !always_terminates(n->body);
-
-        // The return statements are checked against the annotation as they are found
-        if (return_t != nullptr) {
-            if (falls_through && !trivial_body(n->body) && !equal(return_t, None_t()) &&
-                !n->body.empty()) {
-                SEMA_ERROR(n,
-                           TypeError,
-                           fmt::format("TypeError: missing return statement in {} "
-                                       "(declared to return `{}`)",
-                                       str(n->name),
-                                       str(return_t)));
-            }
+        // Module level functions with a return annotation: the body is analysed at the end
+        // of the module so it can use the functions and classes defined after it
+        if (defer_bodies && lst == nullptr && function_scopes.size() == 1 && return_t != nullptr) {
+            n->type = fun_type;
+            deferred_bodies.push_back(n);
+        } else {
+            functiondef_body(n, fun_type, return_t, depth);
         }
-
-        // without annotation the returns must agree on a type (there are no union types)
-        if (return_t == nullptr) {
-            Array<TypeExpr*> returned = return_types[return_types.size() - 1];
-            if (falls_through && returned.size() > 0) {
-                returned.push_back(None_t());
-            }
-
-            TypeExpr* unified = nullptr;
-            for (TypeExpr* type: returned) {
-                if (type == nullptr) {
-                    continue;
-                }
-                if (unified == nullptr || compatible(type, unified)) {
-                    // the first type, or a base class of the types so far
-                    unified = type;
-                } else if (!compatible(unified, type)) {
-                    SEMA_ERROR(n,
-                               TypeError,
-                               fmt::format("TypeError: inconsistent return types in {}: `{}` and `{}`",
-                                           str(n->name),
-                                           str(unified),
-                                           str(type)));
-                    break;
-                }
-            }
-
-            if (returned.size() > 0) {
-                fun_type->returns = unified;
-            } else if (!get_context().yield) {
-                fun_type->returns = None_t();
-            }
-        }
-
-        n->type      = fun_type;
-        n->generator = get_context().yield;
     }
 
     // Decorators are evaluated in the enclosing scope, they cannot see the arguments
@@ -2890,6 +2925,9 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     // inser the module entry up top
     exec(entry, depth);
 
+    bool old_defer = defer_bodies;
+    defer_bodies   = true;
+
     for (auto* stmt: stmt->body) {
         if (in(stmt->kind, NodeKind::ClassDef, NodeKind::FunctionDef)) {
             // Sema only for definition, as they do not need to be evaluated
@@ -2903,6 +2941,42 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         }
     }
     stmt->__init__ = entry;
+
+    // every module level name is known now
+    std::size_t error_count = errors.size();
+    deferred_functiondefs(depth);
+    defer_bodies = old_defer;
+
+    // report the errors of the deferred bodies in source order
+    if (errors.size() > error_count) {
+        auto line_of = [](SemaException const* err) {
+            if (err->stmt != nullptr && err->stmt->lineno > 0) {
+                return err->stmt->lineno;
+            }
+            if (err->expr != nullptr && err->expr->lineno > 0) {
+                return err->expr->lineno;
+            }
+            return -1;
+        };
+
+        // errors without a location stay after the error before them
+        Array<std::pair<int, std::size_t>> keys;
+        int                                last = 0;
+        for (std::size_t i = 0; i < errors.size(); i++) {
+            int line = line_of(errors[i].get());
+            last     = line > 0 ? line : last;
+            keys.push_back({last, i});
+        }
+        std::stable_sort(keys.begin(), keys.end(), [](auto const& a, auto const& b) {
+            return a.first < b.first;
+        });
+
+        Array<std::unique_ptr<SemaException>> sorted;
+        for (auto const& key: keys) {
+            sorted.push_back(std::move(errors[key.second]));
+        }
+        errors = std::move(sorted);
+    }
 
     return nullptr;
 };

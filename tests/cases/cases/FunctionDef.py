@@ -109,3 +109,29 @@ a: None = f(1)
 # <<
 
 # >> error:: TypeError: expression `1` of type `i32` is not compatible with type `None`
+
+
+# > 
+# >> code
+def first() -> i32:
+    return second() + Later().v + gen_sum()
+def second() -> i32:
+    return "s"
+x = third()
+def third() -> i32:
+    return 1
+class Later:
+    def __init__(self):
+        self.v = 2
+def gen() -> i32:
+    yield 1
+def gen_sum() -> i32:
+    total = 0
+    for v in gen():
+        total += v
+    return total
+# <<
+
+# >> error:: TypeError: expression `"s"` of type `str` is not compatible with type `i32`
+# >> error:: NameError: name 'third' is not defined
+# >> error:: third is not callable

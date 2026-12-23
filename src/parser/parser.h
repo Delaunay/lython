@@ -347,6 +347,7 @@ class Parser {
     bool                  with_extension = true;
     Array<ExprContext>    _context;
     Array<bool>           async_mode;
+    Array<FunctionDef*>   function_stack;  // functions being parsed, a yield makes them generators
     Array<ParsingContext> parsing_context;
     AbstractLexer&        _lex;
 

@@ -52,7 +52,9 @@ as well as the container and their methods.
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Format specs are parsed but not validated against the value type (formattedvalue returns no type)
-* [ ] No forward pass: a function used before its definition at module level is a NameError
+* [ ] Forward references: only the bodies of module level functions with a return annotation
+      are analysed at the end of the module; unannotated functions (their return type is
+      inferred from the body) and methods still cannot use a name defined after them
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `is` / `in` / user comparisons can now pass sema with no native_operator set:
       VM and codegen must handle a null native operator for those
