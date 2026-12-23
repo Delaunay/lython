@@ -299,6 +299,10 @@ ReturnType Printer::import(Import const* self, int depth, std::ostream& out, int
 
 ReturnType Printer::importfrom(ImportFrom const* self, int depth, std::ostream& out, int level) {
     out << "from ";
+    // relative imports: from . import x, from ..pkg import y
+    if (self->level.has_value()) {
+        out << String(std::size_t(std::max(self->level.value(), 0)), '.');
+    }
     if (self->module.has_value()) {
         out << self->module.value();
     }

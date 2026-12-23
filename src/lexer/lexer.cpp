@@ -436,6 +436,37 @@ Token const& Lexer::next_token() {
                     return make_token(conf.type, op);
                 }
             }
+
+            // the walk stopped on a prefix that is not an operator (`..` of `...` in
+            // `from ..pkg import x`): split what was read into the longest operators
+            Array<Token> parts;
+            std::size_t  i = 0;
+            while (i < op.size()) {
+                std::size_t len = op.size() - i;
+                for (; len > 0; len--) {
+                    if (default_precedence().count(op.substr(i, len)) > 0) {
+                        break;
+                    }
+                }
+                if (len == 0) {
+                    break;
+                }
+                String          piece = op.substr(i, len);
+                OpConfig const& conf  = default_precedence().at(piece);
+                i += len;
+
+                Token tok(conf.type, line(), col() - int32(op.size() - i));
+                tok.identifier() = piece;
+                parts.push_back(tok);
+            }
+            if (i == op.size() && !parts.empty()) {
+                // _buffer is a stack: the next token is at the back
+                for (std::size_t k = parts.size() - 1; k > 0; k--) {
+                    _buffer.push_back(parts[k]);
+                }
+                _token = parts[0];
+                return _token;
+            }
         }
     }
 

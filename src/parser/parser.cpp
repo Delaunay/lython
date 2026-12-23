@@ -293,7 +293,8 @@ Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
         }
     }
 
-    if (out.size() <= 0) {
+    // an empty module (empty __init__.py) is valid, an empty block is not
+    if (out.size() <= 0 && depth > 0) {
         ParsingError& error = parser_kwerror(  //
             LOC,                               //
             "SyntaxError",                     //
@@ -1478,10 +1479,16 @@ String Parser::parse_module_path(Node* parent, int& level, int depth) {
     // from <path> import cd as xyz
 
     while (true) {
-        // relative path
+        // relative path: `...` is lexed as an ellipsis
         if (is_dot(token()) && path.size() <= 0) {
             level += 1;
             next_token();
+            continue;
+        }
+        if (token().type() == tok_ellipsis && path.size() <= 0) {
+            level += 3;
+            next_token();
+            continue;
         }
 
         // module name
@@ -1506,8 +1513,9 @@ String Parser::parse_module_path(Node* parent, int& level, int depth) {
             }
         }
 
-        // we have reached the en dof the path
-        if (in(token().type(), tok_import, tok_as, tok_newline, tok_eof)) {
+        // we have reached the end of the path (`a, b` and `(a, b)` in from imports)
+        if (in(token().type(), tok_import, tok_as, tok_newline, tok_eof) || token().type() == ',' ||
+            token().type() == ')' || token().type() == tok_comment) {
             break;
         }
 
@@ -1537,6 +1545,10 @@ void Parser::parse_alias(Node* parent, Array<Alias>& out, int depth) {
 
         if (token().type() == ',') {
             next_token();
+            // trailing comma inside parentheses
+            if (token().type() == ')') {
+                break;
+            }
             if (token().type() != tok_identifier) {
                 ParsingError& error = parser_kwerror(  //
                     LOC,                               //
@@ -1591,7 +1603,21 @@ StmtNode* Parser::parse_import_from(Node* parent, int depth) {
     }
 
     expect_token(tok_import, true, stmt, LOC);
-    parse_alias(stmt, stmt->names, depth + 1);
+
+    if (is_operator(token(), "*")) {
+        // from module import *
+        Alias alias;
+        alias.name = "*";
+        stmt->names.push_back(alias);
+        next_token();
+    } else if (token().type() == tok_parens) {
+        // from module import (a, b,)
+        next_token();
+        parse_alias(stmt, stmt->names, depth + 1);
+        expect_token(')', true, stmt, LOC);
+    } else {
+        parse_alias(stmt, stmt->names, depth + 1);
+    }
 
     end_code_loc(stmt, token());
     add_inline_comment(stmt, depth);

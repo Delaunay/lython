@@ -341,6 +341,24 @@ TEST_CASE("Parser_Locations") {
     REQUIRE(get_parent_stmt(assign->targets[0]) == assign);
 }
 
+// from imports: several names, *, relative paths, parentheses
+TEST_CASE("Parser_ImportFrom") {
+    REQUIRE(strip(parse_it("from m import a, b as c")) == "from m import a, b as c");
+    REQUIRE(strip(parse_it("from m import *")) == "from m import *");
+    REQUIRE(strip(parse_it("from . import x")) == "from . import x");
+    REQUIRE(strip(parse_it("from ..pkg.mod import y")) == "from ..pkg.mod import y");
+    REQUIRE(strip(parse_it("from ... import z")) == "from ... import z");
+    REQUIRE(strip(parse_it("from m import (\n    a,\n    b,\n)")) == "from m import a, b");
+
+    // an empty module is valid
+    StringBuffer reader(String(""));
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module       mod;
+    parser.parse_to_module(&mod);
+    REQUIRE(!parser.has_errors());
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them
