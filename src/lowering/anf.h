@@ -94,6 +94,14 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // already uses names starting with it (then LY1_, LY2_, ...), see module()
     String temp_prefix = "LY_";
 
+    // the function and class scopes being lowered; comprehension functions are flagged
+    struct LoweredScope {
+        NodeKind kind;
+        bool     comprehension = false;
+    };
+    Array<LoweredScope> scopes;
+    FunctionDef*        pending_comprehension = nullptr;
+
     ModRet module(Module_t* n, int depth) override;
 
     // Expressions

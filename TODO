@@ -57,7 +57,6 @@ as well as the container and their methods.
 Lowering (src/lowering/anf.*)
 -----------------------------
 * [ ] Async comprehensions and await inside comprehensions (lowered to a non async function)
-* [ ] Walrus inside a comprehension binds in the comprehension function instead of the enclosing scope
 * [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
       (the register VM keeps them in registers, other backends would not)
 * [ ] Calls modifying a global/nonlocal between two operand reads are not detected (f(x, g()) where g rebinds x)

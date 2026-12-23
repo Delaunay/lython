@@ -1206,6 +1206,10 @@ struct Global: public StmtNode {
 struct Nonlocal: public StmtNode {
     Array<Identifier> names;
 
+    // created by the lowering for the walrus of a comprehension `[y := f(x) for x in xs]`:
+    // the name is a local of the enclosing function even if it does not assign it
+    bool binds_enclosing = false;
+
     Nonlocal(): StmtNode(NodeKind::Nonlocal) {}
 };
 

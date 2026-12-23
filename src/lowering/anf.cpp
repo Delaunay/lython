@@ -3,6 +3,7 @@
 #include "ast/ops.h"
 
 #include "utilities/strings.h"
+#include "utilities/guard.h"
 
 namespace lython {
 
@@ -624,6 +625,100 @@ ExprRet ANF::lambda(Lambda_t* n, int depth) {
     return load(def->name);
 }
 
+// Targets of the walrus expressions inside a comprehension (not inside a lambda, which
+// has its own scope), they bind in the scope enclosing the comprehension
+static void collect_walrus(ExprNode* e, Array<StringRef>& out) {
+    if (e == nullptr) {
+        return;
+    }
+    auto all = [&](Array<ExprNode*> const& exprs) {
+        for (ExprNode* x: exprs) {
+            collect_walrus(x, out);
+        }
+    };
+    auto comprehensions = [&](Array<Comprehension>& gens) {
+        for (Comprehension& gen: gens) {
+            collect_walrus(gen.iter, out);
+            all(gen.ifs);
+        }
+    };
+
+    switch (e->kind) {
+    case NodeKind::NamedExpr: {
+        NamedExpr* n = cast<NamedExpr>(e);
+        if (Name* name = cast<Name>(n->target)) {
+            if (std::find(out.begin(), out.end(), name->id) == out.end()) {
+                out.push_back(name->id);
+            }
+        }
+        collect_walrus(n->value, out);
+        return;
+    }
+    case NodeKind::Lambda: return;
+    case NodeKind::BoolOp: return all(cast<BoolOp>(e)->values);
+    case NodeKind::BinOp: {
+        collect_walrus(cast<BinOp>(e)->left, out);
+        return collect_walrus(cast<BinOp>(e)->right, out);
+    }
+    case NodeKind::UnaryOp: return collect_walrus(cast<UnaryOp>(e)->operand, out);
+    case NodeKind::IfExp: {
+        IfExp* n = cast<IfExp>(e);
+        collect_walrus(n->test, out);
+        collect_walrus(n->body, out);
+        return collect_walrus(n->orelse, out);
+    }
+    case NodeKind::DictExpr: {
+        all(cast<DictExpr>(e)->keys);
+        return all(cast<DictExpr>(e)->values);
+    }
+    case NodeKind::SetExpr: return all(cast<SetExpr>(e)->elts);
+    case NodeKind::ListExpr: return all(cast<ListExpr>(e)->elts);
+    case NodeKind::TupleExpr: return all(cast<TupleExpr>(e)->elts);
+    case NodeKind::ListComp: {
+        collect_walrus(cast<ListComp>(e)->elt, out);
+        return comprehensions(cast<ListComp>(e)->generators);
+    }
+    case NodeKind::SetComp: {
+        collect_walrus(cast<SetComp>(e)->elt, out);
+        return comprehensions(cast<SetComp>(e)->generators);
+    }
+    case NodeKind::GeneratorExp: {
+        collect_walrus(cast<GeneratorExp>(e)->elt, out);
+        return comprehensions(cast<GeneratorExp>(e)->generators);
+    }
+    case NodeKind::DictComp: {
+        collect_walrus(cast<DictComp>(e)->key, out);
+        collect_walrus(cast<DictComp>(e)->value, out);
+        return comprehensions(cast<DictComp>(e)->generators);
+    }
+    case NodeKind::Await: return collect_walrus(cast<Await>(e)->value, out);
+    case NodeKind::Yield: return collect_walrus(cast<Yield>(e)->value.fold(nullptr), out);
+    case NodeKind::YieldFrom: return collect_walrus(cast<YieldFrom>(e)->value, out);
+    case NodeKind::Compare: {
+        collect_walrus(cast<Compare>(e)->left, out);
+        return all(cast<Compare>(e)->comparators);
+    }
+    case NodeKind::Call: {
+        Call* n = cast<Call>(e);
+        collect_walrus(n->func, out);
+        all(n->args);
+        for (Keyword& kw: n->keywords) {
+            collect_walrus(kw.value, out);
+        }
+        return;
+    }
+    case NodeKind::JoinedStr: return all(cast<JoinedStr>(e)->values);
+    case NodeKind::FormattedValue: return collect_walrus(cast<FormattedValue>(e)->value, out);
+    case NodeKind::Attribute: return collect_walrus(cast<Attribute>(e)->value, out);
+    case NodeKind::Subscript: {
+        collect_walrus(cast<Subscript>(e)->value, out);
+        return collect_walrus(cast<Subscript>(e)->slice, out);
+    }
+    case NodeKind::Starred: return collect_walrus(cast<Starred>(e)->value, out);
+    default: return;
+    }
+}
+
 // [elt for target in iter if cond ...]
 //
 //  def LY_0(LY_1):
@@ -730,6 +825,44 @@ ExprNode* ANF::lower_comprehension(
         def->body.push_back(ret);
     }
 
+    // [y := f(x) for x in xs]: y belongs to the scope enclosing the comprehension
+    Array<StringRef> walrus;
+    collect_walrus(elt, walrus);
+    collect_walrus(value, walrus);
+    for (int i = 0; i < generators.size(); i++) {
+        if (i > 0) {
+            collect_walrus(generators[i].iter, walrus);
+        }
+        for (ExprNode* cond: generators[i].ifs) {
+            collect_walrus(cond, walrus);
+        }
+    }
+    if (!walrus.empty()) {
+        // the nearest scope that is not a comprehension decides
+        int owner = int(scopes.size()) - 1;
+        while (owner >= 0 && scopes[owner].comprehension) {
+            owner -= 1;
+        }
+
+        StmtNode* decl = nullptr;
+        if (owner < 0) {
+            Global* global = new_object<Global>();
+            global->names  = walrus;
+            decl           = global;
+        } else if (scopes[owner].kind == NodeKind::FunctionDef) {
+            Nonlocal* nonlocal        = new_object<Nonlocal>();
+            nonlocal->names           = walrus;
+            // the enclosing function owns the name, outer comprehensions just forward it
+            nonlocal->binds_enclosing = owner == int(scopes.size()) - 1;
+            decl                      = nonlocal;
+        }
+        // in a class body the walrus is a SyntaxError in python, it stays local
+        if (decl != nullptr) {
+            def->body.insert(def->body.begin(), decl);
+        }
+    }
+
+    pending_comprehension = def;
     emit(exec(def, depth));
 
     Call* call = new_object<Call>();
@@ -1592,6 +1725,10 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
         kw_defaults.push_back(ops[k++]);
     }
 
+    bool comprehension    = pending_comprehension == n;
+    pending_comprehension = nullptr;
+    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension});
+
     FunctionDef_st def  = new_from(n, depth);
     def->name           = n->name;
     def->async          = n->async;
@@ -1615,6 +1752,8 @@ StmtRet ANF::classdef(ClassDef_t* n, int depth) {
         exprs.push_back(deco.expr);
     }
     Array<ExprNode*> ops = operands(exprs, depth);
+
+    PopGuard _scope(scopes, LoweredScope{NodeKind::ClassDef, false});
 
     ClassDef_st cls = new_from(n, depth);
     cls->name       = n->name;

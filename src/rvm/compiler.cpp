@@ -445,6 +445,15 @@ struct ScopeAnalysis {
             for (std::string const& name: free_of_function(n)) {
                 child_free.insert(name);
             }
+            // a lowered comprehension assigning `y := ...`: y is a local of this scope
+            for (StmtNode* inner: n->body) {
+                Nonlocal* decl = cast<Nonlocal>(inner);
+                if (decl != nullptr && decl->binds_enclosing) {
+                    for (Identifier const& name: decl->names) {
+                        store(ident(name));
+                    }
+                }
+            }
             store(ident(n->name));
             return;
         }

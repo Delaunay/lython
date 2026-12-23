@@ -573,7 +573,8 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         return cpy;
     }
     virtual StmtRet nonlocal(Nonlocal_t* n, int depth, Args... args) {
-        Nonlocal_st cpy = new_from(n, depth, args...);
+        Nonlocal_st cpy      = new_from(n, depth, args...);
+        cpy->binds_enclosing = n->binds_enclosing;
         KW_COPY(cpy->names, n->names);
         return cpy;
     }
