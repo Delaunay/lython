@@ -49,7 +49,7 @@ as well as the container and their methods.
 * [ ] `in` / user comparisons can pass sema with no native_operator set: the tree evaluator
       gives up on them (`is` compares the values), the codegen does not handle them
 * [ ] `global x` for a module variable that does not exist yet binds it locally in sema
-      (the module level does not see it), `global x` after a use of x is not an error
+      (the module level does not see it); `def f(x): global x` is not an error
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
       the parser round trip tests reject), SEMA_Match_Details (empty), and the internal nodes
       (Exported, Placeholder, the *Type nodes, XML) that do not come from python source

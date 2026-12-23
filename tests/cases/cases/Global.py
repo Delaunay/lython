@@ -39,3 +39,27 @@ def fun():
 # <<
 
 # >> error:: TypeError: expression `a` of type `i32` is not compatible with expression `"s"` of type `str`
+
+
+# > 
+# >> code
+x: i32 = 1
+def f():
+    print(x)
+    global x
+def g():
+    x = 1
+    global x
+def h():
+    global x
+    x = 2
+def outer():
+    y = 1
+    def inner():
+        print(y)
+        nonlocal y
+# <<
+
+# >> error:: SyntaxError: name 'x' is used prior to global declaration
+# >> error:: SyntaxError: name 'x' is assigned to before global declaration
+# >> error:: SyntaxError: name 'y' is used prior to nonlocal declaration

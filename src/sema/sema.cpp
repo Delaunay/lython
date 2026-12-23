@@ -54,6 +54,10 @@ BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
 bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type) {
     auto* name = cast<Name>(expr);
 
+    if (name != nullptr && !scope_declarations.empty()) {
+        scope_declarations[scope_declarations.size() - 1].assigned.push_back(name->id);
+    }
+
     // global x; x = value: the module variable is assigned, its type must match
     if (name != nullptr) {
         if (BindingEntry* entry = declared_binding(name->id)) {
@@ -2340,6 +2344,11 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     BindingEntry const* entry = lookup(n);
     n->ctx                    = expr_context;
 
+    // remember the uses for `global x` / `nonlocal x` declared after them
+    if (!scope_declarations.empty()) {
+        scope_declarations[scope_declarations.size() - 1].used.push_back(n->id);
+    }
+
     if (entry) {
         n->type = entry->type;
         return entry->type;
@@ -3472,10 +3481,28 @@ TypeExpr* SemanticAnalyser::assertstmt(Assert* n, int depth) {
 
 // `global x` is valid even when x is not defined yet (it can be assigned afterwards),
 // reading an undefined name is reported where it is used
+// `global x` / `nonlocal x` must come before the uses of x in the function
+void SemanticAnalyser::check_declared_before_use(StmtNode* n, StringRef name, const char* kind) {
+    if (scope_declarations.empty()) {
+        return;
+    }
+    ScopeDeclarations const& decl = scope_declarations[scope_declarations.size() - 1];
+    if (contains(decl.assigned, name)) {
+        SEMA_ERROR(n,
+                   SemaSyntaxError,
+                   fmt::format("name '{}' is assigned to before {} declaration", str(name), kind));
+    } else if (contains(decl.used, name)) {
+        SEMA_ERROR(n,
+                   SemaSyntaxError,
+                   fmt::format("name '{}' is used prior to {} declaration", str(name), kind));
+    }
+}
+
 TypeExpr* SemanticAnalyser::global(Global* n, int depth) {
     // module level `global x` does nothing
     if (!scope_declarations.empty()) {
         for (auto& name: n->names) {
+            check_declared_before_use(n, name, "global");
             scope_declarations[scope_declarations.size() - 1].globals.push_back(name);
         }
     }
@@ -3494,6 +3521,7 @@ TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
     int end   = function_scopes[function_scopes.size() - 1];
 
     for (auto& name: n->names) {
+        check_declared_before_use(n, name, "nonlocal");
         bool found = false;
         for (int i = end - 1; i >= start; i--) {
             if (bindings.bindings[i].name == name) {

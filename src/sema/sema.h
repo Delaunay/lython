@@ -282,6 +282,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     struct ScopeDeclarations {
         Array<StringRef> globals;
         Array<StringRef> nonlocals;
+        Array<StringRef> used;      // names read so far
+        Array<StringRef> assigned;  // names assigned so far
     };
     Array<ScopeDeclarations> scope_declarations;
 
@@ -293,6 +295,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
+    void          check_declared_before_use(StmtNode* n, StringRef name, const char* kind);
 
     // Number of loops we are inside of in the current function (break/continue check)
     Array<int> loop_depth = Array<int>(1, 0);
