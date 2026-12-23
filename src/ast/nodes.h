@@ -963,10 +963,15 @@ struct ClassDef: public StmtNode {
         return -1;
     }
 
-    // the attributes and methods of a base class the class does not define yet
-    // (bases are inherited in order: the first base wins, like python's MRO for simple cases)
+    // the attributes and methods defined by a base class the class does not define yet
+    // (the bases are inherited in method resolution order)
     void inherit(ClassDef const* base) {
         for (Attr const& attr: base->attributes) {
+            // the base inherited this attribute, the method resolution order decides
+            // which class provides it
+            if (attr.inherited) {
+                continue;
+            }
             if (get_attribute(attr.name) == -1) {
                 attributes.emplace_back(attr.name, int(attributes.size()), attr.stmt, attr.type);
                 attributes.back().inherited = true;

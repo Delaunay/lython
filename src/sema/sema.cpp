@@ -1158,6 +1158,72 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
     return false;
 }
 
+// C3 linearization: the class, then its bases in an order that keeps every local order
+// https://www.python.org/download/releases/2.3/mro/
+bool SemanticAnalyser::class_mro(ClassDef* cls, Array<ClassDef*>& out, int depth) {
+    out.clear();
+    out.push_back(cls);
+    if (depth > 64) {
+        return false;
+    }
+
+    Array<Array<ClassDef*>> sequences;
+    Array<ClassDef*>        bases;
+    for (ExprNode* expr: cls->bases) {
+        ClassDef* base = find_class(expr);
+        if (base == nullptr || base == cls) {
+            continue;
+        }
+        Array<ClassDef*> base_mro;
+        if (!class_mro(base, base_mro, depth + 1)) {
+            return false;
+        }
+        sequences.push_back(base_mro);
+        bases.push_back(base);
+    }
+    sequences.push_back(bases);
+
+    while (true) {
+        // drop the empty sequences
+        Array<Array<ClassDef*>> remaining;
+        for (auto& seq: sequences) {
+            if (!seq.empty()) {
+                remaining.push_back(seq);
+            }
+        }
+        sequences = remaining;
+        if (sequences.empty()) {
+            return true;
+        }
+
+        // the first head that is not in the tail of another sequence
+        ClassDef* next = nullptr;
+        for (auto& seq: sequences) {
+            ClassDef* head    = seq[0];
+            bool      in_tail = false;
+            for (auto& other: sequences) {
+                for (std::size_t i = 1; i < other.size(); i++) {
+                    in_tail = in_tail || other[i] == head;
+                }
+            }
+            if (!in_tail) {
+                next = head;
+                break;
+            }
+        }
+        if (next == nullptr) {
+            return false;
+        }
+
+        out.push_back(next);
+        for (auto& seq: sequences) {
+            if (!seq.empty() && seq[0] == next) {
+                seq.erase(seq.begin());
+            }
+        }
+    }
+}
+
 bool SemanticAnalyser::is_subclass(ClassDef* derived, ClassDef* base, int depth) {
     if (derived == nullptr || base == nullptr || depth > 64) {
         return false;
@@ -3024,16 +3090,26 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     int   id      = bindings.add(n->name, n, Type_t());
     Name* class_t = make_ref(n, str(n->name), Type_t());
 
-    // the attributes and methods of the bases are visible from the class
+    // the attributes and methods of the bases are visible from the class,
+    // they are looked up in the method resolution order
     for (auto* base: n->bases) {
         // an undefined base was already reported
-        TypeExpr* base_t = exec(base, depth);
-        if (base_t == nullptr) {
-            continue;
+        exec(base, depth);
+    }
+    Array<ClassDef*> mro;
+    if (!class_mro(n, mro)) {
+        Array<String> names;
+        for (ExprNode* base: n->bases) {
+            names.push_back(str(base));
         }
-        if (ClassDef* base_cls = get_class(base, depth)) {
-            n->inherit(base_cls);
-        }
+        SEMA_ERROR(n,
+                   TypeError,
+                   fmt::format("TypeError: Cannot create a consistent method resolution order (MRO) "
+                               "for bases {}",
+                               join(", ", names)));
+    }
+    for (std::size_t i = 1; i < mro.size(); i++) {
+        n->inherit(mro[i]);
     }
 
     //

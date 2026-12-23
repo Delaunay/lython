@@ -79,3 +79,21 @@ b = use(Base(1))
 
 # >> error:: AttributeError: 'Derived' has no attribute 'missing'
 # >> error:: TypeError: expression `use(Base(1))` of type `(Base) -> i32` is not compatible with expression `use` of type `(Derived) -> i32`
+
+
+# > 
+# >> code
+class A:
+    x: i32 = 1
+class B(A):
+    pass
+class C(A):
+    x: str = "c"
+class D(B, C):
+    pass
+v: str = D.x
+class E(A, B):
+    pass
+# <<
+
+# >> error:: TypeError: Cannot create a consistent method resolution order (MRO) for bases A, B

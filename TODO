@@ -34,8 +34,6 @@ as well as the container and their methods.
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`
       after unresolved names (the case data encodes this, decide if it should be suppressed)
-* [ ] Inheritance: the first base wins for every attribute (no real MRO), the self argument of an
-      inherited method stays typed as the base class
 * [ ] Decorated functions keep their own type (not the type the decorator returns);
       `Callable[..., R]` is not checked; keyword calls through a Callable are not checked
 * [ ] Returns of different types are an error for unannotated functions (no union types);

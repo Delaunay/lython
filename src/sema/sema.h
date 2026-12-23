@@ -240,6 +240,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     TypeExpr* operator_method(
         TypeExpr* self_t, String const& method, TypeExpr* other_t, bool& found, bool& accepted);
 
+    // method resolution order of a class (itself first), false when it is inconsistent
+    bool class_mro(ClassDef* cls, Array<ClassDef*>& out, int depth = 0);
+
     // `derived` is `base` or inherits from it
     bool is_subclass(ClassDef* derived, ClassDef* base, int depth = 0);
     ClassDef* get_class(ExprNode* classref, int depth);
