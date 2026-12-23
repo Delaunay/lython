@@ -1783,6 +1783,29 @@ StmtRet ANF::trystmt(Try_t* n, int depth) {
         }
 
         lower_body(lowered.body, handler.body, depth);
+
+        // except E as e: e is unbound when the handler ends, like python does
+        //
+        //  except E as e:          except E as e:
+        //      body                    try:
+        //                                  body
+        //                              finally:
+        //                                  e = None
+        //                                  del e
+        if (handler.name.has_value()) {
+            StringRef name  = handler.name.value();
+            Try*      guard = new_object<Try>();
+            guard->body     = lowered.body;
+            guard->finalbody.push_back(make_assign(name, const_none()));
+
+            Delete* unbind = new_object<Delete>();
+            unbind->targets.push_back(store(name));
+            cast<Name>(unbind->targets[0])->ctx = ExprContext::Del;
+            guard->finalbody.push_back(unbind);
+
+            lowered.body.clear();
+            lowered.body.push_back(guard);
+        }
         block->handlers.push_back(lowered);
     }
 

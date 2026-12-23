@@ -1,0 +1,4 @@
+caught x
+NameError name 'e' is not defined
+unbound
+1

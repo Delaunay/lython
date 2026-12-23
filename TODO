@@ -102,7 +102,6 @@ Register VM (src/rvm)
       `yield from` does not forward send() and evaluates to None instead of the sub-generator return value
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops; an inner
       function doing `nonlocal x; del x` is not seen by the enclosing function
-* [ ] `except E as e` does not unbind `e` at the end of the handler
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
 * [ ] dict.keys() / values() / items() return lists instead of views
 * [ ] Missing types: real frozenset (aliased to set), NotImplemented
