@@ -45,7 +45,6 @@ as well as the container and their methods.
 * [ ] Inheritance: the first base wins for every attribute (no real MRO), the self argument of an
       inherited method stays typed as the base class
 * [ ] Decorator signatures are not checked; with does not check __exit__
-* [ ] `-> None` annotations are rejected: "expression `None` is not compatible with type `Type`"
 * [ ] Returns of different types are an error for unannotated functions (no union types);
       the termination analysis does not know NoReturn functions (sys.exit) or exhaustive matches
 * [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array

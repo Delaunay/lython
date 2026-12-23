@@ -145,6 +145,13 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return nullptr;
     }
 
+    // `-> None`, `x: None`: the None constant stands for its type
+    if (Constant* cst = cast<Constant>(annotation)) {
+        if (cst->value.is_type<_None>()) {
+            return None_t();
+        }
+    }
+
     GenericKind      kind = generic_kind(bindings, annotation);
     Array<ExprNode*> params;
 

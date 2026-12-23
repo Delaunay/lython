@@ -95,3 +95,17 @@ def fun(*args: i32, **kwargs: f64):
 # <<
 
 # >> type:: () -> Array[i32]
+
+
+# > 
+# >> code
+def f(x: i32) -> None:
+    pass
+def g(x: i32) -> None:
+    return 1
+def h(x: list[None]) -> None:
+    return None
+a: None = f(1)
+# <<
+
+# >> error:: TypeError: expression `1` of type `i32` is not compatible with type `None`
