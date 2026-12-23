@@ -290,7 +290,16 @@ struct NativeModuleBuilder {
                 function_type_builder<FreeMethodType>(module)
             );
 
-            // add the def to class_t so vm can find __init__ when looking for it
+            // Sema expects __init__(self, ...); declare self so the signature
+            // matches python ctors. The VM does not pass self to the native
+            // constructor, it builds the object from the remaining arguments.
+            ExprNode* self_t = Typename<O>::get_typename(module);
+            def->type->args.insert(def->type->args.begin(), self_t);
+
+            Arg self;
+            self.arg        = StringRef("self");
+            self.annotation = self_t;
+            def->args.args.insert(def->args.args.begin(), self);
 
             return *this;
         }

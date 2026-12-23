@@ -1391,48 +1391,61 @@ Value TreeEvaluator::await(Await_t* n, int depth) { return nullptr; }
 // Objects
 Value TreeEvaluator::slice(Slice_t* n, int depth) { return nullptr; }
 
-Value& TreeEvaluator::fetch_attribute(Attribute_t* n, int depth) {
-    Value obj = exec(n->value, depth);
-
+// Returns the native property `attr` of obj if obj is a native object that has it
+static meta::Property const* native_property(Value const& obj, StringRef attr) {
     meta::ClassMetadata const& meta = meta::classmeta(obj.tag);
-
-    int member_id = -1;
-    int i = 0;
-    for(meta::Property const& member: meta.members) {
-        if (StringRef(member.name.c_str()) == n->attr) {
-            member_id = i;
-            break;
+    for (meta::Property const& member: meta.members) {
+        if (StringRef(member.name.c_str()) == attr) {
+            return &member;
         }
-        i += 1;
+    }
+    return nullptr;
+}
+
+// Reference to a script object attribute (used for both load and store)
+static Value& script_attribute(Value& obj, Attribute* n) {
+    static Value invalid;
+
+    if (obj.tag != meta::type_id<ScriptObject>()) {
+        // Native objects attributes are read through `attribute`
+        // storing to native attributes is not supported yet
+        return invalid;
     }
 
-    if (i >= 0) {
-        Value property;
-        meta::Property const& member = meta.members[member_id];
-        int type = member.type;
-        int refid = meta::classmeta(type).weakref_type_id;
+    ScriptObject& dat = obj.as<ScriptObject&>();
 
-        property.tag = refid;
-        if (meta.size <= sizeof(Value::Holder) && meta.is_trivially_copyable) {
-            property.value.obj = ((char*)&obj) + member.offset;
-        }
-        return property;
-    }
-
-    kwassert(obj.tag == meta::type_id<ScriptObject>(), "Attribute should be an object");
-    ScriptObject&         dat  = obj.as<ScriptObject&>();
-
-    if (dat.attributes.size() > 0) {
+    if (n->attrid >= 0 && n->attrid < dat.attributes.size()) {
         Tuple<String, Value>& attr = dat.attributes[n->attrid];
         return std::get<1>(attr);
     }
 
-    static Value invalid;
     return invalid;
 }
 
-Value TreeEvaluator::attribute(Attribute_t* n, int depth) { 
-    Value& val = fetch_attribute(n, depth);
+Value& TreeEvaluator::fetch_attribute(Attribute_t* n, int depth) {
+    Value obj = exec(n->value, depth);
+    return script_attribute(obj, n);
+}
+
+Value TreeEvaluator::attribute(Attribute_t* n, int depth) {
+    // Native method resolved by sema: return the function,
+    // call_native evaluates `self` and passes it as the first argument
+    if (n->resolved != nullptr) {
+        if (FunctionDef* fun = cast<FunctionDef>(n->resolved->stmt)) {
+            if (fun->native != nullptr) {
+                return make_value<Node*>(fun);
+            }
+        }
+    }
+
+    Value obj = exec(n->value, depth);
+
+    // Native data member
+    if (native_property(obj, n->attr) != nullptr) {
+        return getattr(obj, String(str(n->attr).c_str()));
+    }
+
+    Value& val = script_attribute(obj, n);
 
     if (val.tag != meta::type_id<_Invalid>()) {
         return val;

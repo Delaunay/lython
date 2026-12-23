@@ -32,6 +32,11 @@ LY_1:  = [1, 2, 3]
 LY_2:  = sum(LY_1)
 fun(LY_0, LY_2)# <<
 
+# >> error:: NameError: name 'fun' is not defined
+# >> error:: fun is not callable
+# >> error:: NameError: name 'sum' is not defined
+# >> error:: sum is not callable
+
 # > call is already SSA
 # >> code
 fun(1, 2, 3, a, b, c)# <<

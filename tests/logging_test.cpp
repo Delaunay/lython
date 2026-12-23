@@ -21,6 +21,8 @@ using namespace lython;
 // --
 
 void fail(int signal) {
+    // Catch2 replaces the signal handlers with its own; reinstall ours in the child
+    register_signal_handler();
     kwinfo(outlog(), "handling signal {}", signal);
     raise(signal);
 }

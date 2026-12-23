@@ -11,6 +11,9 @@ ExprNode* False();
 ExprNode* True();
 ExprNode* None();
 
+// Builtin functions
+TypeExpr* range_t();  // (i32) -> Array[i32]
+
 struct undefined_Type;
 struct undefined_None;
 struct undefined_Module;

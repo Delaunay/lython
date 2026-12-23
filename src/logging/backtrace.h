@@ -25,6 +25,9 @@ std::string demangle(std::string const& original_str);
 // retrieve backtrace using execinfo
 std::vector<std::string> get_backtrace(size_t size);
 
+// Install a handler that logs the signal and prints a backtrace before exiting
+int register_signal_handler();
+
 
 }  // namespace lython
 

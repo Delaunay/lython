@@ -198,15 +198,34 @@ uint8* value_memory(meta::ClassMetadata const& meta, Value& obj) {
 }
 
 
-Value getattr(Value obj, String const& name) 
-{
-    meta::ClassMetadata& meta = meta::classmeta(obj.tag);
+// Find the property `name` of the object held by `obj`
+static meta::Property* find_property(meta::ClassMetadata& meta, String const& name) {
     for(meta::Property& member: meta.members) {
         if (String(member.name.c_str()) == name) {
-            int type = member.type;
-            meta::ClassMetadata const& attrmeta = meta::classmeta(type);
-            return member.getattr(obj);
+            return &member;
         }
+    }
+    return nullptr;
+}
+
+// Properties work on the object itself, not on the Value holding it
+Value getattr(Value obj, String const& name)
+{
+    meta::ClassMetadata& meta = meta::classmeta(obj.tag);
+    if (meta::Property* member = find_property(meta, name)) {
+        return member->impl_getattr(value_memory(meta, obj));
+    }
+
+    kwassert(false, "Not handled");
+    return Value(_None());
+}
+
+Value getattrref(Value& obj, String const& name)
+{
+    meta::ClassMetadata& meta = meta::classmeta(obj.tag);
+    meta::Property* member = find_property(meta, name);
+    if (member != nullptr && member->impl_getattrref != nullptr) {
+        return member->impl_getattrref(value_memory(meta, obj));
     }
 
     kwassert(false, "Not handled");
@@ -223,13 +242,9 @@ Value make_pointer(int tag, void* ptr) {
 
 Value setattr(Value& obj, String const& name, Value val) {
     meta::ClassMetadata& meta = meta::classmeta(obj.tag);
-    for(meta::Property& member: meta.members) {
-        if (String(member.name.c_str()) == name) {
-            int type = member.type;
-            meta::ClassMetadata const& attrmeta = meta::classmeta(type);
-            member.setattr(obj, val);
-            return Value(true);
-        }
+    if (meta::Property* member = find_property(meta, name)) {
+        member->impl_setattr(value_memory(meta, obj), val);
+        return Value(true);
     }
 
     kwassert(false, "Not handled");

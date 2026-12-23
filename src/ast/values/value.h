@@ -879,21 +879,16 @@ Value getattrref(Value& obj, String const& name);
 Value getattr(Value obj, String const& name);
 
 
-template<typename T>
-Value copy_or_ref(T& value) {
-    if (Value::is_small<T>()) {
-        return make_value<T>(value);
-    }
-    return make_value<T*>(&value);
-}
-
 namespace meta {
+// getattr returns a copy of the attribute, use getattrref to get a reference to it
 template <typename MemberT, typename ClassT, MemberT ClassT::*member>
 Value AttrAccessor<MemberT, ClassT, member>::getattr(void* obj) {
-    // if it is a simple type it gets copied
-    // but if it is big we would want to make a ref to it
-    // here we would need a GC to keep track of who is using what
-    return copy_or_ref<MemberT>(((ClassT*)obj)->*member);
+    return make_value<std::remove_const_t<MemberT>>(((ClassT*)obj)->*member);
+}
+
+template <typename MemberT, typename ClassT, MemberT ClassT::*member>
+Value AttrAccessor<MemberT, ClassT, member>::getattrref(void* obj) {
+    return make_value<MemberT*>(&(((ClassT*)obj)->*member));
 }
 
 template <typename MemberT, typename ClassT, MemberT ClassT::*member>

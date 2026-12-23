@@ -18,6 +18,9 @@ Bindings::Bindings() {
     add(String("None"), None(), None_t());
     add(String("True"), True(), bool_t());
     add(String("False"), False(), bool_t());
+
+    // Builtin functions
+    add(String("range"), nullptr, range_t());
 }
 
 std::ostream& print(std::ostream& out, int i, BindingEntry const& entry);

@@ -33,4 +33,22 @@ ExprNode* False() {
     return &constant;
 }
 
+TypeExpr* range_t() {
+    // Types are referenced by name, like resolved annotations are
+    static Name      i32;
+    static ArrayType array;
+    static Arrow     arrow;
+    static bool      init = false;
+    if (!init) {
+        i32.id      = StringRef("i32");
+        i32.type    = Type_t();
+        array.value = &i32;
+        arrow.args.push_back(&i32);
+        arrow.names.push_back(StringRef("stop"));
+        arrow.returns = &array;
+        init          = true;
+    }
+    return &arrow;
+}
+
 }  // namespace lython

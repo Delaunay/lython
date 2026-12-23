@@ -73,14 +73,10 @@ jobs:
       - name: Compile lython
         run: cmake --build build/build/Debug --parallel --target lython
 
-      # TODO: drop `continue-on-error` on the next two steps once the test suite is green
-      # (as of 2026-12 value_test does not compile and ~8 tests fail on master)
       - name: Compile tests
-        continue-on-error: true
         run: cmake --build build/build/Debug --parallel -- -k 0
 
       - name: Test
-        continue-on-error: true
         working-directory: build/build/Debug
         run: ctest --output-on-failure --timeout 60
 

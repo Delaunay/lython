@@ -132,9 +132,8 @@ Array<String> split(char sep, String const& text) {
         }
     }
 
-    if (!buffer.empty()) {
-        frags.push_back(buffer);
-    }
+    // Like python's str.split(sep): the last fragment is always kept, even if empty
+    frags.push_back(buffer);
     return frags;
 }
 

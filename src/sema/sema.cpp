@@ -891,8 +891,10 @@ Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, in
     int __new_arg_count  = __new ? int(__new->type->args.size()) : 0;
     int __init_arg_count = __init ? int(__init->type->args.size()) : 0;
 
-    Arrow* ctor_t   = fun->new_object<Arrow>();
-    ctor_t->returns = fun;
+    // The constructor type is cached on the class, it must not reference
+    // the call site (`fun`) which can be freed before the class is
+    Arrow* ctor_t   = cls->new_object<Arrow>();
+    ctor_t->returns = make_ref(ctor_t, cls->name, Type_t());
 
     for (int i = 0; i < std::max(__new_arg_count, __init_arg_count); i++) {
         TypeExpr* _narg_t = __new && i < __new_arg_count ? (__new->type->args[i]) : nullptr;

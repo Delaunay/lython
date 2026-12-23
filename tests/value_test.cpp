@@ -49,17 +49,12 @@ float freefun_distance(Point2D const* p) { return sqrt(p->x * p->x + p->y * p->y
 template <>
 struct lython::meta::ReflectionTrait<Point2D> {
     static int register_members() {
-        #define register_prop(Type, property)                               \
-            lython::meta::register_property<&Type::property>(#property)    
-
-        register_prop(Point2D, x);
-        
-        lython::meta::register_property<&Point2D::x>("x");
-        lython::meta::register_property<&Point2D::y>("y");
+        lython::meta::register_member<&Point2D::x>("x");
+        lython::meta::register_member<&Point2D::y>("y");
 
 
         //lython::meta::new_member<Point2D, float>("x", offsetof(Point2D, x));
-        //lython::meta::new_member<Point2D, float>("y");
+        //lython::meta::register_member<&Point2D::y>("y");
         // lython::meta::new_method("add", &Pnt::add);
         // lython::meta::new_method("sum", &Pnt::sum);
 
@@ -166,8 +161,8 @@ struct Rectangle {
 template <>
 struct lython::meta::ReflectionTrait<Rectangle> {
     static int register_members() {
-        lython::meta::new_member<Rectangle, Point2D>("p");
-        lython::meta::new_member<Rectangle, Point2D>("s");
+        lython::meta::register_member<&Rectangle::p>("p");
+        lython::meta::register_member<&Rectangle::s>("s");
         // lython::meta::new_method("add", &Pnt::add);
         // lython::meta::new_method("sum", &Pnt::sum);
 
@@ -997,8 +992,8 @@ struct Rect2 {
 template <>
 struct lython::meta::ReflectionTrait<Rect2> {
     static int register_members() {
-        lython::meta::new_member<Rect2, Rectangle>("a");
-        lython::meta::new_member<Rect2, Rectangle>("b");
+        lython::meta::register_member<&Rect2::a>("a");
+        lython::meta::register_member<&Rect2::b>("b");
         // lython::meta::new_method("add", &Pnt::add);
         // lython::meta::new_method("sum", &Pnt::sum);
 
@@ -1047,7 +1042,7 @@ struct NewVec {
 template <>
 struct lython::meta::ReflectionTrait<NewVec> {
     static int register_members() {
-        lython::meta::new_member<NewVec, Array<float>>("data");
+        lython::meta::register_member<&NewVec::data>("data");
         return 1;
     }
 };

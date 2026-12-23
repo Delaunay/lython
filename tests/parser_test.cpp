@@ -193,6 +193,11 @@ String identity(String const& code) { return code; }
 String insert_comment(String const& code) {
     auto lines = split('\n', code);
 
+    // code ends with a newline; do not comment the empty fragment after it
+    if (!lines.empty() && lines.back().empty()) {
+        lines.pop_back();
+    }
+
     int          i = 1;
     StringStream ss;
 

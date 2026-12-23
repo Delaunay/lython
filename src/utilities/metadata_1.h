@@ -108,6 +108,8 @@ struct Property {
 
     struct Value (*impl_getattr)(void*) = nullptr;
     void (*impl_setattr)(void*, struct Value) = nullptr;
+    // returns a pointer to the attribute (only for data members)
+    struct Value (*impl_getattrref)(void*) = nullptr;
 
     template<typename ClassT, typename ...Args>
     Value call(ClassT& obj, void* mem, Args... args);
@@ -117,6 +119,8 @@ struct Property {
 template<typename MemberT, typename ClassT, MemberT ClassT::*member>
 struct AttrAccessor {
     static Value getattr(void* obj);
+
+    static Value getattrref(void* obj);
 
     static void setattr(void* obj, struct Value value);
 };
@@ -256,6 +260,7 @@ struct MemberRegister<MemberT ClassT::*> {
         auto prop = Property(name, type_id<MemberT>(), sizeof(MemberT));
         prop.impl_setattr = AttrAccessor<MemberT, ClassT, member>::setattr;
         prop.impl_getattr = AttrAccessor<MemberT, ClassT, member>::getattr;
+        prop.impl_getattrref = AttrAccessor<MemberT, ClassT, member>::getattrref;
         // prop.type = type_id<MemberT>();
         // prop.name = name;
     
@@ -349,19 +354,27 @@ int init_classmeta() {
     return 0;
 }
 
+// Registers the members of T exactly once.
+// ReflectionTrait<T>::register_members() calls register_member<&T::x>, which
+// itself calls classmeta<T>() -> register_members<T>(); a function-local static
+// would be initialized recursively (recursive_init_error), so use a flag set
+// before the members are registered instead.
 template<typename T>
 void register_members() {
-    static int _ = ReflectionTrait<T>::register_members() + 
-        init_classmeta<T>()
-    ;
+    static bool registered = false;
+    if (registered) {
+        return;
+    }
+    registered = true;
+    init_classmeta<T>();
+    ReflectionTrait<T>::register_members();
 }
 
 // Insert a type name override
 template <typename T>
 const char* register_type(const char* str) {
-    static int _ = _register_type_once<T>(str) +
-        ReflectionTrait<T>::register_members() +
-        init_classmeta<T>();
+    static int _ = _register_type_once<T>(str);
+    register_members<T>();
     return str;
 }
 
