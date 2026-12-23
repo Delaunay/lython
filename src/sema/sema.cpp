@@ -617,6 +617,61 @@ TypeExpr* SemanticAnalyser::compare(Compare* n, int depth) {
     return make_ref(n, "bool", Type_t());
 }
 
+// Name of the method implementing a binary operator: `__add__` (`__radd__` when reflected)
+static String binary_magic(BinaryOperator op, bool reflected) {
+    const char* name = nullptr;
+    switch (op) {
+    case BinaryOperator::Add: name = "add"; break;
+    case BinaryOperator::Sub: name = "sub"; break;
+    case BinaryOperator::Mult: name = "mul"; break;
+    case BinaryOperator::MatMult: name = "matmul"; break;
+    case BinaryOperator::Div: name = "truediv"; break;
+    case BinaryOperator::Mod: name = "mod"; break;
+    case BinaryOperator::Pow: name = "pow"; break;
+    case BinaryOperator::LShift: name = "lshift"; break;
+    case BinaryOperator::RShift: name = "rshift"; break;
+    case BinaryOperator::BitOr: name = "or"; break;
+    case BinaryOperator::BitXor: name = "xor"; break;
+    case BinaryOperator::BitAnd: name = "and"; break;
+    case BinaryOperator::FloorDiv: name = "floordiv"; break;
+    default: return String();
+    }
+    return String(reflected ? "__r" : "__") + name + "__";
+}
+
+// The return type of `self.method(other)` when `other` is accepted by the method,
+// `found` tells if the class defines the method
+TypeExpr* SemanticAnalyser::operator_method(
+    TypeExpr* self_t, String const& method, TypeExpr* other_t, bool& found, bool& accepted) {
+    found    = false;
+    accepted = false;
+    if (method.empty() || find_class(self_t) == nullptr) {
+        return nullptr;
+    }
+
+    ClassDef*    cls = nullptr;
+    FunctionDef* fun = nullptr;
+    std::tie(cls, fun) = find_method(self_t, method, 0);
+    if (fun == nullptr) {
+        return nullptr;
+    }
+
+    found        = true;
+    Arrow* arrow = cast<Arrow>(fun->type);
+    if (arrow == nullptr) {
+        accepted = true;  // not analysed yet, nothing to check
+        return nullptr;
+    }
+
+    // (self, other) -> returns
+    if (arrow->args.size() >= 2) {
+        accepted = arrow->args[1] == nullptr || other_t == nullptr || compatible(arrow->args[1], other_t);
+    } else {
+        accepted = other_t == nullptr;  // __neg__(self)
+    }
+    return arrow->returns;
+}
+
 TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
 
     auto* lhs_t = exec(n->left, depth);
@@ -630,6 +685,26 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
         return lhs_t;
     }
 
+    // User defined types: lhs.__add__(rhs), then rhs.__radd__(lhs)
+    if (find_class(lhs_t) != nullptr || find_class(rhs_t) != nullptr) {
+        bool found    = false;
+        bool accepted = false;
+
+        TypeExpr* result = operator_method(lhs_t, binary_magic(n->op, false), rhs_t, found, accepted);
+        if (accepted) {
+            return result;
+        }
+
+        bool rfound = false;
+        result      = operator_method(rhs_t, binary_magic(n->op, true), lhs_t, rfound, accepted);
+        if (accepted) {
+            return result;
+        }
+
+        SEMA_ERROR(n, UnsupportedOperand, str(n->op), lhs_t, rhs_t);
+        return nullptr;
+    }
+
     typecheck(n->left, lhs_t, n->right, rhs_t, LOC);
 
     TypeExpr*    type = resolve_variable(lhs_t);
@@ -641,23 +716,36 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
 
         kwdebug(semalog, "signature: {}", signature);
         n->native_operator = get_native_binary_operation(signature);
-
-        // FIXME: get return type
-        return lhs_t;
-    } else {
-        // TODO: Not a builtin type, so it is user defined
-        // need to check for a magic method that overload the right operator
-
-        // Get the return value of the custom operator
-        return lhs_t;
     }
 
-    // TODO: check that op is defined for those types
-    // use the op return type here
+    // FIXME: the result of builtin operators is the type of the left operand
     return lhs_t;
 }
 TypeExpr* SemanticAnalyser::unaryop(UnaryOp* n, int depth) {
     auto* expr_t = exec(n->operand, depth);
+
+    // User defined types: -x calls x.__neg__(), `not x` is always a bool
+    if (find_class(expr_t) != nullptr) {
+        if (n->op == UnaryOperator::Not) {
+            return make_ref(n, "bool", Type_t());
+        }
+
+        String method;
+        switch (n->op) {
+        case UnaryOperator::USub: method = "__neg__"; break;
+        case UnaryOperator::UAdd: method = "__pos__"; break;
+        case UnaryOperator::Invert: method = "__invert__"; break;
+        default: break;
+        }
+
+        bool      found    = false;
+        bool      accepted = false;
+        TypeExpr* result   = operator_method(expr_t, method, nullptr, found, accepted);
+        if (!found) {
+            SEMA_ERROR(n, UnsupportedOperand, str(n->op), expr_t, nullptr);
+        }
+        return result;
+    }
 
     String signature = join("-", Array<String>{str(n->op), str(expr_t)});
 
@@ -666,12 +754,9 @@ TypeExpr* SemanticAnalyser::unaryop(UnaryOp* n, int depth) {
         SEMA_ERROR(n, UnsupportedOperand, str(n->op), expr_t, nullptr);
     }
 
-    // lyassert(handler != nullptr, "Unary operation require native handler");
     n->native_operator = handler;
 
-    // TODO: fetch native operator
-    // TODO: check that op is defined for this type
-    // use the op return type here
+    // FIXME: the result of builtin operators is the type of the operand
     return expr_t;
 }
 TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
@@ -2475,6 +2560,38 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
     // LLVM needs to know that so we can get a loadable and writable address
     auto* expected_type = exec_with_ctx(ExprContext::LoadStore, n->target, depth);
     auto* type          = exec(n->value, depth);
+
+    // Unknown types (unannotated arguments, unresolved names) cannot be checked
+    if (expected_type == nullptr || type == nullptr) {
+        return type;
+    }
+
+    // User defined types: a += b calls a.__iadd__(b), then falls back to a = a + b
+    if (find_class(expected_type) != nullptr || find_class(type) != nullptr) {
+        bool   found    = false;
+        bool   accepted = false;
+        String inplace  = binary_magic(n->op, false);
+        if (!inplace.empty()) {
+            inplace = "__i" + inplace.substr(2);
+        }
+
+        TypeExpr* result = operator_method(expected_type, inplace, type, found, accepted);
+        if (!accepted) {
+            result = operator_method(expected_type, binary_magic(n->op, false), type, found, accepted);
+        }
+        if (!accepted) {
+            result = operator_method(type, binary_magic(n->op, true), expected_type, found, accepted);
+        }
+        if (!accepted) {
+            SEMA_ERROR(n, UnsupportedOperand, str(n->op), expected_type, type);
+            return nullptr;
+        }
+        // the result is stored in the target
+        if (result != nullptr) {
+            typecheck(n->target, expected_type, n->value, result, LOC);
+        }
+        return result;
+    }
 
     String signature = join("-", Array<String>{str(n->op), str(expected_type), str(type)});
 

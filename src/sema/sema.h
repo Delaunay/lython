@@ -225,6 +225,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     ClassDef* find_class(ExprNode* ref);
 
+    TypeExpr* operator_method(
+        TypeExpr* self_t, String const& method, TypeExpr* other_t, bool& found, bool& accepted);
+
     // `derived` is `base` or inherits from it
     bool is_subclass(ClassDef* derived, ClassDef* base, int depth = 0);
     ClassDef* get_class(ExprNode* classref, int depth);
