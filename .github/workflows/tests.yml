@@ -18,6 +18,8 @@ env:
 jobs:
   tests:
     runs-on: ubuntu-24.04
+    outputs:
+      coverage: ${{ steps.coverage.outputs.valid }}
 
     steps:
       - uses: actions/checkout@v4
@@ -80,22 +82,14 @@ jobs:
         run: ctest --output-on-failure --timeout 60
 
       # Coverage
-      # Not updated when the run was cancelled (`!cancelled()`), still updated when tests fail.
+      # Not published when the run was cancelled (`!cancelled()`), still published when tests fail.
       # Report history lives on the gh-pages branch: https://delaunay.github.io/lython/
-      # (coverage.csv + evolution.html + badge.svg); only master updates it.
-      # evolution.html is maintained in scripts/evolution.html and copied over on each run.
-      - name: Fetch coverage history
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-        uses: actions/checkout@v4
-        with:
-          ref: gh-pages
-          path: coverage
-
+      # (coverage.csv + evolution.html + badge.svg); only master updates it, in the
+      # publish-coverage job below.
       - name: Coverage report
         if: ${{ !cancelled() }}
         run: |
           mkdir -p coverage
-          rm -f coverage/index*.html coverage/coverage.xml
           gcovr --root . --object-directory build/build/Debug  \
               --exclude 'dependencies/.*' --exclude 'build/.*'  \
               --exclude 'tests/.*' --exclude 'benchmarks/.*'    \
@@ -120,14 +114,6 @@ jobs:
           print(f"valid={'true' if covered > 0 else 'false'}")
           PY
 
-      - name: Update coverage history and badge
-        if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' && github.ref == 'refs/heads/master' }}
-        working-directory: coverage
-        run: |
-          python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
-              --template template/badge.svg --target badge.svg
-          cp ../scripts/evolution.html evolution.html
-
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' }}
         uses: codecov/codecov-action@v5
@@ -136,11 +122,53 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
-      - name: Publish coverage to gh-pages
+      - name: Keep the coverage report
         if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage
+          retention-days: 2
+
+  # Publishing is serialized: two master runs finishing together would race on gh-pages
+  # (one push fails, a point of the history is lost). The group does not cancel the tests;
+  # a publish waiting while a newer one queues is replaced by it.
+  publish-coverage:
+    needs: tests
+    if: ${{ !cancelled() && needs.tests.outputs.coverage == 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-coverage
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch coverage history
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - name: Coverage report
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage
+          path: report
+
+      - name: Update coverage history and badge
+        run: |
+          rm -f site/index*.html site/coverage.xml
+          cp -r report/. site/
+          cd site
+          python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
+              --template template/badge.svg --target badge.svg
+          cp ../scripts/evolution.html evolution.html
+
+      - name: Publish coverage to gh-pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./coverage
+          publish_dir: ./site
           # Do not list .git here: it is matched inside the gh-pages clone and deletes its repo
           exclude_assets: ".github"

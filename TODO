@@ -89,8 +89,8 @@ Tests / CI
 ----------
 * [ ] garbage_test relies on clearing the stack before collecting (conservative scan),
       it is sensitive to stack layout / compiler flags
-* [ ] Runs are not cancelled anymore: two master runs finishing together can race when they
-      publish the coverage history to gh-pages (one push fails, one point is lost)
+* [ ] Coverage publishing is serialized: while one publish runs, a newer one replaces the one
+      waiting, so a burst of pushes skips points of the history
 * [ ] Coverage evolution page: function coverage is NaN, parse_coverage.py does not record it
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes
