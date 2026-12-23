@@ -110,6 +110,15 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
     bool   fstring = false;
 
     if (type == tok_comment) {
+        // a comment on its own line is printed at its column: the lexer emits the comments
+        // before the indentation tokens, a comment closing a block is not part of it
+        if (emptyline) {
+            int32 column = token.col() - int32(token.identifier().size()) - 1;
+            if (token.col() < 0 || column < 0) {
+                column = indent_level * LYTHON_INDENT;
+            }
+            out << String(std::size_t(column), ' ');
+        }
         out << (emptyline ? "" : "  ") << "#" << token.identifier();
         emptyline = false;
         prev_atom = false;

@@ -159,3 +159,18 @@ TEST_CASE("Lexer_Pipeline_Inputs") {
         CHECK(token_stream(tokenize(unlexed)) == token_stream(tokens));
     }
 }
+
+// Comments on their own line are printed back with the indentation of their block
+TEST_CASE("Lexer_Unlex_Comments") {
+    auto check = [](String const& code) {
+        INFO(code);
+        REQUIRE(lex_it(code) == code);
+        REQUIRE(token_stream(tokenize(lex_it(code))) == token_stream(tokenize(code)));
+    };
+
+    check("def f():\n    # c\n    x = 1\n");
+    check("def f():\n    x = 1\n    # c\n    y = 2\n");
+    check("def f():\n    if a:\n        # c\n        x = 1\n    # d\n    y = 2\n");
+    check("x = 1  # c\n");
+    check("# c\nx = 1\n");
+}
