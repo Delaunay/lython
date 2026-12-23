@@ -13,15 +13,26 @@ std::ostream& BaseErrorPrinter::codeline() {
     return out << std::endl << indentation() << indentation() << "|";
 }
 
-void BaseErrorPrinter::underline(CommonAttributes const& attr) {
+int32 BaseErrorPrinter::char_column(int32 byte_col) const {
+    int32 col = 0;
+    for (int32 i = 0; i < byte_col; i++) {
+        // utf8 continuation bytes (10xxxxxx) do not start a character
+        if (i >= int32(current_line.size()) || (current_line[i] & 0xC0) != 0x80) {
+            col += 1;
+        }
+    }
+    return col;
+}
 
-    int32 size = 1;
+void BaseErrorPrinter::underline(CommonAttributes const& attr) {
+    int32 begin = char_column(attr.col_offset);
+    int32 size  = 1;
 
     if (attr.end_col_offset.has_value()) {
-        size = std::max(attr.end_col_offset.value() - attr.col_offset, 1);
+        size = std::max(char_column(attr.end_col_offset.value()) - begin, 1);
     }
 
-    int32 start = std::max(1, attr.col_offset);
+    int32 start = std::max(1, begin);
     codeline() << String(start, ' ') << String(size, '^');
 }
 
@@ -58,8 +69,9 @@ StmtNode* get_parent_stmt(Node* node) {
 }
 
 void BaseErrorPrinter::underline(Token const& tok) {
-    int32 tok_size  = std::max(1, tok.end_col() - tok.begin_col());
-    int32 tok_start = std::max(1, tok.begin_col());
+    int32 begin     = char_column(tok.begin_col());
+    int32 tok_size  = std::max(1, char_column(tok.end_col()) - begin);
+    int32 tok_start = std::max(1, begin);
     codeline() << String(tok_start, ' ') << String(tok_size, '^');
 }
 

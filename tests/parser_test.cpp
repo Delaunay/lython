@@ -136,6 +136,69 @@ TEST_CASE("Parser_Docstring") {
     check("class A:\n    R'doc'\n    x = 1\n", true, "doc", 1);
 }
 
+// Number of utf8 characters in `text`
+static std::size_t utf8_length(String const& text) {
+    std::size_t n = 0;
+    for (char c: text) {
+        n += (c & 0xC0) != 0x80;
+    }
+    return n;
+}
+
+// The `^` are under the character that caused the error, non ASCII text before it
+// takes one column per character, not per byte
+TEST_CASE("Parser_ErrorUnderline_Utf8") {
+    auto caret_under = [](String const& code) -> String {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        try {
+            parser.parse_to_module(&mod);
+        } catch (SyntaxError const&) {}
+        REQUIRE(parser.has_errors());
+
+        StringStream ss;
+        parser.show_diagnostics(ss);
+        Array<String> lines = split('\n', ss.str());
+
+        // |<code>
+        // |    ^
+        for (std::size_t i = 0; i + 1 < lines.size(); i++) {
+            std::size_t bar  = lines[i].find('|');
+            std::size_t mark = lines[i + 1].find('^');
+            if (bar == String::npos || mark == String::npos || lines[i + 1].find('|') != bar) {
+                continue;
+            }
+            String      text   = lines[i].substr(bar + 1);
+            std::size_t column = mark - bar - 1;
+
+            // the character at `column`
+            std::size_t n = 0;
+            for (std::size_t b = 0; b < text.size(); b++) {
+                if ((text[b] & 0xC0) == 0x80) {
+                    continue;
+                }
+                if (n == column) {
+                    std::size_t e = b + 1;
+                    while (e < text.size() && (text[e] & 0xC0) == 0x80) {
+                        e += 1;
+                    }
+                    return text.substr(b, e - b);
+                }
+                n += 1;
+            }
+            return "<end:" + String(std::to_string(column).c_str()) + "/" +
+                   String(std::to_string(utf8_length(text)).c_str()) + ">";
+        }
+        return "<no underline>";
+    };
+
+    REQUIRE(caret_under("x = (\"a\", 1 2)\n") == "2");
+    REQUIRE(caret_under("x = (\"\xc3\xa9\", 1 2)\n") == "2");
+    REQUIRE(caret_under("x = (\"\xc3\xa9\xc3\xa9\xe2\x82\xac\", 1 2)\n") == "2");
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

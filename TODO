@@ -1,7 +1,9 @@
 
 Lexer / Parser
 --------------
-* [ ] Error underlines count bytes, not characters: non ASCII text before the error shifts the `^`
+* [ ] Non ASCII identifiers (`é = 1`) are dropped by the lexer (SyntaxError)
+* [ ] Parsing errors print the line rebuilt by unlex (`x = a + )` is printed `x = a +)`) but
+      underline it with the source columns: print the source line instead
 * [ ] A newline inside a replacement field of a triple quoted f-string (f"""{\n x}""") is a newline token
 * [ ] f"{x=:=^10}": a format spec starting with `=` after a self documenting `=` is lexed as `:=`
 * [ ] Unlex round trip: a comment on the first line of an indented block is emitted before the

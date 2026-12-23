@@ -60,6 +60,12 @@ struct BaseErrorPrinter {
     void underline(class Token const& tok);
     void underline(struct CommonAttributes const& attr);
 
+    // columns are byte offsets in the utf8 line, the underline needs one `^` per character
+    int32 char_column(int32 byte_col) const;
+
+    // the code line printed after codeline(), used to convert the columns
+    String current_line;
+
     //
     int                  indent = 1;
     class AbstractLexer* lexer  = nullptr;

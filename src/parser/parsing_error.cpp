@@ -109,8 +109,11 @@ void ParsingErrorPrinter::print_ast(ParsingError const& error,
 void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes* srcloc) {
     Unlex unlex;
 
-    codeline();
-    unlex.format(out, error.line);
+    StringStream line;
+    unlex.format(line, error.line);
+    current_line = line.str();
+
+    codeline() << current_line;
 
     // Underline error if possible
     underline(error.received_token);

@@ -114,11 +114,12 @@ void SemaErrorPrinter::print(SemaException const& err) {
         std::ostream noline(&noline_buf);
         codeline();
         if (err.stmt != nullptr) {
-            noline << str(err.stmt);
-            written = true;
+            current_line = str(err.stmt);
+            written      = true;
         } else {
-            noline << str(node);
+            current_line = str(node);
         }
+        noline << current_line;
         noline.flush();
     }
 
