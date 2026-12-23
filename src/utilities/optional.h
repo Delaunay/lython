@@ -79,9 +79,13 @@ class Optional {
         return default_value;
     }
 
-    // a way to se the data
+    // the value to write into, default constructed if there was none
+    // (returning the raw storage left the members of a struct uninitialized)
     T& storage() {
-        _has_data = true;
+        if (!_has_data) {
+            new (&holder.data.value) T();
+            _has_data = true;
+        }
         return holder.data.value;
     }
 
