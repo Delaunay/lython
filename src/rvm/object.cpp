@@ -523,20 +523,39 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
         if (y.is_zero()) {
             vm.raise(vm.b.ZeroDivisionError, "division by zero");
         }
-        double dx = x.to_double();
-        double dy = y.to_double();
-        if (std::isinf(dx) || std::isinf(dy)) {
-            // scale both operands down so they fit in a double
-            uint64_t bits  = std::max(x.bit_length(), y.bit_length());
-            uint64_t shift = bits > 1000 ? bits - 1000 : 0;
-            dx             = x.abs().shr(shift).to_double() * (x.negative() ? -1 : 1);
-            dy             = y.abs().shr(shift).to_double() * (y.negative() ? -1 : 1);
+        // correctly rounded like CPython: both exact in a double, a single division
+        BigInt   a     = x.abs();
+        BigInt   b     = y.abs();
+        bool     neg   = x.negative() != y.negative();
+        uint64_t abits = a.bit_length();
+        uint64_t bbits = b.bit_length();
+        if (abits <= 53 && bbits <= 53) {
+            double r = a.to_double() / b.to_double();
+            return TValue::number(neg ? -r : r);
         }
-        double r = dy == 0 ? INFINITY : dx / dy;
-        if (std::isinf(r)) {
+
+        // q = a * 2^-e / b with 55 or 56 bits, the remainder is folded in a sticky bit,
+        // q is converted with a single rounding then scaled back by 2^e
+        int64_t e = int64_t(abits) - int64_t(bbits) - 55;
+        if (e > 1100) {
             vm.raise(vm.b.OverflowError, "integer division result too large for a float");
         }
-        return TValue::number(r);
+        if (e < -1200) {
+            return TValue::number(neg ? -0.0 : 0.0);
+        }
+        BigInt num = e < 0 ? a.shl(uint64_t(-e)) : a;
+        BigInt den = e > 0 ? b.shl(uint64_t(e)) : b;
+        BigInt q, r;
+        BigInt::divmod(num, den, q, r);
+        uint64_t mantissa = uint64_t(q.to_int64());
+        if (!r.is_zero()) {
+            mantissa |= 1;
+        }
+        double result = std::ldexp(double(mantissa), int(e));
+        if (std::isinf(result)) {
+            vm.raise(vm.b.OverflowError, "integer division result too large for a float");
+        }
+        return TValue::number(neg ? -result : result);
     }
     case OpCode::IDIV:
     case OpCode::MOD: {
@@ -1468,11 +1487,18 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
     case OpCode::ADD: return __builtin_add_overflow(x, y, &r) ? big() : TValue::integer(r);
     case OpCode::SUB: return __builtin_sub_overflow(x, y, &r) ? big() : TValue::integer(r);
     case OpCode::MUL: return __builtin_mul_overflow(x, y, &r) ? big() : TValue::integer(r);
-    case OpCode::DIV:
+    case OpCode::DIV: {
         if (y == 0) {
             vm.raise(vm.b.ZeroDivisionError, "division by zero");
         }
-        return TValue::number(double(x) / double(y));
+        // exact in a double: a single rounding; larger values go through the
+        // correctly rounded division of long_arith
+        const int64_t exact = int64_t(1) << 53;
+        if (x > -exact && x < exact && y > -exact && y < exact) {
+            return TValue::number(double(x) / double(y));
+        }
+        return big();
+    }
     case OpCode::IDIV:
         if (y == 0) {
             vm.raise(vm.b.ZeroDivisionError, "integer division or modulo by zero");
