@@ -176,6 +176,56 @@ std::string string_repr(std::string_view s) {
     return out;
 }
 
+std::string bytes_repr(std::string_view s) {
+    bool has_single = s.find('\'') != std::string_view::npos;
+    bool has_double = s.find('"') != std::string_view::npos;
+    char quote      = (has_single && !has_double) ? '"' : '\'';
+
+    std::string out = "b";
+    out += quote;
+    for (char c: s) {
+        unsigned char u = (unsigned char)(c);
+        switch (c) {
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        case '\\': out += "\\\\"; break;
+        default:
+            if (c == quote) {
+                out += '\\';
+                out += c;
+            } else if (u < 0x20 || u >= 0x7F) {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\x%02x", u);
+                out += buf;
+            } else {
+                out += c;
+            }
+        }
+    }
+    out += quote;
+    return out;
+}
+
+// component of a complex repr: repr of the float without the `.0` suffix
+static std::string complex_part(double d) {
+    std::string text = float_repr(d);
+    if (text.size() > 2 && text.compare(text.size() - 2, 2, ".0") == 0) {
+        text.resize(text.size() - 2);
+    }
+    return text;
+}
+
+std::string complex_repr(double real, double imag) {
+    std::string im = complex_part(imag);
+    // the real part is omitted when it is +0.0
+    if (real == 0 && !std::signbit(real)) {
+        return im + "j";
+    }
+    std::string sign = (std::signbit(imag) || std::isnan(imag)) && im[0] == '-' ? "" : "+";
+    return "(" + complex_part(real) + sign + im + "j)";
+}
+
 static std::string address(void const* ptr) {
     char buf[32];
     snprintf(buf, sizeof(buf), "0x%012llx", (unsigned long long)(uintptr_t)(ptr));
@@ -218,6 +268,10 @@ Class* VM::class_of(TValue v) {
     case ObjType::StaticMethod: return b.staticmethod;
     case ObjType::ClassMethod: return b.classmethod;
     case ObjType::Super: return b.super;
+    case ObjType::Complex: return b.complex;
+    case ObjType::Bytes: return b.bytes;
+    case ObjType::Long: return b.integer;
+    case ObjType::Ellipsis: return b.ellipsis;
     }
     return b.object;
 }
@@ -276,6 +330,260 @@ bool VM::special(TValue v, String* name, TValue& method) {
     return true;
 }
 
+// =============================================================================
+// Numbers: complex and arbitrary precision ints
+// =============================================================================
+
+using lython::BigInt;
+
+static bool is_int_like(TValue v) { return v.is_integral() || v.is<Long>(); }
+
+// int, bool, float, Long, complex
+static bool is_numeric(TValue v) { return v.is_number() || v.is<Long>() || v.is<Complex>(); }
+
+static BigInt to_big(TValue v) { return v.is<Long>() ? v.as<Long>()->value : BigInt(v.as_int()); }
+
+static double long_to_double(VM& vm, BigInt const& v) {
+    double d = v.to_double();
+    if (std::isinf(d)) {
+        vm.raise(vm.b.OverflowError, "int too large to convert to float");
+    }
+    return d;
+}
+
+// float value of an int, bool, float or Long
+double real_value(VM& vm, TValue v) {
+    if (v.is<Long>()) {
+        return long_to_double(vm, v.as<Long>()->value);
+    }
+    return v.as_float();
+}
+
+// exact comparison of an int with a finite or infinite float (not nan): -1, 0, 1
+static int compare_big_float(BigInt const& a, double f) {
+    if (std::isinf(f)) {
+        return f > 0 ? -1 : 1;
+    }
+    double t = std::trunc(f);
+    int    c = a.compare(BigInt::from_double_exact(t));
+    if (c != 0) {
+        return c;
+    }
+    double frac = f - t;
+    return frac > 0 ? -1 : (frac < 0 ? 1 : 0);
+}
+
+struct Cx {
+    double re = 0;
+    double im = 0;
+};
+
+static bool to_complex(VM& vm, TValue v, Cx& out) {
+    if (v.is<Complex>()) {
+        out.re = v.as<Complex>()->real;
+        out.im = v.as<Complex>()->imag;
+        return true;
+    }
+    if (v.is_number() || v.is<Long>()) {
+        out.re = real_value(vm, v);
+        out.im = 0;
+        return true;
+    }
+    return false;
+}
+
+// CPython's _Py_c_quot
+static Cx c_quot(VM& vm, Cx a, Cx b) {
+    Cx     r;
+    double abs_breal = std::fabs(b.re);
+    double abs_bimag = std::fabs(b.im);
+    if (abs_breal >= abs_bimag) {
+        if (abs_breal == 0.0) {
+            vm.raise(vm.b.ZeroDivisionError, "complex division by zero");
+        }
+        double ratio = b.im / b.re;
+        double denom = b.re + b.im * ratio;
+        r.re         = (a.re + a.im * ratio) / denom;
+        r.im         = (a.im - a.re * ratio) / denom;
+    } else if (abs_bimag >= abs_breal) {
+        double ratio = b.re / b.im;
+        double denom = b.re * ratio + b.im;
+        r.re         = (a.re * ratio + a.im) / denom;
+        r.im         = (a.im * ratio - a.re) / denom;
+    } else {
+        r.re = r.im = NAN;
+    }
+    return r;
+}
+
+static Cx c_mul(Cx a, Cx b) { return Cx{a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re}; }
+
+static Cx c_pow(VM& vm, Cx a, Cx b) {
+    if (b.re == 0 && b.im == 0) {
+        return Cx{1, 0};
+    }
+    if (a.re == 0 && a.im == 0) {
+        if (b.im != 0 || b.re < 0) {
+            vm.raise(vm.b.ZeroDivisionError, "0.0 to a negative or complex power");
+        }
+        return Cx{0, 0};
+    }
+    double vabs  = std::hypot(a.re, a.im);
+    double len   = std::pow(vabs, b.re);
+    double at    = std::atan2(a.im, a.re);
+    double phase = at * b.re;
+    if (b.im != 0.0) {
+        len /= std::exp(at * b.im);
+        phase += b.im * std::log(vabs);
+    }
+    return Cx{len * std::cos(phase), len * std::sin(phase)};
+}
+
+static Cx c_powu(Cx x, long n) {
+    Cx   r{1, 0};
+    Cx   p    = x;
+    long mask = 1;
+    while (mask > 0 && n >= mask) {
+        if (n & mask) {
+            r = c_mul(r, p);
+        }
+        mask <<= 1;
+        p = c_mul(p, p);
+    }
+    return r;
+}
+
+static Cx c_powi(VM& vm, Cx x, long n) {
+    if (n > 0) {
+        return c_powu(x, n);
+    }
+    return c_quot(vm, Cx{1, 0}, c_powu(x, -n));
+}
+
+static TValue complex_arith(VM& vm, OpCode op, Cx a, Cx b) {
+    Cx r;
+    switch (op) {
+    case OpCode::ADD: r = Cx{a.re + b.re, a.im + b.im}; break;
+    case OpCode::SUB: r = Cx{a.re - b.re, a.im - b.im}; break;
+    case OpCode::MUL: r = c_mul(a, b); break;
+    case OpCode::DIV: r = c_quot(vm, a, b); break;
+    case OpCode::POW:
+        if (b.im == 0 && b.re == std::floor(b.re) && std::fabs(b.re) <= 100.0) {
+            if (b.re < 0 && a.re == 0 && a.im == 0) {
+                vm.raise(vm.b.ZeroDivisionError, "0.0 to a negative or complex power");
+            }
+            r = c_powi(vm, a, long(b.re));
+        } else {
+            r = c_pow(vm, a, b);
+        }
+        break;
+    default: return TValue::undef();
+    }
+    return vm.new_complex(r.re, r.im);
+}
+
+static bool numeric_equal(VM& vm, TValue a, TValue b) {
+    if (a.is<Complex>() || b.is<Complex>()) {
+        Cx x, y;
+        auto as_cx = [&](TValue v, Cx& out) {
+            if (v.is<Long>()) {
+                out.re = v.as<Long>()->value.to_double();  // inf never equals a finite value
+                out.im = 0;
+                return;
+            }
+            to_complex(vm, v, out);
+        };
+        as_cx(a, x);
+        as_cx(b, y);
+        return x.re == y.re && x.im == y.im;
+    }
+    if (is_int_like(a) && is_int_like(b)) {
+        return to_big(a) == to_big(b);
+    }
+    // Long and float
+    double f   = a.is_float() ? a.f : b.f;
+    TValue big = a.is_float() ? b : a;
+    if (std::isnan(f)) {
+        return false;
+    }
+    return compare_big_float(to_big(big), f) == 0;
+}
+
+// Long arithmetic, both operands are int like
+static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
+    switch (op) {
+    case OpCode::ADD: return vm.make_int(x + y);
+    case OpCode::SUB: return vm.make_int(x - y);
+    case OpCode::MUL: return vm.make_int(x * y);
+    case OpCode::DIV: {
+        if (y.is_zero()) {
+            vm.raise(vm.b.ZeroDivisionError, "division by zero");
+        }
+        double dx = x.to_double();
+        double dy = y.to_double();
+        if (std::isinf(dx) || std::isinf(dy)) {
+            // scale both operands down so they fit in a double
+            uint64_t bits  = std::max(x.bit_length(), y.bit_length());
+            uint64_t shift = bits > 1000 ? bits - 1000 : 0;
+            dx             = x.abs().shr(shift).to_double() * (x.negative() ? -1 : 1);
+            dy             = y.abs().shr(shift).to_double() * (y.negative() ? -1 : 1);
+        }
+        double r = dy == 0 ? INFINITY : dx / dy;
+        if (std::isinf(r)) {
+            vm.raise(vm.b.OverflowError, "integer division result too large for a float");
+        }
+        return TValue::number(r);
+    }
+    case OpCode::IDIV:
+    case OpCode::MOD: {
+        BigInt q, r;
+        if (!BigInt::divmod(x, y, q, r)) {
+            vm.raise(vm.b.ZeroDivisionError,
+                     op == OpCode::IDIV ? "integer division or modulo by zero" : "integer modulo by zero");
+        }
+        return vm.make_int(op == OpCode::IDIV ? q : r);
+    }
+    case OpCode::POW: {
+        if (y.negative()) {
+            if (x.is_zero()) {
+                vm.raise(vm.b.ZeroDivisionError, "0.0 cannot be raised to a negative power");
+            }
+            return TValue::number(std::pow(long_to_double(vm, x), y.to_double()));
+        }
+        if (!y.fits_int64()) {
+            // only 0, 1 and -1 can be raised to a huge power
+            if (x.is_zero() || x == BigInt(1)) {
+                return vm.make_int(x);
+            }
+            if (x == BigInt(-1)) {
+                return TValue::integer((y & BigInt(1)).is_zero() ? 1 : -1);
+            }
+            vm.raise(vm.b.OverflowError, "exponent too large");
+        }
+        return vm.make_int(x.pow(uint64_t(y.to_int64())));
+    }
+    case OpCode::SHL:
+    case OpCode::SHR: {
+        if (y.negative()) {
+            vm.raise(vm.b.ValueError, "negative shift count");
+        }
+        if (!y.fits_int64() || y.to_int64() > (int64_t(1) << 40)) {
+            if (op == OpCode::SHR || x.is_zero()) {
+                return TValue::integer(x.negative() ? -1 : 0);
+            }
+            vm.raise(vm.b.OverflowError, "too many digits in integer");
+        }
+        uint64_t n = uint64_t(y.to_int64());
+        return vm.make_int(op == OpCode::SHL ? x.shl(n) : x.shr(n));
+    }
+    case OpCode::BAND: return vm.make_int(x & y);
+    case OpCode::BOR: return vm.make_int(x | y);
+    case OpCode::BXOR: return vm.make_int(x ^ y);
+    default: break;
+    }
+    return TValue::undef();
+}
+
 static bool is_exception(VM& vm, TValue v) { return v.is<Instance>() && vm.isinstance(v, vm.b.BaseException); }
 
 // =============================================================================
@@ -299,6 +607,8 @@ bool VM::truthy(TValue v) {
     case ObjType::Dict: return v.as<Dict>()->table.size() > 0;
     case ObjType::Set: return v.as<Set>()->table.size() > 0;
     case ObjType::Range: return v.as<Range>()->length() > 0;
+    case ObjType::Complex: return v.as<Complex>()->real != 0 || v.as<Complex>()->imag != 0;
+    case ObjType::Bytes: return !v.as<Bytes>()->data.empty();
     case ObjType::Instance: {
         TValue method;
         if (special(v, names.__bool__, method)) {
@@ -475,6 +785,10 @@ std::string VM::repr(TValue v) {
     case ObjType::StaticMethod: return "<staticmethod(" + repr(v.as<StaticMethod>()->fn) + ")>";
     case ObjType::ClassMethod: return "<classmethod(" + repr(v.as<ClassMethod>()->fn) + ")>";
     case ObjType::Super: return "<super: <class '" + v.as<Super>()->start->name + "'>>";
+    case ObjType::Complex: return complex_repr(v.as<Complex>()->real, v.as<Complex>()->imag);
+    case ObjType::Bytes: return bytes_repr(v.as<Bytes>()->data);
+    case ObjType::Long: return v.as<Long>()->value.to_string();
+    case ObjType::Ellipsis: return "Ellipsis";
     }
     return "<object>";
 }
@@ -564,6 +878,16 @@ std::size_t VM::hash(TValue v) {
         Range* r = v.as<Range>();
         return hash_combine(hash_combine(std::size_t(r->start), std::size_t(r->stop)), std::size_t(r->step));
     }
+    case ObjType::Long: return v.as<Long>()->value.hash();
+    case ObjType::Bytes: return std::hash<std::string>()(v.as<Bytes>()->data);
+    case ObjType::Complex: {
+        Complex*    c  = v.as<Complex>();
+        std::size_t hr = hash(TValue::number(c->real));
+        if (c->imag == 0) {
+            return hr;
+        }
+        return hash_combine(hr, hash(TValue::number(c->imag)));
+    }
     default: return std::hash<void*>()(v.o);
     }
 }
@@ -590,11 +914,23 @@ static bool table_keys_subset(VM& vm, HashTable& a, HashTable& b) {
 }
 
 bool VM::equal(TValue a, TValue b_) {
+    if ((a.is_obj() || b_.is_obj()) && is_numeric(a) && is_numeric(b_)) {
+        return numeric_equal(*this, a, b_);
+    }
     if (a.is_number() && b_.is_number()) {
         if (a.is_integral() && b_.is_integral()) {
             return a.as_int() == b_.as_int();
         }
-        return a.as_float() == b_.as_float();
+        if (a.is_float() && b_.is_float()) {
+            return a.f == b_.f;
+        }
+        // int and float: exact comparison
+        double  f = a.is_float() ? a.f : b_.f;
+        int64_t i = a.is_float() ? b_.as_int() : a.as_int();
+        if (i > -(int64_t(1) << 53) && i < (int64_t(1) << 53)) {
+            return double(i) == f;
+        }
+        return !std::isnan(f) && compare_big_float(BigInt(i), f) == 0;
     }
     if (a.is_none() || b_.is_none()) {
         return a.type == b_.type;
@@ -624,6 +960,7 @@ bool VM::equal(TValue a, TValue b_) {
     switch (a.o->kind) {
     // strings are interned
     case ObjType::String: return false;
+    case ObjType::Bytes: return a.as<Bytes>()->data == b_.as<Bytes>()->data;
     case ObjType::List: return sequence_equal(*this, a.as<List>()->items, b_.as<List>()->items);
     case ObjType::Tuple: return sequence_equal(*this, a.as<Tuple>()->items, b_.as<Tuple>()->items);
     case ObjType::Dict: {
@@ -824,7 +1161,36 @@ TValue VM::compare(OpCode op, TValue a, TValue b_) {
         if (a.is_integral() && b_.is_integral()) {
             return TValue::boolean(ordered(op, a.as_int(), b_.as_int()));
         }
-        return TValue::boolean(ordered(op, a.as_float(), b_.as_float()));
+        if (a.is_float() && b_.is_float()) {
+            return TValue::boolean(ordered(op, a.f, b_.f));
+        }
+        // int and float: exact comparison (python does not round the int)
+        int64_t i = a.is_float() ? b_.as_int() : a.as_int();
+        double  f = a.is_float() ? a.f : b_.f;
+        if (std::isnan(f)) {
+            return TValue::boolean(false);
+        }
+        if (i > -(int64_t(1) << 53) && i < (int64_t(1) << 53)) {
+            return TValue::boolean(ordered(op, a.as_float(), b_.as_float()));
+        }
+        int c = compare_big_float(BigInt(i), f);
+        return TValue::boolean(ordered(op, a.is_float() ? -c : c, 0));
+    }
+    if ((a.is<Long>() || b_.is<Long>()) && (is_int_like(a) || a.is_float()) && (is_int_like(b_) || b_.is_float())) {
+        int c = 0;
+        if (a.is_float() || b_.is_float()) {
+            double f = a.is_float() ? a.f : b_.f;
+            if (std::isnan(f)) {
+                return TValue::boolean(false);
+            }
+            c = compare_big_float(to_big(a.is_float() ? b_ : a), f);
+            if (a.is_float()) {
+                c = -c;
+            }
+        } else {
+            c = to_big(a).compare(to_big(b_));
+        }
+        return TValue::boolean(ordered(op, c, 0));
     }
 
     // user defined comparisons
@@ -850,6 +1216,9 @@ TValue VM::compare(OpCode op, TValue a, TValue b_) {
 
     if (a.is<String>() && b_.is<String>()) {
         return TValue::boolean(ordered(op, a.as<String>()->data, b_.as<String>()->data));
+    }
+    if (a.is<Bytes>() && b_.is<Bytes>()) {
+        return TValue::boolean(ordered(op, a.as<Bytes>()->data, b_.as<Bytes>()->data));
     }
     if (a.is<List>() && b_.is<List>()) {
         return TValue::boolean(sequence_compare(*this, op, a.as<List>()->items, b_.as<List>()->items));
@@ -884,6 +1253,19 @@ bool VM::contains(TValue container, TValue item) {
                 raise(b.TypeError, "'in <string>' requires string as left operand, not " + type_name(item));
             }
             return container.as<String>()->data.find(item.as<String>()->data) != std::string::npos;
+        }
+        case ObjType::Bytes: {
+            std::string const& data = container.as<Bytes>()->data;
+            if (item.is<Bytes>()) {
+                return data.find(item.as<Bytes>()->data) != std::string::npos;
+            }
+            if (!is_int_like(item)) {
+                raise(b.TypeError, "a bytes-like object is required, not '" + type_name(item) + "'");
+            }
+            if (!item.is_integral() || item.as_int() < 0 || item.as_int() > 255) {
+                raise(b.ValueError, "byte must be in range(0, 256)");
+            }
+            return data.find(char(item.as_int())) != std::string::npos;
         }
         case ObjType::List:
             for (TValue const& v: container.as<List>()->items) {
@@ -999,10 +1381,14 @@ static double float_mod(double a, double b) {
 }
 
 static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool) {
+    // int64 overflow promotes to an arbitrary precision int
+    auto big = [&]() { return long_arith(vm, op, BigInt(x), BigInt(y)); };
+    int64_t r = 0;
+
     switch (op) {
-    case OpCode::ADD: return TValue::integer(int64_t(uint64_t(x) + uint64_t(y)));
-    case OpCode::SUB: return TValue::integer(int64_t(uint64_t(x) - uint64_t(y)));
-    case OpCode::MUL: return TValue::integer(int64_t(uint64_t(x) * uint64_t(y)));
+    case OpCode::ADD: return __builtin_add_overflow(x, y, &r) ? big() : TValue::integer(r);
+    case OpCode::SUB: return __builtin_sub_overflow(x, y, &r) ? big() : TValue::integer(r);
+    case OpCode::MUL: return __builtin_mul_overflow(x, y, &r) ? big() : TValue::integer(r);
     case OpCode::DIV:
         if (y == 0) {
             vm.raise(vm.b.ZeroDivisionError, "division by zero");
@@ -1012,10 +1398,16 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
         if (y == 0) {
             vm.raise(vm.b.ZeroDivisionError, "integer division or modulo by zero");
         }
+        if (y == -1) {
+            return __builtin_sub_overflow(int64_t(0), x, &r) ? big() : TValue::integer(r);
+        }
         return TValue::integer(floor_div(x, y));
     case OpCode::MOD:
         if (y == 0) {
             vm.raise(vm.b.ZeroDivisionError, "integer modulo by zero");
+        }
+        if (y == -1) {
+            return TValue::integer(0);
         }
         return TValue::integer(floor_mod(x, y));
     case OpCode::POW: {
@@ -1025,22 +1417,31 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
             }
             return TValue::number(std::pow(double(x), double(y)));
         }
-        uint64_t result = 1;
-        uint64_t base   = uint64_t(x);
-        while (y > 0) {
-            if (y & 1) {
-                result *= base;
+        int64_t result = 1;
+        int64_t base   = x;
+        int64_t e      = y;
+        while (e > 0) {
+            if ((e & 1) && __builtin_mul_overflow(result, base, &result)) {
+                return big();
             }
-            base *= base;
-            y >>= 1;
+            e >>= 1;
+            if (e > 0 && __builtin_mul_overflow(base, base, &base)) {
+                return big();
+            }
         }
-        return TValue::integer(int64_t(result));
+        return TValue::integer(result);
     }
     case OpCode::SHL:
         if (y < 0) {
             vm.raise(vm.b.ValueError, "negative shift count");
         }
-        return TValue::integer(y >= 64 ? 0 : int64_t(uint64_t(x) << y));
+        if (x == 0) {
+            return TValue::integer(0);
+        }
+        if (y < 63 && !__builtin_mul_overflow(x, int64_t(1) << y, &r)) {
+            return TValue::integer(r);
+        }
+        return big();
     case OpCode::SHR:
         if (y < 0) {
             vm.raise(vm.b.ValueError, "negative shift count");
@@ -1102,9 +1503,28 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
     // numbers
     if (a.is_number() && b_.is_number()) {
         if (a.is_integral() && b_.is_integral()) {
-            return int_arith(*this, op, a.as_int(), b_.as_int(), a.is_bool() && b_.is_bool());
+            TValue r = int_arith(*this, op, a.as_int(), b_.as_int(), a.is_bool() && b_.is_bool());
+            if (!r.is_undef()) {
+                return r;
+            }
+        } else {
+            TValue r = float_arith(*this, op, a.as_float(), b_.as_float());
+            if (!r.is_undef()) {
+                return r;
+            }
         }
-        TValue r = float_arith(*this, op, a.as_float(), b_.as_float());
+    } else if (is_numeric(a) && is_numeric(b_)) {
+        TValue r = TValue::undef();
+        if (a.is<Complex>() || b_.is<Complex>()) {
+            Cx x, y;
+            to_complex(*this, a, x);
+            to_complex(*this, b_, y);
+            r = complex_arith(*this, op, x, y);
+        } else if (a.is_float() || b_.is_float()) {
+            r = float_arith(*this, op, real_value(*this, a), real_value(*this, b_));
+        } else {
+            r = long_arith(*this, op, to_big(a), to_big(b_));
+        }
         if (!r.is_undef()) {
             return r;
         }
@@ -1141,6 +1561,23 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
             }
             if (op == OpCode::ADD && !b_.is<Instance>()) {
                 raise(b.TypeError, "can only concatenate str (not \"" + type_name(b_) + "\") to str");
+            }
+            break;
+        }
+        case ObjType::Bytes: {
+            std::string const& s = a.as<Bytes>()->data;
+            if (op == OpCode::ADD && b_.is<Bytes>()) {
+                return new_bytes(s + b_.as<Bytes>()->data);
+            }
+            if (op == OpCode::MUL && b_.is_integral()) {
+                std::string out;
+                for (int64_t i = 0; i < b_.as_int(); i++) {
+                    out += s;
+                }
+                return new_bytes(std::move(out));
+            }
+            if (op == OpCode::ADD && !b_.is<Instance>()) {
+                raise(b.TypeError, "can't concat " + type_name(b_) + " to bytes");
             }
             break;
         }
@@ -1249,7 +1686,7 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
 
     // int * sequence
     if (op == OpCode::MUL && a.is_integral() && b_.is_obj() &&
-        (b_.is<String>() || b_.is<List>() || b_.is<Tuple>())) {
+        (b_.is<String>() || b_.is<List>() || b_.is<Tuple>() || b_.is<Bytes>())) {
         return binop(op, b_, a);
     }
 
@@ -1304,23 +1741,39 @@ TValue VM::unary(OpCode op, TValue a) {
     case OpCode::NOT: return TValue::boolean(!truthy(a));
     case OpCode::UNM:
         if (a.is_integral()) {
-            return TValue::integer(int64_t(0 - uint64_t(a.as_int())));
+            int64_t r;
+            if (__builtin_sub_overflow(int64_t(0), a.as_int(), &r)) {
+                return make_int(-BigInt(a.as_int()));
+            }
+            return TValue::integer(r);
         }
         if (a.is_float()) {
             return TValue::number(-a.f);
+        }
+        if (a.is<Long>()) {
+            return make_int(-a.as<Long>()->value);
+        }
+        if (a.is<Complex>()) {
+            return new_complex(-a.as<Complex>()->real, -a.as<Complex>()->imag);
         }
         break;
     case OpCode::UPLUS:
         if (a.is_integral()) {
             return TValue::integer(a.as_int());
         }
-        if (a.is_float()) {
+        if (a.is_float() || a.is<Long>()) {
             return a;
+        }
+        if (a.is<Complex>()) {
+            return new_complex(a.as<Complex>()->real, a.as<Complex>()->imag);
         }
         break;
     case OpCode::INVERT:
         if (a.is_integral()) {
             return TValue::integer(~a.as_int());
+        }
+        if (a.is<Long>()) {
+            return make_int(~a.as<Long>()->value);
         }
         break;
     default: break;
@@ -1552,6 +2005,19 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             break;
         }
 
+        case ObjType::Complex: {
+            Complex* c = obj.as<Complex>();
+            if (name->data == "real") {
+                out = TValue::number(c->real);
+                return true;
+            }
+            if (name->data == "imag") {
+                out = TValue::number(c->imag);
+                return true;
+            }
+            break;
+        }
+
         case ObjType::Range: {
             Range* r = obj.as<Range>();
             if (name->data == "start") {
@@ -1682,6 +2148,9 @@ static int64_t to_index(VM& vm, TValue key, const char* what) {
     if (key.is_integral()) {
         return key.as_int();
     }
+    if (key.is<Long>()) {
+        vm.raise(vm.b.IndexError, "cannot fit 'int' into an index-sized integer");
+    }
     TValue method;
     if (vm.special(key, vm.names.__index__, method)) {
         return vm.call(method, {}).as_int();
@@ -1796,6 +2265,24 @@ TValue VM::getitem(TValue obj, TValue key) {
                 return str(std::string_view(s->data).substr(std::size_t(i), 1));
             }
             return str(utf8_chars(s->data)[std::size_t(i)]);
+        }
+        case ObjType::Bytes: {
+            std::string const& data = obj.as<Bytes>()->data;
+            if (key.is<Slice>()) {
+                std::string out;
+                for (int64_t i: slice_positions(*this, key.as<Slice>(), int64_t(data.size()))) {
+                    out += data[std::size_t(i)];
+                }
+                return new_bytes(std::move(out));
+            }
+            int64_t i = to_index(*this, key, "byte");
+            if (i < 0) {
+                i += int64_t(data.size());
+            }
+            if (i < 0 || i >= int64_t(data.size())) {
+                raise(b.IndexError, "index out of range");
+            }
+            return TValue::integer((unsigned char)(data[std::size_t(i)]));
         }
         case ObjType::Dict: {
             if (TValue* v = obj.as<Dict>()->table.find(key)) {
@@ -1925,6 +2412,7 @@ int64_t VM::len(TValue v) {
     if (v.is_obj()) {
         switch (v.o->kind) {
         case ObjType::String: return v.as<String>()->length;
+        case ObjType::Bytes: return int64_t(v.as<Bytes>()->data.size());
         case ObjType::List: return int64_t(v.as<List>()->items.size());
         case ObjType::Tuple: return int64_t(v.as<Tuple>()->items.size());
         case ObjType::Dict: return int64_t(v.as<Dict>()->table.size());
@@ -1952,6 +2440,7 @@ TValue VM::iter(TValue v) {
         switch (v.o->kind) {
         case ObjType::List:
         case ObjType::Tuple:
+        case ObjType::Bytes:
         case ObjType::String: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Seq;
@@ -2017,6 +2506,14 @@ bool VM::next(TValue itv, TValue& out) {
                     return false;
                 }
                 out = items[std::size_t(it->index++)];
+                return true;
+            }
+            if (src.is<Bytes>()) {
+                std::string const& data = src.as<Bytes>()->data;
+                if (it->index >= int64_t(data.size())) {
+                    return false;
+                }
+                out = TValue::integer((unsigned char)(data[std::size_t(it->index++)]));
                 return true;
             }
             if (src.is<String>()) {

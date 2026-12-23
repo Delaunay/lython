@@ -15,8 +15,12 @@
 namespace lython {
 
 // Docstrings hold the decoded value, real newlines are fine between triple quotes
-static String docstring_literal(String const& value) {
-    String body;
+static String docstring_literal(Docstring const& doc) {
+    if (!doc.source.empty()) {
+        return doc.source;
+    }
+    String const& value = doc.docstring;
+    String        body;
     for (char c: value) {
         if (c == '\\' || c == '"') {
             body.push_back('\\');
@@ -108,7 +112,7 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
             out << indent(level);
             bool printed_new_line = exec(stmt, depth, out, level);
 
-            if (stmt->is_one_line()) {
+            if (stmt->has_inline_comment()) {
                 maybe_inline_comment(stmt->comment, depth, out, level, LOC);
             }
 
@@ -688,6 +692,12 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
 ReturnType Printer::constant(Constant const* self, int depth, std::ostream& out, int level) {
     static int strtid = meta::type_id<String>();
 
+    // the literal as written
+    if (!self->source.empty()) {
+        out << self->source;
+        return false;
+    }
+
     // the constant holds the decoded value, print it back as a valid literal
     if (self->value.tag == strtid) {
         out << quote_string(self->value.as<String const&>());
@@ -757,7 +767,7 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
 
     if (self->docstring.has_value()) {
         Docstring const& doc = self->docstring.value();
-        out << indent(level + 1) << docstring_literal(doc.docstring);
+        out << indent(level + 1) << docstring_literal(doc);
 
         maybe_inline_comment(doc.comment, depth, out, level, LOC);
         out << "\n";
@@ -778,7 +788,7 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
         out << indent(level + 1);
         bool printed_new_line = exec(stmt, depth, out, level + 1);
 
-        if (stmt->is_one_line()) {
+        if (stmt->has_inline_comment()) {
             maybe_inline_comment(stmt->comment, depth, out, level, LOC);
         }
         if (!printed_new_line) {
@@ -824,7 +834,7 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
 
     if (self->docstring.has_value()) {
         Docstring const& doc = self->docstring.value();
-        out << indent(level + 1) << docstring_literal(doc.docstring);
+        out << indent(level + 1) << docstring_literal(doc);
 
         maybe_inline_comment(doc.comment, depth, out, level, LOC);
         out << "\n";
@@ -1137,27 +1147,54 @@ ReturnType Printer::builtintype(BuiltinType const* self, int depth, std::ostream
     return false;
 }
 
-ReturnType Printer::joinedstr(JoinedStr const* self, int depth, std::ostream& out, int level) {
-    out << "f\"";
+// Literal part of a f-string, as written when it was parsed
+static String fstring_literal(Constant const* cst, char quote) {
+    if (!cst->source.empty()) {
+        return cst->source;
+    }
+    return escape_string(cst->value.as<String>(), quote, true);
+}
 
-    for (auto* val: self->values) {
+ReturnType Printer::joinedstr(JoinedStr const* self, int depth, std::ostream& out, int level) {
+    String prefix = self->prefix.empty() ? String("f") : self->prefix;
+    String quote  = self->quote.empty() ? String("\"") : self->quote;
+
+    out << prefix << quote;
+
+    for (std::size_t i = 0; i < self->values.size(); i++) {
+        ExprNode* val = self->values[i];
+
         if (Constant* cst = cast<Constant>(val)) {
-            out << escape_string(cst->value.as<String>(), '"', true);
+            // the text of a self documenting expression f"{x=}" is printed by the FormattedValue
+            if (i + 1 < self->values.size()) {
+                FormattedValue* next = cast<FormattedValue>(self->values[i + 1]);
+                if (next != nullptr && !next->debug_text.empty() && cst->value.is_type<String>() &&
+                    cst->value.as<String>() == next->debug_text) {
+                    continue;
+                }
+            }
+            out << fstring_literal(cst, quote[0]);
         } else {
             exec(val, depth, out, level);
         }
     }
 
-    out << '"';
+    out << quote;
     return false;
 }
 
 ReturnType
 Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out, int indent) {
     out << "{";
-    exec(self->value, depth, out, indent);
+    if (!self->debug_text.empty()) {
+        // f"{x = }": the expression and the `=` as written
+        out << self->debug_text;
+    } else {
+        exec(self->value, depth, out, indent);
+    }
 
-    if (self->conversion.has_value() && self->conversion.value() != ConversionKind::None) {
+    if (self->conversion.has_value() && self->conversion.value() != ConversionKind::None &&
+        !self->implicit_conversion) {
         out << "!" << char(self->conversion.value());
     }
 
@@ -1171,7 +1208,7 @@ Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out
 
     for (auto* val: self->format_spec->values) {
         if (Constant* cst = cast<Constant>(val)) {
-            out << escape_string(cst->value.as<String>(), '"', true);
+            out << fstring_literal(cst, '"');
         } else {
             out << "{";
             exec(val, depth, out, indent);

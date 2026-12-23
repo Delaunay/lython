@@ -169,17 +169,26 @@ class Token {
     int8  type() const { return _type; }
     int32 line() const { return _line; }
 
-    int32 begin_col() const { return _col - int32(identifier().size()); }
+    int32 begin_col() const { return _col - int32(text_size()); }
     int32 end_col() const { return _col; }
     int32 col() const { return _col; }
 
     int32 end_line() const { return col(); }
-    int32 begin_line() const { return col() - int32(identifier().size()); }
+    int32 begin_line() const { return col() - int32(text_size()); }
 
     String&       operator_name() { return _identifier; }
     String const& operator_name() const { return _identifier; }
     String&       identifier() { return _identifier; }
     String const& identifier() const { return _identifier; }
+
+    // Literal as written in the source (quotes and escapes included).
+    // Set for string literals (whose identifier is the decoded value) and for the
+    // invalid literals (whose identifier is the error message), empty otherwise
+    String&       source() { return _source; }
+    String const& source() const { return _source; }
+
+    // number of characters the token takes in the source
+    std::size_t text_size() const { return _source.empty() ? _identifier.size() : _source.size(); }
 
     float64 as_float() const { return std::stod(_identifier.c_str()); }
 
@@ -209,6 +218,7 @@ class Token {
 
     // Data
     String _identifier;
+    String _source;
 
     public:
     // print all tokens and their info
@@ -229,8 +239,8 @@ inline std::ostream& underline(std::ostream& out, Token& t, int32 offset = 0) {
     if (start > 0) {
         out << std::string(uint32(start), ' ');
 
-        if (t.identifier().size() > 0)
-            out << std::string(t.identifier().size(), '~');
+        if (t.text_size() > 0)
+            out << std::string(t.text_size(), '~');
         else
             out << "~";
     }

@@ -82,6 +82,10 @@ class AbstractLexer {
     virtual int get_mode() const  { return 0; }
     virtual void set_mode(int mode) {}
 
+    // record the source characters read by the lexer (f"{x = }")
+    virtual void   start_capture() {}
+    virtual String stop_capture() { return String(); }
+
     // print tokens with their info
     ::std::ostream& debug_print(::std::ostream& out);
 
@@ -199,7 +203,13 @@ class Lexer: public AbstractLexer {
     const String& file_name() override { return _reader.file_name(); }
     char peekc() const override { return _reader.peek(); }
 
+    void   start_capture() override { _reader.start_capture(); }
+    String stop_capture() override { return _reader.stop_capture(); }
+
     protected:
+    // `num` is what was already read: empty, or "." for a float without a leading digit (.5)
+    Token const& lex_number(String num);
+
     int             _count = 0;
     AbstractBuffer& _reader;
     Token           _token{dummy()};
@@ -211,7 +221,7 @@ class Lexer: public AbstractLexer {
     int32           _nesting = 0;  // number of open ( [ {
     char            _quote;
     int             _quotes = 0;
-    bool            _raw_string = false;  // the next string has a `r` prefix
+    String          _string_prefix;  // prefix of the next string literal (lower case): r, b, rb, u
 
     // shortcuts
 

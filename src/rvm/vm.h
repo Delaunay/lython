@@ -114,6 +114,9 @@ struct Builtins {
     Class* super       = nullptr;
     Class* code        = nullptr;
     Class* cell        = nullptr;
+    Class* complex     = nullptr;
+    Class* bytes       = nullptr;
+    Class* ellipsis    = nullptr;
 
     // exceptions
     Class* BaseException       = nullptr;
@@ -137,6 +140,8 @@ struct Builtins {
     Class* UnboundLocalError   = nullptr;
     Class* ValueError          = nullptr;
     Class* ZeroDivisionError   = nullptr;
+    Class* UnicodeEncodeError  = nullptr;
+    Class* UnicodeDecodeError  = nullptr;
 };
 
 struct VM {
@@ -194,6 +199,11 @@ struct VM {
     Class*   new_class(std::string const& name, std::vector<Class*> bases);
     Module*  new_module(std::string const& name);
     Closure* new_closure(Proto* proto, Dict* globals);
+    TValue   new_complex(double real, double imag);
+    TValue   new_bytes(std::string data);
+    // int from an arbitrary precision value (TValue::integer when it fits in int64)
+    TValue   make_int(lython::BigInt const& value);
+    TValue   ellipsis = TValue::none();  // the `...` singleton (rooted by the builtins dict)
 
     // Object protocol (object.cpp)
     // ---------------

@@ -219,7 +219,7 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
         }
 
         // only one liner should have the comment attached
-        if (stmt->is_one_line() && token().type() == tok_comment) {
+        if (stmt->has_inline_comment() && token().type() == tok_comment) {
             stmt->comment = parse_comment(stmt, depth);
         }
 
@@ -342,13 +342,15 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
     if (token().type() == tok_docstring) {
         Comment* comment   = nullptr;
         String   docstring = token().identifier();
+        String   source    = token().source();
 
         next_token();
         if (token().type() == tok_comment) {
             comment = parse_comment(parent, depth + 1);
         }
 
-        stmt->docstring = Docstring(docstring, comment);
+        stmt->docstring        = Docstring(docstring, comment);
+        stmt->docstring.value().source = source;
         expect_newline(stmt, LOC);
     }
 
@@ -383,13 +385,15 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
     if (token().type() == tok_docstring) {
         Comment* comment   = nullptr;
         String   docstring = token().identifier();
+        String   source    = token().source();
         next_token();
 
         if (token().type() == tok_comment) {
             comment = parse_comment(parent, depth + 1);
         }
 
-        stmt->docstring = Docstring(docstring, comment);
+        stmt->docstring        = Docstring(docstring, comment);
+        stmt->docstring.value().source = source;
         expect_newline(stmt, LOC);
     }
 
@@ -1796,6 +1800,16 @@ ExprNode* Parser::parse_constant(Node* parent, int depth) {
 
     expr->value = get_value(expr);
 
+    // keep the literal as written so it is printed back the same way
+    switch (token().type()) {
+    case tok_string:
+    case tok_docstring: expr->source = token().source(); break;
+    case tok_int:
+    case tok_float:
+    case tok_imaginary: expr->source = token().identifier(); break;
+    default: break;
+    }
+
     end_code_loc(expr, token());
     next_token();
     return expr;
@@ -3116,10 +3130,39 @@ ExprNode* Parser::parse_special_string(Node* parent, int depth) {
         return parse_joined_string(parent, depth);
     }
 
-    // raw strings are not decoded by the lexer.
-    // NB: bytes literals are parsed as str, there is no bytes type yet
+    // r"", b"", rb"", u"": the lexer decoded the literal according to the prefix
+    String prefix_text = prefix;
+    bool   bytes       = false;
+    for (char c: prefix) {
+        bytes = bytes || c == 'b' || c == 'B';
+    }
+
     next_token();
-    return parse_constant(parent, depth);
+
+    if (token().type() != tok_string && token().type() != tok_docstring) {
+        // the lexer explains what is wrong (unterminated string, invalid escape)
+        String message = token().type() == tok_incorrect && !token().identifier().empty()
+                             ? token().identifier()
+                             : String("Expected a string literal after the prefix");
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", message);
+        add_wip_expr(error, parent);
+        PARSER_THROW(SyntaxError, error);
+    }
+
+    String source  = prefix_text + token().source();
+    String decoded = token().identifier();
+
+    ExprNode* expr = parse_constant(parent, depth);
+    if (Constant* cst = cast<Constant>(expr)) {
+        if (bytes) {
+            cst->value = make_bytes(decoded);
+        }
+        cst->source = source;
+        if (prefix_text == "u" || prefix_text == "U") {
+            cst->kind = String("u");
+        }
+    }
+    return expr;
 }
 
 struct SetLexerMode {
@@ -3136,7 +3179,8 @@ struct SetLexerMode {
 
 // The literal parts of the f-string are read one character at a time,
 // the values `{...}` are parsed with the regular lexer.
-// Constants hold the decoded text: escapes are processed and `{{` `}}` are single braces
+// Constants hold the decoded text: escapes are processed and `{{` `}}` are single braces,
+// their `source` keeps the text as written
 ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
     Token tok = token();  // `f`
 
@@ -3146,8 +3190,10 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
     }
 
     JoinedStr* expr = parent->new_object<JoinedStr>();
+    expr->prefix    = tok.identifier();
     start_code_loc(expr, token());
     int8 endquote;
+    bool triple = false;
 
     auto fstring_error = [&](String const& message) {
         ParsingError& error = parser_kwerror(LOC, "SyntaxError", message);
@@ -3160,8 +3206,28 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
         tok      = next_token();  // Quote
         endquote = token().type();
 
-        tok = next_token();
-        String buffer;
+        if (endquote != '"' && endquote != '\'') {
+            fstring_error("Expected a string literal after the prefix");
+        }
+
+        String quote(1, char(endquote));
+        bool   empty = false;
+
+        if (_lex.peekc() == endquote) {
+            tok = next_token();  // second quote
+            if (_lex.peekc() == endquote) {
+                tok    = next_token();  // third quote: f"""..."""
+                triple = true;
+                quote  = String(3, char(endquote));
+            } else {
+                // f"": the current token is the closing quote
+                empty = true;
+            }
+        }
+        expr->quote = quote;
+
+        String buffer;  // as written, but `{{` `}}` are single braces
+        String source;  // as written
 
         auto pushbuffer = [&]() {
             if (!buffer.empty()) {
@@ -3171,25 +3237,57 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
                     fstring_error(error);
                 }
                 Constant* cst = expr->new_object<Constant>(value);
+                cst->source   = source;
                 expr->values.push_back(cst);
-                buffer.clear();
             }
+            buffer.clear();
+            source.clear();
         };
 
-        while (tok.type() != endquote) {
-            if (tok.type() == tok_eof || tok.type() == '\n') {
-                fstring_error("unterminated f-string");
+        auto push = [&](char c) {
+            buffer.push_back(c);
+            source.push_back(c);
+        };
+
+        if (!empty) {
+            tok = next_token();
+        }
+
+        while (!empty) {
+            if (tok.type() == endquote) {
+                if (!triple) {
+                    break;
+                }
+                // a single or double quote inside a triple quoted f-string
+                int count = 1;
+                while (count < 3 && _lex.peekc() == endquote) {
+                    tok = next_token();
+                    count += 1;
+                }
+                if (count == 3) {
+                    break;
+                }
+                for (int i = 0; i < count; i++) {
+                    push(char(endquote));
+                }
+                tok = next_token();
+                continue;
+            }
+
+            if (tok.type() == tok_eof || (tok.type() == '\n' && !triple)) {
+                fstring_error(triple ? "unterminated triple-quoted f-string literal"
+                                     : "unterminated f-string literal");
                 break;
             }
 
             // keep the escape as is, it is decoded with the rest of the literal
             if (tok.type() == '\\') {
-                buffer.push_back('\\');
+                push('\\');
                 tok = next_token();
                 if (tok.type() == tok_eof) {
                     continue;
                 }
-                buffer.push_back(tok.type());
+                push(char(tok.type()));
                 tok = next_token();
                 continue;
             }
@@ -3198,6 +3296,7 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
                 char c = _lex.peekc();
                 if (c == '{') {
                     buffer.push_back('{');
+                    source += "{{";
 
                     tok = next_token();
                     tok = next_token();
@@ -3206,7 +3305,14 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
 
                 pushbuffer();
                 // Parse FormattedValue
-                expr->values.push_back(parse_formatted_value_string(expr, depth + 1));
+                ExprNode* value = parse_formatted_value_string(expr, depth + 1);
+
+                // f"{x=}": the text `x=` is part of the string, like python
+                FormattedValue* formatted = cast<FormattedValue>(value);
+                if (formatted != nullptr && !formatted->debug_text.empty()) {
+                    expr->values.push_back(expr->new_object<Constant>(formatted->debug_text));
+                }
+                expr->values.push_back(value);
                 tok = token();
                 continue;
             }
@@ -3217,12 +3323,13 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
                     fstring_error("f-string: single '}' is not allowed");
                 }
                 buffer.push_back('}');
+                source += "}}";
                 tok = next_token();
                 tok = next_token();
                 continue;
             }
 
-            buffer.push_back(tok.type());
+            push(char(tok.type()));
             tok = next_token();
         }
         pushbuffer();
@@ -3234,7 +3341,7 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
 }
 
 ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
-    // {<value>(!<conversion>)?(:<formatspec>)?}
+    // {<value>(=)?(!<conversion>)?(:<formatspec>)?}
     TRACE_START();
 
     FormattedValue* expr = parent->new_object<FormattedValue>();
@@ -3243,8 +3350,26 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
 
     {
         SetLexerMode _(_lex, LexerMode::Default);
+
+        // record the text of the expression for f"{x = }"
+        _lex.start_capture();
         expect_token('{', true, expr, LOC);
         expr->value = parse_expression(expr, depth + 1);
+
+        // self documenting expression: f"{x=}" f"{x = !r}" f"{x=:>10}"
+        if (token().type() == tok_assign) {
+            next_token();  // `!`, `:` or `}`, the whitespace after `=` was read
+
+            // drop the token that ends the text
+            String      text = _lex.stop_capture();
+            std::size_t end  = token().text_size();
+            if (end == 0) {
+                end = 1;
+            }
+            expr->debug_text = text.substr(0, text.size() >= end ? text.size() - end : 0);
+        } else {
+            _lex.stop_capture();
+        }
 
         // conversion: !r !s !a
         if (is_operator(token(), "!")) {
@@ -3264,6 +3389,10 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
                 PARSER_THROW(SyntaxError, error);
             }
             next_token();  // `:` or `}`
+        } else if (!expr->debug_text.empty() && token().type() != ':') {
+            // f"{x=}" is f"x={x!r}"
+            expr->conversion          = ConversionKind::Representation;
+            expr->implicit_conversion = true;
         }
     }
 
@@ -3292,6 +3421,7 @@ JoinedStr* Parser::parse_format_spec(Node* parent, int depth) {
     auto pushbuffer = [&]() {
         if (!buffer.empty()) {
             Constant* cst = expr->new_object<Constant>(buffer);
+            cst->source   = buffer;
             expr->values.push_back(cst);
             buffer.clear();
         }

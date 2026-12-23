@@ -782,7 +782,11 @@ ExprRet SSA::yieldfrom(YieldFrom_t* n, int depth) {
 // f"{a + b:>{w}}"  =>  LY_0 = a + b; f"{LY_0:>{w}}"
 ExprRet SSA::joinedstr(JoinedStr_t* n, int depth) {
     JoinedStr* joined = new_object<JoinedStr>();
+    joined->prefix    = n->prefix;
+    joined->quote     = n->quote;
 
+    // f"{x=}": the value is replaced by a temporary, the text `x=` stays a constant
+    // and the `!r` conversion becomes explicit
     for (ExprNode* value: n->values) {
         FormattedValue* fmt = cast<FormattedValue>(value);
 

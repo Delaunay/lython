@@ -22,6 +22,11 @@ std::string                   utf8_encode(uint32_t cp);
 // python's repr of floats and strings
 std::string float_repr(double d);
 std::string string_repr(std::string_view s);
+std::string bytes_repr(std::string_view s);
+std::string complex_repr(double real, double imag);
+
+// float value of an int, bool, float or arbitrary precision int (OverflowError if too large)
+double real_value(VM& vm, TValue v);
 
 // resolve slice bounds for a sequence of `length` items
 void slice_indices(VM& vm, Slice* s, int64_t length, int64_t& start, int64_t& stop, int64_t& step);

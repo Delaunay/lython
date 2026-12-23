@@ -140,7 +140,12 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
             fstring = fstring || c == 'f' || c == 'F';
         }
     } else if (type == tok_string || type == tok_docstring) {
-        text = string_literal(token, prev_raw, prev_fstring);
+        // the literal as written when the lexer kept it
+        text = token.source().empty() ? string_literal(token, prev_raw, prev_fstring) : token.source();
+        atom = true;
+    } else if (type == tok_incorrect && !token.source().empty()) {
+        // invalid literal, the identifier holds the error message
+        text = token.source();
         atom = true;
     } else if (type == tok_identifier || type == tok_int || type == tok_float ||
                type == tok_imaginary || type == tok_incorrect) {

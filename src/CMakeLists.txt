@@ -80,6 +80,7 @@ SET(ADD_HEADERS
     utilities/metadata.h
     utilities/stopwatch.h
     utilities/strings.h
+    utilities/bigint.h
     utilities/guard.h
     dtypes.h
     "${BUILDDIR}/revision_data.h"
@@ -149,6 +150,7 @@ SET(ADD_SOURCE
     utilities/pool.cpp
     utilities/object.cpp
     utilities/strings.cpp
+    utilities/bigint.cpp
     utilities/names.cpp
 )
 

@@ -123,6 +123,9 @@ int64_t int_arg(VM& vm, TValue v, const char* what) {
     if (v.is_integral()) {
         return v.as_int();
     }
+    if (v.is<Long>()) {
+        vm.raise(vm.b.OverflowError, "cannot fit 'int' into an index-sized integer");
+    }
     TValue method;
     if (vm.special(v, vm.names.__index__, method)) {
         return vm.call(method, {}).as_int();
@@ -131,8 +134,8 @@ int64_t int_arg(VM& vm, TValue v, const char* what) {
 }
 
 double float_arg(VM& vm, TValue v, const char* what) {
-    if (v.is_number()) {
-        return v.as_float();
+    if (v.is_number() || v.is<Long>()) {
+        return real_value(vm, v);
     }
     TValue method;
     if (vm.special(v, vm.names.__float__, method)) {
@@ -319,6 +322,34 @@ static std::string format_int(VM& vm, int64_t value, FormatSpec const& s) {
     return pad(s, sign, digits, '>');
 }
 
+// arbitrary precision int
+static std::string format_big(VM& vm, lython::BigInt const& value, FormatSpec const& s) {
+    std::string prefix;
+    int         base = 10;
+    switch (s.type) {
+    case 'b': base = 2; prefix = "0b"; break;
+    case 'o': base = 8; prefix = "0o"; break;
+    case 'x': base = 16; prefix = "0x"; break;
+    case 'X': base = 16; prefix = "0X"; break;
+    case 'c': vm.raise(vm.b.OverflowError, "%c arg not in range(0x110000)");
+    default: break;
+    }
+
+    std::string digits = value.abs().to_string(base);
+    if (s.type == 'X') {
+        std::transform(digits.begin(), digits.end(), digits.begin(), ::toupper);
+    }
+    if (s.grouping) {
+        digits = group_digits(digits, s.grouping, base == 10 ? 3 : 4);
+    }
+
+    std::string sign = value.negative() ? "-" : s.sign == '+' ? "+" : s.sign == ' ' ? " " : "";
+    if (s.alternate) {
+        sign += prefix;
+    }
+    return pad(s, sign, digits, '>');
+}
+
 static std::string format_float(VM& vm, double value, FormatSpec const& s) {
     bool negative = std::signbit(value) && !std::isnan(value);
     double magnitude = std::fabs(value);
@@ -396,6 +427,13 @@ std::string VM::format(TValue v, std::string const& spec) {
     }
 
     FormatSpec s = parse_spec(*this, spec);
+
+    if (v.is<Long>()) {
+        if (s.type == 0 || std::strchr("bdoxXn", s.type) != nullptr) {
+            return format_big(*this, v.as<Long>()->value, s);
+        }
+        return format_float(*this, real_value(*this, v), s);
+    }
 
     if (v.is_number()) {
         bool integral_type = s.type == 0 || std::strchr("bcdoxXn", s.type) != nullptr;
@@ -548,10 +586,14 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         case 'd':
         case 'i':
         case 'u': {
-            if (!value.is_number()) {
+            if (!value.is_number() && !value.is<Long>()) {
                 vm.raise(vm.b.TypeError, "%d format: a real number is required, not " + vm.type_name(value));
             }
             spec.type = 'd';
+            if (value.is<Long>()) {
+                out += format_big(vm, value.as<Long>()->value, spec);
+                break;
+            }
             out += format_int(vm, value.is_float() ? int64_t(value.f) : value.as_int(), spec);
             break;
         }
@@ -559,6 +601,10 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         case 'X':
         case 'o': {
             spec.type = type;
+            if (value.is<Long>()) {
+                out += format_big(vm, value.as<Long>()->value, spec);
+                break;
+            }
             out += format_int(vm, int_arg(vm, value, "%x format"), spec);
             break;
         }
@@ -717,25 +763,24 @@ static TValue parse_int(VM& vm, std::string const& text, int base) {
         base = 10;
     }
 
-    int64_t value = 0;
-    bool    any   = false;
-    for (char c: s) {
+    std::string digits;
+    bool        valid = !s.empty() && s.front() != '_' && s.back() != '_';
+    for (std::size_t i = 0; i < s.size() && valid; i++) {
+        char c = s[i];
         if (c == '_') {
+            valid = s[i + 1] != '_';
             continue;
         }
         int digit = std::isdigit((unsigned char)c) ? c - '0' : std::isalpha((unsigned char)c) ? std::tolower(c) - 'a' + 10 : 99;
-        if (digit >= base) {
-            any = false;
-            break;
-        }
-        value = value * base + digit;
-        any   = true;
+        valid     = digit < base;
+        digits += c;
     }
-    if (!any) {
+    lython::BigInt value;
+    if (!valid || !lython::BigInt::parse(digits, base, value)) {
         vm.raise(vm.b.ValueError,
                  "invalid literal for int() with base " + std::to_string(base) + ": " + string_repr(text));
     }
-    return TValue::integer(negative ? -value : value);
+    return vm.make_int(negative ? -value : value);
 }
 
 static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
@@ -752,6 +797,9 @@ static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
     if (v.is_integral()) {
         return TValue::integer(v.as_int());
     }
+    if (v.is<Long>()) {
+        return v;
+    }
     if (v.is_float()) {
         if (std::isnan(v.f)) {
             vm.raise(vm.b.ValueError, "cannot convert float NaN to integer");
@@ -759,7 +807,10 @@ static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
         if (std::isinf(v.f)) {
             vm.raise(vm.b.OverflowError, "cannot convert float infinity to integer");
         }
-        return TValue::integer(int64_t(v.f));
+        if (std::fabs(v.f) < 9.2e18) {
+            return TValue::integer(int64_t(v.f));
+        }
+        return vm.make_int(lython::BigInt::from_double_exact(v.f));
     }
     if (v.is<String>()) {
         return parse_int(vm, v.as<String>()->data, 10);
@@ -779,8 +830,11 @@ static TValue ctor_float(VM& vm, TValue cls, CallArgs const& args) {
         return TValue::number(0);
     }
     TValue v = a[0];
-    if (v.is_number()) {
-        return TValue::number(v.as_float());
+    if (v.is_number() || v.is<Long>()) {
+        return TValue::number(real_value(vm, v));
+    }
+    if (v.is<Complex>()) {
+        vm.raise(vm.b.TypeError, "float() argument must be a string or a real number, not 'complex'");
     }
     if (v.is<String>()) {
         std::string s = trim(v.as<String>()->data, whitespace, true, true);
@@ -809,6 +863,163 @@ static TValue ctor_float(VM& vm, TValue cls, CallArgs const& args) {
         return TValue::number(value);
     }
     return TValue::number(float_arg(vm, v, "float"));
+}
+
+static std::string encode_text(VM& vm, std::string const& text, std::string encoding);
+
+// complex("1+2j"), returns false if the text is not a complex number
+static bool parse_complex(std::string text, double& real, double& imag) {
+    text = trim(text, whitespace, true, true);
+    if (text.size() >= 2 && text.front() == '(' && text.back() == ')') {
+        text = trim(text.substr(1, text.size() - 2), whitespace, true, true);
+    }
+    if (text.empty()) {
+        return false;
+    }
+
+    auto number = [](std::string const& t, double& out) {
+        if (t.empty()) {
+            return false;
+        }
+        std::string lower = t;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        std::string body = (lower[0] == '+' || lower[0] == '-') ? lower.substr(1) : lower;
+        if (body == "inf" || body == "infinity" || body == "nan") {
+            out = body == "nan" ? NAN : INFINITY;
+            out = lower[0] == '-' ? -out : out;
+            return true;
+        }
+        if (body.empty() || !(std::isdigit((unsigned char)body[0]) || body[0] == '.')) {
+            return false;
+        }
+        char* end = nullptr;
+        out       = std::strtod(t.c_str(), &end);
+        return end == t.c_str() + t.size();
+    };
+
+    real = imag = 0;
+    char last   = char(std::tolower(text.back()));
+    if (last != 'j') {
+        return number(text, real);
+    }
+    std::string body = text.substr(0, text.size() - 1);
+
+    // split at the sign that starts the imaginary part (not an exponent sign)
+    std::size_t split = std::string::npos;
+    for (std::size_t i = body.size(); i > 1; i--) {
+        char c = body[i - 1];
+        if ((c == '+' || c == '-') && std::tolower(body[i - 2]) != 'e') {
+            split = i - 1;
+            break;
+        }
+    }
+    std::string re = split == std::string::npos ? "" : body.substr(0, split);
+    std::string im = split == std::string::npos ? body : body.substr(split);
+    if (!re.empty() && !number(re, real)) {
+        return false;
+    }
+    if (im.empty() || im == "+" || im == "-") {
+        imag = im == "-" ? -1 : 1;
+        return true;
+    }
+    return number(im, imag);
+}
+
+static TValue ctor_complex(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "complex");
+    a.count(0, 2);
+    TValue re = a.arg(0, "real", TValue::undef());
+    TValue im = a.arg(1, "imag", TValue::undef());
+    if (re.is_undef() && im.is_undef()) {
+        return vm.new_complex(0, 0);
+    }
+    if (re.is<String>()) {
+        if (!im.is_undef()) {
+            vm.raise(vm.b.TypeError, "complex() can't take second arg if first is a string");
+        }
+        double real = 0, imag = 0;
+        if (!parse_complex(re.as<String>()->data, real, imag)) {
+            vm.raise(vm.b.ValueError, "complex() arg is a malformed string");
+        }
+        return vm.new_complex(real, imag);
+    }
+
+    // complex(a, b) == a + b * 1j
+    auto parts = [&](TValue v, const char* which, double& r, double& i) {
+        if (v.is<Complex>()) {
+            r = v.as<Complex>()->real;
+            i = v.as<Complex>()->imag;
+            return;
+        }
+        if (v.is_number() || v.is<Long>()) {
+            r = real_value(vm, v);
+            i = 0;
+            return;
+        }
+        vm.raise(vm.b.TypeError, std::string("complex() ") + which + " must be a number, not '" +
+                                     vm.type_name(v) + "'");
+    };
+    double rr = 0, ri = 0, ir = 0, ii = 0;
+    if (!re.is_undef()) {
+        parts(re, "first argument", rr, ri);
+    }
+    if (!im.is_undef()) {
+        if (im.is<String>()) {
+            vm.raise(vm.b.TypeError, "complex() second arg can't be a string");
+        }
+        parts(im, "second argument", ir, ii);
+    }
+    // like CPython: keep the sign of zeros, only add the parts that exist
+    if (im.is<Complex>()) {
+        rr -= ii;
+    }
+    if (re.is<Complex>() && !im.is_undef()) {
+        ir += ri;
+    }
+    if (im.is_undef()) {
+        ir = ri;
+    }
+    return vm.new_complex(rr, ir);
+}
+
+static TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "bytes");
+    a.count(0, 3);
+    TValue source = a.arg(0, "source", TValue::undef());
+    TValue enc    = a.arg(1, "encoding", TValue::undef());
+    if (source.is_undef()) {
+        return vm.new_bytes("");
+    }
+    if (source.is<String>()) {
+        if (enc.is_undef()) {
+            vm.raise(vm.b.TypeError, "string argument without an encoding");
+        }
+        return vm.new_bytes(encode_text(vm, source.as<String>()->data, str_arg(vm, enc, "bytes")->data));
+    }
+    if (!enc.is_undef()) {
+        vm.raise(vm.b.TypeError, "encoding without a string argument");
+    }
+    if (source.is<Bytes>()) {
+        return source;
+    }
+    if (source.is_integral() || source.is<Long>()) {
+        int64_t n = int_arg(vm, source, "bytes");
+        if (n < 0) {
+            vm.raise(vm.b.ValueError, "negative count");
+        }
+        return vm.new_bytes(std::string(std::size_t(n), '\0'));
+    }
+    std::string out;
+    for (TValue const& item: vm.to_vector(source)) {
+        if (!item.is_integral() && !item.is<Long>()) {
+            vm.raise(vm.b.TypeError, "'" + vm.type_name(item) + "' object cannot be interpreted as an integer");
+        }
+        if (item.is<Long>() || item.as_int() < 0 || item.as_int() > 255) {
+            vm.raise(vm.b.ValueError, "bytes must be in range(0, 256)");
+        }
+        out += char(item.as_int());
+    }
+    return vm.new_bytes(std::move(out));
 }
 
 static TValue ctor_str(VM& vm, TValue cls, CallArgs const& args) {
@@ -1183,10 +1394,19 @@ static TValue fn_abs(VM& vm, TValue, CallArgs const& args) {
     a.count(1, 1);
     TValue v = a[0];
     if (v.is_integral()) {
+        if (v.as_int() == INT64_MIN) {
+            return vm.make_int(lython::BigInt(v.as_int()).abs());
+        }
         return TValue::integer(std::llabs(v.as_int()));
     }
     if (v.is_float()) {
         return TValue::number(std::fabs(v.f));
+    }
+    if (v.is<Long>()) {
+        return vm.make_int(v.as<Long>()->value.abs());
+    }
+    if (v.is<Complex>()) {
+        return TValue::number(std::hypot(v.as<Complex>()->real, v.as<Complex>()->imag));
     }
     TValue method;
     if (vm.special(v, vm.names.__abs__, method)) {
@@ -1238,8 +1458,9 @@ static TValue fn_sum(VM& vm, TValue, CallArgs const& args) {
     TValue it    = vm.iter(a[0]);
     TValue v;
     while (vm.next(it, v)) {
-        if (total.is_int() && v.is_int()) {
-            total.i += v.i;
+        int64_t r;
+        if (total.is_int() && v.is_int() && !__builtin_add_overflow(total.i, v.i, &r)) {
+            total.i = r;
         } else {
             total = vm.binop(OpCode::ADD, total, v);
         }
@@ -1375,6 +1596,9 @@ static TValue fn_round(VM& vm, TValue, CallArgs const& args) {
     a.count(1, 2);
     TValue v      = a[0];
     TValue digits = a.arg(1, "ndigits");
+    if (v.is<Long>() && (digits.is_none() || int_arg(vm, digits, "round") >= 0)) {
+        return v;
+    }
     if (v.is_integral()) {
         if (digits.is_none() || digits.as_int() >= 0) {
             return TValue::integer(v.as_int());
@@ -1413,6 +1637,32 @@ static TValue fn_divmod(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_pow(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "pow");
     a.count(2, 3);
+    if (a.size() == 3 && !a[2].is_none() && (a[0].is<Long>() || a[1].is<Long>() || a[2].is<Long>())) {
+        for (int i = 0; i < 3; i++) {
+            if (!a[i].is_integral() && !a[i].is<Long>()) {
+                vm.raise(vm.b.TypeError, "pow() 3rd argument not allowed unless all arguments are integers");
+            }
+        }
+        auto big = [](TValue v) { return v.is<Long>() ? v.as<Long>()->value : lython::BigInt(v.as_int()); };
+        lython::BigInt base = big(a[0]), exp = big(a[1]), mod = big(a[2]), q, r;
+        if (mod.is_zero()) {
+            vm.raise(vm.b.ValueError, "pow() 3rd argument cannot be 0");
+        }
+        if (exp.negative()) {
+            vm.raise(vm.b.ValueError, "base is not invertible for the given modulus");
+        }
+        lython::BigInt result(1);
+        lython::BigInt::divmod(base, mod, q, base);
+        while (!exp.is_zero()) {
+            if (!(exp & lython::BigInt(1)).is_zero()) {
+                lython::BigInt::divmod(result * base, mod, q, result);
+            }
+            exp = exp.shr(1);
+            lython::BigInt::divmod(base * base, mod, q, base);
+        }
+        lython::BigInt::divmod(result, mod, q, result);
+        return vm.make_int(result);
+    }
     if (a.size() == 3 && !a[2].is_none()) {
         int64_t base = int_arg(vm, a[0], "pow");
         int64_t exp  = int_arg(vm, a[1], "pow");
@@ -1475,6 +1725,9 @@ static TValue int_to_base(VM& vm, CallArgs const& args, char type, const char* n
     FormatSpec spec;
     spec.alternate = true;
     spec.type      = type;
+    if (a[0].is<Long>()) {
+        return vm.str(format_big(vm, a[0].as<Long>()->value, spec));
+    }
     return vm.str(format_int(vm, int_arg(vm, a[0], name), spec));
 }
 
@@ -2001,9 +2254,270 @@ METHOD(str_zfill) {
     return vm.str(sign + std::string(std::size_t(width) - s.size() - sign.size(), '0') + s);
 }
 
+// utf-8 text to bytes in the given encoding
+static std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
+    std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
+    std::replace(encoding.begin(), encoding.end(), '_', '-');
+    if (encoding == "utf-8" || encoding == "utf8") {
+        return text;
+    }
+    bool ascii = encoding == "ascii" || encoding == "us-ascii";
+    if (ascii || encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
+        std::string out;
+        int64_t     pos = 0;
+        for (std::string_view c: utf8_chars(text)) {
+            uint32_t cp = utf8_decode(c);
+            if (cp >= (ascii ? 0x80u : 0x100u)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf),
+                         "'%s' codec can't encode character '\\x%02x' in position %lld: ordinal not in range(%d)",
+                         ascii ? "ascii" : "latin-1", cp, (long long)pos, ascii ? 128 : 256);
+                vm.raise(vm.b.UnicodeEncodeError, buf);
+            }
+            out += char(cp);
+            pos++;
+        }
+        return out;
+    }
+    vm.raise(vm.b.LookupError, "unknown encoding: " + encoding);
+}
+
+static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding) {
+    std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
+    std::replace(encoding.begin(), encoding.end(), '_', '-');
+    if (encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
+        std::string out;
+        for (char c: data) {
+            out += utf8_encode((unsigned char)(c));
+        }
+        return out;
+    }
+    bool ascii = encoding == "ascii" || encoding == "us-ascii";
+    if (!ascii && encoding != "utf-8" && encoding != "utf8") {
+        vm.raise(vm.b.LookupError, "unknown encoding: " + encoding);
+    }
+    // validate
+    std::size_t i = 0;
+    while (i < data.size()) {
+        unsigned char c    = (unsigned char)(data[i]);
+        int           size = utf8_char_size(c);
+        bool          ok   = !(ascii && c >= 0x80) && size >= 1 && i + std::size_t(size) <= data.size() &&
+                    (c < 0x80 || (c >= 0xC2 && c <= 0xF4));
+        for (int k = 1; ok && k < size; k++) {
+            ok = ((unsigned char)(data[i + std::size_t(k)]) & 0xC0) == 0x80;
+        }
+        if (!ok) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "'%s' codec can't decode byte 0x%02x in position %zu: %s",
+                     ascii ? "ascii" : "utf-8", c, i, ascii ? "ordinal not in range(128)" : "invalid start byte");
+            vm.raise(vm.b.UnicodeDecodeError, buf);
+        }
+        i += std::size_t(size);
+    }
+    return data;
+}
+
 METHOD(str_encode) {
     Params p(vm, bound, args, "encode");
-    return p.self;
+    p.count(0, 2);
+    TValue enc = p.arg(0, "encoding", vm.str("utf-8"));
+    return vm.new_bytes(encode_text(vm, str_arg(vm, p.self, "encode")->data, str_arg(vm, enc, "encode")->data));
+}
+
+// bytes
+static std::string const& bytes_arg(VM& vm, TValue v, const char* what) {
+    if (!v.is<Bytes>()) {
+        vm.raise(vm.b.TypeError, std::string(what) + "() argument must be bytes, not " + vm.type_name(v));
+    }
+    return v.as<Bytes>()->data;
+}
+
+// bytes or an int in range(256) (find, count)
+static std::string bytes_sub(VM& vm, TValue v, const char* what) {
+    if (v.is_integral()) {
+        if (v.as_int() < 0 || v.as_int() > 255) {
+            vm.raise(vm.b.ValueError, "byte must be in range(0, 256)");
+        }
+        return std::string(1, char(v.as_int()));
+    }
+    if (!v.is<Bytes>()) {
+        vm.raise(vm.b.TypeError, std::string("argument should be integer or bytes-like object, not '") +
+                                     vm.type_name(v) + "'");
+    }
+    return v.as<Bytes>()->data;
+}
+
+METHOD(bytes_decode) {
+    Params p(vm, bound, args, "decode");
+    p.count(0, 2);
+    TValue enc = p.arg(0, "encoding", vm.str("utf-8"));
+    return vm.str(decode_bytes(vm, bytes_arg(vm, p.self, "decode"), str_arg(vm, enc, "decode")->data));
+}
+
+METHOD(bytes_hex) {
+    Params             p(vm, bound, args, "hex");
+    std::string const& data = bytes_arg(vm, p.self, "hex");
+    static const char* hex  = "0123456789abcdef";
+    std::string        out;
+    for (char c: data) {
+        out += hex[(unsigned char)(c) >> 4];
+        out += hex[(unsigned char)(c) & 0xF];
+    }
+    return vm.str(out);
+}
+
+static TValue bytes_affix(VM& vm, TValue bound, CallArgs const& args, bool prefix, const char* name) {
+    Params             p(vm, bound, args, name);
+    std::string const& s = bytes_arg(vm, p.self, name);
+    p.count(1, 1);
+    std::vector<TValue> options;
+    if (p[0].is<Tuple>()) {
+        options = p[0].as<Tuple>()->items;
+    } else {
+        options.push_back(p[0]);
+    }
+    for (TValue const& opt: options) {
+        std::string const& a = bytes_arg(vm, opt, name);
+        if (a.size() <= s.size() && s.compare(prefix ? 0 : s.size() - a.size(), a.size(), a) == 0) {
+            return TValue::boolean(true);
+        }
+    }
+    return TValue::boolean(false);
+}
+
+METHOD(bytes_startswith) { return bytes_affix(vm, bound, args, true, "startswith"); }
+METHOD(bytes_endswith) { return bytes_affix(vm, bound, args, false, "endswith"); }
+
+METHOD(bytes_find) {
+    Params      p(vm, bound, args, "find");
+    p.count(1, 1);
+    std::size_t pos = bytes_arg(vm, p.self, "find").find(bytes_sub(vm, p[0], "find"));
+    return TValue::integer(pos == std::string::npos ? -1 : int64_t(pos));
+}
+
+METHOD(bytes_count) {
+    Params             p(vm, bound, args, "count");
+    p.count(1, 1);
+    std::string const& s   = bytes_arg(vm, p.self, "count");
+    std::string        sub = bytes_sub(vm, p[0], "count");
+    if (sub.empty()) {
+        return TValue::integer(int64_t(s.size()) + 1);
+    }
+    int64_t     n   = 0;
+    std::size_t pos = 0;
+    while ((pos = s.find(sub, pos)) != std::string::npos) {
+        n++;
+        pos += sub.size();
+    }
+    return TValue::integer(n);
+}
+
+METHOD(bytes_join) {
+    Params             p(vm, bound, args, "join");
+    p.count(1, 1);
+    std::string const& sep   = bytes_arg(vm, p.self, "join");
+    std::string        out;
+    bool               first = true;
+    int                index = 0;
+    for (TValue const& item: vm.to_vector(p[0])) {
+        if (!item.is<Bytes>()) {
+            vm.raise(vm.b.TypeError, "sequence item " + std::to_string(index) +
+                                         ": expected a bytes-like object, " + vm.type_name(item) + " found");
+        }
+        if (!first) {
+            out += sep;
+        }
+        first = false;
+        out += item.as<Bytes>()->data;
+        index++;
+    }
+    return vm.new_bytes(std::move(out));
+}
+
+static TValue bytes_case(VM& vm, TValue bound, CallArgs const& args, const char* name, int (*fn)(int)) {
+    Params      p(vm, bound, args, name);
+    std::string out = bytes_arg(vm, p.self, name);
+    for (char& c: out) {
+        if ((unsigned char)(c) < 0x80) {
+            c = char(fn((unsigned char)(c)));
+        }
+    }
+    return vm.new_bytes(std::move(out));
+}
+
+METHOD(bytes_upper) { return bytes_case(vm, bound, args, "upper", ::toupper); }
+METHOD(bytes_lower) { return bytes_case(vm, bound, args, "lower", ::tolower); }
+
+METHOD(bytes_split) {
+    Params             p(vm, bound, args, "split");
+    std::string const& s   = bytes_arg(vm, p.self, "split");
+    TValue             sep = p.arg(0, "sep");
+
+    std::vector<TValue> parts;
+    if (sep.is_none()) {
+        std::size_t i = 0;
+        while (i < s.size()) {
+            while (i < s.size() && whitespace.find(s[i]) != std::string::npos) {
+                i++;
+            }
+            if (i >= s.size()) {
+                break;
+            }
+            std::size_t j = i;
+            while (j < s.size() && whitespace.find(s[j]) == std::string::npos) {
+                j++;
+            }
+            parts.push_back(vm.new_bytes(s.substr(i, j - i)));
+            i = j;
+        }
+        return obj(vm.new_list(std::move(parts)));
+    }
+    std::string const& d = bytes_arg(vm, sep, "split");
+    if (d.empty()) {
+        vm.raise(vm.b.ValueError, "empty separator");
+    }
+    std::size_t start = 0;
+    std::size_t pos;
+    while ((pos = s.find(d, start)) != std::string::npos) {
+        parts.push_back(vm.new_bytes(s.substr(start, pos - start)));
+        start = pos + d.size();
+    }
+    parts.push_back(vm.new_bytes(s.substr(start)));
+    return obj(vm.new_list(std::move(parts)));
+}
+
+METHOD(bytes_replace) {
+    Params             p(vm, bound, args, "replace");
+    p.count(2, 2);
+    std::string const& s   = bytes_arg(vm, p.self, "replace");
+    std::string const& old = bytes_arg(vm, p[0], "replace");
+    std::string const& rep = bytes_arg(vm, p[1], "replace");
+    if (old.empty()) {
+        std::string out = rep;
+        for (char c: s) {
+            out += c;
+            out += rep;
+        }
+        return vm.new_bytes(std::move(out));
+    }
+    std::string out;
+    std::size_t start = 0;
+    std::size_t pos;
+    while ((pos = s.find(old, start)) != std::string::npos) {
+        out += s.substr(start, pos - start) + rep;
+        start = pos + old.size();
+    }
+    out += s.substr(start);
+    return vm.new_bytes(std::move(out));
+}
+
+// complex
+METHOD(complex_conjugate) {
+    Params p(vm, bound, args, "conjugate");
+    if (!p.self.is<Complex>()) {
+        vm.raise(vm.b.TypeError, "descriptor 'conjugate' requires a 'complex' object");
+    }
+    return vm.new_complex(p.self.as<Complex>()->real, -p.self.as<Complex>()->imag);
 }
 
 // list
@@ -2373,6 +2887,9 @@ METHOD(set_isdisjoint) {
 // int / float
 METHOD(int_bit_length) {
     Params   p(vm, bound, args, "bit_length");
+    if (p.self.is<Long>()) {
+        return TValue::integer(int64_t(p.self.as<Long>()->value.bit_length()));
+    }
     uint64_t v = uint64_t(std::llabs(p.self.as_int()));
     int64_t  n = 0;
     while (v) {
@@ -2635,6 +3152,8 @@ void VM::init_builtins() {
     b.staticmethod = type("staticmethod", ctor_staticmethod);
     b.classmethod  = type("classmethod", ctor_classmethod);
     b.super        = type("super", ctor_super);
+    b.complex      = type("complex", ctor_complex);
+    b.bytes        = type("bytes", ctor_bytes);
     builtins->table.set(str("frozenset"), obj(b.set));
 
     auto internal = [&](const char* name) {
@@ -2651,6 +3170,10 @@ void VM::init_builtins() {
     b.module    = internal("module");
     b.code      = internal("code");
     b.cell      = internal("cell");
+    b.ellipsis  = internal("ellipsis");
+
+    ellipsis = obj(alloc<Ellipsis>());
+    builtins->table.set(str("Ellipsis"), ellipsis);
 
     // Exceptions
     auto exception = [&](const char* name, Class* base) {
@@ -2684,7 +3207,9 @@ void VM::init_builtins() {
     b.TypeError           = exception("TypeError", b.Exception);
     b.ValueError          = exception("ValueError", b.Exception);
     exception("OSError", b.Exception);
-    exception("UnicodeError", b.ValueError);
+    Class* unicode_error  = exception("UnicodeError", b.ValueError);
+    b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
+    b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);
 
     // Functions
     def("print", fn_print);
@@ -2820,6 +3345,20 @@ void VM::init_builtins() {
     def(b.set, "isdisjoint", set_isdisjoint);
 
     def(b.integer, "bit_length", int_bit_length);
+
+    def(b.complex, "conjugate", complex_conjugate);
+
+    def(b.bytes, "decode", bytes_decode);
+    def(b.bytes, "hex", bytes_hex);
+    def(b.bytes, "startswith", bytes_startswith);
+    def(b.bytes, "endswith", bytes_endswith);
+    def(b.bytes, "find", bytes_find);
+    def(b.bytes, "count", bytes_count);
+    def(b.bytes, "join", bytes_join);
+    def(b.bytes, "upper", bytes_upper);
+    def(b.bytes, "lower", bytes_lower);
+    def(b.bytes, "split", bytes_split);
+    def(b.bytes, "replace", bytes_replace);
     def(b.floating, "is_integer", float_is_integer);
 
     def(b.generator, "send", generator_send);

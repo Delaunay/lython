@@ -171,6 +171,28 @@ Closure* VM::new_closure(Proto* proto, Dict* globals) {
     return cl;
 }
 
+TValue VM::new_complex(double real, double imag) {
+    Complex* c = alloc<Complex>();
+    c->real    = real;
+    c->imag    = imag;
+    return TValue::object(c);
+}
+
+TValue VM::new_bytes(std::string data) {
+    Bytes* bytes = alloc<Bytes>();
+    bytes->data  = std::move(data);
+    return TValue::object(bytes);
+}
+
+TValue VM::make_int(lython::BigInt const& value) {
+    if (value.fits_int64()) {
+        return TValue::integer(value.to_int64());
+    }
+    Long* l  = alloc<Long>();
+    l->value = value;
+    return TValue::object(l);
+}
+
 // C3 linearization
 void VM::build_mro(Class* cls) {
     std::vector<std::vector<Class*>> seqs;
@@ -776,28 +798,23 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::SETITEM: setitem(R[a], R[get_B(i)], R[get_C(i)]); break;
                 case OpCode::DELITEM: delitem(R[a], R[get_B(i)]); break;
 
-#define RVM_ARITH(OPC, EXPR_INT, EXPR_FLOAT)                         \
-    case OpCode::OPC: {                                              \
-        TValue x = R[get_B(i)];                                      \
-        TValue y = R[get_C(i)];                                      \
-        if (x.type == VType::Int && y.type == VType::Int) {          \
-            R[a] = EXPR_INT;                                         \
+#define RVM_ARITH(OPC, OVERFLOW, EXPR_FLOAT)                         \
+    case OpCode::OPC: {                                                \
+        TValue  x = R[get_B(i)];                                       \
+        TValue  y = R[get_C(i)];                                       \
+        int64_t r;                                                     \
+        if (x.type == VType::Int && y.type == VType::Int && !OVERFLOW(x.i, y.i, &r)) { \
+            R[a] = TValue::integer(r);                                 \
         } else if (x.type == VType::Float && y.type == VType::Float) { \
-            R[a] = EXPR_FLOAT;                                       \
-        } else {                                                     \
-            R[a] = binop(OpCode::OPC, x, y);                         \
-        }                                                            \
-        break;                                                       \
+            R[a] = EXPR_FLOAT;                                         \
+        } else {                                                       \
+            R[a] = binop(OpCode::OPC, x, y);                           \
+        }                                                              \
+        break;                                                         \
     }
-                    RVM_ARITH(ADD,
-                              TValue::integer(int64_t(uint64_t(x.i) + uint64_t(y.i))),
-                              TValue::number(x.f + y.f))
-                    RVM_ARITH(SUB,
-                              TValue::integer(int64_t(uint64_t(x.i) - uint64_t(y.i))),
-                              TValue::number(x.f - y.f))
-                    RVM_ARITH(MUL,
-                              TValue::integer(int64_t(uint64_t(x.i) * uint64_t(y.i))),
-                              TValue::number(x.f * y.f))
+                    RVM_ARITH(ADD, __builtin_add_overflow, TValue::number(x.f + y.f))
+                    RVM_ARITH(SUB, __builtin_sub_overflow, TValue::number(x.f - y.f))
+                    RVM_ARITH(MUL, __builtin_mul_overflow, TValue::number(x.f * y.f))
 #undef RVM_ARITH
 
                 case OpCode::DIV:
@@ -816,12 +833,13 @@ VM::Status VM::run(std::size_t base) {
                     TValue y  = R[get_B(i)];
                     OpCode op = OpCode(get_C(i));
                     if (x.type == VType::Int && y.type == VType::Int) {
-                        if (op == OpCode::ADD) {
-                            R[a] = TValue::integer(int64_t(uint64_t(x.i) + uint64_t(y.i)));
+                        int64_t r;
+                        if (op == OpCode::ADD && !__builtin_add_overflow(x.i, y.i, &r)) {
+                            R[a] = TValue::integer(r);
                             break;
                         }
-                        if (op == OpCode::SUB) {
-                            R[a] = TValue::integer(int64_t(uint64_t(x.i) - uint64_t(y.i)));
+                        if (op == OpCode::SUB && !__builtin_sub_overflow(x.i, y.i, &r)) {
+                            R[a] = TValue::integer(r);
                             break;
                         }
                     }
@@ -1462,7 +1480,11 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
 void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
     switch (obj->kind) {
     case ObjType::String:
-    case ObjType::Range: break;
+    case ObjType::Range:
+    case ObjType::Complex:
+    case ObjType::Bytes:
+    case ObjType::Long:
+    case ObjType::Ellipsis: break;
     case ObjType::List:
         for (TValue const& v: static_cast<List*>(obj)->items) {
             mark_value(v, gray);

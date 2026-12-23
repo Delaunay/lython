@@ -1,0 +1,26 @@
+b'hello' <class 'bytes'> True 5 True False
+b'tab\there' b'new\nline' b'back\\slash' b'\x00\x7f\x80\xff' b"it's" b'say "hi"' b'both \'"'
+b'upper prefix' b'raw\\d' b'\\x41' b'AA'
+b'hello' b'hello' b'hello' b'hello' [b'hello', b'x']
+104 100 b'ello' b'dlrow olleh' b'hlowrd' b'' [97, 98, 99] [120, 121]
+b'hello world!' b'ababab' b'cdcd' b''
+True True False True
+True True True True True True
+False True 1 2
+hello world café café 68656c6c6f20776f726c64 00ff
+True True True 4 -1
+4 2 3 b'a, b, c' b'HELLO WORLD' b'abc'
+[b'hello', b'world'] [b'a', b'b', b'', b'c'] b'heLLo worLd'
+b'h\xc3\xa9llo' b'abc' b'\xe9' é
+b'' b'\x00\x00\x00' b'hi' b'ABCDE' b'\xc3\xa9' b'copy'
+ValueError bytes must be in range(0, 256)
+ValueError bytes must be in range(0, 256)
+TypeError string argument without an encoding
+TypeError can't concat str to bytes
+UnicodeEncodeError 'ascii' codec can't encode character '\xe9' in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+IndexError index out of range
+ValueError byte must be in range(0, 256)
+Ellipsis Ellipsis <class 'ellipsis'> True True True True [Ellipsis, 1]
+None
+Ellipsis Ellipsis 1

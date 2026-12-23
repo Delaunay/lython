@@ -1314,6 +1314,20 @@ TypeExpr* SemanticAnalyser::constant(Constant* n, int depth) {
         return make_ref(n, "str", Type_t());
     }
 
+    // 2j, ..., b"", integer literals that do not fit in 64 bits
+    if (n->value.is_type<Imaginary>()) {
+        return make_ref(n, "complex", Type_t());
+    }
+    if (n->value.is_type<_Ellipsis>()) {
+        return make_ref(n, "ellipsis", Type_t());
+    }
+    if (n->value.is_type<Bytes>()) {
+        return make_ref(n, "bytes", Type_t());
+    }
+    if (n->value.is_type<BigInt>()) {
+        return make_ref(n, "bigint", Type_t());
+    }
+
     return nullptr;
 }
 

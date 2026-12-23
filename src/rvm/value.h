@@ -8,6 +8,8 @@
 // to a garbage collected object.
 //
 
+#include "utilities/bigint.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -126,6 +128,10 @@ enum class ObjType : uint8_t
     StaticMethod,
     ClassMethod,
     Super,
+    Complex,
+    Bytes,
+    Long,
+    Ellipsis,
 };
 
 struct GCObject {
@@ -456,6 +462,34 @@ struct Super: public GCObject {
 
     Class* start = nullptr;  // lookup starts after this class in the mro of self
     TValue self;
+};
+
+// complex number
+struct Complex: public GCObject {
+    RVM_OBJECT(Complex)
+
+    double real = 0;
+    double imag = 0;
+};
+
+// immutable byte string
+struct Bytes: public GCObject {
+    RVM_OBJECT(Bytes)
+
+    std::string data;
+};
+
+// arbitrary precision int, its class is `int`
+// Invariant: the value never fits in an int64 (those are TValue::integer)
+struct Long: public GCObject {
+    RVM_OBJECT(Long)
+
+    lython::BigInt value;
+};
+
+// `...` singleton
+struct Ellipsis: public GCObject {
+    RVM_OBJECT(Ellipsis)
 };
 
 #undef RVM_OBJECT

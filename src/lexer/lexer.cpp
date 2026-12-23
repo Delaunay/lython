@@ -141,6 +141,65 @@ Token const& Lexer::format_tokenizer() {
 }
 
 
+Token const& Lexer::lex_number(String num) {
+    //  decimal 1_000, 0x1F 0o17 0b101, float 1.5 .5 1e20 1.5E-3, imaginary 2j 1.5j
+    char      c     = peek();
+    TokenType ntype = tok_int;
+
+    auto read_digits = [&](bool hex) {
+        while (c == '_' || (hex ? std::isxdigit((unsigned char)c) : std::isdigit((unsigned char)c))) {
+            num.push_back(c);
+            c = nextc();
+        }
+    };
+
+    if (num == ".") {
+        // .5
+        ntype = tok_float;
+        read_digits(false);
+    } else {
+        if (c == '0') {
+            num.push_back(c);
+            c = nextc();
+
+            if (c == 'x' || c == 'X' || c == 'o' || c == 'O' || c == 'b' || c == 'B') {
+                num.push_back(c);
+                c = nextc();
+                read_digits(true);
+                return make_token(tok_int, num);
+            }
+        }
+
+        read_digits(false);
+
+        if (c == '.') {
+            ntype = tok_float;
+            num.push_back(c);
+            c = nextc();
+            read_digits(false);
+        }
+    }
+
+    if (c == 'e' || c == 'E') {
+        ntype = tok_float;
+        num.push_back(c);
+        c = nextc();
+        if (c == '+' || c == '-') {
+            num.push_back(c);
+            c = nextc();
+        }
+        read_digits(false);
+    }
+
+    if (c == 'j' || c == 'J') {
+        ntype = tok_imaginary;
+        num.push_back(c);
+        c = nextc();
+    }
+
+    return make_token(ntype, num);
+}
+
 Token const& Lexer::next_token() {
     _count += 1;
 
@@ -320,14 +379,15 @@ Token const& Lexer::next_token() {
 
         // string prefix: f"", r"", b"", rb"", fr"", ...
         if ((peek() == '"' || peek() == '\'') && is_string_prefix(identifier)) {
-            bool raw = false;
-            bool fmt = false;
+            String prefix;
+            bool   fmt = false;
             for (char p: identifier) {
-                raw = raw || p == 'r' || p == 'R';
-                fmt = fmt || p == 'f' || p == 'F';
+                char lower = char(::std::tolower((unsigned char)p));
+                fmt        = fmt || lower == 'f';
+                prefix.push_back(lower);
             }
             // f-strings are read by the parser one character at a time
-            _raw_string = raw && !fmt;
+            _string_prefix = fmt ? String() : prefix;
             return make_token(tok_formatstr, identifier);
         }
 
@@ -352,6 +412,11 @@ Token const& Lexer::next_token() {
                 next = prev->matching(c);
             }
 
+            // float without a leading digit: .5 .5e3 .5j
+            if (op == "." && std::isdigit((unsigned char)c)) {
+                return lex_number(op);
+            }
+
             if (prev->leaf()) {
                 op          = strip(op);
                 auto result = default_precedence().find(op);
@@ -365,57 +430,8 @@ Token const& Lexer::next_token() {
 
     // Numbers
     // -----------------------------------------------
-    //  decimal 1_000, 0x1F 0o17 0b101, float 1.5 1e20 1.5E-3, imaginary 2j 1.5j
-    if (std::isdigit(c)) {
-        String    num;
-        TokenType ntype = tok_int;
-
-        auto read_digits = [&](bool hex) {
-            while (c == '_' || (hex ? std::isxdigit(c) : std::isdigit(c))) {
-                num.push_back(c);
-                c = nextc();
-            }
-        };
-
-        if (c == '0') {
-            num.push_back(c);
-            c = nextc();
-
-            if (c == 'x' || c == 'X' || c == 'o' || c == 'O' || c == 'b' || c == 'B') {
-                num.push_back(c);
-                c = nextc();
-                read_digits(true);
-                return make_token(tok_int, num);
-            }
-        }
-
-        read_digits(false);
-
-        if (c == '.') {
-            ntype = tok_float;
-            num.push_back(c);
-            c = nextc();
-            read_digits(false);
-        }
-
-        if (c == 'e' || c == 'E') {
-            ntype = tok_float;
-            num.push_back(c);
-            c = nextc();
-            if (c == '+' || c == '-') {
-                num.push_back(c);
-                c = nextc();
-            }
-            read_digits(false);
-        }
-
-        if (c == 'j' || c == 'J') {
-            ntype = tok_imaginary;
-            num.push_back(c);
-            c = nextc();
-        }
-
-        return make_token(ntype, num);
+    if (std::isdigit((unsigned char)c)) {
+        return lex_number(String());
     }
 
     // Strings
@@ -426,27 +442,42 @@ Token const& Lexer::next_token() {
     //  The token holds the decoded value (escapes processed) except for raw strings.
     //  Unterminated strings and malformed escapes give a tok_incorrect holding the error
     if (c == '"' || c == '\'') {
-        char      quote = c;
-        bool      raw   = _raw_string;
+        char      quote  = c;
+        String    prefix = _string_prefix;
+        bool      raw    = prefix.find('r') != String::npos;
+        bool      bytes  = prefix.find('b') != String::npos;
         String    body;
-        TokenType tok = tok_string;
-        _raw_string   = false;
+        TokenType tok    = tok_string;
+        _string_prefix.clear();
+
+        // the literal as written, kept for the printers and the error messages
+        auto literal = [&](TokenType type, String const& value, String const& source) -> Token const& {
+            make_token(type, value);
+            _token.source() = source;
+            return _token;
+        };
+
+        String open(1, quote);
 
         c = nextc();
         if (c == quote) {
             c = nextc();
             if (c != quote) {
                 // empty string
-                return make_token(tok_string, body);
+                return literal(tok_string, body, open + open);
             }
             tok = tok_docstring;
             c   = nextc();
+            open = String(3, quote);
         }
 
         bool triple = tok == tok_docstring;
         while (true) {
             if (c == EOF || (c == '\n' && !triple)) {
-                return make_token(tok_incorrect, "unterminated string literal");
+                return literal(tok_incorrect,
+                               triple ? "unterminated triple-quoted string literal"
+                                      : "unterminated string literal",
+                               open + body);
             }
 
             if (c == '\\') {
@@ -482,16 +513,34 @@ Token const& Lexer::next_token() {
             c = nextc();
         }
 
-        if (raw) {
-            return make_token(tok, body);
-        }
-
+        String source = open + body + open;
         String value;
         String error;
-        if (!unescape_string(body, value, error)) {
-            return make_token(tok_incorrect, error);
+
+        if (bytes) {
+            if (raw) {
+                for (char b: body) {
+                    if ((unsigned char)(b) >= 0x80) {
+                        return literal(
+                            tok_incorrect, "bytes can only contain ASCII literal characters", source);
+                    }
+                }
+                return literal(tok, body, source);
+            }
+            if (!unescape_bytes(body, value, error)) {
+                return literal(tok_incorrect, error, source);
+            }
+            return literal(tok, value, source);
         }
-        return make_token(tok, value);
+
+        if (raw) {
+            return literal(tok, body, source);
+        }
+
+        if (!unescape_string(body, value, error)) {
+            return literal(tok_incorrect, error, source);
+        }
+        return literal(tok, value, source);
     }
 
     c = peek();

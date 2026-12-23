@@ -383,12 +383,16 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
     }
     virtual ExprRet joinedstr(JoinedStr_t* n, int depth, Args... args) {
         JoinedStr_st cpy = new_from(n, depth, args...);
+        cpy->prefix      = n->prefix;
+        cpy->quote       = n->quote;
         KW_COPY(cpy->values, n->values);
         return cpy;
     }
     virtual ExprRet formattedvalue(FormattedValue_t* n, int depth, Args... args) {
-        FormattedValue_st cpy = new_from(n, depth, args...);
-        cpy->conversion = n->conversion;
+        FormattedValue_st cpy     = new_from(n, depth, args...);
+        cpy->conversion          = n->conversion;
+        cpy->debug_text          = n->debug_text;
+        cpy->implicit_conversion = n->implicit_conversion;
         KW_COPY(cpy->value, n->value);
         KW_COPY(cpy->format_spec, n->format_spec);
         return cpy;

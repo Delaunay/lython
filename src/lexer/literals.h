@@ -4,6 +4,7 @@
 
 #include "ast/values/value.h"
 #include "dtypes.h"
+#include "utilities/bigint.h"
 
 // Conversion between python literals as written in the source and their values.
 //
@@ -22,11 +23,22 @@ struct Imaginary {
     bool    operator==(Imaginary const& other) const { return imag == other.imag; }
 };
 
+// bytes literal `b"..."`, the data holds the decoded bytes
+struct Bytes {
+    String data;
+    bool   operator==(Bytes const& other) const { return data == other.data; }
+};
+
 std::ostream& operator<<(std::ostream& out, _Ellipsis const& v);
 std::ostream& operator<<(std::ostream& out, Imaginary const& v);
+std::ostream& operator<<(std::ostream& out, Bytes const& v);
 
 Value make_ellipsis();
 Value make_imaginary(float64 imag);
+Value make_bytes(String const& data);
+
+// integer literal that does not fit in 64 bits
+Value make_bigint(BigInt const& value);
 
 // Strings
 // -------
@@ -34,6 +46,13 @@ Value make_imaginary(float64 imag);
 // Decode the escape sequences of a (non raw) string literal body.
 // Unknown escapes are kept as is (like python), returns false on malformed escapes
 bool unescape_string(String const& raw, String& out, String& error);
+
+// Decode the escape sequences of a (non raw) bytes literal body.
+// Only ASCII characters are allowed, \u \U \N are not escapes in bytes
+bool unescape_bytes(String const& raw, String& out, String& error);
+
+// python's repr() of bytes: b'...'
+String bytes_repr(String const& data);
 
 // Encode a value so it can be written between `quote`s.
 // `fstring` also doubles the braces of the literal parts of a f-string
@@ -48,7 +67,8 @@ String quote_string(String const& value);
 // remove the `_` separators from a number literal
 String strip_number_separators(String const& text);
 
-// int literal (decimal, 0x, 0o, 0b) to the smallest of int32, int64, uint64
+// int literal (decimal, 0x, 0o, 0b) to the smallest of int32, int64, uint64,
+// BigInt when it does not fit in 64 bits
 bool parse_int_literal(String const& text, Value& out, String& error);
 
 bool parse_float_literal(String const& text, float64& out, String& error);

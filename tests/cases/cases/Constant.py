@@ -140,3 +140,53 @@ def fun() -> str:
     return "x"
 # <<
 
+
+# > 
+# >> code
+def fun() -> f64:
+    return .5 + .25e2 + 1.
+# <<
+
+
+# > 
+# >> code
+def fun() -> str:
+    return r"\d+\n" + 'single' + u"u"
+# <<
+
+
+# > 
+# >> code
+def fun() -> i32:
+    return 0xff + 0o17 + 0b101 + 1_000_000
+# <<
+
+
+# > 
+# >> code
+def fun():
+    return b"ab\x00\n" + rb"\d"
+# <<
+
+
+# > 
+# >> code
+def fun():
+    return 123456789012345678901234567890 + 0xffffffffffffffffffff
+# <<
+
+
+# > 
+# >> code
+def fun():
+    return .5j + 2J
+# <<
+
+
+# > 
+# >> code
+def fun() -> str:
+    r"""raw docstring \d"""
+    return '''triple "single"'''
+# <<
+

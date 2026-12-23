@@ -21,6 +21,20 @@ std::ostream& operator<<(std::ostream& out, Imaginary const& v) {
     return out << num << "j";
 }
 
+std::ostream& operator<<(std::ostream& out, Bytes const& v) { return out << bytes_repr(v.data); }
+
+Value make_bytes(String const& data) {
+    register_value<Bytes>();
+    Bytes value;
+    value.data = data;
+    return make_value<Bytes>(value);
+}
+
+Value make_bigint(BigInt const& value) {
+    register_value<BigInt>();
+    return make_value<BigInt>(value);
+}
+
 Value make_ellipsis() {
     register_value<_Ellipsis>();
     return make_value<_Ellipsis>();
@@ -138,6 +152,108 @@ bool unescape_string(String const& raw, String& out, String& error) {
     return true;
 }
 
+bool unescape_bytes(String const& raw, String& out, String& error) {
+    out.clear();
+    out.reserve(raw.size());
+
+    std::size_t n = raw.size();
+    for (std::size_t i = 0; i < n; i++) {
+        char c = raw[i];
+        if ((unsigned char)(c) >= 0x80) {
+            error = "bytes can only contain ASCII literal characters";
+            return false;
+        }
+        if (c != '\\' || i + 1 >= n) {
+            out.push_back(c);
+            continue;
+        }
+
+        i += 1;
+        char e = raw[i];
+        switch (e) {
+        case '\n': break;  // line continuation
+        case '\\': out.push_back('\\'); break;
+        case '\'': out.push_back('\''); break;
+        case '"': out.push_back('"'); break;
+        case 'a': out.push_back('\a'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'v': out.push_back('\v'); break;
+
+        case 'x': {
+            int hi = i + 1 < n ? hex_digit(raw[i + 1]) : -1;
+            int lo = i + 2 < n ? hex_digit(raw[i + 2]) : -1;
+            if (hi < 0 || lo < 0) {
+                error = "truncated \\xXX escape";
+                return false;
+            }
+            i += 2;
+            out.push_back(char(hi * 16 + lo));
+            break;
+        }
+
+        default:
+            // octal \ooo, values above 0o377 wrap (python warns)
+            if (e >= '0' && e <= '7') {
+                uint32_t value = 0;
+                int      k     = 0;
+                while (k < 3 && i < n && raw[i] >= '0' && raw[i] <= '7') {
+                    value = value * 8 + uint32_t(raw[i] - '0');
+                    i += 1;
+                    k += 1;
+                }
+                i -= 1;
+                out.push_back(char(value & 0xFF));
+                break;
+            }
+
+            // unknown escapes (including \u \U \N) are kept as is
+            out.push_back('\\');
+            out.push_back(e);
+        }
+    }
+    return true;
+}
+
+String bytes_repr(String const& data) {
+    static const char* hex = "0123456789abcdef";
+
+    // like python: single quotes unless the data has a single quote and no double quote
+    bool has_single = data.find('\'') != String::npos;
+    bool has_double = data.find('"') != String::npos;
+    char quote      = (has_single && !has_double) ? '"' : '\'';
+
+    String out = "b";
+    out.push_back(quote);
+    for (char c: data) {
+        unsigned char u = (unsigned char)(c);
+        switch (c) {
+        case '\\': out += "\\\\"; continue;
+        case '\n': out += "\\n"; continue;
+        case '\r': out += "\\r"; continue;
+        case '\t': out += "\\t"; continue;
+        default: break;
+        }
+        if (c == quote) {
+            out.push_back('\\');
+            out.push_back(c);
+            continue;
+        }
+        if (u < 0x20 || u >= 0x7f) {
+            out += "\\x";
+            out.push_back(hex[u >> 4]);
+            out.push_back(hex[u & 0xF]);
+            continue;
+        }
+        out.push_back(c);
+    }
+    out.push_back(quote);
+    return out;
+}
+
 String escape_string(String const& value, char quote, bool fstring) {
     static const char* hex = "0123456789abcdef";
 
@@ -251,8 +367,14 @@ bool parse_int_literal(String const& text, Value& out, String& error) {
     }
 
     if (overflow) {
-        error = fmtstr("integer literal `{}` does not fit in 64 bits", text);
-        return false;
+        // arbitrary precision
+        BigInt big;
+        if (!BigInt::parse(std::string_view(digits.data(), digits.size()), base, big)) {
+            error = fmtstr("invalid integer literal `{}`", text);
+            return false;
+        }
+        out = make_bigint(big);
+        return true;
     }
 
     if (value <= uint64(std::numeric_limits<int32>::max())) {

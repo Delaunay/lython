@@ -41,6 +41,53 @@ TEST_CASE("Lexer_float") {
     TEST_LEXING([](){ return "1.0"; })
 }
 
+Array<Token> tokens_of(String code) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    return lex.extract_token();
+}
+
+TEST_CASE("Lexer_float_leading_dot") {
+    // .5 is a float, not the `.` operator
+    for (String code: {".5", ".25e3", ".5j", "x[.5]"}) {
+        INFO(code);
+        REQUIRE(strip(lex_it(code)) == code);
+    }
+    Array<Token> toks = tokens_of("x = .5 + .25e3 + .5j");
+    REQUIRE(toks[2].type() == tok_float);
+    REQUIRE(toks[2].identifier() == ".5");
+    REQUIRE(toks[4].type() == tok_float);
+    REQUIRE(toks[6].type() == tok_imaginary);
+    // attribute access is still an operator
+    REQUIRE(tokens_of("a.b")[1].type() == tok_dot);
+}
+
+TEST_CASE("Lexer_string_source") {
+    // the token holds the decoded value and the literal as written
+    Array<Token> toks = tokens_of("x = 'a\\tb' + r\"\\d\" + b'\\x41\\u'");
+    REQUIRE(toks[2].type() == tok_string);
+    REQUIRE(toks[2].identifier() == "a\tb");
+    REQUIRE(toks[2].source() == "'a\\tb'");
+    REQUIRE(toks[2].begin_col() == 4);
+
+    REQUIRE(toks[5].identifier() == "\\d");
+    REQUIRE(toks[5].source() == "\"\\d\"");
+
+    // bytes: \x is a byte, \u is not an escape
+    REQUIRE(toks[8].identifier() == "A\\u");
+
+    // invalid literals keep the literal as written for the diagnostics
+    Array<Token> bad = tokens_of("x = 'abc\\xZZ'");
+    REQUIRE(bad[2].type() == tok_incorrect);
+    REQUIRE(bad[2].identifier() == "truncated \\xXX escape");
+    REQUIRE(bad[2].source() == "'abc\\xZZ'");
+    REQUIRE(strip(lex_it("x = 'abc\\xZZ'")) == "x = 'abc\\xZZ'");
+
+    Array<Token> nonascii = tokens_of("b'\xc3\xa9'");
+    REQUIRE(nonascii[1].type() == tok_incorrect);
+    REQUIRE(nonascii[1].identifier() == "bytes can only contain ASCII literal characters");
+}
+
 /*
 void run_testcase(String const &name, Array<TestCase> cases) {
     kwinfo("Testing {}", name);

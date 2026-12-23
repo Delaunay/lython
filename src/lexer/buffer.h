@@ -35,6 +35,10 @@ class AbstractBuffer {
         if (_next_char == EOF)
             return;
 
+        for (String& capture: _captures) {
+            capture.push_back(_next_char);
+        }
+
         _col += 1;
 
         if (_next_char == '\n') {
@@ -58,6 +62,17 @@ class AbstractBuffer {
         _next_char  = getc();
     }
 
+    // Record the characters as they are consumed (captures can be nested)
+    void   start_capture() { _captures.emplace_back(); }
+    String stop_capture() {
+        if (_captures.empty()) {
+            return String();
+        }
+        String text = _captures.back();
+        _captures.pop_back();
+        return text;
+    }
+
     // Used to fetch a given line for error reporting
     virtual String getline(int start_line, int end_line = -1) { return ""; }
 
@@ -77,6 +92,7 @@ class AbstractBuffer {
     }
 
     private:
+    Array<String> _captures;
     char  _next_char{' '};
     int32 _line = 1;
     int32 _col  = 0;

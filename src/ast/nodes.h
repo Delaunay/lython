@@ -109,6 +109,26 @@ struct StmtNode: public CommonAttributes, public Node {
         }
         return true;
     }
+
+    // statements without a body
+    bool is_simple() const {
+        switch (kind) {
+        case NodeKind::FunctionDef:
+        case NodeKind::ClassDef:
+        case NodeKind::For:
+        case NodeKind::While:
+        case NodeKind::If:
+        case NodeKind::With:
+        case NodeKind::Try:
+        case NodeKind::Match:
+        case NodeKind::Inline: return false;
+        default: return true;
+        }
+    }
+
+    // the comment is written at the end of the statement:
+    // one line statements and simple statements spanning lines (multi-line strings)
+    bool has_inline_comment() const { return is_one_line() || is_simple(); }
 };
 
 struct ExprNode: public CommonAttributes, public Node {
@@ -451,6 +471,12 @@ struct Constant: public ExprNode {
     ValueDeleter deleter = nullptr;
     Optional<String> kind;
 
+    // The literal as written in the source (prefix, quotes, escapes, number base, `_`),
+    // printers use it so the code is printed back as it was written.
+    // Empty for constants that were not parsed (built by a pass), the printers
+    // then encode the value
+    String source;
+
     template <typename T>
     Constant(T const& v): ExprNode(NodeKind::Constant)
     {
@@ -682,6 +708,11 @@ struct Call: public ExprNode {
 struct JoinedStr: public ExprNode {
     Array<ExprNode*> values;
 
+    // as written in the source: `f`, `rf`, `F`, ... and `"`, `'`, `"""`, `'''`
+    // empty for f-strings that were not parsed (`f` and `"` are used)
+    String prefix;
+    String quote;
+
     JoinedStr(): ExprNode(NodeKind::JoinedStr) {}
 };
 
@@ -690,6 +721,13 @@ struct FormattedValue: public ExprNode {
     Optional<ConversionKind> conversion = ConversionKind::None;
     // defined as ExprNode*
     JoinedStr* format_spec = nullptr;
+
+    // self documenting expression f"{x = }": the text `x = ` as written.
+    // Like python, the parser also inserts a Constant holding that text before the
+    // FormattedValue in the JoinedStr, and uses the `!r` conversion when there is
+    // no conversion and no format spec (`implicit_conversion`)
+    String debug_text;
+    bool   implicit_conversion = false;
 
     FormattedValue(): ExprNode(NodeKind::FormattedValue) {}
 };
@@ -811,6 +849,7 @@ struct Decorator {
 struct Docstring {
     String   docstring;
     Comment* comment = nullptr;
+    String   source;  // the literal as written (quotes included), empty if not parsed
 
     Docstring(String const& doc, Comment* com = nullptr): docstring(doc), comment(com) {}
 };

@@ -2,6 +2,7 @@
 #define LYTHON_SEMA_BUILTIN_HEADER
 
 #include "ast/nodes.h"
+#include "lexer/literals.h"
 
 namespace lython {
 
@@ -33,7 +34,11 @@ struct undefined_Module;
     TYPE(u64, uint64)               \
     TYPE(str, String)               \
     TYPE(bool, bool)                \
-    TYPE(Module, undefined_Module)
+    TYPE(Module, undefined_Module)  \
+    TYPE(complex, Imaginary)        \
+    TYPE(ellipsis, _Ellipsis)       \
+    TYPE(bytes, Bytes)              \
+    TYPE(bigint, BigInt)
 
 #define TYPE(name, _) TypeExpr* name##_t();
 

@@ -2,6 +2,7 @@
 #include "rvm/vm.h"
 
 #include "lowering/SSA.h"
+#include "lexer/literals.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1792,7 +1793,24 @@ int Compiler::constant_node(ExprNode* node) {
         return constant_int(value.as<uint32>());
     }
     if (value.is_type<uint64>()) {
-        return constant_int(int64_t(value.as<uint64>()));
+        uint64 u = value.as<uint64>();
+        if (u > uint64(INT64_MAX)) {
+            return constant(vm.make_int(lython::BigInt::from_uint64(u)));
+        }
+        return constant_int(int64_t(u));
+    }
+    if (value.is_type<lython::BigInt>()) {
+        return constant(vm.make_int(value.as<lython::BigInt>()));
+    }
+    if (value.is_type<Imaginary>()) {
+        return constant(vm.new_complex(0.0, value.as<Imaginary>().imag));
+    }
+    if (value.is_type<lython::Bytes>()) {
+        lython::String data = value.as<lython::Bytes>().data;
+        return constant(vm.new_bytes(std::string(data.data(), data.size())));
+    }
+    if (value.is_type<_Ellipsis>()) {
+        return constant(vm.ellipsis);
     }
     if (value.is_type<float64>()) {
         return constant_float(value.as<float64>());

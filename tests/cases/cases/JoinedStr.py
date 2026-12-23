@@ -38,3 +38,25 @@ def fun(a: i32) -> str:
     return f"{{a}} \t \"{a}\""
 # <<
 
+
+# > 
+# >> code
+def fun(x: i32) -> str:
+    return f"{x=} { x = } {x=!s} {x=:>5} {x*2=}"
+# <<
+
+
+# > 
+# >> code
+def fun(x: i32) -> str:
+    return f"""multi
+line {x} "quoted" ""two"" """ + f'''{x!r}'''
+# <<
+
+
+# > 
+# >> code
+def fun(d: dict[str, i32], x: i32) -> str:
+    return f"{d["k"]}" + f'{d['k']}' + f"{f"{x}"}" + rf'\d{x}' + F"" + f''
+# <<
+
