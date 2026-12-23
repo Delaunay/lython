@@ -302,6 +302,12 @@ TEST_CASE("Parser_Error_SourceLine") {
     REQUIRE(out.find("|x = a  +  )\n") != String::npos);
     REQUIRE(out.find("|          ^") != String::npos);
 
+    // the statement ended too early: its source line, `^` after the last character
+    out = diagnostics("x = \"a\" if\ny = 1\n");
+    INFO(out);
+    REQUIRE(out.find("|x = \"a\" if\n") != String::npos);
+    REQUIRE(out.find("|          ^") != String::npos);
+
     out = diagnostics("x = [1,\n     2 3]\n");
     INFO(out);
     REQUIRE(out.find("|     2 3]") != String::npos);

@@ -118,6 +118,22 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
 
     if (!at_end && lexer != nullptr && lexer->source_line(tok.line(), source, complete) && complete) {
         current_line = source;
+    } else if (at_end && lexer != nullptr) {
+        // the statement ended too early: the line it ends on, `^` after its last character
+        // (a newline token is counted on the next line)
+        int line = tok.line();
+        if (tok.type() != tok_eof || tok.col() == 0) {
+            line -= 1;
+        }
+        if (line >= 1 && lexer->source_line(line, source, complete)) {
+            current_line = source;
+            codeline() << current_line;
+            underline(Token(tok_eof, line, int32(source.size())));
+            return;
+        }
+        StringStream text;
+        unlex.format(text, error.line);
+        current_line = text.str();
     } else {
         StringStream line;
         unlex.format(line, error.line);
