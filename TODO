@@ -99,7 +99,6 @@ Tests / CI
 
 Register VM (src/rvm)
 ---------------------
-* [ ] complex: no format specs beyond the default and padding; comparing with a huge int is approximate
 * [ ] bytes: no `%` formatting, bytes.fromhex, bytearray, memoryview; only utf-8, ascii and latin-1 codecs
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)

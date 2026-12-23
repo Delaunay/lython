@@ -416,6 +416,40 @@ static std::string format_float(VM& vm, double value, FormatSpec const& s) {
     return pad(s, sign, body, '>');
 }
 
+// format(complex, spec): both parts formatted with the float rules, the imaginary part
+// always has a sign; without a type it looks like str() (parentheses unless the real part
+// is a positive zero)
+static std::string format_complex(VM& vm, TValue v, FormatSpec const& s) {
+    Complex* c = v.as<Complex>();
+    if (s.type == '%' || (s.type != 0 && std::strchr("eEfFgGn", s.type) == nullptr)) {
+        vm.raise(vm.b.ValueError, std::string("Unknown format code '") + s.type + "' for object of type 'complex'");
+    }
+    if (s.align == '=') {
+        vm.raise(vm.b.ValueError, "'=' alignment flag is not allowed in complex format specifier");
+    }
+    if (s.zero) {
+        vm.raise(vm.b.ValueError, "Zero padding is not allowed in complex format specifier");
+    }
+
+    std::string body;
+    if (s.type == 0 && s.precision < 0) {
+        body = vm.to_str(v);
+    } else {
+        bool       skip_re = s.type == 0 && c->real == 0.0 && !std::signbit(c->real);
+        bool       parens  = s.type == 0 && !skip_re;
+        FormatSpec part    = s;
+        part.width         = -1;
+        part.align         = 0;
+        part.type          = s.type == 0 || s.type == 'n' ? 'g' : s.type;
+
+        std::string re = skip_re ? "" : format_float(vm, c->real, part);
+        part.sign      = '+';
+        std::string im = format_float(vm, c->imag, part);
+        body           = (parens ? "(" : "") + re + im + "j" + (parens ? ")" : "");
+    }
+    return pad(s, "", body, '>');
+}
+
 std::string VM::format(TValue v, std::string const& spec) {
     TValue method;
     if (v.is<Instance>() && special(v, names.__format__, method)) {
@@ -427,6 +461,10 @@ std::string VM::format(TValue v, std::string const& spec) {
     }
 
     FormatSpec s = parse_spec(*this, spec);
+
+    if (v.is<Complex>()) {
+        return format_complex(*this, v, s);
+    }
 
     if (v.is<Long>()) {
         if (s.type == 0 || std::strchr("bdoxXn", s.type) != nullptr) {

@@ -1,0 +1,15 @@
+'' '(1+2j)' (1+2j)
+'>12' '      (1+2j)'       (1+2j)
+'.2f' '1.00+2.00j' 1.00+2.00j
+'.1f' '0.0+2.0j' 0.0+2.0j
+'' '2j' 2j
+'e' '-1.500000e+00-5.000000e-01j' -1.500000e+00-5.000000e-01j
+'.3' '(1+2j)' (1+2j)
+'^20.2f' '     1.00+2.00j     '      1.00+2.00j     
+'g' '1e+20+1j' 1e+20+1j
+'+.1f' '+1.0+2.0j' +1.0+2.0j
+'*<14.1e' '3.0e+00-4.0e+00j' 3.0e+00-4.0e+00j
+'%' Unknown format code '%' for object of type 'complex'
+'=10' '=' alignment flag is not allowed in complex format specifier
+'010' Zero padding is not allowed in complex format specifier
+False True False True False

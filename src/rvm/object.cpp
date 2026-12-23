@@ -487,6 +487,13 @@ static TValue complex_arith(VM& vm, OpCode op, Cx a, Cx b) {
 }
 
 static bool numeric_equal(VM& vm, TValue a, TValue b) {
+    // complex and int: the real part is compared exactly with the int (no rounding)
+    if ((a.is<Complex>() && is_int_like(b)) || (is_int_like(a) && b.is<Complex>())) {
+        Complex* c = a.is<Complex>() ? a.as<Complex>() : b.as<Complex>();
+        TValue   i = a.is<Complex>() ? b : a;
+        return c->imag == 0 && !std::isnan(c->real) && !std::isinf(c->real) &&
+               compare_big_float(to_big(i), c->real) == 0;
+    }
     if (a.is<Complex>() || b.is<Complex>()) {
         Cx x, y;
         auto as_cx = [&](TValue v, Cx& out) {
