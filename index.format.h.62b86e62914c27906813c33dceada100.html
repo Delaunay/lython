@@ -42,18 +42,18 @@
     <div class="col-sm-12 col-lg-3 float-left d-flex flex-column text-right flex-justify-end pr-3">
       <div class="d-flex">
         <div class="mr-2">Lines:</div>
-        <div class="mr-2" style="margin: auto;">1 / 1</div>
-        <div class="Label--minw"><span class="coverage-high IssueLabel color-fg-on-emphasis mr-1">100.0%</span></div>
+        <div class="mr-2" style="margin: auto;">0 / 1</div>
+        <div class="Label--minw"><span class="coverage-none IssueLabel color-fg-on-emphasis mr-1">0.0%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Branches:</div>
-        <div class="mr-2" style="margin: auto;">2 / 4</div>
-        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">50.0%</span></div>
+        <div class="mr-2" style="margin: auto;">0 / 4</div>
+        <div class="Label--minw"><span class="coverage-none IssueLabel color-fg-on-emphasis mr-1">0.0%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Functions:</div>
-        <div class="mr-2" style="margin: auto;">1 / 1</div>
-        <div class="Label--minw"><span class="coverage-high IssueLabel color-fg-on-emphasis mr-1">100.0%</span></div>
+        <div class="mr-2" style="margin: auto;">0 / 1</div>
+        <div class="Label--minw"><span class="coverage-none IssueLabel color-fg-on-emphasis mr-1">0.0%</span></div>
       </div>
     </div>
   </div>
@@ -74,10 +74,10 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L7">lython::FormatCmd::FormatCmd() (src/cli/commands/format.h:7)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="8">called 8 times</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">50.0%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">67.0%</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="0">not called</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
   </div>
 </div>  </details>
 </div>
@@ -88,7 +88,7 @@
   <div class="Box-header d-flex flex-space-between sticky">
     format.h
     <div class="toggle-buttons">
-      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">1 partial covered</button>
+      <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">1 uncovered</button>
     </div>
     <div class="nav">
       <a class="nav prev" href="index.format.cpp.1f8324f37392f35069c2365a8bc952ff.html"></a>
@@ -150,17 +150,17 @@
         <td class="text-right src linenos"><a class="normal" id="L7" href="#L7">7</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>2/4</summary>
+            <summary>0/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 8 times.</div>
+              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 5 taken 8 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">8</td>
-        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="n">FormatCmd</span><span class="p">()</span><span class="o">:</span><span class="w"> </span><span class="n">Command</span><span class="p">(</span><span class="s">"fmt"</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span></td>
+        <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
+        <td class="src uncoveredLine show_uncoveredLine"><span class="w">    </span><span class="n">FormatCmd</span><span class="p">()</span><span class="o">:</span><span class="w"> </span><span class="n">Command</span><span class="p">(</span><span class="s">"fmt"</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L8" href="#L8">8</a></td>
@@ -225,7 +225,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-23 01:42:24+00:00
+          at 2026-12-23 01:45:49+00:00
         </footer>
       </div>
     </div>
