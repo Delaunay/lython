@@ -19,3 +19,49 @@ LY_6 = range(n)
 LY_7 = iter(LY_6)
 x = LY_0(LY_7)# <<
 
+
+# > async comprehensions are lowered to async functions
+# >> code
+async def f(ys):
+    a = [x async for x in ys if x]
+    b = [await g(x) for x in ys]
+    c = (x async for x in ys)
+    return a# <<
+
+# >> ANF
+async def f(ys):
+    async def LY_0(LY_1):
+        LY_2 = []
+        async for x in LY_1:
+            if x:
+                LY_3 = getattr(LY_2, "append")
+                LY_3(x)
+        return LY_2
+
+
+    LY_4 = aiter(ys)
+    LY_5 = LY_0(LY_4)
+    a = await LY_5
+    async def LY_6(LY_7):
+        LY_8 = []
+        for x in LY_7:
+            LY_9 = getattr(LY_8, "append")
+            LY_10 = g(x)
+            LY_11 = await LY_10
+            LY_9(LY_11)
+        return LY_8
+
+
+    LY_12 = iter(ys)
+    LY_13 = LY_6(LY_12)
+    b = await LY_13
+    async def LY_14(LY_15):
+        async for x in LY_15:
+            yield x
+
+
+    LY_16 = aiter(ys)
+    c = LY_14(LY_16)
+    return a
+
+# <<

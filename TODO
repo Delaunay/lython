@@ -56,7 +56,6 @@ as well as the container and their methods.
 
 Lowering (src/lowering/anf.*)
 -----------------------------
-* [ ] Async comprehensions and await inside comprehensions (lowered to a non async function)
 * [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
       (the register VM keeps them in registers, other backends would not)
 * [ ] The pass has no error channel: errors it could detect are left to the parser or raised at runtime

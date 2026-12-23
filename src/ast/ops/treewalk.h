@@ -622,6 +622,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
 
     virtual StmtRet forstmt(For_t* n, int depth, Args... args) {
         For_st cpy = new_from(n, depth, args...);
+        cpy->async = n->async;
         KW_COPY(cpy->target, n->target);
         KW_COPY(cpy->iter, n->iter);
         KW_COPY(cpy->body, n->body);
@@ -657,6 +658,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
 
     virtual StmtRet with(With_t* n, int depth, Args... args) {
         With_st cpy = new_from(n, depth, args...);
+        cpy->async  = n->async;
         KW_COPY(cpy->items, n->items);
         KW_COPY(cpy->body, n->body);
         return cpy;

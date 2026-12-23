@@ -744,98 +744,94 @@ ExprRet ANF::lambda(Lambda_t* n, int depth) {
     return load(def->name);
 }
 
-// Targets of the walrus expressions inside a comprehension (not inside a lambda, which
-// has its own scope), they bind in the scope enclosing the comprehension
-static void collect_walrus(ExprNode* e, Array<StringRef>& out) {
-    if (e == nullptr) {
-        return;
-    }
+// Call `fn` on the direct sub expressions of `e` (comprehensions: element, iterables, filters)
+static void for_each_child(ExprNode* e, std::function<void(ExprNode*)> const& fn) {
     auto all = [&](Array<ExprNode*> const& exprs) {
         for (ExprNode* x: exprs) {
-            collect_walrus(x, out);
+            fn(x);
         }
     };
     auto comprehensions = [&](Array<Comprehension>& gens) {
         for (Comprehension& gen: gens) {
-            collect_walrus(gen.iter, out);
+            fn(gen.iter);
             all(gen.ifs);
         }
     };
 
     switch (e->kind) {
-    case NodeKind::NamedExpr: {
-        NamedExpr* n = cast<NamedExpr>(e);
+    case NodeKind::NamedExpr: fn(cast<NamedExpr>(e)->value); return;
+    case NodeKind::Lambda: fn(cast<Lambda>(e)->body); return;
+    case NodeKind::BoolOp: return all(cast<BoolOp>(e)->values);
+    case NodeKind::BinOp: fn(cast<BinOp>(e)->left); fn(cast<BinOp>(e)->right); return;
+    case NodeKind::UnaryOp: return fn(cast<UnaryOp>(e)->operand);
+    case NodeKind::IfExp: {
+        IfExp* n = cast<IfExp>(e);
+        fn(n->test);
+        fn(n->body);
+        return fn(n->orelse);
+    }
+    case NodeKind::DictExpr: all(cast<DictExpr>(e)->keys); return all(cast<DictExpr>(e)->values);
+    case NodeKind::SetExpr: return all(cast<SetExpr>(e)->elts);
+    case NodeKind::ListExpr: return all(cast<ListExpr>(e)->elts);
+    case NodeKind::TupleExpr: return all(cast<TupleExpr>(e)->elts);
+    case NodeKind::ListComp: fn(cast<ListComp>(e)->elt); return comprehensions(cast<ListComp>(e)->generators);
+    case NodeKind::SetComp: fn(cast<SetComp>(e)->elt); return comprehensions(cast<SetComp>(e)->generators);
+    case NodeKind::GeneratorExp:
+        fn(cast<GeneratorExp>(e)->elt);
+        return comprehensions(cast<GeneratorExp>(e)->generators);
+    case NodeKind::DictComp:
+        fn(cast<DictComp>(e)->key);
+        fn(cast<DictComp>(e)->value);
+        return comprehensions(cast<DictComp>(e)->generators);
+    case NodeKind::Await: return fn(cast<Await>(e)->value);
+    case NodeKind::Yield: return fn(cast<Yield>(e)->value.fold(nullptr));
+    case NodeKind::YieldFrom: return fn(cast<YieldFrom>(e)->value);
+    case NodeKind::Compare: fn(cast<Compare>(e)->left); return all(cast<Compare>(e)->comparators);
+    case NodeKind::Call: {
+        Call* n = cast<Call>(e);
+        fn(n->func);
+        all(n->args);
+        for (Keyword& kw: n->keywords) {
+            fn(kw.value);
+        }
+        return;
+    }
+    case NodeKind::JoinedStr: return all(cast<JoinedStr>(e)->values);
+    case NodeKind::FormattedValue: return fn(cast<FormattedValue>(e)->value);
+    case NodeKind::Attribute: return fn(cast<Attribute>(e)->value);
+    case NodeKind::Subscript: fn(cast<Subscript>(e)->value); return fn(cast<Subscript>(e)->slice);
+    case NodeKind::Starred: return fn(cast<Starred>(e)->value);
+    default: return;
+    }
+}
+
+// Targets of the walrus expressions inside a comprehension (not inside a lambda, which
+// has its own scope), they bind in the scope enclosing the comprehension
+static void collect_walrus(ExprNode* e, Array<StringRef>& out) {
+    if (e == nullptr || e->kind == NodeKind::Lambda) {
+        return;
+    }
+    if (NamedExpr* n = cast<NamedExpr>(e)) {
         if (Name* name = cast<Name>(n->target)) {
             if (std::find(out.begin(), out.end(), name->id) == out.end()) {
                 out.push_back(name->id);
             }
         }
-        collect_walrus(n->value, out);
-        return;
     }
-    case NodeKind::Lambda: return;
-    case NodeKind::BoolOp: return all(cast<BoolOp>(e)->values);
-    case NodeKind::BinOp: {
-        collect_walrus(cast<BinOp>(e)->left, out);
-        return collect_walrus(cast<BinOp>(e)->right, out);
+    for_each_child(e, [&](ExprNode* child) { collect_walrus(child, out); });
+}
+
+// Does the expression await (not inside a lambda)
+static bool contains_await(ExprNode* e) {
+    if (e == nullptr || e->kind == NodeKind::Lambda) {
+        return false;
     }
-    case NodeKind::UnaryOp: return collect_walrus(cast<UnaryOp>(e)->operand, out);
-    case NodeKind::IfExp: {
-        IfExp* n = cast<IfExp>(e);
-        collect_walrus(n->test, out);
-        collect_walrus(n->body, out);
-        return collect_walrus(n->orelse, out);
+    if (e->kind == NodeKind::Await) {
+        return true;
     }
-    case NodeKind::DictExpr: {
-        all(cast<DictExpr>(e)->keys);
-        return all(cast<DictExpr>(e)->values);
-    }
-    case NodeKind::SetExpr: return all(cast<SetExpr>(e)->elts);
-    case NodeKind::ListExpr: return all(cast<ListExpr>(e)->elts);
-    case NodeKind::TupleExpr: return all(cast<TupleExpr>(e)->elts);
-    case NodeKind::ListComp: {
-        collect_walrus(cast<ListComp>(e)->elt, out);
-        return comprehensions(cast<ListComp>(e)->generators);
-    }
-    case NodeKind::SetComp: {
-        collect_walrus(cast<SetComp>(e)->elt, out);
-        return comprehensions(cast<SetComp>(e)->generators);
-    }
-    case NodeKind::GeneratorExp: {
-        collect_walrus(cast<GeneratorExp>(e)->elt, out);
-        return comprehensions(cast<GeneratorExp>(e)->generators);
-    }
-    case NodeKind::DictComp: {
-        collect_walrus(cast<DictComp>(e)->key, out);
-        collect_walrus(cast<DictComp>(e)->value, out);
-        return comprehensions(cast<DictComp>(e)->generators);
-    }
-    case NodeKind::Await: return collect_walrus(cast<Await>(e)->value, out);
-    case NodeKind::Yield: return collect_walrus(cast<Yield>(e)->value.fold(nullptr), out);
-    case NodeKind::YieldFrom: return collect_walrus(cast<YieldFrom>(e)->value, out);
-    case NodeKind::Compare: {
-        collect_walrus(cast<Compare>(e)->left, out);
-        return all(cast<Compare>(e)->comparators);
-    }
-    case NodeKind::Call: {
-        Call* n = cast<Call>(e);
-        collect_walrus(n->func, out);
-        all(n->args);
-        for (Keyword& kw: n->keywords) {
-            collect_walrus(kw.value, out);
-        }
-        return;
-    }
-    case NodeKind::JoinedStr: return all(cast<JoinedStr>(e)->values);
-    case NodeKind::FormattedValue: return collect_walrus(cast<FormattedValue>(e)->value, out);
-    case NodeKind::Attribute: return collect_walrus(cast<Attribute>(e)->value, out);
-    case NodeKind::Subscript: {
-        collect_walrus(cast<Subscript>(e)->value, out);
-        return collect_walrus(cast<Subscript>(e)->slice, out);
-    }
-    case NodeKind::Starred: return collect_walrus(cast<Starred>(e)->value, out);
-    default: return;
-    }
+    bool found = false;
+    for_each_child(e, [&](ExprNode* child) { found = found || contains_await(child); });
+    return found;
 }
 
 // [elt for target in iter if cond ...]
@@ -860,6 +856,17 @@ ExprNode* ANF::lower_comprehension(
 
     FunctionDef* def = new_object<FunctionDef>();
     def->name        = new_temp();
+
+    // [x async for x in y] or [await f(x) for x in y]: the function is async (PEP 530)
+    bool is_async = contains_await(elt) || contains_await(value);
+    for (int i = 0; i < generators.size(); i++) {
+        is_async = is_async || generators[i].is_async;
+        is_async = is_async || (i > 0 && contains_await(generators[i].iter));
+        for (ExprNode* cond: generators[i].ifs) {
+            is_async = is_async || contains_await(cond);
+        }
+    }
+    def->async = is_async;
 
     StringRef iterator = new_temp();
     StringRef result;
@@ -897,6 +904,7 @@ ExprNode* ANF::lower_comprehension(
         Comprehension& gen = generators[i];
 
         For* loop    = new_object<For>();
+        loop->async  = gen.is_async;
         loop->target = gen.target;
         loop->iter   = i == 0 ? load(iterator) : gen.iter;
         cursor->push_back(loop);
@@ -991,7 +999,15 @@ ExprNode* ANF::lower_comprehension(
 
     Call* call = new_object<Call>();
     call->func = load(def->name);
-    call->args.push_back(make_call("iter", {generators[0].iter}));
+    call->args.push_back(make_call(generators[0].is_async ? "aiter" : "iter", {generators[0].iter}));
+
+    // an async list / set / dict comprehension is awaited where it is written,
+    // an async generator expression gives the async generator
+    if (is_async && kind != NodeKind::GeneratorExp) {
+        Await* wait = new_object<Await>();
+        wait->value = call;
+        return simple(wait, depth);
+    }
     return simple(call, depth);
 }
 
@@ -1673,6 +1689,7 @@ StmtRet ANF::whilestmt(While_t* n, int depth) {
 //                              body
 StmtRet ANF::forstmt(For_t* n, int depth) {
     For* loop          = new_object<For>();
+    loop->async        = n->async;
     loop->iter         = atom(n->iter, depth);
     loop->type_comment = n->type_comment;
     loop->else_comment = n->else_comment;
@@ -1721,6 +1738,7 @@ void ANF::lower_with(With_t* n, int i, int depth) {
     }
 
     With* block         = new_object<With>();
+    block->async        = n->async;
     block->type_comment = n->type_comment;
     block->items.push_back(lowered);
     emit(block);
