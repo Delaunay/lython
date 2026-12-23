@@ -1281,21 +1281,25 @@ void Compiler::compile_stmt(StmtNode* stmt) {
 
     case NodeKind::ImportFrom: {
         ImportFrom* n = cast<ImportFrom>(stmt);
-        if (n->level.has_value() && n->level.value() > 0) {
-            fail("relative imports are not supported");
-        }
-        std::string module = n->module.has_value() ? ident(n->module.value()) : "";
+        // from ..pkg import x: the dots are resolved by the VM from __package__
+        int         level  = n->level.has_value() ? n->level.value() : 0;
+        std::string module = std::string(std::size_t(std::max(level, 0)), '.') +
+                             (n->module.has_value() ? ident(n->module.value()) : "");
         int         mod    = alloc_reg();
         emit_ABx(OpCode::IMPORT, mod, constant_str(module));
         for (Alias& alias: n->names) {
             std::string name = ident(alias.name);
             if (name == "*") {
-                fail("'from module import *' is not supported");
+                if (fs->kind != ScopeKind::Module) {
+                    fail("import * only allowed at module level");
+                }
+                emit_ABC(OpCode::IMPORTSTAR, mod, 0, 0);
+                continue;
             }
             int value = alloc_reg();
             int k     = constant_str(name);
             if (k <= MAXARG_C) {
-                emit_ABC(OpCode::GETATTR, value, mod, k);
+                emit_ABC(OpCode::IMPORTFROM, value, mod, k);
             } else {
                 emit_ABx(OpCode::LOADK, value, k);
                 emit_ABC(OpCode::GETATTRR, value, mod, value);

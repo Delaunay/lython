@@ -105,7 +105,9 @@ namespace rvm {
     X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \
     X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = 255: no spec)                  */ \
     X(BUILDSTRING, ABC)   /* R[A] = R[B] + ... + R[B+C-1]                                   */ \
-    X(IMPORT,      ABx)   /* R[A] = import K[Bx]                                            */ \
+    X(IMPORT,      ABx)   /* R[A] = import K[Bx]  (leading dots: relative to __package__)   */ \
+    X(IMPORTFROM,  ABC)   /* R[A] = from R[B] import K[C]  (submodules are imported)         */ \
+    X(IMPORTSTAR,  ABC)   /* from R[A] import *  (into the module globals)                  */ \
     X(EXTRAARG,    Ax)                                                                         \
     X(NOP,         ABC)
 // clang-format on

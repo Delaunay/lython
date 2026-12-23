@@ -1,0 +1,5 @@
+importpkg 42 8 6
+visible-4-42visible
+visible 10
+False False
+ImportError ImportError

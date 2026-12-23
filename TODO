@@ -16,7 +16,8 @@ We could have  a file of builtin definition with `name: Type` the builtin file g
 or could be read at compile time and generate code to have it builtin.
 the actual implementation can change depending on the execution backend.
 The builtin definition will include types like float and int
-as well as the container and their methods.
+as well as the container and their methods. have int float be generic types
+and still allow the more accurate fp32 fp16, i8, i16 etc...
 
 * [ ] Integer literals above 64 bits are typed `bigint` (not `int`, which is still undefined):
       decide on the name once `int`/`float` become types
@@ -61,7 +62,9 @@ Lowering (src/lowering/anf.*)
 -----------------------------
 * [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
       (the register VM keeps them in registers, other backends would not)
-* [ ] The pass has no error channel: errors it could detect are left to the parser or raised at runtime
+* [ ] The pass has no error channel: errors it could detect are left to the parser or raised at runtime.
+      Parser/SEMA should report the error in that case.
+    
 * [ ] The temporary prefix is chosen by printing the whole module and searching it (an identifier
       collector would be cheaper)
 * [ ] Helper builtins (getitem, setitem, delitem, __builtin_unpack, __builtin_unpack_ex,
@@ -112,7 +115,7 @@ Register VM (src/rvm)
 * [ ] No metaclasses, __slots__, __init_subclass__, __set_name__, generic descriptors
       (only property, staticmethod and classmethod are handled)
 * [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
-* [ ] Imports: no relative imports, no `from m import *`; the only native module is `math`
+* [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
 * [ ] str: case mapping and is*() predicates only cover ASCII, Latin-1, Greek and Cyrillic
 * [ ] GC never runs while native code is on the stack (sorted(key=...), map callbacks, dunder calls from natives)
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,

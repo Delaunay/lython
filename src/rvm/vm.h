@@ -66,6 +66,8 @@ struct RunResult {
     X(__enter__)              \
     X(__exit__)               \
     X(__name__)               \
+    X(__package__)            \
+    X(__all__)                \
     X(__class__)              \
     X(__dict__)               \
     X(__doc__)                \
@@ -279,6 +281,9 @@ struct VM {
 
     // Module import
     TValue import(std::string const& name, Dict* globals);
+    TValue import_from(TValue module, String* name, Dict* globals);
+    void   import_star(TValue module, Dict* target);
+    std::string resolve_relative(std::string const& name, Dict* globals);
 
     // Garbage collector
     // -----------------

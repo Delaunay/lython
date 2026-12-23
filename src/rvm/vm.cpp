@@ -1248,6 +1248,18 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
 
+                case OpCode::IMPORTFROM: {
+                    NoGC guard(*this);
+                    R[a] = import_from(R[get_B(i)], K[get_C(i)].as<String>(), frame->globals);
+                    break;
+                }
+
+                case OpCode::IMPORTSTAR: {
+                    NoGC guard(*this);
+                    import_star(R[a], frame->ns != nullptr ? frame->ns : frame->globals);
+                    break;
+                }
+
                 case OpCode::EXTRAARG:
                 case OpCode::NOP:
                 case OpCode::Count: break;
@@ -1414,7 +1426,79 @@ RunResult VM::run_source(std::string const& code, std::string const& filename) {
     return result;
 }
 
-TValue VM::import(std::string const& name, Dict* globals) {
+// from module import name: the attribute, or the submodule module.name
+TValue VM::import_from(TValue module, String* name, Dict* globals) {
+    if (!module.is<Module>()) {
+        return getattr(module, name);
+    }
+    Module* mod = module.as<Module>();
+    if (TValue* value = mod->globals->table.find(TValue::object(name))) {
+        return *value;
+    }
+    try {
+        return import(mod->name + "." + name->data, globals);
+    } catch (ScriptError& err) {
+        if (!isinstance(err.exception, b.ModuleNotFoundError)) {
+            throw;
+        }
+    }
+    raise(b.ImportError, "cannot import name '" + name->data + "' from '" + mod->name + "'");
+}
+
+// from module import *: the names of __all__, or the names not starting with `_`
+void VM::import_star(TValue module, Dict* target) {
+    if (!module.is<Module>() || target == nullptr) {
+        raise(b.TypeError, "import * expects a module");
+    }
+    Dict* globals = module.as<Module>()->globals;
+    if (TValue* all = globals->table.find(TValue::object(names.__all__))) {
+        for (TValue const& item: to_vector(*all)) {
+            if (!item.is<String>()) {
+                raise(b.TypeError, "Item in " + module.as<Module>()->name + ".__all__ must be str");
+            }
+            TValue* value = globals->table.find(item);
+            if (value == nullptr) {
+                raise(b.AttributeError, "module '" + module.as<Module>()->name + "' has no attribute '" +
+                                            item.as<String>()->data + "'");
+            }
+            target->table.set(item, *value);
+        }
+        return;
+    }
+    for (auto& e: globals->table.entries) {
+        if (e.alive && e.key.is<String>() && !e.key.as<String>()->data.empty() &&
+            e.key.as<String>()->data[0] != '_') {
+            target->table.set(e.key, e.value);
+        }
+    }
+}
+
+// .mod / ..pkg.mod relative to the package of the importing module
+std::string VM::resolve_relative(std::string const& name, Dict* globals) {
+    std::size_t level = 0;
+    while (level < name.size() && name[level] == '.') {
+        level += 1;
+    }
+    std::string rest = name.substr(level);
+
+    TValue* package = globals != nullptr ? globals->table.find(TValue::object(names.__package__)) : nullptr;
+    if (package == nullptr || !package->is<String>() || package->as<String>()->data.empty()) {
+        raise(b.ImportError, "attempted relative import with no known parent package");
+    }
+    std::string base = package->as<String>()->data;
+    for (std::size_t i = 1; i < level; i++) {
+        std::size_t dot = base.rfind('.');
+        if (dot == std::string::npos) {
+            raise(b.ImportError, "attempted relative import beyond top-level package");
+        }
+        base = base.substr(0, dot);
+    }
+    return rest.empty() ? base : base + "." + rest;
+}
+
+TValue VM::import(std::string const& requested, Dict* globals) {
+    std::string name = !requested.empty() && requested[0] == '.' ? resolve_relative(requested, globals)
+                                                                 : requested;
     if (TValue* mod = modules->table.find(str(name))) {
         return *mod;
     }
@@ -1453,6 +1537,13 @@ TValue VM::import(std::string const& name, Dict* globals) {
 
         Module* module = new_module(name);
         modules->table.set(str(name), TValue::object(module));
+
+        // the package relative imports resolve against
+        bool        is_package = candidate.size() >= 12 &&
+                          candidate.compare(candidate.size() - 12, 12, "/__init__.py") == 0;
+        std::size_t last_dot   = name.rfind('.');
+        std::string package    = is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
+        module->globals->table.set(TValue::object(names.__package__), str(package));
 
         // run the module body
         protos.push_back(proto);
@@ -1762,6 +1853,7 @@ void VM::disassemble(Proto* proto, std::ostream& os, int depth) {
         case OpCode::SETNAME:
         case OpCode::DELNAME:
         case OpCode::IMPORT: os << "\t; " << repr(proto->k[std::size_t(get_Bx(i))]); break;
+        case OpCode::IMPORTFROM: os << "\t; " << repr(proto->k[std::size_t(get_C(i))]); break;
         case OpCode::GETATTR: os << "\t; " << proto->k[std::size_t(get_C(i))].as<String>()->data; break;
         case OpCode::SETATTR: os << "\t; " << proto->k[std::size_t(get_B(i))].as<String>()->data; break;
         case OpCode::JMP:
