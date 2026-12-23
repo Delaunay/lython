@@ -1,0 +1,21 @@
+UnboundLocalError cannot access local variable 'x' where it is not associated with a value
+UnboundLocalError cannot access local variable 'x' where it is not associated with a value
+UnboundLocalError cannot access local variable 'y' where it is not associated with a value
+1
+loop_del 1
+loop_del UnboundLocalError cannot access local variable 'x' where it is not associated with a value
+for_empty UnboundLocalError cannot access local variable 'v' where it is not associated with a value
+for_ok 2
+try_assign UnboundLocalError cannot access local variable 'z' where it is not associated with a value
+try_ok 1
+aug UnboundLocalError cannot access local variable 'k' where it is not associated with a value
+del_unbound UnboundLocalError cannot access local variable 'q' where it is not associated with a value
+closure NameError cannot access free variable 'w' where it is not associated with a value in enclosing scope
+nonlocal_ok 5
+branches zero
+branches many
+branches_missing zero
+branches_missing UnboundLocalError cannot access local variable 't' where it is not associated with a value
+use_gen NameError name 'u' is not defined
+while_else UnboundLocalError cannot access local variable 'm' where it is not associated with a value
+while_else 0

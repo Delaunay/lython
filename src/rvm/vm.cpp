@@ -261,7 +261,8 @@ Frame* VM::new_frame(Closure* cl) {
 
     frame->closure = cl;
     frame->proto   = cl->proto;
-    frame->regs.assign(std::size_t(cl->proto->maxstack), TValue::none());
+    // locals start unbound, reading one before its assignment raises (see CHECKBOUND)
+    frame->regs.assign(std::size_t(cl->proto->maxstack), TValue::undef());
     frame->pc = 0;
     frame->handlers.clear();
     frame->open_upvals = nullptr;
@@ -707,8 +708,26 @@ VM::Status VM::run(std::size_t base) {
                     }
                     break;
                 case OpCode::LOADUNDEF: R[a] = TValue::undef(); break;
+                case OpCode::CHECKBOUND:
+                    if (R[a].is_undef()) {
+                        std::vector<std::string> const& names = frame->proto->regnames;
+                        std::string name = std::size_t(a) < names.size() ? names[std::size_t(a)] : "?";
+                        raise(b.UnboundLocalError,
+                              "cannot access local variable '" + name +
+                                  "' where it is not associated with a value");
+                    }
+                    break;
 
-                case OpCode::GETUPVAL: R[a] = *cl->upvals[std::size_t(get_B(i))]->v; break;
+                case OpCode::GETUPVAL: {
+                    UpVal* up = cl->upvals[std::size_t(get_B(i))];
+                    if (up->v->is_undef()) {
+                        raise(b.NameError,
+                              "cannot access free variable '" + cl->proto->upvals[std::size_t(get_B(i))].name +
+                                  "' where it is not associated with a value in enclosing scope");
+                    }
+                    R[a] = *up->v;
+                    break;
+                }
                 case OpCode::SETUPVAL: *cl->upvals[std::size_t(get_B(i))]->v = R[a]; break;
 
                 case OpCode::GETGLOBAL: {

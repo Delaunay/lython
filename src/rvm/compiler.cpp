@@ -19,6 +19,57 @@ static bool is_temp(std::string const& name) {
     return name.rfind(ANormalForm::temp_prefix, 0) == 0;
 }
 
+// Names deleted by a statement list (nested functions and classes excluded),
+// a loop or a try body can unbind a variable that was bound before it
+static void deleted_names(Array<StmtNode*> const& body, std::set<std::string>& out);
+
+static void deleted_names(StmtNode* node, std::set<std::string>& out) {
+    switch (node->kind) {
+    case NodeKind::Delete:
+        for (ExprNode* target: cast<Delete>(node)->targets) {
+            if (Name* name = cast<Name>(target)) {
+                out.insert(ident(name->id));
+            }
+        }
+        return;
+    case NodeKind::If: {
+        If* n = cast<If>(node);
+        deleted_names(n->body, out);
+        for (auto& b: n->bodies) {
+            deleted_names(b, out);
+        }
+        deleted_names(n->orelse, out);
+        return;
+    }
+    case NodeKind::While:
+        deleted_names(cast<While>(node)->body, out);
+        deleted_names(cast<While>(node)->orelse, out);
+        return;
+    case NodeKind::For:
+        deleted_names(cast<For>(node)->body, out);
+        deleted_names(cast<For>(node)->orelse, out);
+        return;
+    case NodeKind::With: deleted_names(cast<With>(node)->body, out); return;
+    case NodeKind::Try: {
+        Try* n = cast<Try>(node);
+        deleted_names(n->body, out);
+        deleted_names(n->orelse, out);
+        for (ExceptHandler& handler: n->handlers) {
+            deleted_names(handler.body, out);
+        }
+        deleted_names(n->finalbody, out);
+        return;
+    }
+    default: return;
+    }
+}
+
+static void deleted_names(Array<StmtNode*> const& body, std::set<std::string>& out) {
+    for (StmtNode* stmt: body) {
+        deleted_names(stmt, out);
+    }
+}
+
 // =============================================================================
 // Scope analysis
 // =============================================================================
@@ -663,6 +714,8 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
 
     for (std::string const& p: params) {
         reserve(p);
+        // the call binds every parameter (or raises)
+        fs->bound.insert(fs->locals[p]);
     }
 
     // named variables
@@ -900,6 +953,7 @@ void Compiler::load_name(std::string const& name, int target) {
     Var var = resolve(name);
     switch (var.kind) {
     case VarKind::Local:
+        check_bound(var);
         if (var.index != target) {
             emit_ABC(OpCode::MOVE, target, var.index, 0);
         }
@@ -923,10 +977,26 @@ void Compiler::store_name(std::string const& name, int src) {
         if (var.index != src) {
             emit_ABC(OpCode::MOVE, var.index, src, 0);
         }
+        mark_bound(var);
         return;
     case VarKind::Upval: emit_ABC(OpCode::SETUPVAL, src, var.index, 0); return;
     case VarKind::Global: emit_ABx(OpCode::SETGLOBAL, src, constant_str(name)); return;
     case VarKind::Name: emit_ABx(OpCode::SETNAME, src, constant_str(name)); return;
+    }
+}
+
+void Compiler::check_bound(Var const& var) {
+    if (var.kind != VarKind::Local || is_temp(var.name) || fs->bound.count(var.index)) {
+        return;
+    }
+    emit_ABC(OpCode::CHECKBOUND, var.index, 0, 0);
+    // the check raised if it was not bound
+    fs->bound.insert(var.index);
+}
+
+void Compiler::mark_bound(Var const& var) {
+    if (var.kind == VarKind::Local) {
+        fs->bound.insert(var.index);
     }
 }
 
@@ -993,6 +1063,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
             Var var = resolve(ident(cast<Name>(n->targets[0])->id));
             if (var.kind == VarKind::Local) {
                 compile_expr(n->value, var.index);
+                mark_bound(var);
                 break;
             }
         }
@@ -1031,6 +1102,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         int         value = operand(n->value);
         Var         var   = resolve(id);
         if (var.kind == VarKind::Local) {
+            check_bound(var);
             emit_ABC(OpCode::AUG, var.index, value, int(op));
         } else {
             int current = alloc_reg();
@@ -1050,6 +1122,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
             Var var = resolve(ident(name->id));
             if (var.kind == VarKind::Local) {
                 compile_expr(n->value.value(), var.index);
+                mark_bound(var);
                 break;
             }
         }
@@ -1078,7 +1151,11 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                 std::string id  = ident(cast<Name>(target)->id);
                 Var         var = resolve(id);
                 switch (var.kind) {
-                case VarKind::Local: emit_ABC(OpCode::LOADUNDEF, var.index, 0, 0); break;
+                case VarKind::Local:
+                    check_bound(var);
+                    emit_ABC(OpCode::LOADUNDEF, var.index, 0, 0);
+                    fs->bound.erase(var.index);
+                    break;
                 case VarKind::Global: emit_ABx(OpCode::DELGLOBAL, 0, constant_str(id)); break;
                 case VarKind::Name: emit_ABx(OpCode::DELNAME, 0, constant_str(id)); break;
                 case VarKind::Upval: {
@@ -1152,7 +1229,15 @@ void Compiler::compile_stmt(StmtNode* stmt) {
     case NodeKind::While: compile_while(cast<While>(stmt)); break;
     case NodeKind::For: compile_for(cast<For>(stmt)); break;
     case NodeKind::Try: compile_try(cast<Try>(stmt)); break;
-    case NodeKind::With: compile_with(cast<With>(stmt), 0); break;
+    case NodeKind::With: {
+        // __exit__ can swallow an exception raised anywhere in the body
+        With* n = cast<With>(stmt);
+        unbind_deleted(n->body);
+        std::set<int> before = fs->bound;
+        compile_with(n, 0);
+        fs->bound = before;
+        break;
+    }
     case NodeKind::Break: compile_jump_out(true); break;
     case NodeKind::Continue: compile_jump_out(false); break;
     case NodeKind::FunctionDef: compile_function(cast<FunctionDef>(stmt)); break;
@@ -1239,19 +1324,38 @@ int Compiler::compile_test_jump(ExprNode* test, bool jump_if) {
     return jump;
 }
 
+// a local is bound after a branch only if it is bound at the end of every branch
+static std::set<int> intersect(std::set<int> const& a, std::set<int> const& b) {
+    std::set<int> out;
+    for (int r: a) {
+        if (b.count(r)) {
+            out.insert(r);
+        }
+    }
+    return out;
+}
+
 void Compiler::compile_if(If* n) {
     std::vector<int> exits;
 
     int next = compile_test_jump(n->test, false);
+
+    std::set<int> fallthrough = fs->bound;  // state when the test is false
     compile_body(n->body);
+    std::set<int> joined = fs->bound;
 
     for (std::size_t k = 0; k < n->tests.size(); k++) {
         exits.push_back(emit_jump());
         patch_here(next);
-        next = compile_test_jump(n->tests[k], false);
+        fs->bound = fallthrough;
+        next      = compile_test_jump(n->tests[k], false);
+
+        fallthrough = fs->bound;
         compile_body(n->bodies[k]);
+        joined = intersect(joined, fs->bound);
     }
 
+    fs->bound = fallthrough;
     if (!n->orelse.empty()) {
         exits.push_back(emit_jump());
         patch_here(next);
@@ -1259,6 +1363,7 @@ void Compiler::compile_if(If* n) {
     } else {
         patch_here(next);
     }
+    fs->bound = intersect(joined, fs->bound);
 
     for (int jump: exits) {
         patch_here(jump);
@@ -1270,12 +1375,29 @@ static bool is_true_constant(ExprNode* expr) {
     return cst != nullptr && cst->value.is_type<bool>() && cst->value.as<bool>();
 }
 
+// Locals deleted inside a loop are not bound at the start of an iteration
+void Compiler::unbind_deleted(Array<StmtNode*> const& body) {
+    std::set<std::string> names;
+    deleted_names(body, names);
+    for (std::string const& name: names) {
+        auto local = fs->locals.find(name);
+        if (local != fs->locals.end()) {
+            fs->bound.erase(local->second);
+        }
+    }
+}
+
 void Compiler::compile_while(While* n) {
+    unbind_deleted(n->body);
+    unbind_deleted(n->orelse);
+
     int start = here();
     int exit  = -1;
     if (!is_true_constant(n->test)) {
         exit = compile_test_jump(n->test, false);
     }
+    // state when the loop exits (the body may run zero times)
+    std::set<int> exit_state = fs->bound;
 
     Block loop;
     loop.kind            = Block::Loop;
@@ -1291,7 +1413,10 @@ void Compiler::compile_while(While* n) {
     if (exit >= 0) {
         patch_here(exit);
     }
+    fs->bound = exit_state;
     compile_body(n->orelse);
+    // breaks skip the else clause
+    fs->bound = exit_state;
     for (int jump: breaks) {
         patch_here(jump);
     }
@@ -1300,6 +1425,10 @@ void Compiler::compile_while(While* n) {
 void Compiler::compile_for(For* n) {
     int save     = fs->freereg;
     int iterable = operand(n->iter);
+
+    unbind_deleted(n->body);
+    unbind_deleted(n->orelse);
+    std::set<int> exit_state = fs->bound;
     int it       = alloc_reg();
     emit_ABC(OpCode::GETITER, it, iterable, 0);
 
@@ -1323,6 +1452,8 @@ void Compiler::compile_for(For* n) {
 
     if (!direct) {
         store_target(n->target, value);
+    } else {
+        fs->bound.insert(value);
     }
 
     Block loop;
@@ -1337,7 +1468,10 @@ void Compiler::compile_for(For* n) {
     fs->blocks.pop_back();
 
     patch_here(exit);
+    fs->bound = exit_state;
     compile_body(n->orelse);
+    // breaks skip the else clause
+    fs->bound = exit_state;
     for (int jump: breaks) {
         patch_here(jump);
     }
@@ -1425,6 +1559,16 @@ void Compiler::compile_return(StmtNode* n, ExprNode* value) {
 }
 
 void Compiler::compile_try(Try* n) {
+    // an exception can interrupt the body anywhere: the handlers, the finally clause
+    // and the code after the try only rely on what was bound before it
+    unbind_deleted(n->body);
+    unbind_deleted(n->orelse);
+    for (ExceptHandler& handler: n->handlers) {
+        unbind_deleted(handler.body);
+    }
+    unbind_deleted(n->finalbody);
+    std::set<int> before = fs->bound;
+
     int  save        = fs->freereg;
     bool has_final   = !n->finalbody.empty();
     bool has_handler = !n->handlers.empty();
@@ -1463,6 +1607,7 @@ void Compiler::compile_try(Try* n) {
             if (handler.lineno > 0) {
                 fs->line = handler.lineno;
             }
+            fs->bound = before;
 
             int next = -1;
             if (handler.type.has_value()) {
@@ -1506,17 +1651,20 @@ void Compiler::compile_try(Try* n) {
         fs->blocks.pop_back();
 
         // normal exit
+        fs->bound = before;
         emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
         compile_body(n->finalbody);
         int end = emit_jump();
 
         // exceptional exit
+        fs->bound = before;
         patch_here(fin_setup);
         compile_body(n->finalbody);
         emit_ABC(OpCode::RERAISE, fin_exc, 0, 0);
         patch_here(end);
     }
 
+    fs->bound = before;
     free_to(save);
 }
 
@@ -1768,6 +1916,7 @@ int Compiler::operand(ExprNode* expr) {
     if (Name* name = cast<Name>(expr)) {
         Var var = resolve(ident(name->id));
         if (var.kind == VarKind::Local) {
+            check_bound(var);
             return var.index;
         }
     }

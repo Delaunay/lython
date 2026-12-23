@@ -94,6 +94,10 @@ struct Compiler {
         std::set<std::string>                nonlocals;
         std::set<std::string>                assigned;  // class body names
 
+        // registers of the named locals that are bound on every path reaching the
+        // instruction being compiled, reads of the other locals are checked (CHECKBOUND)
+        std::set<int> bound;
+
         int freereg = 0;  // first free scratch register
         int nfixed  = 0;  // registers reserved for variables
 
@@ -162,6 +166,11 @@ struct Compiler {
     int  upvalue_index(FuncState* state, std::string const& name);
     void store_name(std::string const& name, int src);
     void load_name(std::string const& name, int target);
+
+    // Definite assignment of the named locals
+    void check_bound(Var const& var);
+    void mark_bound(Var const& var);
+    void unbind_deleted(Array<StmtNode*> const& body);
     bool is_intrinsic(std::string const& name);
 
     // Statements
