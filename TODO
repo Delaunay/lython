@@ -107,8 +107,7 @@ Register VM (src/rvm)
 * [ ] dict views: changing the dict size while iterating is not detected, no reversed(view), no view.mapping
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values
-* [ ] No metaclasses, __slots__, __init_subclass__, __set_name__, generic descriptors
-      (only property, staticmethod and classmethod are handled)
+* [ ] No metaclasses, no __slots__; __init_subclass__ does not receive the class keywords
 * [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,

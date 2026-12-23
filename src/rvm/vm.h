@@ -66,6 +66,11 @@ struct RunResult {
     X(__enter__)              \
     X(__exit__)               \
     X(__name__)               \
+    X(__get__)                \
+    X(__set__)                \
+    X(__delete__)             \
+    X(__set_name__)           \
+    X(__init_subclass__)      \
     X(__package__)            \
     X(__all__)                \
     X(__class__)              \

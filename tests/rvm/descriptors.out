@@ -1,0 +1,8 @@
+set_name Point x
+set_name Point y
+3 None computed _x
+shadow
+TypeError _y must be int
+['A', 'B']
+deleted
+1

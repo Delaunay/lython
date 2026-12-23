@@ -1998,6 +1998,26 @@ TValue VM::bind(TValue attr, TValue self, Class* cls) {
     }
 }
 
+// Descriptors: class attributes that are instances of a class defining __get__;
+// __set__ or __delete__ make them data descriptors (they win over the instance dict)
+static bool descriptor_method(VM& vm, TValue const& attr, String* method, TValue& out) {
+    if (!attr.is<Instance>()) {
+        return false;
+    }
+    TValue* found = vm.lookup(attr.as<Instance>()->cls, method);
+    if (found == nullptr) {
+        return false;
+    }
+    out = vm.bind(*found, attr, attr.as<Instance>()->cls);
+    return true;
+}
+
+static bool is_data_descriptor(VM& vm, TValue const& attr) {
+    TValue ignored;
+    return descriptor_method(vm, attr, vm.names.__set__, ignored) ||
+           descriptor_method(vm, attr, vm.names.__delete__, ignored);
+}
+
 bool VM::try_getattr(TValue obj, String* name, TValue& out) {
     if (name == names.__class__) {
         out = TValue::object(class_of(obj));
@@ -2015,8 +2035,18 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = bind(*attr, obj, inst->cls);
                 return true;
             }
+            TValue get;
+            bool   has_get = attr != nullptr && descriptor_method(*this, *attr, names.__get__, get);
+            if (has_get && is_data_descriptor(*this, *attr)) {
+                out = call(get, {obj, TValue::object(inst->cls)});
+                return true;
+            }
             if (TValue* v = inst->attrs.find_str(name)) {
                 out = *v;
+                return true;
+            }
+            if (has_get) {
+                out = call(get, {obj, TValue::object(inst->cls)});
                 return true;
             }
             if (attr != nullptr) {
@@ -2043,6 +2073,11 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         case ObjType::Class: {
             Class* cls = obj.as<Class>();
             if (TValue* attr = lookup(cls, name)) {
+                TValue get;
+                if (descriptor_method(*this, *attr, names.__get__, get)) {
+                    out = call(get, {TValue::none(), obj});  // Class.descriptor
+                    return true;
+                }
                 if (attr->is<StaticMethod>()) {
                     out = attr->as<StaticMethod>()->fn;
                 } else if (attr->is<ClassMethod>()) {
@@ -2265,6 +2300,11 @@ void VM::setattr(TValue obj, String* name, TValue value) {
         case ObjType::Instance: {
             Instance* inst = obj.as<Instance>();
             if (TValue* attr = lookup(inst->cls, name)) {
+                TValue set;
+                if (descriptor_method(*this, *attr, names.__set__, set)) {
+                    call(set, {obj, value});
+                    return;
+                }
                 if (attr->is<Property>()) {
                     TValue setter = attr->as<Property>()->fset;
                     if (setter.is_none()) {
@@ -2293,6 +2333,11 @@ void VM::delattr(TValue obj, String* name) {
     if (obj.is<Instance>()) {
         Instance* inst = obj.as<Instance>();
         if (TValue* attr = lookup(inst->cls, name)) {
+            TValue del;
+            if (descriptor_method(*this, *attr, names.__delete__, del)) {
+                call(del, {obj});
+                return;
+            }
             if (attr->is<Property>() && !attr->as<Property>()->fdel.is_none()) {
                 call(attr->as<Property>()->fdel, {obj});
                 return;

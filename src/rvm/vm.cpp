@@ -1183,6 +1183,33 @@ VM::Status VM::run(std::size_t base) {
                         }
                     }
                     R[a] = TValue::object(cls);
+
+                    // descriptors learn their name: value.__set_name__(cls, name)
+                    std::vector<std::pair<TValue, TValue>> named;
+                    for (auto& e: ns.as<Dict>()->table.entries) {
+                        if (e.alive && e.value.is<Instance>()) {
+                            named.push_back({e.key, e.value});
+                        }
+                    }
+                    for (auto const& [key, value]: named) {
+                        if (TValue* set_name = lookup(value.as<Instance>()->cls, names.__set_name__)) {
+                            call(bind(*set_name, value, value.as<Instance>()->cls), {TValue::object(cls), key});
+                        }
+                    }
+
+                    // the parents hear about the new class: __init_subclass__ is an implicit
+                    // classmethod, looked up after the class itself
+                    for (std::size_t k = 1; k < cls->mro.size(); k++) {
+                        TValue* hook = cls->mro[k]->dict.find_str(names.__init_subclass__);
+                        if (hook == nullptr) {
+                            continue;
+                        }
+                        TValue fn = hook->is<ClassMethod>() ? hook->as<ClassMethod>()->fn : *hook;
+                        if (fn.is<Closure>()) {
+                            call(fn, {TValue::object(cls)});
+                        }
+                        break;
+                    }
                     break;
                 }
 
