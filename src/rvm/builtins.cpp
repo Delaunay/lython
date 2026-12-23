@@ -2284,6 +2284,9 @@ static bool char_is(uint32_t c, std::ctype_base::mask mask, int (*ascii)(int)) {
     if (mask == std::ctype_base::alnum && unicode_digit(c)) {
         return true;
     }
+    if (mask == std::ctype_base::alpha && unicode_digit(c)) {
+        return false;
+    }
     if (auto const* facet = unicode_ctype()) {
         return facet->is(mask, wchar_t(c));
     }
