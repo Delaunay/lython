@@ -72,3 +72,15 @@ for a, b in [(1, 2.0)]:
 # <<
 
 # >> type:: f64
+
+# > iterate over an unparenthesized tuple
+# >> code
+def fun() -> i32:
+    s = 0
+    for x in 1, 2:
+        s += x
+    return s
+# <<
+
+# >> call
+fun()# <<

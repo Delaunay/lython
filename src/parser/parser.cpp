@@ -572,7 +572,8 @@ StmtNode* Parser::parse_for(Node* parent, int depth) {
     // set_context(stmt->target, ExprContext::Store);
 
     expect_token(tok_in, true, stmt, LOC);
-    stmt->iter = parse_expression(stmt, depth + 1);
+    // for x in a, b: iterates over a tuple
+    stmt->iter = parse_expression(stmt, depth + 1, true);
 
     expect_token(':', true, parent, LOC);
 
