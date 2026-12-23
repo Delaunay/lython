@@ -100,6 +100,7 @@ struct Builtins {
     Class* tuple       = nullptr;
     Class* dict        = nullptr;
     Class* set         = nullptr;
+    Class* frozenset   = nullptr;
     Class* function    = nullptr;
     Class* native      = nullptr;
     Class* method      = nullptr;

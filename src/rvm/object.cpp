@@ -251,7 +251,7 @@ Class* VM::class_of(TValue v) {
     case ObjType::List: return b.list;
     case ObjType::Tuple: return b.tuple;
     case ObjType::Dict: return b.dict;
-    case ObjType::Set: return b.set;
+    case ObjType::Set: return v.as<Set>()->frozen ? b.frozenset : b.set;
     case ObjType::Proto: return b.code;
     case ObjType::Closure: return b.function;
     case ObjType::UpVal: return b.cell;
@@ -717,6 +717,19 @@ std::string VM::repr(TValue v) {
     }
     case ObjType::Set: {
         Set* s = v.as<Set>();
+        if (s->frozen) {
+            if (s->table.size() == 0) {
+                return "frozenset()";
+            }
+            // printed like a set inside frozenset(...), the flag is restored even if an
+            // element __repr__ raises
+            struct Thaw {
+                Set* s;
+                ~Thaw() { s->frozen = true; }
+            } thaw{s};
+            s->frozen = false;
+            return "frozenset(" + repr(v) + ")";
+        }
         if (s->table.size() == 0) {
             return "set()";
         }
@@ -874,9 +887,22 @@ std::size_t VM::hash(TValue v) {
         }
         return h;
     }
+    case ObjType::Set: {
+        if (!v.as<Set>()->frozen) {
+            raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
+        }
+        // independent of the order of the elements
+        std::size_t h = 0x1f3d5b79;
+        for (auto& e: v.as<Set>()->table.entries) {
+            if (e.alive) {
+                std::size_t x = hash(e.key);
+                h ^= (x ^ (x << 16) ^ 89869747) * 3644798167u;
+            }
+        }
+        return h;
+    }
     case ObjType::List:
-    case ObjType::Dict:
-    case ObjType::Set: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
+    case ObjType::Dict: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
     case ObjType::Instance: {
         TValue method;
         if (special(v, names.__hash__, method)) {
@@ -1712,6 +1738,7 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
             HashTable& ta  = a.as<Set>()->table;
             HashTable& tb  = b_.as<Set>()->table;
             Set*       out = new_set();
+            out->frozen    = a.as<Set>()->frozen;  // the type of the left operand
             switch (op) {
             case OpCode::BOR:
                 for (auto& e: ta.entries) {
@@ -1822,7 +1849,7 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
             return a;
         }
     }
-    if (a.is<Set>() && b_.is<Set>()) {
+    if (a.is<Set>() && b_.is<Set>() && !a.as<Set>()->frozen) {
         TValue result      = binop(op, a, b_);
         a.as<Set>()->table = result.as<Set>()->table;
         return a;

@@ -232,6 +232,7 @@ struct Set: public GCObject {
     RVM_OBJECT(Set)
 
     HashTable table;
+    bool      frozen = false;  // frozenset: immutable and hashable
 };
 
 struct UpvalDesc {

@@ -1109,6 +1109,22 @@ static TValue ctor_set(VM& vm, TValue cls, CallArgs const& args) {
     return obj(set);
 }
 
+static TValue ctor_frozenset(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "frozenset");
+    a.count(0, 1);
+    if (a.size() == 1 && a[0].is<Set>() && a[0].as<Set>()->frozen) {
+        return a[0];
+    }
+    Set* set    = vm.new_set();
+    set->frozen = true;
+    if (a.size() == 1) {
+        for (TValue const& v: vm.to_vector(a[0])) {
+            set->table.set(v, TValue::none());
+        }
+    }
+    return obj(set);
+}
+
 static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "type");
     if (a.size() == 1) {
@@ -2891,8 +2907,12 @@ METHOD(set_clear) {
 
 METHOD(set_copy) {
     Params p(vm, bound, args, "copy");
-    Set*   s = vm.new_set();
-    s->table = set_self(vm, p)->table;
+    Set*   self = set_self(vm, p);
+    if (self->frozen) {
+        return p.self;  // immutable, the copy is itself
+    }
+    Set* s   = vm.new_set();
+    s->table = self->table;
     return obj(s);
 }
 
@@ -2910,7 +2930,8 @@ METHOD(set_update) {
 static TValue set_binop(VM& vm, TValue bound, CallArgs const& args, OpCode op, const char* name) {
     Params p(vm, bound, args, name);
     TValue result = obj(vm.new_set());
-    result.as<Set>()->table = set_self(vm, p)->table;
+    result.as<Set>()->table  = set_self(vm, p)->table;
+    result.as<Set>()->frozen = set_self(vm, p)->frozen;
     for (int i = 0; i < p.size(); i++) {
         Set* other = vm.new_set();
         for (TValue const& v: vm.to_vector(p[i])) {
@@ -3310,7 +3331,7 @@ void VM::init_builtins() {
     b.super        = type("super", ctor_super);
     b.complex      = type("complex", ctor_complex);
     b.bytes        = type("bytes", ctor_bytes);
-    builtins->table.set(str("frozenset"), obj(b.set));
+    b.frozenset    = type("frozenset", ctor_frozenset);
 
     auto internal = [&](const char* name) {
         Class* cls      = new_class(name, {});
@@ -3514,6 +3535,13 @@ void VM::init_builtins() {
     def(b.set, "issubset", set_issubset);
     def(b.set, "issuperset", set_issuperset);
     def(b.set, "isdisjoint", set_isdisjoint);
+    // frozenset: the methods that do not change the set
+    for (const char* name: {"copy", "union", "intersection", "difference", "symmetric_difference",
+                            "issubset", "issuperset", "isdisjoint"}) {
+        if (TValue* found = b.set->dict.find(str(name))) {
+            b.frozenset->dict.set(str(name), *found);
+        }
+    }
 
     def(b.integer, "bit_length", int_bit_length);
 
