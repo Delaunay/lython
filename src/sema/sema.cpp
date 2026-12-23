@@ -889,7 +889,27 @@ TypeExpr* SemanticAnalyser::dictcomp(DictComp* n, int depth) {
     type->value = val_type;
     return type;
 }
-TypeExpr* SemanticAnalyser::await(Await* n, int depth) { return exec(n->value, depth); }
+TypeExpr* SemanticAnalyser::await(Await* n, int depth) {
+    // the innermost function or class must be an async function
+    StmtNode* scope = current_namespace();
+    FunctionDef* fun = cast<FunctionDef>(scope);
+    if (fun == nullptr || !fun->async) {
+        SEMA_ERROR(n, SemaSyntaxError, "'await' outside async function");
+    }
+    return exec(n->value, depth);
+}
+
+// `def gen() -> T` yields values of type T
+void SemanticAnalyser::check_yielded(ExprNode* value, TypeExpr* value_t) {
+    if (function_types.empty() || value_t == nullptr) {
+        return;
+    }
+    Arrow* fun_t = function_types[function_types.size() - 1];
+    if (fun_t != nullptr && fun_t->returns != nullptr) {
+        typecheck(value, value_t, nullptr, fun_t->returns, LOC);
+    }
+}
+
 TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
     if (return_types.size() == 0) {
         SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function");
@@ -898,8 +918,10 @@ TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
 
     auto r = exec<TypeExpr*>(n->value, depth);
     if (r.has_value()) {
-        return r.value();
+        check_yielded(n->value.value(), r.value());
     }
+
+    // the value sent to the generator, unknown
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::yieldfrom(YieldFrom* n, int depth) {
@@ -907,7 +929,12 @@ TypeExpr* SemanticAnalyser::yieldfrom(YieldFrom* n, int depth) {
         SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function");
     }
     get_context().yield = true;
-    return element_type(exec(n->value, depth));
+
+    // the elements of the iterable are yielded
+    check_yielded(n->value, element_type(exec(n->value, depth)));
+
+    // the return value of the sub generator, unknown
+    return nullptr;
 }
 
 //  def fun(a: int, b:int) -> float:

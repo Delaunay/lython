@@ -51,3 +51,14 @@ for v in gen():
 # <<
 
 # >> type:: i32
+
+
+# > 
+# >> code
+def gen() -> i32:
+    yield 1
+    yield "s"
+    x = yield 2
+# <<
+
+# >> error:: TypeError: expression `"s"` of type `str` is not compatible with type `i32`
