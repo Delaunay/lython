@@ -109,7 +109,7 @@ Register VM (src/rvm)
 * [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values
 * [ ] No metaclasses, __slots__, __init_subclass__, __set_name__, generic descriptors
       (only property, staticmethod and classmethod are handled)
-* [ ] Zero argument super() only works in methods defined directly in a class body
+* [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
 * [ ] Imports: no relative imports, no `from m import *`; the only native module is `math`
 * [ ] str: case mapping and is*() predicates only cover ASCII, Latin-1, Greek and Cyrillic
 * [ ] GC never runs while native code is on the stack (sorted(key=...), map callbacks, dunder calls from natives)

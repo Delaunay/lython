@@ -96,11 +96,13 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
 
     // the function and class scopes being lowered; comprehension functions are flagged
     struct LoweredScope {
-        NodeKind kind;
-        bool     comprehension = false;
+        NodeKind  kind;
+        bool      comprehension = false;
+        StringRef super_temp;  // comprehension: holds the `super()` of the enclosing method
     };
     Array<LoweredScope> scopes;
     FunctionDef*        pending_comprehension = nullptr;
+    StringRef           pending_super_temp;
 
     // names declared global or nonlocal somewhere in the module: a call can rebind them
     Array<StringRef> rebindable;

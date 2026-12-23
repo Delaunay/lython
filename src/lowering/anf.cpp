@@ -821,6 +821,29 @@ static void collect_walrus(ExprNode* e, Array<StringRef>& out) {
     for_each_child(e, [&](ExprNode* child) { collect_walrus(child, out); });
 }
 
+// Is `e` a zero argument call to super
+static bool is_zero_arg_super(ExprNode* e) {
+    Call* call = cast<Call>(e);
+    if (call == nullptr || !call->args.empty() || !call->keywords.empty() || !call->varargs.empty()) {
+        return false;
+    }
+    Name* name = cast<Name>(call->func);
+    return name != nullptr && name->id == StringRef("super");
+}
+
+// Does the expression call super() (not inside a lambda, which has no __class__ either)
+static bool uses_zero_arg_super(ExprNode* e) {
+    if (e == nullptr || e->kind == NodeKind::Lambda) {
+        return false;
+    }
+    if (is_zero_arg_super(e)) {
+        return true;
+    }
+    bool found = false;
+    for_each_child(e, [&](ExprNode* child) { found = found || uses_zero_arg_super(child); });
+    return found;
+}
+
 // Does the expression await (not inside a lambda)
 static bool contains_await(ExprNode* e) {
     if (e == nullptr || e->kind == NodeKind::Lambda) {
@@ -867,6 +890,30 @@ ExprNode* ANF::lower_comprehension(
         }
     }
     def->async = is_async;
+
+    // [super().f(x) for x in xs]: the comprehension function has neither __class__ nor self,
+    // super() is evaluated by the enclosing method (nested comprehensions share it)
+    // (generator expressions are not inlined by CPython either: super() fails there)
+    bool uses_super = kind != NodeKind::GeneratorExp &&
+                      (uses_zero_arg_super(elt) || uses_zero_arg_super(value));
+    for (int i = 0; i < generators.size(); i++) {
+        if (kind == NodeKind::GeneratorExp) {
+            break;
+        }
+        uses_super = uses_super || (i > 0 && uses_zero_arg_super(generators[i].iter));
+        for (ExprNode* cond: generators[i].ifs) {
+            uses_super = uses_super || uses_zero_arg_super(cond);
+        }
+    }
+    StringRef super_temp;
+    if (uses_super && !scopes.empty()) {
+        LoweredScope const& enclosing = scopes[scopes.size() - 1];
+        if (enclosing.comprehension) {
+            super_temp = enclosing.super_temp;
+        } else if (enclosing.kind == NodeKind::FunctionDef) {
+            super_temp = assign_temp_id(make_call("super", {}));
+        }
+    }
 
     StringRef iterator = new_temp();
     StringRef result;
@@ -995,6 +1042,7 @@ ExprNode* ANF::lower_comprehension(
     }
 
     pending_comprehension = def;
+    pending_super_temp    = super_temp;
     emit(exec(def, depth));
 
     Call* call = new_object<Call>();
@@ -1029,6 +1077,14 @@ ExprRet ANF::generateexpr(GeneratorExp_t* n, int depth) {
 
 // fun(a + b, c)  =>  LY_0 = a + b; fun(LY_0, c)
 ExprRet ANF::call(Call_t* n, int depth) {
+    // super() inside a comprehension: the value computed by the enclosing method
+    if (!scopes.empty() && scopes[scopes.size() - 1].comprehension && is_zero_arg_super(n)) {
+        StringRef temp = scopes[scopes.size() - 1].super_temp;
+        if (temp != StringRef()) {
+            return load(temp);
+        }
+    }
+
     Array<ExprNode*> exprs;
     exprs.reserve(1 + n->args.size() + n->keywords.size() + n->varargs.size());
 
@@ -1925,9 +1981,11 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
         kw_defaults.push_back(ops[k++]);
     }
 
-    bool comprehension    = pending_comprehension == n;
-    pending_comprehension = nullptr;
-    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension});
+    bool      comprehension = pending_comprehension == n;
+    StringRef super_temp    = comprehension ? pending_super_temp : StringRef();
+    pending_comprehension   = nullptr;
+    pending_super_temp      = StringRef();
+    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension, super_temp});
 
     FunctionDef_st def  = new_from(n, depth);
     def->name           = n->name;
