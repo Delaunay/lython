@@ -1,5 +1,6 @@
 
 #include "anf.h"
+#include "ast/ops.h"
 
 #include "utilities/strings.h"
 
@@ -22,6 +23,24 @@ struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {};
 // =============================================================================
 // Node builders
 // =============================================================================
+
+// Pick a temporary prefix no identifier of the module starts with.
+// Every identifier is printed, a match inside a string or a longer name only
+// makes us pick another prefix, which is harmless
+ANF::ModRet ANF::module(Module_t* n, int depth) {
+    StringStream printed;
+    printed << *static_cast<ModNode*>(n);
+    String code = printed.str();
+
+    temp_prefix = "LY_";
+    for (int k = 1; code.find(temp_prefix) != String::npos; k++) {
+        StringStream ss;
+        ss << "LY" << k << "_";
+        temp_prefix = ss.str();
+    }
+    unique_count = 0;
+    return Super::module(n, depth);
+}
 
 StringRef ANF::new_temp() {
     StringStream ss;

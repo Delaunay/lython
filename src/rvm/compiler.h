@@ -57,6 +57,9 @@ struct Compiler {
     // returns nullptr on error, see `error`
     Proto* compile_module(lython::Module* mod);
 
+    // prefix of the temporaries of the lowered module (see ANormalForm::temp_prefix)
+    std::string temp_prefix = "LY_";
+
     std::string error;
 
     enum class ScopeKind

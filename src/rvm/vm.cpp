@@ -1365,7 +1365,8 @@ Proto* compile_source(VM& vm, std::string const& code, std::string const& filena
     lython::Module*        lowered = cast<lython::Module>(anf.module(mod, 0));
 
     Compiler compiler(vm, filename);
-    Proto*   proto = compiler.compile_module(lowered);
+    compiler.temp_prefix = anf.temp_prefix.c_str();
+    Proto*   proto       = compiler.compile_module(lowered);
     if (proto == nullptr) {
         error = "SyntaxError: " + compiler.error;
     }
