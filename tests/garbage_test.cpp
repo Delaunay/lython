@@ -501,23 +501,16 @@ void KIWI_NOINLINE print(ListBool* list) {
 }
 
 
-#define reset_frame()
-
-#define reset_frame__() {                       \
-    int size = 1024 * 2;                        \
-    volatile char* data = (char*) alloca(size); \
-    memset((void*)data, size, 0);               \
-}truetrue
-
-KIWI_NOINLINE char reset_frame_(int size=1024) {
+// The collector scans the stack conservatively: dead frames of the helpers
+// below still hold pointers to the objects they created. Overwrite that
+// region of the stack so only live references keep objects alive.
+KIWI_NOINLINE char reset_frame_(int size) {
     volatile char* data = (char*) alloca(size);
-    memset((void*)data, size, 0);
-
-    volatile char* data2 = (char*) malloc(size);
-    memset((void*)data2, size, 0);
-
-    return data[size - 1] + data2[size - 1];
+    memset((void*)data, 0, size);
+    return data[size - 1];
 }
+
+#define reset_frame() reset_frame_(16 * 1024)
 
 
 KIWI_NOINLINE ListBool* test_all_there(BoehmGarbageCollector& gc) {
