@@ -80,10 +80,18 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
 
     template <typename A>
     ScopedOwner<A> new_from(A* original, int depth, Args... args) {
+        A* obj = nullptr;
         if (parents.size() == 0) {
-            return ScopedOwner<A>(new A(args...), this);    
+            obj = new A(args...);
+        } else {
+            obj = get_arena()->template new_object<A>();
         }
-        A* obj = get_arena()->template new_object<A>();
+        // keep the source location (tracebacks, diagnostics on transformed code)
+        if constexpr (std::is_base_of_v<CommonAttributes, A>) {
+            if (original != nullptr) {
+                static_cast<CommonAttributes&>(*obj) = static_cast<CommonAttributes const&>(*original);
+            }
+        }
         return ScopedOwner<A>(obj, this);
     }
 

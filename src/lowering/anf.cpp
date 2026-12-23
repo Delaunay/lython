@@ -24,6 +24,63 @@ struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {};
 // Node builders
 // =============================================================================
 
+// Statements created by the pass have no location: they get the location of the next
+// statement of their body (temporaries are computed for the statement that follows them)
+// or of the enclosing statement
+static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* parent);
+
+static void fill_children_locations(StmtNode* stmt) {
+    switch (stmt->kind) {
+    case NodeKind::If: {
+        If* n = cast<If>(stmt);
+        fill_locations(n->body, stmt);
+        for (auto& b: n->bodies) {
+            fill_locations(b, stmt);
+        }
+        fill_locations(n->orelse, stmt);
+        return;
+    }
+    case NodeKind::While:
+        fill_locations(cast<While>(stmt)->body, stmt);
+        fill_locations(cast<While>(stmt)->orelse, stmt);
+        return;
+    case NodeKind::For:
+        fill_locations(cast<For>(stmt)->body, stmt);
+        fill_locations(cast<For>(stmt)->orelse, stmt);
+        return;
+    case NodeKind::With: fill_locations(cast<With>(stmt)->body, stmt); return;
+    case NodeKind::Try: {
+        Try* n = cast<Try>(stmt);
+        fill_locations(n->body, stmt);
+        for (ExceptHandler& handler: n->handlers) {
+            fill_locations(handler.body, stmt);
+        }
+        fill_locations(n->orelse, stmt);
+        fill_locations(n->finalbody, stmt);
+        return;
+    }
+    case NodeKind::FunctionDef: fill_locations(cast<FunctionDef>(stmt)->body, stmt); return;
+    case NodeKind::ClassDef: fill_locations(cast<ClassDef>(stmt)->body, stmt); return;
+    default: return;
+    }
+}
+
+static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* parent) {
+    CommonAttributes const* next = parent;
+    for (int i = int(body.size()) - 1; i >= 0; i--) {
+        StmtNode* stmt = body[i];
+        if (stmt->lineno <= 0 && next != nullptr && next->lineno > 0) {
+            static_cast<CommonAttributes&>(*stmt) = *next;
+        }
+        if (stmt->lineno > 0) {
+            next = stmt;
+        }
+    }
+    for (StmtNode* stmt: body) {
+        fill_children_locations(stmt);
+    }
+}
+
 // Pick a temporary prefix no identifier of the module starts with.
 // Every identifier is printed, a match inside a string or a longer name only
 // makes us pick another prefix, which is harmless
@@ -39,7 +96,14 @@ ANF::ModRet ANF::module(Module_t* n, int depth) {
         temp_prefix = ss.str();
     }
     unique_count = 0;
-    return Super::module(n, depth);
+
+    Module_st cpy  = new_from(n, depth);
+    cpy->docstring = n->docstring;
+    lower_body(cpy->body, n->body, depth);
+
+    // nested statements created by the pass (bodies of the generated ifs, ...)
+    fill_locations(cpy->body, nullptr);
+    return cpy;
 }
 
 StringRef ANF::new_temp() {
@@ -146,10 +210,21 @@ void ANF::emit(StmtNode* stmt) {
 }
 
 void ANF::lower_body_into_current(Array<StmtNode*>& source, int depth) {
+    Array<StmtNode*>* body = current_body();
+
     for (StmtNode* stmt: source) {
+        int       start   = body != nullptr ? int(body->size()) : 0;
         StmtNode* lowered = exec(stmt, depth);
         if (lowered != nullptr) {
             emit(lowered);
+        }
+
+        // the statements created for `stmt` take its location (tracebacks)
+        for (int i = start; body != nullptr && i < int(body->size()); i++) {
+            StmtNode* created = (*body)[i];
+            if (created->lineno <= 0) {
+                static_cast<CommonAttributes&>(*created) = static_cast<CommonAttributes const&>(*stmt);
+            }
         }
     }
 }

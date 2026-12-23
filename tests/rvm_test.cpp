@@ -78,10 +78,34 @@ TEST_CASE("RVM_uncaught_exception") {
 }
 
 TEST_CASE("RVM_compile_errors") {
-    REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop\n");
-    REQUIRE(execute("return 1\n").result.error == "SyntaxError: 'return' outside function\n");
+    REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop (line 1)\n");
+    REQUIRE(execute("x = 1\nreturn 1\n").result.error == "SyntaxError: 'return' outside function (line 2)\n");
     REQUIRE(execute("def f():\n    nonlocal x\n").result.error.find("no binding for nonlocal 'x'") !=
             std::string::npos);
+}
+
+// Statements created by the lowering keep the line of the statement they come from
+TEST_CASE("RVM_traceback_lines") {
+    // `d["missing"]` is evaluated in an if created by the lowering of `or`
+    std::string error = execute("def c(d):\n"
+                                "    if d.get('k') or d['missing']:\n"
+                                "        return 1\n"
+                                "c({})\n",
+                                "t.py")
+                            .result.error;
+    INFO(error);
+    REQUIRE(error.find("line 4, in <module>") != std::string::npos);
+    REQUIRE(error.find("line 2, in c") != std::string::npos);
+
+    // the call to the comprehension function is a statement created by the lowering
+    error = execute("class K:\n"
+                    "    def m(self):\n"
+                    "        return [i for i in range(3) if i / 0]\n"
+                    "K().m()\n",
+                    "t.py")
+                .result.error;
+    INFO(error);
+    REQUIRE(error.find("line 3, in m") != std::string::npos);
 }
 
 TEST_CASE("RVM_host_api") {
