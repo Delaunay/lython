@@ -101,6 +101,9 @@ struct Compiler {
         // instruction being compiled, reads of the other locals are checked (CHECKBOUND)
         std::set<int> bound;
 
+        // locals a nested function can unbind (nonlocal x; del x): every read is checked
+        std::set<std::string> unstable;
+
         int freereg = 0;  // first free scratch register
         int nfixed  = 0;  // registers reserved for variables
 

@@ -101,8 +101,7 @@ Register VM (src/rvm)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators: `yield from` does not forward throw() / close() to the sub generator;
       a StopIteration value raised by a user iterator class is lost by next()
-* [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops; an inner
-      function doing `nonlocal x; del x` is not seen by the enclosing function
+* [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
 * [ ] dict views: changing the dict size while iterating is not detected, no reversed(view), no view.mapping
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions

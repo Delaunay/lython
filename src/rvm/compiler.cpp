@@ -94,6 +94,8 @@ struct ScopeAnalysis {
     std::set<std::string>    nonlocals;
     std::set<std::string>    refs;
     std::set<std::string>    child_free;
+    // names a nested function can unbind (`nonlocal x; del x`): never definitely bound
+    std::set<std::string>    child_unbinds;
     bool                     generator = false;
 
     struct Occurrence {
@@ -442,7 +444,7 @@ struct ScopeAnalysis {
             for (ExprNode* v: n->args.kw_defaults) {
                 expr(v);
             }
-            for (std::string const& name: free_of_function(n)) {
+            for (std::string const& name: free_of_function(n, &child_unbinds)) {
                 child_free.insert(name);
             }
             // a lowered comprehension assigning `y := ...`: y is a local of this scope
@@ -497,9 +499,20 @@ struct ScopeAnalysis {
     }
 
     // names a function needs from its enclosing scopes
-    std::set<std::string> free_of_function(FunctionDef* def) const {
+    std::set<std::string> free_of_function(FunctionDef* def, std::set<std::string>* unbinds = nullptr) const {
         ScopeAnalysis scope(temp_prefix);
         scope.body(def->body);
+
+        // `nonlocal x; del x` (here or in a deeper function) unbinds x of an enclosing scope
+        if (unbinds != nullptr) {
+            std::set<std::string> deleted = scope.child_unbinds;
+            deleted_names(def->body, deleted);
+            for (std::string const& name: deleted) {
+                if (scope.nonlocals.count(name)) {
+                    unbinds->insert(name);
+                }
+            }
+        }
 
         std::set<std::string> locals;
         for (std::string const& p: params_of(def->args)) {
@@ -735,6 +748,7 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
         // the call binds every parameter (or raises)
         fs->bound.insert(fs->locals[p]);
     }
+    fs->unstable = scope.child_unbinds;
 
     // named variables
     std::set<std::string> captured;
@@ -1004,7 +1018,15 @@ void Compiler::store_name(std::string const& name, int src) {
 }
 
 void Compiler::check_bound(Var const& var) {
-    if (var.kind != VarKind::Local || is_temp(var.name, temp_prefix) || fs->bound.count(var.index)) {
+    if (var.kind != VarKind::Local || is_temp(var.name, temp_prefix)) {
+        return;
+    }
+    // a nested function can unbind it at any call: always checked
+    if (fs->unstable.count(var.name)) {
+        emit_ABC(OpCode::CHECKBOUND, var.index, 0, 0);
+        return;
+    }
+    if (fs->bound.count(var.index)) {
         return;
     }
     emit_ABC(OpCode::CHECKBOUND, var.index, 0, 0);
