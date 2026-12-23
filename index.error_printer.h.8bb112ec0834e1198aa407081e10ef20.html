@@ -42,8 +42,8 @@
     <div class="col-sm-12 col-lg-3 float-left d-flex flex-column text-right flex-justify-end pr-3">
       <div class="d-flex">
         <div class="mr-2">Lines:</div>
-        <div class="mr-2" style="margin: auto;">0 / 5</div>
-        <div class="Label--minw"><span class="coverage-none IssueLabel color-fg-on-emphasis mr-1">0.0%</span></div>
+        <div class="mr-2" style="margin: auto;">4 / 5</div>
+        <div class="Label--minw"><span class="coverage-medium IssueLabel color-fg-on-emphasis mr-1">80.0%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Branches:</div>
@@ -52,8 +52,8 @@
       </div>
       <div class="d-flex">
         <div class="mr-2">Functions:</div>
-        <div class="mr-2" style="margin: auto;">0 / 3</div>
-        <div class="Label--minw"><span class="coverage-none IssueLabel color-fg-on-emphasis mr-1">0.0%</span></div>
+        <div class="mr-2" style="margin: auto;">2 / 3</div>
+        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">66.7%</span></div>
       </div>
     </div>
   </div>
@@ -74,10 +74,10 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L43">lython::BaseErrorPrinter::BaseErrorPrinter(std::ostream&amp;, lython::AbstractLexer*) (src/printer/error_printer.h:43)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="0">not called</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="9">called 9 times</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L49">lython::BaseErrorPrinter::print(lython::LythonException const&amp;) (src/printer/error_printer.h:49)</a>    </div>
@@ -88,10 +88,10 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L47">lython::BaseErrorPrinter::~BaseErrorPrinter() (src/printer/error_printer.h:47)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="0">not called</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="9">called 9 times</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">0.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
   </div>
 </div>  </details>
 </div>
@@ -102,7 +102,8 @@
   <div class="Box-header d-flex flex-space-between sticky">
     error_printer.h
     <div class="toggle-buttons">
-      <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">5 uncovered</button>
+      <button type="button" class="button_toggle_coveredLine show_coveredLine" value="coveredLine" title="Toggle covered lines">4 covered</button>
+      <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">1 uncovered</button>
     </div>
     <div class="nav">
       <a class="nav prev" href="index.error_printer.cpp.e79caa2263b583f8f97266a0e8e8cc96.html"></a>
@@ -416,22 +417,22 @@
         <td class="text-right src linenos"><a class="normal" id="L43" href="#L43">43</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
-        <td class="src uncoveredLine show_uncoveredLine"><span class="w">    </span><span class="n">BaseErrorPrinter</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">ostream</span><span class="o">&amp;</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">class</span><span class="w"> </span><span class="n">AbstractLexer</span><span class="o">*</span><span class="w"> </span><span class="n">lexer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">nullptr</span><span class="p">)</span><span class="o">:</span></td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">9</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">BaseErrorPrinter</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">ostream</span><span class="o">&amp;</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">class</span><span class="w"> </span><span class="n">AbstractLexer</span><span class="o">*</span><span class="w"> </span><span class="n">lexer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">nullptr</span><span class="p">)</span><span class="o">:</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L44" href="#L44">44</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
-        <td class="src uncoveredLine show_uncoveredLine"><span class="w">        </span><span class="n">out</span><span class="p">(</span><span class="n">out</span><span class="p">),</span><span class="w"> </span><span class="n">lexer</span><span class="p">(</span><span class="n">lexer</span><span class="p">)</span><span class="w">  </span><span class="c1">//</span></td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">9</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">out</span><span class="p">(</span><span class="n">out</span><span class="p">),</span><span class="w"> </span><span class="n">lexer</span><span class="p">(</span><span class="n">lexer</span><span class="p">)</span><span class="w">  </span><span class="c1">//</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L45" href="#L45">45</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
-        <td class="src uncoveredLine show_uncoveredLine"><span class="w">    </span><span class="p">{}</span></td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">9</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="p">{}</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L46" href="#L46">46</a></td>
@@ -444,8 +445,8 @@
         <td class="text-right src linenos"><a class="normal" id="L47" href="#L47">47</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
-        <td class="src uncoveredLine show_uncoveredLine"><span class="w">    </span><span class="o">~</span><span class="n">BaseErrorPrinter</span><span class="p">()</span><span class="w"> </span><span class="p">{}</span></td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">9</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="o">~</span><span class="n">BaseErrorPrinter</span><span class="p">()</span><span class="w"> </span><span class="p">{}</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L48" href="#L48">48</a></td>
@@ -629,7 +630,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-23 01:45:49+00:00
+          at 2026-12-23 01:49:43+00:00
         </footer>
       </div>
     </div>
