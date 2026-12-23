@@ -2753,7 +2753,8 @@ StmtNode* Parser::parse_statement(Node* parent, int depth) {
     TRACE_START();
 
     Array<Decorator> decorators;
-    while (token().type() == tok_decorator) {
+    // `@` at the start of a statement is a decorator (the lexer gives an operator)
+    while (token().type() == tok_decorator || is_operator(token(), "@")) {
         next_token();
 
         Comment* comment = nullptr;

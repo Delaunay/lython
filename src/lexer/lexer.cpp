@@ -21,6 +21,8 @@ Array<OpConfig> const& all_operators() {
         {"**",      14, false, tok_operator, BinaryOperator::Pow},
         {"/",       12, true , tok_operator, BinaryOperator::Div},
         {"//",      12, true , tok_operator, BinaryOperator::FloorDiv},
+        // a @ b, also the decorators at the start of a statement
+        {"@",       12, true , tok_operator, BinaryOperator::MatMult},
         {".*",      12, true , tok_operator, BinaryOperator::EltMult},
         {"./",      12, true , tok_operator, BinaryOperator::EltDiv},
         //*/ Shorthand
@@ -31,6 +33,7 @@ Array<OpConfig> const& all_operators() {
         {"%=",      50, true , tok_augassign, BinaryOperator::Mod},
         {"**=",     50, true , tok_augassign, BinaryOperator::Pow},
         {"//=",     50, true , tok_augassign, BinaryOperator::FloorDiv},
+        {"@=",      50, true , tok_augassign, BinaryOperator::MatMult},
         {"&=",      50, true , tok_augassign, BinaryOperator::BitAnd},
         {"|=",      50, true , tok_augassign, BinaryOperator::BitOr},
         {"^=",      50, true , tok_augassign, BinaryOperator::BitXor},

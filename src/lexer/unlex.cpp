@@ -134,6 +134,10 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
             // unary: -a, *args, **kwargs
             glue = true;
         }
+        // a decorator at the start of a line: @deco
+        if (name == "@" && emptyline) {
+            glue = true;
+        }
     } else if (type == tok_dot) {
         text    = ".";
         glue    = true;
