@@ -1497,12 +1497,37 @@ static TValue float_arith(VM& vm, OpCode op, double x, double y) {
     return TValue::undef();
 }
 
+// Size of `unit` elements repeated `n` times, MemoryError when it cannot be allocated
+static std::size_t repeat_size(VM& vm, std::size_t unit, int64_t n, std::size_t max) {
+    if (n <= 0 || unit == 0) {
+        return 0;
+    }
+    std::size_t total = 0;
+    if (__builtin_mul_overflow(unit, std::size_t(n), &total) || total > max) {
+        vm.raise(vm.b.MemoryError, "");
+    }
+    return total;
+}
+
+static std::string repeat(VM& vm, std::string const& s, int64_t n) {
+    std::string out;
+    std::size_t total = repeat_size(vm, s.size(), n, out.max_size());
+    if (total == 0) {
+        return out;
+    }
+    out.reserve(total);  // fails right away instead of growing until it does
+    for (int64_t i = 0; i < n; i++) {
+        out += s;
+    }
+    return out;
+}
+
 static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int64_t n) {
     std::vector<TValue> out;
     if (n <= 0) {
         return out;
     }
-    out.reserve(items.size() * std::size_t(n));
+    out.reserve(repeat_size(vm, items.size(), n, out.max_size()));
     for (int64_t i = 0; i < n; i++) {
         out.insert(out.end(), items.begin(), items.end());
     }
@@ -1568,10 +1593,7 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
                 return str(s + b_.as<String>()->data);
             }
             if (op == OpCode::MUL && b_.is_integral()) {
-                std::string out;
-                for (int64_t i = 0; i < b_.as_int(); i++) {
-                    out += s;
-                }
+                std::string out = repeat(*this, s, b_.as_int());
                 return str(out);
             }
             if (op == OpCode::MOD) {
@@ -1588,10 +1610,7 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
                 return new_bytes(s + b_.as<Bytes>()->data);
             }
             if (op == OpCode::MUL && b_.is_integral()) {
-                std::string out;
-                for (int64_t i = 0; i < b_.as_int(); i++) {
-                    out += s;
-                }
+                std::string out = repeat(*this, s, b_.as_int());
                 return new_bytes(std::move(out));
             }
             if (op == OpCode::ADD && !b_.is<Instance>()) {
@@ -1699,6 +1718,16 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
             break;
         }
         default: break;
+        }
+    }
+
+    // sequence * huge int: the count does not fit in an index
+    if (op == OpCode::MUL) {
+        auto is_seq = [](TValue const& v) {
+            return v.is<String>() || v.is<List>() || v.is<Tuple>() || v.is<Bytes>();
+        };
+        if ((is_seq(a) && b_.is<Long>()) || (a.is<Long>() && is_seq(b_))) {
+            raise(b.OverflowError, "cannot fit 'int' into an index-sized integer");
         }
     }
 

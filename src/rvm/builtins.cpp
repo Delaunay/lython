@@ -3363,6 +3363,7 @@ void VM::init_builtins() {
     b.ArithmeticError     = exception("ArithmeticError", b.Exception);
     b.ZeroDivisionError   = exception("ZeroDivisionError", b.ArithmeticError);
     b.OverflowError       = exception("OverflowError", b.ArithmeticError);
+    b.MemoryError         = exception("MemoryError", b.Exception);
     b.AssertionError      = exception("AssertionError", b.Exception);
     b.AttributeError      = exception("AttributeError", b.Exception);
     b.ImportError         = exception("ImportError", b.Exception);

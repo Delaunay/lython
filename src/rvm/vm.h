@@ -133,6 +133,7 @@ struct Builtins {
     Class* NameError           = nullptr;
     Class* NotImplementedError = nullptr;
     Class* OverflowError       = nullptr;
+    Class* MemoryError         = nullptr;
     Class* RecursionError      = nullptr;
     Class* RuntimeError        = nullptr;
     Class* StopIteration       = nullptr;

@@ -96,7 +96,7 @@ Register VM (src/rvm)
 * [ ] Big int true division (`/`) converts both operands to float: not correctly rounded like CPython
 * [ ] complex: no format specs beyond the default and padding; comparing with a huge int is approximate
 * [ ] bytes: no `%` formatting, bytes.fromhex, bytearray, memoryview; only utf-8, ascii and latin-1 codecs
-* [ ] range() and sequence repetition with a big int raise TypeError / OverflowError instead of MemoryError
+* [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators: `yield from` does not forward throw() / close() to the sub generator;
       a StopIteration value raised by a user iterator class is lost by next()

@@ -1288,6 +1288,12 @@ VM::Status VM::run(std::size_t base) {
                     throw;
                 }
             }
+        } catch (std::bad_alloc const&) {
+            // [0] * 10 ** 15: the allocation failed, raised as a MemoryError in the frame
+            // (the next iteration raises it inside the dispatch loop so it is unwound normally)
+            frames.back()->pending_throw = make_exception(b.MemoryError, "");
+        } catch (std::length_error const&) {
+            frames.back()->pending_throw = make_exception(b.MemoryError, "");
         }
     }
 }
