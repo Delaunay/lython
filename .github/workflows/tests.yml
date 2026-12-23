@@ -9,9 +9,8 @@ on:
 permissions:
   contents: write   # publish the coverage report to gh-pages
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: every pushed commit is tested, a new push does not cancel the
+# running ones (a group would also drop the pending runs)
 
 env:
   LLVM_VERSION: 16
@@ -81,17 +80,18 @@ jobs:
         run: ctest --output-on-failure --timeout 60
 
       # Coverage
+      # Not updated when the run was cancelled (`!cancelled()`), still updated when tests fail.
       # Report history lives on the gh-pages branch: https://delaunay.github.io/lython/
       # (coverage.csv + evolution.html + badge.svg); only master updates it.
       - name: Fetch coverage history
-        if: always() && github.ref == 'refs/heads/master'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         uses: actions/checkout@v4
         with:
           ref: gh-pages
           path: coverage
 
       - name: Coverage report
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p coverage
           rm -f coverage/index*.html coverage/coverage.xml
@@ -106,14 +106,14 @@ jobs:
               --print-summary
 
       - name: Update coverage history and badge
-        if: always() && github.ref == 'refs/heads/master'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         working-directory: coverage
         run: |
           python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
               --template template/badge.svg --target badge.svg
 
       - name: Upload coverage to Codecov
-        if: always()
+        if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v5
         with:
           files: coverage/coverage.xml
@@ -121,7 +121,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: Publish coverage to gh-pages
-        if: always() && github.ref == 'refs/heads/master'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
