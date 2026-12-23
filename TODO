@@ -52,7 +52,6 @@ as well as the container and their methods.
 * [ ] Rebinding a name with a different type is not reported
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
-* [ ] Format specs are parsed but not validated against the value type (formattedvalue returns no type)
 * [ ] Forward references: only the bodies of module level functions with a return annotation
       are analysed at the end of the module; unannotated functions (their return type is
       inferred from the body) and methods still cannot use a name defined after them

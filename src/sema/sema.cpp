@@ -1399,80 +1399,94 @@ TypeExpr* SemanticAnalyser::exported(Exported* n, int depth) {
     return return_type;
 }
 
+// The format spec of `{value:spec}` is checked against the type of the value, like
+// format(value, spec) does for the builtin types.
+// https://docs.python.org/3/library/string.html#formatspec
 TypeExpr* SemanticAnalyser::formattedvalue(FormattedValue* n, int depth) {
     TypeExpr* vtype = exec(n->value, depth);
 
-    // Objects are able to define their own format specifiers to replace the standard ones
-    // [[fill]align][sign][#][0][minimumwidth][.precision][type]
-    //          <     +    #  0    [0-9]*       .[0-9]*     b     e
-    //          >     -                                     c     E
-    //          =    ' '                                    d     f
-    //          ^                                           o     F
-    //                                                      x     g
-    //                                                      X     G
-    //                                                      n     n
-    //                                                      None  %
-    //
-    // Conversion flag
-    //      !r     {0!s:20}
-    //      !s     {0!r:20}
-    //
-    //  class object:
-    //      def __format__(self, format_spec):
-    //          return format(str(self), format_spec)
-    //
-    // https://peps.python.org/pep-3101/
-
-    // Here checking the type of the format spec is probably not the priority
-    // but validating the format spec
-    // the sinple case is if there is a single format_spec
-    if (n->format_spec != nullptr && n->format_spec->values.size() == 1) {
-        Constant* cst = cast<Constant>(n->format_spec->values[0]);
-
-        if (cst != nullptr) {
-            String          strspec = cst->value.as<String>();
-            FormatSpecifier spec    = FormatSpecifier::parse(strspec);
-
-            // FIXME: this should a SEMA error
-            if (!spec.valid) {
-                kwdebug(semalog,
-                        "Format spec is not valid; parsed {} unparsed string: `{}`",  //
-                        spec.__repr__(),                                              //
-                        spec.unparsed                                                 //
-                );
+    // the replacement fields of a dynamic spec `{x:>{width}}`
+    Constant* static_spec = nullptr;
+    if (n->format_spec != nullptr) {
+        for (auto* value: n->format_spec->values) {
+            if (value->kind != NodeKind::Constant) {
+                exec(value, depth);
             }
-
-            if (spec.is_float()) {
-                // TODO
-                // check that vtype is double or float
-            }
-
-            if (spec.is_integer()) {
-                // TODO
-                // check that vtype is an integer
-            }
+        }
+        if (n->format_spec->values.size() == 1) {
+            static_spec = cast<Constant>(n->format_spec->values[0]);
         }
     }
 
-    // I think if there is more that means the spec is dynamic
-    // then we are limited in our ability to validate it
-    // we probably can extract the type it if it is defined the rest
-    // will remain undefined
-    if (n->format_spec == nullptr) {
-        return nullptr;
-    }
-    for (auto* value: n->format_spec->values) {
-        Constant* cst = cast<Constant>(value);
-        if (cst != nullptr) {
-            // Partial format spec
-        } else {
-            // Can we use the type here to guess which
-            // part of the format spec this will fill out ?
-            TypeExpr* etype = exec(value, depth);
+    // !r !s !a convert the value to a str first
+    bool converted = n->conversion.has_value() && n->conversion.value() != ConversionKind::None;
+
+    if (static_spec != nullptr && static_spec->value.is_type<String>() && vtype != nullptr) {
+        String const& text = static_spec->value.as<String>();
+        String        kind;
+
+        if (converted) {
+            kind = "str";
+        } else if (Name* name = cast<Name>(vtype)) {
+            String id = str(name->id);
+            if (id == "i8" || id == "i16" || id == "i32" || id == "i64" || id == "u8" ||
+                id == "u16" || id == "u32" || id == "u64" || id == "bool") {
+                kind = "int";
+            } else if (id == "f32" || id == "f64") {
+                kind = "float";
+            } else if (id == "str") {
+                kind = "str";
+            } else if (ClassDef* cls = find_class(vtype)) {
+                // without __format__, object.__format__ only accepts an empty spec
+                ClassDef*    owner  = nullptr;
+                FunctionDef* format = nullptr;
+                std::tie(owner, format) = find_method(vtype, "__format__", depth);
+                if (format == nullptr && !text.empty()) {
+                    SEMA_ERROR(n,
+                               TypeError,
+                               fmt::format("TypeError: unsupported format string passed to {}.__format__",
+                                           str(cls->name)));
+                }
+            }
+        }
+
+        FormatSpecifier spec = FormatSpecifier::parse(text);
+        String          error;
+
+        if (kind.empty() || text.empty()) {
+            // user type with __format__ or unknown type
+        } else if (!spec.valid) {
+            error = fmt::format("Invalid format specifier '{}' for object of type '{}'", text, kind);
+        } else if (kind == "int") {
+            if (spec.type != '\0' && !spec.is_integer() && !spec.is_float() && spec.type != 'n') {
+                error = fmt::format("Unknown format code '{}' for object of type 'int'", spec.type);
+            } else if (spec.has_precision && !spec.is_float()) {
+                error = "Precision not allowed in integer format specifier";
+            }
+        } else if (kind == "float") {
+            if (spec.type != '\0' && !spec.is_float() && spec.type != 'n') {
+                error = fmt::format("Unknown format code '{}' for object of type 'float'", spec.type);
+            }
+        } else if (kind == "str") {
+            if (spec.type != '\0' && spec.type != 's') {
+                error = fmt::format("Unknown format code '{}' for object of type 'str'", spec.type);
+            } else if (spec.sign != '\0') {
+                error = "Sign not allowed in string format specifier";
+            } else if (spec.alternate != '\0') {
+                error = "Alternate form (#) not allowed in string format specifier";
+            } else if (spec.align == '=') {
+                error = "'=' alignment not allowed in string format specifier";
+            } else if (spec.grouping != '\0') {
+                error = fmt::format("Cannot specify '{}' with 's'.", spec.grouping);
+            }
+        }
+
+        if (!error.empty()) {
+            SEMA_ERROR(n, ValueError, std::string(error.c_str()));
         }
     }
 
-    return nullptr;
+    return make_ref(n, "str", Type_t());
 }
 
 TypeExpr* SemanticAnalyser::placeholder(Placeholder* n, int depth) { return nullptr; }

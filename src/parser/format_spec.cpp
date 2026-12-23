@@ -1,5 +1,6 @@
 #include "format_spec.h"
-#include <algorithm>
+
+#include <cctype>
 
 namespace lython {
 
@@ -11,13 +12,17 @@ String FormatSpecifier::__str__() const {
         ss << align;
     if (sign != '\0')
         ss << sign;
+    if (zero_neg != '\0')
+        ss << zero_neg;
     if (alternate != '\0')
         ss << alternate;
     if (pad != '\0')
         ss << pad;
-    if (width != '\0')
+    if (has_width)
         ss << width;
-    if (precision != '\0')
+    if (grouping != '\0')
+        ss << grouping;
+    if (has_precision)
         ss << "." << precision;
     if (type != '\0')
         ss << type;
@@ -37,187 +42,109 @@ String FormatSpecifier::__repr__() const {
     };
 
     ss << "Fmt(";
-
     if (fill != '\0')
         p("fill", fill);
-
     if (align != '\0')
         p("align", align);
-
     if (sign != '\0')
         p("sign", sign);
+    if (zero_neg != '\0')
+        p("z", zero_neg);
     if (alternate != '\0')
         p("alternate", alternate);
     if (pad != '\0')
         p("pad", pad);
-    if (width != '\0')
+    if (has_width)
         p("width", width);
-    if (precision != '\0')
+    if (grouping != '\0')
+        p("grouping", grouping);
+    if (has_precision)
         p("precision", precision);
     if (type != '\0')
         p("type", type);
-
     ss << ")";
     return ss.str();
 }
 
-bool contains(Array<char> const& arr, char target) {
-    for (auto& val: arr) {
-        if (val == target) {
+static bool one_of(const char* chars, char c) {
+    for (const char* p = chars; *p != '\0'; p++) {
+        if (*p == c) {
             return true;
         }
     }
     return false;
 }
 
-bool FormatSpecifier::is_float() const {
-    return contains({'e', 'E', 'f', 'F', 'g', 'G', 'n', '%'}, type);
-}
-bool FormatSpecifier::is_integer() const {
-    return contains({'b', 'c', 'd', 'o', 'x', 'X', 'n'}, type);
-}
+bool FormatSpecifier::is_float() const { return one_of("eEfFgG%", type); }
+bool FormatSpecifier::is_integer() const { return one_of("bcdoxX", type); }
 bool FormatSpecifier::is_undefined() const { return type == '\0'; }
 
-struct FormatSpecParser {
-    enum class ParsingStep
-    {
-        Fill,
-        Align,
-        Sign,
-        Alternate,
-        Pad,
-        Width,
-        Precision,
-        Type,
-    };
-
-    ParsingStep step = ParsingStep::Type;
-
-    inline static Array<char> valid_align     = {'<', '>', '=', '^'};
-    inline static Array<char> valid_sign      = {'+', '-', ' '};
-    inline static Array<char> valid_alternate = {'#'};
-    inline static Array<char> valid_pad       = {'0'};
-    inline static Array<char> valid_type      = {
-        'b', 'c', 'd', 'o', 'x', 'X', 'n', 'e', 'E', 'f', 'F', 'g', 'G', 'n', '%'};
-
-    FormatSpecifier parse(String const& buffer) {
-        int             i = int(buffer.size()) - 1;
-        FormatSpecifier spec;
-        String          temp;
-
-        while (i >= 0) {
-            char c = buffer[i];
-
-            if (step == ParsingStep::Fill) {
-                spec.fill = c;
-                break;
-            }
-
-            if (step == ParsingStep::Align) {
-                if (contains(valid_align, c)) {
-                    spec.align = c;
-                    i -= 1;
-                }
-
-                step = ParsingStep::Fill;
-                continue;
-            }
-
-            if (step == ParsingStep::Sign) {
-                if (contains(valid_sign, c)) {
-                    spec.sign = c;
-                    i -= 1;
-                }
-
-                step = ParsingStep::Align;
-                continue;
-            }
-
-            if (step == ParsingStep::Alternate) {
-                if (contains(valid_alternate, c)) {
-                    spec.alternate = c;
-                    i -= 1;
-                }
-
-                step = ParsingStep::Sign;
-                continue;
-            }
-
-            if (step == ParsingStep::Width) {
-                temp.clear();
-                while (std::isdigit(c) && i >= 0) {
-                    temp.push_back(c);
-                    i -= 1;
-
-                    if (i >= 0) {
-                        c = buffer[i];
-                    } else {
-                        break;
-                    }
-                }
-
-                reverse(temp.begin(), temp.end());
-                spec.width = std::strtoull(temp.c_str(), nullptr, 10);
-
-                if (temp[0] == '0') {
-                    spec.pad = '0';
-                }
-                step = ParsingStep::Alternate;
-                continue;
-            }
-
-            if (step == ParsingStep::Precision) {
-                temp.clear();
-                while (std::isdigit(c)) {
-                    temp.push_back(c);
-                    i -= 1;
-
-                    if (i >= 0) {
-                        c = buffer[i];
-                    } else {
-                        break;
-                    }
-                }
-
-                reverse(temp.begin(), temp.end());
-                uint64_t val = std::strtoull(temp.c_str(), nullptr, 10);
-
-                if (c == '.') {
-                    i -= 1;
-                    spec.precision = val;
-                    step           = ParsingStep::Width;
-                } else {
-                    spec.width = val;
-                    if (temp[0] == '0') {
-                        spec.pad = '0';
-                    }
-                    step = ParsingStep::Alternate;
-                }
-                continue;
-            }
-
-            if (step == ParsingStep::Type) {
-                if (contains(valid_type, c)) {
-                    spec.type = c;
-                    i -= 1;
-                }
-                step = ParsingStep::Precision;
-                continue;
-            }
-        }
-
-        spec.valid = true;
-        if (i > 0) {
-            spec.valid = false;
-            spec.unparsed = buffer.substr(0, i);
-        }
-
-        return spec;
-    }
-};
-
 FormatSpecifier FormatSpecifier::parse(String const& buffer) {
-    return FormatSpecParser().parse(buffer);
+    FormatSpecifier spec;
+    std::size_t     n = buffer.size();
+    std::size_t     i = 0;
+
+    auto is_align = [](char c) { return one_of("<>=^", c); };
+
+    // [[fill]align]: the fill is any character followed by an alignment
+    if (n >= 2 && is_align(buffer[1])) {
+        spec.fill  = buffer[0];
+        spec.align = buffer[1];
+        i          = 2;
+    } else if (n >= 1 && is_align(buffer[0])) {
+        spec.align = buffer[0];
+        i          = 1;
+    }
+
+    if (i < n && one_of("+- ", buffer[i])) {
+        spec.sign = buffer[i++];
+    }
+    if (i < n && buffer[i] == 'z') {
+        spec.zero_neg = buffer[i++];
+    }
+    if (i < n && buffer[i] == '#') {
+        spec.alternate = buffer[i++];
+    }
+    if (i < n && buffer[i] == '0') {
+        spec.pad = buffer[i++];
+    }
+
+    std::size_t start = i;
+    while (i < n && std::isdigit((unsigned char)buffer[i])) {
+        i++;
+    }
+    if (i > start) {
+        spec.has_width = true;
+        spec.width     = std::strtoull(buffer.substr(start, i - start).c_str(), nullptr, 10);
+    }
+
+    if (i < n && one_of(",_", buffer[i])) {
+        spec.grouping = buffer[i++];
+    }
+
+    if (i < n && buffer[i] == '.') {
+        i++;
+        start = i;
+        while (i < n && std::isdigit((unsigned char)buffer[i])) {
+            i++;
+        }
+        if (i == start) {
+            spec.unparsed = buffer.substr(start - 1);
+            return spec;  // "Format specifier missing precision"
+        }
+        spec.has_precision = true;
+        spec.precision     = std::strtoull(buffer.substr(start, i - start).c_str(), nullptr, 10);
+    }
+
+    if (i < n && one_of("bcdoxXneEfFgG%s", buffer[i])) {
+        spec.type = buffer[i++];
+    }
+
+    spec.valid = i == n;
+    if (!spec.valid) {
+        spec.unparsed = buffer.substr(i);
+    }
+    return spec;
 }
 
 }  // namespace lython

@@ -33,6 +33,29 @@ TEST_CASE("FormatSpecifier") {
     COMPARE_FMT("<25");
     COMPARE_FMT("10.2f");
     COMPARE_FMT("010.2f");
+    COMPARE_FMT(">10,d");
+    COMPARE_FMT("_x");
+    COMPARE_FMT("z.1f");
+    COMPARE_FMT("^10s");
+    COMPARE_FMT("*<+#08_.3e");
+    COMPARE_FMT(".0%");
+    COMPARE_FMT("0");
+
+    {
+        auto spec = FormatSpecifier::parse("*<+#08_.3e");
+        REQUIRE(spec.fill == '*');
+        REQUIRE(spec.align == '<');
+        REQUIRE(spec.sign == '+');
+        REQUIRE(spec.alternate == '#');
+        REQUIRE(spec.pad == '0');
+        REQUIRE(spec.width == 8);
+        REQUIRE(spec.grouping == '_');
+        REQUIRE(spec.has_precision);
+        REQUIRE(spec.precision == 3);
+        REQUIRE(spec.type == 'e');
+        REQUIRE(!FormatSpecifier::parse("10").has_precision);
+        REQUIRE(FormatSpecifier::parse(".0f").has_precision);
+    }
 
 
     #define COMPARE_INVALID(x) {\
@@ -44,6 +67,9 @@ TEST_CASE("FormatSpecifier") {
     COMPARE_INVALID("efewefwef");
     COMPARE_INVALID("cc=+#040.2f");
     COMPARE_INVALID("c=+#d40.2f");
+    COMPARE_INVALID("abc");
+    COMPARE_INVALID(".f");
+    COMPARE_INVALID("10.2fx");
 }
 
 
