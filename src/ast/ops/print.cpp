@@ -84,7 +84,7 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
         Comment* com, int depth, std::ostream& out, int level, CodeLocation const& loc) {
         if (com != nullptr) {
             // lython::log(lython::LogLevel::Info, loc, "printing inline comment {}", com->comment);
-            out << "   ";
+            out << "  ";  // PEP 8: two spaces before an inline comment
             exec(com, depth, out, level);
         }
     }

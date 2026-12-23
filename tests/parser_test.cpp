@@ -393,7 +393,7 @@ String insert_comment(String const& code) {
         ss << line;
 
         if (line.size() > 0) {
-            ss << "   ";
+            ss << "  ";
         }
 
         ss << "# c" << i << " another tok\n";
@@ -411,15 +411,15 @@ struct FormatException {
 };
 
 String classdef_format = "# c0 another tok\n"
-                         "class Name:   # c1 another tok\n"
-                         "    x: i32 = 0   # c2 another tok\n"
-                         "    y: i32 = 1   # c3 another tok\n"
-                         "    z = 1.2   # c4 another tok\n"
+                         "class Name:  # c1 another tok\n"
+                         "    x: i32 = 0  # c2 another tok\n"
+                         "    y: i32 = 1  # c3 another tok\n"
+                         "    z = 1.2  # c4 another tok\n"
                          "\n"
                          "    # c5 another tok\n"
                          "\n"
-                         "    def __init__(self):   # c6 another tok\n"
-                         "        self.x = 2   # c7 another tok\n";
+                         "    def __init__(self):  # c6 another tok\n"
+                         "        self.x = 2  # c7 another tok\n";
 
 Array<FormatException> fmt_exceptions = {{"ClassDef", 1, classdef_format}};
 

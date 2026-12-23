@@ -2,9 +2,9 @@
 # > 
 # >> code
 # comment before
-def fun(a: i32) -> i32:   # after the signature
+def fun(a: i32) -> i32:  # after the signature
     # inside the body
-    b: str = a   # after a statement
+    b: str = a  # after a statement
     return a
 # <<
 
