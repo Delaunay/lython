@@ -78,6 +78,9 @@ struct AttributeError: public SemaException {
         obj(obj), attr(attr)  //
     {}
 
+    // builtin types (no ClassDef): the message is complete
+    AttributeError(std::string const& msg): SemaException(msg), obj(nullptr) {}
+
     std::string message() const override;
 
     static std::string message(String const& name, String const& attr);

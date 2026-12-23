@@ -12,6 +12,8 @@
 #define KW_SANITY_CHECK 1
 
 namespace lython {
+
+static String container_name(TypeExpr* type);
 Arrow* get_arrow(
     SemanticAnalyser* self, ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 
@@ -1468,6 +1470,15 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     // this returns the type of the function
     auto* type = exec(n->func, depth);
 
+    // xs.append(x), d.get(k), s.split(), ...
+    if (Attribute* attr = cast<Attribute>(n->func)) {
+        auto receiver = container_receivers.find(attr);
+        if (type == builtin_function_t() && receiver != container_receivers.end()) {
+            TypeExpr* recv = receiver->second;
+            return container_method_call(n, recv, container_name(recv), str(attr->attr), depth);
+        }
+    }
+
     // len(x), print(...), range(a, b), ...
     if (Name* name = cast<Name>(n->func)) {
         if (type == builtin_function_t()) {
@@ -1742,9 +1753,216 @@ TypeExpr* SemanticAnalyser::constant(Constant* n, int depth) {
 }
 
 // This is only called when loading
+// Python name of a builtin container type, empty for the other types
+static String container_name(TypeExpr* type) {
+    if (type == nullptr) {
+        return String();
+    }
+    switch (type->kind) {
+    case NodeKind::ArrayType: return "list";
+    case NodeKind::DictType: return "dict";
+    case NodeKind::SetType: return "set";
+    case NodeKind::TupleType: return "tuple";
+    case NodeKind::Name: {
+        String id = str(cast<Name>(type)->id);
+        if (id == "str" || id == "bytes") {
+            return id;
+        }
+        return String();
+    }
+    default: return String();
+    }
+}
+
+static bool is_container_method(String const& kind, String const& name) {
+    static Dict<String, Array<String>> methods = {
+        {"list", {"append", "extend", "insert", "remove", "pop", "clear", "index", "count", "sort",
+                  "reverse", "copy"}},
+        {"dict", {"get", "keys", "values", "items", "pop", "popitem", "setdefault", "update", "clear",
+                  "copy"}},
+        {"set", {"add", "remove", "discard", "pop", "clear", "copy", "union", "intersection",
+                 "difference", "symmetric_difference", "update", "issubset", "issuperset",
+                 "isdisjoint"}},
+        {"tuple", {"index", "count"}},
+        {"str", {"split", "rsplit", "splitlines", "join", "strip", "lstrip", "rstrip", "lower",
+                 "upper", "title", "capitalize", "casefold", "swapcase", "replace", "format",
+                 "startswith", "endswith", "find", "rfind", "index", "rindex", "count", "isdigit",
+                 "isalpha", "isalnum", "isspace", "isupper", "islower", "isnumeric", "isdecimal",
+                 "isidentifier", "istitle", "center", "ljust", "rjust", "zfill", "partition",
+                 "rpartition", "encode", "expandtabs", "removeprefix", "removesuffix"}},
+        {"bytes", {"decode", "hex", "split", "strip", "startswith", "endswith", "find", "count",
+                   "replace", "join", "lower", "upper"}},
+    };
+    auto it = methods.find(kind);
+    if (it == methods.end()) {
+        return false;
+    }
+    for (String const& m: it->second) {
+        if (m == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// recv.name(args): the methods of the builtin containers
+TypeExpr* SemanticAnalyser::container_method_call(
+    Call* n, TypeExpr* recv, String const& kind, String const& name, int depth) {
+    Array<TypeExpr*> args;
+    for (auto* arg: n->args) {
+        args.push_back(exec(arg, depth));
+    }
+    for (auto& kw: n->keywords) {
+        exec(kw.value, depth);
+    }
+
+    auto type_of  = [&](const char* id) { return make_ref(n, id, Type_t()); };
+    auto list_of  = [&](TypeExpr* elt) -> TypeExpr* {
+        if (elt == nullptr) {
+            return nullptr;
+        }
+        ArrayType* array = n->new_object<ArrayType>();
+        array->value     = elt;
+        return array;
+    };
+    // the argument `i` must be a `expected`
+    auto expect = [&](int i, TypeExpr* expected) {
+        if (i < int(args.size()) && args[i] != nullptr && expected != nullptr) {
+            typecheck(n->args[i], args[i], nullptr, expected, LOC);
+        }
+    };
+    auto any_of = [&](std::initializer_list<const char*> names) {
+        for (const char* m: names) {
+            if (name == m) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (kind == "list") {
+        TypeExpr* elt = cast<ArrayType>(recv)->value;
+        if (any_of({"append", "remove", "count", "index"})) {
+            expect(0, elt);
+            return any_of({"count", "index"}) ? type_of("i32") : None_t();
+        }
+        if (name == "insert") {
+            expect(0, type_of("i32"));
+            expect(1, elt);
+            return None_t();
+        }
+        if (name == "extend") {
+            expect(0, recv);
+            return None_t();
+        }
+        if (name == "pop") {
+            return elt;
+        }
+        if (name == "copy") {
+            return recv;
+        }
+        return None_t();  // clear, sort, reverse
+    }
+    if (kind == "dict") {
+        DictType* dict = cast<DictType>(recv);
+        if (name == "get" || name == "pop" || name == "setdefault") {
+            expect(0, dict->key);
+            if (args.size() > 1) {
+                expect(1, dict->value);
+            }
+            return dict->value;
+        }
+        if (name == "keys") {
+            return list_of(dict->key);
+        }
+        if (name == "values") {
+            return list_of(dict->value);
+        }
+        if (name == "items" || name == "popitem") {
+            TupleType* pair = n->new_object<TupleType>();
+            pair->types.push_back(dict->key);
+            pair->types.push_back(dict->value);
+            return name == "items" ? list_of(pair) : pair;
+        }
+        if (name == "copy") {
+            return recv;
+        }
+        if (name == "update") {
+            expect(0, recv);
+        }
+        return None_t();  // clear, update
+    }
+    if (kind == "set") {
+        TypeExpr* elt = cast<SetType>(recv)->value;
+        if (any_of({"add", "remove", "discard"})) {
+            expect(0, elt);
+            return None_t();
+        }
+        if (name == "pop") {
+            return elt;
+        }
+        if (any_of({"issubset", "issuperset", "isdisjoint"})) {
+            return type_of("bool");
+        }
+        if (any_of({"copy", "union", "intersection", "difference", "symmetric_difference"})) {
+            return recv;
+        }
+        return None_t();  // clear, update
+    }
+    if (kind == "tuple") {
+        return type_of("i32");  // index, count
+    }
+    if (kind == "str" || kind == "bytes") {
+        TypeExpr* same = type_of(kind == "str" ? "str" : "bytes");
+        if (any_of({"split", "rsplit", "splitlines"})) {
+            return list_of(same);
+        }
+        if (name == "join") {
+            expect(0, list_of(same));
+            return same;
+        }
+        if (any_of({"find", "rfind", "index", "rindex", "count"})) {
+            return type_of("i32");
+        }
+        if (name.size() > 2 && (name.substr(0, 2) == "is" || name == "startswith" || name == "endswith")) {
+            return type_of("bool");
+        }
+        if (name == "partition" || name == "rpartition") {
+            TupleType* parts = n->new_object<TupleType>();
+            parts->types     = {same, same, same};
+            return parts;
+        }
+        if (name == "encode") {
+            return type_of("bytes");
+        }
+        if (name == "decode" || name == "hex") {
+            return type_of("str");
+        }
+        return same;  // strip, lower, replace, format, ...
+    }
+    return nullptr;
+}
+
 TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
     // <value>.<name>
     auto* type_t  = exec(n->value, depth);
+
+    // methods of the builtin containers: [].append, "".split, ...
+    String kind = container_name(type_t);
+    if (!kind.empty()) {
+        if (is_container_method(kind, str(n->attr))) {
+            container_receivers[n] = type_t;
+            return builtin_function_t();
+        }
+        SEMA_ERROR(n,
+                   AttributeError,
+                   std::string(fmt::format("AttributeError: '{}' object has no attribute '{}'",
+                                           kind,
+                                           str(n->attr))
+                                   .c_str()));
+        return nullptr;
+    }
+
     auto* class_t = get_class(type_t, depth);
 
     if (class_t == nullptr) {

@@ -28,8 +28,8 @@ as well as the container and their methods.
       did); audit node ownership so deleting a module does not leave dangling types
 * [ ] No builtin exception classes (Exception, ValueError, ...) and `int`/`float` are not types:
       the case data expects NameError for them, decide if that stays
-* [ ] Methods of builtin containers (list.append, dict.get, str.split, ...) are not modeled,
-      calls on them are not checked (no "not callable" error, unknown return type)
+* [ ] Methods of builtin containers are typed by hand (container_method_call): their argument
+      count is not checked, a method used without a call (`f = xs.append`) has no arrow type
 * [ ] Builtin binary operators return the type of the left operand (`1 / 2` is `i32`,
       `i32 + f64` is a TypeError)
 * [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`

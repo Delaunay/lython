@@ -226,6 +226,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     ClassDef* find_class(ExprNode* ref);
 
     TypeExpr* builtin_call(Call* n, String const& name, int depth);
+    TypeExpr* container_method_call(
+        Call* n, TypeExpr* recv, String const& kind, String const& name, int depth);
+
+    // receivers of the container methods: `xs` in `xs.append`
+    Dict<Attribute*, TypeExpr*> container_receivers;
 
     void check_yielded(ExprNode* value, TypeExpr* value_t);
 
