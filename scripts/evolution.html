@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lython Coverage Evolution</title>
+<!-- Source: scripts/evolution.html in the main repo; CI copies it to gh-pages. -->
+<script src="https://cdn.jsdelivr.net/npm/vega@5.30.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-lite@5.21.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-embed@6.26.0"></script>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --border: #d0d7de;
+    --btn: #f6f8fa; --btn-active: #0969da; --btn-active-fg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #e6edf3; --muted: #8d96a0; --border: #30363d;
+      --btn: #161b22; --btn-active: #2f81f7; --btn-active-fg: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  h2 { font-size: 16px; margin: 28px 0 8px; }
+  a { color: var(--btn-active); }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0; }
+  .toolbar span { color: var(--muted); margin-right: 4px; }
+  button {
+    font: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--btn); color: var(--fg);
+  }
+  button[aria-pressed="true"] { background: var(--btn-active); color: var(--btn-active-fg); border-color: var(--btn-active); }
+  .chart { width: 100%; }
+  .empty { color: var(--muted); padding: 24px 0; }
+  table { border-collapse: collapse; width: 100%; max-width: 560px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  .delta-pos { color: #1a7f37; } .delta-neg { color: #cf222e; }
+  @media (prefers-color-scheme: dark) { .delta-pos { color: #3fb950; } .delta-neg { color: #f85149; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lython Coverage Evolution
+    <a href="index.html"><img src="badge.svg" alt="Coverage"></a>
+  </h1>
+  <p class="sub">
+    <a href="index.html">Full report</a> · <span id="meta"></span>
+  </p>
+
+  <div class="toolbar" id="ranges"><span>Range</span></div>
+  <div class="toolbar">
+    <span>Y axis</span>
+    <button id="yzero" aria-pressed="false">Start at 0</button>
+    <span style="margin-left:12px">Drag to pan, scroll to zoom, double-click to reset. Click a legend entry to isolate a series.</span>
+  </div>
+
+  <h2>Coverage rate</h2>
+  <div id="rate" class="chart"></div>
+
+  <h2>Code size</h2>
+  <div id="size" class="chart"></div>
+
+  <h2>Summary <small id="summary-range" class="sub"></small></h2>
+  <table id="summary"></table>
+</main>
+
+<script>
+const RANGES = [
+  ["24h", 24 * 3600], ["7d", 7 * 86400], ["1m", 30 * 86400],
+  ["1y", 365 * 86400], ["5y", 5 * 365 * 86400], ["All", Infinity],
+];
+const RATE = ["line-rate", "branch-rate", "function-rate"];
+const SIZE = ["lines-valid", "lines-covered", "branches-valid", "branches-covered",
+              "functions-valid", "functions-covered"];
+
+const state = { range: "All", zero: false };
+let rows = [];
+
+function dark() { return matchMedia("(prefers-color-scheme: dark)").matches; }
+
+function num(v) { return v === "" || v == null ? null : +v; }
+
+function filtered() {
+  const secs = Object.fromEntries(RANGES)[state.range];
+  // Ranges are anchored on the latest run, not on the current clock,
+  // so "24h" always shows the last day of activity.
+  const last = rows.length ? rows[rows.length - 1].timestamp : 0;
+  return rows.filter(r => r.timestamp >= last - secs);
+}
+
+function long(data, fields) {
+  const out = [];
+  for (const r of data)
+    for (const f of fields)
+      if (r[f] != null) out.push({ date: r.date, series: f, value: r[f], version: r.version });
+  return out;
+}
+
+function spec(values, fields, isRate, height) {
+  const fg = dark() ? "#e6edf3" : "#1f2328";
+  const grid = dark() ? "#30363d" : "#d0d7de";
+  return {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    width: "container", height, autosize: { type: "fit-x", contains: "padding" },
+    background: "transparent",
+    data: { values },
+    encoding: {
+      x: { field: "date", type: "temporal", title: null },
+      y: {
+        field: "value", type: "quantitative", title: null,
+        scale: { zero: state.zero, ...(isRate && state.zero ? { domain: [0, 1] } : {}) },
+        axis: { format: isRate ? ".0%" : "~s" },
+      },
+      color: {
+        field: "series", type: "nominal", title: null, sort: fields,
+        scale: { domain: fields, range: ["#2f81f7", "#d4762c", "#3fa66b", "#a371f7", "#c9506b", "#8d96a0"] },
+        legend: { orient: "top", direction: "horizontal" },
+      },
+      opacity: { condition: { param: "pick", value: 1 }, value: 0.12 },
+      tooltip: [
+        { field: "date", type: "temporal", title: "Date", format: "%Y-%m-%d %H:%M" },
+        { field: "series", title: "Series" },
+        { field: "value", title: "Value", format: isRate ? ".2%" : "," },
+        { field: "version", title: "gcovr" },
+      ],
+    },
+    layer: [
+      {
+        mark: { type: "line", strokeWidth: 2, interpolate: "step-after" },
+        params: [
+          { name: "zoom", select: { type: "interval", encodings: ["x"] }, bind: "scales" },
+          { name: "pick", select: { type: "point", fields: ["series"] }, bind: "legend" },
+        ],
+      },
+      { mark: { type: "point", filled: true, size: 22 } },
+    ],
+    config: {
+      font: "system-ui, sans-serif",
+      axis: { labelColor: fg, titleColor: fg, gridColor: grid, domainColor: grid, tickColor: grid },
+      legend: { labelColor: fg, titleColor: fg },
+      view: { stroke: null },
+    },
+  };
+}
+
+async function draw() {
+  const data = filtered();
+  for (const [id, fields, isRate, h] of [["rate", RATE, true, 260], ["size", SIZE, false, 300]]) {
+    const el = document.getElementById(id);
+    const values = long(data, fields);
+    if (!values.length) { el.innerHTML = '<div class="empty">No runs in this range.</div>'; continue; }
+    el.innerHTML = "";
+    await vegaEmbed(el, spec(values, fields.filter(f => values.some(v => v.series === f)), isRate, h),
+                    { actions: { export: true, source: false, compiled: false, editor: true } });
+  }
+  summary(data);
+}
+
+function summary(data) {
+  const t = document.getElementById("summary");
+  document.getElementById("summary-range").textContent =
+    data.length ? `(${data.length} runs, change since ${data[0].date.toISOString().slice(0, 10)})` : "";
+  if (!data.length) { t.innerHTML = ""; return; }
+  const first = data[0], last = data[data.length - 1];
+  const kinds = [["Line", "lines", "line-rate"], ["Branch", "branches", "branch-rate"], ["Function", "functions", "function-rate"]];
+  let html = "<tr><th></th><th>Valid</th><th>Covered</th><th>Rate</th><th>Δ rate</th></tr>";
+  for (const [label, k, rk] of kinds) {
+    const rate = last[rk];
+    if (rate == null) continue;
+    const prev = first[rk];
+    const d = prev == null ? null : (rate - prev) * 100;
+    const cls = d == null || Math.abs(d) < 0.005 ? "" : d > 0 ? "delta-pos" : "delta-neg";
+    html += `<tr><td>${label}</td><td>${(last[k + "-valid"] ?? 0).toLocaleString()}</td>` +
+            `<td>${(last[k + "-covered"] ?? 0).toLocaleString()}</td>` +
+            `<td>${(rate * 100).toFixed(2)}%</td>` +
+            `<td class="${cls}">${d == null ? "–" : (d >= 0 ? "+" : "") + d.toFixed(2) + " pt"}</td></tr>`;
+  }
+  t.innerHTML = html;
+}
+
+function buttons() {
+  const bar = document.getElementById("ranges");
+  for (const [name] of RANGES) {
+    const b = document.createElement("button");
+    b.textContent = name;
+    b.setAttribute("aria-pressed", name === state.range);
+    b.onclick = () => {
+      state.range = name;
+      bar.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+      draw();
+    };
+    bar.appendChild(b);
+  }
+  const z = document.getElementById("yzero");
+  z.onclick = () => { state.zero = !state.zero; z.setAttribute("aria-pressed", state.zero); draw(); };
+}
+
+async function main() {
+  buttons();
+  const text = await (await fetch("coverage.csv", { cache: "no-cache" })).text();
+  rows = vega.read(text, { type: "csv" }).map(r => {
+    const o = { timestamp: +r.timestamp, date: new Date(+r.timestamp * 1000), version: r.version };
+    for (const f of [...RATE, ...SIZE]) o[f] = num(r[f]);
+    return o;
+  }).filter(r => r.timestamp).sort((a, b) => a.timestamp - b.timestamp);
+
+  const last = rows[rows.length - 1];
+  document.getElementById("meta").textContent =
+    `${rows.length} runs · latest ${last.date.toISOString().replace("T", " ").slice(0, 16)} UTC`;
+  draw();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+}
+main();
+</script>
+</body>
+</html>

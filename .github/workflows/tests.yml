@@ -83,6 +83,7 @@ jobs:
       # Not updated when the run was cancelled (`!cancelled()`), still updated when tests fail.
       # Report history lives on the gh-pages branch: https://delaunay.github.io/lython/
       # (coverage.csv + evolution.html + badge.svg); only master updates it.
+      # evolution.html is maintained in scripts/evolution.html and copied over on each run.
       - name: Fetch coverage history
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         uses: actions/checkout@v4
@@ -111,6 +112,7 @@ jobs:
         run: |
           python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
               --template template/badge.svg --target badge.svg
+          cp ../scripts/evolution.html evolution.html
 
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() }}
