@@ -261,6 +261,15 @@ TEST_CASE("Parser_Async") {
     REQUIRE(!cast<FunctionDef>(mod.body[1])->async);
 }
 
+// Two blank lines after a class or a function, whatever their last statement is
+TEST_CASE("Parser_BlankLines_After_Class") {
+    String code = "class A:\n    x = 1\ndef h():\n    return 1\nclass B:\n    def m(self):\n"
+                  "        pass\nclass C:\n    pass\nx = 1\n";
+    String expected = "class A:\n    x = 1\n\n\ndef h():\n    return 1\n\n\nclass B:\n"
+                      "    def m(self):\n        pass\n\n\nclass C:\n    pass\n\n\nx = 1";
+    REQUIRE(strip(parse_it(code)) == expected);
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

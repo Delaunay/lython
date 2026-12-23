@@ -797,6 +797,12 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
             }
         }
         k += 1;
+
+        // end the class with a blank line like a function: methods already end with one
+        if (k == int(self->body.size()) && stmt->kind != NodeKind::FunctionDef &&
+            stmt->kind != NodeKind::ClassDef) {
+            out << (printed_new_line ? "\n" : "\n\n");
+        }
     }
     return false;
 }
