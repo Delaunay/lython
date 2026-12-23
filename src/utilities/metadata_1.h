@@ -1,6 +1,8 @@
 #ifndef LYTHON_METADATA_H
 #define LYTHON_METADATA_H
 
+#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -357,17 +359,28 @@ int init_classmeta() {
 // Registers the members of T exactly once.
 // ReflectionTrait<T>::register_members() calls register_member<&T::x>, which
 // itself calls classmeta<T>() -> register_members<T>(); a function-local static
-// would be initialized recursively (recursive_init_error), so use a flag set
-// before the members are registered instead.
+// would be initialized recursively (recursive_init_error).
+//  - `done` is published once every member is registered: the fast path
+//  - other threads wait on the mutex while a thread registers the members
+//  - the registering thread re-enters through the recursive mutex, `in_progress` stops it
 template<typename T>
 void register_members() {
-    static bool registered = false;
-    if (registered) {
+    static std::atomic<bool>    done{false};
+    static bool                 in_progress = false;
+    static std::recursive_mutex mutex;
+
+    if (done.load(std::memory_order_acquire)) {
         return;
     }
-    registered = true;
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    if (done.load(std::memory_order_relaxed) || in_progress) {
+        return;
+    }
+    in_progress = true;
     init_classmeta<T>();
     ReflectionTrait<T>::register_members();
+    in_progress = false;
+    done.store(true, std::memory_order_release);
 }
 
 // Insert a type name override

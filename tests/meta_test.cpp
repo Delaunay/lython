@@ -9,6 +9,8 @@
 #include "utilities/metadata_3.h"
 
 #include <catch2/catch_all.hpp>
+#include <atomic>
+#include <thread>
 
 using namespace lython;
 
@@ -175,4 +177,38 @@ TEST_CASE("Debug Print") {
     };
 
     LYT_SHOW(std::cout, hshtable);
+}
+// Members are registered once even when several threads ask for the class at the same time
+struct ThreadedPoint {
+    int a = 1;
+    int b = 2;
+    int c = 3;
+};
+
+template <>
+struct lython::meta::ReflectionTrait<ThreadedPoint> {
+    static int register_members() {
+        lython::meta::register_member<&ThreadedPoint::a>("a");
+        lython::meta::register_member<&ThreadedPoint::b>("b");
+        lython::meta::register_member<&ThreadedPoint::c>("c");
+        return 3;
+    }
+};
+
+TEST_CASE("Meta_register_members_threads") {
+    std::vector<std::thread> threads;
+    std::atomic<int>         wrong{0};
+    for (int i = 0; i < 8; i++) {
+        threads.emplace_back([&]() {
+            meta::ClassMetadata& klass = meta::classmeta<ThreadedPoint>();
+            if (klass.members.size() != 3) {
+                wrong += 1;
+            }
+        });
+    }
+    for (auto& t: threads) {
+        t.join();
+    }
+    REQUIRE(wrong == 0);
+    REQUIRE(meta::classmeta<ThreadedPoint>().members.size() == 3);
 }

@@ -82,7 +82,6 @@ Tree VM (src/vm)
 
 Values / meta
 -------------
-* [ ] meta::register_members is not thread safe (plain static flag to allow re-entrance)
 * [ ] getattr always copies the attribute, getattrref returns a pointer; the VM does not use
       references yet so `p.inner.x = 1` cannot mutate `p`
 
