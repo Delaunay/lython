@@ -104,7 +104,7 @@ Register VM (src/rvm)
       function doing `nonlocal x; del x` is not seen by the enclosing function
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
 * [ ] dict.keys() / values() / items() return lists instead of views
-* [ ] Missing types: real frozenset (aliased to set), NotImplemented
+* [ ] Missing types: real frozenset (aliased to set: mutable, unhashable)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values
 * [ ] No metaclasses, __slots__, __init_subclass__, __set_name__, generic descriptors

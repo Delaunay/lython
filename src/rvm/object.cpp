@@ -663,6 +663,9 @@ static std::string join_repr(VM& vm, std::vector<TValue> const& items) {
 }
 
 std::string VM::repr(TValue v) {
+    if (is_not_implemented(v)) {
+        return "NotImplemented";
+    }
     switch (v.type) {
     case VType::Undef: return "<unbound>";
     case VType::None: return "None";
@@ -937,12 +940,19 @@ bool VM::equal(TValue a, TValue b_) {
     }
 
     if (a.is<Instance>() || b_.is<Instance>()) {
+        // a.__eq__(b), then b.__eq__(a) when it returns NotImplemented, then identity
         TValue method;
         if (special(a, names.__eq__, method)) {
-            return truthy(call(method, {b_}));
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return truthy(r);
+            }
         }
         if (special(b_, names.__eq__, method)) {
-            return truthy(call(method, {a}));
+            TValue r = call(method, {a});
+            if (!is_not_implemented(r)) {
+                return truthy(r);
+            }
         }
         return a.same(b_);
     }
@@ -1197,19 +1207,21 @@ TValue VM::compare(OpCode op, TValue a, TValue b_) {
     if (a.is<Instance>() || b_.is<Instance>()) {
         TValue method;
         if (special(a, compare_dunder(*this, op), method)) {
-            return call(method, {b_});
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
         }
         if (special(b_, compare_dunder(*this, swapped(op)), method)) {
-            return call(method, {a});
+            TValue r = call(method, {a});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
         }
         if (op == OpCode::EQ) {
             return TValue::boolean(equal(a, b_));
         }
         if (op == OpCode::NE) {
-            TValue eq;
-            if (special(a, names.__eq__, eq)) {
-                return TValue::boolean(!truthy(call(eq, {b_})));
-            }
             return TValue::boolean(!equal(a, b_));
         }
     }
@@ -1535,10 +1547,16 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
         BinOpInfo const& info = binop_info(op);
         TValue           method;
         if (special(a, intern(info.dunder), method)) {
-            return call(method, {b_});
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
         }
         if (special(b_, intern(info.rdunder), method)) {
-            return call(method, {a});
+            TValue r = call(method, {a});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
         }
     }
 
@@ -1699,7 +1717,10 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
     if (a.is<Instance>()) {
         TValue method;
         if (special(a, intern(binop_info(op).idunder), method)) {
-            return call(method, {b_});
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
         }
         return binop(op, a, b_);
     }

@@ -1,0 +1,6 @@
+A+int
+B.radd
+True False False
+TypeError unsupported operand type(s) for +: 'A' and 'str'
+NotImplemented skip
+NotImplemented

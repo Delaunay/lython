@@ -3260,6 +3260,12 @@ void VM::init_builtins() {
     ellipsis = obj(alloc<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
 
+    // returned by the binary / comparison dunders that do not handle the other operand
+    Instance* not_impl = alloc<Instance>();
+    not_impl->cls      = internal("NotImplementedType");
+    not_implemented    = obj(not_impl);
+    builtins->table.set(str("NotImplemented"), not_implemented);
+
     // Exceptions
     auto exception = [&](const char* name, Class* base) {
         Class* cls = new_class(name, base ? std::vector<Class*>{base} : std::vector<Class*>{});

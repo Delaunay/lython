@@ -204,6 +204,9 @@ struct VM {
     // int from an arbitrary precision value (TValue::integer when it fits in int64)
     TValue   make_int(lython::BigInt const& value);
     TValue   ellipsis = TValue::none();  // the `...` singleton (rooted by the builtins dict)
+    TValue   not_implemented = TValue::none();  // NotImplemented (rooted by the builtins dict)
+
+    bool is_not_implemented(TValue const& v) const { return v.is_obj() && v.same(not_implemented); }
 
     // Object protocol (object.cpp)
     // ---------------
