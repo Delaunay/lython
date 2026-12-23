@@ -8,12 +8,28 @@ parser.add_argument('--report')
 parser.add_argument('--csv')
 parser.add_argument('--template')
 parser.add_argument('--target')
+parser.add_argument('--summary', help='gcovr --json-summary output, for the function coverage')
 args = parser.parse_args()
 
 # Append coverage to the database
 report = ET.parse(args.report)
 root = report.getroot()
-newrow = root.attrib
+newrow = dict(root.attrib)
+
+# the cobertura report has no function coverage, gcovr's json summary has it
+if args.summary:
+    import json
+
+    try:
+        with open(args.summary, encoding='utf-8') as file:
+            summary = json.load(file)
+        covered = int(summary.get('function_covered', 0))
+        total = int(summary.get('function_total', 0))
+        newrow['functions-covered'] = str(covered)
+        newrow['functions-valid'] = str(total)
+        newrow['function-rate'] = str(covered / total) if total else ''
+    except (OSError, ValueError) as err:
+        print(f"could not read the function coverage from {args.summary}: {err}")
 
 
 def is_failed_run(row):

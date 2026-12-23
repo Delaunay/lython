@@ -98,6 +98,7 @@ jobs:
               --gcov-ignore-parse-errors=all                    \
               --xml coverage/coverage.xml                       \
               --html-details coverage/index.html                \
+              --json-summary coverage/summary.json              \
               --print-summary
 
       # A run that covered no line failed before producing coverage: nothing is published
@@ -162,7 +163,7 @@ jobs:
           cp -r report/. site/
           cd site
           python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
-              --template template/badge.svg --target badge.svg
+              --summary summary.json --template template/badge.svg --target badge.svg
           cp ../scripts/evolution.html evolution.html
 
       - name: Publish coverage to gh-pages
