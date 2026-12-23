@@ -226,7 +226,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     ClassDef* find_class(ExprNode* ref);
 
     TypeExpr* builtin_call(Call* n, String const& name, int depth);
-    TypeExpr* builtin_binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_t);
+    TypeExpr* builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t);
     TypeExpr* container_method_call(
         Call* n, TypeExpr* recv, String const& kind, String const& name, int depth);
 

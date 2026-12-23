@@ -49,3 +49,22 @@ def fun(a: i32, b: i32) -> i32:
 # >> call
 fun(2, 1)# <<
 
+
+
+# > 
+# >> code
+def use(f: f64, i: i32, s: str, xs: list[i32]) -> f64:
+    f += 1
+    f /= 2
+    s += "x"
+    s *= 2
+    xs += xs
+    i /= 2
+    i += 1.5
+    s += 1
+    return f
+# <<
+
+# >> error:: TypeError: expression `i` of type `i32` is not compatible with type `f64`
+# >> error:: TypeError: expression `i` of type `i32` is not compatible with type `f64`
+# >> error:: TypeError: unsupported operand type(s) for Add: 'str' and 'i32'

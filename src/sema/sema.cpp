@@ -707,7 +707,7 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
         return nullptr;
     }
 
-    TypeExpr* result = builtin_binop_type(n, lhs_t, rhs_t);
+    TypeExpr* result = builtin_binop_type(n, n->op, lhs_t, rhs_t);
     if (result == nullptr) {
         SEMA_ERROR(n, UnsupportedOperand, str(n->op), lhs_t, rhs_t);
         return nullptr;
@@ -743,14 +743,14 @@ static int numeric_rank(TypeExpr* type) {
 }
 
 // Result of `lhs op rhs` for the builtin types (python semantics), nullptr when unsupported
-TypeExpr* SemanticAnalyser::builtin_binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_t) {
+TypeExpr* SemanticAnalyser::builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t) {
     int lrank = numeric_rank(lhs_t);
     int rrank = numeric_rank(rhs_t);
     int f32   = 9;  // rank of the first float type
 
     // numbers: int op float is a float, `/` is always a float division
     if (lrank >= 0 && rrank >= 0) {
-        bool bitwise = in(n->op, BinaryOperator::LShift, BinaryOperator::RShift,
+        bool bitwise = in(op, BinaryOperator::LShift, BinaryOperator::RShift,
                           BinaryOperator::BitOr, BinaryOperator::BitXor, BinaryOperator::BitAnd);
         if (bitwise) {
             if (lrank >= f32 || rrank >= f32) {
@@ -761,7 +761,7 @@ TypeExpr* SemanticAnalyser::builtin_binop_type(BinOp* n, TypeExpr* lhs_t, TypeEx
         }
 
         TypeExpr* wider = lrank >= rrank ? lhs_t : rhs_t;
-        if (n->op == BinaryOperator::Div && std::max(lrank, rrank) < f32) {
+        if (op == BinaryOperator::Div && std::max(lrank, rrank) < f32) {
             return make_ref(n, "f64", Type_t());
         }
         // True + True is an int
@@ -775,11 +775,11 @@ TypeExpr* SemanticAnalyser::builtin_binop_type(BinOp* n, TypeExpr* lhs_t, TypeEx
     String rname = container_name(rhs_t);
 
     // sequences: concatenation and repetition
-    if (n->op == BinaryOperator::Add && !lname.empty() && lname == rname && lname != "dict" &&
+    if (op == BinaryOperator::Add && !lname.empty() && lname == rname && lname != "dict" &&
         lname != "set") {
         return equal(lhs_t, rhs_t) || lname != "tuple" ? lhs_t : nullptr;
     }
-    if (n->op == BinaryOperator::Mult) {
+    if (op == BinaryOperator::Mult) {
         bool lseq = lname == "list" || lname == "str" || lname == "bytes" || lname == "tuple";
         bool rseq = rname == "list" || rname == "str" || rname == "bytes" || rname == "tuple";
         if (lseq && rrank >= 0 && rrank < f32) {
@@ -790,16 +790,16 @@ TypeExpr* SemanticAnalyser::builtin_binop_type(BinOp* n, TypeExpr* lhs_t, TypeEx
         }
     }
     // "%d" % x: printf style formatting
-    if (n->op == BinaryOperator::Mod && (lname == "str" || lname == "bytes")) {
+    if (op == BinaryOperator::Mod && (lname == "str" || lname == "bytes")) {
         return lhs_t;
     }
     // sets: | & - ^
     if (lname == "set" && rname == "set" &&
-        in(n->op, BinaryOperator::BitOr, BinaryOperator::BitAnd, BinaryOperator::Sub, BinaryOperator::BitXor)) {
+        in(op, BinaryOperator::BitOr, BinaryOperator::BitAnd, BinaryOperator::Sub, BinaryOperator::BitXor)) {
         return lhs_t;
     }
     // dicts: d1 | d2
-    if (lname == "dict" && rname == "dict" && n->op == BinaryOperator::BitOr) {
+    if (lname == "dict" && rname == "dict" && op == BinaryOperator::BitOr) {
         return lhs_t;
     }
 
@@ -3153,12 +3153,15 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
     auto handler       = get_native_binary_operation(signature);
     n->native_operator = handler;
 
-    if (handler == nullptr) {
+    // x += v is x = x + v: the operation must exist and its result fit in x
+    TypeExpr* result = builtin_binop_type(n, n->op, expected_type, type);
+    if (result == nullptr) {
         SEMA_ERROR(n, UnsupportedOperand, str(n->op), expected_type, type);
+        return nullptr;
     }
 
-    typecheck(n->value, type, n->target, expected_type, LOC);
-    return type;
+    typecheck(n->target, expected_type, nullptr, result, LOC);
+    return result;
 }
 
 //! Annotation takes priority over the deduced type
