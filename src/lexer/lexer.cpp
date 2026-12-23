@@ -31,6 +31,11 @@ Array<OpConfig> const& all_operators() {
         {"%=",      50, true , tok_augassign, BinaryOperator::Mod},
         {"**=",     50, true , tok_augassign, BinaryOperator::Pow},
         {"//=",     50, true , tok_augassign, BinaryOperator::FloorDiv},
+        {"&=",      50, true , tok_augassign, BinaryOperator::BitAnd},
+        {"|=",      50, true , tok_augassign, BinaryOperator::BitOr},
+        {"^=",      50, true , tok_augassign, BinaryOperator::BitXor},
+        {"<<=",     50, true , tok_augassign, BinaryOperator::LShift},
+        {">>=",     50, true , tok_augassign, BinaryOperator::RShift},
         //*/
         // Assignment
         {"=",       50, true , tok_assign},

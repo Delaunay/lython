@@ -6,6 +6,9 @@ Lexer / Parser
 * [ ] Parsing errors on a newline / end of file token still print the tokens of the statement
       (unlex) instead of the source line
 
+* [ ] The matrix multiplication operators `a @ b` and `a @= b` are not lexed (`@` is only a
+      decorator; adding `@=` to the operator table breaks the decorators)
+
 Sema
 ----
 
