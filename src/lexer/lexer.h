@@ -87,6 +87,10 @@ class AbstractLexer {
     virtual int32 nesting() const { return 0; }
     virtual void  set_nesting(int32 n) {}
 
+    // the source text of a line for error messages, `complete` is false when the line was
+    // not read until its end
+    virtual bool source_line(int line, String& out, bool& complete) { return false; }
+
     // record the source characters read by the lexer (f"{x = }")
     virtual void   start_capture() {}
     virtual String stop_capture() { return String(); }
@@ -210,6 +214,10 @@ class Lexer: public AbstractLexer {
 
     const String& file_name() override { return _reader.file_name(); }
     char peekc() const override { return _reader.peek(); }
+
+    bool source_line(int line, String& out, bool& complete) override {
+        return _reader.source_line(line, out, complete);
+    }
 
     void   start_capture() override { _reader.start_capture(); }
     String stop_capture() override { return _reader.stop_capture(); }

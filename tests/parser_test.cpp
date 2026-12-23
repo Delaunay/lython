@@ -282,6 +282,32 @@ TEST_CASE("Parser_MatchSequence_Brackets") {
     REQUIRE(strip(parse_it(code)) == code);
 }
 
+// Parsing errors print the source line (not the tokens printed back) and the received token
+TEST_CASE("Parser_Error_SourceLine") {
+    auto diagnostics = [](String const& code) -> String {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        try {
+            parser.parse_to_module(&mod);
+        } catch (SyntaxError const&) {}
+        StringStream ss;
+        parser.show_diagnostics(ss);
+        return ss.str();
+    };
+
+    String out = diagnostics("x = a  +  )\nprint(1)\n");
+    INFO(out);
+    REQUIRE(out.find("|x = a  +  )\n") != String::npos);
+    REQUIRE(out.find("|          ^") != String::npos);
+
+    out = diagnostics("x = [1,\n     2 3]\n");
+    INFO(out);
+    REQUIRE(out.find("|     2 3]") != String::npos);
+    REQUIRE(out.find("but got int") != String::npos);
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

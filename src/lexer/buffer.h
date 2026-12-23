@@ -42,6 +42,8 @@ class AbstractBuffer {
         _col += 1;
 
         if (_next_char == '\n') {
+            _lines.push_back(_current_line);
+            _current_line.clear();
             _line += 1;
             _col = 0;
 
@@ -50,6 +52,8 @@ class AbstractBuffer {
             _next_char  = getc();
             return;
         }
+
+        _current_line.push_back(_next_char);
 
         if (_next_char == ' ') {
             if (_empty_line)
@@ -76,6 +80,22 @@ class AbstractBuffer {
     // Used to fetch a given line for error reporting
     virtual String getline(int start_line, int end_line = -1) { return ""; }
 
+    // The text of a line that was read (1 based), the line being read is returned as far as
+    // it was read and `complete` is false
+    bool source_line(int line, String& out, bool& complete) const {
+        if (line >= 1 && line <= int(_lines.size())) {
+            out      = _lines[line - 1];
+            complete = true;
+            return true;
+        }
+        if (line == int(_lines.size()) + 1) {
+            out      = _current_line;
+            complete = _next_char == EOF;
+            return true;
+        }
+        return false;
+    }
+
     char  peek() { return _next_char; }
     int32 line() { return _line; }
     int32 col() { return _col; }
@@ -88,11 +108,15 @@ class AbstractBuffer {
         _col        = 0;
         _indent     = 0;
         _empty_line = true;
+        _lines.clear();
+        _current_line.clear();
         init();
     }
 
     private:
     Array<String> _captures;
+    Array<String> _lines;         // the lines read so far, for error messages
+    String        _current_line;  // the line being read
     char  _next_char{' '};
     int32 _line = 1;
     int32 _col  = 0;

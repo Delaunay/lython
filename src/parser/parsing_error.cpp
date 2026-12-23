@@ -109,9 +109,20 @@ void ParsingErrorPrinter::print_ast(ParsingError const& error,
 void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes* srcloc) {
     Unlex unlex;
 
-    StringStream line;
-    unlex.format(line, error.line);
-    current_line = line.str();
+    // the source line when the lexer kept it, the columns of the tokens refer to it;
+    // a newline or eof token is on the next line, the tokens of the statement are printed
+    String source;
+    bool   complete = false;
+    Token const& tok = error.received_token;
+    bool   at_end   = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+
+    if (!at_end && lexer != nullptr && lexer->source_line(tok.line(), source, complete) && complete) {
+        current_line = source;
+    } else {
+        StringStream line;
+        unlex.format(line, error.line);
+        current_line = line.str();
+    }
 
     codeline() << current_line;
 
@@ -153,7 +164,7 @@ void ParsingErrorPrinter::print(ParsingError const& error) {
 
         String expected = join("|", toks);
 
-        out << "Expected: " << expected << " token but got " << to_human_name(error.received_token);
+        out << "Expected: " << expected << " token but got " << to_human_name(error.received_token.type());
     } else {
         out << error.message;
     }

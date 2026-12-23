@@ -188,7 +188,16 @@ class Token {
     String const& source() const { return _source; }
 
     // number of characters the token takes in the source
-    std::size_t text_size() const { return _source.empty() ? _identifier.size() : _source.size(); }
+    std::size_t text_size() const {
+        if (!_source.empty()) {
+            return _source.size();
+        }
+        // single character tokens ( ) [ ] ... have no text
+        if (_identifier.empty() && _type > 0) {
+            return 1;
+        }
+        return _identifier.size();
+    }
 
     float64 as_float() const { return std::stod(_identifier.c_str()); }
 
