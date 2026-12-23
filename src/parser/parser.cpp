@@ -342,7 +342,8 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
         stmt = parent->new_object<FunctionDef>();
     } else {
         next_token();  // eat async
-        stmt = parent->new_object<AsyncFunctionDef>();
+        stmt        = parent->new_object<AsyncFunctionDef>();
+        stmt->async = true;
     }
 
     // popped even when a SyntaxError is thrown
@@ -548,11 +549,11 @@ void Parser::expect_comment_or_newline(StmtNode* stmt, int depth, CodeLocation c
     expect_newline(stmt, loc);
 }
 
-StmtNode* Parser::parse_for(Node* parent, int depth) {
+StmtNode* Parser::parse_for(Node* parent, int depth, bool is_async) {
     TRACE_START();
 
     For* stmt = nullptr;
-    if (!async()) {
+    if (!is_async) {
         stmt = parent->new_object<For>();
     } else {
         stmt        = parent->new_object<AsyncFor>();
@@ -1312,11 +1313,11 @@ void Parser::parse_withitem(Node* parent, Array<WithItem>& out, int depth) {
     }
 }
 
-StmtNode* Parser::parse_with(Node* parent, int depth) {
+StmtNode* Parser::parse_with(Node* parent, int depth, bool is_async) {
     TRACE_START();
 
     With* stmt = nullptr;
-    if (!async()) {
+    if (!is_async) {
         stmt = parent->new_object<With>();
     } else {
         stmt        = parent->new_object<AsyncWith>();
@@ -2106,6 +2107,12 @@ void Parser::parse_comprehension(Node* parent, Array<Comprehension>& out, char k
     PopGuard _(parsing_context, ParsingContext::Comprehension);
 
     while (token().type() != kind) {
+        // [x async for x in aiter()]
+        bool is_async = false;
+        if (token().type() == tok_async) {
+            next_token();
+            is_async = true;
+        }
         expect_token(tok_for, true, parent, LOC);
         Comprehension cmp;
 
@@ -2120,7 +2127,7 @@ void Parser::parse_comprehension(Node* parent, Array<Comprehension>& out, char k
             cmp.ifs.push_back(parse_expression(parent, depth + 1));
         }
 
-        cmp.is_async = async();
+        cmp.is_async = is_async;
         out.push_back(cmp);
     }
 }
@@ -2278,7 +2285,8 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
 
     //
     ExprNode* expr = nullptr;
-    if (parser->token().type() == tok_for) {
+    // `for` or `async for`
+    if (parser->token().type() == tok_for || parser->token().type() == tok_async) {
         // This is generator comprehension
         if (dictionary) {
             expr = parse_dictcomprehension(parser, parent, child, value, kind, depth);
@@ -2496,7 +2504,7 @@ Token Parser::parse_call_args(Node*             expr,
 
             // f(x for x in y): a generator as only argument does not need parenthesis
             // parse_comprehension eats the closing parenthesis
-            if (token().type() == tok_for && args.empty()) {
+            if ((token().type() == tok_for || token().type() == tok_async) && args.empty()) {
                 auto last = token();
                 args.push_back(lython::parse_comprehension<GeneratorExp>(this, expr, arg, ')', depth + 1));
                 return last;
@@ -2864,7 +2872,19 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
     // def <name>(...
     case tok_def: return parse_function_def(parent, false, depth + 1);
     // async def <name>(...
-    case tok_async: return parse_function_def(parent, true, depth + 1);
+    // async def, async for, async with
+    case tok_async: {
+        int8 next = peek_token().type();
+        if (next == tok_for) {
+            next_token();
+            return parse_for(parent, depth + 1, true);
+        }
+        if (next == tok_with) {
+            next_token();
+            return parse_with(parent, depth + 1, true);
+        }
+        return parse_function_def(parent, true, depth + 1);
+    }
     case tok_if: return parse_if_alt(parent, depth + 1);
     case tok_class: return parse_class_def(parent, depth + 1);
     case tok_with: return parse_with(parent, depth + 1);

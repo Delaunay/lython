@@ -225,6 +225,42 @@ TEST_CASE("Parser_ErrorUnderline_Utf8") {
     REQUIRE(caret_under("x = (\"\xc3\xa9\xc3\xa9\xe2\x82\xac\", 1 2)\n") == "2");
 }
 
+// async def / async for / async with / async comprehensions
+TEST_CASE("Parser_Async") {
+    String code = "async def f():\n"
+                  "    await g()\n"
+                  "    for i in x:\n"
+                  "        pass\n"
+                  "    async for i in x:\n"
+                  "        pass\n"
+                  "    with c:\n"
+                  "        pass\n"
+                  "    async with c as d:\n"
+                  "        pass\n"
+                  "    return [i async for i in y if i], {i: 1 async for i in y}, (i async for i in y)\n"
+                  "\n"
+                  "\n"
+                  "def h():\n"
+                  "    return [i for i in y]\n";
+
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module       mod;
+    parser.parse_to_module(&mod);
+    REQUIRE(!parser.has_errors());
+    REQUIRE(strip(str(&mod)) == strip(code));
+
+    FunctionDef* f = cast<FunctionDef>(mod.body[0]);
+    REQUIRE(f != nullptr);
+    REQUIRE(f->async);
+    REQUIRE(!cast<For>(f->body[1])->async);
+    REQUIRE(cast<For>(f->body[2])->async);
+    REQUIRE(!cast<With>(f->body[3])->async);
+    REQUIRE(cast<With>(f->body[4])->async);
+    REQUIRE(!cast<FunctionDef>(mod.body[1])->async);
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

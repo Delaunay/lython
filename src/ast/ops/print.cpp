@@ -253,7 +253,7 @@ ReturnType Printer::assertstmt(Assert const* self, int depth, std::ostream& out,
 }
 
 ReturnType Printer::with(With const* self, int depth, std::ostream& out, int level) {
-    out << "with ";
+    out << (self->async ? "async with " : "with ");
 
     int i = 0;
     for (auto const& item: self->items) {
@@ -819,7 +819,7 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
         out << indent(level);
     }
 
-    out << "def " << self->name << "(";
+    out << (self->async ? "async def " : "def ") << self->name << "(";
     arguments(self->args, depth, out, level);
     out << ")";
 
@@ -863,7 +863,7 @@ ReturnType Printer::inlinestmt(Inline const* self, int depth, std::ostream& out,
 }
 
 ReturnType Printer::forstmt(For const* self, int depth, std::ostream& out, int level) {
-    out << "for ";
+    out << (self->async ? "async for " : "for ");
     exec(self->target, depth, out, -1);
     out << " in ";
     exec(self->iter, depth, out, -1);
@@ -1384,7 +1384,7 @@ void print_op(std::ostream& out, UnaryOperator op) {
 }
 
 void comprehension(Printer& p, Comprehension const& self, int depth, std::ostream& out, int level) {
-    out << " for ";
+    out << (self.is_async ? " async for " : " for ");
     p.exec(self.target, depth, out, level);
     out << " in ";
     p.exec(self.iter, depth, out, level);

@@ -132,12 +132,12 @@ class Parser {
     // Statement_1
     StmtNode* parse_function_def(Node* parent, bool async, int depth);
     StmtNode* parse_class_def(Node* parent, int depth);
-    StmtNode* parse_for(Node* parent, int depth);
+    StmtNode* parse_for(Node* parent, int depth, bool is_async = false);
     StmtNode* parse_while(Node* parent, int depth);
     StmtNode* parse_if(Node* parent, int depth);
     StmtNode* parse_if_alt(Node* parent, int depth);
     StmtNode* parse_match(Node* parent, int depth);
-    StmtNode* parse_with(Node* parent, int depth);
+    StmtNode* parse_with(Node* parent, int depth, bool is_async = false);
     StmtNode* parse_raise(Node* parent, int depth);
     StmtNode* parse_try(Node* parent, int depth);
     StmtNode* parse_assert(Node* parent, int depth);
