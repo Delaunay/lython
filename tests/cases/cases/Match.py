@@ -124,7 +124,7 @@ def f(p: Point, items: list[i32], t: tuple[i32, str], d: dict[str, f64]) -> f64:
             u: i32 = first
             w: list[i32] = rest
     match t:
-        case [n, m]:
+        case (n, m):
             k: str = m
     match d:
         case {"k": val, **others}:

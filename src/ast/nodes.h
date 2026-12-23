@@ -388,6 +388,9 @@ struct MatchSingleton: public Pattern {
 struct MatchSequence: public Pattern {
     Array<Pattern*> patterns;
 
+    // as written: `[a, b]`, `(a, b)` or `a, b` (case a, b:)
+    char open = '[';
+
     MatchSequence(): Pattern(NodeKind::MatchSequence) {}
 };
 

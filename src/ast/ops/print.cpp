@@ -432,7 +432,17 @@ Printer::matchsingleton(MatchSingleton const* self, int depth, std::ostream& out
 ReturnType
 Printer::matchsequence(MatchSequence const* self, int depth, std::ostream& out, int level) {
     auto result = join(", ", self->patterns);
-    out << "[" << result << "]";
+
+    // (a,) and `case a,:` need the trailing comma to stay a sequence
+    if (self->patterns.size() == 1 && self->open != '[') {
+        result += ",";
+    }
+
+    switch (self->open) {
+    case '(': out << "(" << result << ")"; break;
+    case '\0': out << result; break;
+    default: out << "[" << result << "]"; break;
+    }
     return false;
 }
 

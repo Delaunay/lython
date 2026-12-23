@@ -270,6 +270,18 @@ TEST_CASE("Parser_BlankLines_After_Class") {
     REQUIRE(strip(parse_it(code)) == expected);
 }
 
+// Sequence patterns are printed with the brackets they were written with
+TEST_CASE("Parser_MatchSequence_Brackets") {
+    String code = "match x:\n"
+                  "    case [a, b]:\n        pass\n"
+                  "    case (a, b):\n        pass\n"
+                  "    case a, *b:\n        pass\n"
+                  "    case (a,):\n        pass\n"
+                  "    case ():\n        pass\n"
+                  "    case [(a, b), [c]]:\n        pass";
+    REQUIRE(strip(parse_it(code)) == code);
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

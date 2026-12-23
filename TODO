@@ -7,7 +7,6 @@ Lexer / Parser
 
 Printer
 -------
-* [ ] Sequence patterns are always printed with brackets: `case (a, b):` is printed `case [a, b]:`
 
 Sema
 ----

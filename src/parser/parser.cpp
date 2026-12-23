@@ -783,7 +783,8 @@ Pattern* Parser::parse_match_group_or_sequence(Node* parent, int depth) {
 
     // () empty sequence
     if (token().type() == ')') {
-        auto pat = parent->new_object<MatchSequence>();
+        auto pat  = parent->new_object<MatchSequence>();
+        pat->open = '(';
         start_code_loc(pat, start);
         end_code_loc(pat, token());
         next_token();
@@ -798,7 +799,8 @@ Pattern* Parser::parse_match_group_or_sequence(Node* parent, int depth) {
         return first;
     }
 
-    auto pat = parent->new_object<MatchSequence>();
+    auto pat  = parent->new_object<MatchSequence>();
+    pat->open = '(';
     start_code_loc(pat, start);
     pat->patterns.push_back(first);
 
@@ -1217,7 +1219,8 @@ Pattern* Parser::parse_case_patterns(Node* parent, int depth) {
     }
 
     // case a, *b:
-    auto seq = parent->new_object<MatchSequence>();
+    auto seq  = parent->new_object<MatchSequence>();
+    seq->open = '\0';
     start_code_loc(seq, start);
     seq->patterns.push_back(first);
 

@@ -688,6 +688,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
     }
     virtual PatRet matchsequence(MatchSequence_t* n, int depth, Args... args) {
         MatchSequence_st cpy = new_from(n, depth, args...);
+        cpy->open            = n->open;
         KW_COPY(cpy->patterns, n->patterns);
         return cpy;
     }
