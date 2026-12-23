@@ -36,8 +36,8 @@ as well as the container and their methods.
       after unresolved names (the case data encodes this, decide if it should be suppressed)
 * [ ] Inheritance: the first base wins for every attribute (no real MRO), the self argument of an
       inherited method stays typed as the base class
-* [ ] Function types cannot be written in annotations (no `Callable[[i32], i32]`): decorators are
-      only checked for their number of arguments; the decorated name keeps the function type
+* [ ] Decorated functions keep their own type (not the type the decorator returns);
+      `Callable[..., R]` is not checked; keyword calls through a Callable are not checked
 * [ ] Returns of different types are an error for unannotated functions (no union types);
       the termination analysis does not know NoReturn functions (sys.exit) or exhaustive matches
 * [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array

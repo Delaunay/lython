@@ -156,3 +156,30 @@ class C:
 
 # >> error:: TypeError: two() takes 2 positional arguments but 1 was given
 # >> error:: TypeError: two() takes 2 positional arguments but 1 was given
+
+
+# > 
+# >> code
+def twice(f: Callable[[i32], i32], x: i32) -> i32:
+    a: i32 = f(f(x))
+    b = f("s")
+    return a
+def inc(x: i32) -> i32:
+    return x + 1
+def name(x: str) -> str:
+    return x
+def deco(f: Callable[[i32], i32]) -> Callable[[i32], i32]:
+    return f
+@deco
+def ok(x: i32) -> i32:
+    return x
+@deco
+def wrong(x: str) -> str:
+    return x
+y: i32 = twice(inc, 1)
+z = twice(name, 1)
+# <<
+
+# >> error:: TypeError: expression `f("s")` of type `(str) -> i32` is not compatible with expression `f` of type `(i32) -> i32`
+# >> error:: TypeError: decorator deco expects `(i32) -> i32`, got `(str) -> str`
+# >> error:: TypeError: expression `twice(name, 1)` of type `((str) -> str, i32) -> i32` is not compatible with expression `twice` of type `((i32) -> i32, i32) -> i32`

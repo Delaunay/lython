@@ -113,6 +113,7 @@ enum class GenericKind
     Dict,
     Set,
     Tuple,
+    Callable,
 };
 
 static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
@@ -138,6 +139,9 @@ static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
     }
     if (id == "tuple" || id == "Tuple") {
         return GenericKind::Tuple;
+    }
+    if (id == "Callable") {
+        return GenericKind::Callable;
     }
     return GenericKind::None;
 }
@@ -205,6 +209,20 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         for (int i = 0; i < params.size(); i++) {
             type->types.push_back(param(i));
         }
+        return type;
+    }
+    case GenericKind::Callable: {
+        // Callable[[A, B], R]; Callable[..., R] has unknown arguments, it is not checked
+        ListExpr* args = params.size() == 2 ? cast<ListExpr>(params[0]) : nullptr;
+        if (args == nullptr) {
+            return nullptr;
+        }
+        Arrow* type = annotation->new_object<Arrow>();
+        for (ExprNode* arg: args->elts) {
+            TypeExpr* arg_t = resolve_type(arg, depth + 1);
+            type->args.push_back(is_type(arg_t, depth + 1, LOC) ? arg_t : nullptr);
+        }
+        type->returns = param(1);
         return type;
     }
     default: break;
@@ -1126,12 +1144,16 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         if (exp_arrow->args.size() != act_arrow->args.size()) {
             return false;
         }
+        // unknown types (unannotated arguments) are not checked
+        auto check = [&](TypeExpr* e, TypeExpr* a) {
+            return e == nullptr || a == nullptr || compatible(e, a, depth + 1);
+        };
         for (std::size_t i = 0; i < exp_arrow->args.size(); i++) {
-            if (!compatible(exp_arrow->args[i], act_arrow->args[i], depth + 1)) {
+            if (!check(exp_arrow->args[i], act_arrow->args[i])) {
                 return false;
             }
         }
-        return compatible(exp_arrow->returns, act_arrow->returns, depth + 1);
+        return check(exp_arrow->returns, act_arrow->returns);
     }
     return false;
 }
@@ -1595,6 +1617,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         if (entry) {
             if (FunctionDef* def = cast<FunctionDef>(entry->value)){
                 is_call_valid = reorder_arguments(n, def);
+            } else if (type != nullptr && type->kind == NodeKind::Arrow && n->keywords.empty()) {
+                // a variable or an argument holding a function (Callable[[i32], i32]):
+                // the arguments are positional
+                is_call_valid = true;
             }
         }
     }
