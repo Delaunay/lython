@@ -252,6 +252,11 @@ struct VM {
 
     // lookup an attribute on the class hierarchy (no binding)
     TValue* lookup(Class* cls, String* name);
+    bool    user_special(TValue v, String* name, TValue& method);
+
+    // object whose user overrides are ignored while its builtin dunder runs
+    // (super().__getitem__(i) from an overridden __getitem__)
+    GCObject* builtin_dunder_of = nullptr;
     // lookup a special method on the type of `v`, bound to `v`
     bool special(TValue v, String* name, TValue& method);
 

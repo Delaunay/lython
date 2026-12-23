@@ -105,7 +105,9 @@ Register VM (src/rvm)
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
 * [ ] dict views: changing the dict size while iterating is not detected, no reversed(view), no view.mapping
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
-* [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values
+* [ ] Subclassing builtin types: list, dict, set, tuple and int work (the builtin value carries the
+      user class); str, bytes, float and complex subclasses still return plain builtin values
+      (strings are interned and compared by identity); comparison dunders are not overridable
 * [ ] No metaclasses, no __slots__; __init_subclass__ does not receive the class keywords
 * [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__

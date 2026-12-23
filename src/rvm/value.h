@@ -140,6 +140,11 @@ struct GCObject {
     bool      marked = false;
     GCObject* gcnext = nullptr;
 
+    // instances of a user subclass of a builtin type (class Stack(list)): the builtin
+    // value with the user class and its attributes (self.x = ...)
+    struct Class* subclass       = nullptr;
+    struct Dict*  subclass_attrs = nullptr;
+
     GCObject(ObjType k): kind(k) {}
     virtual ~GCObject() = default;
 };

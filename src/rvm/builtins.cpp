@@ -3060,6 +3060,97 @@ METHOD(dict_setdefault) {
     return p.get(1);
 }
 
+// The dunders of the builtin containers, for the subclasses: super().__getitem__(i)
+struct BuiltinDunder {
+    VM&       vm;
+    GCObject* saved;
+    BuiltinDunder(VM& vm, TValue self): vm(vm), saved(vm.builtin_dunder_of) {
+        vm.builtin_dunder_of = self.is_obj() ? self.o : nullptr;
+    }
+    ~BuiltinDunder() { vm.builtin_dunder_of = saved; }
+};
+
+METHOD(builtin_getitem) {
+    Params        p(vm, bound, args, "__getitem__");
+    p.count(1, 1);
+    BuiltinDunder _(vm, p.self);
+    return vm.getitem(p.self, p[0]);
+}
+METHOD(builtin_setitem) {
+    Params        p(vm, bound, args, "__setitem__");
+    p.count(2, 2);
+    BuiltinDunder _(vm, p.self);
+    vm.setitem(p.self, p[0], p[1]);
+    return TValue::none();
+}
+METHOD(builtin_delitem) {
+    Params        p(vm, bound, args, "__delitem__");
+    p.count(1, 1);
+    BuiltinDunder _(vm, p.self);
+    vm.delitem(p.self, p[0]);
+    return TValue::none();
+}
+METHOD(builtin_len) {
+    Params        p(vm, bound, args, "__len__");
+    BuiltinDunder _(vm, p.self);
+    return TValue::integer(vm.len(p.self));
+}
+METHOD(builtin_contains) {
+    Params        p(vm, bound, args, "__contains__");
+    p.count(1, 1);
+    BuiltinDunder _(vm, p.self);
+    return TValue::boolean(vm.contains(p.self, p[0]));
+}
+METHOD(builtin_iter) {
+    Params        p(vm, bound, args, "__iter__");
+    BuiltinDunder _(vm, p.self);
+    return vm.iter(p.self);
+}
+METHOD(builtin_repr) {
+    Params        p(vm, bound, args, "__repr__");
+    BuiltinDunder _(vm, p.self);
+    return vm.str(vm.repr(p.self));
+}
+
+// __init__ of the mutable containers, for the subclasses: super().__init__(values)
+METHOD(dict_init) {
+    Params p(vm, bound, args, "__init__");
+    Dict*  d = dict_self(vm, p);
+    d->table = HashTable();
+    if (p.size() > 0) {
+        dict_update(vm, d, p[0]);
+    }
+    for (int i = 0; i < args.nkw; i++) {
+        d->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+    }
+    return TValue::none();
+}
+
+METHOD(list_init) {
+    Params p(vm, bound, args, "__init__");
+    p.count(0, 1);
+    if (!p.self.is<List>()) {
+        vm.raise(vm.b.TypeError, "descriptor '__init__' requires a 'list' object");
+    }
+    p.self.as<List>()->items = p.size() > 0 ? vm.to_vector(p[0]) : std::vector<TValue>();
+    return TValue::none();
+}
+
+METHOD(set_init) {
+    Params p(vm, bound, args, "__init__");
+    p.count(0, 1);
+    if (!p.self.is<Set>()) {
+        vm.raise(vm.b.TypeError, "descriptor '__init__' requires a 'set' object");
+    }
+    p.self.as<Set>()->table = HashTable();
+    if (p.size() > 0) {
+        for (TValue const& v: vm.to_vector(p[0])) {
+            p.self.as<Set>()->table.set(v, TValue::none());
+        }
+    }
+    return TValue::none();
+}
+
 METHOD(dict_update) {
     Params p(vm, bound, args, "update");
     Dict*  d = dict_self(vm, p);
@@ -3753,6 +3844,22 @@ void VM::init_builtins() {
     def(b.dict, "popitem", dict_popitem);
     def(b.dict, "setdefault", dict_setdefault);
     def(b.dict, "update", dict_update);
+    def(b.dict, "__init__", dict_init);
+    for (Class* container: {b.list, b.dict, b.set, b.tuple}) {
+        def(container, "__len__", builtin_len);
+        def(container, "__contains__", builtin_contains);
+        def(container, "__iter__", builtin_iter);
+        def(container, "__repr__", builtin_repr);
+        if (container != b.set) {
+            def(container, "__getitem__", builtin_getitem);
+        }
+        if (container == b.list || container == b.dict) {
+            def(container, "__setitem__", builtin_setitem);
+            def(container, "__delitem__", builtin_delitem);
+        }
+    }
+    def(b.list, "__init__", list_init);
+    def(b.set, "__init__", set_init);
     def(b.dict, "copy", dict_copy);
     def(b.dict, "clear", dict_clear);
     {

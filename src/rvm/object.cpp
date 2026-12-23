@@ -237,6 +237,9 @@ static std::string address(void const* ptr) {
 // =============================================================================
 
 Class* VM::class_of(TValue v) {
+    if (v.type == VType::Obj && v.o->subclass != nullptr) {
+        return v.o->subclass;
+    }
     switch (v.type) {
     case VType::Undef:
     case VType::None: return b.none;
@@ -697,6 +700,10 @@ std::string VM::repr(TValue v) {
     if (is_not_implemented(v)) {
         return "NotImplemented";
     }
+    TValue user;
+    if (user_special(v, names.__repr__, user)) {
+        return to_str(call(user, {}));
+    }
     switch (v.type) {
     case VType::Undef: return "<unbound>";
     case VType::None: return "None";
@@ -848,6 +855,10 @@ std::string VM::repr(TValue v) {
 std::string VM::to_str(TValue v) {
     if (v.is<String>()) {
         return v.as<String>()->data;
+    }
+    TValue user;
+    if (user_special(v, names.__str__, user) || user_special(v, names.__repr__, user)) {
+        return to_str(call(user, {}));
     }
     if (v.is<Instance>()) {
         TValue method;
@@ -1331,6 +1342,10 @@ TValue VM::compare(OpCode op, TValue a, TValue b_) {
 bool VM::less(TValue a, TValue b_) { return truthy(compare(OpCode::LT, a, b_)); }
 
 bool VM::contains(TValue container, TValue item) {
+    TValue user;
+    if (user_special(container, names.__contains__, user)) {
+        return truthy(call(user, {item}));
+    }
     if (container.is_obj()) {
         switch (container.o->kind) {
         case ObjType::String: {
@@ -1638,6 +1653,24 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args);
 std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);
 
 TValue VM::binop(OpCode op, TValue a, TValue b_) {
+    // operators redefined by a user subclass of a builtin type
+    if ((a.is_obj() && a.o->subclass != nullptr) || (b_.is_obj() && b_.o->subclass != nullptr)) {
+        BinOpInfo const& info = binop_info(op);
+        TValue           method;
+        if (user_special(a, intern(info.dunder), method)) {
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
+        }
+        if (user_special(b_, intern(info.rdunder), method)) {
+            TValue r = call(method, {a});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
+        }
+    }
+
     // numbers
     if (a.is_number() && b_.is_number()) {
         if (a.is_integral() && b_.is_integral()) {
@@ -2256,11 +2289,46 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         }
     }
 
+    // user subclass of a builtin type: its attributes, then the class (user methods first)
+    if (obj.is_obj() && obj.o->subclass != nullptr) {
+        if (Dict* attrs = obj.o->subclass_attrs) {
+            if (TValue* v = attrs->table.find_str(name)) {
+                out = *v;
+                return true;
+            }
+        }
+        if (name == names.__dict__) {
+            if (obj.o->subclass_attrs == nullptr) {
+                obj.o->subclass_attrs = new_dict();
+            }
+            out = TValue::object(obj.o->subclass_attrs);
+            return true;
+        }
+    }
+
     // builtin types: methods are natives defined on the class
     Class* cls = class_of(obj);
     if (TValue* attr = lookup(cls, name)) {
         out = bind(*attr, obj, cls);
         return true;
+    }
+    return false;
+}
+
+// A special method defined by the user classes of a builtin subclass instance
+// (the builtin implementation is used otherwise)
+bool VM::user_special(TValue v, String* name, TValue& method) {
+    if (!v.is_obj() || v.o->subclass == nullptr || v.o == builtin_dunder_of) {
+        return false;
+    }
+    for (Class* c: v.o->subclass->mro) {
+        if (c->is_builtin) {
+            return false;
+        }
+        if (TValue* found = c->dict.find_str(name)) {
+            method = bind(*found, v, v.o->subclass);
+            return true;
+        }
     }
     return false;
 }
@@ -2322,6 +2390,14 @@ void VM::setattr(TValue obj, String* name, TValue value) {
         case ObjType::Class: obj.as<Class>()->dict.set(TValue::object(name), value); return;
         case ObjType::Module: obj.as<Module>()->globals->table.set(TValue::object(name), value); return;
         default: break;
+        }
+        // self.x = ... on an instance of a user subclass of a builtin type
+        if (obj.o->subclass != nullptr) {
+            if (obj.o->subclass_attrs == nullptr) {
+                obj.o->subclass_attrs = new_dict();
+            }
+            obj.o->subclass_attrs->table.set(TValue::object(name), value);
+            return;
         }
     }
     raise(b.AttributeError,
@@ -2439,6 +2515,15 @@ static std::vector<TValue> slice_items(VM& vm, std::vector<TValue> const& items,
 }
 
 TValue VM::getitem(TValue obj, TValue key) {
+    TValue user;
+    if (user_special(obj, names.__getitem__, user)) {
+        return call(user, {key});
+    }
+    // dict subclasses: __missing__(key) for the missing keys
+    if (obj.is<Dict>() && obj.o->subclass != nullptr && obj.as<Dict>()->table.find(key) == nullptr &&
+        user_special(obj, intern("__missing__"), user)) {
+        return call(user, {key});
+    }
     if (obj.is_obj()) {
         switch (obj.o->kind) {
         case ObjType::List: {
@@ -2536,6 +2621,11 @@ TValue VM::getitem(TValue obj, TValue key) {
 }
 
 void VM::setitem(TValue obj, TValue key, TValue value) {
+    TValue user;
+    if (user_special(obj, names.__setitem__, user)) {
+        call(user, {key, value});
+        return;
+    }
     if (obj.is_obj()) {
         switch (obj.o->kind) {
         case ObjType::List: {
@@ -2585,6 +2675,11 @@ void VM::setitem(TValue obj, TValue key, TValue value) {
 }
 
 void VM::delitem(TValue obj, TValue key) {
+    TValue user;
+    if (user_special(obj, names.__delitem__, user)) {
+        call(user, {key});
+        return;
+    }
     if (obj.is_obj()) {
         switch (obj.o->kind) {
         case ObjType::List: {
@@ -2623,6 +2718,10 @@ void VM::delitem(TValue obj, TValue key) {
 }
 
 int64_t VM::len(TValue v) {
+    TValue user;
+    if (user_special(v, names.__len__, user)) {
+        return call(user, {}).as_int();
+    }
     if (v.is_obj()) {
         switch (v.o->kind) {
         case ObjType::String: return v.as<String>()->length;
@@ -2651,6 +2750,10 @@ int64_t VM::len(TValue v) {
 // =============================================================================
 
 TValue VM::iter(TValue v) {
+    TValue user;
+    if (user_special(v, names.__iter__, user)) {
+        return call(user, {});
+    }
     if (v.is_obj()) {
         switch (v.o->kind) {
         case ObjType::List:

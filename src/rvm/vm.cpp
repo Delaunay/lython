@@ -493,12 +493,50 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
 
             // builtin types (int, str, list...) have a native constructor
             for (Class* c: cls->mro) {
-                if (c->ctor != nullptr) {
+                if (c->ctor == nullptr) {
+                    continue;
+                }
+                bool subclass = c != cls && (c == b.list || c == b.dict || c == b.set || c == b.tuple ||
+                                             c == b.integer);
+                if (!subclass) {
                     NoGC guard(*this);
                     result = c->ctor(*this, fn, args);
                     done   = true;
                     return nullptr;
                 }
+
+                // class Stack(list): the builtin value carries the user class; a user __init__
+                // receives the arguments (the mutable containers start empty, like list.__new__)
+                TValue* init      = lookup(cls, names.__init__);
+                bool    user_init = init != nullptr && init->is<Closure>();
+                bool    mutable_  = c == b.list || c == b.dict || c == b.set;
+                TValue  value;
+                {
+                    NoGC     guard(*this);
+                    CallArgs none;
+                    value = c->ctor(*this, TValue::object(c), user_init && mutable_ ? none : args);
+                    if (value.is_integral()) {
+                        // ints are immediate values: boxed to carry the class
+                        Long* boxed  = alloc<Long>();
+                        boxed->value = BigInt(value.as_int());
+                        value        = TValue::object(boxed);
+                    }
+                    value.o->subclass = cls;
+                }
+                if (!user_init) {
+                    result = value;
+                    done   = true;
+                    return nullptr;
+                }
+                std::vector<TValue> values = prepend(value, args);
+                CallArgs            a      = args;
+                a.pos                      = values.data();
+                a.npos                     = int(values.size());
+                Frame* frame               = prepare_call(*init, a, result, done);
+                if (frame != nullptr) {
+                    frame->ctor_self = value;
+                }
+                return frame;
             }
 
             TValue instance;
@@ -812,7 +850,7 @@ VM::Status VM::run(std::size_t base) {
                     TValue obj = R[get_B(i)];
                     TValue key = R[get_C(i)];
                     // fast path: list[int]
-                    if (obj.is<List>() && key.is_int()) {
+                    if (obj.is<List>() && key.is_int() && obj.o->subclass == nullptr) {
                         auto&   items = obj.as<List>()->items;
                         int64_t idx   = key.i < 0 ? key.i + int64_t(items.size()) : key.i;
                         if (idx >= 0 && idx < int64_t(items.size())) {
@@ -1631,6 +1669,8 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
 }
 
 void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
+    mark_object(obj->subclass, gray);
+    mark_object(obj->subclass_attrs, gray);
     switch (obj->kind) {
     case ObjType::String:
     case ObjType::Range:
