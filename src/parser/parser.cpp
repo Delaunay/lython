@@ -47,7 +47,7 @@ void Parser::start_code_loc(CommonAttributes* target, Token tok) {
     target->lineno     = tok.line();
 }
 void Parser::end_code_loc(CommonAttributes* target, Token tok) {
-    target->col_offset = tok.end_col();
+    target->end_col_offset = tok.end_col();
     target->end_lineno = tok.line();
 }
 
@@ -1727,15 +1727,26 @@ StmtNode* Parser::parse_continue(Node* parent, int depth) {
 }
 
 // Statement_2
+// The target of an assignment was parsed before its statement existed:
+// the statement owns it (errors on the target find their statement) and starts at it
+void Parser::adopt_target(StmtNode* stmt, ExprNode* target) {
+    start_code_loc(stmt, token());
+    if (target != nullptr) {
+        target->move(stmt);
+        if (target->lineno > 0) {
+            stmt->lineno     = target->lineno;
+            stmt->col_offset = target->col_offset;
+        }
+    }
+}
+
 StmtNode* Parser::parse_assign(Node* parent, ExprNode* expr, int depth) {
     TRACE_START();
 
     auto stmt = parent->new_object<Assign>();
     set_context(expr, ExprContext::Store);
     stmt->targets.push_back(expr);
-
-    // FIXME: this is the location of '=' not the start of the full expression
-    start_code_loc(stmt, token());
+    adopt_target(stmt, expr);
     next_token();
 
     stmt->value = parse_expression(stmt, depth + 1, true);
@@ -1760,9 +1771,7 @@ StmtNode* Parser::parse_augassign(Node* parent, ExprNode* expr, int depth) {
     // this is a load-store
     // set_context(expr, ExprContext::Load);
     stmt->target = expr;
-
-    // FIXME: this is the location of the operator not the start of the full expression
-    start_code_loc(stmt, token());
+    adopt_target(stmt, expr);
 
     auto conf = get_operator_config(token());
     stmt->op  = conf.binarykind;
@@ -1779,9 +1788,7 @@ StmtNode* Parser::parse_annassign(Node* parent, ExprNode* expr, int depth) {
     auto stmt = parent->new_object<AnnAssign>();
     set_context(expr, ExprContext::Store);
     stmt->target = expr;
-
-    // FIXME: this is the location of :' not the start of the full expression
-    start_code_loc(stmt, token());
+    adopt_target(stmt, expr);
     next_token();
 
     stmt->annotation = parse_expression(stmt, depth + 1);

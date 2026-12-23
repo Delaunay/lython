@@ -308,6 +308,39 @@ TEST_CASE("Parser_Error_SourceLine") {
     REQUIRE(out.find("but got int") != String::npos);
 }
 
+// Nodes keep where they start and end, assignments own their target and start at it
+TEST_CASE("Parser_Locations") {
+    String       code = "def f(xs):\n    total: i32 = xs + 1\n    total += 1\n    a = b = total\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module       mod;
+    parser.parse_to_module(&mod);
+    REQUIRE(!parser.has_errors());
+
+    FunctionDef* f   = cast<FunctionDef>(mod.body[0]);
+    AnnAssign*   ann = cast<AnnAssign>(f->body[0]);
+    REQUIRE(ann != nullptr);
+    REQUIRE(ann->lineno == 2);
+    REQUIRE(ann->col_offset == 4);
+
+    Name* target = cast<Name>(ann->target);
+    REQUIRE(target->col_offset == 4);
+    REQUIRE(target->end_col_offset.value() == 9);
+    REQUIRE(get_parent_stmt(target) == ann);
+
+    BinOp* value = cast<BinOp>(ann->value.value());
+    REQUIRE(cast<Name>(value->left)->col_offset == 17);
+
+    AugAssign* aug = cast<AugAssign>(f->body[1]);
+    REQUIRE(aug->col_offset == 4);
+    REQUIRE(get_parent_stmt(aug->target) == aug);
+
+    Assign* assign = cast<Assign>(f->body[2]);
+    REQUIRE(assign->col_offset == 4);
+    REQUIRE(get_parent_stmt(assign->targets[0]) == assign);
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

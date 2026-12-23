@@ -113,7 +113,17 @@ void SemaErrorPrinter::print(SemaException const& err) {
         auto         noline_buf = NoNewLine(out);
         std::ostream noline(&noline_buf);
         codeline();
-        if (err.stmt != nullptr) {
+
+        // the source line of the expression when the lexer kept it, its columns refer to it
+        String source;
+        bool   complete = false;
+        int    lineno   = err.expr != nullptr ? err.expr->lineno : -1;
+
+        if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
+            complete) {
+            current_line = source;
+            written      = true;
+        } else if (err.stmt != nullptr) {
             current_line = str(err.stmt);
             written      = true;
         } else {

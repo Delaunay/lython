@@ -239,7 +239,7 @@ ExprNode* Parser::parse_xml(Node* parent, int depth) {
             ExprNode* child = parse_xml(xml, depth + 1);
             xml->children.push_back(child);
             prev_line = child->end_lineno.has_value() ? child->end_lineno.value() : prev_line;
-            prev_end  = child->col_offset;
+            prev_end  = child->end_col_offset.has_value() ? child->end_col_offset.value() : prev_end;
         } else if (token().type() == tok_curly) {
             flush_text();
             next_token();
