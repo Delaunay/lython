@@ -263,7 +263,8 @@ class Lexer: public AbstractLexer {
 
     // what characters are allowed in identifiers
     bool is_identifier(char c) {
-        return ::std::isalnum((unsigned char)c) || c == '_';
+        // EOF is -1: not a utf8 byte
+        return ::std::isalnum((unsigned char)c) || c == '_' || (c != EOF && (unsigned char)c >= 0x80);
     }
 };
 

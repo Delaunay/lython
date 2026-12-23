@@ -336,7 +336,8 @@ Token const& Lexer::next_token() {
 
     // Identifiers
     // -----------
-    if ((isalpha(c) || c == '_')) {
+    // non ASCII characters (utf8 bytes >= 0x80) are accepted in identifiers: `é = 1`
+    if (std::isalpha((unsigned char)c) || c == '_' || (c != EOF && (unsigned char)c >= 0x80)) {
         String identifier;
 
         // FIXME: check that ident can be an identifier

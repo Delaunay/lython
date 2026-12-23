@@ -1,12 +1,10 @@
 
 Lexer / Parser
 --------------
-* [ ] Non ASCII identifiers (`é = 1`) are dropped by the lexer (SyntaxError)
+* [ ] Non ASCII identifiers accept any non ASCII character (python only accepts XID_Start /
+      XID_Continue: `€ = 1` is a SyntaxError there), names are not NFKC normalized
 * [ ] Parsing errors print the line rebuilt by unlex (`x = a + )` is printed `x = a +)`) but
       underline it with the source columns: print the source line instead
-
-Printer
--------
 
 Sema
 ----
