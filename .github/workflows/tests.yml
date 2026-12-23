@@ -106,8 +106,22 @@ jobs:
               --html-details coverage/index.html                \
               --print-summary
 
+      # A run that covered no line failed before producing coverage: nothing is published
+      - name: Check coverage
+        id: coverage
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import xml.etree.ElementTree as ET
+          try:
+              covered = int(ET.parse("coverage/coverage.xml").getroot().attrib.get("lines-covered", 0))
+          except Exception:
+              covered = 0
+          print(f"valid={'true' if covered > 0 else 'false'}")
+          PY
+
       - name: Update coverage history and badge
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' && github.ref == 'refs/heads/master' }}
         working-directory: coverage
         run: |
           python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
@@ -115,7 +129,7 @@ jobs:
           cp ../scripts/evolution.html evolution.html
 
       - name: Upload coverage to Codecov
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' }}
         uses: codecov/codecov-action@v5
         with:
           files: coverage/coverage.xml
@@ -123,7 +137,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: Publish coverage to gh-pages
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' && github.ref == 'refs/heads/master' }}
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}

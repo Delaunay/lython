@@ -15,6 +15,14 @@ report = ET.parse(args.report)
 root = report.getroot()
 newrow = root.attrib
 
+
+def is_failed_run(row):
+    """A run that covered no line failed (build or tests crashed before writing coverage)"""
+    try:
+        return int(float(row.get('lines-covered') or 0)) == 0
+    except ValueError:
+        return True
+
 cols = []
 rows = []
 
@@ -29,10 +37,15 @@ with open(args.csv, encoding='utf-8', newline='') as csvfile:
 
     for row in reader:
         append_unique(cols, row.keys())
-        rows.append(row)
+        # failed runs recorded before they were filtered
+        if not is_failed_run(row):
+            rows.append(row)
 
-
-append_unique(cols, newrow.keys())
+if not is_failed_run(newrow):
+    append_unique(cols, newrow.keys())
+    rows.append(newrow)
+else:
+    print("coverage run failed (no line covered), it is not added to the history")
 
 with open(args.csv, 'w', newline='') as csvfile:
     writer = csv.DictWriter(csvfile, fieldnames=cols)
@@ -41,10 +54,8 @@ with open(args.csv, 'w', newline='') as csvfile:
     for row in rows:
         writer.writerow(row)
 
-    writer.writerow(newrow)
-
-# Generate the badge coverage
-coverage = float(newrow['line-rate'])
+# Generate the badge coverage from the last valid run
+coverage = float(rows[-1]['line-rate']) if rows else 0.0
 
 with open(args.template, encoding='utf-8', newline='') as file:
     template = file.read()
