@@ -38,7 +38,7 @@ def fun() -> i32:
 fun()# <<
 
 
-# >> expected
+# >> result
 45# <<
 
 # > sema: iterate a generator

@@ -15,56 +15,56 @@ a, b = c# <<
 # >> code
 a = 1# <<
 
-# >> expected
+# >> type
 i32# <<
 
 # > 
 # >> code
 a = 1.0# <<
 
-# >> expected
+# >> type
 f64# <<
 
 # > 
 # >> code
 a = "str"# <<
 
-# >> expected
+# >> type
 str# <<
 
 # > 
 # >> code
 a = [1, 2]# <<
 
-# >> expected
+# >> type
 Array[i32]# <<
 
 # > 
 # >> code
 a = [1.0, 2.0]# <<
 
-# >> expected
+# >> type
 Array[f64]# <<
 
 # > 
 # >> code
 a = ["1", "2"]# <<
 
-# >> expected
+# >> type
 Array[str]# <<
 
 # > 
 # >> code
 a = {1, 2}# <<
 
-# >> expected
+# >> type
 Set[i32]# <<
 
 # > 
 # >> code
 a = {1.0, 2.0}# <<
 
-# >> expected
+# >> type
 Set[f64]# <<
 
 # > 
@@ -135,7 +135,7 @@ def fun() -> i32:
 # >> call
 fun()# <<
 
-# >> expected
+# >> result
 i32# <<
 
 
@@ -149,7 +149,7 @@ def fun():
 # >> call
 fun()# <<
 
-# >> expected
+# >> result
 f64# <<
 
 # > sema: tuple unpacking

@@ -16,7 +16,7 @@ def fun(a: i32) -> i32:
 # >> call
 fun(0)# <<
 
-# >> expected
+# >> result
 0# <<
 
 

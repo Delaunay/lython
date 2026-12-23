@@ -73,7 +73,7 @@ def fun(a: i32) -> i32:
 fun(-1)# <<
 
 
-# >> expected
+# >> result
 1# <<
 
 

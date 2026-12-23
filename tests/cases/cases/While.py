@@ -25,7 +25,7 @@ def fun(a: i32) -> i32:
 fun(2)# <<
 
 
-# >> expected
+# >> result
 4# <<
 
 
@@ -46,7 +46,7 @@ def fun(a: i32) -> i32:
 fun(10)# <<
 
 
-# >> expected
+# >> result
 10# <<
 
 
@@ -67,7 +67,7 @@ def fun(a: i32) -> i32:
 fun(10)# <<
 
 
-# >> expected
+# >> result
 1# <<
 
 

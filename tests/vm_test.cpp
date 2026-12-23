@@ -305,12 +305,6 @@ TEST_CASE("VM_Cases", "[.]") {
             String code   = section(c, "code");
             String call   = section(c, "call");
             String result = section(c, "result");
-            if (result.empty()) {
-                result = section(c, "results");
-            }
-            if (result.empty()) {
-                result = section(c, "expected");
-            }
             if (code.empty() || call.empty() || result.empty()) {
                 continue;
             }

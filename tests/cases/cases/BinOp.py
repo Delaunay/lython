@@ -39,7 +39,7 @@ def fun(a: i32) -> i32:
 # >> call
 fun(1)# <<<
 
-# >> expected
+# >> result
 2# <<
 
 
@@ -52,7 +52,7 @@ def fun() -> bool:
 # >> call
 fun()# <<
 
-# >> expected
+# >> result
 True# <<
 
 # > case: VM_BoolAnd_False
@@ -64,7 +64,7 @@ def fun() -> bool:
 # >> call
 fun()# <<
 
-# >> expected
+# >> result
 False# <<
 
 

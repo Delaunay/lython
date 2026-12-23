@@ -22,7 +22,7 @@ def fun(a: i32, b: i32 = 2, /, c: i32 = 4, *args, d: i32 = 4, **kwargs) -> i32:
 # >> call
 fun(5, 6, 9, 10, d=7, c=8, e=4)# <<
 
-# >> expected
+# >> result
 (i32, i32, i32, i32) -> i32# <<
 
 # > 
@@ -87,7 +87,7 @@ def fun(a: i32) -> i32:
 fun(1)# <<
 
 
-# >> expected
+# >> result
 1# <<
 
 
@@ -102,7 +102,7 @@ def fun(a: i32) -> i32:
 fun(1)# <<
 
 
-# >> expected
+# >> result
 2# <<
 
 
@@ -120,7 +120,7 @@ def fun(a: i32, b: i32) -> i32:
 fun(10, 0)# <<
 
 
-# >> expected
+# >> result
 11# <<
 
 
@@ -135,6 +135,6 @@ def fun(a: i32) -> i32:
 # >> call
 fun(10)# <<
 
-# >> expected
+# >> result
 10# <<
 

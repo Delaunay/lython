@@ -57,8 +57,6 @@ as well as the container and their methods.
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
       the parser round trip tests reject), SEMA_Match_Details (empty), and the internal nodes
       (Exported, Placeholder, the *Type nodes, XML) that do not come from python source
-* [ ] `expected` in tests/cases/cases means the VM result when the case has a call, the type otherwise:
-      migrate to `result` / `type` sections
 
 Lowering (src/lowering/anf.*)
 -----------------------------

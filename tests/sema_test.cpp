@@ -147,20 +147,14 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
         // `type` is the type of the call if there is one,
         // else the deduced type of the last binding.
-        // `expected` is shared with the VM tests: when the case has a call it holds
-        // the result of the call, otherwise it is the deduced type
-        String expected = case_one(c, "type", "");
-        if (expected.empty() && call.empty()) {
-            expected = case_one(c, "expected", c.expected_type);
-        }
+        // `result` is the value of the call for the VM tests
+        String expected = case_one(c, "type", c.version != 2 ? c.expected_type : String());
 
         // Cases that are executed by the VM have a call that must be valid.
         // Other cases can carry a placeholder call (`fun()` for a function with arguments)
         // which is not meant to typecheck
         bool check_call_type = !call.empty() && !expected.empty();
-        bool vm_case = !call.empty() &&
-                       (case_section(c, "result").size() > 0 ||
-                        case_section(c, "expected").size() > 0);
+        bool vm_case = !call.empty() && case_section(c, "result").size() > 0;
 
         Array<String> expected_errors = case_section(c, "error");
         if (c.version != 2) {

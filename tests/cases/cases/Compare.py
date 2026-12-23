@@ -49,7 +49,7 @@ def fun() -> bool:
 # >> call
 fun()# <<
 
-# >> results
+# >> result
 True# <<
 
 
@@ -62,7 +62,7 @@ def fun() -> bool:
 # >> call
 fun()# <<
 
-# >> results
+# >> result
 False# <<
 
 
@@ -165,7 +165,7 @@ def fun(a: i32, b: i32) -> bool:
 # >> call
 fun(1, 1)# <<
 
-# >> results
+# >> result
 True# <<
 
 
@@ -178,5 +178,5 @@ def fun(a: i32, b: i32) -> bool:
 # >> call
 fun(1, 1)# <<
 
-# >> results
+# >> result
 False# <<
