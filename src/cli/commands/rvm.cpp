@@ -4,7 +4,7 @@
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "logging/logging.h"
-#include "lowering/SSA.h"
+#include "lowering/anf.h"
 #include "parser/parser.h"
 #include "rvm/compiler.h"
 #include "rvm/vm.h"
@@ -56,8 +56,8 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         Parser       parser(lex);
         Module*      mod = parser.parse_module();
 
-        StaticSingleAssignment ssa;
-        Module*                lowered = cast<Module>(ssa.module(mod, 0));
+        ANormalForm anf;
+        Module*                lowered = cast<Module>(anf.module(mod, 0));
         std::cout << str(lowered) << "\n";
         delete lowered;
         delete mod;

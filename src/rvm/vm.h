@@ -4,7 +4,7 @@
 // Register based virtual machine (lua inspired)
 //
 // The VM executes prototypes produced by `rvm::Compiler` from lowered code
-// (see lowering/SSA.h). It is dynamically typed and does not need sema.
+// (see lowering/anf.h). It is dynamically typed and does not need sema.
 //
 //  * 32-bit instructions, register machine (see opcodes.h)
 //  * Each function has a constant table, nested prototypes and upvalue descriptors

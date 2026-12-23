@@ -10,7 +10,7 @@
 #include "sema/sema.h"
 #include "utilities/strings.h"
 #include "logging/logging.h"
-#include "lowering/SSA.h"
+#include "lowering/anf.h"
 
 // Test
 #include "libtest.h"
@@ -177,8 +177,8 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             std::tie(deduced_type, errors) = sema_it(code, "", mod);
 
-            StaticSingleAssignment ssa;
-            Module* ssa_mod = cast<Module>(ssa.module(mod, 0));
+            ANormalForm anf;
+            Module* anf_mod = cast<Module>(anf.module(mod, 0));
 
             REQUIRE(errors == expected_errors);
 

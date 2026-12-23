@@ -1,7 +1,7 @@
 #include "rvm/compiler.h"
 #include "rvm/vm.h"
 
-#include "lowering/SSA.h"
+#include "lowering/anf.h"
 #include "lexer/literals.h"
 
 #include <algorithm>
@@ -16,7 +16,7 @@ static std::string ident(StringRef ref) {
 }
 
 static bool is_temp(std::string const& name) {
-    return name.rfind(StaticSingleAssignment::temp_prefix, 0) == 0;
+    return name.rfind(ANormalForm::temp_prefix, 0) == 0;
 }
 
 // =============================================================================

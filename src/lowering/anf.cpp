@@ -1,0 +1,1924 @@
+
+#include "anf.h"
+
+#include "utilities/strings.h"
+
+namespace lython {
+
+using ANF     = ANormalForm;
+using StmtRet = ANF::StmtRet;
+using ExprRet = ANF::ExprRet;
+using ModRet  = ANF::ModRet;
+using PatRet  = ANF::PatRet;
+
+static String text(StringRef ref) {
+    StringView view = ref;
+    return String(view.data(), view.size());
+}
+
+// Copy the tree as is, used for type level expressions (annotations, bases, ...)
+struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {};
+
+// =============================================================================
+// Node builders
+// =============================================================================
+
+StringRef ANF::new_temp() {
+    StringStream ss;
+    ss << temp_prefix << unique_count;
+    unique_count += 1;
+    return StringRef(ss.str());
+}
+
+Name* ANF::store(StringRef id) {
+    Name* name = new_object<Name>();
+    name->id   = id;
+    name->ctx  = ExprContext::Store;
+    return name;
+}
+
+Name* ANF::load(StringRef id) {
+    Name* name = new_object<Name>();
+    name->id   = id;
+    name->ctx  = ExprContext::Load;
+    return name;
+}
+
+Assign* ANF::make_assign(StringRef id, ExprNode* value) {
+    Assign* assign = new_object<Assign>();
+    assign->targets.push_back(store(id));
+    assign->value = value;
+    return assign;
+}
+
+void ANF::emit_assign(StringRef id, ExprNode* value) { emit(make_assign(id, value)); }
+
+StringRef ANF::assign_temp_id(ExprNode* value) {
+    StringRef id = new_temp();
+    emit_assign(id, value);
+    return id;
+}
+
+ExprNode* ANF::assign_temp(ExprNode* value) { return load(assign_temp_id(value)); }
+
+Call* ANF::make_call(String const& function, Array<ExprNode*> const& args) {
+    Call* call = new_object<Call>();
+    call->func = load(StringRef(function));
+    call->args = args;
+    return call;
+}
+
+Expr* ANF::make_expr(ExprNode* value) {
+    Expr* expr  = new_object<Expr>();
+    expr->value = value;
+    return expr;
+}
+
+If* ANF::make_if(ExprNode* test) {
+    If* branch   = new_object<If>();
+    branch->test = test;
+    return branch;
+}
+
+UnaryOp* ANF::make_not(ExprNode* operand) {
+    UnaryOp* op = new_object<UnaryOp>();
+    op->op      = UnaryOperator::Not;
+    op->operand = operand;
+    return op;
+}
+
+Compare* ANF::make_compare(ExprNode* left, CmpOperator op, ExprNode* right) {
+    Compare* cmp = new_object<Compare>();
+    cmp->left    = left;
+    cmp->ops.push_back(op);
+    cmp->comparators.push_back(right);
+    return cmp;
+}
+
+Constant* ANF::make_const(Value value) {
+    Constant* cst = new_object<Constant>();
+    cst->value    = value;
+    return cst;
+}
+
+Constant* ANF::const_none() { return make_const(make_value<_None>()); }
+Constant* ANF::const_bool(bool value) { return make_const(make_value<bool>(value)); }
+Constant* ANF::const_int(int value) { return make_const(make_value<int32>(int32(value))); }
+Constant* ANF::const_str(String const& value) { return make_const(make_value<String>(value)); }
+
+// =============================================================================
+// Statement helpers
+// =============================================================================
+
+Array<StmtNode*>* ANF::current_body() {
+    if (body_stack.empty()) {
+        return nullptr;
+    }
+    return body_stack.back();
+}
+
+void ANF::emit(StmtNode* stmt) {
+    Array<StmtNode*>* body = current_body();
+    if (body == nullptr) {
+        kwerror(outlog(), "Cannot emit a statement outside of a body");
+        return;
+    }
+    body->push_back(stmt);
+}
+
+void ANF::lower_body_into_current(Array<StmtNode*>& source, int depth) {
+    for (StmtNode* stmt: source) {
+        StmtNode* lowered = exec(stmt, depth);
+        if (lowered != nullptr) {
+            emit(lowered);
+        }
+    }
+}
+
+void ANF::lower_body(Array<StmtNode*>& dest, Array<StmtNode*>& source, int depth) {
+    with_body(dest, [&]() { lower_body_into_current(source, depth); });
+}
+
+// =============================================================================
+// Expression helpers
+// =============================================================================
+
+bool ANF::is_atom(ExprNode* expr) const {
+    if (expr == nullptr) {
+        return true;
+    }
+    return expr->kind == NodeKind::Name || expr->kind == NodeKind::Constant;
+}
+
+bool ANF::is_temp(ExprNode* expr) const {
+    Name* name = cast<Name>(expr);
+    if (name == nullptr) {
+        return false;
+    }
+    String id = text(name->id);
+    return id.rfind(temp_prefix, 0) == 0;
+}
+
+ExprNode* ANF::simple(ExprNode* expr, int depth) { return exec(expr, depth); }
+
+ExprNode* ANF::atomize(ExprNode* lowered) {
+    if (is_atom(lowered)) {
+        return lowered;
+    }
+    return assign_temp(lowered);
+}
+
+ExprNode* ANF::atom(ExprNode* expr, int depth) { return atomize(simple(expr, depth)); }
+
+ExprNode* ANF::operand(ExprNode* expr, int depth) {
+    if (Starred* star = cast<Starred>(expr)) {
+        Starred* lowered = new_object<Starred>();
+        lowered->ctx     = ExprContext::Load;
+        lowered->value   = atom(star->value, depth);
+        return lowered;
+    }
+    return atom(expr, depth);
+}
+
+ExprNode* ANF::stable(ExprNode* value) {
+    if (value != nullptr && value->kind == NodeKind::Name && !is_temp(value)) {
+        return assign_temp(value);
+    }
+    return value;
+}
+
+ExprNode* ANF::dup(ExprNode* value) {
+    if (Name* name = cast<Name>(value)) {
+        return load(name->id);
+    }
+    // Constants are never modified, they can be shared
+    return value;
+}
+
+// Does `target` store into the variable `id`
+static bool target_stores_to(ExprNode* target, StringRef id) {
+    if (target == nullptr) {
+        return false;
+    }
+    switch (target->kind) {
+    case NodeKind::Name: return cast<Name>(target)->id == id;
+    case NodeKind::Starred: return target_stores_to(cast<Starred>(target)->value, id);
+    case NodeKind::TupleExpr:
+        for (ExprNode* elt: cast<TupleExpr>(target)->elts) {
+            if (target_stores_to(elt, id)) {
+                return true;
+            }
+        }
+        return false;
+    case NodeKind::ListExpr:
+        for (ExprNode* elt: cast<ListExpr>(target)->elts) {
+            if (target_stores_to(elt, id)) {
+                return true;
+            }
+        }
+        return false;
+    default: return false;
+    }
+}
+
+static bool body_stores_to(Array<StmtNode*> const& body, std::size_t from, StringRef id);
+
+// Does the lowered statement `stmt` store into the variable `id`
+// Note: calls can still modify global and nonlocal variables
+static bool stmt_stores_to(StmtNode* stmt, StringRef id) {
+    switch (stmt->kind) {
+    case NodeKind::Assign:
+        for (ExprNode* target: cast<Assign>(stmt)->targets) {
+            if (target_stores_to(target, id)) {
+                return true;
+            }
+        }
+        return false;
+    case NodeKind::AugAssign: return target_stores_to(cast<AugAssign>(stmt)->target, id);
+    case NodeKind::AnnAssign: return target_stores_to(cast<AnnAssign>(stmt)->target, id);
+    case NodeKind::Delete:
+        for (ExprNode* target: cast<Delete>(stmt)->targets) {
+            if (target_stores_to(target, id)) {
+                return true;
+            }
+        }
+        return false;
+    case NodeKind::FunctionDef: return cast<FunctionDef>(stmt)->name == id;
+    case NodeKind::ClassDef: return cast<ClassDef>(stmt)->name == id;
+    case NodeKind::For: {
+        For* loop = cast<For>(stmt);
+        return target_stores_to(loop->target, id) || body_stores_to(loop->body, 0, id) ||
+               body_stores_to(loop->orelse, 0, id);
+    }
+    case NodeKind::While: {
+        While* loop = cast<While>(stmt);
+        return body_stores_to(loop->body, 0, id) || body_stores_to(loop->orelse, 0, id);
+    }
+    case NodeKind::If: {
+        If* branch = cast<If>(stmt);
+        if (body_stores_to(branch->body, 0, id) || body_stores_to(branch->orelse, 0, id)) {
+            return true;
+        }
+        for (auto const& body: branch->bodies) {
+            if (body_stores_to(body, 0, id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case NodeKind::With: {
+        With* block = cast<With>(stmt);
+        for (WithItem const& item: block->items) {
+            if (item.optional_vars.has_value() && target_stores_to(item.optional_vars.value(), id)) {
+                return true;
+            }
+        }
+        return body_stores_to(block->body, 0, id);
+    }
+    case NodeKind::Try: {
+        Try* block = cast<Try>(stmt);
+        for (ExceptHandler const& handler: block->handlers) {
+            if ((handler.name.has_value() && handler.name.value() == id) ||
+                body_stores_to(handler.body, 0, id)) {
+                return true;
+            }
+        }
+        return body_stores_to(block->body, 0, id) || body_stores_to(block->orelse, 0, id) ||
+               body_stores_to(block->finalbody, 0, id);
+    }
+    default: return false;
+    }
+}
+
+static bool body_stores_to(Array<StmtNode*> const& body, std::size_t from, StringRef id) {
+    for (std::size_t i = from; i < body.size(); i++) {
+        if (stmt_stores_to(body[i], id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ANF::Pin ANF::pin() {
+    Pin p;
+    p.body = current_body();
+    p.mark = p.body != nullptr ? p.body->size() : 0;
+    return p;
+}
+
+ExprNode* ANF::protect(ExprNode* value, Pin const& p) {
+    Name* name = cast<Name>(value);
+    if (name == nullptr || is_temp(name) || p.body == nullptr) {
+        return value;
+    }
+
+    if (!body_stores_to(*p.body, p.mark, name->id)) {
+        return value;
+    }
+
+    StringRef tmp = new_temp();
+    p.body->insert(p.body->begin() + p.mark, make_assign(tmp, load(name->id)));
+    return load(tmp);
+}
+
+Array<ExprNode*> ANF::operands(Array<ExprNode*> const& exprs, int depth) {
+    Array<ExprNode*> out;
+    Array<Pin>       pins;
+
+    out.reserve(exprs.size());
+    pins.reserve(exprs.size());
+
+    for (ExprNode* expr: exprs) {
+        out.push_back(expr != nullptr ? operand(expr, depth) : nullptr);
+        pins.push_back(pin());
+    }
+
+    // f(a, (a := 2))  =>  LY_0 = a; a = 2; f(LY_0, a)
+    //
+    // `a` must be read before the next operands are evaluated, if they overwrite it
+    // copy it first. Going backward keeps the insertion positions valid
+    for (int i = int(out.size()) - 2; i >= 0; i--) {
+        if (Starred* star = cast<Starred>(out[i])) {
+            star->value = protect(star->value, pins[i]);
+        } else {
+            out[i] = protect(out[i], pins[i]);
+        }
+    }
+
+    return out;
+}
+
+ExprNode* ANF::raw_copy(ExprNode* expr) {
+    if (expr == nullptr) {
+        return nullptr;
+    }
+    PlainCopy copier;
+    copier.parents = parents;
+    return copier.exec(expr, 0);
+}
+
+// =============================================================================
+// Expressions
+// =============================================================================
+
+ExprRet ANF::binop(BinOp_t* n, int depth) {
+    Array<ExprNode*> ops = operands({n->left, n->right}, depth);
+
+    BinOp* binary = new_object<BinOp>();
+    binary->op    = n->op;
+    binary->left  = ops[0];
+    binary->right = ops[1];
+    return binary;
+}
+
+ExprRet ANF::unaryop(UnaryOp_t* n, int depth) {
+    UnaryOp* unary = new_object<UnaryOp>();
+    unary->op      = n->op;
+    unary->operand = atom(n->operand, depth);
+    return unary;
+}
+
+// a and b and c
+//
+//  LY_0 = a
+//  if LY_0:
+//      LY_0 = b
+//      if LY_0:
+//          LY_0 = c
+//
+// a or b
+//
+//  LY_0 = a
+//  if not LY_0:
+//      LY_0 = b
+//
+ExprRet ANF::boolop(BoolOp_t* n, int depth) {
+    if (n->values.empty()) {
+        return const_none();
+    }
+
+    // a and b or c: the inner boolop result is a temporary, reuse it
+    ExprNode* first = simple(n->values[0], depth);
+    StringRef result;
+
+    if (is_temp(first)) {
+        result = cast<Name>(first)->id;
+    } else {
+        result = new_temp();
+        emit_assign(result, first);
+    }
+
+    int pushed = 0;
+    for (int i = 1; i < n->values.size(); i++) {
+        ExprNode* test = load(result);
+        if (n->op == BoolOperator::Or) {
+            test = make_not(test);
+        }
+
+        If* branch = make_if(test);
+        emit(branch);
+
+        body_stack.push_back(&branch->body);
+        pushed += 1;
+
+        emit_assign(result, simple(n->values[i], depth));
+    }
+
+    for (int i = 0; i < pushed; i++) {
+        body_stack.pop_back();
+    }
+
+    return load(result);
+}
+
+// a < b < c
+//
+//  LY_0 = a < b
+//  if LY_0:
+//      LY_0 = b < c
+//
+ExprRet ANF::compare(Compare_t* n, int depth) {
+    if (n->ops.empty()) {
+        return simple(n->left, depth);
+    }
+
+    if (n->ops.size() == 1) {
+        Array<ExprNode*> ops = operands({n->left, n->comparators[0]}, depth);
+        return make_compare(ops[0], n->ops[0], ops[1]);
+    }
+
+    StringRef        result = new_temp();
+    Array<ExprNode*> ops    = operands({n->left, n->comparators[0]}, depth);
+
+    // the middle operand is used twice but must be evaluated once
+    ExprNode* previous     = ops[1];
+    Pin       previous_pin = pin();
+    emit_assign(result, make_compare(ops[0], n->ops[0], dup(previous)));
+
+    int pushed = 0;
+    for (int i = 1; i < n->ops.size(); i++) {
+        If* branch = make_if(load(result));
+        emit(branch);
+        body_stack.push_back(&branch->body);
+        pushed += 1;
+
+        ExprNode* right     = atom(n->comparators[i], depth);
+        Pin       right_pin = pin();
+
+        previous = protect(previous, previous_pin);
+        emit_assign(result, make_compare(previous, n->ops[i], dup(right)));
+
+        previous     = right;
+        previous_pin = right_pin;
+    }
+
+    for (int i = 0; i < pushed; i++) {
+        body_stack.pop_back();
+    }
+
+    return load(result);
+}
+
+// (a := value)  =>  a = value; a
+ExprRet ANF::namedexpr(NamedExpr_t* n, int depth) {
+    Name* target = cast<Name>(n->target);
+    if (target == nullptr) {
+        kwerror(outlog(), "NamedExpr target must be a name");
+        return simple(n->value, depth);
+    }
+
+    emit_assign(target->id, simple(n->value, depth));
+    return load(target->id);
+}
+
+// body if test else orelse
+//
+//  if test:
+//      LY_0 = body
+//  else:
+//      LY_0 = orelse
+//
+ExprRet ANF::ifexp(IfExp_t* n, int depth) {
+    StringRef result = new_temp();
+
+    If* branch = make_if(atom(n->test, depth));
+    emit(branch);
+
+    with_body(branch->body, [&]() { emit_assign(result, simple(n->body, depth)); });
+    with_body(branch->orelse, [&]() { emit_assign(result, simple(n->orelse, depth)); });
+
+    return load(result);
+}
+
+// lambda args: body
+//
+//  def LY_0(args):
+//      return body
+//
+ExprRet ANF::lambda(Lambda_t* n, int depth) {
+    FunctionDef* def = new_object<FunctionDef>();
+    def->name        = new_temp();
+    def->args        = n->args;
+
+    Return* ret = new_object<Return>();
+    ret->value  = n->body;
+    def->body.push_back(ret);
+
+    StmtNode* lowered = exec(def, depth);
+    emit(lowered);
+
+    return load(def->name);
+}
+
+// [elt for target in iter if cond ...]
+//
+//  def LY_0(LY_1):
+//      LY_2 = []
+//      for target in LY_1:
+//          if cond:
+//              LY_2.append(elt)
+//      return LY_2
+//
+//  LY_0(iter(iter))
+//
+// The first iterator is evaluated in the enclosing scope like python does
+ExprNode* ANF::lower_comprehension(
+    NodeKind kind, ExprNode* elt, ExprNode* value, Array<Comprehension>& generators, int depth) {
+
+    if (generators.empty()) {
+        kwerror(outlog(), "Comprehension without generators");
+        return const_none();
+    }
+
+    FunctionDef* def = new_object<FunctionDef>();
+    def->name        = new_temp();
+
+    StringRef iterator = new_temp();
+    StringRef result;
+    if (kind != NodeKind::GeneratorExp) {
+        result = new_temp();
+    }
+
+    Arg arg;
+    arg.arg = iterator;
+    def->args.args.push_back(arg);
+
+    // Accumulator
+    switch (kind) {
+    case NodeKind::ListComp: {
+        ListExpr* init = new_object<ListExpr>();
+        init->ctx      = ExprContext::Load;
+        def->body.push_back(make_assign(result, init));
+        break;
+    }
+    case NodeKind::SetComp: {
+        def->body.push_back(make_assign(result, make_call("set", {})));
+        break;
+    }
+    case NodeKind::DictComp: {
+        def->body.push_back(make_assign(result, new_object<DictExpr>()));
+        break;
+    }
+    default: break;
+    }
+
+    // Loops
+    Array<StmtNode*>* cursor = &def->body;
+
+    for (int i = 0; i < generators.size(); i++) {
+        Comprehension& gen = generators[i];
+
+        For* loop    = new_object<For>();
+        loop->target = gen.target;
+        loop->iter   = i == 0 ? load(iterator) : gen.iter;
+        cursor->push_back(loop);
+        cursor = &loop->body;
+
+        for (ExprNode* cond: gen.ifs) {
+            If* filter = make_if(cond);
+            cursor->push_back(filter);
+            cursor = &filter->body;
+        }
+    }
+
+    // Accumulate
+    switch (kind) {
+    case NodeKind::ListComp:
+    case NodeKind::SetComp: {
+        Attribute* method = new_object<Attribute>();
+        method->value     = load(result);
+        method->attr      = StringRef(kind == NodeKind::ListComp ? "append" : "add");
+        method->ctx       = ExprContext::Load;
+
+        Call* call = new_object<Call>();
+        call->func = method;
+        call->args.push_back(elt);
+        cursor->push_back(make_expr(call));
+        break;
+    }
+    case NodeKind::DictComp: {
+        // key is evaluated before value
+        cursor->push_back(make_expr(make_call("setitem", {load(result), elt, value})));
+        break;
+    }
+    case NodeKind::GeneratorExp: {
+        Yield* yield = new_object<Yield>();
+        yield->value = elt;
+        cursor->push_back(make_expr(yield));
+        break;
+    }
+    default: break;
+    }
+
+    if (kind != NodeKind::GeneratorExp) {
+        Return* ret = new_object<Return>();
+        ret->value  = load(result);
+        def->body.push_back(ret);
+    }
+
+    emit(exec(def, depth));
+
+    Call* call = new_object<Call>();
+    call->func = load(def->name);
+    call->args.push_back(make_call("iter", {generators[0].iter}));
+    return simple(call, depth);
+}
+
+ExprRet ANF::listcomp(ListComp_t* n, int depth) {
+    return lower_comprehension(NodeKind::ListComp, n->elt, nullptr, n->generators, depth);
+}
+
+ExprRet ANF::setcomp(SetComp_t* n, int depth) {
+    return lower_comprehension(NodeKind::SetComp, n->elt, nullptr, n->generators, depth);
+}
+
+ExprRet ANF::dictcomp(DictComp_t* n, int depth) {
+    return lower_comprehension(NodeKind::DictComp, n->key, n->value, n->generators, depth);
+}
+
+ExprRet ANF::generateexpr(GeneratorExp_t* n, int depth) {
+    return lower_comprehension(NodeKind::GeneratorExp, n->elt, nullptr, n->generators, depth);
+}
+
+// fun(a + b, c)  =>  LY_0 = a + b; fun(LY_0, c)
+ExprRet ANF::call(Call_t* n, int depth) {
+    Array<ExprNode*> exprs;
+    exprs.reserve(1 + n->args.size() + n->keywords.size() + n->varargs.size());
+
+    exprs.push_back(n->func);
+    for (ExprNode* arg: n->args) {
+        exprs.push_back(arg);
+    }
+    for (ExprNode* arg: n->varargs) {
+        exprs.push_back(arg);
+    }
+    for (Keyword& kw: n->keywords) {
+        exprs.push_back(kw.value);
+    }
+
+    Array<ExprNode*> ops = operands(exprs, depth);
+
+    Call* new_call = new_object<Call>();
+    new_call->func = ops[0];
+
+    int k = 1;
+    for (int i = 0; i < n->args.size(); i++, k++) {
+        new_call->args.push_back(ops[k]);
+    }
+    for (int i = 0; i < n->varargs.size(); i++, k++) {
+        new_call->varargs.push_back(ops[k]);
+    }
+    for (int i = 0; i < n->keywords.size(); i++, k++) {
+        Keyword kw = n->keywords[i];
+        kw.value   = ops[k];
+        new_call->keywords.push_back(kw);
+    }
+
+    return new_call;
+}
+
+// a.x  =>  getattr(a, "x")
+// Store and Del contexts are handled by assign_to and delete_target
+ExprRet ANF::attribute(Attribute_t* n, int depth) {
+    ExprNode* obj = atom(n->value, depth);
+    return make_call("getattr", {obj, const_str(text(n->attr))});
+}
+
+// a[i]  =>  getitem(a, i)
+ExprRet ANF::subscript(Subscript_t* n, int depth) {
+    return make_call("getitem", operands({n->value, n->slice}, depth));
+}
+
+// a:b:c  =>  slice(a, b, c)
+ExprRet ANF::slice(Slice_t* n, int depth) {
+    ExprNode* lower = n->lower.has_value() ? n->lower.value() : const_none();
+    ExprNode* upper = n->upper.has_value() ? n->upper.value() : const_none();
+    ExprNode* step  = n->step.has_value() ? n->step.value() : const_none();
+
+    return make_call("slice", operands({lower, upper, step}, depth));
+}
+
+ExprRet ANF::starred(Starred_t* n, int depth) { return operand(n, depth); }
+
+ExprRet ANF::listexpr(ListExpr_t* n, int depth) {
+    ListExpr* list = new_object<ListExpr>();
+    list->ctx      = ExprContext::Load;
+    list->elts     = operands(n->elts, depth);
+    return list;
+}
+
+ExprRet ANF::tupleexpr(TupleExpr_t* n, int depth) {
+    TupleExpr* tuple = new_object<TupleExpr>();
+    tuple->ctx       = ExprContext::Load;
+    tuple->elts      = operands(n->elts, depth);
+    return tuple;
+}
+
+ExprRet ANF::setexpr(SetExpr_t* n, int depth) {
+    SetExpr* set = new_object<SetExpr>();
+    set->elts    = operands(n->elts, depth);
+    return set;
+}
+
+ExprRet ANF::dictexpr(DictExpr_t* n, int depth) {
+    // key0, value0, key1, value1, ...
+    Array<ExprNode*> exprs;
+    exprs.reserve(n->keys.size() * 2);
+    for (int i = 0; i < n->keys.size(); i++) {
+        exprs.push_back(n->keys[i]);
+        exprs.push_back(n->values[i]);
+    }
+
+    Array<ExprNode*> ops  = operands(exprs, depth);
+    DictExpr*        dict = new_object<DictExpr>();
+
+    for (int i = 0; i < n->keys.size(); i++) {
+        dict->keys.push_back(ops[2 * i]);
+        dict->values.push_back(ops[2 * i + 1]);
+    }
+    return dict;
+}
+
+ExprRet ANF::await(Await_t* n, int depth) {
+    Await* await = new_object<Await>();
+    await->value = atom(n->value, depth);
+    return await;
+}
+
+ExprRet ANF::yield(Yield_t* n, int depth) {
+    Yield* yield = new_object<Yield>();
+    if (n->value.has_value()) {
+        yield->value = some<ExprNode*>(atom(n->value.value(), depth));
+    }
+    return yield;
+}
+
+ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
+    YieldFrom* yield = new_object<YieldFrom>();
+    yield->value     = atom(n->value, depth);
+    return yield;
+}
+
+// f"{a + b:>{w}}"  =>  LY_0 = a + b; f"{LY_0:>{w}}"
+ExprRet ANF::joinedstr(JoinedStr_t* n, int depth) {
+    JoinedStr* joined = new_object<JoinedStr>();
+    joined->prefix    = n->prefix;
+    joined->quote     = n->quote;
+
+    // f"{x=}": the value is replaced by a temporary, the text `x=` stays a constant
+    // and the `!r` conversion becomes explicit
+    for (ExprNode* value: n->values) {
+        FormattedValue* fmt = cast<FormattedValue>(value);
+
+        if (fmt == nullptr) {
+            joined->values.push_back(simple(value, depth));
+            continue;
+        }
+
+        FormattedValue* lowered = new_object<FormattedValue>();
+        lowered->value          = atom(fmt->value, depth);
+        lowered->conversion     = fmt->conversion;
+        lowered->format_spec    = nullptr;
+
+        if (fmt->format_spec != nullptr) {
+            lowered->format_spec = cast<JoinedStr>(joinedstr(fmt->format_spec, depth));
+        }
+
+        joined->values.push_back(lowered);
+    }
+
+    return joined;
+}
+
+// <div class={a + b}>{c * 2}<span/></div>
+//
+//  LY_0 = a + b
+//  LY_1 = c * 2
+//  <div class={LY_0}>{LY_1}<span/></div>
+//
+// Nested elements are kept nested like nested literals, text is kept as is
+ExprRet ANF::xml(XML_t* n, int depth) {
+    XML* node          = new_object<XML>();
+    node->tag          = n->tag;
+    node->self_closing = n->self_closing;
+
+    // attributes then children, in source order
+    Array<ExprNode*> exprs;
+    for (Keyword& attr: n->attributes) {
+        exprs.push_back(attr.value);
+    }
+
+    Array<ExprNode*> ops = operands(exprs, depth);
+    for (int i = 0; i < n->attributes.size(); i++) {
+        Keyword attr = n->attributes[i];
+        attr.value   = ops[i];
+        node->attributes.push_back(attr);
+    }
+
+    for (ExprNode* child: n->children) {
+        if (child->kind == NodeKind::XML || child->kind == NodeKind::Constant) {
+            node->children.push_back(simple(child, depth));
+        } else {
+            node->children.push_back(atom(child, depth));
+        }
+    }
+
+    return node;
+}
+
+// =============================================================================
+// Assignments
+// =============================================================================
+
+// Store an already lowered value into a target
+void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
+    switch (target->kind) {
+    case NodeKind::Name: {
+        emit_assign(cast<Name>(target)->id, lowered);
+        return;
+    }
+
+    // a.x = v  =>  setattr(a, "x", v)
+    case NodeKind::Attribute: {
+        Attribute* attr  = cast<Attribute>(target);
+        ExprNode*  value = atomize(lowered);
+        ExprNode*  obj   = atom(attr->value, depth);
+        emit(make_expr(make_call("setattr", {obj, const_str(text(attr->attr)), value})));
+        return;
+    }
+
+    // a[i] = v  =>  setitem(a, i, v)
+    case NodeKind::Subscript: {
+        Subscript*       sub   = cast<Subscript>(target);
+        ExprNode*        value = atomize(lowered);
+        Array<ExprNode*> ops   = operands({sub->value, sub->slice}, depth);
+        emit(make_expr(make_call("setitem", {ops[0], ops[1], value})));
+        return;
+    }
+
+    case NodeKind::TupleExpr: {
+        destructure(cast<TupleExpr>(target)->elts, lowered, depth);
+        return;
+    }
+
+    case NodeKind::ListExpr: {
+        destructure(cast<ListExpr>(target)->elts, lowered, depth);
+        return;
+    }
+
+    default: break;
+    }
+
+    kwerror(outlog(), "Unsupported assignment target {}", str(target->kind));
+}
+
+// a, *b, c = value
+//
+//  LY_0 = __builtin_unpack_ex(value, 1, 1)
+//  a = getitem(LY_0, 0)
+//  b = getitem(LY_0, 1)
+//  c = getitem(LY_0, 2)
+//
+void ANF::destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth) {
+    int size = int(targets.size());
+    int star = -1;
+
+    for (int i = 0; i < size; i++) {
+        if (targets[i]->kind == NodeKind::Starred) {
+            star = i;
+        }
+    }
+
+    ExprNode* value = atomize(lowered);
+    Call*     unpack;
+
+    if (star < 0) {
+        unpack = make_call("__builtin_unpack", {value, const_int(size)});
+    } else {
+        unpack = make_call("__builtin_unpack_ex", {value, const_int(star), const_int(size - star - 1)});
+    }
+
+    StringRef tuple = assign_temp_id(unpack);
+
+    for (int i = 0; i < size; i++) {
+        ExprNode* target = targets[i];
+        if (Starred* starred = cast<Starred>(target)) {
+            target = starred->value;
+        }
+        assign_to(target, make_call("getitem", {load(tuple), const_int(i)}), depth);
+    }
+}
+
+static bool is_sequence_literal(ExprNode* expr) {
+    return expr != nullptr && (expr->kind == NodeKind::TupleExpr || expr->kind == NodeKind::ListExpr);
+}
+
+static Array<ExprNode*>& sequence_elements(ExprNode* expr) {
+    if (TupleExpr* tuple = cast<TupleExpr>(expr)) {
+        return tuple->elts;
+    }
+    return cast<ListExpr>(expr)->elts;
+}
+
+static bool has_starred(Array<ExprNode*> const& elts) {
+    for (ExprNode* elt: elts) {
+        if (elt->kind == NodeKind::Starred) {
+            return true;
+        }
+    }
+    return false;
+}
+
+StmtRet ANF::assign(Assign_t* n, int depth) {
+    // a = <simple>
+    if (n->targets.size() == 1 && n->targets[0]->kind == NodeKind::Name) {
+        Assign* assign       = make_assign(cast<Name>(n->targets[0])->id, simple(n->value, depth));
+        assign->type_comment = n->type_comment;
+        return assign;
+    }
+
+    // a, b = b, a
+    //
+    //  LY_0 = b
+    //  LY_1 = a
+    //  a = LY_0
+    //  b = LY_1
+    //
+    if (n->targets.size() == 1 && is_sequence_literal(n->targets[0]) && is_sequence_literal(n->value)) {
+        Array<ExprNode*>& targets = sequence_elements(n->targets[0]);
+        Array<ExprNode*>& values  = sequence_elements(n->value);
+
+        if (targets.size() == values.size() && !has_starred(targets) && !has_starred(values)) {
+            Array<ExprNode*> ops = operands(values, depth);
+
+            // every value must be read before the first store
+            for (ExprNode*& op: ops) {
+                Name* name = cast<Name>(op);
+                if (name != nullptr && target_stores_to(n->targets[0], name->id)) {
+                    op = stable(op);
+                }
+            }
+
+            for (int i = 0; i < targets.size(); i++) {
+                assign_to(targets[i], ops[i], depth);
+            }
+            return nullptr;
+        }
+    }
+
+    // a = b = value
+    // a.x, b[i] = value
+    ExprNode* value = atom(n->value, depth);
+    for (ExprNode* target: n->targets) {
+        assign_to(target, dup(value), depth);
+    }
+    return nullptr;
+}
+
+// a += b
+StmtRet ANF::augassign(AugAssign_t* n, int depth) {
+    // keep the augmented assignment because of `__iadd__`
+    auto augmented = [&](StringRef target, ExprNode* value) {
+        AugAssign* aug = new_object<AugAssign>();
+        aug->target    = store(target);
+        aug->op        = n->op;
+        aug->value     = value;
+        return aug;
+    };
+
+    switch (n->target->kind) {
+    case NodeKind::Name: {
+        return augmented(cast<Name>(n->target)->id, atom(n->value, depth));
+    }
+
+    // a.x += v
+    //
+    //  LY_0 = getattr(a, "x")
+    //  LY_0 += v
+    //  setattr(a, "x", LY_0)
+    //
+    case NodeKind::Attribute: {
+        Attribute* attr    = cast<Attribute>(n->target);
+        ExprNode*  obj     = atom(attr->value, depth);
+        Pin        mark    = pin();
+        String     name    = text(attr->attr);
+        StringRef  current = assign_temp_id(make_call("getattr", {dup(obj), const_str(name)}));
+        ExprNode*  value   = atom(n->value, depth);
+
+        obj = protect(obj, mark);
+
+        emit(augmented(current, value));
+        emit(make_expr(make_call("setattr", {dup(obj), const_str(name), load(current)})));
+        return nullptr;
+    }
+
+    // a[i] += v
+    //
+    //  LY_0 = getitem(a, i)
+    //  LY_0 += v
+    //  setitem(a, i, LY_0)
+    //
+    case NodeKind::Subscript: {
+        Subscript*       sub = cast<Subscript>(n->target);
+        Array<ExprNode*> ops = operands({sub->value, sub->slice}, depth);
+
+        ExprNode* obj   = ops[0];
+        ExprNode* index = ops[1];
+        Pin       mark  = pin();
+
+        StringRef current = assign_temp_id(make_call("getitem", {dup(obj), dup(index)}));
+        ExprNode* value   = atom(n->value, depth);
+
+        obj   = protect(obj, mark);
+        index = protect(index, mark);
+
+        emit(augmented(current, value));
+        emit(make_expr(make_call("setitem", {dup(obj), dup(index), load(current)})));
+        return nullptr;
+    }
+
+    default: break;
+    }
+
+    kwerror(outlog(), "Unsupported augmented assignment target {}", str(n->target->kind));
+    return Super::augassign(n, depth);
+}
+
+// a: T = value
+StmtRet ANF::annassign(AnnAssign_t* n, int depth) {
+    if (Name* name = cast<Name>(n->target)) {
+        AnnAssign* assign  = new_object<AnnAssign>();
+        assign->target     = store(name->id);
+        assign->annotation = raw_copy(n->annotation);
+        assign->simple     = n->simple;
+
+        if (n->value.has_value()) {
+            assign->value = some<ExprNode*>(simple(n->value.value(), depth));
+        }
+        return assign;
+    }
+
+    // self.x: T = value  =>  setattr(self, "x", value)
+    if (n->value.has_value()) {
+        assign_to(n->target, simple(n->value.value(), depth), depth);
+    }
+    return nullptr;
+}
+
+// del a, b.x, c[i]
+//
+//  del a
+//  delattr(b, "x")
+//  delitem(c, i)
+//
+void ANF::delete_target(ExprNode* target, int depth) {
+    switch (target->kind) {
+    case NodeKind::Name: {
+        Name* name = new_object<Name>();
+        name->id   = cast<Name>(target)->id;
+        name->ctx  = ExprContext::Del;
+
+        Delete* del = new_object<Delete>();
+        del->targets.push_back(name);
+        emit(del);
+        return;
+    }
+    case NodeKind::Attribute: {
+        Attribute* attr = cast<Attribute>(target);
+        ExprNode*  obj  = atom(attr->value, depth);
+        emit(make_expr(make_call("delattr", {obj, const_str(text(attr->attr))})));
+        return;
+    }
+    case NodeKind::Subscript: {
+        Subscript* sub = cast<Subscript>(target);
+        emit(make_expr(make_call("delitem", operands({sub->value, sub->slice}, depth))));
+        return;
+    }
+    case NodeKind::TupleExpr:
+    case NodeKind::ListExpr: {
+        for (ExprNode* elt: sequence_elements(target)) {
+            delete_target(elt, depth);
+        }
+        return;
+    }
+    default: break;
+    }
+
+    kwerror(outlog(), "Unsupported delete target {}", str(target->kind));
+}
+
+StmtRet ANF::deletestmt(Delete_t* n, int depth) {
+    for (ExprNode* target: n->targets) {
+        delete_target(target, depth);
+    }
+    return nullptr;
+}
+
+// =============================================================================
+// Simple statements
+// =============================================================================
+
+StmtRet ANF::exprstmt(Expr_t* n, int depth) { return make_expr(simple(n->value, depth)); }
+
+StmtRet ANF::returnstmt(Return_t* n, int depth) {
+    Return* ret = new_object<Return>();
+    if (n->value.has_value()) {
+        ret->value = some<ExprNode*>(simple(n->value.value(), depth));
+    }
+    return ret;
+}
+
+StmtRet ANF::raise(Raise_t* n, int depth) {
+    Raise* raise = new_object<Raise>();
+
+    if (n->exc.has_value() && n->cause.has_value()) {
+        Array<ExprNode*> ops = operands({n->exc.value(), n->cause.value()}, depth);
+        raise->exc           = some<ExprNode*>(ops[0]);
+        raise->cause         = some<ExprNode*>(ops[1]);
+    } else if (n->exc.has_value()) {
+        raise->exc = some<ExprNode*>(simple(n->exc.value(), depth));
+    }
+
+    return raise;
+}
+
+// assert test, msg
+//
+//  LY_0 = test
+//  if not LY_0:
+//      raise AssertionError(msg)
+//
+StmtRet ANF::assertstmt(Assert_t* n, int depth) {
+    If* check = make_if(make_not(atom(n->test, depth)));
+    emit(check);
+
+    with_body(check->body, [&]() {
+        Array<ExprNode*> args;
+        if (n->msg.has_value()) {
+            args.push_back(atom(n->msg.value(), depth));
+        }
+
+        Raise* raise = new_object<Raise>();
+        raise->exc   = some<ExprNode*>(make_call("AssertionError", args));
+        emit(raise);
+    });
+
+    return nullptr;
+}
+
+// =============================================================================
+// Control flow
+// =============================================================================
+
+// if a:           LY_0 = a < b
+//     ...         if LY_0:
+// elif b < c:         ...
+//     ...    =>   else:
+//                     LY_1 = b < c
+//                     if LY_1:
+//                         ...
+//
+// elif are kept when their test does not need any statements
+void ANF::lower_if_chain(If_t* n, int i, int depth) {
+    // i == 0 is the `if`, i > 0 are the `elif`
+    ExprNode*         test = i == 0 ? n->test : n->tests[i - 1];
+    Array<StmtNode*>& body = i == 0 ? n->body : n->bodies[i - 1];
+
+    If* branch = make_if(atom(test, depth));
+    emit(branch);
+    lower_body(branch->body, body, depth);
+
+    for (int k = i; k < n->tests.size(); k++) {
+        Array<StmtNode*> pre;
+        ExprNode*        elif_test = nullptr;
+
+        with_body(pre, [&]() { elif_test = atom(n->tests[k], depth); });
+
+        if (!pre.empty()) {
+            // The test needs statements, they can only be executed
+            // if the previous tests failed
+            with_body(branch->orelse, [&]() {
+                for (StmtNode* stmt: pre) {
+                    emit(stmt);
+                }
+
+                If* nested = make_if(elif_test);
+                emit(nested);
+                lower_body(nested->body, n->bodies[k], depth);
+
+                // the remaining chain goes inside the nested if
+                branch = nested;
+            });
+            continue;
+        }
+
+        branch->tests.push_back(elif_test);
+        branch->tests_comment.push_back(nullptr);
+        branch->bodies.emplace_back();
+        lower_body(branch->bodies.back(), n->bodies[k], depth);
+    }
+
+    lower_body(branch->orelse, n->orelse, depth);
+}
+
+StmtRet ANF::ifstmt(If_t* n, int depth) {
+    lower_if_chain(n, 0, depth);
+    return nullptr;
+}
+
+// while <test>:
+//     body
+// else:
+//     orelse
+//
+//  LY_0 = False
+//  while True:
+//      LY_1 = <test>
+//      if not LY_1:
+//          LY_0 = True
+//          break
+//      body
+//  if LY_0:
+//      orelse
+//
+// If the test does not need any statement the loop is kept as is
+StmtRet ANF::whilestmt(While_t* n, int depth) {
+    Array<StmtNode*> pre;
+    ExprNode*        test = nullptr;
+    with_body(pre, [&]() { test = atom(n->test, depth); });
+
+    if (pre.empty()) {
+        While* loop = new_object<While>();
+        loop->test  = test;
+        lower_body(loop->body, n->body, depth);
+        lower_body(loop->orelse, n->orelse, depth);
+        return loop;
+    }
+
+    bool      has_else = !n->orelse.empty();
+    StringRef done;
+
+    if (has_else) {
+        done = new_temp();
+        emit_assign(done, const_bool(false));
+    }
+
+    While* loop = new_object<While>();
+    loop->test  = const_bool(true);
+    emit(loop);
+
+    with_body(loop->body, [&]() {
+        for (StmtNode* stmt: pre) {
+            emit(stmt);
+        }
+
+        If* exit = make_if(make_not(test));
+        emit(exit);
+
+        with_body(exit->body, [&]() {
+            if (has_else) {
+                emit_assign(done, const_bool(true));
+            }
+            emit(new_object<Break>());
+        });
+
+        lower_body_into_current(n->body, depth);
+    });
+
+    if (has_else) {
+        If* orelse = make_if(load(done));
+        emit(orelse);
+        lower_body(orelse->body, n->orelse, depth);
+    }
+
+    return nullptr;
+}
+
+// for a.x, b in iter:      LY_0 = iter
+//     body                 for LY_1 in LY_0:
+//                              LY_2 = __builtin_unpack(LY_1, 2)
+//                              ...
+//                              body
+StmtRet ANF::forstmt(For_t* n, int depth) {
+    For* loop          = new_object<For>();
+    loop->iter         = atom(n->iter, depth);
+    loop->type_comment = n->type_comment;
+    loop->else_comment = n->else_comment;
+
+    if (Name* name = cast<Name>(n->target)) {
+        loop->target = store(name->id);
+        lower_body(loop->body, n->body, depth);
+    } else {
+        StringRef var = new_temp();
+        loop->target  = store(var);
+
+        with_body(loop->body, [&]() {
+            assign_to(n->target, load(var), depth);
+            lower_body_into_current(n->body, depth);
+        });
+    }
+
+    lower_body(loop->orelse, n->orelse, depth);
+    return loop;
+}
+
+// with a as x, b as y:     LY_0 = a
+//     body                 with LY_0 as x:
+//                              LY_1 = b
+//                              with LY_1 as y:
+//                                  body
+void ANF::lower_with(With_t* n, int i, int depth) {
+    WithItem& item = n->items[i];
+
+    WithItem lowered;
+    lowered.context_expr = atom(item.context_expr, depth);
+
+    ExprNode* bind = nullptr;
+    StringRef var;
+
+    if (item.optional_vars.has_value()) {
+        ExprNode* target = item.optional_vars.value();
+
+        if (Name* name = cast<Name>(target)) {
+            lowered.optional_vars = some<ExprNode*>(store(name->id));
+        } else {
+            var                   = new_temp();
+            bind                  = target;
+            lowered.optional_vars = some<ExprNode*>(store(var));
+        }
+    }
+
+    With* block         = new_object<With>();
+    block->type_comment = n->type_comment;
+    block->items.push_back(lowered);
+    emit(block);
+
+    with_body(block->body, [&]() {
+        if (bind != nullptr) {
+            assign_to(bind, load(var), depth);
+        }
+
+        if (i + 1 < n->items.size()) {
+            lower_with(n, i + 1, depth);
+        } else {
+            lower_body_into_current(n->body, depth);
+        }
+    });
+}
+
+StmtRet ANF::with(With_t* n, int depth) {
+    if (n->items.empty()) {
+        return Super::with(n, depth);
+    }
+    lower_with(n, 0, depth);
+    return nullptr;
+}
+
+StmtRet ANF::trystmt(Try_t* n, int depth) {
+    Try* block             = new_object<Try>();
+    block->else_comment    = n->else_comment;
+    block->finally_comment = n->finally_comment;
+
+    lower_body(block->body, n->body, depth);
+
+    for (ExceptHandler& handler: n->handlers) {
+        ExceptHandler lowered;
+        lowered.name    = handler.name;
+        lowered.comment = handler.comment;
+
+        // The exception type is only evaluated when an exception is raised
+        // it cannot be hoisted, keep it as is
+        if (handler.type.has_value()) {
+            lowered.type = some<ExprNode*>(raw_copy(handler.type.value()));
+        }
+
+        lower_body(lowered.body, handler.body, depth);
+        block->handlers.push_back(lowered);
+    }
+
+    lower_body(block->orelse, n->orelse, depth);
+    lower_body(block->finalbody, n->finalbody, depth);
+    return block;
+}
+
+// =============================================================================
+// Definitions
+// =============================================================================
+
+Arguments ANF::lower_arguments(Arguments&              args,
+                               Array<ExprNode*> const& defaults,
+                               Array<ExprNode*> const& kw_defaults) {
+    // annotations are type level expressions, they are kept as is
+    auto lower_arg = [&](Arg const& arg) {
+        Arg lowered = arg;
+        if (arg.annotation.has_value()) {
+            lowered.annotation = some<ExprNode*>(raw_copy(arg.annotation.value()));
+        }
+        return lowered;
+    };
+
+    Arguments lowered;
+    for (Arg const& arg: args.posonlyargs) {
+        lowered.posonlyargs.push_back(lower_arg(arg));
+    }
+    for (Arg const& arg: args.args) {
+        lowered.args.push_back(lower_arg(arg));
+    }
+    for (Arg const& arg: args.kwonlyargs) {
+        lowered.kwonlyargs.push_back(lower_arg(arg));
+    }
+    if (args.vararg.has_value()) {
+        lowered.vararg = lower_arg(args.vararg.value());
+    }
+    if (args.kwarg.has_value()) {
+        lowered.kwarg = lower_arg(args.kwarg.value());
+    }
+
+    lowered.defaults    = defaults;
+    lowered.kw_defaults = kw_defaults;
+    return lowered;
+}
+
+// Decorators, defaults are evaluated in the enclosing scope, in that order
+//
+//  @deco(1 + 2)                LY_0 = 1 + 2
+//  def fun(a=b + c):           LY_1 = deco(LY_0)
+//      ...              =>     LY_2 = b + c
+//                              @LY_1
+//                              def fun(a=LY_2):
+//                                  ...
+StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
+    Array<ExprNode*> exprs;
+    for (Decorator& deco: n->decorator_list) {
+        exprs.push_back(deco.expr);
+    }
+    for (ExprNode* expr: n->args.defaults) {
+        exprs.push_back(expr);
+    }
+    for (ExprNode* expr: n->args.kw_defaults) {
+        exprs.push_back(expr);
+    }
+
+    Array<ExprNode*> ops = operands(exprs, depth);
+
+    int              k = 0;
+    Array<Decorator> decorators;
+    for (Decorator& deco: n->decorator_list) {
+        decorators.emplace_back(ops[k++], deco.comment);
+    }
+
+    Array<ExprNode*> defaults;
+    for (int i = 0; i < n->args.defaults.size(); i++) {
+        defaults.push_back(ops[k++]);
+    }
+
+    Array<ExprNode*> kw_defaults;
+    for (int i = 0; i < n->args.kw_defaults.size(); i++) {
+        kw_defaults.push_back(ops[k++]);
+    }
+
+    FunctionDef_st def  = new_from(n, depth);
+    def->name           = n->name;
+    def->async          = n->async;
+    def->generator      = n->generator;
+    def->type_comment   = n->type_comment;
+    def->docstring      = n->docstring;
+    def->decorator_list = decorators;
+    def->args           = lower_arguments(n->args, defaults, kw_defaults);
+
+    if (n->returns.has_value()) {
+        def->returns = some<ExprNode*>(raw_copy(n->returns.value()));
+    }
+
+    lower_body(def->body, n->body, depth);
+    return def;
+}
+
+StmtRet ANF::classdef(ClassDef_t* n, int depth) {
+    Array<ExprNode*> exprs;
+    for (Decorator& deco: n->decorator_list) {
+        exprs.push_back(deco.expr);
+    }
+    Array<ExprNode*> ops = operands(exprs, depth);
+
+    ClassDef_st cls = new_from(n, depth);
+    cls->name       = n->name;
+    cls->docstring  = n->docstring;
+
+    for (int i = 0; i < n->decorator_list.size(); i++) {
+        cls->decorator_list.emplace_back(ops[i], n->decorator_list[i].comment);
+    }
+
+    // bases are type level expressions, keep them as is
+    for (ExprNode* base: n->bases) {
+        cls->bases.push_back(raw_copy(base));
+    }
+    for (Keyword const& kw: n->keywords) {
+        Keyword lowered = kw;
+        lowered.value   = raw_copy(kw.value);
+        cls->keywords.push_back(lowered);
+    }
+
+    lower_body(cls->body, n->body, depth);
+    return cls;
+}
+
+// =============================================================================
+// Pattern matching
+// =============================================================================
+//
+// match subject:
+//     case [x, 1]:
+//         body1
+//     case _:
+//         body2
+//
+//  LY_0 = subject
+//  LY_1 = False                                    # a case matched
+//  LY_2 = __builtin_is_sequence(LY_0)
+//  if LY_2:
+//      LY_3 = len(LY_0)
+//      LY_4 = LY_3 == 2
+//      if LY_4:
+//          LY_5 = getitem(LY_0, 0)
+//          x = LY_5
+//          LY_6 = getitem(LY_0, 1)
+//          LY_7 = LY_6 == 1
+//          if LY_7:
+//              LY_1 = True
+//              body1
+//  if not LY_1:
+//      body2
+//
+// No loop is introduced so break/continue/return inside the case bodies
+// keep their meaning.
+//
+
+static bool is_wildcard(Pattern* pattern) {
+    MatchAs* as = cast<MatchAs>(pattern);
+    return as != nullptr && !as->pattern.has_value() && !as->name.has_value();
+}
+
+void ANF::branch(ExprNode* test, Continuation const& on_true) {
+    If* check = make_if(test);
+    emit(check);
+    with_body(check->body, on_true);
+}
+
+StmtRet ANF::match(Match_t* n, int depth) {
+    // the subject is evaluated once
+    ExprNode* subject = atom(n->subject, depth);
+    if (subject->kind == NodeKind::Name && !is_temp(subject)) {
+        subject = assign_temp(subject);
+    }
+
+    int       count     = int(n->cases.size());
+    bool      need_flag = count > 1;
+    StringRef matched;
+
+    if (need_flag) {
+        matched = new_temp();
+        emit_assign(matched, const_bool(false));
+    }
+
+    for (int i = 0; i < count; i++) {
+        MatchCase& case_ = n->cases[i];
+        bool       last  = i + 1 == count;
+
+        Continuation run_body = [&]() {
+            if (need_flag && !last) {
+                emit_assign(matched, const_bool(true));
+            }
+            lower_body_into_current(case_.body, depth);
+        };
+
+        Continuation on_match = [&]() {
+            if (case_.guard.has_value()) {
+                branch(atom(case_.guard.value(), depth), run_body);
+            } else {
+                run_body();
+            }
+        };
+
+        if (i == 0) {
+            compile_pattern(case_.pattern, subject, on_match, depth);
+        } else {
+            branch(make_not(load(matched)),
+                   [&]() { compile_pattern(case_.pattern, subject, on_match, depth); });
+        }
+    }
+
+    return nullptr;
+}
+
+void ANF::compile_pattern(Pattern* pattern, ExprNode* subject, Continuation const& on_match, int depth) {
+    switch (pattern->kind) {
+
+    // case _:
+    // case x:
+    // case <pattern> as x:
+    case NodeKind::MatchAs: {
+        MatchAs* pat = cast<MatchAs>(pattern);
+
+        Continuation bind = [&]() {
+            if (pat->name.has_value()) {
+                emit_assign(pat->name.value(), dup(subject));
+            }
+            on_match();
+        };
+
+        if (pat->pattern.has_value()) {
+            compile_pattern(pat->pattern.value(), subject, bind, depth);
+        } else {
+            bind();
+        }
+        return;
+    }
+
+    // case 1:  case mod.Const:
+    case NodeKind::MatchValue: {
+        MatchValue* pat   = cast<MatchValue>(pattern);
+        ExprNode*   value = atom(pat->value, depth);
+        branch(assign_temp(make_compare(dup(subject), CmpOperator::Eq, value)), on_match);
+        return;
+    }
+
+    // case None:
+    case NodeKind::MatchSingleton: {
+        MatchSingleton* pat = cast<MatchSingleton>(pattern);
+        branch(assign_temp(make_compare(dup(subject), CmpOperator::Is, make_const(pat->value))), on_match);
+        return;
+    }
+
+    case NodeKind::MatchSequence: {
+        compile_sequence(cast<MatchSequence>(pattern), subject, on_match, depth);
+        return;
+    }
+
+    case NodeKind::MatchMapping: {
+        compile_mapping(cast<MatchMapping>(pattern), subject, on_match, depth);
+        return;
+    }
+
+    case NodeKind::MatchClass: {
+        compile_class(cast<MatchClass>(pattern), subject, on_match, depth);
+        return;
+    }
+
+    case NodeKind::MatchOr: {
+        compile_or(cast<MatchOr>(pattern), subject, on_match, depth);
+        return;
+    }
+
+    default: break;
+    }
+
+    kwerror(outlog(), "Unsupported pattern {}", str(pattern->kind));
+}
+
+// case [a, *rest, b]:
+//
+//  LY_0 = __builtin_is_sequence(subject)
+//  if LY_0:
+//      LY_1 = len(subject)
+//      LY_2 = LY_1 >= 2
+//      if LY_2:
+//          a = getitem(subject, 0)
+//          rest = list(getitem(subject, slice(1, LY_1 - 1, None)))
+//          b = getitem(subject, -1)
+//
+void ANF::compile_sequence(MatchSequence* pat, ExprNode* subject, Continuation const& on_match, int depth) {
+    int size = int(pat->patterns.size());
+    int star = -1;
+
+    for (int i = 0; i < size; i++) {
+        if (pat->patterns[i]->kind == NodeKind::MatchStar) {
+            star = i;
+        }
+    }
+
+    StringRef length;
+
+    std::function<void(int)> items = [&](int i) {
+        if (i == size) {
+            return on_match();
+        }
+
+        Pattern*     item = pat->patterns[i];
+        Continuation next = [&, i]() { items(i + 1); };
+
+        if (i == star) {
+            MatchStar* starred = cast<MatchStar>(item);
+            if (!starred->name.has_value()) {
+                return next();
+            }
+
+            int       after = size - star - 1;
+            ExprNode* stop  = const_none();
+
+            if (after > 0) {
+                BinOp* sub = new_object<BinOp>();
+                sub->op    = BinaryOperator::Sub;
+                sub->left  = load(length);
+                sub->right = const_int(after);
+                stop       = assign_temp(sub);
+            }
+
+            ExprNode* range = assign_temp(make_call("slice", {const_int(star), stop, const_none()}));
+            ExprNode* part  = assign_temp(make_call("getitem", {dup(subject), range}));
+            emit_assign(starred->name.value(), make_call("list", {part}));
+            return next();
+        }
+
+        // nothing to check, nothing to bind
+        if (is_wildcard(item)) {
+            return next();
+        }
+
+        // elements after the star are indexed from the end
+        int       index   = (star >= 0 && i > star) ? i - size : i;
+        ExprNode* element = assign_temp(make_call("getitem", {dup(subject), const_int(index)}));
+        compile_pattern(item, element, next, depth);
+    };
+
+    branch(assign_temp(make_call("__builtin_is_sequence", {dup(subject)})), [&]() {
+        length = assign_temp_id(make_call("len", {dup(subject)}));
+
+        ExprNode* check = star < 0 ? make_compare(load(length), CmpOperator::Eq, const_int(size))
+                                   : make_compare(load(length), CmpOperator::GtE, const_int(size - 1));
+
+        branch(assign_temp(check), [&]() { items(0); });
+    });
+}
+
+// case {"a": x, **rest}:
+//
+//  LY_0 = __builtin_is_mapping(subject)
+//  if LY_0:
+//      LY_1 = "a" in subject
+//      if LY_1:
+//          x = getitem(subject, "a")
+//          rest = __builtin_mapping_rest(subject, ("a",))
+//
+void ANF::compile_mapping(MatchMapping* pat, ExprNode* subject, Continuation const& on_match, int depth) {
+    int              size = int(pat->keys.size());
+    Array<ExprNode*> keys;
+
+    std::function<void(int)> items = [&](int i) {
+        if (i == size) {
+            if (pat->rest.has_value()) {
+                TupleExpr* matched = new_object<TupleExpr>();
+                matched->ctx       = ExprContext::Load;
+                for (ExprNode* key: keys) {
+                    matched->elts.push_back(dup(key));
+                }
+                emit_assign(pat->rest.value(), make_call("__builtin_mapping_rest", {dup(subject), matched}));
+            }
+            return on_match();
+        }
+
+        ExprNode* key = stable(atom(pat->keys[i], depth));
+        keys.push_back(key);
+
+        branch(assign_temp(make_compare(dup(key), CmpOperator::In, dup(subject))), [&, i, key]() {
+            ExprNode* value = assign_temp(make_call("getitem", {dup(subject), dup(key)}));
+            compile_pattern(pat->patterns[i], value, [&, i]() { items(i + 1); }, depth);
+        });
+    };
+
+    branch(assign_temp(make_call("__builtin_is_mapping", {dup(subject)})), [&]() { items(0); });
+}
+
+// builtin types matching the subject itself for a single positional pattern
+// `case int(x)` binds x to the subject
+static bool is_self_matching(ExprNode* cls) {
+    Name* name = cast<Name>(cls);
+    if (name == nullptr) {
+        return false;
+    }
+
+    static const char* types[] = {
+        "bool", "bytearray", "bytes", "dict", "float", "frozenset", "int", "list", "set", "str", "tuple",
+    };
+
+    String id = text(name->id);
+    for (const char* type: types) {
+        if (id == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// case Point(a, y=b):
+//
+//  LY_0 = isinstance(subject, Point)
+//  if LY_0:
+//      LY_1 = getattr(Point, "__match_args__")
+//      LY_2 = getitem(LY_1, 0)
+//      LY_3 = hasattr(subject, LY_2)
+//      if LY_3:
+//          a = getattr(subject, LY_2)
+//          LY_4 = hasattr(subject, "y")
+//          if LY_4:
+//              b = getattr(subject, "y")
+//
+void ANF::compile_class(MatchClass* pat, ExprNode* subject, Continuation const& on_match, int depth) {
+    bool self_match = is_self_matching(pat->cls) && pat->patterns.size() == 1;
+
+    // cls is only used before the sub patterns are compiled
+    ExprNode* cls = atom(pat->cls, depth);
+
+    int       npos = int(pat->patterns.size());
+    int       nkw  = int(pat->kwd_patterns.size());
+    StringRef match_args;
+
+    std::function<void(int)> keywords = [&](int i) {
+        if (i == nkw) {
+            return on_match();
+        }
+
+        String name = text(pat->kwd_attrs[i]);
+        branch(assign_temp(make_call("hasattr", {dup(subject), const_str(name)})), [&, i, name]() {
+            ExprNode* value = assign_temp(make_call("getattr", {dup(subject), const_str(name)}));
+            compile_pattern(pat->kwd_patterns[i], value, [&, i]() { keywords(i + 1); }, depth);
+        });
+    };
+
+    std::function<void(int)> positional = [&](int i) {
+        if (i == npos) {
+            return keywords(0);
+        }
+
+        if (self_match) {
+            return compile_pattern(pat->patterns[0], subject, [&]() { keywords(0); }, depth);
+        }
+
+        ExprNode* attr = assign_temp(make_call("getitem", {load(match_args), const_int(i)}));
+        branch(assign_temp(make_call("hasattr", {dup(subject), attr})), [&, i, attr]() {
+            ExprNode* value = assign_temp(make_call("getattr", {dup(subject), dup(attr)}));
+            compile_pattern(pat->patterns[i], value, [&, i]() { positional(i + 1); }, depth);
+        });
+    };
+
+    branch(assign_temp(make_call("isinstance", {dup(subject), dup(cls)})), [&]() {
+        if (npos > 0 && !self_match) {
+            match_args = assign_temp_id(make_call("getattr", {dup(cls), const_str("__match_args__")}));
+        }
+        positional(0);
+    });
+}
+
+// case 1 | 2:
+//
+//  LY_0 = False
+//  LY_1 = subject == 1
+//  if LY_1:
+//      LY_0 = True
+//  if not LY_0:
+//      LY_2 = subject == 2
+//      if LY_2:
+//          LY_0 = True
+//  if LY_0:
+//      ...
+//
+void ANF::compile_or(MatchOr* pat, ExprNode* subject, Continuation const& on_match, int depth) {
+    StringRef matched = new_temp();
+    emit_assign(matched, const_bool(false));
+
+    Continuation mark = [&]() { emit_assign(matched, const_bool(true)); };
+
+    for (int i = 0; i < pat->patterns.size(); i++) {
+        Pattern* alternative = pat->patterns[i];
+
+        if (i == 0) {
+            compile_pattern(alternative, subject, mark, depth);
+        } else {
+            branch(make_not(load(matched)), [&]() { compile_pattern(alternative, subject, mark, depth); });
+        }
+    }
+
+    branch(load(matched), on_match);
+}
+
+}  // namespace lython

@@ -5,7 +5,7 @@
 #include "ast/nodes.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
-#include "lowering/SSA.h"
+#include "lowering/anf.h"
 #include "parser/parser.h"
 
 #include <algorithm>
@@ -1342,8 +1342,8 @@ Proto* compile_source(VM& vm, std::string const& code, std::string const& filena
         return nullptr;
     }
 
-    StaticSingleAssignment ssa;
-    lython::Module*        lowered = cast<lython::Module>(ssa.module(mod, 0));
+    ANormalForm anf;
+    lython::Module*        lowered = cast<lython::Module>(anf.module(mod, 0));
 
     Compiler compiler(vm, filename);
     Proto*   proto = compiler.compile_module(lowered);

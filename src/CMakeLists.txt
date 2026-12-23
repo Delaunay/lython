@@ -124,7 +124,7 @@ SET(ADD_SOURCE
     lexer/unlex.cpp
     lexer/literals.cpp
     lowering/lowering.cpp
-    lowering/SSA.cpp
+    lowering/anf.cpp
     parser/parser.cpp
     parser/parser_ext.cpp
     parser/parser_xml.cpp

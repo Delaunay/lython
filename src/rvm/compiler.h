@@ -1,7 +1,7 @@
 #pragma once
 
 //
-// Compile lowered code (see lowering/SSA.h) into register VM prototypes
+// Compile lowered code (see lowering/anf.h) into register VM prototypes
 //
 // The input is expected to be in A-Normal Form: operands are atoms, each
 // statement performs at most one operation. A few constructs the lowering pass

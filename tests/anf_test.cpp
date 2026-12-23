@@ -1,0 +1,130 @@
+#include <catch2/catch_all.hpp>
+#include <sstream>
+
+// Kiwi
+#include "lexer/buffer.h"
+#include "logging/logging.h"
+#include "lowering/anf.h"
+#include "parser/parser.h"
+#include "revision_data.h"
+#include "utilities/printing.h"
+#include "utilities/strings.h"
+
+// Test
+#include "libtest.h"
+
+using namespace lython;
+
+// Plain copy of the tree, used to check TreeWalk copies every field
+struct CopyWalk: public TreeWalk<CopyWalk, false, ANFVisitorTrait> {};
+
+Module* parse_case(String const& code, bool& ok) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+
+    Module* mod = parser.parse_module();
+    ok          = !parser.has_errors() && mod->body.size() > 0;
+    return mod;
+}
+
+// TreeWalk copy must print exactly like the original
+void copy_it(TestCase const& testcase) {
+    bool    ok  = false;
+    Module* mod = parse_case(testcase.get_code(), ok);
+
+    // invalid code is tested by the parser tests
+    if (!ok) {
+        return;
+    }
+
+    CopyWalk copier;
+    Module*  copy = cast<Module>(copier.module(mod, 0));
+
+    REQUIRE(str(mod) == str(copy));
+}
+
+// Lowered code must match the `ANF` section
+void lower_it(TestCase const& testcase) {
+    bool    ok  = false;
+    Module* mod = parse_case(testcase.get_code(), ok);
+    REQUIRE(ok);
+
+    ANormalForm anf;
+    Module*                lowered = cast<Module>(anf.module(mod, 0));
+
+    String expected = testcase.get_one("ANF");
+    String got      = str(lowered);
+
+    if (expected != got) {
+        std::cout << "\n" << testcase.get_code() << "\n==== expected\n" << expected << "\n==== got\n" << got << "\n";
+    }
+    REQUIRE(expected == got);
+}
+
+void run_testcase(String const& name) {
+    // Copy round trip on every test case
+    Array<TestCase> cases = get_test_cases("cases", name);
+    for (int i = 0; i < cases.size(); i++) {
+        SECTION(("copy_" + name + "_" + str(i)).c_str()) { copy_it(cases[i]); }
+    }
+
+    // Lowering, tests/cases/ANF/<name>.py
+    Array<TestCase> lowering = get_test_cases("ANF", name);
+    for (int i = 0; i < lowering.size(); i++) {
+        if (!lowering[i].has("ANF")) {
+            continue;
+        }
+        SECTION(("lower_" + name + "_" + str(i)).c_str()) { lower_it(lowering[i]); }
+    }
+}
+
+#define GENTEST(name)                                         \
+    TEMPLATE_TEST_CASE("ANF_" #name, #name, name) {           \
+        run_testcase(str(lython::nodekind<TestType>()));      \
+    }
+
+#define X(name, _)
+#define SSECTION(name)
+#define EXPR(name, _) GENTEST(name)
+#define STMT(name, _) GENTEST(name)
+#define MOD(name, _)
+#define MATCH(name, _)
+#define VM(n, m)
+
+NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
+
+#undef X
+#undef SSECTION
+#undef EXPR
+#undef STMT
+#undef MOD
+#undef MATCH
+#undef VM
+
+#undef GENTEST
+
+// Test pyramid: lowering runs every input of the later stages (rvm programs included).
+// The lowered module must print as code that parses again.
+TEST_CASE("ANF_Pipeline_Inputs") {
+    for (PipelineInput const& input: pipeline_inputs()) {
+        INFO(input.name << "\n" << input.code);
+
+        bool    ok  = false;
+        Module* mod = parse_case(input.code, ok);
+
+        // parse failures are reported by Parser_Pipeline_Inputs
+        if (!ok) {
+            continue;
+        }
+
+        ANormalForm anf;
+        Module*                lowered = cast<Module>(anf.module(mod, 0));
+        String                 code    = str(lowered);
+        INFO("lowered:\n" << code);
+
+        bool reparsed = false;
+        parse_case(code, reparsed);
+        CHECK(reparsed);
+    }
+}
