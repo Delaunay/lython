@@ -1453,17 +1453,25 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         if (is_slice) {
             return nullptr;
         }
-        // constant index, we know which element is accessed
-        if (Constant* cst = cast<Constant>(n->slice)) {
+        // constant index (x[1] or x[-1]), we know which element is accessed
+        ExprNode* index = n->slice;
+        int       sign  = 1;
+        if (UnaryOp* unary = cast<UnaryOp>(index)) {
+            if (unary->op == UnaryOperator::USub || unary->op == UnaryOperator::UAdd) {
+                sign  = unary->op == UnaryOperator::USub ? -1 : 1;
+                index = unary->operand;
+            }
+        }
+        if (Constant* cst = cast<Constant>(index)) {
             if (cst->value.is_type<int32>()) {
-                int idx = cst->value.as<int32>();
+                int idx = sign * cst->value.as<int32>();
                 if (idx < 0) {
                     idx += int(tuple->types.size());
                 }
                 if (idx >= 0 && idx < tuple->types.size()) {
                     return tuple->types[idx];
                 }
-                SEMA_ERROR(n, TypeError, "IndexError: tuple index out of range");
+                SEMA_ERROR(n, IndexError, "tuple index out of range");
                 return nullptr;
             }
         }

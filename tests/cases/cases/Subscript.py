@@ -30,3 +30,19 @@ y = x[1]
 # <<
 
 # >> type:: str
+
+# > sema: tuple negative constant index
+# >> code
+x = 1, "a"
+y = x[- 2]
+# <<
+
+# >> type:: i32
+
+# > sema: tuple index out of range
+# >> code
+x = 1, "a"
+y = x[- 3]
+# <<
+
+# >> error:: IndexError: tuple index out of range

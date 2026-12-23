@@ -135,6 +135,20 @@ struct ValueError: public SemaException {
 /*
  * Examples
  * --------
+ * >>> (1, 2)[2]
+ * Traceback (most recent call last):
+ *   File "<stdin>", line 1, in <module>
+ * IndexError: tuple index out of range
+ */
+struct IndexError: public SemaException {
+    IndexError(std::string const& msg): SemaException("IndexError: " + msg) {}
+
+    std::string message() const override { return cached_message; }
+};
+
+/*
+ * Examples
+ * --------
  * >>> x = 1
  * >>> x(1)
  * Traceback (most recent call last):
