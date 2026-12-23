@@ -263,6 +263,10 @@ Class* VM::class_of(TValue v) {
     case ObjType::Iterator: return b.iterator;
     case ObjType::Slice: return b.slice;
     case ObjType::Range: return b.range;
+    case ObjType::DictView: {
+        int mode = v.as<DictView>()->mode;
+        return mode == 0 ? b.dict_keys : (mode == 1 ? b.dict_values : b.dict_items);
+    }
     case ObjType::Module: return b.module;
     case ObjType::Property: return b.property;
     case ObjType::StaticMethod: return b.staticmethod;
@@ -607,6 +611,7 @@ bool VM::truthy(TValue v) {
     case ObjType::Dict: return v.as<Dict>()->table.size() > 0;
     case ObjType::Set: return v.as<Set>()->table.size() > 0;
     case ObjType::Range: return v.as<Range>()->length() > 0;
+    case ObjType::DictView: return v.as<DictView>()->dict->table.size() > 0;
     case ObjType::Complex: return v.as<Complex>()->real != 0 || v.as<Complex>()->imag != 0;
     case ObjType::Bytes: return !v.as<Bytes>()->data.empty();
     case ObjType::Instance: {
@@ -782,6 +787,11 @@ std::string VM::repr(TValue v) {
         }
         return "range(" + std::to_string(r->start) + ", " + std::to_string(r->stop) + ", " +
                std::to_string(r->step) + ")";
+    }
+    case ObjType::DictView: {
+        static const char* names[] = {"dict_keys", "dict_values", "dict_items"};
+        std::vector<TValue> items = to_vector(v);
+        return std::string(names[v.as<DictView>()->mode]) + "(" + repr(TValue::object(new_list(std::move(items)))) + ")";
     }
     case ObjType::Module: return "<module '" + v.as<Module>()->name + "'>";
     case ObjType::Property: return "<property object at " + address(v.o) + ">";
@@ -963,6 +973,17 @@ bool VM::equal(TValue a, TValue b_) {
     if (a.o == b_.o) {
         return true;
     }
+
+    // keys and items views compare like sets (with sets and other views)
+    auto set_like = [](TValue const& v) {
+        return v.is<Set>() || (v.is<DictView>() && v.as<DictView>()->mode != 1);
+    };
+    if ((a.is<DictView>() || b_.is<DictView>()) && set_like(a) && set_like(b_)) {
+        TValue sa = TValue::object(to_set(a));
+        TValue sb = TValue::object(to_set(b_));
+        return equal(sa, sb);
+    }
+
     if (a.o->kind != b_.o->kind) {
         return false;
     }
@@ -1295,6 +1316,26 @@ bool VM::contains(TValue container, TValue item) {
             return false;
         case ObjType::Dict: return container.as<Dict>()->table.find(item) != nullptr;
         case ObjType::Set: return container.as<Set>()->table.find(item) != nullptr;
+        case ObjType::DictView: {
+            DictView* view = container.as<DictView>();
+            if (view->mode == 0) {
+                return view->dict->table.find(item) != nullptr;
+            }
+            if (view->mode == 2) {
+                // (key, value) in items
+                if (!item.is<Tuple>() || item.as<Tuple>()->items.size() != 2) {
+                    return false;
+                }
+                TValue* value = view->dict->table.find(item.as<Tuple>()->items[0]);
+                return value != nullptr && equal(*value, item.as<Tuple>()->items[1]);
+            }
+            for (auto& e: view->dict->table.entries) {
+                if (e.alive && (e.value.same(item) || equal(e.value, item))) {
+                    return true;
+                }
+            }
+            return false;
+        }
         case ObjType::Range: {
             if (!item.is_number()) {
                 return false;
@@ -1564,6 +1605,20 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
         }
         if (!r.is_undef()) {
             return r;
+        }
+    }
+
+    // keys / items views: set operators with any iterable, the result is a set
+    if (op == OpCode::BAND || op == OpCode::BOR || op == OpCode::SUB || op == OpCode::BXOR) {
+        auto set_view = [](TValue const& v) { return v.is<DictView>() && v.as<DictView>()->mode != 1; };
+        if (set_view(a) || (set_view(b_) && a.is<Set>())) {
+            TValue sa = TValue::object(to_set(a));
+            TValue sb = b_.is<Set>() ? b_ : TValue::object(to_set(b_));
+            return binop(op, sa, sb);
+        }
+        if (set_view(b_)) {
+            TValue sa = a.is<Set>() ? a : TValue::object(to_set(a));
+            return binop(op, sa, TValue::object(to_set(b_)));
         }
     }
 
@@ -2467,6 +2522,7 @@ int64_t VM::len(TValue v) {
         case ObjType::Tuple: return int64_t(v.as<Tuple>()->items.size());
         case ObjType::Dict: return int64_t(v.as<Dict>()->table.size());
         case ObjType::Set: return int64_t(v.as<Set>()->table.size());
+        case ObjType::DictView: return int64_t(v.as<DictView>()->dict->table.size());
         case ObjType::Range: return v.as<Range>()->length();
         case ObjType::Instance: {
             TValue method;
@@ -2512,6 +2568,13 @@ TValue VM::iter(TValue v) {
             it->iter_kind = IterKind::Table;
             it->source    = v;
             it->step      = 0;  // keys
+            return TValue::object(it);
+        }
+        case ObjType::DictView: {
+            Iterator* it  = alloc<Iterator>();
+            it->iter_kind = IterKind::Table;
+            it->source    = TValue::object(v.as<DictView>()->dict);
+            it->step      = v.as<DictView>()->mode;
             return TValue::object(it);
         }
         case ObjType::Iterator:
@@ -2704,6 +2767,14 @@ bool VM::next(TValue itv, TValue& out) {
         }
     }
     raise(b.TypeError, "'" + type_name(itv) + "' object is not an iterator");
+}
+
+Set* VM::to_set(TValue iterable) {
+    Set* out = new_set();
+    for (TValue const& v: to_vector(iterable)) {
+        out->table.set(v, TValue());
+    }
+    return out;
 }
 
 std::vector<TValue> VM::to_vector(TValue iterable) {

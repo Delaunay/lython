@@ -2753,21 +2753,11 @@ METHOD(dict_get) {
 }
 
 static TValue dict_view(VM& vm, TValue bound, CallArgs const& args, int mode, const char* name) {
-    Params              p(vm, bound, args, name);
-    Dict*               d = dict_self(vm, p);
-    std::vector<TValue> out;
-    out.reserve(d->table.size());
-    for (auto& e: d->table.entries) {
-        if (!e.alive) {
-            continue;
-        }
-        switch (mode) {
-        case 0: out.push_back(e.key); break;
-        case 1: out.push_back(e.value); break;
-        default: out.push_back(obj(vm.new_tuple({e.key, e.value})));
-        }
-    }
-    return obj(vm.new_list(std::move(out)));
+    Params    p(vm, bound, args, name);
+    DictView* view = vm.alloc<DictView>();
+    view->dict     = dict_self(vm, p);
+    view->mode     = mode;
+    return obj(view);
 }
 
 METHOD(dict_keys) { return dict_view(vm, bound, args, 0, "keys"); }
@@ -3337,6 +3327,9 @@ void VM::init_builtins() {
     b.code      = internal("code");
     b.cell      = internal("cell");
     b.ellipsis  = internal("ellipsis");
+    b.dict_keys   = internal("dict_keys");
+    b.dict_values = internal("dict_values");
+    b.dict_items  = internal("dict_items");
 
     ellipsis = obj(alloc<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);

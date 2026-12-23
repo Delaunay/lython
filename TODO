@@ -103,7 +103,7 @@ Register VM (src/rvm)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops; an inner
       function doing `nonlocal x; del x` is not seen by the enclosing function
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
-* [ ] dict.keys() / values() / items() return lists instead of views
+* [ ] dict views: changing the dict size while iterating is not detected, no reversed(view), no view.mapping
 * [ ] Missing types: real frozenset (aliased to set: mutable, unhashable)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] Subclassing builtin types (list, dict, int, ...) returns plain builtin values

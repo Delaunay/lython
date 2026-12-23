@@ -132,6 +132,7 @@ enum class ObjType : uint8_t
     Bytes,
     Long,
     Ellipsis,
+    DictView,
 };
 
 struct GCObject {
@@ -411,6 +412,14 @@ struct Slice: public GCObject {
     TValue start;
     TValue stop;
     TValue step;
+};
+
+// dict.keys() / values() / items(): a live view of the dict
+struct DictView: public GCObject {
+    RVM_OBJECT(DictView)
+
+    struct Dict* dict = nullptr;
+    int          mode = 0;  // 0: keys, 1: values, 2: items (the IterKind::Table step)
 };
 
 struct Range: public GCObject {

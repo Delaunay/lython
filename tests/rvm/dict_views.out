@@ -1,0 +1,11 @@
+dict_keys(['a', 'b']) dict_values([1, 2]) dict_items([('a', 1), ('b', 2)])
+dict_keys dict_values dict_items
+3 ['a', 'b', 'c'] [1, 2, 3] [('a', 1), ('b', 2), ('c', 3)]
+True True True False
+True True True
+['a'] ['a', 'b', 'c', 'z'] ['b', 'c'] ['b', 'c', 'q']
+[('a', 1)]
+False True
+a b c 
+['b', 'c'] [('b', 2), ('c', 3)]
+['b', 'c']

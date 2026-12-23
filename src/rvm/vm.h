@@ -106,6 +106,9 @@ struct Builtins {
     Class* generator   = nullptr;
     Class* iterator    = nullptr;
     Class* range       = nullptr;
+    Class* dict_keys   = nullptr;
+    Class* dict_values = nullptr;
+    Class* dict_items  = nullptr;
     Class* slice       = nullptr;
     Class* module      = nullptr;
     Class* property    = nullptr;
@@ -253,6 +256,7 @@ struct VM {
     bool   next(TValue it, TValue& out);
     // collect an iterable into a vector
     std::vector<TValue> to_vector(TValue iterable);
+    Set*                to_set(TValue iterable);  // a new set of the items
 
     // Exceptions
     // ----------

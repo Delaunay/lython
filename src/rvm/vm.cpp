@@ -1531,6 +1531,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         }
         break;
     case ObjType::Dict: mark_table(static_cast<Dict*>(obj)->table, gray); break;
+    case ObjType::DictView: mark_object(static_cast<DictView*>(obj)->dict, gray); break;
     case ObjType::Set: mark_table(static_cast<Set*>(obj)->table, gray); break;
     case ObjType::Proto: {
         Proto* p = static_cast<Proto*>(obj);
