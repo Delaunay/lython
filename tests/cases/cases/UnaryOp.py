@@ -1,19 +1,19 @@
 # version=2
 # > 
 # >> code
-+ a# <<
++a# <<
 
 # >> error:: NameError: name 'a' is not defined
 # >> error:: TypeError: unsupported operand type(s) for UAdd: 'None' and 'None'
 # > 
 # >> code
-- a# <<
+-a# <<
 
 # >> error:: NameError: name 'a' is not defined
 # >> error:: TypeError: unsupported operand type(s) for USub: 'None' and 'None'
 # > 
 # >> code
-~ a# <<
+~a# <<
 
 # >> error:: NameError: name 'a' is not defined
 # >> error:: TypeError: unsupported operand type(s) for Invert: 'None' and 'None'
@@ -28,7 +28,7 @@ not a# <<
 # > 
 # >> code
 def fun(a: i32) -> i32:
-    return + a
+    return +a
 # <<
 
 # >> call
@@ -37,7 +37,7 @@ fun()# <<
 # > 
 # >> code
 def fun(a: i32) -> i32:
-    return - a
+    return -a
 # <<
 
 # >> call
@@ -46,7 +46,7 @@ fun()# <<
 # > 
 # >> code
 def fun(a: i32) -> i32:
-    return ~ a
+    return ~a
 # <<
 
 # >> call
@@ -65,7 +65,7 @@ fun()# <<
 # > case: VM_assert_True
 # >> code
 def fun(a: i32) -> i32:
-    return - a
+    return -a
 # <<
 
 

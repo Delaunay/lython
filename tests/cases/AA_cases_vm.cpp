@@ -890,17 +890,17 @@ Array<VMTestCase> const& UnaryOp_vm_examples() {
     static Array<VMTestCase> examples = {
         {
             "def fun(a: i32) -> i32:\n"
-            "    return + a\n",
+            "    return +a\n",
             "fun()",
         },
         {
             "def fun(a: i32) -> i32:\n"
-            "    return - a\n",
+            "    return -a\n",
             "fun()",
         },
         {
             "def fun(a: i32) -> i32:\n"
-            "    return ~ a\n",
+            "    return ~a\n",
             "fun()",
         },
         {

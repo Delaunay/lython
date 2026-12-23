@@ -990,7 +990,10 @@ ReturnType Printer::boolop(BoolOp const* self, int depth, std::ostream& out, int
 
 ReturnType Printer::unaryop(UnaryOp const* self, int depth, std::ostream& out, int level) {
     print_op(out, self->op);
-    out << " ";
+    // -x, +x, ~x but `not x`
+    if (self->op == UnaryOperator::Not) {
+        out << " ";
+    }
     PRINT_OPERAND(self->operand, get_precedence(self->operand) < get_precedence(self));
 
     return false;

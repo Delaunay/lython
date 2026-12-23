@@ -89,7 +89,7 @@ Array<VMTestCase> const& vm_unary_ext_examples() {
         {
             TestName("VM_assert_True"),
                 "def fun(a: i32) -> i32:\n"
-                  "    return - a\n",
+                  "    return -a\n",
                   "fun(-1)",
                   "1"
         }
