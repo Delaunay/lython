@@ -261,14 +261,14 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
 
             if (starred == -1 && value_count != elt_count) {
                 SEMA_ERROR(target,
-                           TypeError,
-                           fmt::format("ValueError: expected {} values to unpack, got {}",
+                           ValueError,
+                           fmt::format("expected {} values to unpack, got {}",
                                        elt_count,
                                        value_count));
             } else if (starred != -1 && value_count < elt_count - 1) {
                 SEMA_ERROR(target,
-                           TypeError,
-                           fmt::format("ValueError: expected at least {} values to unpack, got {}",
+                           ValueError,
+                           fmt::format("expected at least {} values to unpack, got {}",
                                        elt_count - 1,
                                        value_count));
             }

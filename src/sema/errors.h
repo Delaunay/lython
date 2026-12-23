@@ -121,6 +121,20 @@ struct SemaSyntaxError: public SemaException {
 /*
  * Examples
  * --------
+ * >>> a, b = 1, 2, 3
+ * Traceback (most recent call last):
+ *   File "<stdin>", line 1, in <module>
+ * ValueError: too many values to unpack (expected 2)
+ */
+struct ValueError: public SemaException {
+    ValueError(std::string const& msg): SemaException("ValueError: " + msg) {}
+
+    std::string message() const override { return cached_message; }
+};
+
+/*
+ * Examples
+ * --------
  * >>> x = 1
  * >>> x(1)
  * Traceback (most recent call last):
