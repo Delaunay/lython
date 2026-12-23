@@ -120,3 +120,32 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 #undef VM
 
 #undef GENTEST
+
+// has_circle reports cycles, a node shared by two branches is not one
+TEST_CASE("Circle_shared_node_is_not_a_cycle") {
+    Module root;
+
+    // (list[None]) -> None with the same None node used twice
+    BuiltinType* none = root.new_object<BuiltinType>();
+    none->name        = "None";
+
+    ArrayType* list = root.new_object<ArrayType>();
+    list->value     = none;
+
+    Arrow* arrow = root.new_object<Arrow>();
+    REQUIRE(arrow->add_arg_type(list));
+    arrow->returns = none;
+    REQUIRE(!has_circle(arrow));
+
+    // list[list[...]] that contains itself
+    ArrayType* inner = root.new_object<ArrayType>();
+    ArrayType* outer = root.new_object<ArrayType>();
+    outer->value     = inner;
+    inner->value     = outer;
+    REQUIRE(has_circle(outer));
+
+    // an arrow taking itself
+    REQUIRE(!arrow->add_arg_type(arrow));
+    inner->value = arrow;
+    REQUIRE(!arrow->add_arg_type(outer));
+}

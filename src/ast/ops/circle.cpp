@@ -42,40 +42,31 @@ struct Circle: BaseVisitor<Circle, true, CircleTrait> {
             }
         }
 
-        if (cast<Name>(obj) == nullptr) {
-            visited.push_back(obj);
-        }
         return false;
     }
 
-    ReturnType exec(ModNode_t* mod, int depth) {
-        if (in(mod, depth)) {
+    // `visited` is the path from the root: a node shared by two branches
+    // (the None type in `(list[None]) -> None`) is not a circle
+    template <typename T>
+    ReturnType visit(T* node, int depth) {
+        if (in(node, depth)) {
             return true;
         }
-
-        return Super::exec(mod, depth);
-    }
-    ReturnType exec(Pattern_t* pat, int depth) {
-        if (in(pat, depth)) {
-            return true;
+        bool tracked = node != nullptr && cast<Name>(node) == nullptr;
+        if (tracked) {
+            visited.push_back(node);
         }
-
-        return Super::exec(pat, depth);
-    }
-    ReturnType exec(ExprNode_t* expr, int depth) {
-        if (in(expr, depth)) {
-            return true;
+        ReturnType result = Super::exec(node, depth);
+        if (tracked) {
+            visited.pop_back();
         }
-
-        return Super::exec(expr, depth);
+        return result;
     }
-    ReturnType exec(StmtNode_t* stmt, int depth) {
-        if (in(stmt, depth)) {
-            return true;
-        }
 
-        return Super::exec(stmt, depth);
-    }
+    ReturnType exec(ModNode_t* mod, int depth) { return visit(mod, depth); }
+    ReturnType exec(Pattern_t* pat, int depth) { return visit(pat, depth); }
+    ReturnType exec(ExprNode_t* expr, int depth) { return visit(expr, depth); }
+    ReturnType exec(StmtNode_t* stmt, int depth) { return visit(stmt, depth); }
 
     template <typename T> 
     bool any_of(Array<T> const& elts, int depth) {
