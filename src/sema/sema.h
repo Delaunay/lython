@@ -235,6 +235,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<Array<TypeExpr*>> return_types;
     Array<Arrow*>           function_types;
 
+    // Index in `bindings` where the scope of each function being analysed starts (innermost last)
+    // used to find the bindings of the enclosing functions for `nonlocal`
+    Array<int> function_scopes;
+
     // Number of loops we are inside of in the current function (break/continue check)
     Array<int> loop_depth = Array<int>(1, 0);
 

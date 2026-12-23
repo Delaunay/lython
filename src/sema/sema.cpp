@@ -1795,6 +1795,7 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     {
         // Enter function context
         Scope scope(bindings);
+        PopGuard fscope(function_scopes, int(bindings.bindings.size()));
 
         // Create the function type from the arguments
         // this will also add the arguments to the context
@@ -2287,21 +2288,31 @@ TypeExpr* SemanticAnalyser::assertstmt(Assert* n, int depth) {
     return nullptr;
 }
 
-// This means the binding lookup for variable should stop before the global scope :/
-TypeExpr* SemanticAnalyser::global(Global* n, int depth) {
-    for (auto& name: n->names) {
-        BindingEntry* entry = bindings.find(name);
-        if (entry == nullptr) {
-            SEMA_ERROR(n, NameError, n, name);
-        }
-    }
-    return nullptr;
-}
+// `global x` is valid even when x is not defined yet (it can be assigned afterwards),
+// reading an undefined name is reported where it is used
+TypeExpr* SemanticAnalyser::global(Global* n, int depth) { return nullptr; }
+
 TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
+    if (function_scopes.size() == 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "nonlocal declaration not allowed at module level");
+        return nullptr;
+    }
+
+    // the name must be bound by one of the enclosing functions,
+    // the module scope and the current function do not count
+    int start = function_scopes[0];
+    int end   = function_scopes[function_scopes.size() - 1];
+
     for (auto& name: n->names) {
-        BindingEntry* entry = bindings.find(name);
-        if (entry == nullptr) {
-            SEMA_ERROR(n, NameError, n, name);
+        bool found = false;
+        for (int i = end - 1; i >= start; i--) {
+            if (bindings.bindings[i].name == name) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            SEMA_ERROR(n, SemaSyntaxError, fmt::format("no binding for nonlocal '{}' found", str(name)));
         }
     }
     return nullptr;

@@ -3,7 +3,7 @@
 # >> code
 nonlocal a# <<
 
-# >> error:: NameError: name 'a' is not defined
+# >> error:: SyntaxError: nonlocal declaration not allowed at module level
 
 
 # > 
@@ -20,3 +20,12 @@ def fun():
 # >> call
 fun()# <<
 
+# > sema: nonlocal needs a binding in an enclosing function
+# >> code
+a: i32 = 1
+def fun():
+    nonlocal a
+    return a
+# <<
+
+# >> error:: SyntaxError: no binding for nonlocal 'a' found

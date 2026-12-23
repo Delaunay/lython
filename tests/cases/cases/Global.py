@@ -3,7 +3,6 @@
 # >> code
 global a# <<
 
-# >> error:: NameError: name 'a' is not defined
 
 # > 
 # >> code
@@ -17,3 +16,13 @@ def fun():
 # >> call
 fun()# <<
 
+# > sema: global declared before its definition
+# >> code
+def fun():
+    global b
+    b = 1
+    return b
+# <<
+
+# >> call
+fun()# <<
