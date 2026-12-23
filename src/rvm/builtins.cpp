@@ -1817,6 +1817,45 @@ static TValue fn_is_mapping(VM& vm, TValue, CallArgs const& args) {
     return TValue::boolean(a[0].is<Dict>());
 }
 
+// __match_args__ of a class pattern with `count` positional sub-patterns
+static TValue fn_match_args(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_match_args");
+    a.count(2, 2);
+    TValue      cls   = a[0];
+    std::size_t count = std::size_t(a[1].as_int());
+    std::string name  = cls.is<Class>() ? cls.as<Class>()->name : vm.type_name(cls);
+
+    TValue match_args;
+    if (!vm.try_getattr(cls, vm.intern("__match_args__"), match_args)) {
+        match_args = obj(vm.new_tuple({}));
+    }
+    if (!match_args.is<Tuple>()) {
+        vm.raise(vm.b.TypeError, name + ".__match_args__ must be a tuple (got " + vm.type_name(match_args) + ")");
+    }
+    std::size_t accepted = match_args.as<Tuple>()->items.size();
+    if (accepted < count) {
+        vm.raise(vm.b.TypeError,
+                 name + "() accepts " + std::to_string(accepted) + " positional sub-pattern" +
+                     (accepted == 1 ? "" : "s") + " (" + std::to_string(count) + " given)");
+    }
+    return match_args;
+}
+
+// the keys of a mapping pattern must be unique
+static TValue fn_check_keys(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_check_keys");
+    a.count(1, 1);
+    std::vector<TValue> keys = vm.to_vector(a[0]);
+    for (std::size_t i = 0; i < keys.size(); i++) {
+        for (std::size_t j = 0; j < i; j++) {
+            if (vm.truthy(vm.compare(OpCode::EQ, keys[j], keys[i]))) {
+                vm.raise(vm.b.ValueError, "mapping pattern checks duplicate key (" + vm.repr(keys[i]) + ")");
+            }
+        }
+    }
+    return TValue::none();
+}
+
 static TValue fn_mapping_rest(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "__builtin_mapping_rest");
     a.count(2, 2);
@@ -3258,6 +3297,8 @@ void VM::init_builtins() {
     def("__builtin_is_sequence", fn_is_sequence);
     def("__builtin_is_mapping", fn_is_mapping);
     def("__builtin_mapping_rest", fn_mapping_rest);
+    def("__builtin_match_args", fn_match_args);
+    def("__builtin_check_keys", fn_check_keys);
 
     def("__native_module_math", module_math);
 

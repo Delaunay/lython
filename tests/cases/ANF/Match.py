@@ -87,17 +87,20 @@ match config:
 LY_0 = config
 LY_1 = __builtin_is_mapping(LY_0)
 if LY_1:
-    LY_2 = "kind" in LY_0
-    if LY_2:
-        LY_3 = getitem(LY_0, "kind")
-        LY_4 = LY_3 == "circle"
+    LY_2 = len(LY_0)
+    LY_3 = LY_2 >= 2
+    if LY_3:
+        LY_4 = "kind" in LY_0
         if LY_4:
-            LY_5 = "r" in LY_0
-            if LY_5:
-                LY_6 = getitem(LY_0, "r")
-                r = LY_6
-                others = __builtin_mapping_rest(LY_0, ("kind", "r"))
-                a(r, others)# <<
+            LY_5 = getitem(LY_0, "kind")
+            LY_6 = LY_5 == "circle"
+            if LY_6:
+                LY_7 = "r" in LY_0
+                if LY_7:
+                    LY_8 = getitem(LY_0, "r")
+                    r = LY_8
+                    others = __builtin_mapping_rest(LY_0, ("kind", "r"))
+                    a(r, others)# <<
 
 # > class and guard
 # >> code
@@ -113,7 +116,7 @@ LY_0 = shape
 LY_1 = False
 LY_2 = isinstance(LY_0, Point)
 if LY_2:
-    LY_3 = getattr(Point, "__match_args__")
+    LY_3 = __builtin_match_args(Point, 1)
     LY_4 = getitem(LY_3, 0)
     LY_5 = hasattr(LY_0, LY_4)
     if LY_5:

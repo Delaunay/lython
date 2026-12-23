@@ -876,6 +876,14 @@ Pattern* Parser::parse_match_class(Node* parent, ExprNode* cls, int depth) {
     return pat;
 }
 
+// `1`, `"a"`, `-1`, `None`: keys whose value is known when parsing
+static bool is_literal_key(ExprNode* key) {
+    if (UnaryOp* unary = cast<UnaryOp>(key)) {
+        key = unary->operand;
+    }
+    return key != nullptr && key->kind == NodeKind::Constant;
+}
+
 // { <literal|value>: <pattern>, ..., **<identifier> }
 Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
     TRACE_START();
@@ -899,6 +907,19 @@ Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
         }
 
         auto key = parse_expression(pat, depth + 1);
+
+        // literal keys must be unique (keys read from a value are checked when matching)
+        if (is_literal_key(key)) {
+            String key_str = str(key);
+            for (ExprNode* other: pat->keys) {
+                if (is_literal_key(other) && str(other) == key_str) {
+                    parser_kwerror(LOC,
+                                   "SyntaxError",
+                                   "mapping pattern checks duplicate key (" + key_str + ")");
+                    break;
+                }
+            }
+        }
 
         expect_token(':', true, pat, LOC);
         auto child = parse_pattern(pat, depth + 1);

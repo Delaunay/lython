@@ -82,6 +82,8 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(execute("x = 1\nreturn 1\n").result.error == "SyntaxError: 'return' outside function (line 2)\n");
     REQUIRE(execute("def f():\n    nonlocal x\n").result.error.find("no binding for nonlocal 'x'") !=
             std::string::npos);
+    REQUIRE(execute("match {}:\n    case {'a': 1, 'a': 2}:\n        pass\n")
+                .result.error.find("mapping pattern checks duplicate key ('a')") != std::string::npos);
 }
 
 // Statements created by the lowering keep the line of the statement they come from

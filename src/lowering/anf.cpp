@@ -1891,8 +1891,7 @@ void ANF::compile_mapping(MatchMapping* pat, ExprNode* subject, Continuation con
             return on_match();
         }
 
-        ExprNode* key = stable(atom(pat->keys[i], depth));
-        keys.push_back(key);
+        ExprNode* key = keys[i];
 
         branch(assign_temp(make_compare(dup(key), CmpOperator::In, dup(subject))), [&, i, key]() {
             ExprNode* value = assign_temp(make_call("getitem", {dup(subject), dup(key)}));
@@ -1900,7 +1899,38 @@ void ANF::compile_mapping(MatchMapping* pat, ExprNode* subject, Continuation con
         });
     };
 
-    branch(assign_temp(make_call("__builtin_is_mapping", {dup(subject)})), [&]() { items(0); });
+    // like CPython: is a mapping, has enough items, then the keys are evaluated and looked up
+    Continuation lookups = [&]() {
+        // every key is evaluated before the lookups
+        bool computed = false;
+        for (int i = 0; i < size; i++) {
+            ExprNode* key = pat->keys[i];
+            if (UnaryOp* unary = cast<UnaryOp>(key)) {
+                key = unary->operand;
+            }
+            computed = computed || key->kind != NodeKind::Constant;
+            keys.push_back(stable(atom(pat->keys[i], depth)));
+        }
+
+        // duplicate literal keys are a SyntaxError (parser), the others are checked here
+        if (computed && size > 1) {
+            TupleExpr* all = new_object<TupleExpr>();
+            all->ctx       = ExprContext::Load;
+            for (ExprNode* key: keys) {
+                all->elts.push_back(dup(key));
+            }
+            emit(make_expr(make_call("__builtin_check_keys", {all})));
+        }
+        items(0);
+    };
+
+    branch(assign_temp(make_call("__builtin_is_mapping", {dup(subject)})), [&]() {
+        if (size == 0) {
+            return lookups();
+        }
+        ExprNode* length = assign_temp(make_call("len", {dup(subject)}));
+        branch(assign_temp(make_compare(length, CmpOperator::GtE, const_int(size))), lookups);
+    });
 }
 
 // builtin types matching the subject itself for a single positional pattern
@@ -1976,8 +2006,9 @@ void ANF::compile_class(MatchClass* pat, ExprNode* subject, Continuation const& 
     };
 
     branch(assign_temp(make_call("isinstance", {dup(subject), dup(cls)})), [&]() {
+        // raises TypeError when the class accepts less positional sub-patterns
         if (npos > 0 && !self_match) {
-            match_args = assign_temp_id(make_call("getattr", {dup(cls), const_str("__match_args__")}));
+            match_args = assign_temp_id(make_call("__builtin_match_args", {dup(cls), const_int(npos)}));
         }
         positional(0);
     });

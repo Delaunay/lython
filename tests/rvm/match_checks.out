@@ -1,0 +1,7 @@
+TypeError P() accepts 1 positional sub-pattern (2 given)
+TypeError Q() accepts 0 positional sub-patterns (1 given)
+no
+ValueError mapping pattern checks duplicate key ('k')
+(5, {'z': 3}) 7 None
+pt 1 2
+TypeError Bad.__match_args__ must be a tuple (got list)
