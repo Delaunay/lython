@@ -87,3 +87,11 @@ def fun(*args, **kwargs):
 # <<
 
 # >> type:: () -> Array[None]
+
+# > sema: annotated varargs
+# >> code
+def fun(*args: i32, **kwargs: f64):
+    return args
+# <<
+
+# >> type:: () -> Array[i32]

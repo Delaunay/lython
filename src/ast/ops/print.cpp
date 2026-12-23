@@ -1417,17 +1417,9 @@ void Printer::arguments(Arguments const& self, int depth, std::ostream& out, int
         }
 
         if (kind == ArgumentKind::VarArg) {
-            out << "*" << arg.arg;
-            prev = kind;
-            i += 1;
-            return;
-        }
-
-        if (kind == ArgumentKind::KwArg) {
-            out << "**" << arg.arg;
-            prev = kind;
-            i += 1;
-            return;
+            out << "*";
+        } else if (kind == ArgumentKind::KwArg) {
+            out << "**";
         }
 
         out << arg.arg;
