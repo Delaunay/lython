@@ -3098,7 +3098,11 @@ ExprNode* Parser::parse_expression_1(
 
     // <expr> := <expr>
     // assign expression instead of the usual assign statement
-    case tok_walrus: return parse_named_expr(parent, primary, depth);
+    case tok_walrus:
+        if (!fstring_fields.empty() && _lex.nesting() == fstring_fields.back()) {
+            return nullptr;  // f"{x:=^10}": format spec
+        }
+        return parse_named_expr(parent, primary, depth);
 
     // <expr> boolop <expr>
     /*
@@ -3507,9 +3511,21 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
     // newlines are allowed inside the replacement field f"{\n x \n}"
     int32 nesting = _lex.nesting();
 
+    // restore the lexer and parser state even when a SyntaxError is thrown
+    struct FieldGuard {
+        Parser& parser;
+        int32   nesting;
+        size_t  fields;
+        ~FieldGuard() {
+            parser._lex.set_nesting(nesting);
+            parser.fstring_fields.resize(fields);
+        }
+    } guard{*this, nesting, fstring_fields.size()};
+
     {
         SetLexerMode _(_lex, LexerMode::Default);
         _lex.set_nesting(nesting + 1);
+        fstring_fields.push_back(nesting + 1);
 
         // record the text of the expression for f"{x = }"
         _lex.start_capture();
@@ -3549,16 +3565,23 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
                 PARSER_THROW(SyntaxError, error);
             }
             next_token();  // `:` or `}`
-        } else if (!expr->debug_text.empty() && token().type() != ':') {
+        } else if (!expr->debug_text.empty() && token().type() != ':' &&
+                   token().type() != tok_walrus) {
             // f"{x=}" is f"x={x!r}"
             expr->conversion          = ConversionKind::Representation;
             expr->implicit_conversion = true;
         }
     }
 
+    fstring_fields.resize(guard.fields);
+
     if (token().type() == ':') {
         next_token();  // eat ':' so we get next character
         expr->format_spec = parse_format_spec(expr, depth);
+    } else if (token().type() == tok_walrus) {
+        // f"{x:=^10}": `=` fill character
+        next_token();
+        expr->format_spec = parse_format_spec(expr, depth, "=");
     }
 
     // the closing `}` was read in character mode (format spec) or decremented the nesting
@@ -3570,7 +3593,7 @@ ExprNode* Parser::parse_formatted_value_string(Node* parent, int depth) {
     return expr;
 }
 
-JoinedStr* Parser::parse_format_spec(Node* parent, int depth) {
+JoinedStr* Parser::parse_format_spec(Node* parent, int depth, String const& prefix) {
     // [[fill]align][sign][#][0][minimumwidth][.precision][type]
     // https://peps.python.org/pep-3101/
     TRACE_START();
@@ -3579,7 +3602,7 @@ JoinedStr* Parser::parse_format_spec(Node* parent, int depth) {
     JoinedStr* expr = parent->new_object<JoinedStr>();
     start_code_loc(expr, token());
 
-    String buffer;
+    String buffer = prefix;
 
     auto pushbuffer = [&]() {
         if (!buffer.empty()) {

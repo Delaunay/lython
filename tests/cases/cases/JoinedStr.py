@@ -67,3 +67,10 @@ def fun(d: dict[str, i32], x: i32) -> str:
 def fun(x: i32) -> str:
     return "x=" f"{x}" ' ' rf'\d{x}' "end"
 # <<
+
+
+# > 
+# >> code
+def fun(x: i32, w: i32) -> str:
+    return f"{x=:=^10}|{x:=^10}|{x!r:=>4}|{x + 1:=<{w}}|{(y := 3)}"
+# <<

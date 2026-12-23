@@ -4,7 +4,6 @@ Lexer / Parser
 * [ ] Non ASCII identifiers (`é = 1`) are dropped by the lexer (SyntaxError)
 * [ ] Parsing errors print the line rebuilt by unlex (`x = a + )` is printed `x = a +)`) but
       underline it with the source columns: print the source line instead
-* [ ] f"{x=:=^10}": a format spec starting with `=` after a self documenting `=` is lexed as `:=`
 * [ ] Unlex round trip: a comment on the first line of an indented block is emitted before the
       INDENT token (lexer_test fails on `def f():\n    # c\n    x = 1`)
 * [ ] Error messages built from printed keys keep the source quotes:

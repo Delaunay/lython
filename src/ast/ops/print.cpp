@@ -1220,6 +1220,12 @@ Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out
     if (!self->debug_text.empty()) {
         // f"{x = }": the expression and the `=` as written
         out << self->debug_text;
+    } else if (self->value != nullptr &&
+               (self->value->kind == NodeKind::NamedExpr || self->value->kind == NodeKind::Lambda)) {
+        // f"{(y := 1)}" f"{(lambda: 1)}": without parentheses the `:` starts the format spec
+        out << "(";
+        exec(self->value, depth, out, indent);
+        out << ")";
     } else {
         exec(self->value, depth, out, indent);
     }

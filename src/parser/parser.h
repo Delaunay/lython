@@ -181,7 +181,8 @@ class Parser {
     ExprNode*  parse_string_atom(Node* parent, int depth);
     ExprNode*  parse_joined_string(Node* parent, int depth);
     ExprNode*  parse_formatted_value_string(Node* parent, int depth);
-    JoinedStr* parse_format_spec(Node* parent, int depth);
+    // `prefix`: the start of the spec already read, f"{x:=^10}" is lexed as `x` `:=` `^10`
+    JoinedStr* parse_format_spec(Node* parent, int depth, String const& prefix = String());
 
     ExprNode* parse_starred(Node* parent, int depth);
     ExprNode* parse_list(Node* parent, int depth);
@@ -334,6 +335,10 @@ class Parser {
 
     public:
     int expression_depth = 0;
+
+    // lexer nesting inside the replacement fields of the f-strings being parsed:
+    // a `:=` at that level starts the format spec f"{x:=^10}", it is not a walrus
+    Array<int32> fstring_fields;
 
     void clear_errors() { errors.clear(); }
 
