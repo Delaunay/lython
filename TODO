@@ -114,7 +114,9 @@ Register VM (src/rvm)
       (only property, staticmethod and classmethod are handled)
 * [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
-* [ ] str: case mapping and is*() predicates only cover ASCII, Latin-1, Greek and Cyrillic
+* [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
+      greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
+      (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
 * [ ] GC never runs while native code is on the stack (sorted(key=...), map callbacks, dunder calls from natives)
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython

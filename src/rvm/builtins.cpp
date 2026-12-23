@@ -5,6 +5,7 @@
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
+#include <locale>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -2234,10 +2235,76 @@ METHOD(str_count) {
     return TValue::integer(n);
 }
 
-// case mapping for ascii, latin-1, greek and cyrillic
+// Unicode character classes and case mapping: the wide ctype facet of a UTF-8 locale
+// (simple case mapping), tables for latin-1, greek and cyrillic when none is installed
+static std::ctype<wchar_t> const* unicode_ctype() {
+    static std::ctype<wchar_t> const* facet = []() -> std::ctype<wchar_t> const* {
+        for (const char* name: {"C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"}) {
+            try {
+                static std::locale* loc = nullptr;
+                loc                     = new std::locale(name);  // lives as long as the program
+                return &std::use_facet<std::ctype<wchar_t>>(*loc);
+            } catch (std::exception const&) {
+            }
+        }
+        return nullptr;
+    }();
+    return sizeof(wchar_t) >= 4 ? facet : nullptr;
+}
+
+// Unicode White_Space outside ASCII
+static bool unicode_space(uint32_t c) {
+    return c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
+           c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+// decimal digits (Nd) of the common scripts outside ASCII
+static bool unicode_digit(uint32_t c) {
+    static const uint32_t zeros[] = {0x660,  0x6F0,  0x7C0,  0x966,  0x9E6,  0xA66,  0xAE6,  0xB66,
+                                     0xBE6,  0xC66,  0xCE6,  0xD66,  0xDE6,  0xE50,  0xED0,  0xF20,
+                                     0x1040, 0x1090, 0x17E0, 0x1810, 0xFF10, 0x1D7CE};
+    for (uint32_t zero: zeros) {
+        if (c >= zero && c < zero + 10) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool char_is(uint32_t c, std::ctype_base::mask mask, int (*ascii)(int)) {
+    if (c < 0x80) {
+        return ascii(int(c)) != 0;
+    }
+    if (mask == std::ctype_base::space) {
+        return unicode_space(c);
+    }
+    if (mask == std::ctype_base::digit) {
+        return unicode_digit(c);
+    }
+    if (mask == std::ctype_base::alnum && unicode_digit(c)) {
+        return true;
+    }
+    if (auto const* facet = unicode_ctype()) {
+        return facet->is(mask, wchar_t(c));
+    }
+    // latin-1, greek and cyrillic letters
+    bool letter = (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7) || (c >= 0x370 && c <= 0x3FF) ||
+                  (c >= 0x400 && c <= 0x4FF);
+    if (mask == std::ctype_base::space) {
+        return c == 0x85 || c == 0xA0 || c == 0x2028 || c == 0x2029 || c == 0x3000;
+    }
+    if (mask == std::ctype_base::digit) {
+        return false;
+    }
+    return letter;
+}
+
 static uint32_t to_upper(uint32_t c) {
     if (c < 0x80) {
         return uint32_t(std::toupper(int(c)));
+    }
+    if (auto const* facet = unicode_ctype()) {
+        return uint32_t(facet->toupper(wchar_t(c)));
     }
     if ((c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F)) {
         return c - 0x20;
@@ -2252,6 +2319,9 @@ static uint32_t to_lower(uint32_t c) {
     if (c < 0x80) {
         return uint32_t(std::tolower(int(c)));
     }
+    if (auto const* facet = unicode_ctype()) {
+        return uint32_t(facet->tolower(wchar_t(c)));
+    }
     if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F)) {
         return c + 0x20;
     }
@@ -2261,88 +2331,100 @@ static uint32_t to_lower(uint32_t c) {
     return c;
 }
 
-static TValue map_chars(VM& vm, TValue bound, CallArgs const& args, const char* name, uint32_t (*fn)(uint32_t)) {
+static bool is_upper_char(uint32_t c) { return char_is(c, std::ctype_base::upper, ::isupper) && to_lower(c) != c; }
+static bool is_lower_char(uint32_t c) {
+    // ß has no simple upper case but is a lower case letter
+    return char_is(c, std::ctype_base::lower, ::islower) && (to_upper(c) != c || c == 0xDF);
+}
+static bool is_alpha_char(uint32_t c) { return char_is(c, std::ctype_base::alpha, ::isalpha); }
+
+// full case mapping of the characters that change length (ß -> SS)
+static std::string upper_text(uint32_t c) {
+    if (c == 0xDF) {
+        return "SS";
+    }
+    return utf8_encode(to_upper(c));
+}
+
+static TValue map_chars(VM& vm, TValue bound, CallArgs const& args, const char* name, bool upper) {
     Params      p(vm, bound, args, name);
     String*     self = str_arg(vm, p.self, name);
     std::string out;
     out.reserve(self->data.size());
     for (auto c: utf8_chars(self->data)) {
-        out += utf8_encode(fn(utf8_decode(c)));
+        uint32_t cp = utf8_decode(c);
+        out += upper ? upper_text(cp) : utf8_encode(to_lower(cp));
     }
     return vm.str(out);
 }
 
-METHOD(str_upper) { return map_chars(vm, bound, args, "upper", to_upper); }
-METHOD(str_lower) { return map_chars(vm, bound, args, "lower", to_lower); }
+METHOD(str_upper) { return map_chars(vm, bound, args, "upper", true); }
+METHOD(str_lower) { return map_chars(vm, bound, args, "lower", false); }
 
 METHOD(str_capitalize) {
     Params      p(vm, bound, args, "capitalize");
-    std::string s = str_arg(vm, p.self, "capitalize")->data;
-    for (std::size_t i = 0; i < s.size(); i++) {
-        s[i] = char(i == 0 ? std::toupper(s[i]) : std::tolower(s[i]));
+    std::string out;
+    bool        first = true;
+    for (auto c: utf8_chars(str_arg(vm, p.self, "capitalize")->data)) {
+        uint32_t cp = utf8_decode(c);
+        out += first ? upper_text(cp) : utf8_encode(to_lower(cp));
+        first = false;
     }
-    return vm.str(s);
+    return vm.str(out);
 }
 
 METHOD(str_title) {
     Params      p(vm, bound, args, "title");
-    std::string s     = str_arg(vm, p.self, "title")->data;
+    std::string out;
     bool        start = true;
-    for (char& c: s) {
-        if (std::isalpha((unsigned char)c)) {
-            c     = char(start ? std::toupper(c) : std::tolower(c));
+    for (auto c: utf8_chars(str_arg(vm, p.self, "title")->data)) {
+        uint32_t cp = utf8_decode(c);
+        if (is_alpha_char(cp)) {
+            out += start ? upper_text(cp) : utf8_encode(to_lower(cp));
             start = false;
         } else {
+            out += utf8_encode(cp);
             start = true;
         }
     }
-    return vm.str(s);
+    return vm.str(out);
 }
 
-static TValue char_class(VM& vm, TValue bound, CallArgs const& args, const char* name, int (*fn)(int)) {
+static TValue char_class(VM& vm, TValue bound, CallArgs const& args, const char* name,
+                         std::ctype_base::mask mask, int (*ascii)(int)) {
     Params             p(vm, bound, args, name);
     std::string const& s = str_arg(vm, p.self, name)->data;
     if (s.empty()) {
         return TValue::boolean(false);
     }
-    for (char c: s) {
-        if (!fn((unsigned char)c)) {
+    for (auto c: utf8_chars(s)) {
+        if (!char_is(utf8_decode(c), mask, ascii)) {
             return TValue::boolean(false);
         }
     }
     return TValue::boolean(true);
 }
 
-METHOD(str_isdigit) { return char_class(vm, bound, args, "isdigit", ::isdigit); }
-METHOD(str_isalpha) { return char_class(vm, bound, args, "isalpha", ::isalpha); }
-METHOD(str_isalnum) { return char_class(vm, bound, args, "isalnum", ::isalnum); }
-METHOD(str_isspace) { return char_class(vm, bound, args, "isspace", ::isspace); }
+METHOD(str_isdigit) { return char_class(vm, bound, args, "isdigit", std::ctype_base::digit, ::isdigit); }
+METHOD(str_isalpha) { return char_class(vm, bound, args, "isalpha", std::ctype_base::alpha, ::isalpha); }
+METHOD(str_isalnum) { return char_class(vm, bound, args, "isalnum", std::ctype_base::alnum, ::isalnum); }
+METHOD(str_isspace) { return char_class(vm, bound, args, "isspace", std::ctype_base::space, ::isspace); }
 
-METHOD(str_isupper) {
-    Params             p(vm, bound, args, "isupper");
-    std::string const& s     = str_arg(vm, p.self, "isupper")->data;
-    bool               cased = false;
-    for (char c: s) {
-        if (std::islower((unsigned char)c)) {
+static TValue cased(VM& vm, TValue bound, CallArgs const& args, const char* name, bool upper) {
+    Params p(vm, bound, args, name);
+    bool   any = false;
+    for (auto c: utf8_chars(str_arg(vm, p.self, name)->data)) {
+        uint32_t cp = utf8_decode(c);
+        if (upper ? is_lower_char(cp) : is_upper_char(cp)) {
             return TValue::boolean(false);
         }
-        cased |= std::isupper((unsigned char)c) != 0;
+        any |= upper ? is_upper_char(cp) : is_lower_char(cp);
     }
-    return TValue::boolean(cased);
+    return TValue::boolean(any);
 }
 
-METHOD(str_islower) {
-    Params             p(vm, bound, args, "islower");
-    std::string const& s     = str_arg(vm, p.self, "islower")->data;
-    bool               cased = false;
-    for (char c: s) {
-        if (std::isupper((unsigned char)c)) {
-            return TValue::boolean(false);
-        }
-        cased |= std::islower((unsigned char)c) != 0;
-    }
-    return TValue::boolean(cased);
-}
+METHOD(str_isupper) { return cased(vm, bound, args, "isupper", true); }
+METHOD(str_islower) { return cased(vm, bound, args, "islower", false); }
 
 METHOD(str_format_method) {
     Params p(vm, bound, args, "format");
