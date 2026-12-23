@@ -42,7 +42,8 @@ class Preprocessor:
         if os.path.isfile(folder_or_file):
             self.files = [folder_or_file]
         else:
-            self.files = list(Path(folder_or_file).glob("**/*.h"))
+            # sorted: the include order of generated.cpp must not depend on the file system
+            self.files = sorted(Path(folder_or_file).glob("**/*.h"))
 
         for f in self.files:
             if "old" in str(f):

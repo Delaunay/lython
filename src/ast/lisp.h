@@ -2,6 +2,7 @@
 
 #include "dtypes.h"
 #include "utilities/magic.h"
+#include "utilities/names.h"
 #include "kmeta.h"
 
 namespace lython {
