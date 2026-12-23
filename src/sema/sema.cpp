@@ -324,8 +324,11 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         return;
     }
     case NodeKind::Subscript: {
-        // a[i] = value, the container must exist
-        exec_with_ctx(ExprContext::Load, target, depth);
+        // a[i] = value: the value must match the element type
+        TypeExpr* elt_t = exec_with_ctx(ExprContext::Store, target, depth);
+        if (elt_t != nullptr && type != nullptr) {
+            typecheck(target, elt_t, value, type, LOC);
+        }
         return;
     }
     default:
@@ -1478,12 +1481,22 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         return Type_t();
     }
 
+    // a[i] = v (Store), a[i] += v (LoadStore)
+    bool store = expr_context == ExprContext::Store || expr_context == ExprContext::LoadStore;
+
     auto* value_t = exec_with_ctx(ExprContext::Load, n->value, depth);
     auto* slice_t = exec_with_ctx(ExprContext::Load, n->slice, depth);
 
     if (value_t == nullptr) {
         return nullptr;
     }
+
+    auto immutable = [&](String const& type_name) -> TypeExpr* {
+        SEMA_ERROR(n,
+                   TypeError,
+                   fmt::format("TypeError: '{}' object does not support item assignment", type_name));
+        return nullptr;
+    };
 
     // Slicing returns the same container
     bool is_slice = n->slice != nullptr && n->slice->kind == NodeKind::Slice;
@@ -1501,6 +1514,9 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     }
     case NodeKind::TupleType: {
         auto* tuple = cast<TupleType>(value_t);
+        if (store) {
+            return immutable("tuple");
+        }
         if (is_slice) {
             return nullptr;
         }
@@ -1530,6 +1546,9 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     }
     case NodeKind::Name: {
         if (str(cast<Name>(value_t)->id) == "str") {
+            if (store) {
+                return immutable("str");
+            }
             return value_t;
         }
         break;
@@ -1537,9 +1556,22 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     default: break;
     }
 
-    // User defined type, look for __getitem__
+    // User defined type: a[i] = v calls __setitem__(self, key, value)
     ClassDef*    cls    = nullptr;
     FunctionDef* getter = nullptr;
+
+    if (expr_context == ExprContext::Store) {
+        FunctionDef* setter     = nullptr;
+        std::tie(cls, setter)   = find_method(value_t, "__setitem__", depth);
+        if (cls != nullptr && setter == nullptr) {
+            return immutable(str(cls->name));
+        }
+        if (setter != nullptr && setter->type != nullptr && setter->type->args.size() == 3) {
+            return setter->type->args[2];
+        }
+        return nullptr;
+    }
+
     std::tie(cls, getter) = find_method(value_t, "__getitem__", depth);
 
     if (getter != nullptr && getter->type != nullptr) {

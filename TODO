@@ -48,7 +48,6 @@ as well as the container and their methods.
       missing returns on some paths are not detected
 * [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array
 * [ ] Rebinding a name with a different type is not reported
-* [ ] Subscript assignment (a[i] = v) does not check v against the element type
 * [ ] match: MatchAs/MatchStar bind names without a type, class patterns are not checked
 * [ ] Format specs are parsed but not validated against the value type (formattedvalue returns no type)
 * [ ] No forward pass: a function used before its definition at module level is a NameError
