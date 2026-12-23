@@ -1,0 +1,7 @@
+b"5-ab-ff|    x|b'q'"
+b'only %'
+b'\xff\xfe' b'AB'
+b'\xde\xad\xbe\xef' dead b''
+TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'int'
+ValueError non-hexadecimal number found in fromhex() arg at position 0
+ValueError non-hexadecimal number found in fromhex() arg at position 3

@@ -99,7 +99,7 @@ Tests / CI
 
 Register VM (src/rvm)
 ---------------------
-* [ ] bytes: no `%` formatting, bytes.fromhex, bytearray, memoryview; only utf-8, ascii and latin-1 codecs
+* [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs; %r uses repr, not ascii
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators: `yield from` does not forward throw() / close() to the sub generator;

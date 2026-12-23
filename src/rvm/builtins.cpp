@@ -2393,6 +2393,123 @@ METHOD(str_zfill) {
     return vm.str(sign + std::string(std::size_t(width) - s.size() - sign.size(), '0') + s);
 }
 
+static std::string encode_text(VM& vm, std::string const& text, std::string encoding);
+static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding);
+
+// bytes % args: formatted like str % args on the latin-1 text, %s / %b take bytes
+std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
+    // the conversions in order, to know which arguments are inserted as bytes
+    std::vector<char> conversions;
+    for (std::size_t i = 0; i < fmt.size(); i++) {
+        if (fmt[i] != '%') {
+            continue;
+        }
+        i += 1;
+        if (i < fmt.size() && fmt[i] == '(') {
+            while (i < fmt.size() && fmt[i] != ')') {
+                i += 1;
+            }
+            i += 1;
+        }
+        while (i < fmt.size() && std::strchr("#0- +", fmt[i]) != nullptr) {
+            i += 1;
+        }
+        while (i < fmt.size() && (std::isdigit((unsigned char)fmt[i]) || fmt[i] == '.' || fmt[i] == '*')) {
+            if (fmt[i] == '*') {
+                conversions.push_back('*');  // the width / precision is an argument
+            }
+            i += 1;
+        }
+        if (i < fmt.size() && fmt[i] != '%') {
+            conversions.push_back(fmt[i]);
+        }
+    }
+
+    // %s and %b insert the bytes as they are
+    auto as_text = [&](TValue value, char conversion) -> TValue {
+        if (conversion != 's' && conversion != 'b') {
+            return value;
+        }
+        if (!value.is<Bytes>()) {
+            vm.raise(vm.b.TypeError, "%b requires a bytes-like object, or an object that implements "
+                                     "__bytes__, not '" + vm.type_name(value) + "'");
+        }
+        return vm.str(decode_bytes(vm, value.as<Bytes>()->data, "latin-1"));
+    };
+
+    TValue converted = args;
+    if (args.is<Tuple>()) {
+        std::vector<TValue> items = args.as<Tuple>()->items;
+        for (std::size_t k = 0; k < items.size() && k < conversions.size(); k++) {
+            items[k] = as_text(items[k], conversions[k]);
+        }
+        converted = obj(vm.new_tuple(std::move(items)));
+    } else if (args.is<Dict>()) {
+        Dict* copy  = vm.new_dict();
+        copy->table = args.as<Dict>()->table;
+        for (auto& e: copy->table.entries) {
+            if (e.alive && e.value.is<Bytes>()) {
+                e.value = vm.str(decode_bytes(vm, e.value.as<Bytes>()->data, "latin-1"));
+            }
+        }
+        converted = obj(copy);
+    } else if (!conversions.empty()) {
+        converted = as_text(args, conversions[0]);
+    }
+
+    std::string text = decode_bytes(vm, fmt, "latin-1");
+    // %b is %s, %r is %a for bytes
+    for (std::size_t i = 0; i + 1 < text.size(); i++) {
+        if (text[i] == '%') {
+            std::size_t j = i + 1;
+            if (text[j] == '%') {
+                i = j;
+                continue;
+            }
+            while (j < text.size() && std::strchr("bsdiouxXeEfFgGcra%", text[j]) == nullptr) {
+                j++;
+            }
+            if (j < text.size() && text[j] == 'b') {
+                text[j] = 's';
+            }
+            i = j;
+        }
+    }
+    return encode_text(vm, percent_format(vm, text, converted), "latin-1");
+}
+
+static TValue bytes_fromhex(VM& vm, TValue bound, CallArgs const& args) {
+    Fn a(vm, args, "fromhex");
+    a.count(1, 1);
+    if (!a[0].is<String>()) {
+        vm.raise(vm.b.TypeError, "fromhex() argument must be str, not " + vm.type_name(a[0]));
+    }
+    std::string const& text = a[0].as<String>()->data;
+    std::string        out;
+    auto               digit = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < text.size();) {
+        if (std::isspace((unsigned char)text[i])) {
+            i += 1;
+            continue;
+        }
+        int hi = digit(text[i]);
+        int lo = i + 1 < text.size() ? digit(text[i + 1]) : -1;
+        if (hi < 0 || lo < 0) {
+            std::size_t pos = hi < 0 ? i : i + 1;
+            vm.raise(vm.b.ValueError,
+                     "non-hexadecimal number found in fromhex() arg at position " + std::to_string(pos));
+        }
+        out += char(hi * 16 + lo);
+        i += 2;
+    }
+    return vm.new_bytes(std::move(out));
+}
+
 // utf-8 text to bytes in the given encoding
 static std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
@@ -3557,6 +3674,11 @@ void VM::init_builtins() {
         StaticMethod* fromkeys = alloc<StaticMethod>();
         fromkeys->fn           = obj(new_native("fromkeys", dict_fromkeys));
         b.dict->dict.set(str("fromkeys"), obj(fromkeys));
+    }
+    {
+        StaticMethod* fromhex = alloc<StaticMethod>();
+        fromhex->fn           = obj(new_native("fromhex", bytes_fromhex));
+        b.bytes->dict.set(str("fromhex"), obj(fromhex));
     }
 
     def(b.set, "add", set_add);

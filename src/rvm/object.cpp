@@ -1635,6 +1635,7 @@ static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int6
 }
 
 std::string percent_format(VM& vm, std::string const& fmt, TValue args);
+std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);
 
 TValue VM::binop(OpCode op, TValue a, TValue b_) {
     // numbers
@@ -1722,6 +1723,9 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
             std::string const& s = a.as<Bytes>()->data;
             if (op == OpCode::ADD && b_.is<Bytes>()) {
                 return new_bytes(s + b_.as<Bytes>()->data);
+            }
+            if (op == OpCode::MOD) {
+                return new_bytes(bytes_percent_format(*this, s, b_));
             }
             if (op == OpCode::MUL && b_.is_integral()) {
                 std::string out = repeat(*this, s, b_.as_int());
