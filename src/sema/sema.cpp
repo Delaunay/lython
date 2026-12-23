@@ -707,7 +707,11 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
         return nullptr;
     }
 
-    typecheck(n->left, lhs_t, n->right, rhs_t, LOC);
+    TypeExpr* result = builtin_binop_type(n, lhs_t, rhs_t);
+    if (result == nullptr) {
+        SEMA_ERROR(n, UnsupportedOperand, str(n->op), lhs_t, rhs_t);
+        return nullptr;
+    }
 
     TypeExpr*    type = resolve_variable(lhs_t);
     BuiltinType* blt  = cast<BuiltinType>(type);
@@ -719,9 +723,91 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
         kwdebug(semalog, "signature: {}", signature);
         n->native_operator = get_native_binary_operation(signature);
     }
+    return result;
+}
 
-    // FIXME: the result of builtin operators is the type of the left operand
-    return lhs_t;
+// Rank of the numeric types: mixing them gives the larger one, floats win over integers
+static int numeric_rank(TypeExpr* type) {
+    static const char* ranks[] = {"bool", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"};
+    Name* name = cast<Name>(type);
+    if (name == nullptr) {
+        return -1;
+    }
+    String id = str(name->id);
+    for (int i = 0; i < int(sizeof(ranks) / sizeof(ranks[0])); i++) {
+        if (id == ranks[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Result of `lhs op rhs` for the builtin types (python semantics), nullptr when unsupported
+TypeExpr* SemanticAnalyser::builtin_binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_t) {
+    int lrank = numeric_rank(lhs_t);
+    int rrank = numeric_rank(rhs_t);
+    int f32   = 9;  // rank of the first float type
+
+    // numbers: int op float is a float, `/` is always a float division
+    if (lrank >= 0 && rrank >= 0) {
+        bool bitwise = in(n->op, BinaryOperator::LShift, BinaryOperator::RShift,
+                          BinaryOperator::BitOr, BinaryOperator::BitXor, BinaryOperator::BitAnd);
+        if (bitwise) {
+            if (lrank >= f32 || rrank >= f32) {
+                return nullptr;  // floats have no bitwise operators
+            }
+            // bool & bool is a bool
+            return lrank >= rrank ? lhs_t : rhs_t;
+        }
+
+        TypeExpr* wider = lrank >= rrank ? lhs_t : rhs_t;
+        if (n->op == BinaryOperator::Div && std::max(lrank, rrank) < f32) {
+            return make_ref(n, "f64", Type_t());
+        }
+        // True + True is an int
+        if (std::max(lrank, rrank) == 0) {
+            return make_ref(n, "i32", Type_t());
+        }
+        return wider;
+    }
+
+    String lname = container_name(lhs_t);
+    String rname = container_name(rhs_t);
+
+    // sequences: concatenation and repetition
+    if (n->op == BinaryOperator::Add && !lname.empty() && lname == rname && lname != "dict" &&
+        lname != "set") {
+        return equal(lhs_t, rhs_t) || lname != "tuple" ? lhs_t : nullptr;
+    }
+    if (n->op == BinaryOperator::Mult) {
+        bool lseq = lname == "list" || lname == "str" || lname == "bytes" || lname == "tuple";
+        bool rseq = rname == "list" || rname == "str" || rname == "bytes" || rname == "tuple";
+        if (lseq && rrank >= 0 && rrank < f32) {
+            return lhs_t;
+        }
+        if (rseq && lrank >= 0 && lrank < f32) {
+            return rhs_t;
+        }
+    }
+    // "%d" % x: printf style formatting
+    if (n->op == BinaryOperator::Mod && (lname == "str" || lname == "bytes")) {
+        return lhs_t;
+    }
+    // sets: | & - ^
+    if (lname == "set" && rname == "set" &&
+        in(n->op, BinaryOperator::BitOr, BinaryOperator::BitAnd, BinaryOperator::Sub, BinaryOperator::BitXor)) {
+        return lhs_t;
+    }
+    // dicts: d1 | d2
+    if (lname == "dict" && rname == "dict" && n->op == BinaryOperator::BitOr) {
+        return lhs_t;
+    }
+
+    // other types (not modeled): same types, result is that type
+    if (lname.empty() && rname.empty() && lrank < 0 && rrank < 0 && equal(lhs_t, rhs_t)) {
+        return lhs_t;
+    }
+    return nullptr;
 }
 TypeExpr* SemanticAnalyser::unaryop(UnaryOp* n, int depth) {
     auto* expr_t = exec(n->operand, depth);

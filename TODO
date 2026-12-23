@@ -30,8 +30,8 @@ as well as the container and their methods.
       the case data expects NameError for them, decide if that stays
 * [ ] Methods of builtin containers are typed by hand (container_method_call): their argument
       count is not checked, a method used without a call (`f = xs.append`) has no arrow type
-* [ ] Builtin binary operators return the type of the left operand (`1 / 2` is `i32`,
-      `i32 + f64` is a TypeError)
+* [ ] Mixed numeric operations (`i32 + f64`) and `/` on integers have no native operator for the
+      tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`
       after unresolved names (the case data encodes this, decide if it should be suppressed)
 * [ ] Inheritance: the first base wins for every attribute (no real MRO), the self argument of an
