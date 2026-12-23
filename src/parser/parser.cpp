@@ -880,6 +880,79 @@ static bool is_literal_key(ExprNode* key) {
     return key != nullptr && key->kind == NodeKind::Constant;
 }
 
+// A literal mapping key as python sees it:
+//  `identity` is equal for keys python considers equal (1, 1.0, True and 0x1 are the same key)
+//  `repr` is the python repr used in the error messages ('a', b'x', 16, 1.0)
+struct LiteralKey {
+    String identity;
+    String repr;
+};
+
+static LiteralKey literal_key(ExprNode* key) {
+    bool negative = false;
+    if (UnaryOp* unary = cast<UnaryOp>(key)) {
+        negative = unary->op == UnaryOperator::USub;
+        key      = unary->operand;
+    }
+
+    Value const& value = cast<Constant>(key)->value;
+    String       sign  = negative ? "-" : "";
+
+    auto integer = [&](String digits) -> LiteralKey {
+        String text = (digits == "0" ? "" : sign) + digits;
+        return {"n" + text, text};
+    };
+
+    auto stream = [](Value const& v) {
+        StringStream ss;
+        ss << v;
+        return ss.str();
+    };
+
+    if (value.is_type<String>()) {
+        String const& text  = value.as<String>();
+        bool          dq    = text.find('"') != String::npos;
+        bool          sq    = text.find('\'') != String::npos;
+        char          quote = (sq && !dq) ? '"' : '\'';
+        return {"s" + text, String(1, quote) + escape_string(text, quote) + String(1, quote)};
+    }
+    if (value.is_type<Bytes>()) {
+        String const& data = value.as<Bytes>().data;
+        return {"b" + data, bytes_repr(data)};
+    }
+    if (value.is_type<bool>()) {
+        LiteralKey k = integer(value.as<bool>() ? "1" : "0");
+        k.repr       = value.as<bool>() ? "True" : "False";
+        return k;
+    }
+    if (value.is_type<float64>()) {
+        float64 f = value.as<float64>();
+        f         = negative ? -f : f;
+        String repr = float_repr(f);
+        // 1.0 is the key 1
+        if (std::isfinite(f) && std::trunc(f) == f && std::abs(f) < 9.0e18) {
+            return {"n" + String(std::to_string(int64(f)).c_str()), repr};
+        }
+        return {"f" + repr, repr};
+    }
+    if (value.is_type<Imaginary>()) {
+        float64 imag = value.as<Imaginary>().imag;
+        String  repr = sign + stream(value);
+        if (imag == 0) {
+            return {"n0", repr};
+        }
+        return {"j" + String(negative ? "-" : "") + float_repr(imag), repr};
+    }
+    if (value.is_type<_None>()) {
+        return {"None", "None"};
+    }
+    if (value.is_type<_Ellipsis>()) {
+        return {"...", "Ellipsis"};
+    }
+    // int32, int64, uint64, BigInt
+    return integer(stream(value));
+}
+
 // { <literal|value>: <pattern>, ..., **<identifier> }
 Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
     TRACE_START();
@@ -906,12 +979,12 @@ Pattern* Parser::parse_match_mapping(Node* parent, int depth) {
 
         // literal keys must be unique (keys read from a value are checked when matching)
         if (is_literal_key(key)) {
-            String key_str = str(key);
+            LiteralKey literal = literal_key(key);
             for (ExprNode* other: pat->keys) {
-                if (is_literal_key(other) && str(other) == key_str) {
+                if (is_literal_key(other) && literal_key(other).identity == literal.identity) {
                     parser_kwerror(LOC,
                                    "SyntaxError",
-                                   "mapping pattern checks duplicate key (" + key_str + ")");
+                                   "mapping pattern checks duplicate key (" + literal.repr + ")");
                     break;
                 }
             }

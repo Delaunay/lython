@@ -84,6 +84,30 @@ TEST_CASE("RVM_compile_errors") {
             std::string::npos);
     REQUIRE(execute("match {}:\n    case {'a': 1, 'a': 2}:\n        pass\n")
                 .result.error.find("mapping pattern checks duplicate key ('a')") != std::string::npos);
+
+    // keys are compared by value and reported with their python repr, like CPython
+    auto duplicate = [](std::string const& keys) {
+        std::string error = execute("match {}:\n    case {" + keys + "}:\n        pass\n").result.error;
+        std::size_t start = error.find("duplicate key (");
+        std::size_t end   = error.rfind(')');
+        if (start == std::string::npos || end == std::string::npos) {
+            return std::string("<no error>");
+        }
+        return error.substr(start + 15, end - start - 15);
+    };
+    REQUIRE(duplicate("\"a\": x, 'a': y") == "'a'");
+    REQUIRE(duplicate("\"it's\": x, \"it's\": y") == "\"it's\"");
+    REQUIRE(duplicate("1: x, 1.0: y") == "1.0");
+    REQUIRE(duplicate("1: x, True: y") == "True");
+    REQUIRE(duplicate("0x10: x, 16: y") == "16");
+    REQUIRE(duplicate("-0.0: x, 0: y") == "0");
+    REQUIRE(duplicate("-1: x, -1: y") == "-1");
+    REQUIRE(duplicate("b'x': x, b\"x\": y") == "b'x'");
+    REQUIRE(duplicate("None: x, None: y") == "None");
+    REQUIRE(duplicate("1j: x, 1j: y") == "1j");
+    REQUIRE(duplicate("1: x, 2: y") == "<no error>");
+    REQUIRE(duplicate("'1': x, 1: y") == "<no error>");
+    REQUIRE(duplicate("b'a': x, 'a': y") == "<no error>");
 }
 
 // Statements created by the lowering keep the line of the statement they come from
