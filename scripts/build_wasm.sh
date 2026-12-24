@@ -54,7 +54,8 @@ emcmake cmake -S "$root" -B "$build" -G Ninja \
     -DPython_EXECUTABLE="$python" \
     "${launcher[@]}"
 
-cmake --build "$build" -j "$(nproc)"
+# LY_JOBS caps the parallel compiles (emcc/clang use a lot of memory per file)
+cmake --build "$build" -j "${LY_JOBS:-3}"
 
 if [ "${LY_WASM_TEST:-0}" = "1" ]; then
     ctest --test-dir "$build" --output-on-failure
