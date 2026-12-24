@@ -267,8 +267,15 @@ Class* VM::class_of(TValue v) {
     case ObjType::Proto: return b.code;
     case ObjType::Closure: return b.function;
     case ObjType::UpVal: return b.cell;
-    case ObjType::Native: return b.native;
-    case ObjType::BoundMethod: return b.method;
+    case ObjType::Native: {
+        Native* n = v.as<Native>();
+        if (n->kind == Native::Kind::Slot) {
+            return n->self.is_undef() ? b.wrapper_descriptor : b.method_wrapper;
+        }
+        return n->kind == Native::Kind::Method && n->self.is_undef() ? b.method_descriptor : b.native;
+    }
+    // a builtin classmethod bound to its class (int.from_bytes) is a builtin method
+    case ObjType::BoundMethod: return v.as<BoundMethod>()->func.is<Native>() ? b.native : b.method;
     case ObjType::Class: return b.type;
     case ObjType::Instance: return v.as<Instance>()->cls;
     case ObjType::Generator: return b.generator;
@@ -1029,12 +1036,26 @@ std::string VM::repr(TValue v) {
     case ObjType::Native: {
         Native* n = v.as<Native>();
         if (!n->self.is_undef()) {
-            return "<built-in method " + n->name + " of " + type_name(n->self) + " object>";
+            std::string at = n->self.is_obj() ? address(n->self.o) : address((void const*)(uintptr_t)hash(n->self));
+            std::string of = " of " + type_name(n->self) + " object at " + at + ">";
+            if (n->kind == Native::Kind::Slot) {
+                return "<method-wrapper '" + n->name + "'" + of;
+            }
+            return "<built-in method " + n->name + of;
         }
-        return "<built-in function " + n->name + ">";
+        switch (n->kind) {
+        case Native::Kind::Slot: return "<slot wrapper '" + n->name + "' of '" + n->owner + "' objects>";
+        case Native::Kind::Method: return "<method '" + n->name + "' of '" + n->owner + "' objects>";
+        default: return "<built-in function " + n->name + ">";
+        }
     }
     case ObjType::BoundMethod: {
         BoundMethod* m    = v.as<BoundMethod>();
+        if (m->func.is<Native>()) {
+            std::string at = m->self.is_obj() ? address(m->self.o) : address((void const*)(uintptr_t)hash(m->self));
+            return "<built-in method " + m->func.as<Native>()->name + " of " + type_name(m->self) + " object at " +
+                   at + ">";
+        }
         std::string  name = m->func.is<Closure>() ? function_qualname(m->func.as<Closure>()) : repr(m->func);
         return "<bound method " + name + " of " + repr(m->self) + ">";
     }
@@ -2471,6 +2492,7 @@ TValue VM::bind(TValue attr, TValue self, Class* cls) {
         Native* bound   = new_native(n->name, n->fn, plain(self));
         bound->keywords = n->keywords;
         bound->owner    = n->owner;
+        bound->kind     = n->kind;
         return TValue::object(bound);
     }
     case ObjType::StaticMethod: return attr.as<StaticMethod>()->fn;
@@ -2735,12 +2757,29 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             break;
         }
 
-        case ObjType::Native:
+        case ObjType::Native: {
+            Native* n = obj.as<Native>();
             if (name == names.__name__) {
-                out = str(obj.as<Native>()->name);
+                out = str(n->name);
                 return true;
             }
+            if (name->data == "__qualname__") {
+                bool method = n->kind != Native::Kind::Function && !n->owner.empty();
+                out         = str(method ? n->owner + "." + n->name : n->name);
+                return true;
+            }
+            if (name->data == "__self__" && !n->self.is_undef()) {
+                out = n->self;
+                return true;
+            }
+            if (name->data == "__objclass__" && n->self.is_undef() && n->kind != Native::Kind::Function) {
+                if (TValue* cls = builtins->table.find(str(n->owner)); cls != nullptr && cls->is<Class>()) {
+                    out = *cls;
+                    return true;
+                }
+            }
             break;
+        }
 
         case ObjType::BoundMethod: {
             BoundMethod* m = obj.as<BoundMethod>();

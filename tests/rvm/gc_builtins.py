@@ -24,7 +24,7 @@ def touch(make):
     churn()
     cls = type(value)
     text = repr(value)
-    if " at 0x" in text or text.startswith("<built-in method") or cls.__name__ == "mappingproxy":
+    if " at 0x" in text or text.startswith(("<built-in method", "<method-wrapper")) or cls.__name__ == "mappingproxy":
         text = ""  # addresses and namespace orders differ
     print(cls.__name__, cls is type(make()), text)
 
@@ -58,6 +58,9 @@ values = [
     lambda: touch,
     lambda: len,
     lambda: [].append,
+    lambda: list.append,
+    lambda: int.__add__,
+    lambda: (1).__add__,
     lambda: gen(),
     lambda: iter([1]),
     lambda: iter((1,)),

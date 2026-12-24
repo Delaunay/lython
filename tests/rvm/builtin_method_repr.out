@@ -1,0 +1,67 @@
+<built-in function len> builtin_function_or_method
+<built-in function print> builtin_function_or_method
+<built-in function abs> builtin_function_or_method
+<method 'upper' of 'str' objects> method_descriptor
+<built-in method upper of str object> builtin_function_or_method
+<method 'append' of 'list' objects> method_descriptor
+<built-in method append of list object> builtin_function_or_method
+<method 'get' of 'dict' objects> method_descriptor
+<built-in method get of dict object> builtin_function_or_method
+<method 'keys' of 'dict' objects> method_descriptor
+<slot wrapper '__init__' of 'object' objects> wrapper_descriptor
+<method-wrapper '__init__' of object object> method-wrapper
+<slot wrapper '__init__' of 'object' objects> wrapper_descriptor
+<method-wrapper '__init__' of C object> method-wrapper
+<slot wrapper '__init__' of 'list' objects> wrapper_descriptor
+<slot wrapper '__add__' of 'int' objects> wrapper_descriptor
+<method-wrapper '__add__' of int object> method-wrapper
+<slot wrapper '__radd__' of 'int' objects> wrapper_descriptor
+<slot wrapper '__mul__' of 'float' objects> wrapper_descriptor
+<method-wrapper '__neg__' of float object> method-wrapper
+<slot wrapper '__len__' of 'str' objects> wrapper_descriptor
+<method-wrapper '__len__' of str object> method-wrapper
+<method-wrapper '__len__' of list object> method-wrapper
+<method '__getitem__' of 'list' objects> method_descriptor
+<built-in method __getitem__ of list object> builtin_function_or_method
+<slot wrapper '__getitem__' of 'tuple' objects> wrapper_descriptor
+<method '__getitem__' of 'dict' objects> method_descriptor
+<built-in method __getitem__ of dict object> builtin_function_or_method
+<method '__contains__' of 'dict' objects> method_descriptor
+<method '__contains__' of 'set' objects> method_descriptor
+<slot wrapper '__contains__' of 'str' objects> wrapper_descriptor
+<method '__reversed__' of 'list' objects> method_descriptor
+<built-in method __reversed__ of list object> builtin_function_or_method
+<slot wrapper '__iadd__' of 'list' objects> wrapper_descriptor
+<slot wrapper '__hash__' of 'int' objects> wrapper_descriptor
+<method-wrapper '__hash__' of int object> method-wrapper
+<slot wrapper '__repr__' of 'int' objects> wrapper_descriptor
+<slot wrapper '__eq__' of 'str' objects> wrapper_descriptor
+<slot wrapper '__lt__' of 'str' objects> wrapper_descriptor
+<slot wrapper '__bool__' of 'int' objects> wrapper_descriptor
+<slot wrapper '__index__' of 'int' objects> wrapper_descriptor
+<slot wrapper '__iter__' of 'range' objects> wrapper_descriptor
+<method-wrapper '__len__' of range object> method-wrapper
+<method '__reversed__' of 'range' objects> method_descriptor
+<slot wrapper '__next__' of 'list_iterator' objects> wrapper_descriptor
+<method-wrapper '__next__' of list_iterator object> method-wrapper
+<method '__length_hint__' of 'list_iterator' objects> method_descriptor
+<built-in method __length_hint__ of list_iterator object> builtin_function_or_method
+<built-in method from_bytes of type object> builtin_function_or_method
+<method 'bit_length' of 'int' objects> method_descriptor
+<built-in method bit_length of int object> builtin_function_or_method
+<built-in method fromhex of type object> builtin_function_or_method
+<method 'is_integer' of 'float' objects> method_descriptor
+<slot wrapper '__init__' of 'BaseException' objects> wrapper_descriptor
+<method-wrapper '__init__' of ValueError object> method-wrapper
+<built-in method __new__ of type object> builtin_function_or_method
+<built-in method __new__ of type object> builtin_function_or_method
+upper str.upper str.upper len
+object.__init__ int.__add__ a 1
+<class 'str'> <class 'int'> <class 'list'>
+True True True
+True True
+<class 'method_descriptor'> method_descriptor
+<class 'wrapper_descriptor'> wrapper_descriptor
+<class 'method-wrapper'> method-wrapper
+<class 'builtin_function_or_method'> builtin_function_or_method
+ABC 3 2 None

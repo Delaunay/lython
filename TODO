@@ -125,13 +125,17 @@ Register VM (src/rvm)
       the plain builtin iterator (type(Z([])) is enumerate); the iterator classes
       (list_iterator, ...) can be subclassed (python: not an acceptable base type) and have no
       `__reduce__` / `__setstate__`
-* [ ] The builtin methods print as `<built-in function __init__>` (python: `<slot wrapper '__init__'
-      of 'object' objects>`, `<method 'upper' of 'str' objects>`)
+* [ ] Builtin methods: object.__new__, bytes.fromhex and dict.fromkeys print as
+      `<built-in function ...>` (python: `<built-in method fromkeys of type object at 0x...>`);
+      int.real / numerator / ... are properties (python: getset_descriptor, `<attribute 'real' of
+      'int' objects>`); the unbound methods do not check the type of self (`str.upper(1)`: python
+      says descriptor 'upper' for 'str' objects doesn't apply to a 'int' object)
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
       `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
       `print(file=)` is accepted but ignored; frozenset methods are named `set.` in the errors
+      and their reprs (`<method 'copy' of 'set' objects>`)
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß

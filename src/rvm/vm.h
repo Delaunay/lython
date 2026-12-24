@@ -115,6 +115,9 @@ struct Names {
     X(frozenset)            \
     X(function)             \
     X(native)               \
+    X(method_descriptor)    \
+    X(wrapper_descriptor)   \
+    X(method_wrapper)       \
     X(method)               \
     X(generator)            \
     X(iterator)             \

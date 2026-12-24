@@ -6137,6 +6137,9 @@ void VM::init_builtins() {
     b.none      = internal("NoneType");
     b.function  = internal("function");
     b.native    = internal("builtin_function_or_method");
+    b.method_descriptor  = internal("method_descriptor");
+    b.wrapper_descriptor = internal("wrapper_descriptor");
+    b.method_wrapper     = internal("method-wrapper");
     b.method    = internal("method");
     b.generator = internal("generator");
     b.iterator  = internal("iterator");

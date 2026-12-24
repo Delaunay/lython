@@ -25,6 +25,9 @@ method True
 function True 
 builtin_function_or_method True <built-in function len>
 builtin_function_or_method True 
+method_descriptor True <method 'append' of 'list' objects>
+wrapper_descriptor True <slot wrapper '__add__' of 'int' objects>
+method-wrapper True 
 generator True 
 list_iterator True 
 tuple_iterator True 

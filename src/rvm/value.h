@@ -343,6 +343,11 @@ struct Native: public GCObject {
     // a "name:" prefix is the name the error message uses ("sort: key reverse" for sorted)
     const char* keywords = nullptr;
     std::string owner;  // the class or module of a method, for the error messages (list.append)
+    // a method of a builtin class (def(Class*)): python's method_descriptor or, for the type
+    // slots (__init__, __add__, __len__, ...), wrapper_descriptor; bound: builtin method or
+    // method-wrapper
+    enum class Kind : uint8_t { Function, Method, Slot };
+    Kind kind = Kind::Function;
 };
 
 struct BoundMethod: public GCObject {

@@ -8,6 +8,7 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 
+#include <unordered_set>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -277,10 +278,39 @@ void VM::build_mro(Class* cls) {
     cls->mro = std::move(mro);
 }
 
+// the dunders implemented by a slot of the CPython type objects (their methods are
+// wrapper_descriptors: <slot wrapper '__init__' of 'object' objects>)
+static bool is_type_slot(std::string const& cls, std::string_view name) {
+    static const std::unordered_set<std::string_view> slots = {
+        "__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__repr__", "__hash__", "__call__",
+        "__str__", "__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__", "__iter__", "__next__",
+        "__get__", "__set__", "__delete__", "__init__", "__del__", "__await__", "__aiter__", "__anext__",
+        "__add__", "__radd__", "__sub__", "__rsub__", "__mul__", "__rmul__", "__mod__", "__rmod__",
+        "__divmod__", "__rdivmod__", "__pow__", "__rpow__", "__neg__", "__pos__", "__abs__", "__bool__",
+        "__invert__", "__lshift__", "__rlshift__", "__rshift__", "__rrshift__", "__and__", "__rand__",
+        "__xor__", "__rxor__", "__or__", "__ror__", "__int__", "__float__", "__iadd__", "__isub__",
+        "__imul__", "__imod__", "__ipow__", "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__",
+        "__floordiv__", "__rfloordiv__", "__truediv__", "__rtruediv__", "__ifloordiv__", "__itruediv__",
+        "__index__", "__matmul__", "__rmatmul__", "__imatmul__", "__len__", "__getitem__", "__setitem__",
+        "__delitem__", "__contains__", "__buffer__", "__release_buffer__"};
+    if (!slots.count(name)) {
+        return false;
+    }
+    // defined as plain methods by these types (faster calls)
+    if (name == "__getitem__") {
+        return cls != "list" && cls != "dict";
+    }
+    if (name == "__contains__") {
+        return cls != "dict" && cls != "set" && cls != "frozenset";
+    }
+    return true;
+}
+
 void VM::def(Class* cls, const char* name, NativeFn fn, const char* keywords) {
     Native* native   = new_native(name, fn);
     native->keywords = keywords;
     native->owner    = cls->name;
+    native->kind     = is_type_slot(cls->name, name) ? Native::Kind::Slot : Native::Kind::Method;
     cls->dict.set(str(name), TValue::object(native));
 }
 
