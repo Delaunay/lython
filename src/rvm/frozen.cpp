@@ -24,6 +24,10 @@ static FrozenModule const frozen_modules[] = {
     {"copy", frozen_copy, false},
     {"operator", frozen_operator, false},
     {"itertools", frozen_itertools, false},
+    {"json", frozen_json, true},
+    {"json.decoder", frozen_json_decoder, false},
+    {"json.encoder", frozen_json_encoder, false},
+    {"json.scanner", frozen_json_scanner, false},
 };
 
 FrozenModule const* find_frozen(std::string const& name) {

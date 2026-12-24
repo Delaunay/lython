@@ -268,9 +268,17 @@ Register VM (src/rvm)
       - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
         C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
       - `enum`: CPython's module (with the DynamicClassAttribute of types.py)
+      - `json`: CPython's package on the native `_json` (rvm/json.cpp on src/json: the scanner,
+        the string escaping and the encoder in C++). No python scanner / encoder functions
+        (py_scanstring, JSONObject, JSONArray, decoder.parse_object / parse_array / parse_string,
+        py_encode_basestring(_ascii)); the native encoder also writes the indented documents
+        (python's python encoder: its RecursionError has no "while encoding a JSON object");
+        the bytes of loads() in utf-16 / utf-32 are a LookupError (no such codecs); no json.tool;
+        the natives are not GC safe (nothing is collected during a loads / dumps, the hooks
+        included)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
-      script directory first). Missing stdlib modules: re, json,
+      script directory first). Missing stdlib modules: re,
       os, typing, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);
@@ -300,7 +308,10 @@ Register VM (src/rvm)
       `license` are missing (exit / quit do not close sys.stdin, there is none)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
-      (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
+      (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there);
+      repr() escapes the non printable characters of a fixed list (C1 controls, the separators
+      but ' ', the common format characters, surrogates, private use): python also escapes the
+      unassigned code points and the other Cf / Zs characters; no utf-16 / utf-32 codecs
 * [ ] GC while native code is on the stack: only the GC safe natives (GCSafe, call_rooted,
       DunderGC in vm.h) collect in their callbacks: sorted / list.sort (keys and user __lt__),
       min / max, sum / any / all, the list / tuple / set / frozenset / dict constructors, str.join,

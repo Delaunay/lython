@@ -4270,12 +4270,19 @@ std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, 
         }
         return out;
     }
+    std::size_t i = 0;
+    if (encoding == "utf-8-sig" || encoding == "utf8-sig") {
+        // the BOM is skipped
+        encoding = "utf-8";
+        if (data.compare(0, 3, "\xef\xbb\xbf") == 0) {
+            i = 3;
+        }
+    }
     bool ascii = encoding == "ascii" || encoding == "us-ascii";
     if (!ascii && encoding != "utf-8" && encoding != "utf8") {
         vm.raise(vm.b.LookupError, "unknown encoding: " + encoding);
     }
     std::string out;
-    std::size_t i = 0;
     std::size_t n = data.size();
     while (i < n) {
         unsigned char c = (unsigned char)(data[i]);
@@ -8649,6 +8656,7 @@ void VM::init_builtins() {
     def("__native_module__loop", module_loop);
     def("__native_module__random", module_random_native);
     def("__native_module__time", module_time_native);
+    def("__native_module__json", module_json_native);
     def("__native_module_threads", module_threads);
     def("__native_module_importlib", module_importlib);
     def("__native_module_sys", module_sys);

@@ -33,6 +33,10 @@ extern char const* const frozen_heapq;
 extern char const* const frozen_copy;
 extern char const* const frozen_operator;
 extern char const* const frozen_itertools;
+extern char const* const frozen_json;
+extern char const* const frozen_json_decoder;
+extern char const* const frozen_json_encoder;
+extern char const* const frozen_json_scanner;
 
 }  // namespace rvm
 }  // namespace lython

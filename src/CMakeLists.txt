@@ -155,6 +155,7 @@ SET(ADD_SOURCE
     rvm/asyncio.cpp
     rvm/random.cpp
     rvm/time.cpp
+    rvm/json.cpp
     rvm/frozen.cpp
     rvm/loader.cpp
     rvm/loop.cpp
@@ -173,6 +174,7 @@ SET(ADD_SOURCE
     rvm/frozen_copy.cpp
     rvm/frozen_operator.cpp
     rvm/frozen_itertools.cpp
+    rvm/frozen_json.cpp
     rvm/bytes.cpp
     rvm/portable.cpp
     rvm/threads.cpp
@@ -228,10 +230,12 @@ TARGET_LINK_LIBRARIES(liblogging ${LIBRARIES})
 
 # Buffers (bytearray, memoryview, the buffer protocol), without the VM
 ADD_SUBDIRECTORY(buffer)
+# JSON (python's encoder / scanner, a C++ document), without the VM
+ADD_SUBDIRECTORY(json)
 
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
-TARGET_LINK_LIBRARIES(liblython libbuffer ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer libjson ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()

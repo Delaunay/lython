@@ -164,7 +164,28 @@ std::string string_repr(std::string_view s) {
 
     std::string out;
     out += quote;
-    for (char c: s) {
+    for (std::size_t i = 0; i < s.size(); i++) {
+        char c = s[i];
+        if ((unsigned char)(c) >= 0x80) {
+            // the characters python does not print (str.isprintable): C1 controls, the
+            // separators other than ' ', the format characters, surrogates and private use ones
+            int      size = std::min<int>(utf8_char_size((unsigned char)(c)), int(s.size() - i));
+            uint32_t cp   = utf8_decode(s.substr(i, std::size_t(size)));
+            bool     hidden =
+                cp < 0xA1 || cp == 0xAD || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200F) ||
+                (cp >= 0x2028 && cp <= 0x202F) || (cp >= 0x205F && cp <= 0x2064) || cp == 0x3000 ||
+                (cp >= 0xD800 && cp <= 0xF8FF) || cp == 0xFEFF || (cp >= 0xFFF9 && cp <= 0xFFFB) ||
+                cp >= 0xF0000;
+            if (hidden) {
+                char buf[16];
+                snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : cp < 0x10000 ? "\\u%04x" : "\\U%08x", cp);
+                out += buf;
+            } else {
+                out.append(s.data() + i, std::size_t(size));
+            }
+            i += std::size_t(size) - 1;
+            continue;
+        }
         switch (c) {
         case '\n': out += "\\n"; break;
         case '\r': out += "\\r"; break;

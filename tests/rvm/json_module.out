@@ -1,0 +1,236 @@
+null true false 0 -12
+1.5 0.1 1e+16 1e-05 -0.0 3.0
+1000000000000000000000000000000 -18446744073709551616
+NaN Infinity -Infinity
+"abc" "" "q\"b\\s/" "\n\t\r\b\f\u0000\u001f\u007f"
+"\u00e9\u20ac\ud83d\ude00" "é€😀"
+"\ud800" ["\udc00x"]
+[1, "a", null, [2, [3, []]], {}]
+[1, 2] [] [] {}
+{"a": 1, "b": [1, 2], "c": {"d": null}}
+{"1": "t", "2.5": "float", "false": "f", "null": "n", "s": "str"}
+{"NaN": 1, "Infinity": 2}
+{"100000000000000000000": 1}
+TypeError keys must be str, int, float, bool or None, not tuple
+{"k": 4}
+'{}' '{\n  \n}'
+{"z":[1,2,{"y":null,"x":[true,false]}],"a":{"b":"c"},"m":[],"n":{}}
+{"a": {"b": "c"}, "m": [], "n": {}, "z": [1, 2, {"x": [true, false], "y": null}]}
+{
+  "z": [
+    1,
+    2,
+    {
+      "y": null,
+      "x": [
+        true,
+        false
+      ]
+    }
+  ],
+  "a": {
+    "b": "c"
+  },
+  "m": [],
+  "n": {}
+}
+{
+"z": [
+1,
+2,
+{
+"y": null,
+"x": [
+true,
+false
+]
+}
+],
+"a": {
+"b": "c"
+},
+"m": [],
+"n": {}
+}
+{
+	"a": {
+		"b": "c"
+	},
+	"m": [],
+	"n": {},
+	"z": [
+		1,
+		2,
+		{
+			"x": [
+				true,
+				false
+			],
+			"y": null
+		}
+	]
+}
+{
+"z": [
+1,
+2,
+{
+"y": null,
+"x": [
+true,
+false
+]
+}
+],
+"a": {
+"b": "c"
+},
+"m": [],
+"n": {}
+}
+[
+   1 ,
+   [
+      2
+   ]
+]
+{
+ "a": 2,
+ "b": 1,
+ "c": 3
+}
+TypeError '<' not supported between instances of 'str' and 'int'
+ValueError Out of range float values are not JSON compliant: nan
+ValueError Out of range float values are not JSON compliant: inf
+ValueError Out of range float values are not JSON compliant: -inf
+ValueError Out of range float values are not JSON compliant: nan
+ValueError Out of range float values are not JSON compliant: inf
+1.5
+TypeError Object of type Point is not JSON serializable
+TypeError Object of type set is not JSON serializable
+[{"x": 1, "y": 2}, {"p": {"x": 3, "y": 4}}]
+[1, 2, 3]
+[1]
+{"p": [1, 2], "c": {"re": 1.0, "im": 2.0}}
+[
+ [
+  0,
+  0
+ ]
+]
+TypeError Object of type object is not JSON serializable
+ValueError Circular reference detected
+ValueError Circular reference detected
+ValueError Circular reference detected
+[[1, 2], [1, 2], {"s": [1, 2]}]
+[5, 2.5, "s", [1, 2], {"a": 1}]
+{"k": 1, "3": 4, "1.5": 5}
+ValueError Out of range float values are not JSON compliant: MyFloat!
+{"overridden": 1}
+{"a": [1, 2]} "x" ,  : 
+['[1', ', ', '{', '"a"', ': ', 'null', '}', ']']
+['{', '\n  ', '"a"', ': ', '[\n    1', '\n  ', ']', '\n', '}']
+{"a"=[1;2]}
+"é\n" "\u00e9\n"
+TypeError first argument must be a string, not int
+None True False 12 0
+1.5 -2500.0 100.0 0.01 0.0
+123456789012345678901234567890 -123456789012345678901234567890
+nan inf -inf
+'a"b\\c/d\x08\x0c\n\r\t' é€😀
+'\ud800' '\ud800A' '\udc00\ud800'
+é€😀 ['é', 'x']
+{'a': 3, 'c': 'd'}
+[1, [], {}, [[]]]
+[1]
+{'bytes': [1]} [2] ['bom']
+ab '\t'
+[('a', 1), ('b', [('c', 2)])]
+[('b', 1), ('a', 2), ('b', 3)]
+('pairs', [('a', ('pairs', [('b', 1)]))])
+[('float', '1.5'), 2, ('float', '3e2')]
+[1.5, ('int', '2'), ('int', '-30')]
+['nan', 'infinity', '-infinity']
+['1.25', 2.0]
+[('float', '1.5'), ('int', '2'), ('float', '3.5'), ('obj', {'c': '3.5'}), ('obj', {'a': '1.5', 'b': ['2', {'c': '3.5'}]}), ('int', '4')]
+'' | Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+' ' | Expecting value: line 1 column 2 (char 1) | Expecting value 1 1 2 True
+'[' | Expecting value: line 1 column 2 (char 1) | Expecting value 1 1 2 True
+'[1' | Expecting ',' delimiter: line 1 column 3 (char 2) | Expecting ',' delimiter 2 1 3 True
+'[1,' | Expecting value: line 1 column 4 (char 3) | Expecting value 3 1 4 True
+'[1,]' | Expecting value: line 1 column 4 (char 3) | Expecting value 3 1 4 True
+'{' | Expecting property name enclosed in double quotes: line 1 column 2 (char 1) | Expecting property name enclosed in double quotes 1 1 2 True
+'{"a"' | Expecting ':' delimiter: line 1 column 5 (char 4) | Expecting ':' delimiter 4 1 5 True
+'{"a":' | Expecting value: line 1 column 6 (char 5) | Expecting value 5 1 6 True
+'{"a":1' | Expecting ',' delimiter: line 1 column 7 (char 6) | Expecting ',' delimiter 6 1 7 True
+'{"a":1,' | Expecting property name enclosed in double quotes: line 1 column 8 (char 7) | Expecting property name enclosed in double quotes 7 1 8 True
+'{"a":1,}' | Expecting property name enclosed in double quotes: line 1 column 8 (char 7) | Expecting property name enclosed in double quotes 7 1 8 True
+'{1:2}' | Expecting property name enclosed in double quotes: line 1 column 2 (char 1) | Expecting property name enclosed in double quotes 1 1 2 True
+'"abc' | Unterminated string starting at: line 1 column 1 (char 0) | Unterminated string starting at 0 1 1 True
+'"a\\x"' | Invalid \escape: line 1 column 3 (char 2) | Invalid \escape 2 1 3 True
+'"\\u12"' | Invalid \uXXXX escape: line 1 column 3 (char 2) | Invalid \uXXXX escape 2 1 3 True
+'"\\u12zz"' | Invalid \uXXXX escape: line 1 column 3 (char 2) | Invalid \uXXXX escape 2 1 3 True
+'"a\nb"' | Invalid control character at: line 1 column 3 (char 2) | Invalid control character at 2 1 3 True
+'1 2' | Extra data: line 1 column 3 (char 2) | Extra data 2 1 3 True
+'tru' | Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+'nul' | Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+'-' | Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+'-a' | Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+'01' | Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+'1.' | Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+'1.e5' | Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+'1e' | Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+'[1 2]' | Expecting ',' delimiter: line 1 column 4 (char 3) | Expecting ',' delimiter 3 1 4 True
+'{"a" 1}' | Expecting ':' delimiter: line 1 column 6 (char 5) | Expecting ':' delimiter 5 1 6 True
+'["a","b" "c"]' | Expecting ',' delimiter: line 1 column 10 (char 9) | Expecting ',' delimiter 9 1 10 True
+'\ufeff[]' | Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0) | Unexpected UTF-8 BOM (decode using utf-8-sig) 0 1 1 True
+'"\\' | Unterminated string starting at: line 1 column 1 (char 0) | Unterminated string starting at 0 1 1 True
+'"\\u' | Invalid \uXXXX escape: line 1 column 3 (char 2) | Invalid \uXXXX escape 2 1 3 True
+'[-]' | Expecting value: line 1 column 2 (char 1) | Expecting value 1 1 2 True
+'{"a":1 "b":2}' | Expecting ',' delimiter: line 1 column 8 (char 7) | Expecting ',' delimiter 7 1 8 True
+'infinity' | Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+'[1}' | Expecting ',' delimiter: line 1 column 3 (char 2) | Expecting ',' delimiter 2 1 3 True
+'{"a":1]' | Expecting ',' delimiter: line 1 column 7 (char 6) | Expecting ',' delimiter 6 1 7 True
+'"\\u1234' | Invalid \uXXXX escape: line 1 column 3 (char 2) | Invalid \uXXXX escape 2 1 3 True
+'"ab\\ud800\\u12"' | Invalid \uXXXX escape: line 1 column 11 (char 10) | Invalid \uXXXX escape 10 1 11 True
+'"\\ud800\\udc00' | Invalid \uXXXX escape: line 1 column 9 (char 8) | Invalid \uXXXX escape 8 1 9 True
+'[1,\n 2,\n x]' | Expecting value: line 3 column 2 (char 9) | Expecting value 9 3 2 True
+'["é", x]' | Expecting value: line 1 column 7 (char 6) | Expecting value 6 1 7 True
+'\n\n  ]' | Expecting value: line 3 column 3 (char 4) | Expecting value 4 3 3 True
+'[1] x' | Extra data: line 1 column 5 (char 4) | Extra data 4 1 5 True
+JSONDecodeError True ('Expecting value: line 1 column 2 (char 1)',)
+TypeError the JSON object must be str, bytes or bytearray, not int
+ZeroDivisionError division by zero
+('msg: line 2 column 2 (char 4)',) 2
+RecursionError maximum recursion depth exceeded while decoding a JSON array from a unicode string
+{'a': [1, 2]} ([1, 2], 6) ('s', 6)
+('ab', 3) ('é', 3) ('a\nb', 5)
+([1, 'é', 2], 11) (5, 2)
+StopIteration 0
+JSONDecodeError Expecting value: line 1 column 1 (char 0)
+{'A': {'B': 1}}
+[10, 20]
+('raw', [7])
+True 91
+True 139
+True 91
+True 79
+True 86
+True 152
+True 76
+True 80
+True 7
+True 7
+True 7
+True 7
+['{', '"a"', ': ', '[1', ', 2', ']', ', ', '"b"', ': ', 'null', '}']
+[
+ 1,
+ {
+  "k": "v"
+ }
+]
+{'from': 'read'} 1
+['dump', 'dumps', 'load', 'loads', 'JSONDecoder', 'JSONDecodeError', 'JSONEncoder']
+{"deep": [[[[[{"x": [1]}]]]]]}
+1002 True

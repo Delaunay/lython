@@ -135,6 +135,14 @@ IF(UNIX AND WITH_COVERAGE)
 ENDIF()
 ADD_TEST(NAME buffer WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/buffer_test)
 
+# the json functions and document alone (src/json), without the VM
+ADD_EXECUTABLE(json_test standalone_main.cpp json_test.cpp)
+TARGET_LINK_LIBRARIES(json_test Catch2::Catch2 libjson)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage json_test)
+ENDIF()
+ADD_TEST(NAME json WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/json_test)
+
 #
 # CLI
 #
