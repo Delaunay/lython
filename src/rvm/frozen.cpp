@@ -35,6 +35,8 @@ static FrozenModule const frozen_modules[] = {
     {"posixpath", frozen_posixpath, false},
     {"genericpath", frozen_genericpath, false},
     {"stat", frozen_stat, false},
+    {"io", frozen_io, false},
+    {"codecs", frozen_codecs, false},
 };
 
 FrozenModule const* find_frozen(std::string const& name) {

@@ -1,0 +1,85 @@
+TextIOWrapper _io w utf-8 False True False
+6 6 14
+True True
+'héllo\nwörld\na\nb\nx,y\n'
+UTF-8 héllo
+ 'wörld\n' ['a\n', 'b\n', 'x,y\n']
+['héllo\n', 'wörld\n', 'a\n', 'b\n', 'x,y\n'] 
+'hél' 'lo\nw' True 'örld\n'
+'hé' True ''
+['héllo', 'wörld', 'a', 'b', 'x,y', 'appended']
+'Héllo\n'
+['Héllo\n', 'wörld\n', 'a\n', 'b\n', 'x,y\n', 'appended\n'] 6
+b'unix\nwindows\r\nmac\rend'
+'unix\nwindows\nmac\nend' ('\r', '\n', '\r\n')
+['unix\n', 'windows\r\n', 'mac\r', 'end']
+['unix\nwindows\r\n', 'mac\rend']
+b'a\r\nb\r\n'
+BufferedWriter wb 1024 4 1028
+BufferedReader b'\x00\x01\x02\x03' b'\x04\x05' b'\x06' 6
+1024 b'tail' b'' 10 b'\n\x0b\x0c'
+5 bytearray(b'\r\x0e\x0f\x10\x11')
+True True rb
+BufferedRandom b'\x00\x01' 2 0 b'\x00\x01XY\x04'
+10
+FileIO b'\x00\x01X' b'Y\x04\x05\x06\x07\x08\t'
+b'one\n' [b'two\n', b'three']
+FileExistsError File exists
+b'\xe9'
+é
+UnicodeDecodeError unexpected end of data
+'�'
+2 3001 end
+FileNotFoundError No such file or directory
+IsADirectoryError Is a directory
+IsADirectoryError Is a directory
+ValueError must have exactly one of create/read/write/append mode
+ValueError binary mode doesn't take an encoding argument
+ValueError invalid mode: 'q'
+ValueError can't have unbuffered text I/O
+ValueError I/O operation on closed file.
+ValueError I/O operation on closed file.
+ValueError I/O operation on closed file.
+ValueError I/O operation on closed file.
+ValueError I/O operation on closed file.
+UnsupportedOperation not readable True True
+TypeError write() argument must be str, not bytes
+UnsupportedOperation write
+TypeError a bytes-like object is required, not 'str'
+1
+ 2
+ True False True True
+['1', '2', '3'] True
+6 5 11 'hello\nworld'
+'hello\n' 'world' '' 11
+'heLLo\nworld' 4 4 'heLL' 4
+'heLL\x00\x00\x00\x00!'
+['a\n', 'b\n', 'c'] ['x\n', 'y\n'] ab False
+True
+ValueError I/O operation on closed file
+'a\nb\nc\n' 
+
+['a\r\n', 'b\r', 'c\n', 'd'] 'a\r\nb'
+['a\r\r\n', 'b\r\r\n']
+'printed 1\nxy' True True True False None None
+TypeError initial_value must be str or None, not int
+ValueError illegal newline value: 'x'
+TypeError string argument expected, got 'bytes'
+ValueError Negative seek position -1
+OSError Can't do nonzero cur-relative seeks
+UnsupportedOperation fileno
+True True True
+b'012' 3 8 b'89' b'0123456789' 10
+2 b'ab23456789' b'23456789' 10 5 [b'ab23456789', b'next']
+5 2 b'xx' b'' 10 1 b'xx\x00\x00\x00\x00\x00\x00\x00\x00!'
+[b'a\n', b'b\n'] b'ab' True
+TypeError a bytes-like object is required, not 'str'
+é
+ line2
+ utf-8
+b'a\r\nb'
+0 1 2 8192 True
+True True _io
+# open() and the io module: text and binary files (in a temporary directory), StringIO, BytesIO
+b'# open() '
+False

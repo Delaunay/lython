@@ -1288,6 +1288,39 @@ std::string VM::default_repr(TValue v) {
 
 // BaseException.__str__: the argument, or the arguments
 std::string VM::exception_str(TValue v) {
+    // UnicodeEncodeError / UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: ...
+    bool decode = isinstance(v, b.UnicodeDecodeError);
+    if (decode || isinstance(v, b.UnicodeEncodeError)) {
+        HashTable& attrs    = v.as<Instance>()->attrs();
+        TValue*    encoding = attrs.find(TValue::object(intern("encoding")));
+        TValue*    object   = attrs.find(TValue::object(intern("object")));
+        TValue*    start    = attrs.find(TValue::object(intern("start")));
+        TValue*    end      = attrs.find(TValue::object(intern("end")));
+        TValue*    reason   = attrs.find(TValue::object(intern("reason")));
+        if (encoding != nullptr && object != nullptr && start != nullptr && end != nullptr && reason != nullptr &&
+            start->is_integral() && end->is_integral()) {
+            int64_t     from = start->as_int();
+            int64_t     to   = end->as_int();
+            std::string head = "'" + to_str(*encoding) + "' codec can't " + (decode ? "decode" : "encode");
+            char        buf[64];
+            if (decode && object->is<Bytes>() && to == from + 1 && from >= 0 &&
+                from < int64_t(object->as<Bytes>()->data.size())) {
+                snprintf(buf, sizeof(buf), " byte 0x%02x in position %lld: ",
+                         (unsigned char)(object->as<Bytes>()->data[std::size_t(from)]), (long long)from);
+                return head + buf + to_str(*reason);
+            }
+            if (!decode && object->is<String>() && to == from + 1 && from >= 0) {
+                TValue ch = getitem(*object, TValue::integer(from));
+                if (ch.is<String>()) {
+                    uint32_t cp = utf8_decode(ch.as<String>()->data);
+                    snprintf(buf, sizeof(buf), cp < 0x100 ? "'\\x%02x'" : cp < 0x10000 ? "'\\u%04x'" : "'\\U%08x'", cp);
+                    return head + " character " + buf + " in position " + std::to_string(from) + ": " + to_str(*reason);
+                }
+            }
+            snprintf(buf, sizeof(buf), " in position %lld-%lld: ", (long long)from, (long long)(to - 1));
+            return head + (decode ? " bytes" : " characters") + buf + to_str(*reason);
+        }
+    }
     // OSError: [Errno 2] No such file or directory: 'name'
     if (isinstance(v, b.OSError)) {
         HashTable& attrs     = v.as<Instance>()->attrs();

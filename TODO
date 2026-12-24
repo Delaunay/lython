@@ -303,19 +303,35 @@ Register VM (src/rvm)
         link, utime, access, umask, umask, uname, times, process functions (fork, exec*, spawn*,
         system, popen, kill, wait*), environb / getenvb; fsencode / fsdecode / the names of
         listdir use utf-8 without surrogateescape (not supported by the codecs)
+      - `io` / builtin `open()`: CPython's _pyio (FileIO on `_os`, the Buffered* classes,
+        TextIOWrapper, BytesIO) with its own StringIO (python code with the C StringIO's
+        behavior, not a TextIOWrapper on a BytesIO). No finalizers in the VM: the files opened
+        for writing flush every write (a syscall per write, an unclosed file keeps its data),
+        the descriptors a VM did not close are closed with it; the locks are no-ops; the locale
+        encoding is UTF-8; no EncodingWarning / ResourceWarning; text files are slower than
+        python's C io (the decoding, the newline translation and the tell() cookies are python
+        code); `open` is a native forwarding to io.open until io is imported (then io.open);
+        no sys.stdin (input() reads the standard input, os.read(0)), sys.stdout / sys.stderr
+        are not io objects (no .buffer, encoding, fileno)
+      - `codecs`: the registry of the codecs of the VM (utf-8, ascii, latin-1) with CPython's
+        classes (CodecInfo, incremental encoders / decoders, StreamReader / Writer), not
+        CPython's codecs.py on _codecs: no other codec (utf-16, utf-32, cp1252, ...), the error
+        handlers of str.encode / bytes.decode only (ascii / latin-1 encoding knows strict
+        only; namereplace, surrogateescape and surrogatepass are not supported), no
+        codecs.open on a StreamReaderWriter (it returns io objects), no EncodedFile
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules:
-      pathlib, tempfile, shutil, glob, fnmatch, datetime, math extras (fractions, decimal, statistics), io, ...
+      contextlib, warnings, inspect, pathlib, tempfile, shutil, glob, fnmatch, datetime, math extras (fractions, decimal, statistics), io, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
       m has no attribute x, without the replaced `builtins.__import__`
-* [ ] Capabilities (rvm/capabilities.h): there is no open() / input() yet to gate (FileRead,
-      FileWrite, Input: os.open / os.read / os.write are gated, see rvm/os.cpp); without
-      Environment os.environ is an empty mapping (its changes stay in the VM), os.cpu_count()
+* [ ] Capabilities (rvm/capabilities.h): FileRead / FileWrite gate open() and the os
+      functions (rvm/os.cpp), Input input() and os.read(0) (the host can give VM::in instead);
+      without Environment os.environ is an empty mapping (its changes stay in the VM), os.cpu_count()
       None; os.path.exists() & co are False without FileRead (python's genericpath catches the
       PermissionError, an OSError); Threads only gates threads.Thread.start;
       `lython rvm` / repl always grant everything (no command line option to restrict them);

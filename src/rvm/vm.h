@@ -225,6 +225,7 @@ struct Names {
     X(NotImplementedError)  \
     X(OverflowError)        \
     X(MemoryError)          \
+    X(EOFError)             \
     X(RecursionError)       \
     X(RuntimeError)         \
     X(StopIteration)        \
@@ -309,6 +310,9 @@ struct VM {
     // print() output: std::cout, or a buffer of the VM without the Output capability
     std::ostream*            out = nullptr;
     std::ostream*            err = nullptr;  // sys.stderr: std::cerr or a buffer
+    // input(): std::cin with the Input capability, else null (a PermissionError) unless the
+    // host sets it
+    std::istream*            in  = nullptr;
     // what was written to the buffers of a VM without the Output capability
     std::string captured_stdout() const;
     std::string captured_stderr() const;
@@ -333,6 +337,8 @@ struct VM {
     std::string              main_file;
     // released first when the VM is destroyed: the threads it started are joined there
     std::vector<std::shared_ptr<void>> host_resources;
+    // the file descriptors opened by os.open (rvm/os.cpp): closed with the VM
+    std::shared_ptr<struct OpenFiles> open_files;
     int                      max_depth = 1000;
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;

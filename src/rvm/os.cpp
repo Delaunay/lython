@@ -4,9 +4,10 @@
 //
 // The capabilities of the VM (capabilities.h) gate the access to the host:
 //
-//  FileRead     getcwd, listdir, stat / lstat / fstat, readlink, open for reading, read, lseek
+//  FileRead     getcwd, listdir, stat / lstat, readlink, open for reading, read
 //  FileWrite    mkdir, rmdir, unlink, rename, open for writing (O_WRONLY, O_RDWR, O_CREAT,
 //               O_TRUNC, O_APPEND), write, ftruncate
+//  either       fstat, lseek, close (the descriptors opened by the VM are closed with it)
 //  Input        read(0) (stdin)
 //  Output       write(1) / write(2) (stdout, stderr)
 //  Environment  environ is the variables of the process (an empty dict without it, which the
@@ -22,13 +23,46 @@
 #include "rvm/vm.h"
 
 #include <fcntl.h>
+#include <set>
 #include <thread>
 #include <unistd.h>
 
 namespace lython {
 namespace rvm {
 
+// the descriptors a VM opened and did not close: closed when the VM is destroyed (a program
+// that does not close its files does not leak them in the host)
+struct OpenFiles {
+    std::set<int> fds;
+
+    ~OpenFiles() {
+        for (int fd: fds) {
+            files::close(fd);
+        }
+    }
+};
+
 namespace {
+
+void opened(VM& vm, int fd) {
+    if (!vm.open_files) {
+        vm.open_files = std::make_shared<OpenFiles>();
+    }
+    vm.open_files->fds.insert(fd);
+}
+
+void closed(VM& vm, int fd) {
+    if (vm.open_files) {
+        vm.open_files->fds.erase(fd);
+    }
+}
+
+// the operations on a descriptor (fstat, lseek, close): FileRead or FileWrite
+void require_file(VM& vm, const char* what) {
+    if (!vm.allowed(Capability::FileWrite)) {
+        vm.require(Capability::FileRead, what);
+    }
+}
 
 TValue obj(GCObject* o) { return TValue::object(o); }
 
@@ -167,7 +201,7 @@ TValue os_lstat(VM& vm, TValue, CallArgs const& args) {
 TValue os_fstat(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "fstat", 1, 1);
     int fd = int(int_arg(vm, args[0], "fd"));
-    vm.require(Capability::FileRead, "os.fstat()");
+    require_file(vm, "os.fstat()");
     files::Stat st;
     if (int err = files::fstat(fd, st)) {
         fail(vm, err);
@@ -247,6 +281,7 @@ TValue os_open(VM& vm, TValue, CallArgs const& args) {
     if (int err = files::open(path, flags, mode, fd)) {
         fail(vm, err, args[0]);
     }
+    opened(vm, fd);
     return TValue::integer(fd);
 }
 
@@ -294,7 +329,7 @@ TValue os_lseek(VM& vm, TValue, CallArgs const& args) {
     int     fd     = int(int_arg(vm, args[0], "fd"));
     int64_t offset = int_arg(vm, args[1], "position");
     int     whence = int(int_arg(vm, args[2], "whence"));
-    vm.require(Capability::FileRead, "os.lseek()");
+    require_file(vm, "os.lseek()");
     int64_t position = 0;
     if (int err = files::lseek(fd, offset, whence, position)) {
         fail(vm, err);
@@ -305,7 +340,8 @@ TValue os_lseek(VM& vm, TValue, CallArgs const& args) {
 TValue os_close(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "close", 1, 1);
     int fd = int(int_arg(vm, args[0], "fd"));
-    vm.require(Capability::FileRead, "os.close()");
+    require_file(vm, "os.close()");
+    closed(vm, fd);
     if (int err = files::close(fd)) {
         fail(vm, err);
     }

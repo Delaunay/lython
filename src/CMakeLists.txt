@@ -182,6 +182,8 @@ SET(ADD_SOURCE
     rvm/frozen_posixpath.cpp
     rvm/frozen_genericpath.cpp
     rvm/frozen_stat.cpp
+    rvm/frozen_io.cpp
+    rvm/frozen_codecs.cpp
     rvm/os.cpp
     rvm/bytes.cpp
     rvm/portable.cpp

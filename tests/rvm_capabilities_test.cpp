@@ -6,6 +6,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
+#include <sstream>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -348,4 +350,89 @@ TEST_CASE("RVM_capabilities_os") {
     REQUIRE(std::string(std::getenv("LYTHON_CAPABILITIES_SET")) == "from the VM");
     ::unsetenv("LYTHON_CAPABILITIES_SET");
     ::unsetenv("LYTHON_CAPABILITIES_TEST");
+}
+
+// open() / io: StringIO and BytesIO need nothing, the files FileRead / FileWrite, input() Input
+TEST_CASE("RVM_capabilities_io") {
+    outlog().disable_all();
+    std::filesystem::path dir = std::filesystem::temp_directory_path() / "lython_capabilities_io_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::string file  = (dir / "data.txt").string();
+    std::string probe =
+        "import io\n"
+        "FILE = " + std::string("'") + file + "'\n"
+        "def check(name, fn):\n"
+        "    try:\n"
+        "        print(name, repr(fn()))\n"
+        "    except OSError as e:\n"
+        "        print(name, type(e).__name__, e)\n";
+
+    Run r = run(Capabilities::comptime(),
+                probe +
+                    "s = io.StringIO()\n"
+                    "print('a', 1, file=s)\n"
+                    "b = io.BytesIO(b'xy')\n"
+                    "print(repr(s.getvalue()), b.read())\n"
+                    "check('read', lambda: open(FILE).read())\n"
+                    "check('write', lambda: open(FILE, 'w'))\n"
+                    "check('input', lambda: input('prompt> '))\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "'a 1\\n' b'xy'\n"
+                     "read PermissionError opening a file for reading is not allowed: the VM has no 'file read' capability\n"
+                     "write PermissionError opening a file for writing is not allowed: the VM has no 'file write' capability\n"
+                     "prompt> input PermissionError input() is not allowed: the VM has no 'input' capability\n");
+    REQUIRE(!std::filesystem::exists(file));
+
+    // FileWrite: the file is written, it can not be read back
+    r = run(Capabilities::comptime().with(Capability::FileWrite),
+            probe +
+                "check('write', lambda: open(FILE, 'w').write('written\\n'))\n"
+                "check('read', lambda: open(FILE).read())\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "write 8\n"
+                     "read PermissionError opening a file for reading is not allowed: the VM has no 'file read' capability\n");
+    {
+        std::ifstream in(file);
+        std::string   line;
+        std::getline(in, line);
+        REQUIRE(line == "written");
+    }
+
+    // FileRead: the other way around
+    r = run(Capabilities::comptime().with(Capability::FileRead),
+            probe +
+                "check('read', lambda: open(FILE).read())\n"
+                "check('append', lambda: open(FILE, 'a'))\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "read 'written\\n'\n"
+                     "append PermissionError opening a file for writing is not allowed: the VM has no 'file write' capability\n");
+
+    // input() reads the stream of the host when it gives one
+    {
+        std::istringstream in("first line\nsecond");
+        rvm::VM            vm(Capabilities::comptime());
+        vm.in = &in;
+        Run r = run(vm, "a = input('name? ')\nb = input()\nprint([a, b])\ntry:\n    input()\nexcept EOFError as e:\n    print('EOFError', e)\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "name? ['first line', 'second']\nEOFError EOF when reading a line\n");
+    }
+
+    // the files a program does not close are closed with its VM
+    int fd = -1;
+    {
+        rvm::VM vm(Capabilities::comptime().with(Capability::FileRead));
+        Run     r = run(vm, "f = open('" + file + "')\nprint(f.fileno())\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        fd = std::stoi(r.out);
+        REQUIRE(::fcntl(fd, F_GETFD) != -1);
+    }
+    REQUIRE(::fcntl(fd, F_GETFD) == -1);
+
+    std::filesystem::remove_all(dir);
 }

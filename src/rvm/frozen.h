@@ -44,6 +44,8 @@ extern char const* const frozen_os;
 extern char const* const frozen_posixpath;
 extern char const* const frozen_genericpath;
 extern char const* const frozen_stat;
+extern char const* const frozen_io;
+extern char const* const frozen_codecs;
 
 }  // namespace rvm
 }  // namespace lython

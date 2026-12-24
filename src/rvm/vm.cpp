@@ -65,6 +65,9 @@ OpMode opcode_mode(OpCode op) {
 
 VM::VM(Capabilities caps): capabilities(caps) {
     ActiveVM active(this);
+    if (allowed(Capability::Input)) {
+        in = &std::cin;
+    }
     if (allowed(Capability::Output)) {
         out = &std::cout;
         err = &std::cerr;

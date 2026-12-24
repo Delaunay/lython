@@ -1402,6 +1402,42 @@ static TValue ctor_super(VM& vm, TValue cls, CallArgs const& args) {
 // Builtin functions
 // =============================================================================
 
+// open(file, mode='r', ...): io.open (the frozen io module, imported on first use)
+static TValue fn_open(VM& vm, TValue, CallArgs const& args) {
+    TValue io = vm.import("io", nullptr);
+    Pin    pin(vm, {io});
+    TValue open = vm.getattr(io, vm.intern("open"));
+    pin.add(open);
+    return vm.call(open, args);
+}
+
+// input(prompt=''): the prompt on sys.stdout, a line of the standard input (the Input
+// capability, or the stream the host gives: VM::in) without its newline
+static TValue fn_input(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "input");
+    if (a.size() > 1) {
+        vm.raise(vm.b.TypeError, "input expected at most 1 argument, got " + std::to_string(a.size()));
+    }
+    if (a.size() == 1) {
+        TValue file = vm.sys_attr("stdout");
+        if (file.same(vm.sys_stdout)) {
+            *vm.out << vm.to_str(a[0]);
+            vm.out->flush();
+        } else if (!file.is_none() && !file.is_undef()) {
+            vm.write_to(file, vm.to_str(a[0]));
+        }
+    }
+    if (vm.in == nullptr) {
+        vm.require(Capability::Input, "input()");
+        vm.raise(vm.b.RuntimeError, "input(): lost sys.stdin");
+    }
+    std::string line;
+    if (!std::getline(*vm.in, line)) {
+        vm.raise(vm.b.EOFError, "EOF when reading a line");
+    }
+    return vm.str(line);
+}
+
 // print(*objects, sep=' ', end='\n', file=sys.stdout, flush=False)
 static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
     Fn          a(vm, args, "print");
@@ -3362,6 +3398,47 @@ METHOD(oserror_init) {
     return TValue::none();
 }
 
+// UnicodeEncodeError / UnicodeDecodeError(encoding, object, start, end, reason): the attributes
+// of the message (VM::exception_str)
+METHOD(unicode_error_init) {
+    Params p(vm, bound, args, "__init__");
+    exception_init(vm, bound, args);
+    if (!p.self.is<Instance>()) {
+        return TValue::none();
+    }
+    bool decode = vm.isinstance(p.self, vm.b.UnicodeDecodeError);
+    if (p.n != 5) {
+        vm.raise(vm.b.TypeError, "function takes exactly 5 arguments (" + std::to_string(p.n) + " given)");
+    }
+    auto expect = [&](int i, bool ok, const char* what) {
+        if (!ok) {
+            vm.raise(vm.b.TypeError, std::string(decode ? "UnicodeDecodeError" : "UnicodeEncodeError") +
+                                         "() argument " + std::to_string(i + 1) + " must be " + what + ", not " +
+                                         vm.type_name(p[i]));
+        }
+    };
+    expect(0, vm.plain(p[0]).is<String>(), "str");
+    TValue object = p[1];
+    if (decode) {
+        buffer::MemoryView view;
+        expect(1, vm.get_buffer(p[1], view), "bytes-like object");
+        object = vm.new_bytes(view.tobytes());
+    } else {
+        expect(1, vm.plain(p[1]).is<String>(), "str");
+    }
+    Pin pin(vm, {object});
+    expect(2, vm.plain(p[2]).is_integral(), "int");
+    expect(3, vm.plain(p[3]).is_integral(), "int");
+    expect(4, vm.plain(p[4]).is<String>(), "str");
+    HashTable& attrs = p.self.as<Instance>()->attrs();
+    attrs.set(vm.str("encoding"), p[0]);
+    attrs.set(vm.str("object"), object);
+    attrs.set(vm.str("start"), p[2]);
+    attrs.set(vm.str("end"), p[3]);
+    attrs.set(vm.str("reason"), p[4]);
+    return TValue::none();
+}
+
 METHOD(import_error_init) {
     Params p(vm, bound, args, "__init__");
     exception_init(vm, bound, args);
@@ -4262,6 +4339,18 @@ std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
     return encode_text(vm, percent_format(vm, text, args, &hooks), "latin-1");
 }
 
+// UnicodeEncodeError / UnicodeDecodeError(encoding, object, start, end, reason)
+[[noreturn]] static void raise_unicode_error(VM& vm, Class* cls, const char* encoding, TValue object, std::size_t start,
+                                             std::size_t end, const char* reason) {
+    std::vector<TValue> args = {vm.str(encoding), object, TValue::integer(int64_t(start)),
+                                TValue::integer(int64_t(end)), vm.str(reason)};
+    PinVector           pin(vm, args);
+    CallArgs            call;
+    call.pos  = args.data();
+    call.npos = int(args.size());
+    vm.raise_value(vm.call(obj(cls), call));
+}
+
 // utf-8 text to bytes in the given encoding
 std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
@@ -4272,18 +4361,21 @@ std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
     bool ascii = encoding == "ascii" || encoding == "us-ascii";
     if (ascii || encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
         std::string out;
-        int64_t     pos = 0;
-        for (std::string_view c: utf8_chars(text)) {
-            uint32_t cp = utf8_decode(c);
-            if (cp >= (ascii ? 0x80u : 0x100u)) {
-                char buf[128];
-                snprintf(buf, sizeof(buf),
-                         "'%s' codec can't encode character '\\x%02x' in position %lld: ordinal not in range(%d)",
-                         ascii ? "ascii" : "latin-1", cp, (long long)pos, ascii ? 128 : 256);
-                vm.raise(vm.b.UnicodeEncodeError, buf);
+        std::size_t pos   = 0;
+        uint32_t    limit = ascii ? 0x80u : 0x100u;
+        auto        chars = utf8_chars(text);
+        for (auto it = chars.begin(); it != chars.end(); ++it, ++pos) {
+            uint32_t cp = utf8_decode(*it);
+            if (cp >= limit) {
+                // the run of characters the codec can not encode
+                std::size_t end = pos + 1;
+                for (auto next = std::next(it); next != chars.end() && utf8_decode(*next) >= limit; ++next) {
+                    end++;
+                }
+                raise_unicode_error(vm, vm.b.UnicodeEncodeError, ascii ? "ascii" : "latin-1", vm.str(text), pos, end,
+                                    ascii ? "ordinal not in range(128)" : "ordinal not in range(256)");
             }
             out += char(cp);
-            pos++;
         }
         return out;
     }
@@ -4353,15 +4445,8 @@ std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, 
             }
         }
         if (errors == "strict") {
-            char buf[200];
-            if (len == 1) {
-                snprintf(buf, sizeof(buf), "'%s' codec can't decode byte 0x%02x in position %zu: %s",
-                         ascii ? "ascii" : "utf-8", c, i, reason);
-            } else {
-                snprintf(buf, sizeof(buf), "'%s' codec can't decode bytes in position %zu-%zu: %s",
-                         ascii ? "ascii" : "utf-8", i, i + len - 1, reason);
-            }
-            vm.raise(vm.b.UnicodeDecodeError, buf);
+            raise_unicode_error(vm, vm.b.UnicodeDecodeError, ascii ? "ascii" : "utf-8", vm.new_bytes(data), i, i + len,
+                                reason);
         } else if (errors == "replace") {
             out += "\xEF\xBF\xBD";  // U+FFFD
         } else if (errors == "backslashreplace") {
@@ -8784,6 +8869,7 @@ void VM::init_builtins() {
     b.ZeroDivisionError   = exception("ZeroDivisionError", b.ArithmeticError);
     b.OverflowError       = exception("OverflowError", b.ArithmeticError);
     b.MemoryError         = exception("MemoryError", b.Exception);
+    b.EOFError            = exception("EOFError", b.Exception);
     b.AssertionError      = exception("AssertionError", b.Exception);
     b.AttributeError      = exception("AttributeError", b.Exception);
     b.ImportError         = exception("ImportError", b.Exception);
@@ -8843,10 +8929,14 @@ void VM::init_builtins() {
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
     b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);
+    def(b.UnicodeEncodeError, "__init__", unicode_error_init);
+    def(b.UnicodeDecodeError, "__init__", unicode_error_init);
     init_exception_groups();
 
     // Functions
     def("print", fn_print, "sep end file flush");
+    def("open", fn_open, "*");
+    def("input", fn_input);
     def("len", fn_len);
     def("globals", fn_globals);
     def("locals", fn_locals);
