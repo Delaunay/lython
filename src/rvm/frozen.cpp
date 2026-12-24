@@ -31,6 +31,10 @@ static FrozenModule const frozen_modules[] = {
     {"typing", frozen_typing, false},
     {"re", frozen_re, true},
     {"re._constants", frozen_re_constants, false},
+    {"os", frozen_os, false},
+    {"posixpath", frozen_posixpath, false},
+    {"genericpath", frozen_genericpath, false},
+    {"stat", frozen_stat, false},
 };
 
 FrozenModule const* find_frozen(std::string const& name) {

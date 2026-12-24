@@ -1,0 +1,484 @@
+//
+// _os: the native part of the os module (frozen_os.cpp), python's posix module on the
+// standalone functions of src/files (files.h)
+//
+// The capabilities of the VM (capabilities.h) gate the access to the host:
+//
+//  FileRead     getcwd, listdir, stat / lstat / fstat, readlink, open for reading, read, lseek
+//  FileWrite    mkdir, rmdir, unlink, rename, open for writing (O_WRONLY, O_RDWR, O_CREAT,
+//               O_TRUNC, O_APPEND), write, ftruncate
+//  Input        read(0) (stdin)
+//  Output       write(1) / write(2) (stdout, stderr)
+//  Environment  environ is the variables of the process (an empty dict without it, which the
+//               program may fill: os.environ then changes in the VM only), putenv / unsetenv,
+//               getpid, cpu_count (None without it)
+//
+// A missing capability is a PermissionError; the errors of the system are the OSError subclass
+// of their errno (VM::raise_os_error) with python's messages.
+//
+
+#include "files/files.h"
+#include "rvm/object.h"
+#include "rvm/vm.h"
+
+#include <fcntl.h>
+#include <thread>
+#include <unistd.h>
+
+namespace lython {
+namespace rvm {
+
+namespace {
+
+TValue obj(GCObject* o) { return TValue::object(o); }
+
+// a path argument: str, bytes or os.PathLike (python's path_converter); `is_bytes` tells to
+// return bytes names
+std::string path_arg(VM& vm, TValue value, const char* fn, const char* arg, bool& is_bytes) {
+    TValue v = vm.plain(value);
+    is_bytes = false;
+    if (v.is<String>()) {
+        return v.as<String>()->data;
+    }
+    if (v.is<Bytes>()) {
+        is_bytes = true;
+        return v.as<Bytes>()->data;
+    }
+    TValue fspath;
+    if (vm.special(v, vm.intern("__fspath__"), fspath)) {
+        Pin    pin(vm, {fspath});
+        TValue path = vm.plain(vm.call(fspath, {}));
+        if (path.is<String>()) {
+            return path.as<String>()->data;
+        }
+        if (path.is<Bytes>()) {
+            is_bytes = true;
+            return path.as<Bytes>()->data;
+        }
+        vm.raise(vm.b.TypeError, "expected " + vm.type_name(v) + ".__fspath__() to return str or bytes, not " +
+                                     vm.type_name(path));
+    }
+    vm.raise(vm.b.TypeError, std::string(fn) + ": " + arg + " should be string, bytes or os.PathLike, not " +
+                                 vm.type_name(v));
+}
+
+std::string path_arg(VM& vm, TValue value, const char* fn, const char* arg = "path") {
+    bool is_bytes = false;
+    return path_arg(vm, value, fn, arg, is_bytes);
+}
+
+int64_t int_arg(VM& vm, TValue value, const char* what) {
+    TValue v = vm.plain(value);
+    if (!v.is_integral()) {
+        vm.raise(vm.b.TypeError, "'" + vm.type_name(v) + "' object cannot be interpreted as an integer");
+    }
+    return v.as_int();
+}
+
+void count(VM& vm, CallArgs const& args, const char* name, int min, int max) {
+    if (args.npos < min || args.npos > max) {
+        std::string expected = min == max ? "exactly " + std::to_string(min)
+                               : args.npos < min ? "at least " + std::to_string(min)
+                                                 : "at most " + std::to_string(max);
+        vm.raise(vm.b.TypeError, std::string(name) + "() takes " + expected + " argument" +
+                                     (max == 1 && min == max ? "" : "s") + " (" + std::to_string(args.npos) +
+                                     " given)");
+    }
+}
+
+// the filename of an OSError: the argument as given
+[[noreturn]] void fail(VM& vm, int err, TValue filename = TValue::undef(), TValue filename2 = TValue::undef()) {
+    vm.raise_os_error(err, filename, filename2);
+}
+
+bool follow_symlinks(VM& vm, CallArgs const& args) {
+    TValue const* follow = args.keyword("follow_symlinks");
+    return follow == nullptr || vm.truthy(*follow);
+}
+
+// (mode, ino, dev, nlink, uid, gid, size, atime_ns, mtime_ns, ctime_ns): os.stat_result is
+// made in python
+TValue stat_tuple(VM& vm, files::Stat const& st) {
+    return obj(vm.new_tuple({
+        TValue::integer(int64_t(st.mode)),
+        TValue::integer(int64_t(st.ino)),
+        TValue::integer(int64_t(st.dev)),
+        TValue::integer(int64_t(st.nlink)),
+        TValue::integer(int64_t(st.uid)),
+        TValue::integer(int64_t(st.gid)),
+        TValue::integer(st.size),
+        TValue::integer(st.atime_ns),
+        TValue::integer(st.mtime_ns),
+        TValue::integer(st.ctime_ns),
+    }));
+}
+
+TValue os_getcwd(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "getcwd", 0, 0);
+    vm.require(Capability::FileRead, "os.getcwd()");
+    std::string cwd;
+    if (int err = files::getcwd(cwd)) {
+        fail(vm, err);
+    }
+    return vm.str(cwd);
+}
+
+TValue os_listdir(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "listdir", 0, 1);
+    TValue      given    = args.npos > 0 && !args[0].is_none() ? args[0] : vm.str(".");
+    Pin         pin(vm, {given});
+    bool        is_bytes = false;
+    std::string path     = path_arg(vm, given, "listdir", "path", is_bytes);
+    vm.require(Capability::FileRead, "os.listdir()");
+    std::vector<std::string> names;
+    if (int err = files::listdir(path, names)) {
+        fail(vm, err, given);
+    }
+    List* list = vm.new_list();
+    pin.add(obj(list));
+    for (std::string& name: names) {
+        list->items.push_back(is_bytes ? vm.new_bytes(std::move(name)) : vm.str(name));
+    }
+    return obj(list);
+}
+
+TValue os_stat(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "stat", 1, 1);
+    std::string path = path_arg(vm, args[0], "stat");
+    vm.require(Capability::FileRead, "os.stat()");
+    files::Stat st;
+    if (int err = files::stat(path, st, follow_symlinks(vm, args))) {
+        fail(vm, err, args[0]);
+    }
+    return stat_tuple(vm, st);
+}
+
+TValue os_lstat(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "lstat", 1, 1);
+    std::string path = path_arg(vm, args[0], "lstat");
+    vm.require(Capability::FileRead, "os.lstat()");
+    files::Stat st;
+    if (int err = files::stat(path, st, false)) {
+        fail(vm, err, args[0]);
+    }
+    return stat_tuple(vm, st);
+}
+
+TValue os_fstat(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "fstat", 1, 1);
+    int fd = int(int_arg(vm, args[0], "fd"));
+    vm.require(Capability::FileRead, "os.fstat()");
+    files::Stat st;
+    if (int err = files::fstat(fd, st)) {
+        fail(vm, err);
+    }
+    return stat_tuple(vm, st);
+}
+
+TValue os_readlink(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "readlink", 1, 1);
+    bool        is_bytes = false;
+    std::string path     = path_arg(vm, args[0], "readlink", "path", is_bytes);
+    vm.require(Capability::FileRead, "os.readlink()");
+    std::string target;
+    if (int err = files::readlink(path, target)) {
+        fail(vm, err, args[0]);
+    }
+    return is_bytes ? vm.new_bytes(std::move(target)) : vm.str(target);
+}
+
+TValue os_mkdir(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "mkdir", 1, 2);
+    std::string   path = path_arg(vm, args[0], "mkdir");
+    TValue const* kw   = args.keyword("mode");
+    int mode = args.npos > 1 ? int(int_arg(vm, args[1], "mode")) : kw != nullptr ? int(int_arg(vm, *kw, "mode")) : 0777;
+    vm.require(Capability::FileWrite, "os.mkdir()");
+    if (int err = files::mkdir(path, mode)) {
+        fail(vm, err, args[0]);
+    }
+    return TValue::none();
+}
+
+TValue os_rmdir(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "rmdir", 1, 1);
+    std::string path = path_arg(vm, args[0], "rmdir");
+    vm.require(Capability::FileWrite, "os.rmdir()");
+    if (int err = files::rmdir(path)) {
+        fail(vm, err, args[0]);
+    }
+    return TValue::none();
+}
+
+TValue os_unlink(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "remove", 1, 1);
+    std::string path = path_arg(vm, args[0], "remove");
+    vm.require(Capability::FileWrite, "os.remove()");
+    if (int err = files::unlink(path)) {
+        fail(vm, err, args[0]);
+    }
+    return TValue::none();
+}
+
+TValue os_rename(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "rename", 2, 2);
+    std::string src = path_arg(vm, args[0], "rename", "src");
+    std::string dst = path_arg(vm, args[1], "rename", "dst");
+    vm.require(Capability::FileWrite, "os.rename()");
+    if (int err = files::rename(src, dst)) {
+        fail(vm, err, args[0], args[1]);
+    }
+    return TValue::none();
+}
+
+// open(path, flags, mode=0o777): the reading needs FileRead, the writing FileWrite
+TValue os_open(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "open", 2, 3);
+    std::string path  = path_arg(vm, args[0], "open");
+    int         flags = int(int_arg(vm, args[1], "flags"));
+    int         mode  = args.npos > 2 ? int(int_arg(vm, args[2], "mode")) : 0777;
+    int         access = flags & O_ACCMODE;
+    if (access == O_RDONLY || access == O_RDWR) {
+        vm.require(Capability::FileRead, "opening a file for reading");
+    }
+    if (access != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0) {
+        vm.require(Capability::FileWrite, "opening a file for writing");
+    }
+    int fd = -1;
+    if (int err = files::open(path, flags, mode, fd)) {
+        fail(vm, err, args[0]);
+    }
+    return TValue::integer(fd);
+}
+
+TValue os_read(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "read", 2, 2);
+    int     fd   = int(int_arg(vm, args[0], "fd"));
+    int64_t size = int_arg(vm, args[1], "length");
+    if (size < 0) {
+        vm.raise(vm.b.ValueError, "negative length");
+    }
+    if (fd == 0) {
+        vm.require(Capability::Input, "reading the standard input");
+    } else {
+        vm.require(Capability::FileRead, "os.read()");
+    }
+    std::string data;
+    if (int err = files::read(fd, std::size_t(size), data)) {
+        fail(vm, err);
+    }
+    return vm.new_bytes(std::move(data));
+}
+
+TValue os_write(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "write", 2, 2);
+    int                fd = int(int_arg(vm, args[0], "fd"));
+    buffer::MemoryView view;
+    if (!vm.get_buffer(args[1], view)) {
+        vm.raise(vm.b.TypeError, "a bytes-like object is required, not '" + vm.type_name(args[1]) + "'");
+    }
+    if (fd == 1 || fd == 2) {
+        vm.require(Capability::Output, "writing to the standard output");
+    } else {
+        vm.require(Capability::FileWrite, "os.write()");
+    }
+    std::string data    = view.tobytes();
+    std::size_t written = 0;
+    if (int err = files::write(fd, data, written)) {
+        fail(vm, err);
+    }
+    return TValue::integer(int64_t(written));
+}
+
+TValue os_lseek(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "lseek", 3, 3);
+    int     fd     = int(int_arg(vm, args[0], "fd"));
+    int64_t offset = int_arg(vm, args[1], "position");
+    int     whence = int(int_arg(vm, args[2], "whence"));
+    vm.require(Capability::FileRead, "os.lseek()");
+    int64_t position = 0;
+    if (int err = files::lseek(fd, offset, whence, position)) {
+        fail(vm, err);
+    }
+    return TValue::integer(position);
+}
+
+TValue os_close(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "close", 1, 1);
+    int fd = int(int_arg(vm, args[0], "fd"));
+    vm.require(Capability::FileRead, "os.close()");
+    if (int err = files::close(fd)) {
+        fail(vm, err);
+    }
+    return TValue::none();
+}
+
+TValue os_ftruncate(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "ftruncate", 2, 2);
+    int     fd   = int(int_arg(vm, args[0], "fd"));
+    int64_t size = int_arg(vm, args[1], "length");
+    vm.require(Capability::FileWrite, "os.ftruncate()");
+    if (int err = files::ftruncate(fd, size)) {
+        fail(vm, err);
+    }
+    return TValue::none();
+}
+
+TValue os_isatty(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "isatty", 1, 1);
+    int fd = int(int_arg(vm, args[0], "fd"));
+    // the terminals of the process: false without access to it
+    bool allowed = fd == 0 ? vm.allowed(Capability::Input)
+                   : (fd == 1 || fd == 2) ? vm.allowed(Capability::Output)
+                                          : vm.allowed(Capability::FileRead);
+    return TValue::boolean(allowed && files::isatty(fd));
+}
+
+TValue os_strerror(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "strerror", 1, 1);
+    return vm.str(files::strerror(int(int_arg(vm, args[0], "code"))));
+}
+
+// os.fspath(path): str and bytes as is, the __fspath__ of the rest
+TValue os_fspath(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "fspath", 1, 1);
+    TValue v = args[0];
+    if (v.is<String>() || v.is<Bytes>() || vm.isinstance(v, vm.b.str) || vm.isinstance(v, vm.b.bytes)) {
+        return v;
+    }
+    TValue fspath;
+    if (!vm.special(v, vm.intern("__fspath__"), fspath)) {
+        vm.raise(vm.b.TypeError, "expected str, bytes or os.PathLike object, not " + vm.type_name(v));
+    }
+    Pin    pin(vm, {fspath});
+    TValue path = vm.call(fspath, {});
+    if (!(path.is<String>() || path.is<Bytes>() || vm.isinstance(path, vm.b.str) || vm.isinstance(path, vm.b.bytes))) {
+        vm.raise(vm.b.TypeError, "expected " + vm.type_name(v) + ".__fspath__() to return str or bytes, not " +
+                                     vm.type_name(path));
+    }
+    return path;
+}
+
+std::string str_arg(VM& vm, TValue value, const char* fn) {
+    TValue v = vm.plain(value);
+    if (!v.is<String>()) {
+        vm.raise(vm.b.TypeError, std::string(fn) + "() argument must be str, not " + vm.type_name(v));
+    }
+    return v.as<String>()->data;
+}
+
+TValue os_putenv(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "putenv", 2, 2);
+    std::string name  = str_arg(vm, args[0], "putenv");
+    std::string value = str_arg(vm, args[1], "putenv");
+    if (name.empty() || name.find('=') != std::string::npos) {
+        vm.raise(vm.b.ValueError, "illegal environment variable name");
+    }
+    if (name.find('\0') != std::string::npos || value.find('\0') != std::string::npos) {
+        vm.raise(vm.b.ValueError, "embedded null byte");
+    }
+    vm.require(Capability::Environment, "os.putenv()");
+    if (int err = files::setenv(name, value)) {
+        fail(vm, err);
+    }
+    return TValue::none();
+}
+
+TValue os_unsetenv(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "unsetenv", 1, 1);
+    std::string name = str_arg(vm, args[0], "unsetenv");
+    if (name.empty() || name.find('=') != std::string::npos) {
+        vm.raise(vm.b.ValueError, "illegal environment variable name");
+    }
+    vm.require(Capability::Environment, "os.unsetenv()");
+    if (int err = files::unsetenv(name)) {
+        fail(vm, err);
+    }
+    return TValue::none();
+}
+
+TValue os_getpid(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "getpid", 0, 0);
+    vm.require(Capability::Environment, "os.getpid()");
+    return TValue::integer(int64_t(::getpid()));
+}
+
+TValue os_cpu_count(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "cpu_count", 0, 0);
+    unsigned n = std::thread::hardware_concurrency();
+    if (!vm.allowed(Capability::Environment) || n == 0) {
+        return TValue::none();
+    }
+    return TValue::integer(int64_t(n));
+}
+
+}  // namespace
+
+TValue module_os_native(VM& vm, TValue, CallArgs const&) {
+    Module* mod = vm.new_module("_os");
+    Pin     pin(vm, {TValue::object(mod)});
+    Dict*   g   = mod->globals;
+    auto    def = [&](const char* name, NativeFn fn, const char* keywords = nullptr) {
+        vm.def(g, name, fn, keywords);
+    };
+    def("getcwd", os_getcwd);
+    def("listdir", os_listdir);
+    def("stat", os_stat, "follow_symlinks");
+    def("lstat", os_lstat);
+    def("fstat", os_fstat);
+    def("readlink", os_readlink);
+    def("mkdir", os_mkdir, "mode");
+    def("rmdir", os_rmdir);
+    def("unlink", os_unlink);
+    def("remove", os_unlink);
+    def("rename", os_rename);
+    def("replace", os_rename);
+    def("open", os_open);
+    def("read", os_read);
+    def("write", os_write);
+    def("lseek", os_lseek);
+    def("close", os_close);
+    def("ftruncate", os_ftruncate);
+    def("isatty", os_isatty);
+    def("strerror", os_strerror);
+    def("fspath", os_fspath);
+    def("putenv", os_putenv);
+    def("unsetenv", os_unsetenv);
+    def("getpid", os_getpid);
+    def("cpu_count", os_cpu_count);
+    for (files::Constant const& flag: files::open_flags()) {
+        g->table.set(vm.str(flag.name), TValue::integer(flag.value));
+    }
+
+    // the variables of the process with Environment, an empty dict without
+    Dict* environ = vm.new_dict();
+    g->table.set(vm.str("environ"), obj(environ));
+    bool granted = vm.allowed(Capability::Environment);
+    g->table.set(vm.str("environ_access"), TValue::boolean(granted));
+    if (granted) {
+        for (auto const& [name, value]: files::environment()) {
+            TValue key = vm.str(name);
+            Pin    keep(vm, {key});
+            environ->table.set(key, vm.str(value));
+        }
+    }
+    return TValue::object(mod);
+}
+
+// errno: the errno names of the host and errorcode (value: name)
+TValue module_errno(VM& vm, TValue, CallArgs const&) {
+    Module* mod = vm.new_module("errno");
+    Pin     pin(vm, {TValue::object(mod)});
+    Dict*   errorcode = vm.new_dict();
+    mod->globals->table.set(vm.str("errorcode"), obj(errorcode));
+    for (files::Constant const& name: files::errno_names()) {
+        TValue key = TValue::integer(name.value);
+        mod->globals->table.set(vm.str(name.name), key);
+        if (errorcode->table.find(key) == nullptr) {
+            errorcode->table.set(key, vm.str(name.name));
+        }
+    }
+    return TValue::object(mod);
+}
+
+}  // namespace rvm
+}  // namespace lython

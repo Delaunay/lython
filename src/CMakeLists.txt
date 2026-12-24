@@ -178,6 +178,11 @@ SET(ADD_SOURCE
     rvm/frozen_json.cpp
     rvm/frozen_typing.cpp
     rvm/frozen_re.cpp
+    rvm/frozen_os.cpp
+    rvm/frozen_posixpath.cpp
+    rvm/frozen_genericpath.cpp
+    rvm/frozen_stat.cpp
+    rvm/os.cpp
     rvm/bytes.cpp
     rvm/portable.cpp
     rvm/threads.cpp
@@ -237,10 +242,12 @@ ADD_SUBDIRECTORY(buffer)
 ADD_SUBDIRECTORY(json)
 # Regular expressions (python's re engine), without the VM
 ADD_SUBDIRECTORY(regex)
+# the file system and the environment of the host, without the VM
+ADD_SUBDIRECTORY(files)
 
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
-TARGET_LINK_LIBRARIES(liblython libbuffer libjson libregex ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer libjson libregex libfiles ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()

@@ -9,7 +9,8 @@
 // silent access.
 //
 //  FileRead     the disk: imports from sys.path (DiskFileSystem), the source lines of the
-//               tracebacks
+//               tracebacks, os.listdir / stat / getcwd, open() for reading (rvm/os.cpp)
+//  FileWrite    the changes of the disk: open() for writing, os.mkdir / remove / rename ...
 //  Output       the process' stdout / stderr: without it print() and sys.stdout / sys.stderr
 //               write to buffers kept by the VM (VM::captured_stdout / captured_stderr), unless
 //               the host sets VM::out / VM::err
@@ -17,7 +18,9 @@
 //  Random       the randomness of the system: os.urandom, random.seed() / Random() seeded by
 //               the system (the module level generator of `random` is then seeded with 0)
 //  EventLoop    asyncio and its event loop (_loop)
-//  Environment  sys.argv (the arguments of the process; sys.argv is [''] without it)
+//  Environment  sys.argv (the arguments of the process; sys.argv is [''] without it),
+//               os.environ (an empty dict without it), os.putenv / getpid
+//  Input        the standard input of the process: input(), os.read(0)
 //  Exit         sys.exit() / exit() / quit() (SystemExit asks the host to end the process)
 //  Threads      starting VMs on other threads (threads.Thread.start: a PermissionError)
 
@@ -38,6 +41,8 @@ enum class Capability : uint32_t
     Environment = 1u << 5,
     Exit        = 1u << 6,
     Threads     = 1u << 7,
+    FileWrite   = 1u << 8,
+    Input       = 1u << 9,
 };
 
 // the name of a capability in the error messages ("clock", "event loop", ...)

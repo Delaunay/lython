@@ -981,6 +981,9 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
             } else if (issubclass(cls, b.BaseExceptionGroup)) {
                 // checks its arguments, BaseExceptionGroup(...) may be an ExceptionGroup
                 instance = new_exception_group(cls, args);
+            } else if (cls == b.OSError && args.npos >= 2 && args.pos[0].is_integral() && !args.pos[0].is_bool()) {
+                // OSError(errno, strerror, ...) is the subclass of errno (FileNotFoundError, ...)
+                instance = new_instance(os_error_class(int(args.pos[0].as_int())), args);
             } else if (issubclass(cls, b.type)) {
                 // Meta(name, bases, ns): type.__new__ makes the class
                 instance = type_new(cls, args);

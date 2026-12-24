@@ -104,6 +104,8 @@ TValue module_loop(VM& vm, TValue, CallArgs const& args);  // loop.cpp
 TValue module_random_native(VM& vm, TValue, CallArgs const& args);
 // _time (time.cpp): the clocks and calendar functions of the time module
 TValue module_time_native(VM& vm, TValue, CallArgs const& args);
+TValue module_os_native(VM& vm, TValue, CallArgs const& args);
+TValue module_errno(VM& vm, TValue, CallArgs const& args);
 // _json (json.cpp): the scanner and encoder of the json module
 TValue module_json_native(VM& vm, TValue, CallArgs const& args);
 // _regex (re.cpp): the regular expressions of the re module

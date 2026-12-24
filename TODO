@@ -294,18 +294,30 @@ Register VM (src/rvm)
         classes of \w \d \s follow str.isalnum / isdecimal / isspace of the VM; the group
         nesting limit is a fixed 450 (python: its recursion limit); a Match is a python object
         (slower to make than python's C one: a tokenizer loop of match() calls pays for it)
+      - `os`: CPython's os.py for posix on the native `_os` (rvm/os.cpp on src/files, the
+        file descriptors / file system / environment of the host as plain C++ functions), with
+        `posixpath` (os.path), `genericpath`, `stat` (CPython's modules) and a native `errno`.
+        stat_result is a tuple subclass (python: a structseq, `os.stat_result(...)` is not
+        accepted with keywords); scandir / DirEntry are python code on listdir and lstat; no
+        dir_fd / fd= / follow_symlinks= but on stat, no fwalk, chdir, chmod, chown, symlink,
+        link, utime, access, umask, umask, uname, times, process functions (fork, exec*, spawn*,
+        system, popen, kill, wait*), environb / getenvb; fsencode / fsdecode / the names of
+        listdir use utf-8 without surrogateescape (not supported by the codecs)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules:
-      os, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
+      pathlib, tempfile, shutil, glob, fnmatch, datetime, math extras (fractions, decimal, statistics), io, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
       m has no attribute x, without the replaced `builtins.__import__`
-* [ ] Capabilities (rvm/capabilities.h): there is no open() / input() / os.environ yet to gate
-      (FileRead / Environment), no write access to files; Threads only gates threads.Thread.start;
+* [ ] Capabilities (rvm/capabilities.h): there is no open() / input() yet to gate (FileRead,
+      FileWrite, Input: os.open / os.read / os.write are gated, see rvm/os.cpp); without
+      Environment os.environ is an empty mapping (its changes stay in the VM), os.cpu_count()
+      None; os.path.exists() & co are False without FileRead (python's genericpath catches the
+      PermissionError, an OSError); Threads only gates threads.Thread.start;
       `lython rvm` / repl always grant everything (no command line option to restrict them);
       a gated native module is an ImportError, the rest a PermissionError (python has no such
       sandbox errors)
@@ -376,8 +388,12 @@ Register VM (src/rvm)
       no code.co_positions(); `a, b = 1` says 'int' object is not iterable (python: cannot unpack
       non-iterable int object), `f(*None)` says 'NoneType' object is not iterable (python:
       f() argument after * must be an iterable, not NoneType)
+* [ ] Exceptions: OSError(errno, ...) is the subclass of errno only when OSError is called
+      (`OSError.__new__(OSError, 2, 'x')` is an OSError), the winerror argument is ignored,
+      BlockingIOError has no characters_written; the warning categories exist (Warning,
+      DeprecationWarning, ...) but there is no warnings module
 * [ ] Exceptions: the attributes of the builtin exceptions other than BaseException's
-      (StopIteration.value, AttributeError.name / obj, ...) are plain attributes in `__dict__`
+      (StopIteration.value, AttributeError.name / obj, OSError.errno, ...) are plain attributes in `__dict__`
       (python: member descriptors); `tb_frame` is a minimal frame object (a plain instance with
       f_code, f_lineno, f_globals and f_lasti in its `__dict__`, no f_back / f_locals, its
       f_lineno is the line of the traceback entry), it is not the frame object sys._getframe returns

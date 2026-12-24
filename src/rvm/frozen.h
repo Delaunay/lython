@@ -40,6 +40,10 @@ extern char const* const frozen_json_scanner;
 extern char const* const frozen_typing;
 extern char const* const frozen_re;
 extern char const* const frozen_re_constants;
+extern char const* const frozen_os;
+extern char const* const frozen_posixpath;
+extern char const* const frozen_genericpath;
+extern char const* const frozen_stat;
 
 }  // namespace rvm
 }  // namespace lython

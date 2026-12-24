@@ -8,6 +8,8 @@
 #include "buffer/bytes_ops.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -1286,6 +1288,26 @@ std::string VM::default_repr(TValue v) {
 
 // BaseException.__str__: the argument, or the arguments
 std::string VM::exception_str(TValue v) {
+    // OSError: [Errno 2] No such file or directory: 'name'
+    if (isinstance(v, b.OSError)) {
+        HashTable& attrs     = v.as<Instance>()->attrs();
+        TValue*    err       = attrs.find(TValue::object(intern("errno")));
+        TValue*    message   = attrs.find(TValue::object(intern("strerror")));
+        TValue*    filename  = attrs.find(TValue::object(intern("filename")));
+        TValue*    filename2 = attrs.find(TValue::object(intern("filename2")));
+        if (err != nullptr && message != nullptr) {
+            std::string head = "[Errno " + to_str(*err) + "] " + to_str(*message);
+            if (filename != nullptr && !filename->is_none()) {
+                if (filename2 != nullptr && !filename2->is_none()) {
+                    return head + ": " + repr(*filename) + " -> " + repr(*filename2);
+                }
+                return head + ": " + repr(*filename);
+            }
+            if (!err->is_none() && !message->is_none()) {
+                return head;
+            }
+        }
+    }
     // ImportError shows its msg attribute when it is a str
     if (isinstance(v, b.ImportError)) {
         TValue* msg = v.as<Instance>()->attrs().find(TValue::object(intern("msg")));
@@ -4814,6 +4836,52 @@ void VM::set_exc_args(TValue exc, std::vector<TValue> args) {
 void VM::raise(Class* cls, std::string const& message) { raise_value(make_exception(cls, message)); }
 
 void VM::raise_value(TValue exception) { throw ScriptError{exception}; }
+
+Class* VM::os_error_class(int err) {
+    switch (err) {
+    case EAGAIN:
+#if EWOULDBLOCK != EAGAIN
+    case EWOULDBLOCK:
+#endif
+    case EALREADY:
+    case EINPROGRESS: return b.BlockingIOError;
+    case ECHILD: return b.ChildProcessError;
+    case EPIPE:
+#ifdef ESHUTDOWN
+    case ESHUTDOWN:
+#endif
+        return b.BrokenPipeError;
+    case ECONNABORTED: return b.ConnectionAbortedError;
+    case ECONNREFUSED: return b.ConnectionRefusedError;
+    case ECONNRESET: return b.ConnectionResetError;
+    case EEXIST: return b.FileExistsError;
+    case ENOENT: return b.FileNotFoundError;
+    case EISDIR: return b.IsADirectoryError;
+    case ENOTDIR: return b.NotADirectoryError;
+    case EINTR: return b.InterruptedError;
+    case EACCES:
+    case EPERM: return b.PermissionError;
+    case ESRCH: return b.ProcessLookupError;
+    case ETIMEDOUT: return b.TimeoutError;
+    default: return b.OSError;
+    }
+}
+
+void VM::raise_os_error(int err, TValue filename, TValue filename2) {
+    std::vector<TValue> args = {TValue::integer(err), str(std::strerror(err))};
+    PinVector           pin(*this, args);
+    if (!filename.is_undef()) {
+        args.push_back(filename);
+        if (!filename2.is_undef()) {
+            args.push_back(TValue::none());
+            args.push_back(filename2);
+        }
+    }
+    CallArgs call;
+    call.pos  = args.data();
+    call.npos = int(args.size());
+    raise_value(this->call(TValue::object(os_error_class(err)), call));
+}
 
 std::string VM::format_exception(TValue exc) {
     // like python: module.qualname, unless the class comes from __main__ or builtins

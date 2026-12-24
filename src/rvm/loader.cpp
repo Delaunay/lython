@@ -18,6 +18,8 @@ const char* capability_name(Capability cap) {
     case Capability::Environment: return "environment";
     case Capability::Exit: return "exit";
     case Capability::Threads: return "threads";
+    case Capability::FileWrite: return "file write";
+    case Capability::Input: return "input";
     }
     return "?";
 }

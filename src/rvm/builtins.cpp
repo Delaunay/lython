@@ -3341,6 +3341,27 @@ METHOD(exception_init) {
     return TValue::none();
 }
 
+// errno, strerror, filename and filename2 of 2 to 5 arguments (the args are then (errno,
+// strerror) when there is a filename)
+METHOD(oserror_init) {
+    Params p(vm, bound, args, "__init__");
+    exception_init(vm, bound, args);
+    if (!p.self.is<Instance>() || p.n < 2 || p.n > 5) {
+        return TValue::none();
+    }
+    HashTable& attrs = p.self.as<Instance>()->attrs();
+    attrs.set(vm.str("errno"), p[0]);
+    attrs.set(vm.str("strerror"), p[1]);
+    if (p.n >= 3) {
+        attrs.set(vm.str("filename"), p[2]);
+        if (p.n == 5) {
+            attrs.set(vm.str("filename2"), p[4]);
+        }
+        vm.set_exc_args(p.self, {p[0], p[1]});
+    }
+    return TValue::none();
+}
+
 METHOD(import_error_init) {
     Params p(vm, bound, args, "__init__");
     exception_init(vm, bound, args);
@@ -8785,12 +8806,40 @@ void VM::init_builtins() {
     b.TypeError           = exception("TypeError", b.Exception);
     b.ValueError          = exception("ValueError", b.Exception);
     b.OSError         = exception("OSError", b.Exception);
-    b.PermissionError = exception("PermissionError", b.OSError);
+    builtins->table.set(str("EnvironmentError"), obj(b.OSError));
+    builtins->table.set(str("IOError"), obj(b.OSError));
+    // OSError(errno, strerror[, filename[, winerror[, filename2]]]) is the subclass of errno
+    // (VM::prepare_call)
+    def(b.OSError, "__init__", oserror_init);
+    for (const char* attr: {"errno", "strerror", "filename", "filename2"}) {
+        b.OSError->dict.set(str(attr), TValue::none());
+    }
+    b.PermissionError        = exception("PermissionError", b.OSError);
+    b.FileNotFoundError      = exception("FileNotFoundError", b.OSError);
+    b.FileExistsError        = exception("FileExistsError", b.OSError);
+    b.IsADirectoryError      = exception("IsADirectoryError", b.OSError);
+    b.NotADirectoryError     = exception("NotADirectoryError", b.OSError);
+    b.InterruptedError       = exception("InterruptedError", b.OSError);
+    b.BlockingIOError        = exception("BlockingIOError", b.OSError);
+    b.ChildProcessError      = exception("ChildProcessError", b.OSError);
+    b.ConnectionError        = exception("ConnectionError", b.OSError);
+    b.BrokenPipeError        = exception("BrokenPipeError", b.ConnectionError);
+    b.ConnectionAbortedError = exception("ConnectionAbortedError", b.ConnectionError);
+    b.ConnectionRefusedError = exception("ConnectionRefusedError", b.ConnectionError);
+    b.ConnectionResetError   = exception("ConnectionResetError", b.ConnectionError);
+    b.ProcessLookupError     = exception("ProcessLookupError", b.OSError);
     b.BufferError     = exception("BufferError", b.Exception);
     b.SyntaxError      = exception("SyntaxError", b.Exception);
     b.IndentationError = exception("IndentationError", b.SyntaxError);
     b.TabError         = exception("TabError", b.IndentationError);
-    exception("TimeoutError", b.OSError);
+    b.TimeoutError = exception("TimeoutError", b.OSError);
+    // the warning categories (there is no warnings module: nothing warns)
+    Class* warning = exception("Warning", b.Exception);
+    for (const char* name: {"UserWarning", "DeprecationWarning", "PendingDeprecationWarning", "SyntaxWarning",
+                            "RuntimeWarning", "FutureWarning", "ImportWarning", "UnicodeWarning", "BytesWarning",
+                            "ResourceWarning", "EncodingWarning"}) {
+        exception(name, warning);
+    }
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
     b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);
@@ -8857,6 +8906,8 @@ void VM::init_builtins() {
     def("__native_module__loop", module_loop);
     def("__native_module__random", module_random_native);
     def("__native_module__time", module_time_native);
+    def("__native_module__os", module_os_native);
+    def("__native_module_errno", module_errno);
     def("__native_module__json", module_json_native);
     def("__native_module__typing", module_typing_native);
     def("__native_module__regex", module_regex_native);

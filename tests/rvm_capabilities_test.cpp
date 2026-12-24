@@ -5,6 +5,7 @@
 #include "rvm/vm.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -273,4 +274,78 @@ TEST_CASE("RVM_memory_loader") {
     REQUIRE(fs->is_directory("/lib/ns/"));
     REQUIRE(!fs->is_directory("/lib/helper.py"));
     REQUIRE(!fs->is_directory("/li"));
+}
+
+// os: the pure path functions need nothing, the file system needs FileRead / FileWrite, the
+// variables of the process Environment (os.environ is an empty mapping without it)
+TEST_CASE("RVM_capabilities_os") {
+    outlog().disable_all();
+    ::setenv("LYTHON_CAPABILITIES_TEST", "visible", 1);
+    std::string probe =
+        "import os, os.path\n"
+        "def check(name, fn):\n"
+        "    try:\n"
+        "        fn()\n"
+        "        print(name, 'ok')\n"
+        "    except OSError as e:\n"
+        "        print(name, type(e).__name__, e)\n";
+
+    Run r = run(Capabilities::comptime(),
+                probe +
+                    "print(os.path.join('a', 'b'), os.path.normpath('a/./b/..'), os.path.splitext('x.py'))\n"
+                    "print(len(os.environ), os.getenv('LYTHON_CAPABILITIES_TEST'), os.cpu_count())\n"
+                    "os.environ['LOCAL'] = '1'\n"
+                    "print(os.environ['LOCAL'], os.path.exists('/'), os.path.isdir('/'))\n"
+                    "check('listdir', lambda: os.listdir('.'))\n"
+                    "check('getcwd', os.getcwd)\n"
+                    "check('stat', lambda: os.stat('/'))\n"
+                    "check('mkdir', lambda: os.mkdir('lython_never_made'))\n"
+                    "check('open', lambda: os.open('/', os.O_RDONLY))\n"
+                    "check('open_w', lambda: os.open('lython_never_made', os.O_WRONLY | os.O_CREAT))\n"
+                    "check('write', lambda: os.write(1, b'x'))\n"
+                    "check('read', lambda: os.read(0, 1))\n"
+                    "check('putenv', lambda: os.putenv('A', 'B'))\n"
+                    "check('getpid', os.getpid)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out ==
+            "a/b a ('x', '.py')\n"
+            "0 None None\n"
+            "1 False False\n"
+            "listdir PermissionError os.listdir() is not allowed: the VM has no 'file read' capability\n"
+            "getcwd PermissionError os.getcwd() is not allowed: the VM has no 'file read' capability\n"
+            "stat PermissionError os.stat() is not allowed: the VM has no 'file read' capability\n"
+            "mkdir PermissionError os.mkdir() is not allowed: the VM has no 'file write' capability\n"
+            "open PermissionError opening a file for reading is not allowed: the VM has no 'file read' capability\n"
+            "open_w PermissionError opening a file for writing is not allowed: the VM has no 'file write' capability\n"
+            "write PermissionError writing to the standard output is not allowed: the VM has no 'output' capability\n"
+            "read PermissionError reading the standard input is not allowed: the VM has no 'input' capability\n"
+            "putenv PermissionError os.putenv() is not allowed: the VM has no 'environment' capability\n"
+            "getpid PermissionError os.getpid() is not allowed: the VM has no 'environment' capability\n");
+    // the process environment is not changed by a VM without Environment
+    REQUIRE(std::getenv("LOCAL") == nullptr);
+
+    // FileRead: the disk can be read, not changed
+    r = run(Capabilities::comptime().with(Capability::FileRead),
+            probe +
+                "print(os.path.isdir('/'), isinstance(os.listdir('/'), list), os.path.isabs(os.getcwd()))\n"
+                "check('mkdir', lambda: os.mkdir('lython_never_made'))\n"
+                "check('remove', lambda: os.remove('lython_never_made'))\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "True True True\n"
+                     "mkdir PermissionError os.mkdir() is not allowed: the VM has no 'file write' capability\n"
+                     "remove PermissionError os.remove() is not allowed: the VM has no 'file write' capability\n");
+
+    // Environment: the variables of the process, os.environ changes them
+    r = run(Capabilities::comptime().with(Capability::Environment),
+            "import os\n"
+            "print(os.environ['LYTHON_CAPABILITIES_TEST'], os.cpu_count() > 0)\n"
+            "os.environ['LYTHON_CAPABILITIES_SET'] = 'from the VM'\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "visible True\n");
+    REQUIRE(std::string(std::getenv("LYTHON_CAPABILITIES_SET")) == "from the VM");
+    ::unsetenv("LYTHON_CAPABILITIES_SET");
+    ::unsetenv("LYTHON_CAPABILITIES_TEST");
 }

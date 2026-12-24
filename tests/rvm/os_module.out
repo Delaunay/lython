@@ -1,0 +1,80 @@
+posix / '\n' . .. . None : /dev/null
+True posixpath 0 1 2
+a/b/c.txt /b a/b x a/
+('/a/b', 'c.txt') ('', 'c.txt') ('/', '') ('a/b', '')
+('a/b.tar', '.gz') ('.bashrc', '') ('a.b/c', '') ('noext', '')
+c.txt  /a/b 
+a/b/d /a . //a a
+True False /a/c ('', '/a/b') A/B
+/usr/l /usr
+b/c ../.. .
+b'a/b' (b'f', b'.py') b'y'
+True True
+TypeError join() argument must be str, bytes, or os.PathLike object, not 'int'
+TypeError Can't mix strings and bytes in path components
+TypeError expected str, bytes or os.PathLike object, not int
+x b'y' z a/b
+True False
+TypeError expected str, bytes or os.PathLike object, not int
+value value True
+None default
+value x x
+False _Environ True
+KeyError 'LYTHON_OS_TEST'
+TypeError str expected, not int
+/home/someone/data /home/someone x/~
+True
+2 ENOENT No such file or directory 17 13
+FileNotFoundError [Errno 2] No such file or directory: 'missing.txt' (2, 'No such file or directory') 2 No such file or directory missing.txt None
+[Errno 17] exists IsADirectoryError plain 
+[Errno 1] a: 'b' -> 'c' True True
+True True True
+EAGAIN BlockingIOError
+ECHILD ChildProcessError
+EPIPE BrokenPipeError
+ECONNABORTED ConnectionAbortedError
+ECONNREFUSED ConnectionRefusedError
+ECONNRESET ConnectionResetError
+EEXIST FileExistsError
+ENOENT FileNotFoundError
+EISDIR IsADirectoryError
+ENOTDIR NotADirectoryError
+EINTR InterruptedError
+EACCES PermissionError
+EPERM PermissionError
+ESRCH ProcessLookupError
+ETIMEDOUT TimeoutError
+EINVAL OSError
+FileExistsError True True File exists
+12 1
+b'hello' 5 b'\nworld\n!' b''
+10 b'd\n!' 0 False
+13 13 True False 10 13 stat_result
+True True True
+True d -
+True True False True 13 False True
+False False True
+['file.txt', 'sub'] ['b.txt', 'deeper'] []
+[b'file.txt', b'sub']
+file.txt False True False True <DirEntry 'file.txt'>
+sub True False False True <DirEntry 'sub'>
+. ['sub'] ['file.txt']
+sub ['deeper'] ['b.txt']
+sub/deeper [] []
+sub/deeper [] []
+sub ['deeper'] ['b.txt']
+. ['sub'] ['file.txt']
+['sub'] ['b.txt', 'deeper', 'moved.txt']
+4
+FileNotFoundError ENOENT No such file or directory True True
+NotADirectoryError ENOTDIR Not a directory True True
+FileExistsError EEXIST File exists True True
+OSError ENOTEMPTY Directory not empty True True
+FileNotFoundError ENOENT No such file or directory True True
+FileNotFoundError ENOENT No such file or directory True True
+IsADirectoryError EISDIR Is a directory True True
+FileNotFoundError ENOENT No such file or directory True True
+OSError EBADF Bad file descriptor True True
+False
+os_module.py True True
+('os_module', '.py') rvm

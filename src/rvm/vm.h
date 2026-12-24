@@ -239,6 +239,20 @@ struct Names {
     X(ExceptionGroup)       \
     X(OSError)              \
     X(PermissionError)      \
+    X(FileNotFoundError)    \
+    X(FileExistsError)      \
+    X(IsADirectoryError)    \
+    X(NotADirectoryError)   \
+    X(InterruptedError)     \
+    X(BlockingIOError)      \
+    X(ChildProcessError)    \
+    X(ConnectionError)      \
+    X(BrokenPipeError)      \
+    X(ConnectionAbortedError) \
+    X(ConnectionRefusedError) \
+    X(ConnectionResetError) \
+    X(ProcessLookupError)   \
+    X(TimeoutError)         \
     X(BufferError)          \
     X(SyntaxError)          \
     X(IndentationError)     \
@@ -521,6 +535,11 @@ struct VM {
     TValue              make_exception(Class* cls, std::string const& message);
     [[noreturn]] void   raise(Class* cls, std::string const& message);
     [[noreturn]] void   raise_value(TValue exception);
+    // OSError(err, os.strerror(err)[, filename[, None, filename2]]): the subclass of the errno
+    // value (FileNotFoundError for ENOENT, ...), the filenames when they are not undef
+    [[noreturn]] void   raise_os_error(int err, TValue filename = TValue::undef(), TValue filename2 = TValue::undef());
+    // the OSError subclass of an errno value (OSError itself when it has none)
+    Class*              os_error_class(int err);
     std::string         format_exception(TValue exc);
     // an exception raised while another one is being handled gets it as its __context__
     void                set_exception_context(TValue exc);
