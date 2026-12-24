@@ -175,9 +175,6 @@ Register VM (src/rvm)
       a dict display / set operator; a long allocating loop in one of them grows memory
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
-* [ ] The missing argument errors do not count like python: `f() missing required positional
-      argument: 'b'` (python: `f() missing 1 required positional argument: 'b'`, `missing 2 required
-      positional arguments: 'a' and 'b'`), same for the keyword-only arguments
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
       `(1).__doc__` raises AttributeError
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python

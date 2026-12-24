@@ -1,0 +1,49 @@
+f() missing 1 required positional argument: 'b'
+f() missing 2 required positional arguments: 'a' and 'b'
+g() missing 3 required positional arguments: 'a', 'b', and 'c'
+g() missing 2 required positional arguments: 'b' and 'c'
+g() missing 2 required positional arguments: 'b' and 'c'
+g() missing 2 required positional arguments: 'a' and 'b'
+one() missing 1 required positional argument: 'a'
+kw() missing 2 required keyword-only arguments: 'k' and 'n'
+kw() missing 1 required keyword-only argument: 'n'
+kw() missing 1 required keyword-only argument: 'k'
+star() missing 1 required keyword-only argument: 'k'
+kw() missing 1 required positional argument: 'a'
+f() takes 2 positional arguments but 3 were given
+none() takes 0 positional arguments but 1 was given
+none() takes 0 positional arguments but 2 were given
+one() takes 1 positional argument but 2 were given
+defaults() takes from 1 to 3 positional arguments but 4 were given
+defaults() missing 1 required positional argument: 'a'
+kw() takes 1 positional argument but 2 positional arguments (and 2 keyword-only arguments) were given
+kw() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given
+kw() takes 1 positional argument but 2 were given
+po() takes 3 positional arguments but 4 were given
+f() got an unexpected keyword argument 'z'
+f() got an unexpected keyword argument 'z'
+f() got multiple values for argument 'a'
+f() got an unexpected keyword argument 'z'
+po() got some positional-only arguments passed as keyword arguments: 'a, b'
+po() got some positional-only arguments passed as keyword arguments: 'b'
+po() got some positional-only arguments passed as keyword arguments: 'a, b'
+po() got an unexpected keyword argument 'z'
+{'a': 2}
+po_kw() missing 1 required positional argument: 'a'
+f() got an unexpected keyword argument 'a b'
+C.m() missing 1 required positional argument: 'a'
+C.m() takes 2 positional arguments but 3 were given
+C.m() missing 1 required positional argument: 'a'
+C.s() missing 1 required positional argument: 'a'
+C.c() takes 2 positional arguments but 3 were given
+C.Inner.m() takes 1 positional argument but 2 were given
+outer.<locals>.inner() missing 1 required positional argument: 'a'
+outer.<locals>.inner() missing 1 required keyword-only argument: 'b'
+<lambda>() missing 1 required positional argument: 'x'
+<lambda>() takes 0 positional arguments but 1 was given
+C() takes no arguments
+D.__init__() missing 2 required positional arguments: 'a' and 'b'
+D.__init__() takes 3 positional arguments but 4 were given
+renamed() missing 2 required positional arguments: 'a' and 'b'
+gen() missing 1 required positional argument: 'a'
+gen() takes 1 positional argument but 2 were given

@@ -574,14 +574,14 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
         regs[i] = args.pos[i];
     }
 
-    if (args.npos > p->nargs) {
-        if (!p->has_vararg) {
-            raise(b.TypeError,
-                  p->qualname + "() takes " + std::to_string(p->nargs) + " positional argument" +
-                      (p->nargs == 1 ? "" : "s") + " but " + std::to_string(args.npos) +
-                      (args.npos == 1 ? " was" : " were") + " given");
+    // the name of the function in the messages: its __qualname__ (it can be assigned)
+    auto qualname = [&]() -> std::string {
+        if (cl->qualname.is<String>()) {
+            return cl->qualname.as<String>()->data;
         }
-    }
+        return p->qualname;
+    };
+
     if (p->has_vararg) {
         std::vector<TValue> extra;
         for (int i = p->nargs; i < args.npos; i++) {
@@ -596,7 +596,7 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
         regs[p->kwarg_reg] = TValue::object(kwargs);
     }
 
-    // keywords
+    // keywords (python checks them before the number of positional arguments)
     for (int k = 0; k < args.nkw; k++) {
         String* name  = args.kwnames->items[std::size_t(k)].as<String>();
         int     found = -1;
@@ -612,27 +612,80 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
                 kwargs->table.set(TValue::object(name), args.kw[k]);
                 continue;
             }
-            raise(b.TypeError, p->qualname + "() got an unexpected keyword argument '" + name->data + "'");
+            // f(a=1) for def f(a, /): all the positional-only parameters passed by keyword
+            std::string posonly;
+            for (int i = 0; i < p->nposonly; i++) {
+                for (int j = 0; j < args.nkw; j++) {
+                    if (args.kwnames->items[std::size_t(j)].as<String>() == p->params[std::size_t(i)]) {
+                        posonly += (posonly.empty() ? "" : ", ") + p->params[std::size_t(i)]->data;
+                    }
+                }
+            }
+            if (!posonly.empty()) {
+                raise(b.TypeError,
+                      qualname() + "() got some positional-only arguments passed as keyword arguments: '" +
+                          posonly + "'");
+            }
+            raise(b.TypeError, qualname() + "() got an unexpected keyword argument '" + name->data + "'");
         }
         if (!regs[found].is_undef()) {
-            raise(b.TypeError, p->qualname + "() got multiple values for argument '" + name->data + "'");
+            raise(b.TypeError, qualname() + "() got multiple values for argument '" + name->data + "'");
         }
         regs[found] = args.kw[k];
     }
 
-    // defaults
     int ndefaults = int(cl->defaults.size());
-    for (int i = 0; i < p->nargs; i++) {
-        if (!regs[i].is_undef()) {
-            continue;
+
+    // f() takes 2 positional arguments but 3 were given
+    if (args.npos > p->nargs && !p->has_vararg) {
+        int kwonly_given = 0;
+        for (int i = p->nargs; i < nparams; i++) {
+            kwonly_given += regs[i].is_undef() ? 0 : 1;
         }
-        int d = i - (p->nargs - ndefaults);
-        if (d >= 0) {
-            regs[i] = cl->defaults[std::size_t(d)];
-            continue;
+        auto plural = [](int n) { return std::string(n == 1 ? "" : "s"); };
+
+        std::string sig = std::to_string(p->nargs) + " positional argument" + plural(p->nargs);
+        if (ndefaults > 0) {
+            sig = "from " + std::to_string(p->nargs - ndefaults) + " to " + std::to_string(p->nargs) +
+                  " positional arguments";
         }
-        raise(b.TypeError,
-              p->qualname + "() missing required positional argument: '" + p->params[std::size_t(i)]->data + "'");
+        std::string given = std::to_string(args.npos);
+        if (kwonly_given > 0) {
+            given += " positional argument" + plural(args.npos) + " (and " + std::to_string(kwonly_given) +
+                     " keyword-only argument" + plural(kwonly_given) + ")";
+        }
+        bool was = args.npos == 1 && kwonly_given == 0;
+        raise(b.TypeError, qualname() + "() takes " + sig + " but " + given + (was ? " was" : " were") + " given");
+    }
+
+    // f() missing 2 required positional arguments: 'a' and 'b'
+    auto missing = [&](std::vector<std::string> const& names, char const* kind) {
+        std::string list;
+        std::size_t n = names.size();
+        for (std::size_t i = 0; i < n; i++) {
+            if (i > 0) {
+                list += n == 2 ? " and " : (i + 1 == n ? ", and " : ", ");
+            }
+            list += "'" + names[i] + "'";
+        }
+        raise(b.TypeError, qualname() + "() missing " + std::to_string(n) + " required " + kind + " argument" +
+                               (n == 1 ? "" : "s") + ": " + list);
+    };
+
+    // defaults
+    std::vector<std::string> names;
+    for (int i = 0; i < p->nargs - ndefaults; i++) {
+        if (regs[i].is_undef()) {
+            names.push_back(p->params[std::size_t(i)]->data);
+        }
+    }
+    if (!names.empty()) {
+        missing(names, "positional");
+    }
+    for (int i = std::max(p->nargs - ndefaults, 0); i < p->nargs; i++) {
+        if (regs[i].is_undef()) {
+            regs[i] = cl->defaults[std::size_t(i - (p->nargs - ndefaults))];
+        }
     }
     for (int i = p->nargs; i < nparams; i++) {
         if (!regs[i].is_undef()) {
@@ -645,7 +698,10 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
                 continue;
             }
         }
-        raise(b.TypeError, p->qualname + "() missing required keyword-only argument: '" + name->data + "'");
+        names.push_back(name->data);
+    }
+    if (!names.empty()) {
+        missing(names, "keyword-only");
     }
 }
 
