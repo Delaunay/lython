@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <sys/stat.h>
 
 namespace lython {
 namespace rvm {
@@ -1678,6 +1679,11 @@ static std::string read_file(std::string const& path, bool& ok) {
     return content;
 }
 
+static bool is_directory(std::string const& path) {
+    struct stat info;
+    return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+}
+
 static std::string dirname(std::string const& path) {
     std::size_t pos = path.find_last_of('/');
     if (pos == std::string::npos) {
@@ -1878,6 +1884,9 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         std::size_t last_dot   = name.rfind('.');
         std::string package    = is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
         module->globals->table.set(TValue::object(names.__package__), str(package));
+        if (is_package) {
+            module->globals->table.set(str("__path__"), TValue::object(new_list({str(dirname(candidate))})));
+        }
 
         // run the module body
         protos.push_back(proto);
@@ -1891,6 +1900,33 @@ TValue VM::import(std::string const& requested, Dict* globals) {
             setattr(parent, intern(name.substr(dot + 1)), TValue::object(module));
         }
         return TValue::object(module);
+    }
+
+    // namespace package (PEP 420): the directories without __init__.py, when no module or regular
+    // package is found on the whole path; its __path__ lists them all
+    std::vector<TValue>      portions;
+    std::vector<std::string> seen;  // the script directory is often `.` too
+    for (std::string const& dir: search) {
+        std::string portion = dir + "/" + relative;
+        if (std::find(seen.begin(), seen.end(), portion) == seen.end() && is_directory(portion)) {
+            seen.push_back(portion);
+            portions.push_back(str(portion));
+        }
+    }
+    if (!portions.empty()) {
+        Module* module = new_module(name);
+        TValue  result = TValue::object(module);
+        modules->table.set(str(name), result);
+        module->globals->table.set(TValue::object(names.__package__), str(name));
+        module->globals->table.set(str("__file__"), TValue::none());
+        module->globals->table.set(str("__path__"), TValue::object(new_list(std::move(portions))));
+
+        std::size_t dot = name.rfind('.');
+        if (dot != std::string::npos) {
+            TValue parent = import(name.substr(0, dot), globals);
+            setattr(parent, intern(name.substr(dot + 1)), result);
+        }
+        return result;
     }
 
     raise(b.ModuleNotFoundError, "No module named '" + name + "'");

@@ -1,0 +1,17 @@
+importing nspkg.mod nspkg
+nspkg.mod nspkg nspkg None
+1 [True]
+True True
+True
+importing nspkg.regular nspkg.regular
+importing nspkg.inner.leaf nspkg.inner
+leaf of nspkg.mod and regular package in a namespace package nspkg.inner None
+[True]
+regular package in a namespace package True True
+nspkg.regular [True]
+the module wins over the directory False
+ModuleNotFoundError No module named 'nspkg.shadow.hidden'; 'nspkg.shadow' is not a package
+42 importpkg.nsub None
+ModuleNotFoundError No module named 'nspkg.missing'
+ImportError
+ModuleNotFoundError No module named 'nspkg.inner.missing'
