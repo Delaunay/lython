@@ -2158,6 +2158,16 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out                 = TValue::object(proxy);
                 return true;
             }
+            // not inherited: a user class without annotations gets an empty dict in its namespace
+            if (name->data == "__annotations__" && !cls->is_builtin) {
+                if (TValue* own = cls->dict.find_str(name)) {
+                    out = *own;
+                    return true;
+                }
+                out = TValue::object(new_dict());
+                cls->dict.set(TValue::object(name), out);
+                return true;
+            }
             if (TValue* attr = lookup(cls, name)) {
                 TValue get;
                 if (descriptor_method(*this, *attr, names.__get__, get)) {
@@ -2291,6 +2301,13 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             }
             if (name->data == "__kwdefaults__") {
                 out = fn->kwdefaults == nullptr ? TValue::none() : TValue::object(fn->kwdefaults);
+                return true;
+            }
+            if (name->data == "__annotations__") {
+                if (fn->annotations == nullptr) {
+                    fn->annotations = new_dict();
+                }
+                out = TValue::object(fn->annotations);
                 return true;
             }
             if (fn->dict != nullptr) {
@@ -2535,6 +2552,16 @@ bool VM::set_function_attr(Closure* fn, String* name, TValue value, bool del) {
             fn->kwdefaults = value.as<Dict>();
         } else {
             raise(b.TypeError, "__kwdefaults__ must be set to a dict object");
+        }
+        return true;
+    }
+    if (n == "__annotations__") {
+        if (del || value.is_none()) {
+            fn->annotations = nullptr;
+        } else if (value.is<Dict>()) {
+            fn->annotations = value.as<Dict>();
+        } else {
+            raise(b.TypeError, "__annotations__ must be set to a dict object");
         }
         return true;
     }

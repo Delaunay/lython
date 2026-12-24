@@ -126,9 +126,14 @@ Register VM (src/rvm)
       `(1).__doc__` raises AttributeError
 * [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
       them: the line is reported in the enclosing function)
-* [ ] Annotated assignments in a class body do not fill `__annotations__`
-      (`class A:\n    t: int = 4` then `A.__annotations__` is an AttributeError, python:
-      `{'t': <class 'int'>}`)
+* [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
+      does, and evaluates `n` / `d`, `k` without a value); the `__main__` globals lack
+      `__annotations__` (and `__builtins__`, `__file__`, `__spec__`, ...); annotations are compiled
+      as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
+      annotation is a compile error
+* [ ] `list[int]`, `dict[str, int]` evaluate to the class itself (no types.GenericAlias,
+      no __class_getitem__); `int | None` is a TypeError (no types.UnionType)
+* [ ] No private name mangling: `class A: __x = 1` defines `__x`, not `_A__x`
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()

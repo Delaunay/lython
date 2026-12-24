@@ -1,0 +1,33 @@
+eval parenthesized
+3 5 {'x': <class 'int'>, 'y': <class 'str'>}
+False
+eval w value
+eval w
+{'x': <class 'int'>, 'y': <class 'str'>, 'w': <class 'float'>}
+4 {'t': <class 'int'>, 'u': <class 'str'>, 'k': <class 'bool'>}
+['__module__', '__annotations__', '__doc__', 't']
+False
+{} True
+False
+{} __annotations__
+eval value
+eval ann
+{'first': <class 'int'>}
+{'me': 'Self', 'other': <class '__main__.A'>}
+AttributeError type object 'int' has no attribute '__annotations__'
+AttributeError type object 'ValueError' has no attribute '__annotations__'
+{'b': <class 'str'>, 'a': <class 'int'>, 'c': <class 'float'>, 'd': <class 'bool'>, 'e': <class '__main__.A'>, 'g': <class 'str'>, 'return': None}
+1
+{}
+{'a': <class 'int'>}
+{}
+TypeError __annotations__ must be set to a dict object
+eval default
+eval p
+eval return
+deco {'p': <class 'int'>, 'return': <class 'str'>}
+{'x': <class 'list'>, 'return': <class 'list'>} {'attr': <class 'list'>}
+{}
+{'b': <class '__main__.Nested.Inner'>, 'c': <class 'int'>, 'e': <class 'str'>} {'a': <class 'int'>}
+{'manual': 1, 'm': <class 'int'>}
+unbound

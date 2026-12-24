@@ -1086,6 +1086,8 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
 
+                case OpCode::ANNOTATIONS: R[a].as<Closure>()->annotations = R[get_B(i)].as<Dict>(); break;
+
                 case OpCode::NEWLIST: {
                     int b_ = get_B(i);
                     R[a]   = TValue::object(new_list(std::vector<TValue>(R + b_, R + b_ + get_C(i))));
@@ -1734,6 +1736,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
             mark_value(v, gray);
         }
         mark_object(cl->kwdefaults, gray);
+        mark_object(cl->annotations, gray);
         mark_object(cl->globals, gray);
         mark_object(cl->owner, gray);
         mark_object(cl->dict, gray);

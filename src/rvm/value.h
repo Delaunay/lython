@@ -301,6 +301,7 @@ struct Closure: public GCObject {
     std::vector<UpVal*> upvals;
     std::vector<TValue> defaults;
     Dict*               kwdefaults = nullptr;
+    Dict*               annotations = nullptr;  // __annotations__ (created on first use)
     Dict*               globals    = nullptr;
     Class*              owner      = nullptr;  // class defining this method (zero argument super)
 

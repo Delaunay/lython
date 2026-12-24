@@ -3083,7 +3083,8 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
     case tok_match: return parse_match(parent, depth + 1);
     }
 
-    auto expr = parse_expression(parent, depth + 1);
+    bool parenthesized = token().type() == tok_parens;
+    auto expr          = parse_expression(parent, depth + 1);
     TRACE_START();
 
     // allow unpacking
@@ -3100,7 +3101,14 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
     case tok_augassign: return parse_augassign(parent, expr, depth + 1);
     // <expr>: type = <>
     case ':':
-    case tok_annassign: return parse_annassign(parent, expr, depth + 1);
+    case tok_annassign: {
+        StmtNode* stmt = parse_annassign(parent, expr, depth + 1);
+        // `x: int` annotates the name, `(x): int` does not (python's `simple`)
+        if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
+            ann->simple = !parenthesized && cast<Name>(expr) != nullptr ? 1 : 0;
+        }
+        return stmt;
+    }
     }
 
     // fallback to standard expression

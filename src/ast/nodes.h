@@ -1099,7 +1099,7 @@ struct AnnAssign: public StmtNode {
     ExprNode*           target     = nullptr;
     ExprNode*           annotation = nullptr;
     Optional<ExprNode*> value;
-    int                 simple;
+    int                 simple = 0;
 
     AnnAssign(): StmtNode(NodeKind::AnnAssign) {}
 };

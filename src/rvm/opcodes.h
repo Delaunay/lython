@@ -83,6 +83,7 @@ namespace rvm {
     X(RETURN,      ABC)   /* return R[A] if B else None                                     */ \
     X(CLOSURE,     ABx)   /* R[A] = closure(PROTO[Bx])                                      */ \
     X(DEFAULTS,    ABC)   /* R[A].defaults = R[B] (tuple); if C: R[A].kwdefaults = R[B+1]   */ \
+    X(ANNOTATIONS, ABC)   /* R[A].__annotations__ = R[B] (dict)                             */ \
     X(NEWLIST,     ABC)   /* R[A] = [R[B] .. R[B+C-1]]                                      */ \
     X(NEWTUPLE,    ABC)   /* R[A] = (R[B] .. R[B+C-1])                                      */ \
     X(NEWSET,      ABC)   /* R[A] = {R[B] .. R[B+C-1]}                                      */ \

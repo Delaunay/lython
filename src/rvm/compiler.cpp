@@ -93,6 +93,61 @@ static void deleted_names(Array<StmtNode*> const& body, std::set<std::string>& o
     }
 }
 
+// A module or class body with an annotated assignment (nested functions and classes
+// excluded) gets an `__annotations__` dict (python's SETUP_ANNOTATIONS)
+static bool has_annotations(Array<StmtNode*> const& body);
+
+static bool has_annotations(StmtNode* node) {
+    switch (node->kind) {
+    case NodeKind::AnnAssign: return true;
+    case NodeKind::If: {
+        If* n = cast<If>(node);
+        if (has_annotations(n->body) || has_annotations(n->orelse)) {
+            return true;
+        }
+        for (auto& b: n->bodies) {
+            if (has_annotations(b)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case NodeKind::While: return has_annotations(cast<While>(node)->body) || has_annotations(cast<While>(node)->orelse);
+    case NodeKind::For: return has_annotations(cast<For>(node)->body) || has_annotations(cast<For>(node)->orelse);
+    case NodeKind::With: return has_annotations(cast<With>(node)->body);
+    case NodeKind::Inline: return has_annotations(cast<Inline>(node)->body);
+    case NodeKind::Match:
+        for (MatchCase& c: cast<Match>(node)->cases) {
+            if (has_annotations(c.body)) {
+                return true;
+            }
+        }
+        return false;
+    case NodeKind::Try: {
+        Try* n = cast<Try>(node);
+        if (has_annotations(n->body) || has_annotations(n->orelse) || has_annotations(n->finalbody)) {
+            return true;
+        }
+        for (ExceptHandler& handler: n->handlers) {
+            if (has_annotations(handler.body)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default: return false;
+    }
+}
+
+static bool has_annotations(Array<StmtNode*> const& body) {
+    for (StmtNode* stmt: body) {
+        if (has_annotations(stmt)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // =============================================================================
 // Scope analysis
 // =============================================================================
@@ -338,6 +393,16 @@ struct ScopeAnalysis {
         }
         case NodeKind::AnnAssign: {
             AnnAssign* n = cast<AnnAssign>(node);
+            // the annotations of a class body are evaluated (after the value), the ones of a
+            // function body are not
+            if (is_class && cast<Name>(n->target) != nullptr) {
+                if (n->value.has_value()) {
+                    expr(n->value.value());
+                }
+                target(n->target);
+                expr(n->annotation);
+                return;
+            }
             if (n->value.has_value()) {
                 expr(n->value.value());
                 target(n->target);
@@ -466,6 +531,10 @@ struct ScopeAnalysis {
             for (ExprNode* v: n->args.kw_defaults) {
                 expr(v);
             }
+            // the annotations are evaluated by the enclosing scope when the function is defined
+            for (ExprNode* annotation: annotations_of(n)) {
+                expr(annotation);
+            }
             for (std::string const& name: free_of_function(n, &child_unbinds)) {
                 child_free.insert(name);
             }
@@ -498,6 +567,46 @@ struct ScopeAnalysis {
         case NodeKind::Inline: body(cast<Inline>(node)->body); return;
         default: return;
         }
+    }
+
+    // the parameter and return annotations of a function, in the order of f.__annotations__
+    // (like python, the regular parameters come before the positional only ones)
+    static std::vector<std::pair<std::string, ExprNode*>> annotated_params(FunctionDef* def) {
+        std::vector<std::pair<std::string, ExprNode*>> out;
+        Arguments&                                     args = def->args;
+
+        auto add = [&](Arg const& arg) {
+            if (arg.annotation.has_value()) {
+                out.emplace_back(ident(arg.arg), arg.annotation.value());
+            }
+        };
+        for (Arg const& arg: args.args) {
+            add(arg);
+        }
+        for (Arg const& arg: args.posonlyargs) {
+            add(arg);
+        }
+        if (args.vararg.has_value()) {
+            add(args.vararg.value());
+        }
+        for (Arg const& arg: args.kwonlyargs) {
+            add(arg);
+        }
+        if (args.kwarg.has_value()) {
+            add(args.kwarg.value());
+        }
+        if (def->returns.has_value()) {
+            out.emplace_back("return", def->returns.value());
+        }
+        return out;
+    }
+
+    static std::vector<ExprNode*> annotations_of(FunctionDef* def) {
+        std::vector<ExprNode*> out;
+        for (auto& item: annotated_params(def)) {
+            out.push_back(item.second);
+        }
+        return out;
     }
 
     static std::vector<std::string> params_of(Arguments const& args) {
@@ -706,6 +815,13 @@ Proto* Compiler::compile_module(lython::Module* mod) {
             int reg = alloc_reg();
             emit_ABx(OpCode::LOADK, reg, constant_str(doc.value()));
             emit_ABx(OpCode::SETGLOBAL, reg, constant_str("__doc__"));
+            free_to(reg);
+        }
+
+        if (has_annotations(mod->body)) {
+            int reg = alloc_reg();
+            emit_ABC(OpCode::NEWDICT, reg, reg, 0);
+            emit_ABx(OpCode::SETGLOBAL, reg, constant_str("__annotations__"));
             free_to(reg);
         }
 
@@ -1205,19 +1321,37 @@ void Compiler::compile_stmt(StmtNode* stmt) {
 
     case NodeKind::AnnAssign: {
         AnnAssign* n = cast<AnnAssign>(stmt);
-        if (!n->value.has_value()) {
-            break;
-        }
-        if (Name* name = cast<Name>(n->target)) {
-            Var var = resolve(ident(name->id));
+        if (n->value.has_value()) {
+            Name* name = cast<Name>(n->target);
+            Var   var  = name != nullptr ? resolve(ident(name->id)) : Var{VarKind::Global};
             if (var.kind == VarKind::Local) {
                 compile_expr(n->value.value(), var.index);
                 mark_bound(var);
-                break;
+            } else {
+                int value = operand(n->value.value());
+                store_target(n->target, value);
             }
         }
-        int value = operand(n->value.value());
-        store_target(n->target, value);
+        // module and class bodies record the annotation of a simple name:
+        // __annotations__['x'] = annotation, `(x): T` only evaluates it (function bodies do not
+        // evaluate it)
+        Name* name = cast<Name>(n->target);
+        if (name != nullptr && fs->kind != ScopeKind::Function) {
+            int save = fs->freereg;
+            int ann  = alloc_reg();
+            compile_expr(n->annotation, ann);
+            if (!n->simple) {
+                free_to(save);
+                break;
+            }
+            int dict = alloc_reg();
+            int key  = alloc_reg();
+            OpCode get = fs->kind == ScopeKind::Class ? OpCode::GETNAME : OpCode::GETGLOBAL;
+            emit_ABx(get, dict, constant_str("__annotations__"));
+            emit_ABx(OpCode::LOADK, key, constant_str(ident(name->id)));
+            emit_ABC(OpCode::SETITEM, dict, key, ann);
+            free_to(save);
+        }
         break;
     }
 
@@ -1937,6 +2071,22 @@ void Compiler::compile_function(FunctionDef* n) {
             free_to(pairs);
         }
         emit_ABC(OpCode::DEFAULTS, fn, tuple, has_kwdefaults ? 1 : 0);
+        free_to(tuple);
+    }
+
+    // Annotations, evaluated after the defaults: f.__annotations__ = {'x': annotation, ...}
+    std::vector<std::pair<std::string, ExprNode*>> annotations = ScopeAnalysis::annotated_params(n);
+    if (!annotations.empty()) {
+        int dict  = alloc_reg();
+        int count = int(annotations.size());
+        int pairs = alloc_reg(2 * count);
+        for (int k = 0; k < count; k++) {
+            emit_ABx(OpCode::LOADK, pairs + 2 * k, constant_str(annotations[std::size_t(k)].first));
+            compile_expr(annotations[std::size_t(k)].second, pairs + 2 * k + 1);
+        }
+        emit_ABC(OpCode::NEWDICT, dict, pairs, count);
+        emit_ABC(OpCode::ANNOTATIONS, fn, dict, 0);
+        free_to(dict);
     }
 
     // Decorators, applied bottom up
@@ -1983,6 +2133,10 @@ void Compiler::compile_class(ClassDef* n) {
         emit_ABx(OpCode::SETNAME, reg, constant_str("__module__"));
         emit_ABx(OpCode::LOADK, reg, constant_str(state.qualname));
         emit_ABx(OpCode::SETNAME, reg, constant_str("__qualname__"));
+        if (has_annotations(n->body)) {
+            emit_ABC(OpCode::NEWDICT, reg, reg, 0);
+            emit_ABx(OpCode::SETNAME, reg, constant_str("__annotations__"));
+        }
         if (n->docstring.has_value()) {
             emit_ABx(OpCode::LOADK, reg, constant_str(to_std(n->docstring.value().docstring)));
         } else {
