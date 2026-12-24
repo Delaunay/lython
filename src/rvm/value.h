@@ -136,6 +136,7 @@ enum class ObjType : uint8_t
     MappingProxy,
     BoxedFloat,
     Traceback,
+    Member,
 };
 
 struct GCObject {
@@ -372,6 +373,14 @@ struct Class: public GCObject {
     NativeFn    ctor          = nullptr;
     const char* ctor_keywords = nullptr;  // the keywords the constructor accepts (see Native)
     bool     is_builtin = false;
+
+    // __slots__: the instances have no __dict__ when the class and its bases define __slots__
+    // without '__dict__'; the slots of the instances (Instance::slots) are numbered from the
+    // base classes, slot_base is the class of the mro adding the last slots (the layout)
+    bool   has_dict    = true;
+    bool   has_weakref = true;
+    int    nslots      = 0;
+    Class* slot_base   = nullptr;
 };
 
 struct Instance: public GCObject {
@@ -380,6 +389,12 @@ struct Instance: public GCObject {
     Class*    cls = nullptr;
     HashTable attrs_;           // the attributes, until __dict__ is used
     Dict*     dict = nullptr;  // obj.__dict__ (the attributes from then on)
+    // the values of the __slots__ (Member::index, undef: not set), allocated when one is first
+    // set (a plain array: most instances have none)
+    TValue*  slots  = nullptr;
+    uint32_t nslots = 0;
+
+    ~Instance() override { delete[] slots; }
 
     // exceptions: the state python keeps in the C struct (args, chaining, traceback), made
     // when first used (see VM::exc_state)
@@ -562,6 +577,15 @@ struct Property: public GCObject {
     TValue fget;
     TValue fset;
     TValue fdel;
+};
+
+// a slot of __slots__ (python's member_descriptor): C.x of class C: __slots__ = ("x",)
+struct Member: public GCObject {
+    RVM_OBJECT(Member)
+
+    struct Class* owner = nullptr;
+    String*       name  = nullptr;
+    int           index = 0;  // in Instance::slots
 };
 
 struct StaticMethod: public GCObject {

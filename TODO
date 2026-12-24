@@ -134,7 +134,10 @@ Register VM (src/rvm)
       BaseExceptionGroup.message), traceback.tb_* and code.co_* are properties (python:
       getset_descriptor / member_descriptor, `<attribute 'real' of 'int' objects>`); the unbound methods do not check the type of self (`str.upper(1)`: python
       says descriptor 'upper' for 'str' objects doesn't apply to a 'int' object)
-* [ ] No __slots__
+* [ ] __slots__: the slots of an instance of a user subclass of a builtin type (class S(list))
+      are kept in its attribute dict (keyed by the member descriptor: a subclass with a
+      __dict__ shows them in vars()); `__weakref__` / `__dict__` slots add no descriptor to the
+      class namespace (there are no weak references)
 * [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
       accepts any mapping, a NotImplementedError here)
 * [ ] object has no `__repr__`, `__str__`, `__eq__`, `__setattr__`, `__getattribute__`, ...:

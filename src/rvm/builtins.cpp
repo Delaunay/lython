@@ -2178,7 +2178,11 @@ static TValue fn_callable(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_vars(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "vars");
     a.count(1, 1);
-    return vm.getattr(a[0], vm.names.__dict__);
+    TValue dict;
+    if (!vm.try_getattr(a[0], vm.names.__dict__, dict)) {
+        vm.raise(vm.b.TypeError, "vars() argument must have __dict__ attribute");
+    }
+    return dict;
 }
 
 // dir(): the sorted names of the calling scope, or the attributes of an object
@@ -2591,6 +2595,54 @@ METHOD(type_mro) {
         mro.push_back(obj(c));
     }
     return obj(vm.new_list(std::move(mro)));
+}
+
+// member_descriptor (the slots of __slots__): C.x.__get__(obj), __set__(obj, v), __delete__(obj)
+static Member* member_receiver(VM& vm, TValue bound, CallArgs const& args, const char* name, int count, int& first) {
+    TValue self = bound;
+    first       = 0;
+    if (self.is_undef()) {
+        if (args.npos == 0) {
+            vm.raise(vm.b.TypeError,
+                     std::string("descriptor '") + name + "' of 'member_descriptor' object needs an argument");
+        }
+        self  = args[0];
+        first = 1;
+    }
+    if (!self.is<Member>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + name +
+                                     "' for 'member_descriptor' objects doesn't apply to a '" +
+                                     vm.type_name(self) + "' object");
+    }
+    int n = args.npos - first;
+    if (n < count || n > (count == 1 && std::string(name) == "__get__" ? 2 : count)) {
+        vm.raise(vm.b.TypeError, std::string(name) + " expected " + std::to_string(count) + " argument" +
+                                     (count == 1 ? "" : "s") + ", got " + std::to_string(n));
+    }
+    return self.as<Member>();
+}
+
+METHOD(member_descriptor_get) {
+    int     first = 0;
+    Member* m     = member_receiver(vm, bound, args, "__get__", 1, first);
+    if (args[first].is_none()) {
+        return obj(m);  // C.x
+    }
+    return vm.member_get(m, args[first]);
+}
+
+METHOD(member_descriptor_set) {
+    int     first = 0;
+    Member* m     = member_receiver(vm, bound, args, "__set__", 2, first);
+    vm.member_set(m, args[first], args[first + 1]);
+    return TValue::none();
+}
+
+METHOD(member_descriptor_delete) {
+    int     first = 0;
+    Member* m     = member_receiver(vm, bound, args, "__delete__", 1, first);
+    vm.member_set(m, args[first], TValue::undef());
+    return TValue::none();
 }
 
 // The attributes of BaseException that are not in the instance __dict__ (python's getset
@@ -7139,6 +7191,10 @@ void VM::init_builtins() {
     b.dict_values = internal("dict_values");
     b.dict_items  = internal("dict_items");
     b.mappingproxy = internal("mappingproxy");
+    b.member_descriptor = internal("member_descriptor");
+    def(b.member_descriptor, "__get__", member_descriptor_get);
+    def(b.member_descriptor, "__set__", member_descriptor_set);
+    def(b.member_descriptor, "__delete__", member_descriptor_delete);
     // typing.TypeAliasType, typing.TypeVar, ... (type X[T] = ...)
     for (Class** cls: {&b.typealias, &b.typevar, &b.typevartuple, &b.paramspec}) {
         const char* name = cls == &b.typealias ? "TypeAliasType" : cls == &b.typevar ? "TypeVar"

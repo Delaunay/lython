@@ -1,0 +1,52 @@
+<member 'x' of 'Point' objects> member_descriptor <member 'y' of 'Point' objects>
+['__module__', '__slots__', '__init__', 'secret', '_Point__secret', 'x', 'y', '__doc__']
+('x', 'y', '__secret') <member '_Point__secret' of 'Point' objects>
+1 hidden
+unset AttributeError 'Point' object has no attribute 'y'
+unknown AttributeError 'Point' object has no attribute 'w'
+set unknown AttributeError 'Point' object has no attribute 'w'
+__dict__ AttributeError 'Point' object has no attribute '__dict__'
+vars TypeError vars() argument must have __dict__ attribute
+del unset AttributeError y
+del unknown AttributeError 'Point' object has no attribute 'w'
+hasattr (True, False, 'default')
+2
+deleted AttributeError 'Point' object has no attribute 'y'
+11
+x Point 11 <member 'x' of 'Point' objects>
+5
+after __delete__ AttributeError 'Point' object has no attribute 'y'
+wrong type TypeError descriptor 'x' for 'Point' objects doesn't apply to a 'int' object
+{'z': 3} 2 3 {'z': 3}
+n 3 ['__module__', '__slots__', 'name', '__doc__']
+named unknown AttributeError 'Named' object has no attribute 'other'
+named unset AttributeError 'Named' object has no attribute 'y'
+{'q': 1} 2 4
+empty AttributeError 'Empty' object has no attribute 'a'
+['__module__', '__slots__', 'a', 'b', '__doc__'] ['__module__', '__slots__', 'c', '__doc__']
+1
+ValueError 'a' in __slots__ conflicts with class variable
+TypeError __slots__ items must be strings, not 'int'
+TypeError __slots__ must be identifiers
+TypeError __dict__ slot disallowed: we already got one
+TypeError __dict__ slot disallowed: we already got one
+TypeError __weakref__ slot disallowed: we already got one
+('__weakref__',)
+TypeError 'int' object is not iterable
+TypeError nonempty __slots__ not supported for subtype of 'int'
+4
+TypeError multiple bases have instance lay-out conflict
+1
+E3 unknown AttributeError 'E3' object has no attribute 'zz'
+1 2 3
+B2 unknown AttributeError 'B2' object has no attribute 'c'
+[1, 2] 2
+Stack unknown AttributeError 'Stack' object has no attribute 'other'
+Stack __dict__ AttributeError 'Stack' object has no attribute '__dict__'
+Stack deleted AttributeError 'Stack' object has no attribute 'top'
+Mapping unknown AttributeError 'Mapping' object has no attribute 'zz'
+1 2 ('boom',)
+212.0
+1 Meta
+Slotted unknown AttributeError 'Slotted' object has no attribute 'u'
+499500

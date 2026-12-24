@@ -298,6 +298,7 @@ Class* VM::class_of(TValue v) {
     case ObjType::Long: return b.integer;
     case ObjType::BoxedFloat: return b.floating;
     case ObjType::Ellipsis: return b.ellipsis;
+    case ObjType::Member: return b.member_descriptor;
     }
     return b.object;
 }
@@ -1186,6 +1187,8 @@ std::string VM::repr(TValue v) {
     case ObjType::Long: return v.as<Long>()->value.to_string();
     case ObjType::BoxedFloat: return float_repr(v.as<BoxedFloat>()->value);
     case ObjType::Ellipsis: return "Ellipsis";
+    case ObjType::Member:
+        return "<member '" + v.as<Member>()->name->data + "' of '" + v.as<Member>()->owner->name + "' objects>";
     }
     return "<object>";
 }
@@ -2554,6 +2557,67 @@ TValue VM::unary(OpCode op, TValue a) {
 // Attributes
 // =============================================================================
 
+static void member_check(VM& vm, Member* m, TValue obj) {
+    if (!vm.isinstance(obj, m->owner)) {
+        vm.raise(vm.b.TypeError, "descriptor '" + m->name->data + "' for '" + m->owner->name +
+                                     "' objects doesn't apply to a '" + vm.type_name(obj) + "' object");
+    }
+}
+
+TValue VM::member_get(Member* m, TValue obj) {
+    member_check(*this, m, obj);
+    if (obj.is<Instance>()) {
+        Instance* inst = obj.as<Instance>();
+        if (uint32_t(m->index) < inst->nslots && !inst->slots[m->index].is_undef()) {
+            return inst->slots[m->index];
+        }
+    } else if (Dict* attrs = obj.o->subclass_attrs) {
+        // the instances of a user subclass of a builtin type keep their slots in subclass_attrs,
+        // the key is the member
+        if (TValue* v = attrs->table.find(TValue::object(m))) {
+            return *v;
+        }
+    }
+    raise(b.AttributeError, "'" + type_name(obj) + "' object has no attribute '" + m->name->data + "'");
+}
+
+void VM::member_set(Member* m, TValue obj, TValue value) {
+    member_check(*this, m, obj);
+    bool deleted = true;
+    if (obj.is<Instance>()) {
+        Instance* inst  = obj.as<Instance>();
+        uint32_t  index = uint32_t(m->index);
+        if (value.is_undef()) {
+            deleted = index < inst->nslots && !inst->slots[index].is_undef();
+            if (deleted) {
+                inst->slots[index] = value;
+            }
+        } else {
+            if (index >= inst->nslots) {
+                uint32_t size  = uint32_t(std::max(m->owner->nslots, m->index + 1));
+                TValue*  grown = new TValue[size];
+                for (uint32_t k = 0; k < size; k++) {
+                    grown[k] = k < inst->nslots ? inst->slots[k] : TValue::undef();
+                }
+                delete[] inst->slots;
+                inst->slots  = grown;
+                inst->nslots = size;
+            }
+            inst->slots[index] = value;
+        }
+    } else if (value.is_undef()) {
+        deleted = obj.o->subclass_attrs != nullptr && obj.o->subclass_attrs->table.erase(TValue::object(m));
+    } else {
+        if (obj.o->subclass_attrs == nullptr) {
+            obj.o->subclass_attrs = new_dict();
+        }
+        obj.o->subclass_attrs->table.set(TValue::object(m), value);
+    }
+    if (!deleted) {
+        raise(b.AttributeError, m->name->data);
+    }
+}
+
 TValue VM::bind(TValue attr, TValue self, Class* cls) {
     if (!attr.is_obj()) {
         return attr;
@@ -2591,6 +2655,7 @@ TValue VM::bind(TValue attr, TValue self, Class* cls) {
         }
         return call(getter, {self});
     }
+    case ObjType::Member: return member_get(attr.as<Member>(), self);
     default: return attr;
     }
 }
@@ -2646,7 +2711,8 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             TValue* attr = lookup(inst->cls, name);
 
             // data descriptors have priority
-            if (attr != nullptr && attr->is<Property>()) {
+            if (attr != nullptr && attr->type == VType::Obj &&
+                (attr->o->kind == ObjType::Property || attr->o->kind == ObjType::Member)) {
                 out = bind(*attr, obj, inst->cls);
                 return true;
             }
@@ -2656,7 +2722,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = call(get, {obj, TValue::object(inst->cls)});
                 return true;
             }
-            if (name == names.__dict__ && attr == nullptr) {
+            if (name == names.__dict__ && attr == nullptr && inst->cls->has_dict) {
                 // a live dict: the attributes move into it
                 if (inst->dict == nullptr) {
                     inst->dict        = new_dict();
@@ -3026,6 +3092,23 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             break;
         }
 
+        case ObjType::Member: {
+            Member* m = obj.as<Member>();
+            if (name == names.__name__ || name == names.__qualname__) {
+                out = name == names.__name__ ? TValue::object(m->name) : str(m->owner->name + "." + m->name->data);
+                return true;
+            }
+            if (name->data == "__objclass__") {
+                out = TValue::object(m->owner);
+                return true;
+            }
+            if (name == names.__doc__) {
+                out = TValue::none();
+                return true;
+            }
+            break;
+        }
+
         case ObjType::Property: {
             Property* p = obj.as<Property>();
             if (name->data == "fget") {
@@ -3051,7 +3134,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 return true;
             }
         }
-        if (name == names.__dict__) {
+        if (name == names.__dict__ && obj.o->subclass->has_dict) {
             if (obj.o->subclass_attrs == nullptr) {
                 obj.o->subclass_attrs = new_dict();
             }
@@ -3308,6 +3391,14 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                     call(setter, {obj, value});
                     return;
                 }
+                if (attr->is<Member>()) {
+                    member_set(attr->as<Member>(), obj, value);
+                    return;
+                }
+            }
+            if (!inst->cls->has_dict) {
+                // __slots__ without __dict__
+                raise(b.AttributeError, "'" + inst->cls->name + "' object has no attribute '" + name->data + "'");
             }
             if (name == names.__dict__) {
                 if (!value.is<Dict>()) {
@@ -3403,6 +3494,14 @@ void VM::setattr(TValue obj, String* name, TValue value) {
         }
         // self.x = ... on an instance of a user subclass of a builtin type
         if (obj.o->subclass != nullptr) {
+            if (TValue* attr = lookup(obj.o->subclass, name); attr != nullptr && attr->is<Member>()) {
+                member_set(attr->as<Member>(), obj, value);
+                return;
+            }
+            if (!obj.o->subclass->has_dict) {
+                raise(b.AttributeError,
+                      "'" + obj.o->subclass->name + "' object has no attribute '" + name->data + "'");
+            }
             if (obj.o->subclass_attrs == nullptr) {
                 obj.o->subclass_attrs = new_dict();
             }
@@ -3426,6 +3525,10 @@ void VM::delattr(TValue obj, String* name) {
             }
             if (attr->is<Property>() && !attr->as<Property>()->fdel.is_none()) {
                 call(attr->as<Property>()->fdel, {obj});
+                return;
+            }
+            if (attr->is<Member>()) {
+                member_set(attr->as<Member>(), obj, TValue::undef());
                 return;
             }
         }
@@ -3469,6 +3572,13 @@ void VM::delattr(TValue obj, String* name) {
         removed = set_function_attr(obj.as<Closure>(), name, TValue::undef(), true);
     } else if (obj.is<Generator>() && (name == names.__name__ || name->data == "__qualname__")) {
         set_generator_name(obj.as<Generator>(), name, TValue::undef());
+    } else if (obj.is_obj() && obj.o->subclass != nullptr) {
+        // an instance of a user subclass of a builtin type
+        if (TValue* attr = lookup(obj.o->subclass, name); attr != nullptr && attr->is<Member>()) {
+            member_set(attr->as<Member>(), obj, TValue::undef());
+            return;
+        }
+        removed = obj.o->subclass_attrs != nullptr && obj.o->subclass_attrs->table.erase(TValue::object(name));
     }
     if (!removed) {
         raise(b.AttributeError, "'" + type_name(obj) + "' object has no attribute '" + name->data + "'");

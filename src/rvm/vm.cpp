@@ -8,6 +8,7 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 
+#include <cctype>
 #include <unordered_set>
 #include <algorithm>
 #include <cstdio>
@@ -974,6 +975,112 @@ TValue VM::call(TValue fn, std::initializer_list<TValue> args) {
 // Metaclasses
 // =============================================================================
 
+// __slots__: the layout of the instances of a new class comes from its bases (the most derived
+// slots, a TypeError when two bases add slots), a class without __slots__ has a __dict__
+static void slots_layout(VM& vm, Class* cls) {
+    Class* layout = nullptr;
+    for (Class* base: cls->bases) {
+        Class* other = base->slot_base;
+        if (other == nullptr || other == layout) {
+            continue;
+        }
+        if (layout == nullptr || vm.issubclass(other, layout)) {
+            layout = other;
+        } else if (!vm.issubclass(layout, other)) {
+            vm.raise(vm.b.TypeError, "multiple bases have instance lay-out conflict");
+        }
+    }
+    cls->slot_base = layout;
+    cls->nslots    = layout != nullptr ? layout->nslots : 0;
+}
+
+// a base class gives its instances a __dict__ (the builtin types: the exceptions only)
+static bool base_has_dict(VM& vm, Class* base) {
+    return base->is_builtin ? vm.issubclass(base, vm.b.BaseException) : base->has_dict;
+}
+
+static bool is_identifier(std::string const& name) {
+    if (name.empty() || std::isdigit((unsigned char)name[0])) {
+        return false;
+    }
+    for (char c: name) {
+        if (!(std::isalnum((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// class C: __slots__ = ("x", "y"): a member descriptor per name (sorted, the private names are
+// mangled), the instances have no __dict__ unless '__dict__' is a slot or a base has one
+static void define_slots(VM& vm, Class* cls, TValue slots) {
+    std::vector<TValue> items = slots.is<String>() ? std::vector<TValue>{slots} : vm.to_vector(slots);
+    bool has_dict    = false;
+    bool has_weakref = false;
+    for (Class* base: cls->bases) {
+        has_dict    = has_dict || base_has_dict(vm, base);
+        has_weakref = has_weakref || (!base->is_builtin && base->has_weakref);
+    }
+    std::vector<std::string> names;
+    for (TValue const& item: items) {
+        if (!item.is<String>()) {
+            vm.raise(vm.b.TypeError, "__slots__ items must be strings, not '" + vm.type_name(item) + "'");
+        }
+        std::string const& name = item.as<String>()->data;
+        if (!is_identifier(name)) {
+            vm.raise(vm.b.TypeError, "__slots__ must be identifiers");
+        }
+        if (name == "__dict__") {
+            if (has_dict) {
+                vm.raise(vm.b.TypeError, "__dict__ slot disallowed: we already got one");
+            }
+            has_dict = true;
+            continue;
+        }
+        if (name == "__weakref__") {
+            if (has_weakref) {
+                vm.raise(vm.b.TypeError, "__weakref__ slot disallowed: we already got one");
+            }
+            has_weakref = true;
+            continue;
+        }
+        // private names: __x of class C is _C__x
+        std::string mangled = name;
+        if (name.size() > 2 && name.compare(0, 2, "__") == 0 && name.compare(name.size() - 2, 2, "__") != 0) {
+            std::size_t start = cls->name.find_first_not_of('_');
+            if (start != std::string::npos) {
+                mangled = "_" + cls->name.substr(start) + name;
+            }
+        }
+        names.push_back(mangled);
+    }
+    cls->has_dict    = has_dict;
+    cls->has_weakref = has_weakref;
+    if (names.empty()) {
+        return;
+    }
+    // the builtin types whose values have a variable size have no room for slots
+    for (Class* c: cls->mro) {
+        if (c == vm.b.integer || c == vm.b.tuple || c == vm.b.bytes || c == vm.b.str) {
+            vm.raise(vm.b.TypeError, "nonempty __slots__ not supported for subtype of '" + c->name + "'");
+        }
+    }
+    std::sort(names.begin(), names.end());
+    for (std::string const& name: names) {
+        if (cls->dict.find_str(vm.intern(name)) != nullptr) {
+            vm.raise(vm.b.ValueError, "'" + name + "' in __slots__ conflicts with class variable");
+        }
+    }
+    for (std::string const& name: names) {
+        Member* m = vm.alloc<Member>();
+        m->owner  = cls;
+        m->name   = vm.intern(name);
+        m->index  = cls->nslots++;
+        cls->dict.set(TValue::object(m->name), TValue::object(m));
+    }
+    cls->slot_base = cls;
+}
+
 Class* VM::calculate_metaclass(Class* meta, Tuple* bases) {
     Class* winner = meta;
     for (TValue const& base: bases->items) {
@@ -1045,6 +1152,7 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
     if (mcs != b.type) {
         cls->subclass = mcs;
     }
+    slots_layout(*this, cls);
 
     UpVal* cell = nullptr;
     for (auto& e: ns.as<Dict>()->table.entries) {
@@ -1076,6 +1184,9 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
         if (TValue* mod = frames.back()->globals->table.find_str(names.__name__)) {
             cls->dict.set(module_key, *mod);
         }
+    }
+    if (TValue* slots = cls->dict.find_str(names.__slots__)) {
+        define_slots(*this, cls, *slots);
     }
     // no docstring: __doc__ is None (the docstring of a base class is not inherited)
     if (cls->dict.find_str(names.__doc__) == nullptr) {
@@ -2846,6 +2957,9 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         mark_object(inst->cls, gray);
         mark_table(inst->attrs_, gray);
         mark_object(inst->dict, gray);
+        for (uint32_t k = 0; k < inst->nslots; k++) {
+            mark_value(inst->slots[k], gray);
+        }
         if (inst->exc) {
             ExcState& st = *inst->exc;
             mark_value(st.args, gray);
@@ -2857,6 +2971,10 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         }
         break;
     }
+    case ObjType::Member:
+        mark_object(static_cast<Member*>(obj)->owner, gray);
+        mark_object(static_cast<Member*>(obj)->name, gray);
+        break;
     case ObjType::Traceback: {
         Traceback* tb = static_cast<Traceback*>(obj);
         mark_value(tb->next, gray);

@@ -103,6 +103,8 @@ struct RunResult {
     X(__mro_entries__)        \
     X(__qualname__)           \
     X(__module__)             \
+    X(__slots__)              \
+    X(__weakref__)            \
     X(metaclass)
 
 struct Names {
@@ -161,6 +163,7 @@ struct Names {
     X(dict_values)          \
     X(dict_items)           \
     X(mappingproxy)         \
+    X(member_descriptor)    \
     X(typealias)            \
     X(typevar)              \
     X(typevartuple)         \
@@ -310,6 +313,10 @@ struct VM {
     // __call__ of its metaclass)
     TValue  construct(TValue cls, CallArgs const& args);
     Frame*  prepare_construct(TValue fn, CallArgs const& args, TValue& result, bool& done);
+    // __slots__: the value of the slot `m` of obj (AttributeError when it is not set), set it
+    // (undef: delete it)
+    TValue  member_get(Member* m, TValue obj);
+    void    member_set(Member* m, TValue obj, TValue value);
     // fn(*pos, **kwargs) (kwargs may be null)
     TValue  call_kwargs(TValue fn, std::vector<TValue> pos, Dict* kwargs);
     // a new class is complete: __set_name__ of its descriptors, then
