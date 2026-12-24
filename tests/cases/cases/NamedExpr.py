@@ -1,7 +1,7 @@
 # version=2
 # > 
 # >> code
-a = b := c# <<
+a = (b := c)# <<
 
 # >> error:: NameError: name 'c' is not defined
 
@@ -25,7 +25,7 @@ fun(0)# <<
 # > 
 # >> code
 def fun(c: i32):
-    return a := c
+    return (a := c)
 # <<
 
 # >> call

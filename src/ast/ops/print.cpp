@@ -69,6 +69,46 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
 
     PrinterContext context;
     String         l0;
+
+    // yield, yield from and := print their own parentheses unless they are the node
+    // printed where python accepts them bare (`x = yield`, `f(x := 1)`)
+    Node const* bare = nullptr;
+
+    enum class Bare
+    {
+        Yield,
+        NamedExpr
+    };
+
+    void exec_bare(ExprNode const* node, int depth, std::ostream& out, int level, Bare kind) {
+        bool ok = false;
+        if (node != nullptr) {
+            if (kind == Bare::Yield) {
+                ok = node->kind == NodeKind::Yield || node->kind == NodeKind::YieldFrom;
+            } else {
+                ok = node->kind == NodeKind::NamedExpr;
+            }
+        }
+        Node const* prev = bare;
+        bare             = ok ? node : nullptr;
+        exec(node, depth, out, level);
+        bare = prev;
+    }
+
+    // parenthesized unless printed bare
+    template <typename Fun>
+    void self_parens(Node const* self, std::ostream& out, Fun fun) {
+        bool parens = bare != self;
+        bare        = nullptr;
+        if (parens) {
+            out << '(';
+        }
+        fun();
+        if (parens) {
+            out << ')';
+        }
+    }
+
     String         latest = String(128, ' ');
 
     String const indent(int level, int scale = 4) {
@@ -220,7 +260,8 @@ ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& ou
 
 ReturnType Printer::starred(Starred const* self, int depth, std::ostream& out, int level) {
     out << "*";
-    exec(self->value, depth, out, level);
+    // [*a, *b]: the operand of a star is an `|` expression
+    PRINT_OPERAND(self->value, get_precedence(self->value) < 7);
     return false;
 }
 
@@ -413,7 +454,9 @@ ReturnType Printer::dictexpr(DictExpr const* self, int depth, std::ostream& out,
     for (int i = 0; i < self->keys.size(); i++) {
         // {**a}
         if (self->keys[i] == nullptr) {
-            strs.push_back(fmtstr("**{}", str(self->values[i])));
+            // {**(a or b)}: the operand is an `|` expression
+            bool parens = get_precedence(self->values[i]) < 7;
+            strs.push_back(fmtstr(parens ? "**({})" : "**{}", str(self->values[i])));
             continue;
         }
         strs.push_back(fmtstr("{}: {}", str(self->keys[i]), str(self->values[i])));
@@ -524,7 +567,7 @@ ReturnType Printer::matchor(MatchOr const* self, int depth, std::ostream& out, i
 
 ReturnType Printer::ifstmt(If const* self, int depth, std::ostream& out, int level) {
     out << "if ";
-    exec(self->test, depth, out, level);
+    exec_bare(self->test, depth, out, level, Bare::NamedExpr);
     out << ":";
     maybe_inline_comment(self->comment, depth, out, level, LOC);
     out << "\n";
@@ -536,7 +579,7 @@ ReturnType Printer::ifstmt(If const* self, int depth, std::ostream& out, int lev
 
         out << "\n" << indent(level) << "elif ";
 
-        exec(eliftest, depth, out, level);
+        exec_bare(eliftest, depth, out, level, Bare::NamedExpr);
         out << ":";
         maybe_inline_comment(self->tests_comment[i], depth, out, level, LOC);
         out << "\n";
@@ -635,22 +678,28 @@ ReturnType Printer::dictcomp(DictComp const* self, int depth, std::ostream& out,
 
 ReturnType Printer::await(Await const* self, int depth, std::ostream& out, int level) {
     out << "await ";
-    exec(self->value, depth, out, level);
+    // await (a + b): the operand is a primary
+    PRINT_OPERAND(self->value, get_precedence(self->value) < 1000);
     return false;
 }
 
+// f((yield)): a yield is parenthesized everywhere but as a statement or an assigned value
 ReturnType Printer::yield(Yield const* self, int depth, std::ostream& out, int level) {
-    out << "yield";
-    if (self->value.has_value()) {
-        out << " ";
-        exec(self->value.value(), depth, out, level);
-    }
+    self_parens(self, out, [&]() {
+        out << "yield";
+        if (self->value.has_value()) {
+            out << " ";
+            exec(self->value.value(), depth, out, -1);  // yield a, b
+        }
+    });
     return false;
 }
 
 ReturnType Printer::yieldfrom(YieldFrom const* self, int depth, std::ostream& out, int level) {
-    out << "yield from ";
-    exec(self->value, depth, out, level);
+    self_parens(self, out, [&]() {
+        out << "yield from ";
+        exec(self->value, depth, out, 0);
+    });
     return false;
 }
 
@@ -667,7 +716,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
         if (k > 0) {
             out << ", ";
         }
-        exec(self->args[i], depth, out, 0);  // never top level: f((a, b))
+        exec_bare(self->args[i], depth, out, 0, Bare::NamedExpr);  // never top level: f((a, b)), f(x := 1)
         k += 1;
     }
 
@@ -676,7 +725,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
         if (k > 0) {
             out << ", ";
         }
-        exec(self->varargs[i], depth, out, 0);
+        exec_bare(self->varargs[i], depth, out, 0, Bare::NamedExpr);
         k += 1;
     }
 
@@ -696,6 +745,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
             out << "**";
         }
 
+        // f(a=(x := 1)), f(**(x := 1))
         exec(key.value, depth, out, 0);
         k += 1;
     }
@@ -727,10 +777,13 @@ Printer::placeholder(Placeholder_t* self, int depth, std::ostream& out, int leve
     return false;
 }
 
+// (x := 1): parenthesized but as a call argument or an if / while test
 ReturnType Printer::namedexpr(NamedExpr const* self, int depth, std::ostream& out, int level) {
-    exec(self->target, depth, out, level);
-    out << " := ";
-    exec(self->value, depth, out, level);
+    self_parens(self, out, [&]() {
+        exec(self->target, depth, out, level);
+        out << " := ";
+        exec(self->value, depth, out, 0);  // x := (1, 2)
+    });
     return false;
 }
 
@@ -1027,7 +1080,7 @@ ReturnType Printer::unaryop(UnaryOp const* self, int depth, std::ostream& out, i
 
 ReturnType Printer::whilestmt(While const* self, int depth, std::ostream& out, int level) {
     out << "while ";
-    exec(self->test, depth, out, level);
+    exec_bare(self->test, depth, out, level, Bare::NamedExpr);
     out << ":";
     maybe_inline_comment(self->comment, depth, out, level, LOC);
     out << "\n";
@@ -1071,7 +1124,7 @@ ReturnType Printer::augassign(AugAssign const* self, int depth, std::ostream& ou
     exec(self->target, depth, out, -1);
     print_op(out, self->op, true);
     out << "= ";
-    exec(self->value, depth, out, -1);
+    exec_bare(self->value, depth, out, -1, Bare::Yield);
     return false;
 }
 
@@ -1081,7 +1134,7 @@ ReturnType Printer::assign(Assign const* self, int depth, std::ostream& out, int
         exec(target, depth, out, -1);
         out << " = ";
     }
-    exec(self->value, depth, out, -1);
+    exec_bare(self->value, depth, out, -1, Bare::Yield);
     return false;
 }
 
@@ -1092,7 +1145,7 @@ ReturnType Printer::annassign(AnnAssign const* self, int depth, std::ostream& ou
     exec(self->annotation, depth, out, level);
     if (self->value.has_value()) {
         out << " = ";
-        exec(self->value.value(), depth, out, level);
+        exec_bare(self->value.value(), depth, out, level, Bare::Yield);
     }
 
     return false;
@@ -1115,7 +1168,7 @@ ReturnType Printer::continuestmt(Continue const* self, int depth, std::ostream& 
 
 ReturnType Printer::exprstmt(Expr const* self, int depth, std::ostream& out, int level) {
     if (self->value != nullptr)
-        exec(self->value, depth, out, -1);
+        exec_bare(self->value, depth, out, -1, Bare::Yield);
 
     return false;
 }
@@ -1250,8 +1303,9 @@ Printer::formattedvalue(FormattedValue const* self, int depth, std::ostream& out
         // f"{x = }": the expression and the `=` as written
         out << self->debug_text;
     } else if (self->value != nullptr &&
-               (self->value->kind == NodeKind::NamedExpr || self->value->kind == NodeKind::Lambda)) {
-        // f"{(y := 1)}" f"{(lambda: 1)}": without parentheses the `:` starts the format spec
+               self->value->kind == NodeKind::Lambda) {
+        // f"{(lambda: 1)}": without parentheses the `:` starts the format spec
+        // (a NamedExpr prints its own)
         out << "(";
         exec(self->value, depth, out, indent);
         out << ")";
@@ -1517,7 +1571,7 @@ int get_precedence(Node const* node) {
     // clang-format off
     switch (node->kind) {
     case NodeKind::TupleExpr: return -1;  // a, b needs parenthesis everywhere but at the top level
-    case NodeKind::NamedExpr: return 0;
+    // NamedExpr, Yield and YieldFrom print their own parentheses
     case NodeKind::Lambda:    return 1;
     case NodeKind::IfExp:     return 2;
     case NodeKind::BoolOp:    return ((BoolOp*)(node))->op == BoolOperator::Or ? 3 : 4;

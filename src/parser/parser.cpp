@@ -2136,7 +2136,8 @@ ExprNode* Parser::parse_await(Node* parent, int depth) {
     start_code_loc(expr, token());
     next_token();
 
-    expr->value = parse_expression(expr, depth + 1);
+    // await binds tighter than the binary operators: await x + 1 => (await x) + 1
+    expr->value = parse_operand(expr, depth + 1);
     end_code_loc(expr, token());
     return expr;
 }

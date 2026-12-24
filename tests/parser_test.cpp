@@ -688,6 +688,57 @@ TEST_CASE("Parser_Comment_In_Brackets") {
     check("class C(  # a\n    B,\n):\n    pass", "class C(B):\n    pass");
 }
 
+// The printer keeps the parentheses the grammar needs around yield, await, :=, lambda,
+// starred and conditional expressions (the printed code parses back to the same tree)
+TEST_CASE("Parser_Print_Parentheses") {
+    auto check = [](String const& code, String const& expected) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == strip(expected));
+
+        String reprinted;
+        REQUIRE(reparse(printed, reprinted));
+        CHECK(reprinted == printed);
+    };
+    auto same = [&](String const& code) { check(code, code); };
+
+    // yield is bare only as a statement or an assigned value
+    same("def g():\n    yield\n    yield 1, 2\n    yield from g()\n    x = yield\n"
+         "    x = y = yield 1, 2\n    x += yield\n    x: int = yield from g()\n");
+    same("def g():\n    f((yield))\n    f((yield 1), a=(yield from x))\n    return (yield)\n"
+         "    x = a + (yield)\n    x = (yield).a\n    x = (yield)[0]\n    x = not (yield)\n"
+         "    x = (yield) if a else b\n    x = lambda : (yield)\n    x = {(yield): (yield)}\n"
+         "    x = (yield),\n    x = f\"{(yield)}\"\n    for x in (yield):\n        pass\n");
+
+    // await takes a primary
+    same("async def h():\n    x = await (a + b)\n    x = await (lambda : 1)\n"
+         "    x = await x ** 2\n    x = -await x\n    x = (await x).a\n    x = await (yield)\n");
+    check("async def h():\n    x = (await x) ** 2\n", "async def h():\n    x = await x ** 2\n");
+    // and binds tighter than the binary operators
+    check("async def h():\n    x = (await x) + -(await y).a * 2\n",
+          "async def h():\n    x = await x + -(await y).a * 2\n");
+
+    // := is bare only as a call argument and an if / while test
+    same("x = (a := 1)\n");
+    same("(a := 1)\n");
+    same("f(a := 1)\nf(b, a := 1)\nf(a=(x := 1))\nf(**(x := 1))\n");
+    same("if a := 1:\n    pass\nelif b := 2:\n    pass\n");
+    same("while (x := f()) > 1:\n    pass\n");
+    same("x = [y for y in z if (w := y)]\nx = lambda : (y := 1)\nx = (y := 1), 2\nx = (y := (1, 2))\n");
+    same("x = f\"{(y := 3)} {(lambda : 1)}\"\n");
+
+    // the operand of a star is an `|` expression
+    check("f(*a or b)\n", "f(*(a or b))\n");
+    check("f(*a if b else c)\n", "f(*(a if b else c))\n");
+    same("x = [*a, *(b or c), *await d]\nx = {**(a or b), **c}\nf(**a or b)\n");
+
+    // lambda and conditional expressions
+    same("f(lambda : 1)\nf((lambda : 1)())\nx = (lambda : 1) if a else b\nx = a if b else (lambda : 1)\n");
+    same("x = (a if b else c) if d else e\nx = a if (b if c else d) else e\nf(a if b else c)\n");
+    same("f((x for x in y))\nf((x for x in y), 1)\n");
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

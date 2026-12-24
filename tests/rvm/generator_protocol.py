@@ -79,3 +79,26 @@ try:
 except KeyError as e:
     print("KeyError", e)
 print(list(g))
+
+
+# a yield as a call argument or an operand (the printer keeps its parentheses)
+def echo():
+    out = []
+    out.append((yield))
+    out.append((yield 1) + 10)
+    x = (yield from inner()), (yield)
+    out.append(x)
+    print(out)
+
+
+def inner():
+    v = yield "inner"
+    return v * 2
+
+
+g = echo()
+print(next(g), g.send("a"), g.send(5), g.send(3))
+try:
+    g.send("b")
+except StopIteration:
+    print("stopped")

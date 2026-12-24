@@ -17,3 +17,6 @@ ready
 RuntimeError generator ignored GeneratorExit
 KeyError 'k'
 []
+None 1 inner None
+['a', 15, (6, 'b')]
+stopped
