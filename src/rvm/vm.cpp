@@ -1,6 +1,7 @@
 #include "rvm/vm.h"
 #include "rvm/compiler.h"
 #include "rvm/frozen.h"
+#include "rvm/loop.h"
 #include "rvm/object.h"
 
 #include "ast/nodes.h"
@@ -93,8 +94,7 @@ VM::VM(Capabilities caps): capabilities(caps) {
 
 VM::~VM() {
     ActiveVM active(this);
-    destroy_uv(uv);
-    uv = nullptr;
+    loop.reset();
 
     for (Frame* frame: frames) {
         if (frame->generator == nullptr) {
@@ -3021,7 +3021,7 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         // the modules giving access to the host need a capability (capabilities.h)
         static const std::pair<const char*, Capability> gated[] = {
             {"_time", Capability::Clock},
-            {"_uv", Capability::EventLoop},
+            {"_loop", Capability::EventLoop},
             {"asyncio", Capability::EventLoop},
         };
         for (auto const& [module, cap]: gated) {

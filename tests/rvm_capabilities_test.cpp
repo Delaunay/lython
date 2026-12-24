@@ -109,9 +109,9 @@ TEST_CASE("RVM_capabilities_gated") {
     r = run(none, "import asyncio\n");
     REQUIRE(!r.result.ok);
     REQUIRE(error_line(r) == "ImportError: import of 'asyncio' is not allowed: the VM has no 'event loop' capability");
-    r = run(none, "try:\n    import _uv\nexcept ImportError as e:\n    print(e.name)\n");
+    r = run(none, "try:\n    import _loop\nexcept ImportError as e:\n    print(e.name)\n");
     REQUIRE(r.result.ok);
-    REQUIRE(r.out == "_uv\n");
+    REQUIRE(r.out == "_loop\n");
 
     // the randomness of the system: a PermissionError (an OSError); the generators seeded by
     // the program are deterministic, the module level one is seeded with 0

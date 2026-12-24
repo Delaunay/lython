@@ -2,6 +2,7 @@
 
 #include "logging/logging.h"
 #include "revision_data.h"
+#include "rvm/loop.h"
 #include "rvm/vm.h"
 
 #include <atomic>
@@ -75,10 +76,11 @@ std::vector<Program> load_programs() {
     return programs;
 }
 
-Outcome run(Program const& program, std::size_t gc_stress) {
+Outcome run(Program const& program, std::size_t gc_stress, std::string const& loop_backend) {
     std::stringstream out;
     rvm::VM           vm;
-    vm.out = &out;
+    vm.out          = &out;
+    vm.loop_backend = loop_backend;
     if (gc_stress > 0) {
         vm.set_gc_stress(gc_stress);
     }
@@ -108,9 +110,12 @@ void run_concurrently(std::size_t nthreads, std::size_t gc_stress) {
             while (ready.load() < int(nthreads)) {
                 std::this_thread::yield();
             }
-            // each thread starts at a different program
+            // each thread starts at a different program, the threads use the event loop
+            // backends in turn
+            std::vector<std::string> backends = rvm::loop_backends();
+            std::string const&       backend  = backends[t % backends.size()];
             for (std::size_t i = 0; i < programs.size(); i++) {
-                outcomes[t].push_back(run(programs[(i + t) % programs.size()], gc_stress));
+                outcomes[t].push_back(run(programs[(i + t) % programs.size()], gc_stress, backend));
             }
         });
     }

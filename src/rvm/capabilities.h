@@ -16,7 +16,7 @@
 //  Clock        the time module (_time): wall clock, monotonic clocks, sleep, local time
 //  Random       the randomness of the system: os.urandom, random.seed() / Random() seeded by
 //               the system (the module level generator of `random` is then seeded with 0)
-//  EventLoop    asyncio and its event loop (_uv)
+//  EventLoop    asyncio and its event loop (_loop)
 //  Environment  sys.argv (the arguments of the process; sys.argv is [''] without it)
 //  Exit         sys.exit() / exit() / quit() (SystemExit asks the host to end the process)
 //  Threads      reserved: running VMs on other threads

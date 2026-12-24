@@ -70,6 +70,7 @@ SET(ADD_HEADERS
     rvm/compiler.h
     rvm/frozen.h
     rvm/loader.h
+    rvm/loop.h
     rvm/capabilities.h
 
     # vm/garbage_collector.h
@@ -155,6 +156,7 @@ SET(ADD_SOURCE
     rvm/time.cpp
     rvm/frozen.cpp
     rvm/loader.cpp
+    rvm/loop.cpp
     rvm/frozen_functools.cpp
     rvm/frozen_enum.cpp
     rvm/frozen_time.cpp

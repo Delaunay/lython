@@ -24,6 +24,7 @@
 
 #include "rvm/capabilities.h"
 #include "rvm/loader.h"
+#include "rvm/loop.h"
 #include "rvm/opcodes.h"
 #include "rvm/value.h"
 
@@ -525,8 +526,10 @@ struct VM {
     Names    names;
     Dict*    builtins = nullptr;
     Dict*    modules  = nullptr;  // sys.modules
-    // the libuv event loop of this VM (src/rvm/uvloop.cpp, null until _uv is imported)
-    struct UVState* uv = nullptr;
+    // the event loop of this VM (rvm/loop.h, null until _loop is imported) and the name of its
+    // backend ("libuv", "portable"; "": the default one), chosen before the first import
+    std::unique_ptr<LoopBackend>        loop;
+    std::string                         loop_backend;
 
     // The sys module (sys.cpp), made with the VM (permanent, like the objects below)
     Module*  sys_module      = nullptr;

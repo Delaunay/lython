@@ -1,4 +1,5 @@
-# libuv: the event loop of the asyncio module of the register VM (src/rvm/uvloop.cpp)
+# libuv: the event loop backend of the asyncio module of the register VM (src/rvm/uvloop.cpp,
+# see src/rvm/loop.h)
 #
 # Looked up in order:
 #   1. conan (conanfile.txt, CMakeDeps: find_package(libuv), libuv::uv_a / libuv::uv)
@@ -7,8 +8,8 @@
 #   4. FetchContent of the libuv release (needs the network once, then the build dir has it;
 #      -DLY_FETCH_LIBUV=OFF disables it for offline builds)
 #
-# Defines the target `ly_libuv` and WITH_LIBUV (0 when libuv is not available: the VM
-# builds, `import asyncio` raises an ImportError)
+# Defines the target `ly_libuv` and WITH_LIBUV (0 when libuv is not available: asyncio runs on
+# the portable backend, timers only)
 
 SET(LY_LIBUV_VERSION "v1.48.0")
 OPTION(LY_FETCH_LIBUV "Download libuv when it is not found" ON)
@@ -72,5 +73,5 @@ IF(NOT WITH_LIBUV AND LY_FETCH_LIBUV)
 ENDIF()
 
 IF(NOT WITH_LIBUV)
-    MESSAGE(WARNING "libuv not found: the asyncio module of the register VM is disabled")
+    MESSAGE(WARNING "libuv not found: asyncio of the register VM runs on the portable event loop (timers only)")
 ENDIF()

@@ -2,8 +2,9 @@
 // asyncio: the python code of the module, compiled when it is first imported (like abc)
 //
 // The coroutines are driven by tasks (Task._step sends to the coroutine, a Future it awaits
-// wakes the task up) scheduled by an event loop whose timers are the ones of the libuv loop of
-// the VM (the _uv module, src/rvm/uvloop.cpp): asyncio.sleep(t) is a libuv timer.
+// wakes the task up) scheduled by an event loop whose timers are the ones of the loop of the VM
+// (the _loop module, src/rvm/loop.h: libuv or the portable backend): asyncio.sleep(t) is a timer
+// of the loop.
 //
 
 #include "rvm/compiler.h"
@@ -13,9 +14,9 @@
 namespace lython {
 namespace rvm {
 
-static const char* const asyncio_source = R"PY("""asyncio: coroutines driven by an event loop on libuv (the _uv module)."""
+static const char* const asyncio_source = R"PY("""asyncio: coroutines driven by the event loop of the VM (the _loop module)."""
 
-import _uv
+import _loop
 
 __all__ = [
     "run", "sleep", "gather", "create_task", "ensure_future", "wait_for", "shield",
@@ -107,8 +108,8 @@ class AbstractEventLoop:
     pass
 
 
-class _UVEventLoop(AbstractEventLoop):
-    """The callbacks ready to run, and the timers of the libuv loop of the VM."""
+class _EventLoop(AbstractEventLoop):
+    """The callbacks ready to run, and the timers of the loop of the VM."""
 
     def __init__(self):
         self._ready = []
@@ -121,7 +122,7 @@ class _UVEventLoop(AbstractEventLoop):
         self._current_task = None
 
     def time(self):
-        return _uv.time()
+        return _loop.time()
 
     def call_soon(self, callback, *args, context=None):
         self._check_closed()
@@ -134,7 +135,7 @@ class _UVEventLoop(AbstractEventLoop):
         self._timer_id += 1
         handle = TimerHandle(self.time() + delay, self._timer_id, callback, args, self)
         self._timers[self._timer_id] = handle
-        _uv.timer_start(delay, self._timer_id)
+        _loop.timer_start(delay, self._timer_id)
         return handle
 
     def call_at(self, when, callback, *args, context=None):
@@ -142,7 +143,7 @@ class _UVEventLoop(AbstractEventLoop):
 
     def _cancel_timer(self, handle):
         if self._timers.pop(handle._id, None) is not None:
-            _uv.timer_stop(handle._id)
+            _loop.timer_stop(handle._id)
 
     def create_future(self):
         return Future(loop=self)
@@ -168,15 +169,15 @@ class _UVEventLoop(AbstractEventLoop):
         if self._running:
             raise RuntimeError("Cannot close a running event loop")
         for timer_id in list(self._timers):
-            _uv.timer_stop(timer_id)
+            _loop.timer_stop(timer_id)
         self._timers.clear()
         self._ready.clear()
         self._closed = True
 
     def _run_once(self):
-        # wait in libuv for the next timer when nothing is ready
+        # wait in the loop for the next timer when nothing is ready
         block = not self._ready and not self._stopping
-        for timer_id in _uv.run(block):
+        for timer_id in _loop.run(block):
             handle = self._timers.pop(timer_id, None)
             if handle is not None and not handle._cancelled:
                 self._ready.append(handle)
@@ -238,7 +239,7 @@ def _get_running_loop():
 
 
 def new_event_loop():
-    return _UVEventLoop()
+    return _EventLoop()
 
 
 def set_event_loop(loop):

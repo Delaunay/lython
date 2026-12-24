@@ -131,7 +131,7 @@ Register VM (src/rvm)
       __rmod__; functions and type lack __call__;
       property lacks __get__ / __set__; the dict views lack < <= > >= (also as operators:
       `d.keys() <= {1}` is a TypeError), mappingproxy lacks `|` (also as an operator)
-* [ ] asyncio (python code on the libuv loop of the VM, src/rvm/asyncio.cpp): run, sleep, gather,
+* [ ] asyncio (python code on the event loop of the VM, src/rvm/asyncio.cpp): run, sleep, gather,
       create_task, Task / Future, wait_for, shield, TaskGroup, Event, Lock, Semaphore, Queue only;
       no wait / as_completed / timeout() / to_thread / run_in_executor / streams / subprocesses /
       sockets, no contextvars, no iscoroutinefunction; no "coroutine was never awaited" nor "Task
@@ -139,6 +139,11 @@ Register VM (src/rvm)
       run() (python: the loop's exception handler logs it); asyncio.run does not finalize the
       async generators (shutdown_asyncgens); types.coroutine (generator based coroutines) is
       missing; coroutines have no cr_frame / cr_code / cr_origin (like gi_frame)
+* [ ] Event loop backends (src/rvm/loop.h): timers only, no I/O (sockets, files, pipes,
+      subprocesses) on libuv either; the portable backend (std::chrono, used without libuv)
+      blocks its thread while it waits: in a browser the loop must return to the JS event loop
+      (an emscripten backend, asyncio.run can not block the main thread); the backend is chosen
+      with VM::loop_backend / `lython rvm --loop`, the repl always uses the default one
 * [ ] Threads: VMs (and the lexer / parser / lowering / compiler) run concurrently on different
       threads (tests/rvm_threads_test.cpp, clean under ThreadSanitizer) but there is no API to
       run a VM on a thread nor to pass values between VMs / loops (channels, shared buffers +
@@ -176,7 +181,7 @@ Register VM (src/rvm)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
       the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
       DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),
-      `asyncio` / `_uv` (see asyncio below) and `abc` (python code like _py_abc, without weak
+      `asyncio` / `_loop` (see asyncio below) and `abc` (python code like _py_abc, without weak
       references nor the deprecated abstractclassmethod / abstractstaticmethod / abstractproperty).
       The frozen modules are python code compiled on first import (src/rvm/frozen.cpp):
       - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,

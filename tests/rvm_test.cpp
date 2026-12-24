@@ -3,12 +3,15 @@
 #include "logging/logging.h"
 #include "revision_data.h"
 #include "rvm/compiler.h"
+#include "rvm/loop.h"
 #include "rvm/vm.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 using namespace lython;
 
@@ -740,4 +743,92 @@ TEST_CASE("RVM_disassemble") {
     REQUIRE(text.find("function <f> params=1") != std::string::npos);
     REQUIRE(text.find("ADD") != std::string::npos);
     REQUIRE(text.find("RETURN") != std::string::npos);
+}
+
+// asyncio runs on every event loop backend lython was built with (rvm/loop.h): libuv and the
+// portable one (std::chrono, used without libuv: WebAssembly)
+TEST_CASE("RVM_asyncio_loop_backends") {
+    std::filesystem::path program = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / "asyncio_module.py";
+    std::filesystem::path expected = program;
+    expected.replace_extension(".out");
+
+    std::vector<std::string> backends = rvm::loop_backends();
+    REQUIRE(std::find(backends.begin(), backends.end(), "portable") != backends.end());
+#if WITH_LIBUV
+    REQUIRE(backends.front() == "libuv");
+#endif
+
+    for (std::string const& backend: backends) {
+        INFO(backend);
+        outlog().disable_all();
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out          = &out;
+        vm.loop_backend = backend;
+        rvm::RunResult result = vm.run_source(read(program.string()), program.string());
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(out.str() == read(expected.string()));
+
+        std::stringstream name;
+        vm.out = &name;
+        REQUIRE(vm.run_source("import _loop\nprint(_loop.backend)\n").ok);
+        REQUIRE(name.str() == backend + "\n");
+    }
+
+    // an unknown backend
+    rvm::VM vm;
+    vm.loop_backend       = "nope";
+    rvm::RunResult result = vm.run_source("import asyncio\n");
+    REQUIRE(!result.ok);
+    REQUIRE(result.error.find("ImportError: no event loop backend 'nope' (available: ") != std::string::npos);
+}
+
+// the backends themselves: the timers fire in deadline order (then start order), a stopped
+// timer does not fire, a blocked iteration waits for the first deadline or a wakeup from
+// another thread
+TEST_CASE("RVM_loop_backend_timers") {
+    for (std::string const& backend: rvm::loop_backends()) {
+        INFO(backend);
+        std::unique_ptr<rvm::LoopBackend> loop = rvm::make_loop_backend(backend);
+        REQUIRE(loop != nullptr);
+        REQUIRE(std::string(loop->name()) == backend);
+
+        double start = loop->time();
+        loop->timer_start(1, 0.03);
+        loop->timer_start(2, 0.01);
+        loop->timer_start(3, 0.01);
+        loop->timer_start(4, 0.02);
+        loop->timer_stop(4);
+        REQUIRE(loop->pending() == 3);
+
+        std::vector<int64_t> fired;
+        loop->run_once(false, fired);  // nothing is due yet
+        REQUIRE(fired.empty());
+        while (loop->pending() > 0) {
+            loop->run_once(true, fired);
+        }
+        REQUIRE(fired == std::vector<int64_t>{2, 3, 1});
+        REQUIRE(loop->time() - start >= 0.029);
+
+        // nothing pending: a blocking iteration returns at once
+        fired.clear();
+        loop->run_once(true, fired);
+        REQUIRE(fired.empty());
+
+        // a wakeup interrupts the wait for a far timer
+        loop->timer_start(5, 30.0);
+        double      before = loop->time();
+        std::thread waker([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            loop->wakeup();
+        });
+        loop->run_once(true, fired);
+        waker.join();
+        REQUIRE(fired.empty());
+        REQUIRE(loop->time() - before < 10.0);
+        REQUIRE(loop->pending() == 1);
+        loop->timer_stop(5);
+        REQUIRE(loop->pending() == 0);
+    }
 }

@@ -8887,7 +8887,7 @@ void VM::init_builtins() {
     def("__native_module_types", module_types);
     def("__native_module_abc", module_abc);
     def("__native_module_asyncio", module_asyncio);
-    def("__native_module__uv", module_uv);
+    def("__native_module__loop", module_loop);
     def("__native_module__random", module_random_native);
     def("__native_module__time", module_time_native);
     def("__native_module_importlib", module_importlib);

@@ -8,6 +8,7 @@ INCLUDE(CTest)
 # INCLUDE_DIRECTORIES(../dependencies/catch2/single_include)
 
 ADD_DEFINITIONS(-DWITH_LOG=${WITH_LOG})
+ADD_DEFINITIONS(-DWITH_LIBUV=${WITH_LIBUV})
 
 # Testing utility
 ADD_LIBRARY(liblythontest cases_sample.cpp libtest.cpp)
