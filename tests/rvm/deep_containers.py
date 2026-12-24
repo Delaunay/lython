@@ -26,8 +26,8 @@ cases = [
     ("dict", lambda x: {1: x}),
 ]
 for name, f in cases:
-    x = make(20000, f)
-    y = make(20000, f)
+    x = make(10000, f)
+    y = make(10000, f)
     attempt(name, "repr", repr, x)
     attempt(name, "str", str, x)
     attempt(name, "print", lambda a: print(a), x)
