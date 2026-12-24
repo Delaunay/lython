@@ -326,8 +326,9 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
             return stmt;
         }
 
-        // only one liner should have the comment attached
-        if (stmt->has_inline_comment() && token().type() == tok_comment) {
+        // only one liner should have the comment attached, and only the comment on its line:
+        // a statement that ate its newline (`if x: pass\n# c`) leaves the comment line alone
+        if (stmt->has_inline_comment() && token().type() == tok_comment && !is_empty_line) {
             stmt->comment = parse_comment(stmt, depth);
         }
 
@@ -609,11 +610,13 @@ bool Parser::is_tok_simple_statement_ender() const {
 }
 
 void Parser::expect_simple_statement_end(Node* stmt, CodeLocation const& loc) {
-    // `import math; print(1)`: the `;` is left for parse_statement
+    // `import math; print(1)`: the `;` is left for parse_statement,
+    // the newline too: parse_statement eats it (eating it here made the comment line that
+    // follows `import sys\n# comment` the inline comment of the import)
     if (token().type() == ';') {
         return;
     }
-    expect_tokens({tok_newline, tok_eof}, true, stmt, loc);
+    expect_tokens({tok_newline, tok_eof}, false, stmt, loc);
 }
 
 void Parser::expect_newline(Node* stmt, CodeLocation const& loc) {

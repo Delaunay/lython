@@ -1940,3 +1940,27 @@ TEST_CASE("Parser_Pipeline_Inputs") {
         CHECK(drop_blank_lines(reprinted) == drop_blank_lines(printed));
     }
 }
+
+// A comment line after an import or an inline body is a statement of its own, not the inline
+// comment of the statement (they ate their newline, then took the comment line as their own)
+TEST_CASE("Parser_CommentLineAfterStatement") {
+    auto check = [](String const& code, String const& expected) {
+        String printed;
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == expected);
+        String reprinted;
+        REQUIRE(reparse(printed, reprinted));
+        CHECK(reprinted == printed);
+    };
+    check("import sys\n# c\nm = 1\n", "import sys\n# c\nm = 1");
+    check("# h\nimport sys, os\n# c\nm = 1\n", "# h\nimport sys, os\n# c\nm = 1");
+    check("from a import b\n# c\nm = 1\n", "from a import b\n# c\nm = 1");
+    check("from a import (b,\n    c)\n# c\nm = 1\n", "from a import b, c\n# c\nm = 1");
+    check("import sys  # inline\n# c\nm = 1\n", "import sys  # inline\n# c\nm = 1");
+    check("import a; import b\n# c\nm = 1\n", "import a\nimport b\n# c\nm = 1");
+    check("def f():\n    import a\n    # c\n    return a\n",
+          "def f():\n    import a\n    # c\n    return a");
+    check("if x: import a  # inline\n# c\nm = 1\n", "if x:\n    import a  # inline\n# c\nm = 1");
+    check("if x: y = 2  # inline\n# c\nm = 1\n", "if x:\n    y = 2  # inline\n# c\nm = 1");
+    check("if x: import a\n# c\nm = 1\n", "if x:\n    import a\n# c\nm = 1");
+}

@@ -2,6 +2,7 @@
 # (__import__ returns the top level package without a fromlist)
 import sys
 
+# the top level package
 m = __import__("importpkg.sub.deep")
 print(m.__name__, m.sub.deep.DEEP)
 m = __import__("importpkg.sub.deep", globals(), None, ["DEEP"])

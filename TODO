@@ -18,11 +18,6 @@ Lexer / Parser
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
       errors; a yield / await / := nested in the value of a type alias or in a bound is not
       rejected (only at its top)
-* [ ] Parser_Pipeline_Inputs (parser_test) depends on the order of the inputs: a program starting
-      `# header\nimport sys\n\n# comment\nm = ...` is printed with the comment on its own line,
-      but reprinting that output attaches the comment to the import (`import sys  # comment`) in
-      the full run only (the program alone passes): some parser / printer state leaks between
-      parses
 
 
 Sema
