@@ -109,8 +109,14 @@ Register VM (src/rvm)
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
-* [ ] range objects have no dunder methods: range(3).__len__ / __iter__ / __getitem__ / __contains__
-      / __reversed__ are AttributeErrors (len(), iter(), r[i], `in` and reversed() work)
+* [ ] Missing dunder methods on builtin values: object has no __eq__ / __ne__ / __lt__ / ...,
+      __repr__, __str__, __format__, __getattribute__, __setattr__, __dir__, __sizeof__,
+      __reduce__, __subclasshook__ (so None, slices, functions, generators, properties lack them
+      too, and the containers lack __str__ / __format__); int / float lack __round__, __trunc__,
+      __floor__, __ceil__, __divmod__, __getnewargs__; complex lacks __complex__; str / bytes lack
+      __rmod__; list / dict / set lack __class_getitem__; functions and type lack __call__;
+      property lacks __get__ / __set__; the dict views lack < <= > >= (also as operators:
+      `d.keys() <= {1}` is a TypeError), mappingproxy lacks `|` (also as an operator)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops

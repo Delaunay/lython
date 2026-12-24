@@ -3629,6 +3629,16 @@ METHOD(builtin_repr) {
     BuiltinDunder _(vm, p.self);
     return vm.str(vm.repr(p.self));
 }
+static TValue fn_reversed(VM& vm, TValue, CallArgs const& args);
+METHOD(builtin_reversed) {
+    Params        p(vm, bound, args, "__reversed__");
+    p.count(0, 0);
+    BuiltinDunder _(vm, p.self);
+    CallArgs      a;
+    a.pos  = &p.self;
+    a.npos = 1;
+    return fn_reversed(vm, TValue::undef(), a);
+}
 
 // The dunders of str, bytes, int, float, complex and of the containers, for the subclasses:
 // super().__eq__(other), str.__add__(self, other) work on the builtin value (the methods are
@@ -3677,6 +3687,20 @@ static TValue compare_dunder_fn(VM& vm, TValue bound, CallArgs const& args) {
     }
 }
 
+// == of the dict views (with the sets and views) and of mappingproxy (with the dicts)
+template <bool eq>
+static TValue view_equal(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, eq ? "__eq__" : "__ne__");
+    p.count(1, 1);
+    TValue other = p[0];
+    // mappingproxy compares its mapping (never NotImplemented)
+    bool ok = p.self.is<MappingProxy>() || other.is<Set>() || (other.is<DictView>() && other.as<DictView>()->mode != 1);
+    if (!ok) {
+        return vm.not_implemented;
+    }
+    return TValue::boolean(vm.equal(p.self, other) == eq);
+}
+
 METHOD(builtin_hash) {
     Params p(vm, bound, args, "__hash__");
     p.count(0, 0);
@@ -3706,6 +3730,29 @@ static TValue builtin_arith(VM& vm, TValue bound, CallArgs const& args) {
         return reflected ? vm.builtin_binop(op, other, self) : vm.builtin_binop(op, self, other);
     } catch (ScriptError& err) {
         if (vm.isinstance(err.exception, vm.b.TypeError)) {
+            return vm.not_implemented;
+        }
+        throw;
+    }
+}
+
+// a op= b of the mutable containers (list +=, set |=, dict |=): the set operators return
+// NotImplemented for the operands of the other types (list += and dict |= take any iterable)
+template <OpCode op>
+static TValue builtin_inplace(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "operator");
+    p.count(1, 1);
+    if (p[0].is<Instance>()) {
+        return vm.not_implemented;
+    }
+    BuiltinDunder _(vm, p.self);
+    if (op == OpCode::MUL && p.self.is<List>()) {
+        math_index(vm, p[0]);  // list.__imul__("x"): not an int (`*=` tries "x".__rmul__ first)
+    }
+    try {
+        return vm.inplace(op, p.self, vm.plain(p[0]));
+    } catch (ScriptError& err) {
+        if (p.self.is<Set>() && vm.isinstance(err.exception, vm.b.TypeError)) {
             return vm.not_implemented;
         }
         throw;
@@ -6244,6 +6291,48 @@ void VM::init_builtins() {
         }
     }
     def(b.list, "__init__", list_init);
+    // range, the dict views and mappingproxy are read only sequences / collections
+    for (Class* cls: {b.range, b.dict_keys, b.dict_values, b.dict_items, b.mappingproxy}) {
+        def(cls, "__len__", builtin_len);
+        def(cls, "__iter__", builtin_iter);
+        def(cls, "__repr__", builtin_repr);
+        def(cls, "__reversed__", builtin_reversed);
+        if (cls != b.dict_values) {
+            def(cls, "__contains__", builtin_contains);
+        }
+        if (cls == b.range || cls == b.mappingproxy) {
+            def(cls, "__getitem__", builtin_getitem);
+        }
+    }
+    def(b.range, "__bool__", builtin_bool);
+    def(b.range, "__hash__", builtin_hash);
+    for (Class* cls: {b.list, b.dict}) {
+        def(cls, "__reversed__", builtin_reversed);
+    }
+    def(b.list, "__iadd__", builtin_inplace<OpCode::ADD>);
+    def(b.list, "__imul__", builtin_inplace<OpCode::MUL>);
+    // the set operators (the dict views are set like), dict | dict
+    for (Class* cls: {b.set, b.frozenset, b.dict_keys, b.dict_items}) {
+        def(cls, "__and__", builtin_arith<OpCode::BAND, false>);
+        def(cls, "__rand__", builtin_arith<OpCode::BAND, true>);
+        def(cls, "__or__", builtin_arith<OpCode::BOR, false>);
+        def(cls, "__ror__", builtin_arith<OpCode::BOR, true>);
+        def(cls, "__sub__", builtin_arith<OpCode::SUB, false>);
+        def(cls, "__rsub__", builtin_arith<OpCode::SUB, true>);
+        def(cls, "__xor__", builtin_arith<OpCode::BXOR, false>);
+        def(cls, "__rxor__", builtin_arith<OpCode::BXOR, true>);
+    }
+    def(b.set, "__iand__", builtin_inplace<OpCode::BAND>);
+    def(b.set, "__ior__", builtin_inplace<OpCode::BOR>);
+    def(b.set, "__isub__", builtin_inplace<OpCode::SUB>);
+    def(b.set, "__ixor__", builtin_inplace<OpCode::BXOR>);
+    def(b.dict, "__or__", builtin_arith<OpCode::BOR, false>);
+    def(b.dict, "__ror__", builtin_arith<OpCode::BOR, true>);
+    for (Class* cls: {b.dict_keys, b.dict_items, b.mappingproxy}) {
+        def(cls, "__eq__", view_equal<true>);
+        def(cls, "__ne__", view_equal<false>);
+    }
+    def(b.dict, "__ior__", builtin_inplace<OpCode::BOR>);
     for (Class* cls: {b.list, b.dict, b.set, b.frozenset, b.tuple, b.integer, b.str, b.bytes, b.floating,
                       b.complex}) {
         def_new(cls, builtin_new);
@@ -6264,7 +6353,8 @@ void VM::init_builtins() {
         def(cls, "__rmul__", builtin_arith<OpCode::MUL, true>);
     }
     for (Class* cls:
-         {b.str, b.bytes, b.integer, b.floating, b.complex, b.list, b.tuple, b.dict, b.set, b.frozenset}) {
+         {b.str, b.bytes, b.integer, b.floating, b.complex, b.list, b.tuple, b.dict, b.set, b.frozenset,
+          b.range}) {
         def(cls, "__eq__", compare_dunder_fn<OpCode::EQ>);
         def(cls, "__ne__", compare_dunder_fn<OpCode::NE>);
         def(cls, "__lt__", compare_dunder_fn<OpCode::LT>);

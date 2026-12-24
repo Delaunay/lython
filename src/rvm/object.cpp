@@ -2379,6 +2379,9 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
             }
             return a;
         }
+        // dict |= any argument of dict.update (an iterable of pairs)
+        call(getattr(a, intern("update")), {b_});
+        return a;
     }
     return binop(op, a, b_, true);
 }
