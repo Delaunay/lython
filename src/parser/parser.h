@@ -264,6 +264,11 @@ class Parser {
     // `what` names the statement for the IndentationError: "'if' statement", "function definition"
     void expect_block(String const& what, int line, Node* wip_expression, CodeLocation const& loc);
 
+    // a body made of simple statements on the same line as the `:` (`if x: a = 1; b = 2`)
+    // returns false (nothing is consumed) when the body is an indented block,
+    // `last` is set to the last token of the body
+    bool parse_inline_body(Node* parent, Array<StmtNode*>& out, Token& last, int depth);
+
     void expect_tokens(Array<int> const&   expected,
                        bool                eat,
                        Node*               wip_expression,

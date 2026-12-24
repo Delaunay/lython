@@ -463,6 +463,59 @@ TEST_CASE("Parser_Error_SourceLine") {
     }
 }
 
+// Every compound statement accepts simple statements on the same line as its `:`,
+// they are printed back as an indented block
+TEST_CASE("Parser_InlineBody") {
+    auto check = [](String const& code, String const& expected) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        REQUIRE(strip(printed) == strip(expected));
+    };
+
+    check("def f(): return 3\n", "def f():\n    return 3\n");
+    check("def f(x): y = x; return y\n", "def f(x):\n    y = x\n    return y\n");
+    check("def f(): pass;\n", "def f():\n    pass\n");
+    check("def f(): return 3", "def f():\n    return 3\n");
+    check("def f(): return 3  # c\n", "def f():\n    return 3  # c\n");
+    check("async def f(): return 3\n", "async def f():\n    return 3\n");
+    check("class A: pass\n", "class A:\n    pass\n");
+    check("class A(B): x = 1; y = 2\n", "class A(B):\n    x = 1\n    y = 2\n");
+    check("if a: b = 1\nelif c: b = 2\nelse: b = 3\n",
+          "if a:\n    b = 1\nelif c:\n    b = 2\nelse:\n    b = 3\n");
+    check("for i in x: pass\nelse: pass\n", "for i in x:\n    pass\nelse:\n    pass\n");
+    check("while x: pass\nelse: pass\n", "while x:\n    pass\nelse:\n    pass\n");
+    check("with a as b: pass\n", "with a as b:\n    pass\n");
+    check("try: pass\nexcept E: pass\nelse: pass\nfinally: pass\n",
+          "try:\n    pass\nexcept E:\n    pass\nelse:\n    pass\nfinally:\n    pass\n");
+    check("match x:\n    case 1: pass\n    case _: y = 1; z = 2\n",
+          "match x:\n    case 1:\n        pass\n    case _:\n        y = 1\n        z = 2\n");
+    // mixed with blocks, the following statement is not in the body
+    check("def f():\n    if a: return 1\n    return 2\nx = 1\n",
+          "def f():\n    if a:\n        return 1\n    return 2\n\n\nx = 1\n");
+
+    // the body is a list of statements (not an Inline node), the docstring is extracted
+    {
+        StringBuffer reader(String("def f(): \"doc\"; x = 1; return x\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        FunctionDef* fun = cast<FunctionDef>(mod.body[0]);
+        REQUIRE(fun->docstring.has_value());
+        REQUIRE(fun->body.size() == 2);
+    }
+
+    // compound statements cannot be on the same line
+    REQUIRE(parse_fails("if a: if b: pass\n"));
+    REQUIRE(parse_fails("class A: def f(self): pass\n"));
+    REQUIRE(parse_fails("while a: for i in x: pass\n"));
+    // the body is either on the same line or an indented block
+    REQUIRE(parse_fails("def f(): pass\n    return 1\n"));
+    REQUIRE(parse_fails("match x: case 1: pass\n"));
+}
+
 // Nodes keep where they start and end, assignments own their target and start at it
 TEST_CASE("Parser_Locations") {
     String       code = "def f(xs):\n    total: i32 = xs + 1\n    total += 1\n    a = b = total\n";

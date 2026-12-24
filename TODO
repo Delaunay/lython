@@ -4,8 +4,8 @@ Lexer / Parser
 * [ ] Keyword tokens have no text size, their begin_col is their end: the `^` of an error
       on a keyword is after it (`if x:\npass` underlines after `pass`, python is under `p`)
       and the col_offset of the statements starting with a keyword is off
-* [ ] `def` and `class` bodies on the same line as the `:` (`def f(): return 3`,
-      `class A: pass`) are a parse error (`if` / `while` accept them)
+* [ ] `;` separated statements in a block are one Inline node: `def f():\n    "doc"; return 1`
+      has no docstring (a body on the same line as the `:` is a list of statements)
 * [ ] `lython repl` with stdin from a pipe (`printf 'print(1)\n' | lython repl`) aborts on an
       assertion (logger.h assert_true)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
@@ -123,5 +123,6 @@ Register VM (src/rvm)
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
+* [ ] Docstrings are not exposed: a function's `__doc__` is None, a class has no `__doc__`
 
 
