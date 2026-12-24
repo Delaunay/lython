@@ -64,6 +64,7 @@ StmtRet CPPGen::trystmt(Try_t* n, int depth) { return StmtRet(); }
 StmtRet CPPGen::assertstmt(Assert_t* n, int depth) { return StmtRet(); }
 StmtRet CPPGen::global(Global_t* n, int depth) { return StmtRet(); }
 StmtRet CPPGen::nonlocal(Nonlocal_t* n, int depth) { return StmtRet(); }
+StmtRet CPPGen::typealias(TypeAlias_t* n, int depth) { return StmtRet(); }
 StmtRet CPPGen::exprstmt(Expr_t* n, int depth) { return StmtRet(); }
 StmtRet CPPGen::pass(Pass_t* n, int depth) { return StmtRet(); }
 StmtRet CPPGen::breakstmt(Break_t* n, int depth) { return StmtRet(); }

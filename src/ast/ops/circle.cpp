@@ -618,6 +618,15 @@ ReturnType Circle::global(Global const* self, int depth) { return false; }
 
 ReturnType Circle::nonlocal(Nonlocal const* self, int depth) { return false; }
 
+ReturnType Circle::typealias(TypeAlias const* self, int depth) {
+    for (TypeParam const& param: self->type_params) {
+        if (param.bound != nullptr && exec(param.bound, depth)) {
+            return true;
+        }
+    }
+    return exec(self->value, depth);
+}
+
 ReturnType Circle::arrow(Arrow const* self, int depth) {
     for (ExprNode* node: self->args) {
         if (exec(node, depth)) {

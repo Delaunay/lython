@@ -119,6 +119,10 @@ struct Builtins {
     Class* dict_values = nullptr;
     Class* dict_items  = nullptr;
     Class* mappingproxy = nullptr;
+    Class* typealias    = nullptr;  // typing.TypeAliasType
+    Class* typevar      = nullptr;
+    Class* typevartuple = nullptr;
+    Class* paramspec    = nullptr;
     Class* slice       = nullptr;
     Class* module      = nullptr;
     Class* property    = nullptr;

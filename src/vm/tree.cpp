@@ -1520,6 +1520,10 @@ Value TreeEvaluator::global(Global_t* n, int depth) {
     // might be sema business anyway
     return nullptr;
 }
+Value TreeEvaluator::typealias(TypeAlias_t* n, int depth) {
+    // not supported by the tree evaluator, see the register VM (src/rvm)
+    return nullptr;
+}
 Value TreeEvaluator::nonlocal(Nonlocal_t* n, int depth) {
     // we don't really need it right now, we are not enforcing this
     // might be sema business anyway

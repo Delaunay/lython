@@ -745,6 +745,59 @@ TEST_CASE("Parser_Print_Parentheses") {
     same("x = (-5).real\n");
 }
 
+// the type statement (PEP 695): `type` is a soft keyword
+TEST_CASE("Parser_TypeAlias") {
+    auto same = [](String const& code) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == strip(code));
+    };
+    auto fails = [](String const& code) {
+        String printed;
+        INFO(code);
+        CHECK(!reparse(code, printed));
+    };
+
+    same("type X = int\n");
+    same("type X = int | None\n");
+    same("type X = (int, str)\n");
+    same("type X = lambda : 1\n");
+    same("type X = list[X]\n");
+    same("type X[T] = list[T]\n");
+    same("type X[T, *Ts, **P] = dict[T, P]\n");
+    same("type X[T: int, U: (int, str)] = dict[T, U]\n");
+    same("def f():\n    type X = int\n    return X\n");
+    same("class C:\n    type X = int\n");
+    same("if a:\n    type X = int\n");
+
+    // a trailing comma in the parameters
+    String printed;
+    REQUIRE(reparse("type X[T,] = T\n", printed));
+    CHECK(strip(printed) == "type X[T] = T");
+
+    // `type` as a name
+    same("type = 1\n");
+    same("type += 1\n");
+    same("type, x = 1, 2\n");
+    same("type: int = 1\n");
+    same("x = type(1)\n");
+    same("type(1)\n");
+    same("type.mro(int)\n");
+    same("type[int]\n");
+    same("del type\n");
+    same("def f(type):\n    return type\n");
+    same("x = [type for type in y]\n");
+
+    fails("type X[] = int\n");
+    fails("type X = a, b\n");
+    fails("type X\n");
+    fails("type X[*Ts: int] = int\n");
+    fails("type X = yield 1\n");
+    fails("type X = (y := 1)\n");
+    fails("type X[T] int\n");
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

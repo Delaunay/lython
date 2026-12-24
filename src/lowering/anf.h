@@ -65,6 +65,8 @@ struct ANFVisitorTrait {
  *      while <expr>:   =>  while True: ...; if not t: break
  *      if/elif         =>  nested if when the elif test needs statements
  *      match           =>  if chain (see `compile_pattern`)
+ *      type X[T] = v   =>  local function `def X(T): return v` (the lazily evaluated value);
+ *                          X = __builtin_typealias("X", fn, "T")
  *
  * Expressions left untouched (type level expressions, evaluated by sema)
  *
@@ -79,6 +81,7 @@ struct ANFVisitorTrait {
  *      __builtin_is_sequence(v)                -> sequence pattern check
  *      __builtin_is_mapping(v)                 -> mapping pattern check
  *      __builtin_mapping_rest(v, keys)         -> dict without keys
+ *      __builtin_typealias(name, fn, *params)  -> TypeAliasType, params are `T`, `*Ts` or `**P`
  *
  */
 // Private name mangling: inside the class `private_name` (its body and the functions nested
@@ -164,6 +167,7 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     StmtRet returnstmt(Return_t* n, int depth) override;
     StmtRet raise(Raise_t* n, int depth) override;
     StmtRet assertstmt(Assert_t* n, int depth) override;
+    StmtRet typealias(TypeAlias_t* n, int depth) override;
     StmtRet ifstmt(If_t* n, int depth) override;
     StmtRet whilestmt(While_t* n, int depth) override;
     StmtRet forstmt(For_t* n, int depth) override;

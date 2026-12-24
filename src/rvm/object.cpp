@@ -2361,6 +2361,31 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 cls->dict.set(TValue::object(name), out);
                 return true;
             }
+            // data descriptors of `type`: they win over the namespace (class C: __name__ = "x")
+            if (name == names.__name__) {
+                out = str(cls->name);
+                return true;
+            }
+            if (name->data == "__mro__") {
+                std::vector<TValue> mro;
+                for (Class* c: cls->mro) {
+                    mro.push_back(TValue::object(c));
+                }
+                out = TValue::object(new_tuple(std::move(mro)));
+                return true;
+            }
+            if (name->data == "__bases__") {
+                std::vector<TValue> bases;
+                for (Class* c: cls->bases) {
+                    bases.push_back(TValue::object(c));
+                }
+                out = TValue::object(new_tuple(std::move(bases)));
+                return true;
+            }
+            if (name->data == "__qualname__") {
+                out = str(class_qualname(cls));
+                return true;
+            }
             if (TValue* attr = lookup(cls, name)) {
                 TValue get;
                 if (descriptor_method(*this, *attr, names.__get__, get)) {
@@ -2378,31 +2403,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 }
                 return true;
             }
-            if (name == names.__name__) {
-                out = str(cls->name);
-                return true;
-            }
             std::string n = name->data;
-            if (n == "__mro__") {
-                std::vector<TValue> mro;
-                for (Class* c: cls->mro) {
-                    mro.push_back(TValue::object(c));
-                }
-                out = TValue::object(new_tuple(std::move(mro)));
-                return true;
-            }
-            if (n == "__bases__") {
-                std::vector<TValue> bases;
-                for (Class* c: cls->bases) {
-                    bases.push_back(TValue::object(c));
-                }
-                out = TValue::object(new_tuple(std::move(bases)));
-                return true;
-            }
-            if (n == "__qualname__") {
-                out = str(class_qualname(cls));
-                return true;
-            }
             // classes made by a class statement or type() have __module__ in their namespace
             if (n == "__module__") {
                 out = str("builtins");

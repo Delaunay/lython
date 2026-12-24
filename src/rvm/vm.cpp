@@ -2093,7 +2093,7 @@ void VM::collect() {
                       b.str,         b.list,      b.tuple,      b.dict,        b.set,       b.function,
                       b.native,      b.method,    b.generator,  b.iterator,    b.range,     b.slice,
                       b.module,      b.property,  b.staticmethod, b.classmethod, b.super,   b.code,
-                      b.cell}) {
+                      b.cell,        b.typealias, b.typevar,  b.typevartuple, b.paramspec}) {
         mark_object(cls, gray);
     }
 

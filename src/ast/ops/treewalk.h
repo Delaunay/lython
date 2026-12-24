@@ -199,6 +199,12 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         KW_COPY(dest.body, src.body);
         dest.comment = src.comment;
     }
+    void copy(TypeParam& dest, TypeParam& src, int depth, Args... args) {
+        KW_COPY(dest.name, src.name);
+        dest.kind = src.kind;
+        KW_COPY(dest.bound, src.bound);
+    }
+
     void copy(Alias& dest, Alias& src, int depth, Args... args) {
         KW_COPY(dest.name, src.name);
         KW_COPY(dest.asname, src.asname);
@@ -588,6 +594,14 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         KW_COPY(cpy->module, n->module);
         KW_COPY(cpy->names, n->names);
         KW_COPY(cpy->level, n->level);
+        return cpy;
+    }
+
+    virtual StmtRet typealias(TypeAlias_t* n, int depth, Args... args) {
+        TypeAlias_st cpy = new_from(n, depth, args...);
+        KW_COPY(cpy->name, n->name);
+        KW_COPY(cpy->type_params, n->type_params);
+        KW_COPY(cpy->value, n->value);
         return cpy;
     }
 

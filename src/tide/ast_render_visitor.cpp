@@ -1068,6 +1068,12 @@ LY_ReturnType ASTRender::nonlocal(Nonlocal* self, int depth) {
     return false;
 }
 
+LY_ReturnType ASTRender::typealias(TypeAlias* self, int depth) {
+    out() << special::Keyword("type ") << self->name << " = ";
+    exec(self->value, depth);
+    return false;
+}
+
 LY_ReturnType ASTRender::arrow(Arrow* self, int depth) {
     out() << '(' << join<ExprNode*>(", ", self->args) << ") -> ";
     out() << str(self->returns);

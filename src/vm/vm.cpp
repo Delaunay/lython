@@ -186,6 +186,10 @@ StmtRet VMGen::nonlocal(Nonlocal_t* n, int depth) {
     add_instruction(n);
     return StmtRet();
 }
+StmtRet VMGen::typealias(TypeAlias_t* n, int depth) {
+    add_instruction(n);
+    return StmtRet();
+}
 
 // StmtRet VMGen::condjump(CondJump_t* n, int depth) {
 //     return StmtRet();
@@ -942,6 +946,7 @@ StmtRet VMExec::raise(Raise_t* n, int depth) {
 StmtRet VMExec::global(Global_t* n, int depth) { 
     //
     return StmtRet(); }
+StmtRet VMExec::typealias(TypeAlias_t* n, int depth) { return StmtRet(); }
 StmtRet VMExec::nonlocal(Nonlocal_t* n, int depth) { 
     //    
     return StmtRet(); 

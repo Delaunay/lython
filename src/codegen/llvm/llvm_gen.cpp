@@ -1123,6 +1123,10 @@ StmtRet LLVMGen::nonlocal(Nonlocal_t* n, int depth) {
     //
     return StmtRet();
 }
+StmtRet LLVMGen::typealias(TypeAlias_t* n, int depth) {
+    // TODO: type aliases are not supported by the llvm backend
+    return StmtRet();
+}
 
 StmtRet LLVMGen::exprstmt(Expr_t* n, int depth) {
     exec(n->value, depth);

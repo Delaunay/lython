@@ -88,6 +88,7 @@ enum class NodeKind : int8_t
     STMT(Continue, continuestmt)        \
     STMT(Match, match)                  \
     STMT(Inline, inlinestmt)            \
+    STMT(TypeAlias, typealias)          \
     SECTION(STMT_END)                   \
     SECTION(PAT_START)                  \
     MATCH(MatchValue, matchvalue)       \

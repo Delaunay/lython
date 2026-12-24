@@ -3546,6 +3546,13 @@ TypeExpr* SemanticAnalyser::global(Global* n, int depth) {
     return nullptr;
 }
 
+// type X[T] = value: the value is evaluated lazily (it can reference names defined later)
+// TODO: check the value as a type expression, with the type parameters in scope
+TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
+    bindings.add(n->name, nullptr, nullptr);
+    return nullptr;
+}
+
 TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
     if (function_scopes.size() == 0) {
         SEMA_ERROR(n, SemaSyntaxError, "nonlocal declaration not allowed at module level");

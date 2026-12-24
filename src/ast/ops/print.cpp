@@ -1196,6 +1196,30 @@ ReturnType Printer::nonlocal(Nonlocal const* self, int depth, std::ostream& out,
     return false;
 }
 
+// type X[T: int, *Ts, **P] = value
+ReturnType Printer::typealias(TypeAlias const* self, int depth, std::ostream& out, int level) {
+    out << "type " << self->name;
+    if (!self->type_params.empty()) {
+        out << "[";
+        int k = 0;
+        for (TypeParam const& param: self->type_params) {
+            if (k++ > 0) {
+                out << ", ";
+            }
+            out << (param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "");
+            out << param.name;
+            if (param.bound != nullptr) {
+                out << ": ";
+                exec(param.bound, depth, out, 0);  // T: (int, str)
+            }
+        }
+        out << "]";
+    }
+    out << " = ";
+    exec(self->value, depth, out, 0);  // type X = (int, str)
+    return false;
+}
+
 ReturnType Printer::arrow(Arrow const* self, int depth, std::ostream& out, int level) {
     out << '(' << join<ExprNode*>(", ", self->args) << ") -> ";
     out << str(self->returns);

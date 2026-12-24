@@ -874,6 +874,29 @@ ReturnType LispSexp::nonlocal(Nonlocal const* self, int depth, int level) {
     return false;
 }
 
+ReturnType LispSexp::typealias(TypeAlias const* self, int depth, int level) {
+    out << "type " << self->name;
+    if (!self->type_params.empty()) {
+        out << "[";
+        int k = 0;
+        for (TypeParam const& param: self->type_params) {
+            if (k++ > 0) {
+                out << ", ";
+            }
+            out << (param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "");
+            out << param.name;
+            if (param.bound != nullptr) {
+                out << ": ";
+                exec(param.bound, depth, 0);
+            }
+        }
+        out << "]";
+    }
+    out << " = ";
+    exec(self->value, depth, 0);
+    return false;
+}
+
 ReturnType LispSexp::arrow(Arrow const* self, int depth, int level) {
     out << '(' << join<ExprNode*>(", ", self->args) << ") -> ";
     out << str(self->returns);

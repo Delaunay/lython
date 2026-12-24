@@ -1,0 +1,35 @@
+Number <class 'typing.TypeAliasType'> Number <class 'int'> () __main__
+TypeAliasType typing Number Number Number
+True True True True
+[]
+True [<class '__main__.Point'>]
+True [<class '__main__.Point'>]
+Missing
+NameError name 'undefined_name' is not defined
+Nested tuple
+(T,) (K, V, Ts, P)
+['K', 'V', 'Ts', 'P']
+['TypeVar', 'TypeVar', 'TypeVarTuple', 'ParamSpec'] <class 'typing.TypeVar'>
+(T, U) list
+T TypeVar outer
+Local <class 'str'> False
+Content <class 'bytes'> True
+<class 'float'>
+1
+<class 'int'> str type
+<class 'float'>
+3
+4
+1 2
+<class 'NoneType'>
+[0, 1, 2]
+<class 'int'> <class 'str'>
+attr attr
+1
+AttributeError readonly attribute
+AttributeError attribute '__value__' of 'typing.TypeAliasType' objects is not writable
+AttributeError attribute '__type_params__' of 'typing.TypeAliasType' objects is not writable
+AttributeError readonly attribute
+AttributeError readonly attribute
+Pair (T,)
+Named namespace Q

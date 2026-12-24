@@ -61,6 +61,7 @@ StmtRet ExampleVisitor::trystmt(Try_t* n, int depth) { return StmtRet(); }
 StmtRet ExampleVisitor::assertstmt(Assert_t* n, int depth) { return StmtRet(); }
 StmtRet ExampleVisitor::global(Global_t* n, int depth) { return StmtRet(); }
 StmtRet ExampleVisitor::nonlocal(Nonlocal_t* n, int depth) { return StmtRet(); }
+StmtRet ExampleVisitor::typealias(TypeAlias_t* n, int depth) { return StmtRet(); }
 StmtRet ExampleVisitor::exprstmt(Expr_t* n, int depth) { return StmtRet(); }
 StmtRet ExampleVisitor::pass(Pass_t* n, int depth) { return StmtRet(); }
 StmtRet ExampleVisitor::breakstmt(Break_t* n, int depth) { return StmtRet(); }

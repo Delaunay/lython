@@ -1672,6 +1672,39 @@ StmtRet ANF::assertstmt(Assert_t* n, int depth) {
     return nullptr;
 }
 
+// type X[T, *Ts] = value
+//
+//  def LY_0(T, Ts):        (a lambda, called by X.__value__ with the type parameters)
+//      return value
+//  X = __builtin_typealias("X", LY_0, "T", "*Ts")
+//
+// TODO: the bounds of the type parameters are not evaluated; in a class body the value does
+//       not see the class variables (python evaluates it in an annotation scope)
+StmtRet ANF::typealias(TypeAlias_t* n, int depth) {
+    FunctionDef* def  = new_object<FunctionDef>();
+    def->name         = new_temp();
+    def->display_name = "<lambda>";  // a named display_name would be an inlined comprehension
+
+    Array<ExprNode*> args;
+    args.push_back(const_str(String(n->name)));
+    args.push_back(load(def->name));
+    for (TypeParam const& param: n->type_params) {
+        Arg arg;
+        arg.arg = param.name;
+        def->args.args.push_back(arg);
+
+        String prefix = param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "";
+        args.push_back(const_str(prefix + String(param.name)));
+    }
+
+    Return* ret = new_object<Return>();
+    ret->value  = n->value;
+    def->body.push_back(ret);
+    emit(exec(def, depth));
+
+    return make_assign(n->name, make_call("__builtin_typealias", args));
+}
+
 // =============================================================================
 // Control flow
 // =============================================================================

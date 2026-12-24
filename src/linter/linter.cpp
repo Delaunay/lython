@@ -83,6 +83,7 @@ void LinterAnalyser::assertstmt(Assert* n, int depth) {}
 // This means the binding lookup for variable should stop before the global scope :/
 void LinterAnalyser::global(Global* n, int depth) {}
 void LinterAnalyser::nonlocal(Nonlocal* n, int depth) {}
+void LinterAnalyser::typealias(TypeAlias* n, int depth) {}
 void LinterAnalyser::exprstmt(Expr* n, int depth) {}
 void LinterAnalyser::pass(Pass* n, int depth) {}
 void LinterAnalyser::breakstmt(Break* n, int depth) {}

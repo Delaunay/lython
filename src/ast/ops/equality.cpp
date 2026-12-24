@@ -50,6 +50,10 @@ struct Equality {
         return a.arg == b.arg && exec(a.annotation, b.annotation, depth);
     }
 
+    bool exec(TypeParam const& a, TypeParam const& b, int depth) {
+        return a.name == b.name && a.kind == b.kind && exec(a.bound, b.bound, depth);
+    }
+
     bool exec(Keyword const& a, Keyword const& b, int depth) {
         return a.arg == b.arg && exec(a.value, b.value, depth);
     }
@@ -467,6 +471,10 @@ struct Equality {
     bool global(Global* a, Global* b, int depth) { return exec(a->names, b->names, depth); }
     bool nonlocal(Nonlocal* a, Nonlocal* b, int depth) { return exec(a->names, b->names, depth); }
     bool inlinestmt(Inline* a, Inline* b, int depth) { return exec(a->body, b->body, depth); }
+    bool typealias(TypeAlias* a, TypeAlias* b, int depth) {
+        return a->name == b->name && exec(a->type_params, b->type_params, depth) &&
+               exec(a->value, b->value, depth);
+    }
 
     // Patterns
     bool match(Match* a, Match* b, int depth) {

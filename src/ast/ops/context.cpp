@@ -83,6 +83,7 @@ struct Traverse: public BaseVisitor<Traverse, false, TraverseTrait> {
     virtual void_t importfrom(ImportFrom* n, int depth) { return void_t(); }
     virtual void_t global(Global* n, int depth) { return void_t(); }
     virtual void_t nonlocal(Nonlocal* n, int depth) { return void_t(); }
+    virtual void_t typealias(TypeAlias* n, int depth) { return void_t(); }
     virtual void_t exprstmt(Expr* n, int depth) { return void_t(); }
     virtual void_t pass(Pass* n, int depth) { return void_t(); }
     virtual void_t breakstmt(Break* n, int depth) { return void_t(); }

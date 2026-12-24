@@ -245,6 +245,7 @@ StmtRet ClangGen::trystmt(Try_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::assertstmt(Assert_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::global(Global_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::nonlocal(Nonlocal_t* n, int depth) { return StmtRet(); }
+StmtRet ClangGen::typealias(TypeAlias_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::exprstmt(Expr_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::pass(Pass_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::breakstmt(Break_t* n, int depth) { return StmtRet(); }

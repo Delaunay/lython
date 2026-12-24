@@ -1217,6 +1217,29 @@ struct Nonlocal: public StmtNode {
     Nonlocal(): StmtNode(NodeKind::Nonlocal) {}
 };
 
+// a type parameter of `type X[T, *Ts, **P] = ...` (PEP 695)
+struct TypeParam {
+    enum Kind
+    {
+        TypeVar,       // T, T: bound
+        TypeVarTuple,  // *Ts
+        ParamSpec,     // **P
+    };
+    Identifier name;
+    Kind       kind  = TypeVar;
+    ExprNode*  bound = nullptr;  // T: int, T: (int, str)
+};
+
+// type X[T] = value (PEP 695, `type` is a soft keyword)
+// TODO: the type parameters of `def f[T]()` and `class C[T]`, the defaults of python 3.13
+struct TypeAlias: public StmtNode {
+    Identifier       name;
+    Array<TypeParam> type_params;
+    ExprNode*        value = nullptr;
+
+    TypeAlias(): StmtNode(NodeKind::TypeAlias) {}
+};
+
 struct Expr: public StmtNode {
     ExprNode* value = nullptr;
 

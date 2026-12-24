@@ -4476,6 +4476,117 @@ static TValue module_math(VM& vm, TValue, CallArgs const&) {
     return obj(mod);
 }
 
+// Type aliases (PEP 695)
+// ----------------------
+// type X[T] = value is lowered to X = __builtin_typealias("X", fn, "T") (see ANormalForm::typealias)
+// where fn(T) returns the value: X.__value__ calls it on first use with the type parameters.
+// The attributes live in the instance, behind read only properties (but __module__: the
+// class has its own, `typing`).
+
+static Instance* typealias_self(Params const& p, Class* cls, const char* name) {
+    if (!p.self.is<Instance>() || p.self.as<Instance>()->cls != cls) {
+        p.vm.raise(p.vm.b.TypeError, std::string("descriptor '") + name + "' for '" + cls->name +
+                                         "' objects doesn't apply to a '" + p.vm.type_name(p.self) + "' object");
+    }
+    return p.self.as<Instance>();
+}
+
+static TValue typealias_attr(Params const& p, Class* cls, const char* name) {
+    no_args(p, name);
+    TValue* value = typealias_self(p, cls, name)->attrs().find_str(p.vm.intern(name));
+    return value != nullptr ? *value : TValue::none();
+}
+
+static TValue fn_typealias(VM& vm, TValue bound, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_typealias");
+    a.count(2, 255);
+    Instance* alias = vm.alloc<Instance>();
+    alias->cls      = vm.b.typealias;
+    TValue result   = obj(alias);
+
+    std::vector<TValue> params;
+    for (int i = 2; i < args.npos; i++) {
+        std::string name = args[i].as<String>()->data;
+        Class*      kind = vm.b.typevar;
+        if (name.rfind("**", 0) == 0) {
+            kind = vm.b.paramspec;
+            name = name.substr(2);
+        } else if (name.rfind("*", 0) == 0) {
+            kind = vm.b.typevartuple;
+            name = name.substr(1);
+        }
+        Instance* param = vm.alloc<Instance>();
+        param->cls      = kind;
+        params.push_back(obj(param));
+        param->attrs().set(vm.str("__name__"), vm.str(name));
+    }
+
+    TValue module = vm.str("__main__");
+    if (args[1].is<Closure>() && args[1].as<Closure>()->globals != nullptr) {
+        TValue* name = args[1].as<Closure>()->globals->table.find_str(vm.names.__name__);
+        if (name != nullptr) {
+            module = *name;
+        }
+    }
+
+    HashTable& attrs = alias->attrs();
+    attrs.set(vm.str("__name__"), args[0]);
+    attrs.set(vm.str("__module__"), module);
+    attrs.set(vm.str("__type_params__"), obj(vm.new_tuple(std::move(params))));
+    attrs.set(vm.str("evaluate_value"), args[1]);
+    return result;
+}
+
+static TValue typealias_name(VM& vm, TValue bound, CallArgs const& args) { return typealias_attr(Params(vm, bound, args, "__name__"), vm.b.typealias, "__name__"); }
+static TValue typealias_params(VM& vm, TValue bound, CallArgs const& args) {
+    return typealias_attr(Params(vm, bound, args, "__type_params__"), vm.b.typealias, "__type_params__");
+}
+
+// evaluated on first use: type X = Y; class Y: ...
+static TValue typealias_value(VM& vm, TValue bound, CallArgs const& args) {
+    Params     p(vm, bound, args, "__value__");
+    Instance*  alias  = typealias_self(p, vm.b.typealias, "__value__");
+    HashTable& attrs  = alias->attrs();
+    TValue*    cached = attrs.find_str(vm.intern("__value__"));
+    if (cached != nullptr) {
+        return *cached;
+    }
+    TValue  fn     = *attrs.find_str(vm.intern("evaluate_value"));
+    TValue* params = attrs.find_str(vm.intern("__type_params__"));
+    std::vector<TValue> items = params->as<Tuple>()->items;
+    CallArgs call;
+    call.pos       = items.data();
+    call.npos      = int(items.size());
+    TValue value   = vm.call(fn, call);
+    attrs.set(vm.str("__value__"), value);
+    return value;
+}
+
+static TValue typealias_repr(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__repr__");
+    return typealias_attr(p, vm.b.typealias, "__name__");
+}
+
+// T, *Ts, **P
+static TValue typevar_name(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__name__");
+    Class* cls = p.self.is<Instance>() ? p.self.as<Instance>()->cls : vm.b.typevar;
+    return typealias_attr(p, cls, "__name__");
+}
+
+// the setter and deleter of the read only attributes, bound to the error message
+static TValue readonly_attribute(VM& vm, TValue bound, CallArgs const& args) {
+    vm.raise(vm.b.AttributeError, bound.as<String>()->data);
+    return TValue::none();
+}
+
+// T, Ts, P (the variance of the type parameters is inferred, python omits the +, - or ~ prefix)
+static TValue typevar_repr(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__repr__");
+    Class* cls = p.self.is<Instance>() ? p.self.as<Instance>()->cls : vm.b.typevar;
+    return typealias_attr(p, cls, "__name__");
+}
+
 // =============================================================================
 // Registration
 // =============================================================================
@@ -4558,6 +4669,13 @@ void VM::init_builtins() {
     b.dict_values = internal("dict_values");
     b.dict_items  = internal("dict_items");
     b.mappingproxy = internal("mappingproxy");
+    // typing.TypeAliasType, typing.TypeVar, ... (type X[T] = ...)
+    for (Class** cls: {&b.typealias, &b.typevar, &b.typevartuple, &b.paramspec}) {
+        const char* name = cls == &b.typealias ? "TypeAliasType" : cls == &b.typevar ? "TypeVar"
+                         : cls == &b.typevartuple ? "TypeVarTuple" : "ParamSpec";
+        *cls = internal(name);
+        (*cls)->dict.set(str("__module__"), str("typing"));
+    }
 
     ellipsis = obj(alloc<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
@@ -4658,6 +4776,7 @@ void VM::init_builtins() {
     def("__builtin_is_sequence", fn_is_sequence, "*");
     def("__builtin_is_mapping", fn_is_mapping, "*");
     def("__builtin_mapping_rest", fn_mapping_rest, "*");
+    def("__builtin_typealias", fn_typealias, "*");
     def("__builtin_match_args", fn_match_args, "*");
     def("__builtin_check_keys", fn_check_keys, "*");
 
@@ -4880,6 +4999,24 @@ void VM::init_builtins() {
     def_getter(b.integer, "denominator", int_one);
     def_getter(b.floating, "real", float_self);
     def_getter(b.floating, "imag", float_zero);
+    auto def_readonly = [&](Class* cls, const char* name, NativeFn fn) {
+        def_getter(cls, name, fn);
+        std::string message = std::string(name) == "__name__"
+                                  ? "readonly attribute"
+                                  : "attribute '" + std::string(name) + "' of 'typing." + cls->name +
+                                        "' objects is not writable";
+        Property* prop = cls->dict.find_str(intern(name))->as<Property>();
+        prop->fset     = obj(new_native(name, readonly_attribute, str(message)));
+        prop->fdel     = prop->fset;
+    };
+    def_readonly(b.typealias, "__name__", typealias_name);
+    def_readonly(b.typealias, "__type_params__", typealias_params);
+    def_readonly(b.typealias, "__value__", typealias_value);
+    def(b.typealias, "__repr__", typealias_repr);
+    for (Class* cls: {b.typevar, b.typevartuple, b.paramspec}) {
+        def_readonly(cls, "__name__", typevar_name);
+        def(cls, "__repr__", typevar_repr);
+    }
     auto def_classmethod = [&](Class* cls, const char* name, NativeFn fn, const char* keywords) {
         Native* native   = new_native(name, fn);
         native->owner    = cls->name;

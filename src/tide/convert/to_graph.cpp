@@ -418,6 +418,14 @@ StmtRet ToGraph::nonlocal(Nonlocal_t* n, int depth) {
     GraphNodePinBase* exec_next = new_exec_output(graph, depth);
     return exec_next;
 }
+StmtRet ToGraph::typealias(TypeAlias_t* n, int depth) {
+    GraphNodeBase*    graph     = new_object<GraphNode>(n);
+    GraphNodePinBase* exec_prev = new_exec_input(graph, depth);
+
+    //
+    GraphNodePinBase* exec_next = new_exec_output(graph, depth);
+    return exec_next;
+}
 StmtRet ToGraph::exprstmt(Expr_t* n, int depth) {
     // Hum, is this possible
     return exec(n->value, depth);

@@ -1807,6 +1807,76 @@ StmtNode* Parser::parse_global(Node* parent, int depth) {
     return stmt;
 }
 
+// type_alias: "type" NAME [type_params] '=' expression
+// type_params: '[' ','.type_param+ [','] ']'
+// type_param: NAME [':' expression] | '*' NAME | '**' NAME
+StmtNode* Parser::parse_typealias(Node* parent, int depth) {
+    TRACE_START();
+
+    auto stmt = parent->new_object<TypeAlias>();
+    start_code_loc(stmt, token());
+    next_token();  // type
+
+    stmt->name = get_identifier();
+    expect_token(tok_identifier, true, stmt, LOC);
+
+    if (token().type() == '[') {
+        next_token();
+        while (token().type() != ']') {
+            TypeParam param;
+            if (is_operator(token(), "*")) {
+                param.kind = TypeParam::TypeVarTuple;
+                next_token();
+            } else if (is_operator(token(), "**")) {
+                param.kind = TypeParam::ParamSpec;
+                next_token();
+            }
+            param.name = get_identifier();
+            expect_token(tok_identifier, true, stmt, LOC);
+
+            if (param.kind == TypeParam::TypeVar && (token().type() == ':' || token().type() == tok_annassign)) {
+                next_token();
+                param.bound = parse_expression(stmt, depth + 1);
+            }
+            stmt->type_params.push_back(param);
+
+            if (token().type() != ',') {
+                break;
+            }
+            next_token();
+        }
+        if (stmt->type_params.empty()) {
+            // type X[] = int
+            ParsingError& error = parser_kwerror(LOC, "SyntaxError", "Type parameter list cannot be empty");
+            add_wip_expr(error, stmt);
+            PARSER_THROW(SyntaxError, error);
+        }
+        expect_token(']', true, stmt, LOC);
+    }
+
+    expect_token(tok_assign, true, stmt, LOC);
+    stmt->value = parse_expression(stmt, depth + 1);
+
+    // the value is evaluated by a function of its own (see the lowering)
+    // TODO: these expressions nested in the value are not rejected
+    char const* forbidden = nullptr;
+    switch (stmt->value->kind) {
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom: forbidden = "yield expression"; break;
+    case NodeKind::Await: forbidden = "await expression"; break;
+    case NodeKind::NamedExpr: forbidden = "named expression"; break;
+    default: break;
+    }
+    if (forbidden != nullptr) {
+        ParsingError& error = parser_kwerror(
+            LOC, "SyntaxError", String(forbidden) + " cannot be used within a type alias");
+        add_wip_expr(error, stmt);
+        PARSER_THROW(SyntaxError, error);
+    }
+    end_code_loc(stmt, token());
+    return stmt;
+}
+
 StmtNode* Parser::parse_nonlocal(Node* parent, int depth) {
     TRACE_START();
 
@@ -3081,6 +3151,12 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
     case tok_continue: return parse_continue(parent, depth + 1);
     case tok_global: return parse_global(parent, depth + 1);
     case tok_nonlocal: return parse_nonlocal(parent, depth + 1);
+    // `type` is a soft keyword: `type X = int`, but `type = 1`, `type(x)`
+    case tok_identifier:
+        if (token().identifier() == "type" && peek_token().type() == tok_identifier) {
+            return parse_typealias(parent, depth + 1);
+        }
+        break;
     // <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 
     // Compound Statement
