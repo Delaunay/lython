@@ -698,6 +698,21 @@ static std::string join_repr(VM& vm, std::vector<TValue> const& items) {
     return out;
 }
 
+static std::string function_qualname(Closure* fn) {
+    return fn->qualname.is<String>() ? fn->qualname.as<String>()->data : fn->proto->qualname;
+}
+
+static std::string class_qualname(Class* cls) { return cls->qualname.empty() ? cls->name : cls->qualname; }
+
+// module.qualname as shown by the repr of classes and instances (builtins have no module)
+static std::string class_path(VM& vm, Class* cls) {
+    TValue* mod = cls->dict.find_str(vm.intern("__module__"));
+    if (mod != nullptr && mod->is<String>() && mod->as<String>()->data != "builtins") {
+        return mod->as<String>()->data + "." + class_qualname(cls);
+    }
+    return class_qualname(cls);
+}
+
 std::string VM::repr(TValue v) {
     if (is_not_implemented(v)) {
         return "NotImplemented";
@@ -783,8 +798,7 @@ std::string VM::repr(TValue v) {
         return out + "}";
     }
     case ObjType::Proto: return "<code object " + v.as<Proto>()->name + ">";
-    case ObjType::Closure:
-        return "<function " + v.as<Closure>()->proto->name + " at " + address(v.o) + ">";
+    case ObjType::Closure: return "<function " + function_qualname(v.as<Closure>()) + " at " + address(v.o) + ">";
     case ObjType::UpVal: return "<cell>";
     case ObjType::Native: {
         Native* n = v.as<Native>();
@@ -795,10 +809,10 @@ std::string VM::repr(TValue v) {
     }
     case ObjType::BoundMethod: {
         BoundMethod* m    = v.as<BoundMethod>();
-        std::string  name = m->func.is<Closure>() ? m->func.as<Closure>()->proto->name : repr(m->func);
+        std::string  name = m->func.is<Closure>() ? function_qualname(m->func.as<Closure>()) : repr(m->func);
         return "<bound method " + name + " of " + repr(m->self) + ">";
     }
-    case ObjType::Class: return "<class '" + v.as<Class>()->name + "'>";
+    case ObjType::Class: return "<class '" + class_path(*this, v.as<Class>()) + "'>";
     case ObjType::Instance: {
         TValue method;
         if (special(v, names.__repr__, method)) {
@@ -816,11 +830,11 @@ std::string VM::repr(TValue v) {
             }
             return v.as<Instance>()->cls->name + "(" + inner + ")";
         }
-        return "<" + v.as<Instance>()->cls->name + " object at " + address(v.o) + ">";
+        return "<" + class_path(*this, v.as<Instance>()->cls) + " object at " + address(v.o) + ">";
     }
     case ObjType::Generator: {
         Generator*  g    = v.as<Generator>();
-        std::string name = g->frame ? g->frame->proto->name : "?";
+        std::string name = g->frame ? g->frame->proto->qualname : "?";
         return "<generator object " + name + " at " + address(v.o) + ">";
     }
     case ObjType::Iterator: return "<iterator object at " + address(v.o) + ">";
@@ -2173,7 +2187,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 return true;
             }
             if (n == "__qualname__") {
-                out = str(cls->name);
+                out = str(class_qualname(cls));
                 return true;
             }
             // builtin classes have no docstring (user classes have __doc__ in their namespace)
@@ -2229,7 +2243,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 return true;
             }
             if (name->data == "__qualname__") {
-                out = fn->qualname.is_undef() ? str(fn->proto->name) : fn->qualname;
+                out = fn->qualname.is_undef() ? str(fn->proto->qualname) : fn->qualname;
                 return true;
             }
             if (name == names.__doc__) {
@@ -2524,6 +2538,21 @@ void VM::setattr(TValue obj, String* name, TValue value) {
         case ObjType::Class:
             if (name == names.__dict__) {
                 raise(b.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
+            }
+            if (name == names.__name__ || name->data == "__qualname__") {
+                Class* cls = obj.as<Class>();
+                if (cls->is_builtin) {
+                    raise(b.TypeError, "cannot set '" + name->data + "' attribute of immutable type '" + cls->name + "'");
+                }
+                if (!value.is<String>()) {
+                    raise(b.TypeError, "can only assign string to " + cls->name + "." + name->data + ", not '" +
+                                           type_name(value) + "'");
+                }
+                if (cls->qualname.empty()) {
+                    cls->qualname = cls->name;
+                }
+                (name == names.__name__ ? cls->name : cls->qualname) = value.as<String>()->data;
+                return;
             }
             obj.as<Class>()->dict.set(TValue::object(name), value);
             return;

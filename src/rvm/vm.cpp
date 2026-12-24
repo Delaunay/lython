@@ -155,6 +155,17 @@ Class* VM::new_class(std::string const& name, std::vector<Class*> bases) {
     return cls;
 }
 
+void VM::set_class_qualname(Class* cls, Dict* ns) {
+    TValue key = TValue::object(intern("__qualname__"));
+    if (TValue* qualname = ns->table.find(key)) {
+        if (!qualname->is<String>()) {
+            raise(b.TypeError, "type __qualname__ must be a str, not " + type_name(*qualname));
+        }
+        cls->qualname = qualname->as<String>()->data;
+        ns->table.erase(key);
+    }
+}
+
 Module* VM::new_module(std::string const& name) {
     Module* mod  = alloc<Module>();
     mod->name    = name;
@@ -363,7 +374,7 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
     if (args.npos > p->nargs) {
         if (!p->has_vararg) {
             raise(b.TypeError,
-                  p->name + "() takes " + std::to_string(p->nargs) + " positional argument" +
+                  p->qualname + "() takes " + std::to_string(p->nargs) + " positional argument" +
                       (p->nargs == 1 ? "" : "s") + " but " + std::to_string(args.npos) +
                       (args.npos == 1 ? " was" : " were") + " given");
         }
@@ -398,10 +409,10 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
                 kwargs->table.set(TValue::object(name), args.kw[k]);
                 continue;
             }
-            raise(b.TypeError, p->name + "() got an unexpected keyword argument '" + name->data + "'");
+            raise(b.TypeError, p->qualname + "() got an unexpected keyword argument '" + name->data + "'");
         }
         if (!regs[found].is_undef()) {
-            raise(b.TypeError, p->name + "() got multiple values for argument '" + name->data + "'");
+            raise(b.TypeError, p->qualname + "() got multiple values for argument '" + name->data + "'");
         }
         regs[found] = args.kw[k];
     }
@@ -418,7 +429,7 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
             continue;
         }
         raise(b.TypeError,
-              p->name + "() missing required positional argument: '" + p->params[std::size_t(i)]->data + "'");
+              p->qualname + "() missing required positional argument: '" + p->params[std::size_t(i)]->data + "'");
     }
     for (int i = p->nargs; i < nparams; i++) {
         if (!regs[i].is_undef()) {
@@ -431,7 +442,7 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
                 continue;
             }
         }
-        raise(b.TypeError, p->name + "() missing required keyword-only argument: '" + name->data + "'");
+        raise(b.TypeError, p->qualname + "() missing required keyword-only argument: '" + name->data + "'");
     }
 }
 
@@ -1198,6 +1209,7 @@ VM::Status VM::run(std::size_t base) {
                     }
 
                     Class* cls = new_class(name.as<String>()->data, std::move(parents));
+                    set_class_qualname(cls, ns.as<Dict>());
                     for (auto& e: ns.as<Dict>()->table.entries) {
                         if (!e.alive) {
                             continue;

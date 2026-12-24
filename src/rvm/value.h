@@ -252,6 +252,7 @@ struct Proto: public GCObject {
     RVM_OBJECT(Proto)
 
     std::string           name;
+    std::string           qualname;  // python's __qualname__: C.m, f.<locals>.<lambda>
     std::string           source;
     std::vector<uint32_t> code;
     std::vector<int>      lines;
@@ -348,6 +349,7 @@ struct Class: public GCObject {
     RVM_OBJECT(Class)
 
     std::string         name;
+    std::string         qualname;  // __qualname__, empty: the name
     std::vector<Class*> bases;
     std::vector<Class*> mro;
     HashTable           dict;

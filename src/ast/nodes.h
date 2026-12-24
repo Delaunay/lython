@@ -886,6 +886,10 @@ struct FunctionDef: public StmtNode {
 
     Function native = nullptr;
 
+    // LOWERING: functions made by the lowering of an expression keep the name python
+    // gives them ("<lambda>", "<genexpr>", "<listcomp>", ...), `name` is a temporary
+    const char* display_name = nullptr;
+
     FunctionDef(): StmtNode(NodeKind::FunctionDef), async(false), generator(false) {}
 };
 

@@ -731,8 +731,9 @@ ExprRet ANF::ifexp(IfExp_t* n, int depth) {
 //
 ExprRet ANF::lambda(Lambda_t* n, int depth) {
     FunctionDef* def = new_object<FunctionDef>();
-    def->name        = new_temp();
-    def->args        = n->args;
+    def->name         = new_temp();
+    def->display_name = "<lambda>";
+    def->args         = n->args;
 
     Return* ret = new_object<Return>();
     ret->value  = n->body;
@@ -879,6 +880,12 @@ ExprNode* ANF::lower_comprehension(
 
     FunctionDef* def = new_object<FunctionDef>();
     def->name        = new_temp();
+    switch (kind) {
+    case NodeKind::ListComp: def->display_name = "<listcomp>"; break;
+    case NodeKind::SetComp: def->display_name = "<setcomp>"; break;
+    case NodeKind::DictComp: def->display_name = "<dictcomp>"; break;
+    default: def->display_name = "<genexpr>"; break;
+    }
 
     // [x async for x in y] or [await f(x) for x in y]: the function is async (PEP 530)
     bool is_async = contains_await(elt) || contains_await(value);
@@ -1989,6 +1996,7 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
 
     FunctionDef_st def  = new_from(n, depth);
     def->name           = n->name;
+    def->display_name   = n->display_name;
     def->async          = n->async;
     def->generator      = n->generator;
     def->type_comment   = n->type_comment;

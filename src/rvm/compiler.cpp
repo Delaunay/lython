@@ -726,8 +726,9 @@ Proto* Compiler::compile_module(lython::Module* mod) {
 
 Proto* Compiler::open_function(FuncState& state, ScopeKind kind, std::string const& name, ScopeAnalysis& scope) {
     Proto* proto  = vm.alloc<Proto>();
-    proto->name   = name;
-    proto->source = source;
+    proto->name     = name;
+    proto->qualname = state.qualname.empty() ? name : state.qualname;
+    proto->source   = source;
 
     // keep the prototype alive while it is being compiled
     vm.pins.push_back(TValue::object(proto));
@@ -742,6 +743,24 @@ Proto* Compiler::open_function(FuncState& state, ScopeKind kind, std::string con
     }
     fs = &state;
     return proto;
+}
+
+std::string Compiler::qualify(std::string const& name) const {
+    FuncState const* parent = fs;
+    while (parent != nullptr && parent->inlined) {
+        parent = parent->parent;
+    }
+    if (parent == nullptr || parent->kind == ScopeKind::Module) {
+        return name;
+    }
+    // global f; def f(): ...
+    if (parent == fs && parent->globals.count(name) > 0) {
+        return name;
+    }
+    if (parent->kind == ScopeKind::Class || parent->genexpr) {
+        return parent->qualname + "." + name;
+    }
+    return parent->qualname + ".<locals>." + name;
 }
 
 void Compiler::close_function(FuncState& state) {
@@ -1816,8 +1835,10 @@ void Compiler::compile_function(FunctionDef* n) {
         fail("'async def' is not supported");
     }
 
-    int         save = fs->freereg;
-    std::string name = ident(n->name);
+    int         save     = fs->freereg;
+    std::string name     = ident(n->name);
+    std::string display  = n->display_name != nullptr ? n->display_name : name;
+    std::string qualname = qualify(display);
 
     // Body
     ScopeAnalysis scope(temp_prefix);
@@ -1826,7 +1847,11 @@ void Compiler::compile_function(FunctionDef* n) {
     std::vector<std::string> params = ScopeAnalysis::params_of(n->args);
 
     FuncState state;
-    Proto*    proto = open_function(state, ScopeKind::Function, name, scope);
+    state.qualname  = qualname;
+    state.genexpr   = display == "<genexpr>";
+    state.inlined   = n->display_name != nullptr && !state.genexpr && display != "<lambda>";
+    Proto*    proto = open_function(state, ScopeKind::Function, display, scope);
+    proto->qualname = qualname;
     if (n->lineno > 0) {
         state.line = n->lineno;
     }
@@ -1938,17 +1963,23 @@ void Compiler::compile_class(ClassDef* n) {
     scope.body(n->body);
 
     FuncState state;
+    state.qualname       = qualify(name);
     Proto*    proto      = open_function(state, ScopeKind::Class, name, scope);
+    proto->qualname      = state.qualname;
     proto->is_class_body = true;
     if (n->lineno > 0) {
         state.line = n->lineno;
     }
     allocate_variables(scope, {});
+    state.assigned.insert("__qualname__");
 
-    // like python, the namespace starts with __doc__ (None without docstring,
-    // so the docstring of a base class is not inherited)
+    // like python, the namespace starts with __qualname__ (BUILDCLASS takes it out of
+    // the namespace), then __doc__ (None without docstring, so the
+    // docstring of a base class is not inherited)
     {
         int reg = alloc_reg();
+        emit_ABx(OpCode::LOADK, reg, constant_str(state.qualname));
+        emit_ABx(OpCode::SETNAME, reg, constant_str("__qualname__"));
         if (n->docstring.has_value()) {
             emit_ABx(OpCode::LOADK, reg, constant_str(to_std(n->docstring.value().docstring)));
         } else {

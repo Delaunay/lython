@@ -123,8 +123,9 @@ Register VM (src/rvm)
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
       `(1).__doc__` raises AttributeError
-* [ ] Function names: a lambda's `__name__` is its internal name (LY_52, not `<lambda>`) and
-      `__qualname__` is the bare name (`m`, not `C.m` / `outer.<locals>.inner`)
+* [ ] Generator objects have no `__name__` / `__qualname__` (AttributeError)
+* [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
+      them: the line is reported in the enclosing function)
 * [ ] Classes have no `__module__` (`C.__module__` raises AttributeError)
 * [ ] `C.__dict__`: the namespace lacks `__module__`, `__dict__`, `__weakref__`; builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()

@@ -1182,10 +1182,18 @@ static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
     if (!a[2].is<Dict>()) {
         vm.raise(vm.b.TypeError, "type() argument 3 must be dict");
     }
+    TValue qualname_key = obj(vm.intern("__qualname__"));
     for (auto& e: a[2].as<Dict>()->table.entries) {
         if (e.alive) {
             result->dict.set(e.key, e.value);
         }
+    }
+    if (TValue* qualname = a[2].as<Dict>()->table.find(qualname_key)) {
+        if (!qualname->is<String>()) {
+            vm.raise(vm.b.TypeError, "type __qualname__ must be a str, not " + vm.type_name(*qualname));
+        }
+        result->qualname = qualname->as<String>()->data;
+        result->dict.erase(qualname_key);
     }
     return obj(result);
 }

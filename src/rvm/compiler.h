@@ -92,6 +92,13 @@ struct Compiler {
         Proto*     proto  = nullptr;
         ScopeKind  kind   = ScopeKind::Function;
 
+        // __qualname__ of the function / class, the scope of a lowered list, set or dict
+        // comprehension is transparent (python inlines them), a generator expression is not
+        // a function either for its children (no `.<locals>`)
+        std::string qualname;
+        bool        inlined = false;
+        bool        genexpr = false;
+
         std::unordered_map<std::string, int> locals;  // named variables living in registers
         std::set<std::string>                globals;
         std::set<std::string>                nonlocals;
@@ -145,6 +152,9 @@ struct Compiler {
     // Function states
     Proto* open_function(FuncState& state, ScopeKind kind, std::string const& name, ScopeAnalysis& scope);
     void   close_function(FuncState& state);
+
+    // __qualname__ of a function or class named `name` defined in the current scope
+    std::string qualify(std::string const& name) const;
     void   allocate_variables(ScopeAnalysis& scope, std::vector<std::string> const& params);
 
     // Code emission

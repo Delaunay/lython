@@ -211,6 +211,8 @@ struct VM {
     Set*     new_set();
     Native*  new_native(std::string const& name, NativeFn fn, TValue self = TValue::undef());
     Class*   new_class(std::string const& name, std::vector<Class*> bases);
+    // class statement / type(name, bases, ns): __qualname__ is taken out of the namespace
+    void     set_class_qualname(Class* cls, Dict* ns);
     Module*  new_module(std::string const& name);
     Closure* new_closure(Proto* proto, Dict* globals);
     TValue   new_complex(double real, double imag);

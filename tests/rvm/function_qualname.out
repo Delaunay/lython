@@ -1,0 +1,29 @@
+top top
+<lambda> <lambda>
+<lambda> <lambda>
+C C
+C.m C.m C.<lambda>
+C.<lambda> C.<genexpr>.<lambda> C.m.<locals>.<lambda>
+C.s.<locals>.local
+Inner C.Inner C.Inner.f
+<lambda> C.Inner.<lambda>
+Deeper C.Inner.Deeper
+outer.<locals>.inner outer.<locals>.inner.<locals>.<lambda> <lambda>
+Local outer.<locals>.Local outer.<locals>.Local.method
+outer.<locals>.Local.method.<locals>.<lambda>
+Made made
+<function outer.<locals>.inner
+<function outer.<locals>.inner.<locals>.<lambda>
+<generator object outer.<locals>.<genexpr>
+<bound method outer.<locals>.Local.method
+Body False
+Renamed Some.Other
+type __qualname__ must be a str, not int
+X Y A.Y False
+N W
+N Q
+can only assign string to N.__qualname__, not 'int'
+cannot set '__name__' attribute of immutable type 'int'
+<lambda>() takes 1 positional argument but 2 were given
+C.Inner.f() takes 1 positional argument but 2 were given
+top() got an unexpected keyword argument 'x'
