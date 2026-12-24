@@ -104,7 +104,10 @@ View const& MemoryView::view() const {
 
 int64_t MemoryView::length() const {
     View const& v = view();
-    return v.ndim() == 0 ? 1 : v.shape[0];
+    if (v.ndim() == 0) {
+        raise(ErrorKind::TypeError, "0-dim memory has no length");
+    }
+    return v.shape[0];
 }
 
 MemoryView MemoryView::derived(View v) const {

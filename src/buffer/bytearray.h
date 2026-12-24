@@ -40,6 +40,10 @@ class ByteArray: public CountedExporter {
     // a move takes the storage (an external one stays external); the moved from bytearray must
     // have no exports
     ByteArray(ByteArray&& other) noexcept: storage_(std::move(other.storage_)) {}
+    ByteArray& operator=(ByteArray&& other) noexcept {
+        storage_ = std::move(other.storage_);
+        return *this;
+    }
 
     // Access
     // ------

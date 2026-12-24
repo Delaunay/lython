@@ -373,6 +373,8 @@ TEST_CASE("Buffer_memoryview_equal") {
     CHECK(!(Scalar::character('a') == Scalar::integer('a')));
 }
 
+uint8_t* region_bytes(MemoryView const& view) { return view.view().buf; }
+
 // a bytearray over memory it does not own: a region shared by two "VMs" (here, threads)
 TEST_CASE("Buffer_external") {
     struct Region {
@@ -413,7 +415,10 @@ TEST_CASE("Buffer_external") {
     CHECK(view.get(63).i == 2);
     CHECK(static_cast<ByteArray*>(view.exporter())->exports() == 1);
 
-    // a copy owns its bytes
+    // a move keeps the external storage, a copy owns its bytes
+    ByteArray moved;
+    moved = ByteArray::external(region_bytes(view), 64);
+    CHECK(moved.is_external());
     ByteArray copy = *static_cast<ByteArray*>(view.exporter());
     CHECK(!copy.is_external());
     copy.append(3);
