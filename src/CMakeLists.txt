@@ -156,6 +156,7 @@ SET(ADD_SOURCE
     rvm/random.cpp
     rvm/time.cpp
     rvm/json.cpp
+    rvm/re.cpp
     rvm/frozen.cpp
     rvm/loader.cpp
     rvm/loop.cpp
@@ -176,6 +177,7 @@ SET(ADD_SOURCE
     rvm/frozen_itertools.cpp
     rvm/frozen_json.cpp
     rvm/frozen_typing.cpp
+    rvm/frozen_re.cpp
     rvm/bytes.cpp
     rvm/portable.cpp
     rvm/threads.cpp
@@ -233,10 +235,12 @@ TARGET_LINK_LIBRARIES(liblogging ${LIBRARIES})
 ADD_SUBDIRECTORY(buffer)
 # JSON (python's encoder / scanner, a C++ document), without the VM
 ADD_SUBDIRECTORY(json)
+# Regular expressions (python's re engine), without the VM
+ADD_SUBDIRECTORY(regex)
 
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
-TARGET_LINK_LIBRARIES(liblython libbuffer libjson ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer libjson libregex ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()

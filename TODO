@@ -262,7 +262,7 @@ Register VM (src/rvm)
         the same sequences as python for the same seeds)
       - `string`: CPython's module without re: Template only knows its default placeholders
         ($$, $identifier, ${identifier} with the class delimiter; a custom pattern, idpattern or
-        flags is ignored)
+        flags is ignored): it can now use CPython's version on `re`
       - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
         C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
       - `enum`: CPython's module (with the DynamicClassAttribute of types.py)
@@ -279,13 +279,24 @@ Register VM (src/rvm)
         the VM, which call back into typing like CPython's C code); ContextManager /
         AsyncContextManager wrap local copies of contextlib's ABCs (there is no contextlib),
         Protocol's isinstance uses a small getattr_static (no inspect), nothing warns (no
-        warnings module: ByteString, TypedDict keywords), no pickling (copyreg), Pattern / Match
-        only exist when the re module does, no typing.io / typing.re; `from __future__ import
+        warnings module: ByteString, TypedDict keywords), no pickling (copyreg), no typing.io /
+        typing.re; `from __future__ import
         annotations` is a ModuleNotFoundError (no __future__ module, no PEP 563 string
         annotations); `TypeVar(name=...)` (the name as a keyword) is not accepted
+      - `re`: CPython's functions, flags, caches and error on the native `_regex` (rvm/re.cpp on
+        src/regex: python's parser with its messages, a backtracking matcher). Pattern / Match /
+        the scanner are python classes (`re.Pattern` and `re.Match` are not the types of _sre:
+        no `re._parser` / `re._compiler` / `sre_compile`, no DEBUG dump, no copyreg pickling);
+        \N{name} escapes are errors (no unicodedata); the warnings of python's parser
+        (FutureWarning for possible nested sets / set operations) are not emitted; IGNORECASE
+        compares lower() and upper() of the str simple case mapping (python also folds through
+        its _casefix table: the same for the common scripts); LOCALE is ASCII; the unicode
+        classes of \w \d \s follow str.isalnum / isdecimal / isspace of the VM; the group
+        nesting limit is a fixed 450 (python: its recursion limit); a Match is a python object
+        (slower to make than python's C one: a tokenizer loop of match() calls pays for it)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
-      script directory first). Missing stdlib modules: re,
+      script directory first). Missing stdlib modules:
       os, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);

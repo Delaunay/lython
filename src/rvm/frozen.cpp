@@ -29,6 +29,8 @@ static FrozenModule const frozen_modules[] = {
     {"json.encoder", frozen_json_encoder, false},
     {"json.scanner", frozen_json_scanner, false},
     {"typing", frozen_typing, false},
+    {"re", frozen_re, true},
+    {"re._constants", frozen_re_constants, false},
 };
 
 FrozenModule const* find_frozen(std::string const& name) {

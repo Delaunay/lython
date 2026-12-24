@@ -143,6 +143,14 @@ IF(UNIX AND WITH_COVERAGE)
 ENDIF()
 ADD_TEST(NAME json WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/json_test)
 
+# the regular expression engine alone (src/regex), without the VM
+ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
+TARGET_LINK_LIBRARIES(regex_test Catch2::Catch2 libregex)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage regex_test)
+ENDIF()
+ADD_TEST(NAME regex WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/regex_test)
+
 #
 # CLI
 #

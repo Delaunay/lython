@@ -106,6 +106,14 @@ TValue module_random_native(VM& vm, TValue, CallArgs const& args);
 TValue module_time_native(VM& vm, TValue, CallArgs const& args);
 // _json (json.cpp): the scanner and encoder of the json module
 TValue module_json_native(VM& vm, TValue, CallArgs const& args);
+// _regex (re.cpp): the regular expressions of the re module
+TValue module_regex_native(VM& vm, TValue, CallArgs const& args);
+// the unicode character classes and simple case mapping of str (builtins.cpp)
+bool     unicode_isalnum(uint32_t c);
+bool     unicode_isdecimal(uint32_t c);
+bool     unicode_isspace(uint32_t c);
+uint32_t unicode_lower(uint32_t c);
+uint32_t unicode_upper(uint32_t c);
 // threads (threads.cpp): VMs on other threads, channels, shared memory and atomics
 TValue module_threads(VM& vm, TValue, CallArgs const& args);
 

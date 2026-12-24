@@ -3365,10 +3365,13 @@ METHOD(str_join) {
     std::string const& sep = str_arg(vm, p.self, "join")->data;
     std::string        out;
     bool               first = true;
+    std::size_t        index = 0;
     for (TValue const& item: vm.to_vector(p[0])) {
         if (!item.is<String>()) {
-            vm.raise(vm.b.TypeError, "sequence item: expected str instance, " + vm.type_name(item) + " found");
+            vm.raise(vm.b.TypeError, "sequence item " + std::to_string(index) + ": expected str instance, " +
+                                         vm.type_name(item) + " found");
         }
+        index += 1;
         if (!first) {
             out += sep;
         }
@@ -3777,6 +3780,13 @@ static uint32_t to_lower(uint32_t c) {
     }
     return c;
 }
+
+// the character classes of the regular expressions (re.cpp)
+bool     unicode_isalnum(uint32_t c) { return char_is(c, std::ctype_base::alnum, ::isalnum); }
+bool     unicode_isdecimal(uint32_t c) { return c < 0x80 ? (c >= '0' && c <= '9') : unicode_digit(c); }
+bool     unicode_isspace(uint32_t c) { return char_is(c, std::ctype_base::space, ::isspace); }
+uint32_t unicode_lower(uint32_t c) { return to_lower(c); }
+uint32_t unicode_upper(uint32_t c) { return to_upper(c); }
 
 static bool is_upper_char(uint32_t c) { return char_is(c, std::ctype_base::upper, ::isupper) && to_lower(c) != c; }
 static bool is_lower_char(uint32_t c) {
@@ -8849,6 +8859,7 @@ void VM::init_builtins() {
     def("__native_module__time", module_time_native);
     def("__native_module__json", module_json_native);
     def("__native_module__typing", module_typing_native);
+    def("__native_module__regex", module_regex_native);
     def("__native_module_threads", module_threads);
     def("__native_module_importlib", module_importlib);
     def("__native_module_sys", module_sys);

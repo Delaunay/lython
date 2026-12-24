@@ -75,3 +75,26 @@ class Doubling(list):
 
 d = Doubling([1, 2])
 print(d[1], d + [3], [3] + d, d == [1, 2])
+
+# the descriptors of the class of a builtin subclass instance (data descriptors before the
+# instance attributes)
+class Desc:
+    def __get__(self, obj, owner=None):
+        return ("get", type(obj).__name__, owner.__name__)
+
+
+class DataDesc(Desc):
+    def __set__(self, obj, value):
+        raise AttributeError("read only")
+
+
+class DescInt(int):
+    d = Desc()
+    dd = DataDesc()
+
+
+di = DescInt(4)
+print(di.d, di.dd, DescInt.d)
+di.__dict__["d"] = "instance"
+di.__dict__["dd"] = "instance"
+print(di.d, di.dd)

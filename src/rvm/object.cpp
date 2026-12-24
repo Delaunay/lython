@@ -3456,8 +3456,17 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
         }
     }
 
-    // user subclass of a builtin type: its attributes, then the class (user methods first)
+    // user subclass of a builtin type: the data descriptors of the class, its attributes, then
+    // the class (user methods first)
     if (obj.is_obj() && obj.o->subclass != nullptr) {
+        Class*  user    = obj.o->subclass;
+        TValue* attr    = lookup(user, name);
+        TValue  get;
+        bool    has_get = attr != nullptr && descriptor_method(*this, *attr, names.__get__, get);
+        if (has_get && is_data_descriptor(*this, *attr)) {
+            out = call(get, {obj, TValue::object(user)});
+            return true;
+        }
         if (Dict* attrs = obj.o->subclass_attrs) {
             if (TValue* v = attrs->table.find_str(name)) {
                 out = *v;
@@ -3469,6 +3478,10 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
                 obj.o->subclass_attrs = new_dict();
             }
             out = TValue::object(obj.o->subclass_attrs);
+            return true;
+        }
+        if (has_get) {
+            out = call(get, {obj, TValue::object(user)});
             return true;
         }
     }

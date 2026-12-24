@@ -38,6 +38,8 @@ extern char const* const frozen_json_decoder;
 extern char const* const frozen_json_encoder;
 extern char const* const frozen_json_scanner;
 extern char const* const frozen_typing;
+extern char const* const frozen_re;
+extern char const* const frozen_re_constants;
 
 }  // namespace rvm
 }  // namespace lython
