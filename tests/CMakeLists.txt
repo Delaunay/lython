@@ -136,6 +136,18 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_fmt_fuzz PROPERTIES
   PASS_REGULAR_EXPRESSION "y = 2"
   FAIL_REGULAR_EXPRESSION "x = 1")
+# repl with its input from a pipe: the statements are executed until the end of the input,
+# backslashes, open brackets and blocks continue on the next lines
+ADD_TEST(
+  NAME lython_repl
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cat \"$1\" | \"$0\" repl"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/repl_input.ly
+)
+SET_TESTS_PROPERTIES(lython_repl PROPERTIES
+  PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
+  FAIL_REGULAR_EXPRESSION "SyntaxError")
+
 ADD_TEST(
   NAME lython_codegen
   WORKING_DIRECTORY .

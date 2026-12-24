@@ -4,8 +4,7 @@ Lexer / Parser
 * [ ] Keyword tokens have no text size, their begin_col is their end: the `^` of an error
       on a keyword is after it (`if x:\npass` underlines after `pass`, python is under `p`)
       and the col_offset of the statements starting with a keyword is off
-* [ ] `lython repl` with stdin from a pipe (`printf 'print(1)\n' | lython repl`) aborts on an
-      assertion (logger.h assert_true)
+* [ ] A comment inside brackets is a syntax error: `print(1 # c\n)`, `[1, # a\n 2]`
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
       is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,
@@ -99,6 +98,8 @@ Tests / CI
 
 Register VM (src/rvm)
 ---------------------
+* [ ] compile_source does not give its filename to the StringBuffer: SyntaxErrors say
+      `File "c++ string"` instead of the file (`lython rvm --file`, `lython repl`)
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs; %r uses repr, not ascii
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)

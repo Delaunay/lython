@@ -1,254 +1,250 @@
 #include <iostream>
-#include <sstream>
+#include <cctype>
+#include <cstring>
+#include <string>
+
+#include <unistd.h>
 
 #include "cli/commands/repl.h"
 
 #include "ast/nodes.h"
-#include "ast/ops.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "logging/logging.h"
 #include "parser/parser.h"
-#include "sema/sema.h"
-#include "vm/tree.h"
-
-#include "dependencies/formatter.h"
+#include "rvm/compiler.h"
+#include "rvm/vm.h"
 
 namespace lython {
 
-class InteractiveConsole: public ConsoleBuffer {
-    public:
-    InteractiveConsole(std::function<void()> h, std::function<void(String const&)> command):
-        handler(h), command(command), ConsoleBuffer(false) {
-        init();
-    }
+// The repl reads lines until they form a complete chunk of code, compiles it with the
+// register VM and runs it in a `__main__` module that is kept between chunks.
+//
+// A chunk is incomplete when
+//  - its last line ends with a backslash (explicit line joining)
+//  - a bracket or a triple-quoted string is still open
+//  - it is a block: it starts with a compound statement or holds an indented line.
+//    In an interactive session the block ends with an empty line, when the input is not
+//    a terminal it ends at the next line that is not indented (empty lines are part of
+//    the block, like in a file), or at the end of the input.
 
-    std::function<void()>              handler;
-    std::function<void(String const&)> command;
+namespace {
 
-    bool filter(String const& str) override {
-        if (str[0] == '%') {
-            command(str);
-            return true;
-        }
-        return false;
-    }
-
-    void on_next_line() override {
-        if (handler) {
-            handler();
+bool is_blank(std::string const& line) {
+    for (char c: line) {
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            return false;
         }
     }
-};
+    return true;
+}
 
-class InteractiveLexer: public Lexer {
-    public:
-    using Super = Lexer;
-
-    int prev    = 0;
-    int indent  = 0;
-    int newline = 0;
-
-    InteractiveLexer(AbstractBuffer& reader): Lexer(reader) {}
-
-    Token const& next_token() {
-
-        Token const& tok = Super::next_token();
-
-        if (tok.type() == tok_indent) {
-            indent += 1;
-        }
-
-        if (tok.type() == tok_newline && indent > 0) {
-            newline += 1;
-        } else {
-            newline = 0;
-        }
-
-        // Convert 2 newlines to desindent
-        if (newline >= 2) {
-            newline = 0;
-            close_block();
-            indent -= 1;
-            return make_token(tok_desindent);
-        }
-
-        return tok;
-    }
-};
-
-struct InteractiveContext {
-    InteractiveConsole* reader = nullptr;
-    InteractiveLexer*   lex    = nullptr;
-    Parser*             parser = nullptr;
-    SemanticAnalyser*   sema   = nullptr;
-    TreeEvaluator*      eval   = nullptr;
-    InMemory            past_logs;
-
-    using Command = std::function<void(InteractiveContext* self, Array<String> const&)>;
-
-    Dict<String, Command> commands = {
-        {"globals", [](InteractiveContext* self, Array<String> const& args){
-            self->out() << "\n";
-            self->out() << format("      {:>20} | {:>20} | {}\n", "name", "value", "type");
-            self->out() << format("      {:>20} | {:>20} | {}\n", String(20, '-'), String(20, '-'), String(20, '-'));
-            for(ValuePair& var: self->eval->variables) {
-                Value val = var.value;
-                String strval = str(val);
-
-                auto& registry = meta::TypeRegistry::instance();
-                auto& meta = registry.id_to_meta[val.tag];
-
-                self->out() << format("      {:>20} | {:>20} | {}\n", var.name, strval, meta.name);
-            }
-            self->out() << "\n";
-        }},
-        {
-            "log", [](InteractiveContext* self, Array<String> const& args){
-                self->out() << "\n";
-                String logname = args[1];
-
-                LogSystem& logsys = LogSystem::system();
-                Output& logstdout = *logsys.outputs[0].get();
-                self->past_logs.flush_to(logstdout);
-
-                // for(auto& log: LogSystem::system().loggers) {
-                //     if (log->name == std::string(logname.c_str())) {
-                //         auto* logger = log.get();
-
-                //         logsys.outputs[logger->outputs[0]]->flush_to(logstdout);
-                //         return;
-                //     }
-                // }
-            }
-        }
-    };
-
-    int in_count        = 0;
-    int count           = 0;
-    int parser_finished = 0;
-
-    std::ostream& out() { return std::cout; }
-
-    void command(String const& cmd) {
-        Array<String> args = split(' ', strip(cmd.substr(1)));
-
-        Command fun = commands[args[0]];
-        if (fun) {
-            fun(this, args);
-        } else {
-            out() << args[0] << " not found\n";
-        }
-        count = 0;
-    }
-
-    void clear() {
-        count = 0;
-        parser->clear_errors();
-        sema->errors.clear();
-        eval->clear_exceptions();
-    }
-
-    void savelogs() {
-        // Save old logs and clear current buffer
-        past_logs.clear();
-        for(auto& output: LogSystem::system().outputs) {
-            output->flush_to(past_logs);
-            output->clear();
-        }
-    }
-
-    void output(Value v) {
-        if (v.tag == meta::type_id<_LyException*>()) {
-            out() << v << "\n";
-        } else if (v.tag != meta::type_id<_Invalid>()) {
-            out() << " [Out] " << v << "\n";
-        }
-        clear();
-    }
-
-    void on_next_line() {
-        // parser_finished ?
-        // probably need to indent if last tokens were `:\n`
-        // if inside () we do not need
-        if (count == 0) {
-            out() << "  [In] ";
-            in_count += 1;
-        } else {
-            out() << "   ..  ";
-        }
-        count += 1;
-    }
-};
-
-void repl() {
-    LogSystem::system();
-
-    outlog();
-    errlog();
-
-    for(auto& log: LogSystem::system().loggers) {
-        log->outputs.clear();
-        auto out = new_output<InMemory>();
-        log->add_output(out);
-    }
-
-    InteractiveContext ctx;
-    SemanticAnalyser   sema;
-    TreeEvaluator      eval;
-    ctx.sema   = &sema;
-    ctx.eval   = &eval;
-
-    InteractiveConsole reader([&]() { ctx.on_next_line(); },
-                              [&](String const& name) { ctx.command(name); });
-    InteractiveLexer   lex(reader);
-    Parser             parser(lex);
-
-
-    ctx.reader = &reader;
-    ctx.lex    = &lex;
-    ctx.parser = &parser;
-
-
-    Module mod;
-    while (true) {
-        ctx.savelogs();
-        ctx.clear();
-
-        while (lex.token().type() == tok_desindent) {
-            std::cout << "Eating dangling desindent\n";
-            lex.next_token();
-        }
-
-        // Read
-        ctx.parser_finished = false;
-        StmtNode* stmt      = parser.parse_one(&mod, 0, true);
-
-        if (parser.has_errors()) {
-            parser.show_diagnostics(std::cout);
-            continue;
-        }
-
-        // Semantic Analysis
-        ctx.parser_finished = true;
-        sema.exec(stmt, 0);
-
-        if (sema.has_errors()) {
-            sema.show_diagnostic(std::cout);
-            continue;
-        }
-
-        // Run
-        Value result = eval.eval(stmt);
-
-        // Print
-        ctx.output(result);
+bool starts_compound(int tok) {
+    switch (tok) {
+    case tok_def:
+    case tok_class:
+    case tok_if:
+    case tok_for:
+    case tok_while:
+    case tok_try:
+    case tok_with:
+    case tok_async:
+    case tok_match:
+    case tok_decorator: return true;
+    default: return false;
     }
 }
 
+enum class ChunkState
+{
+    Complete,
+    Joining,  // the line continues on the next one (backslash, open bracket)
+    Block,    // inside a compound statement
+};
+
+// `last` is the last line that was added to `chunk`
+ChunkState chunk_state(std::string const& chunk, std::string const& last, bool& has_body) {
+    has_body = false;
+
+    // explicit line joining
+    std::size_t end = last.find_last_not_of("\r\n");
+    if (end != std::string::npos && last[end] == '\\') {
+        return ChunkState::Joining;
+    }
+
+    StringBuffer reader(chunk);
+    Lexer        lex(reader);
+
+    bool block = false;
+    bool first = true;
+    for (Token tok = lex.next_token(); tok.type() != tok_eof; tok = lex.next_token()) {
+        if (tok.type() == tok_incorrect) {
+            // a triple-quoted string continues on the next lines
+            if (tok.identifier() == "unterminated triple-quoted string literal") {
+                return ChunkState::Joining;
+            }
+            // let the parser report the error
+            return ChunkState::Complete;
+        }
+        if (tok.type() == tok_newline || tok.type() == tok_comment) {
+            continue;
+        }
+        // the lexer reads a decorator's `@` as the matmul operator
+        bool decorator = tok.type() == tok_operator && tok.operator_name() == "@";
+        if (first && (starts_compound(tok.type()) || decorator)) {
+            block = true;
+        }
+        if (tok.type() == tok_indent) {
+            block    = true;
+            has_body = true;
+        }
+        first = false;
+    }
+
+    // implicit line joining
+    if (lex.nesting() > 0) {
+        return ChunkState::Joining;
+    }
+
+    return block ? ChunkState::Block : ChunkState::Complete;
+}
+
+// a line that is not indented and does not continue the compound statement above it
+bool starts_statement(std::string const& line) {
+    if (is_blank(line) || line[0] == ' ' || line[0] == '\t' || line[0] == '#') {
+        return false;
+    }
+    for (char const* keyword: {"else", "elif", "except", "finally"}) {
+        std::size_t n = strlen(keyword);
+        if (line.compare(0, n, keyword) == 0 &&
+            (line.size() == n || !(isalnum((unsigned char)line[n]) || line[n] == '_'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// a chunk made of a single expression has its value printed (interactive session only)
+bool is_expression(std::string const& chunk) {
+    StringBuffer reader(chunk);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+
+    bool result = !parser.has_errors() && mod->body.size() == 1 &&
+                  mod->body[0]->kind == NodeKind::Expr;
+    delete mod;
+    return result;
+}
+
+struct Repl {
+    rvm::VM      vm;
+    rvm::Module* module      = nullptr;
+    bool         interactive = false;
+
+    Repl() {
+        module = vm.new_module("__main__");
+        vm.pins.push_back(rvm::TValue::object(module));
+    }
+
+    void prompt(bool continuation) {
+        if (interactive) {
+            std::cout << (continuation ? "... " : ">>> ");
+            std::cout.flush();
+        }
+    }
+
+    void run(std::string chunk) {
+        if (is_blank(chunk)) {
+            return;
+        }
+
+        bool echo = false;
+        if (interactive && is_expression(chunk)) {
+            chunk = "_ = " + chunk;
+            echo  = true;
+        }
+
+        std::string  error;
+        rvm::Proto*  proto = rvm::compile_source(vm, chunk, "<stdin>", error);
+        if (proto == nullptr) {
+            std::cout.flush();
+            std::cerr << error << std::endl;
+            return;
+        }
+
+        rvm::RunResult result = vm.run_module(proto, module);
+        std::cout.flush();
+        if (!result.ok) {
+            std::cerr << result.error;
+            std::cerr.flush();
+            return;
+        }
+
+        if (echo) {
+            rvm::TValue* value = module->globals->table.find(vm.str("_"));
+            if (value != nullptr && !value->is_none()) {
+                run("print(repr(_))");
+            }
+        }
+    }
+
+    int main() {
+        std::string chunk;
+        std::string line;
+        ChunkState  state    = ChunkState::Complete;
+        bool        has_body = false;
+
+        prompt(false);
+        while (std::getline(std::cin, line)) {
+            line += "\n";
+
+            // a file like input: a line back at the first column ends the block above it
+            if (!interactive && state == ChunkState::Block && has_body &&
+                starts_statement(line)) {
+                run(chunk);
+                chunk.clear();
+            }
+
+            if (chunk.empty() && is_blank(line)) {
+                prompt(false);
+                continue;
+            }
+
+            chunk += line;
+            state = chunk_state(chunk, line, has_body);
+
+            bool complete = state == ChunkState::Complete ||
+                            (state == ChunkState::Block && interactive && is_blank(line));
+            if (!complete) {
+                prompt(true);
+                continue;
+            }
+
+            run(chunk);
+            chunk.clear();
+            state = ChunkState::Complete;
+            prompt(false);
+        }
+
+        // end of the input: run what is left
+        run(chunk);
+        if (interactive) {
+            std::cout << "\n";
+        }
+        return 0;
+    }
+};
+
+}  // namespace
+
 int ReplCmd::main(argparse::ArgumentParser const& args) {
-    repl();
-    return 0;
+    // the parser traces go to the logs
+    outlog().disable_all();
+
+    Repl repl;
+    repl.interactive = isatty(STDIN_FILENO) != 0;
+    return repl.main();
 }
 
 }  // namespace lython
