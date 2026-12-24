@@ -123,7 +123,9 @@ Register VM (src/rvm)
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
       `(1).__doc__` raises AttributeError
-* [ ] Functions have no attribute dict: `f.attr = 1` and `f.__doc__ = "x"` raise AttributeError
+* [ ] Function names: a lambda's `__name__` is its internal name (LY_52, not `<lambda>`) and
+      `__qualname__` is the bare name (`m`, not `C.m` / `outer.<locals>.inner`)
+* [ ] Classes have no `__module__` (`C.__module__` raises AttributeError)
 * [ ] Classes have no `__dict__` (`C.__dict__` raises AttributeError)
 
 

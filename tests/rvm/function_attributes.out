@@ -1,0 +1,41 @@
+{}
+f f doc of f __main__
+(2,) {'c': 3} None None
+1 [1, 2] {'attr': 1, 'other': [1, 2]}
+True False 7
+8 ['attr', 'k', 'other']
+5
+False False
+AttributeError: 'function' object has no attribute 'attr'
+AttributeError: 'function' object has no attribute 'attr'
+3 {'z': 3}
+TypeError: __dict__ must be set to a dictionary, not a 'int'
+TypeError: cannot delete __dict__
+new doc
+None
+42
+g f
+Q.g
+TypeError: __name__ must be set to a string object
+TypeError: __name__ must be set to a string object
+TypeError: __qualname__ must be set to a string object
+TypeError: __qualname__ must be set to a string object
+mod
+None
+6
+14 (10,)
+111 {'c': 100}
+None None
+TypeError: missing arguments
+TypeError: __defaults__ must be set to a tuple object
+5
+None
+2 1
+l
+3 7 2
+add add Add two numbers __main__ True
+11 add
+2 sub Subtract
+M M {'marker': 'M'}
+changed
+AttributeError: bound method attributes are read only

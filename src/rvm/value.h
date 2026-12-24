@@ -301,6 +301,14 @@ struct Closure: public GCObject {
     Dict*               kwdefaults = nullptr;
     Dict*               globals    = nullptr;
     Class*              owner      = nullptr;  // class defining this method (zero argument super)
+
+    // writable function attributes: f.x = ... (created on first use), and the assigned
+    // __name__, __qualname__, __doc__, __module__ (undef: the value derived from the proto)
+    Dict*  dict     = nullptr;
+    TValue name     = TValue::undef();
+    TValue qualname = TValue::undef();
+    TValue doc      = TValue::undef();
+    TValue module   = TValue::undef();
 };
 
 // Arguments of a call

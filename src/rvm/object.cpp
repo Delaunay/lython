@@ -2196,16 +2196,50 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         case ObjType::Closure: {
             Closure* fn = obj.as<Closure>();
             if (name == names.__name__) {
-                out = str(fn->proto->name);
+                out = fn->name.is_undef() ? str(fn->proto->name) : fn->name;
                 return true;
             }
             if (name->data == "__qualname__") {
-                out = str(fn->proto->name);
+                out = fn->qualname.is_undef() ? str(fn->proto->name) : fn->qualname;
                 return true;
             }
             if (name == names.__doc__) {
-                out = fn->proto->doc >= 0 ? fn->proto->k[std::size_t(fn->proto->doc)] : TValue::none();
+                if (!fn->doc.is_undef()) {
+                    out = fn->doc;
+                } else {
+                    out = fn->proto->doc >= 0 ? fn->proto->k[std::size_t(fn->proto->doc)] : TValue::none();
+                }
                 return true;
+            }
+            if (name->data == "__module__") {
+                if (!fn->module.is_undef()) {
+                    out = fn->module;
+                } else {
+                    TValue* mod = fn->globals != nullptr ? fn->globals->table.find_str(names.__name__) : nullptr;
+                    out         = mod != nullptr ? *mod : TValue::none();
+                }
+                return true;
+            }
+            if (name == names.__dict__) {
+                if (fn->dict == nullptr) {
+                    fn->dict = new_dict();
+                }
+                out = TValue::object(fn->dict);
+                return true;
+            }
+            if (name->data == "__defaults__") {
+                out = fn->defaults.empty() ? TValue::none() : TValue::object(new_tuple(fn->defaults));
+                return true;
+            }
+            if (name->data == "__kwdefaults__") {
+                out = fn->kwdefaults == nullptr ? TValue::none() : TValue::object(fn->kwdefaults);
+                return true;
+            }
+            if (fn->dict != nullptr) {
+                if (TValue* v = fn->dict->table.find_str(name)) {
+                    out = *v;
+                    return true;
+                }
             }
             break;
         }
@@ -2367,6 +2401,64 @@ bool VM::hasattr(TValue obj, String* name) {
     }
 }
 
+// f.name = value (or del f.name when `del`), false if a deleted attribute does not exist
+bool VM::set_function_attr(Closure* fn, String* name, TValue value, bool del) {
+    std::string const& n = name->data;
+    if (name == names.__name__ || n == "__qualname__") {
+        if (del || !value.is<String>()) {
+            raise(b.TypeError, n + " must be set to a string object");
+        }
+        (name == names.__name__ ? fn->name : fn->qualname) = value;
+        return true;
+    }
+    if (name == names.__doc__) {
+        fn->doc = del ? TValue::none() : value;
+        return true;
+    }
+    if (n == "__module__") {
+        fn->module = del ? TValue::none() : value;
+        return true;
+    }
+    if (name == names.__dict__) {
+        if (del) {
+            raise(b.TypeError, "cannot delete __dict__");
+        }
+        if (!value.is<Dict>()) {
+            raise(b.TypeError, "__dict__ must be set to a dictionary, not a '" + type_name(value) + "'");
+        }
+        fn->dict = value.as<Dict>();
+        return true;
+    }
+    if (n == "__defaults__") {
+        if (del || value.is_none()) {
+            fn->defaults.clear();
+        } else if (value.is<Tuple>()) {
+            fn->defaults = value.as<Tuple>()->items;
+        } else {
+            raise(b.TypeError, "__defaults__ must be set to a tuple object");
+        }
+        return true;
+    }
+    if (n == "__kwdefaults__") {
+        if (del || value.is_none()) {
+            fn->kwdefaults = nullptr;
+        } else if (value.is<Dict>()) {
+            fn->kwdefaults = value.as<Dict>();
+        } else {
+            raise(b.TypeError, "__kwdefaults__ must be set to a dict object");
+        }
+        return true;
+    }
+    if (del) {
+        return fn->dict != nullptr && fn->dict->table.erase(TValue::object(name));
+    }
+    if (fn->dict == nullptr) {
+        fn->dict = new_dict();
+    }
+    fn->dict->table.set(TValue::object(name), value);
+    return true;
+}
+
 void VM::setattr(TValue obj, String* name, TValue value) {
     if (obj.is_obj()) {
         switch (obj.o->kind) {
@@ -2394,6 +2486,7 @@ void VM::setattr(TValue obj, String* name, TValue value) {
         }
         case ObjType::Class: obj.as<Class>()->dict.set(TValue::object(name), value); return;
         case ObjType::Module: obj.as<Module>()->globals->table.set(TValue::object(name), value); return;
+        case ObjType::Closure: set_function_attr(obj.as<Closure>(), name, value, false); return;
         default: break;
         }
         // self.x = ... on an instance of a user subclass of a builtin type
@@ -2429,6 +2522,8 @@ void VM::delattr(TValue obj, String* name) {
         removed = obj.as<Class>()->dict.erase(TValue::object(name));
     } else if (obj.is<Module>()) {
         removed = obj.as<Module>()->globals->table.erase(TValue::object(name));
+    } else if (obj.is<Closure>()) {
+        removed = set_function_attr(obj.as<Closure>(), name, TValue::undef(), true);
     }
     if (!removed) {
         raise(b.AttributeError, "'" + type_name(obj) + "' object has no attribute '" + name->data + "'");

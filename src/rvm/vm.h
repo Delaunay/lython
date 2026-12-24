@@ -248,6 +248,7 @@ struct VM {
     bool   try_getattr(TValue obj, String* name, TValue& out);
     void   setattr(TValue obj, String* name, TValue value);
     void   delattr(TValue obj, String* name);
+    bool   set_function_attr(Closure* fn, String* name, TValue value, bool del);
     bool   hasattr(TValue obj, String* name);
 
     // lookup an attribute on the class hierarchy (no binding)
