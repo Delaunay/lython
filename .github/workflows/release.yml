@@ -1,0 +1,83 @@
+name: release
+
+# A tagged release: pushing a tag vX.Y.Z builds the shipped archives (release-build.yml, the same
+# jobs as the nightly) and publishes the GitHub release vX.Y.Z with generated notes.
+# workflow_dispatch releases the selected commit under the given tag (created if missing).
+# A tag with a suffix (v1.2.0-rc1) is published as a pre-release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to release (vX.Y.Z), created on the selected commit if it does not exist"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Version
+        id: version
+        env:
+          VERSION: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "not a release tag (vX.Y.Z or vX.Y.Z-suffix): $VERSION" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lython-${{ needs.check.outputs.version }}-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          ls -l dist
+          flags=()
+          [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+          # a pushed tag must exist; workflow_dispatch creates it on the selected commit
+          [ "$EVENT" = "push" ] && flags+=(--verify-tag)
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            # re-run: replace the archives of the existing release
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            gh release create "$VERSION" dist/* \
+                --target "$SHA" \
+                --title "Lython $VERSION" \
+                --generate-notes \
+                "${flags[@]}"
+          fi

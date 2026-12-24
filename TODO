@@ -110,6 +110,9 @@ Tests / CI
 ----------
 * [ ] garbage_test relies on clearing the stack before collecting (conservative scan),
       it is sensitive to stack layout / compiler flags
+* [ ] The shipped builds (release-build.yml) are linux x86_64 (no LLVM backend: NO_LLVM=1) and
+      wasm only: no macOS / Windows / arm64 archive; release.yml does not run the test suite
+      (a tag is expected on a master commit that tests.yml already tested)
 * [ ] The nightly pre-release is moved on every push to master (publish-nightly): there is no
       dated archive of the previous nightlies
 * [ ] Coverage publishing is serialized: while one publish runs, a newer one replaces the one
