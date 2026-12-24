@@ -319,7 +319,7 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L178">lython::register_metadata(int, char const*, void (*)(void*, lython::Value&amp;), lython::Value (*)(lython::Value const&amp;), void (*)(std::ostream&amp;, lython::Value const&amp;), unsigned long (*)(lython::Value const&amp;), lython::Value (*)(lython::Value&amp;)) (src/ast/values/value.cpp:178)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="30">called 30 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="132">called 132 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
@@ -1050,11 +1050,11 @@
           <details class="normal details-overlay">
             <summary>4/8</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 8 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 365 times.</div>
-              <div class="color-taken-branch">&check; Branch 3 taken 8 times.</div>
+              <div class="color-taken-branch">&check; Branch 0 taken 41 times.</div>
+              <div class="color-taken-branch">&check; Branch 1 taken 332 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 41 times.</div>
               <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 6 taken 8 times.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 41 times.</div>
               <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 9 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 10 not taken.</div>
@@ -1917,28 +1917,28 @@
         <td class="text-right src linenos"><a class="normal" id="L178" href="#L178">178</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="kt">bool</span><span class="w"> </span><span class="n">register_metadata</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">type_id</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">ValueDeleter</span><span class="w"> </span><span class="n">deleter</span><span class="p">,</span><span class="w"> </span><span class="n">ValueCopier</span><span class="w"> </span><span class="n">copier</span><span class="p">,</span><span class="w"> </span><span class="n">ValuePrinter</span><span class="w"> </span><span class="n">printer</span><span class="p">,</span><span class="w"> </span><span class="n">ValueHash</span><span class="w"> </span><span class="n">hasher</span><span class="p">,</span><span class="w"> </span><span class="n">ValueRef</span><span class="w">     </span><span class="n">refmaker</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L179" href="#L179">179</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="k">auto</span><span class="o">&amp;</span><span class="w"> </span><span class="n">registry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">meta</span><span class="o">::</span><span class="n">TypeRegistry</span><span class="o">::</span><span class="n">instance</span><span class="p">();</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L180" href="#L180">180</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="k">auto</span><span class="o">&amp;</span><span class="w"> </span><span class="n">meta</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">registry</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="n">type_id</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L181" href="#L181">181</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">meta</span><span class="p">.</span><span class="n">name</span><span class="w">    </span><span class="o">=</span><span class="w"> </span><span class="n">name</span><span class="p">;</span></td>
       </tr>
       <tr>
@@ -1952,35 +1952,35 @@
         <td class="text-right src linenos"><a class="normal" id="L183" href="#L183">183</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">meta</span><span class="p">.</span><span class="n">deleter</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">deleter</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L184" href="#L184">184</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">meta</span><span class="p">.</span><span class="n">copier</span><span class="w">  </span><span class="o">=</span><span class="w"> </span><span class="n">copier</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L185" href="#L185">185</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">meta</span><span class="p">.</span><span class="n">printer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">printer</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L186" href="#L186">186</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">meta</span><span class="p">.</span><span class="n">hasher</span><span class="w">  </span><span class="o">=</span><span class="w"> </span><span class="n">hasher</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L187" href="#L187">187</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">meta</span><span class="p">.</span><span class="n">ref</span><span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="n">refmaker</span><span class="p">;</span></td>
       </tr>
       <tr>
@@ -1994,7 +1994,7 @@
         <td class="text-right src linenos"><a class="normal" id="L189" href="#L189">189</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">30</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">132</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="nb">true</span><span class="p">;</span></td>
       </tr>
       <tr>
@@ -2744,7 +2744,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-24 21:47:53+00:00
+          at 2026-12-24 22:02:01+00:00
         </footer>
       </div>
     </div>
