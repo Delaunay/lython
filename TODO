@@ -180,7 +180,13 @@ Register VM (src/rvm)
       - `operator`: CPython's pure python module, its functions are python functions
       - `copy`: an instance without its own __reduce_ex__ / __reduce__ is copied by
         cls.__new__(cls) and its state, not by the pickle protocol
-      Missing stdlib modules: collections, dataclasses, string, random, time, enum, re, json, os,
+      - `collections`: CPython's module with python versions of deque (a ring buffer, ~40x
+        slower than python's C deque), defaultdict and OrderedDict (a dict subclass: move_to_end
+        to the front is O(n), no OrderedDict views); namedtuple's __new__ takes *args / **kwargs
+        (no exec: its signature is not (cls, x, y))
+      - `collections.abc` / `_collections_abc`: CPython's module, without bytearray / memoryview
+      - `heapq`, `bisect`, `keyword`: CPython's pure python modules
+      Missing stdlib modules: dataclasses, string, random, time, enum, re, json, os,
       typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes

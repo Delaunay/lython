@@ -45,7 +45,11 @@ struct PercentHooks {
 std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentHooks const* hooks = nullptr);
 
 // "{} {name}".format(*args, **kwargs)
-std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first);
+// key.__index__() for an index (what: "list" in the TypeError of a bad index)
+int64_t to_index(VM& vm, TValue key, const char* what);
+// fmt.format(*args[first:], **kwargs), fmt.format_map(mapping) when mapping is not undef
+std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first,
+                       TValue mapping = TValue::undef());
 
 // locals() of a frame (frame.f_locals), a new dict when frame is null
 TValue frame_locals(VM& vm, Frame* frame);

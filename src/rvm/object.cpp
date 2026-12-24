@@ -3267,6 +3267,18 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
                 out = TValue::boolean(try_getattr(fn, name, v) && truthy(v));
                 return true;
             }
+            {
+                TValue fn = obj.is<StaticMethod>() ? obj.as<StaticMethod>()->fn : obj.as<ClassMethod>()->fn;
+                if (name->data == "__func__" || name->data == "__wrapped__") {
+                    out = fn;
+                    return true;
+                }
+                // like python 3.10, the attributes of the function
+                if (name->data == "__name__" || name->data == "__qualname__" || name == names.__doc__ ||
+                    name->data == "__module__" || name->data == "__annotations__") {
+                    return try_getattr(fn, name, out);
+                }
+            }
             break;
 
         case ObjType::Property: {
@@ -3286,6 +3298,20 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
             }
             if (name->data == "fset") {
                 out = p->fset;
+                return true;
+            }
+            if (name->data == "fdel") {
+                out = p->fdel;
+                return true;
+            }
+            if (name == names.__doc__) {
+                if (!p->doc.is_none() || p->fget.is_none()) {
+                    out = p->doc;
+                    return true;
+                }
+                if (!try_getattr(p->fget, name, out)) {
+                    out = TValue::none();
+                }
                 return true;
             }
             break;
@@ -3805,7 +3831,7 @@ void VM::generic_delattr(TValue obj, String* name) {
 // Items
 // =============================================================================
 
-static int64_t to_index(VM& vm, TValue key, const char* what) {
+int64_t to_index(VM& vm, TValue key, const char* what) {
     key = vm.plain(key);  // class I(int)
     if (key.is_integral()) {
         return key.as_int();

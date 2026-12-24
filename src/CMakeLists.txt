@@ -151,6 +151,12 @@ SET(ADD_SOURCE
     rvm/asyncio.cpp
     rvm/frozen.cpp
     rvm/frozen_functools.cpp
+    rvm/frozen_collections_abc.cpp
+    rvm/frozen_collections.cpp
+    rvm/frozen__collections_abc.cpp
+    rvm/frozen_keyword.cpp
+    rvm/frozen_bisect.cpp
+    rvm/frozen_heapq.cpp
     rvm/frozen_copy.cpp
     rvm/frozen_operator.cpp
     rvm/frozen_itertools.cpp

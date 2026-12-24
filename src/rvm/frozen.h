@@ -19,6 +19,12 @@ FrozenModule const* find_frozen(std::string const& name);
 
 // the sources (frozen_<module>.cpp)
 extern char const* const frozen_functools;
+extern char const* const frozen_collections_abc;
+extern char const* const frozen_collections;
+extern char const* const frozen__collections_abc;
+extern char const* const frozen_keyword;
+extern char const* const frozen_bisect;
+extern char const* const frozen_heapq;
 extern char const* const frozen_copy;
 extern char const* const frozen_operator;
 extern char const* const frozen_itertools;

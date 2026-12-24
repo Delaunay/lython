@@ -3359,6 +3359,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         mark_value(prop->fget, gray);
         mark_value(prop->fset, gray);
         mark_value(prop->fdel, gray);
+        mark_value(prop->doc, gray);
         break;
     }
     case ObjType::StaticMethod: mark_value(static_cast<StaticMethod*>(obj)->fn, gray); break;

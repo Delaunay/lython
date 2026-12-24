@@ -1,0 +1,85 @@
+Point(x=1, y=2) 1 2 1 2 2 (1, 2) True True
+('x', 'y') Point __main__ Point(x, y) ('x', 'y')
+Point(x=10, y=2) {'x': 1, 'y': 2} Point(x=5, y=6) True
+3 Alias for field number 0 Point(x=0, y=1) [Point(x=1, y=2), Point(x=2, y=1)]
+P3(a=1, b=0, c=9) P3(a=1, b=2, c=9) P3(a=1, b=2, c=3) {'b': 0, 'c': 9} P3(a=4, b=0, c=5)
+('ok', '_1', '_2', '_3')
+TypeError: Point.__new__() missing 2 required positional arguments: 'x' and 'y'
+TypeError: Point.__new__() takes 3 positional arguments but 4 were given
+TypeError: Point.__new__() got multiple values for argument 'x'
+TypeError: Point.__new__() got an unexpected keyword argument 'z'
+ValueError: Encountered duplicate field name: 'a'
+ValueError: Type names and field names cannot be a keyword: 'class'
+ValueError: Got unexpected field names: ['z']
+AttributeError: can't set
+Point3(x=1, y=-2, z=3) 6 Point3(x=1, y=-2, z=0)
+matched 2
+mymod Emp(name='a', age=3)
+deque([1, 2, 3]) 5 0 4 4 0 deque([1, 2, 3])
+deque(['b', 'a', 1, 2, 3, 7, 8]) [8, 7, 3, 2, 1, 'a', 'b'] True False 1 5
+deque([7, 8, 'b', 'a', 1, 2, 3])
+deque(['a', 1, 2, 3, 7, 8, 'b'])
+deque(['first', 2, 'ins', 3, 7, 'b']) None
+deque(['b', 7, 3, 'ins', 2, 'first']) True False
+deque([2, 3, 4], maxlen=3) 3
+deque([-1, 3, 4], maxlen=3)
+deque([11, 12, 13], maxlen=3) deque([], maxlen=0) deque(['a', 'b', 'c', 'd']) deque([1, 1, 1])
+66 34 99 4389
+IndexError: pop from an empty deque
+IndexError: pop from an empty deque
+IndexError: deque index out of range
+ValueError: maxlen must be non-negative
+RuntimeError: deque mutated during iteration
+True True False
+deque([1, 2, 3]) deque([1, 2, 3, 4]) collections.deque[int]
+deque([1, [...]])
+deque([]) 0
+defaultdict(<class 'list'>, {'a': [1, 3], 'b': [2]}) [1, 3] {'a': [1, 3], 'b': [2]} False <class 'list'>
+[('i', 4), ('m', 1), ('p', 2), ('s', 4)] None False
+KeyError: 'missing'
+defaultdict(None, {}) defaultdict(None, {1: 2}) x
+defaultdict ['a', 'b', 'new'] ['a', 'b'] True
+defaultdict defaultdict(<class 'list'>, {'a': [1], 'b': [2]})
+TypeError: first argument must be callable or None
+1 ['b']
+OrderedDict({'b': 1, 'a': 2, 'c': 3}) ['b', 'a', 'c'] ['b', 'a', 'c'] [1, 2, 3] [('b', 1), ('a', 2), ('c', 3)]
+['a', 'c', 'b']
+['c', 'a', 'b'] ('b', 1) ('c', 3) OrderedDict({'a': 2})
+False True True OrderedDict() OrderedDict({1: 2})
+OrderedDict({'a': 0, 'b': 0, 'c': 0}) ['b', 'a'] 1 26 OrderedDict({'b': 2, 'z': 26})
+OrderedDict({'b': 2, 'z': 26, 'q': 1}) OrderedDict({'b': 2, 'z': 26}) OrderedDict
+KeyError: 'dictionary is empty'
+KeyError: 'x'
+Counter({'a': 5, 'b': 2, 'r': 2, 'c': 1, 'd': 1}) 5 0 [('a', 5), ('b', 2)] ('d', 1)
+['a', 'a', 'a', 'a', 'a', 'b', 'b', 'c', 'd', 'r', 'r'] 11 5
+Counter({'r': 2, 'b': 1, 'c': 1, 'd': 1, 'z': 1, 'a': -3})
+Counter({'r': 2, 'b': 1, 'c': 1, 'd': 1, 'z': 1}) Counter({'a': 3})
+Counter({'a': 4, 'b': 3}) Counter({'a': 2}) Counter({'a': 1, 'b': 1}) Counter({'a': 3, 'b': 2}) True
+Counter({'x': 2, 'y': 1}) Counter({'k': 2}) Counter({'cats': 4, 'dogs': 0}) Counter()
+True True
+Counter({'b': 5}) [('b', 5)] {'b': 5}
+[('the', 3), ('and', 2), ('cat', 1)]
+admin red 2 ['color', 'user'] ? True
+{'user': 'admin', 'color': 'blue'} {'color': 'red', 'user': 'guest'} ChainMap({'user': 'admin', 'color': 'blue'}, {'color': 'red', 'user': 'guest'})
+child admin {'user': 'child'} 3
+{'user': 'admin'} {'color': 'red', 'user': 'admin'}
+KeyError: "Key not found in the first mapping: 'color'"
+ChainMap({1: 1, 2: 2}) [{}]
+{'a': 1, 'b': 2} {'a': 1, 'b': 2} True 2 {'a': 1, 'b': 2}
+[1, 2, 3, 4] [2, 3, 4] UserList [1, 2, 3, 4, 5] 4 [1, 2, 3, 4]
+HELLO el hello! 5 True UserString
+True True True False
+True True True
+True False True False
+True True True False
+True False True True
+False True True
+True True True
+True True True
+True False True
+collections.abc Iterable True
+[1, 2, 3, 4] [2, 3] True True
+[2, 3] True False
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34] 6 2 True [34, 21, 13]
+TypeError: Can't instantiate abstract class Incomplete without an implementation for abstract methods '__getitem__', '__iter__', '__len__'
+{'a': 1, 'b': 2} [('a', 1), ('b', 2)] 0 True True [1, 2]

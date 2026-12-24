@@ -716,7 +716,7 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentH
     return out;
 }
 
-std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first) {
+std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first, TValue mapping) {
     std::string out;
     int         auto_index = 0;
 
@@ -780,6 +780,8 @@ std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int
                 vm.raise(vm.b.IndexError, "Replacement index " + std::to_string(index) + " out of range for positional args tuple");
             }
             value = args.pos[first + index];
+        } else if (!mapping.is_undef()) {
+            value = vm.getitem(mapping, vm.str(arg_name));
         } else {
             TValue const* v = args.keyword(arg_name.c_str());
             if (v == nullptr) {
@@ -813,7 +815,7 @@ std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int
         }
 
         if (spec.find('{') != std::string::npos) {
-            spec = str_format(vm, spec, args, first);
+            spec = str_format(vm, spec, args, first, mapping);
         }
         out += vm.format(value, spec);
     }
@@ -1388,6 +1390,7 @@ static TValue ctor_property(VM& vm, TValue cls, CallArgs const& args) {
     p->fget     = a.arg(0, "fget");
     p->fset     = a.arg(1, "fset");
     p->fdel     = a.arg(2, "fdel");
+    p->doc      = a.arg(3, "doc");
     return obj(p);
 }
 
@@ -3513,36 +3516,93 @@ static int64_t char_index(String* s, std::size_t byte) {
     return index;
 }
 
-METHOD(str_find) {
-    Params  p(vm, bound, args, "find");
-    String* s = str_arg(vm, p.self, "find");
-    return TValue::integer(char_index(s, s->data.find(str_arg(vm, p[0], "find")->data)));
+// the byte offset of the code point `index` of s (its size past the end)
+static std::size_t byte_offset(String* s, int64_t index) {
+    std::size_t size = s->data.size();
+    if (s->ascii) {
+        return std::size_t(std::min<int64_t>(index, int64_t(size)));
+    }
+    std::size_t i = 0;
+    for (int64_t k = 0; i < size && k < index; k++) {
+        i++;
+        while (i < size && (static_cast<unsigned char>(s->data[i]) & 0xC0) == 0x80) {
+            i++;
+        }
+    }
+    return i;
 }
 
-METHOD(str_rfind) {
-    Params  p(vm, bound, args, "rfind");
-    String* s = str_arg(vm, p.self, "rfind");
-    return TValue::integer(char_index(s, s->data.rfind(str_arg(vm, p[0], "rfind")->data)));
+// the [start, end) bytes of s.find(sub, start, end) (python's slice indices, None allowed),
+// false when the range is empty past the end
+static bool str_range(VM& vm, Params const& p, String* s, int first, std::size_t& lo, std::size_t& hi) {
+    int64_t n     = s->length;
+    int64_t start = 0;
+    int64_t end   = n;
+    TValue  a     = p.get(first);
+    TValue  b     = p.get(first + 1);
+    if (!a.is_none()) {
+        start = to_index(vm, a, "slice");
+        start = start < 0 ? std::max<int64_t>(start + n, 0) : start;
+    }
+    if (!b.is_none()) {
+        end = to_index(vm, b, "slice");
+        end = end < 0 ? std::max<int64_t>(end + n, 0) : std::min(end, n);
+    }
+    if (start > n) {
+        return false;
+    }
+    lo = byte_offset(s, start);
+    hi = std::max(lo, byte_offset(s, end));
+    return true;
 }
+
+static int64_t str_search(VM& vm, TValue bound, CallArgs const& args, const char* name, bool reverse) {
+    Params             p(vm, bound, args, name);
+    String*            s   = str_arg(vm, p.self, name);
+    std::string const& sub = str_arg(vm, p[0], name)->data;
+    std::size_t        lo = 0, hi = 0;
+    if (!str_range(vm, p, s, 1, lo, hi) || hi - lo < sub.size()) {
+        return -1;
+    }
+    std::string_view view(s->data.data() + lo, hi - lo);
+    std::size_t      pos = reverse ? view.rfind(sub) : view.find(sub);
+    return pos == std::string::npos ? -1 : char_index(s, lo + pos);
+}
+
+METHOD(str_find) { return TValue::integer(str_search(vm, bound, args, "find", false)); }
+METHOD(str_rfind) { return TValue::integer(str_search(vm, bound, args, "rfind", true)); }
 
 METHOD(str_index) {
-    TValue r = str_find(vm, bound, args);
-    if (r.i < 0) {
+    int64_t r = str_search(vm, bound, args, "index", false);
+    if (r < 0) {
         vm.raise(vm.b.ValueError, "substring not found");
     }
-    return r;
+    return TValue::integer(r);
+}
+
+METHOD(str_rindex) {
+    int64_t r = str_search(vm, bound, args, "rindex", true);
+    if (r < 0) {
+        vm.raise(vm.b.ValueError, "substring not found");
+    }
+    return TValue::integer(r);
 }
 
 METHOD(str_count) {
     Params             p(vm, bound, args, "count");
-    std::string const& s   = str_arg(vm, p.self, "count")->data;
+    String*            s   = str_arg(vm, p.self, "count");
     std::string const& sub = str_arg(vm, p[0], "count")->data;
+    std::size_t        lo = 0, hi = 0;
+    if (!str_range(vm, p, s, 1, lo, hi)) {
+        return TValue::integer(0);
+    }
+    std::string_view view(s->data.data() + lo, hi - lo);
     if (sub.empty()) {
-        return TValue::integer(str_arg(vm, p.self, "count")->length + 1);
+        return TValue::integer(char_index(s, hi) - char_index(s, lo) + 1);
     }
     int64_t     n   = 0;
     std::size_t pos = 0;
-    while ((pos = s.find(sub, pos)) != std::string::npos) {
+    while ((pos = view.find(sub, pos)) != std::string::npos) {
         n++;
         pos += sub.size();
     }
@@ -3759,6 +3819,239 @@ METHOD(str_partition) {
         return obj(vm.new_tuple({p.self, vm.str(""), vm.str("")}));
     }
     return obj(vm.new_tuple({vm.str(s.substr(0, pos)), p[0], vm.str(s.substr(pos + sep.size()))}));
+}
+
+METHOD(str_rpartition) {
+    Params             p(vm, bound, args, "rpartition");
+    std::string const& s   = str_arg(vm, p.self, "rpartition")->data;
+    std::string const& sep = str_arg(vm, p[0], "rpartition")->data;
+    if (sep.empty()) {
+        vm.raise(vm.b.ValueError, "empty separator");
+    }
+    std::size_t pos = s.rfind(sep);
+    if (pos == std::string::npos) {
+        return obj(vm.new_tuple({vm.str(""), vm.str(""), p.self}));
+    }
+    return obj(vm.new_tuple({vm.str(s.substr(0, pos)), p[0], vm.str(s.substr(pos + sep.size()))}));
+}
+
+METHOD(str_removeprefix) {
+    Params             p(vm, bound, args, "removeprefix");
+    std::string const& s      = str_arg(vm, p.self, "removeprefix")->data;
+    std::string const& prefix = str_arg(vm, p[0], "removeprefix")->data;
+    if (!prefix.empty() && s.compare(0, prefix.size(), prefix) == 0) {
+        return vm.str(s.substr(prefix.size()));
+    }
+    return p.self;
+}
+
+METHOD(str_removesuffix) {
+    Params             p(vm, bound, args, "removesuffix");
+    std::string const& s      = str_arg(vm, p.self, "removesuffix")->data;
+    std::string const& suffix = str_arg(vm, p[0], "removesuffix")->data;
+    if (!suffix.empty() && s.size() >= suffix.size() &&
+        s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        return vm.str(s.substr(0, s.size() - suffix.size()));
+    }
+    return p.self;
+}
+
+METHOD(str_isascii) {
+    Params p(vm, bound, args, "isascii");
+    return TValue::boolean(str_arg(vm, p.self, "isascii")->ascii);
+}
+
+METHOD(str_isidentifier) {
+    Params p(vm, bound, args, "isidentifier");
+    bool   first = true;
+    for (auto c: utf8_chars(str_arg(vm, p.self, "isidentifier")->data)) {
+        uint32_t cp = utf8_decode(c);
+        bool     ok = cp == '_' || is_alpha_char(cp) || (!first && char_is(cp, std::ctype_base::alnum, ::isalnum));
+        if (!ok) {
+            return TValue::boolean(false);
+        }
+        first = false;
+    }
+    return TValue::boolean(!first);
+}
+
+METHOD(str_isprintable) {
+    Params p(vm, bound, args, "isprintable");
+    for (auto c: utf8_chars(str_arg(vm, p.self, "isprintable")->data)) {
+        uint32_t cp = utf8_decode(c);
+        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0xA0) || cp == 0xAD ||
+            (cp != ' ' && unicode_space(cp)) || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return TValue::boolean(false);
+        }
+    }
+    return TValue::boolean(true);
+}
+
+METHOD(str_istitle) {
+    Params p(vm, bound, args, "istitle");
+    bool   cased    = false;
+    bool   previous = false;  // the previous character is cased
+    for (auto c: utf8_chars(str_arg(vm, p.self, "istitle")->data)) {
+        uint32_t cp = utf8_decode(c);
+        if (is_upper_char(cp)) {
+            if (previous) {
+                return TValue::boolean(false);
+            }
+            previous = cased = true;
+        } else if (is_lower_char(cp)) {
+            if (!previous) {
+                return TValue::boolean(false);
+            }
+            previous = cased = true;
+        } else {
+            previous = false;
+        }
+    }
+    return TValue::boolean(cased);
+}
+
+METHOD(str_swapcase) {
+    Params      p(vm, bound, args, "swapcase");
+    std::string out;
+    for (auto c: utf8_chars(str_arg(vm, p.self, "swapcase")->data)) {
+        uint32_t cp = utf8_decode(c);
+        out += is_upper_char(cp) ? utf8_encode(to_lower(cp)) : is_lower_char(cp) ? upper_text(cp) : utf8_encode(cp);
+    }
+    return vm.str(out);
+}
+
+METHOD(str_casefold) {
+    Params      p(vm, bound, args, "casefold");
+    std::string out;
+    for (auto c: utf8_chars(str_arg(vm, p.self, "casefold")->data)) {
+        uint32_t cp = utf8_decode(c);
+        out += cp == 0xDF ? std::string("ss") : utf8_encode(to_lower(cp));
+    }
+    return vm.str(out);
+}
+
+METHOD(str_expandtabs) {
+    Params      p(vm, bound, args, "expandtabs");
+    TValue      size    = p.arg(0, "tabsize", TValue::integer(8));
+    int64_t     tabsize = vm.plain(size).as_int();
+    std::string out;
+    int64_t     column = 0;
+    for (auto c: utf8_chars(str_arg(vm, p.self, "expandtabs")->data)) {
+        if (c == "\t") {
+            if (tabsize > 0) {
+                int64_t spaces = tabsize - column % tabsize;
+                out.append(std::size_t(spaces), ' ');
+                column += spaces;
+            }
+        } else {
+            out += c;
+            column = (c == "\n" || c == "\r") ? 0 : column + 1;
+        }
+    }
+    return vm.str(out);
+}
+
+METHOD(str_format_map) {
+    Params p(vm, bound, args, "format_map");
+    if (p.size() != 1) {
+        vm.raise(vm.b.TypeError, "format_map() takes exactly one argument (" + std::to_string(p.size()) + " given)");
+    }
+    return vm.str(str_format(vm, str_arg(vm, p.self, "format_map")->data, CallArgs{}, 0, p[0]));
+}
+
+// str.translate(table): table[ord(c)] is a str, an int (a code point) or None (deleted), a
+// LookupError keeps the character
+METHOD(str_translate) {
+    Params      p(vm, bound, args, "translate");
+    TValue      table = p[0];
+    std::string out;
+    for (auto c: utf8_chars(str_arg(vm, p.self, "translate")->data)) {
+        TValue key = TValue::integer(int64_t(utf8_decode(c)));
+        TValue value;
+        if (table.is<Dict>() && table.as<Dict>()->subclass == nullptr) {
+            TValue* found = table.as<Dict>()->table.find(key);
+            if (found == nullptr) {
+                out += c;
+                continue;
+            }
+            value = *found;
+        } else {
+            try {
+                value = vm.getitem(table, key);
+            } catch (ScriptError& err) {
+                if (!vm.isinstance(err.exception, vm.b.LookupError)) {
+                    throw;
+                }
+                out += c;
+                continue;
+            }
+        }
+        value = vm.plain(value);
+        if (value.is_none()) {
+            continue;
+        }
+        if (value.is_integral()) {
+            int64_t cp = value.as_int();
+            if (cp < 0 || cp > 0x10FFFF) {
+                vm.raise(vm.b.ValueError, "character mapping must be in range(0x110000)");
+            }
+            out += utf8_encode(uint32_t(cp));
+        } else if (value.is<String>()) {
+            out += value.as<String>()->data;
+        } else {
+            vm.raise(vm.b.TypeError, "character mapping must return integer, None or str");
+        }
+    }
+    return vm.str(out);
+}
+
+// str.maketrans(x[, y[, z]]) (a staticmethod): the table of str.translate
+static TValue str_maketrans(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos < 1 || args.npos > 3) {
+        vm.raise(vm.b.TypeError, "maketrans() takes from 1 to 3 positional arguments but " +
+                                     std::to_string(args.npos) + " were given");
+    }
+    GCSafe safe(vm);
+    Dict*  result = vm.new_dict();
+    Pin    pin(vm, {obj(result)});
+    if (args.npos == 1) {
+        TValue x = args[0];
+        if (!x.is<Dict>()) {
+            vm.raise(vm.b.TypeError, "if you give only one argument to maketrans it must be a dict");
+        }
+        for (auto& e: x.as<Dict>()->table.entries) {
+            if (!e.alive) {
+                continue;
+            }
+            TValue key = vm.plain(e.key);
+            if (key.is<String>()) {
+                if (key.as<String>()->length != 1) {
+                    vm.raise(vm.b.ValueError, "string keys in translate table must be of length 1");
+                }
+                key = TValue::integer(int64_t(utf8_decode(key.as<String>()->data)));
+            } else if (!key.is_integral()) {
+                vm.raise(vm.b.TypeError, "keys in translate table must be strings or integers");
+            }
+            result->table.set(key, e.value);
+        }
+        return obj(result);
+    }
+    String* x = str_arg(vm, args[0], "maketrans");
+    String* y = str_arg(vm, args[1], "maketrans");
+    if (x->length != y->length) {
+        vm.raise(vm.b.ValueError, "the first two maketrans arguments must have equal length");
+    }
+    std::vector<std::string_view> xs = utf8_chars(x->data);
+    std::vector<std::string_view> ys = utf8_chars(y->data);
+    for (std::size_t i = 0; i < xs.size(); i++) {
+        result->table.set(TValue::integer(int64_t(utf8_decode(xs[i]))), TValue::integer(int64_t(utf8_decode(ys[i]))));
+    }
+    if (args.npos == 3) {
+        for (auto c: utf8_chars(str_arg(vm, args[2], "maketrans")->data)) {
+            result->table.set(TValue::integer(int64_t(utf8_decode(c))), TValue::none());
+        }
+    }
+    return obj(result);
 }
 
 static TValue justify(VM& vm, TValue bound, CallArgs const& args, char align, const char* name) {
@@ -6080,6 +6373,7 @@ static TValue property_with(VM& vm, TValue bound, CallArgs const& args, int whic
     copy->fget     = which == 0 ? p[0] : src->fget;
     copy->fset     = which == 1 ? p[0] : src->fset;
     copy->fdel     = which == 2 ? p[0] : src->fdel;
+    copy->doc      = src->doc;
     return obj(copy);
 }
 
@@ -8262,7 +8556,7 @@ void VM::init_builtins() {
     b.integer->ctor_keywords  = "base";
     b.str->ctor_keywords      = "object encoding errors";
     b.dict->ctor_keywords     = "*";
-    b.property->ctor_keywords = "fget fset fdel";
+    b.property->ctor_keywords = "fget fset fdel doc";
     b.complex->ctor_keywords  = "real imag";
     b.bytes->ctor_keywords    = "source encoding";
     b.enumerate->ctor_keywords = "start";
@@ -8522,6 +8816,26 @@ void VM::init_builtins() {
     def(b.str, "islower", str_islower);
     def(b.str, "format", str_format_method, "*");
     def(b.str, "partition", str_partition);
+    def(b.str, "rpartition", str_rpartition);
+    def(b.str, "rindex", str_rindex);
+    def(b.str, "removeprefix", str_removeprefix);
+    def(b.str, "removesuffix", str_removesuffix);
+    def(b.str, "isascii", str_isascii);
+    def(b.str, "isidentifier", str_isidentifier);
+    def(b.str, "isprintable", str_isprintable);
+    def(b.str, "istitle", str_istitle);
+    def(b.str, "swapcase", str_swapcase);
+    def(b.str, "casefold", str_casefold);
+    def(b.str, "expandtabs", str_expandtabs, "tabsize");
+    def(b.str, "format_map", str_format_map);
+    def(b.str, "translate", str_translate);
+    {
+        Native* native = new_native("maketrans", str_maketrans);
+        native->owner  = "str";
+        StaticMethod* method = alloc<StaticMethod>();
+        method->fn           = obj(native);
+        b.str->dict.set(str("maketrans"), obj(method));
+    }
     def(b.str, "center", str_center);
     def(b.str, "ljust", str_ljust);
     def(b.str, "rjust", str_rjust);

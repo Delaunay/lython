@@ -657,6 +657,7 @@ struct Property: public GCObject {
     TValue fget;
     TValue fset;
     TValue fdel;
+    TValue doc = TValue::none();  // property(doc=...), else the __doc__ of fget
 };
 
 // a slot of __slots__ (python's member_descriptor): C.x of class C: __slots__ = ("x",)
