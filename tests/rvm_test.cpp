@@ -914,7 +914,9 @@ TEST_CASE("RVM_loop_backend_timers") {
             loop->run_once(true, fired);
         }
         REQUIRE(fired == std::vector<int64_t>{2, 3, 1});
-        REQUIRE(loop->time() - start >= 0.029);
+        // a timer never fires before its deadline (libuv counts whole milliseconds from a
+        // cached loop time: the backend rounds the timeout up from it)
+        REQUIRE(loop->time() - start >= 0.03 - 1e-6);
 
         // nothing pending: a blocking iteration returns at once
         fired.clear();

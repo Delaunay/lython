@@ -115,11 +115,8 @@ Tests / CI
       (a tag is expected on a master commit that tests.yml already tested)
 * [ ] The nightly pre-release is moved on every push to master (publish-nightly): there is no
       dated archive of the previous nightlies
-* [ ] The tests/rvm programs run in two ctests (`rvm`, `rvm_gc_stress`): each ~25-40s in CI
-      against the 60s `--timeout` of tests.yml; one ctest per program (or group) would scale
-* [ ] RVM_loop_backend_timers is flaky in CI: `loop->time() - start >= 0.029` failed with
-      0.0289 (the timers of a backend may fire a fraction of a millisecond early, libuv counts
-      milliseconds)
+* [ ] `rvm_test RVM_programs -c <name>` (the rvm.<name> ctests) passes when no program is
+      named <name> (Catch2 runs no section): a typo in a hand written filter goes unnoticed
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes
       are rejected

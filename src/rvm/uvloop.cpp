@@ -11,6 +11,7 @@
 #include <uv.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
@@ -73,7 +74,25 @@ struct UVLoop: LoopBackend {
 
     void timer_start(int64_t id, double delay) override {
         timer_stop(id);
-        uint64_t ms = delay <= 0 || std::isnan(delay) ? 0 : uint64_t(std::ceil(delay * 1000.0));
+        // uv_timer_start counts from uv_now: the loop time cached by the last uv_run (stale
+        // after a while without one) in whole milliseconds, truncated (and on linux possibly a
+        // coarse clock, behind uv_hrtime). The timeout is the distance from that cached time to
+        // the real deadline (uv_hrtime + delay) rounded up: the timer never fires before the
+        // deadline time() measures
+        uint64_t ms = 0;
+        if (delay > 0 && !std::isnan(delay)) {
+            delay             = std::min(delay, 1e9);  // ~31 years, nanoseconds fit in 64 bits
+            uint64_t delay_ms = uint64_t(std::ceil(delay * 1000.0));
+            uv_update_time(&loop);
+            uint64_t deadline_ns = uv_hrtime() + uint64_t(std::ceil(delay * 1e9));
+            uint64_t deadline_ms = (deadline_ns + 999999) / 1000000;
+            uint64_t now_ms      = uv_now(&loop);
+            ms = deadline_ms > now_ms ? deadline_ms - now_ms : 0;
+            // both clocks are CLOCK_MONOTONIC (or its coarse variant): anything else is a few
+            // milliseconds away from the requested delay
+            ms = std::max(ms, delay_ms);
+            ms = std::min(ms, delay_ms + 16);
+        }
 
         UVTimer* timer = new UVTimer();
         timer->loop    = this;

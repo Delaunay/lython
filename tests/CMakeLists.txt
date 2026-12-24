@@ -78,13 +78,25 @@ TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
 TEST_MACRO(vm .)
-# the tests/rvm programs under GC stress are a ctest of their own (each ctest has the 60s
-# timeout of CI): `rvm` runs the other test cases
-TEST_MACRO(rvm . "~RVM_programs_gc_stress")
-ADD_TEST(
-  NAME rvm_gc_stress
-  WORKING_DIRECTORY .
-  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs_gc_stress")
+# every tests/rvm/<name>.py program is two ctests of its own (each ctest has the 60s timeout of
+# CI): rvm.<name> and rvm_gc_stress.<name> run one section (-c) of RVM_programs /
+# RVM_programs_gc_stress; `rvm` runs the other test cases. `rvm_test RVM_programs` still runs
+# all the programs at once.
+TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress")
+FILE(GLOB RVM_PROGRAMS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/rvm/*.py)
+FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
+  GET_FILENAME_COMPONENT(RVM_PROGRAM_NAME ${RVM_PROGRAM} NAME_WE)
+  ADD_TEST(
+    NAME rvm.${RVM_PROGRAM_NAME}
+    WORKING_DIRECTORY .
+    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs" -c ${RVM_PROGRAM_NAME})
+  ADD_TEST(
+    NAME rvm_gc_stress.${RVM_PROGRAM_NAME}
+    WORKING_DIRECTORY .
+    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs_gc_stress" -c ${RVM_PROGRAM_NAME})
+  SET_TESTS_PROPERTIES(rvm.${RVM_PROGRAM_NAME} rvm_gc_stress.${RVM_PROGRAM_NAME} PROPERTIES
+    LABELS rvm_programs)
+ENDFOREACH()
 TEST_MACRO(rvm_threads .)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(meta .)
