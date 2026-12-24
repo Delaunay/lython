@@ -1584,11 +1584,9 @@ StmtNode* Parser::parse_raise(Node* parent, int depth) {
 
         end_code_loc(stmt);
     } else {
+        // the newline ending a bare `raise` / `return` is left to the caller: in an inline body
+        // (`except E: raise`) it can be followed by a dedent
         end_code_loc(stmt);
-
-        if (!in(token().type(), tok_comment, ';')) {
-            next_token();
-        }
     }
 
     return stmt;
@@ -2028,11 +2026,9 @@ StmtNode* Parser::parse_return(Node* parent, int depth) {
         stmt->value = parse_expression(stmt, depth + 1, true);
         end_code_loc(stmt);
     } else {
+        // the newline ending a bare `raise` / `return` is left to the caller: in an inline body
+        // (`except E: raise`) it can be followed by a dedent
         end_code_loc(stmt);
-
-        if (!in(token().type(), tok_comment, ';')) {
-            next_token();
-        }
     }
 
     TRACE_END();
@@ -2350,11 +2346,8 @@ ExprNode* Parser::parse_yield(Node* parent, int depth) {
         expr->value = parse_expression(expr, depth + 1, true);
         end_code_loc(expr);
     } else {
+        // the newline is left to the statement (`if x: yield` can be followed by a dedent)
         end_code_loc(expr);
-
-        if (!in(token().type(), tok_comment, ';', ')', ']', '}')) {
-            next_token();
-        }
     }
 
     return expr;

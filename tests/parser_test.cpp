@@ -714,6 +714,21 @@ TEST_CASE("Parser_InlineBody") {
     // the body is either on the same line or an indented block
     REQUIRE(parse_fails("def f(): pass\n    return 1\n"));
     REQUIRE(parse_fails("match x: case 1: pass\n"));
+
+    // a bare statement ending an inline body leaves its newline: the dedent can follow
+    check("try:\n    try: f()\n    except E: raise\nexcept F: pass\n",
+          "try:\n    try:\n        f()\n    except E:\n        raise\nexcept F:\n    pass\n");
+    check("def f():\n    if a: return\nx = 1\n", "def f():\n    if a:\n        return\n\n\nx = 1\n");
+    check("def f():\n    if a: yield\nx = 1\n", "def f():\n    if a:\n        yield\n\n\nx = 1\n");
+    check("def f():\n    if a: x = yield\nx = 1\n",
+          "def f():\n    if a:\n        x = yield\n\n\nx = 1\n");
+    check("def f():\n    if a: return  # c\nx = 1\n",
+          "def f():\n    if a:\n        return  # c\n\n\nx = 1\n");
+    check("for i in x:\n    if a: pass\ny = 1\n", "for i in x:\n    if a:\n        pass\ny = 1\n");
+    check("for i in x:\n    if a: break\ny = 1\n", "for i in x:\n    if a:\n        break\ny = 1\n");
+    check("for i in x:\n    if a: continue\ny = 1\n",
+          "for i in x:\n    if a:\n        continue\ny = 1\n");
+    check("if a:\n    if b: raise\n", "if a:\n    if b:\n        raise\n");
 }
 
 // Nodes keep where they start and end, assignments own their target and start at it

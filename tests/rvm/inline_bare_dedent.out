@@ -1,0 +1,7 @@
+outer caught invalid literal for int() with base 10: 'x'
+None late
+[None, None, 'end']
+got 1
+got 2
+[0, 2, 3]
+caught KeyError('k')

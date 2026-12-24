@@ -5,8 +5,6 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] A bare `raise` in an inline body followed by a dedent is a syntax error
-      (`try:\n    try: f()\n    except E: raise\nexcept F: pass`): parse_raise eats the newline
 * [ ] `match` can not be used as a name (it is a soft keyword): `match = 1`,
       `match, rest = eg.split(E)` are syntax errors
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
