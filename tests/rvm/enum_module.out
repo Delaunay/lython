@@ -1,0 +1,26 @@
+Color.RED <Color.GREEN: 2> Color.BLUE Color.RED Color.GREEN RED 1
+[<Color.RED: 1>, <Color.GREEN: 2>, <Color.BLUE: 3>] 3 True ['BLUE', 'GREEN', 'RED']
+True False True True <enum 'Color'>
+dict_keys(['RED', 'GREEN', 'BLUE']) Color.BLUE Color.RED <Color.RED: 1>
+r True [<Color.RED: 1>, <Color.BLUE: 3>]
+ValueError: 9 is not a valid Color
+KeyError: 'PURPLE'
+AttributeError: cannot reassign member 'RED'
+green
+Shape.SQUARE True [<Shape.SQUARE: 2>, <Shape.DIAMOND: 1>, <Shape.CIRCLE: 3>] ['SQUARE', 'DIAMOND', 'CIRCLE', 'ALIAS_FOR_SQUARE']
+SQUARE is 2 2 Shape.CIRCLE
+ValueError: duplicate values found in <enum 'Mistake'>: UNO -> ONE
+[<Auto.A: 1>, <Auto.B: 2>, <Auto.C: 3>] 3
+north Named.SOUTH
+(5.976e+24, 6378140.0) 5.976e+24 9.803 Planet.MERCURY
+2 4 True 2 <Number.TWO: 2> 1 1
+[1, <Number.TWO: 2>, <Number.THREE: 3>] 2 3 True
+read <Mode.READ: 'read'> True READ read-w
+Perm.RW <Perm.RW: 3> True True False False [<Perm.R: 1>, <Perm.W: 2>] Perm.R|W|X
+Perm.W|X Perm.W Perm(0) <Perm: 0> 2 1 4
+6 <Access.R|W: 6> True 7 5 12 1 True
+Monday Tuesday Weekday
+[<Animal.ANT: 1>, <Animal.BEE: 2>, <Animal.CAT: 3>] 2 Pet.FISH
+<class 'enum.EnumType'> <class 'enum.EnumType'> True Color True
+TypeError: <enum 'Extended'> cannot extend <enum 'Color'>
+hello X [1]

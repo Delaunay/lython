@@ -2048,11 +2048,11 @@ static TValue fn_reversed(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "reversed");
     a.count(1, 1);
     TValue v = a[0];
-    if (v.is<Instance>()) {
-        TValue method;
-        if (vm.special(v, vm.intern("__reversed__"), method)) {
-            return vm.call(method, {});
-        }
+    // an instance, an instance of a subclass of a builtin type or a class whose metaclass
+    // defines __reversed__
+    TValue method;
+    if (vm.special(v, vm.intern("__reversed__"), method) || vm.user_special(v, vm.intern("__reversed__"), method)) {
+        return vm.call(method, {});
     }
     // dicts, their views and mappingproxies iterate their table backwards
     if (v.is<Dict>() || v.is<DictView>() || v.is<MappingProxy>()) {
@@ -2800,6 +2800,79 @@ METHOD(callable_call) {
         rest.npos -= 1;
     }
     return vm.call(bound, rest);
+}
+
+// the descriptor protocol of property, classmethod, staticmethod and the slots
+// (member_descriptor): descr.__get__(instance, owner=None), __set__(instance, value),
+// __delete__(instance)
+static TValue descriptor_receiver(VM& vm, TValue bound, CallArgs const& args, const char* name, int min, int max,
+                                  std::vector<TValue>& rest) {
+    int first = 0;
+    if (bound.is_undef()) {
+        if (args.npos == 0) {
+            vm.raise(vm.b.TypeError, std::string("descriptor '") + name + "' needs an argument");
+        }
+        bound = args[0];
+        first = 1;
+    }
+    rest.assign(args.pos + first, args.pos + args.npos);
+    if (int(rest.size()) < min || int(rest.size()) > max) {
+        vm.raise(vm.b.TypeError, std::string(name) + " expected " + std::to_string(min) +
+                                     (min == max ? "" : " to " + std::to_string(max)) + " arguments, got " +
+                                     std::to_string(rest.size()));
+    }
+    return bound;
+}
+
+METHOD(descriptor_get) {
+    std::vector<TValue> rest;
+    TValue              self  = descriptor_receiver(vm, bound, args, "__get__", 1, 2, rest);
+    TValue              inst  = rest[0];
+    TValue              owner = rest.size() > 1 ? rest[1] : TValue::none();
+    if (self.is<ClassMethod>()) {
+        Class* cls = owner.is<Class>() ? owner.as<Class>() : vm.class_of(inst);
+        if (owner.is_none() && inst.is<Class>()) {
+            cls = vm.class_of(inst);
+        }
+        return vm.bind(self, TValue::object(cls), cls);
+    }
+    if (self.is<StaticMethod>()) {
+        return self.as<StaticMethod>()->fn;
+    }
+    if (inst.is_none()) {
+        return self;
+    }
+    return vm.bind(self, inst, vm.class_of(inst));
+}
+
+METHOD(descriptor_set) {
+    std::vector<TValue> rest;
+    TValue              self = descriptor_receiver(vm, bound, args, "__set__", 2, 2, rest);
+    if (self.is<Member>()) {
+        vm.member_set(self.as<Member>(), rest[0], rest[1]);
+        return TValue::none();
+    }
+    Property* p = self.as<Property>();
+    if (p->fset.is_none()) {
+        vm.raise(vm.b.AttributeError, "property of '" + vm.type_name(rest[0]) + "' object has no setter");
+    }
+    vm.call(p->fset, {rest[0], rest[1]});
+    return TValue::none();
+}
+
+METHOD(descriptor_delete) {
+    std::vector<TValue> rest;
+    TValue              self = descriptor_receiver(vm, bound, args, "__delete__", 1, 1, rest);
+    if (self.is<Member>()) {
+        vm.member_set(self.as<Member>(), rest[0], TValue::undef());
+        return TValue::none();
+    }
+    Property* p = self.as<Property>();
+    if (p->fdel.is_none()) {
+        vm.raise(vm.b.AttributeError, "property of '" + vm.type_name(rest[0]) + "' object has no deleter");
+    }
+    vm.call(p->fdel, {rest[0]});
+    return TValue::none();
 }
 
 // function.__get__(instance, owner=None): the function bound to instance (itself for None)
@@ -8897,6 +8970,13 @@ void VM::init_builtins() {
         cls->dict.find_str(intern("__call__"))->as<Native>()->keywords = "*";
     }
     def_raw(b.function, "__get__", function_get);
+    for (Class* cls: {b.property, b.classmethod, b.staticmethod, b.member_descriptor}) {
+        def_raw(cls, "__get__", descriptor_get);
+    }
+    for (Class* cls: {b.property, b.member_descriptor}) {
+        def_raw(cls, "__set__", descriptor_set);
+        def_raw(cls, "__delete__", descriptor_delete);
+    }
     def(b.tuple, "index", tuple_index);
     def(b.tuple, "count", tuple_count);
 
@@ -9279,6 +9359,15 @@ void VM::init_builtins() {
     def(b.property, "getter", property_getter);
     def(b.property, "setter", property_setter);
     def(b.property, "deleter", property_deleter);
+
+    // the builtin types have no docstring here: their __doc__ is None (python: their docstring),
+    // for the class and its instances
+#define X(name)                                                                                    \
+    if (b.name != nullptr && b.name->dict.find_str(intern("__doc__")) == nullptr) {                 \
+        b.name->dict.set(str("__doc__"), TValue::none());                                          \
+    }
+    RVM_BUILTIN_TYPES(X)
+#undef X
 
     // the builtins the lowering calls (ANF::builtin_call): __builtin_len is len, whatever the
     // program names len

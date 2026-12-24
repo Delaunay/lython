@@ -3388,9 +3388,14 @@ bool VM::user_special(TValue v, String* name, TValue& method) {
     if (!v.is_obj() || v.o->subclass == nullptr || v.o == builtin_dunder_of) {
         return false;
     }
+    // the builtin classes of the mro handle the methods they list (class F(int, Flag): F's
+    // __contains__ is Flag's, int has none)
     for (Class* c: v.o->subclass->mro) {
         if (c->is_builtin) {
-            return false;
+            if (c == b.object || c->dict.find_str(name) != nullptr) {
+                return false;
+            }
+            continue;
         }
         if (TValue* found = c->dict.find_str(name)) {
             method = bind(*found, v, v.o->subclass);

@@ -197,7 +197,8 @@ Register VM (src/rvm)
         flags is ignored)
       - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
         C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
-      Missing stdlib modules: enum, re, json, os,
+      - `enum`: CPython's module (with the DynamicClassAttribute of types.py)
+      Missing stdlib modules: re, json, os,
       typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
@@ -223,8 +224,8 @@ Register VM (src/rvm)
       a dict display / set operator; a long allocating loop in one of them grows memory
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
-* [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
-      `(1).__doc__` raises AttributeError
+* [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
+      None
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
       does, and evaluates `n` / `d`, `k` without a value); annotations are compiled
       as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an

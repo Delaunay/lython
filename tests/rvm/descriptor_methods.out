@@ -1,0 +1,12 @@
+1 True True True
+5
+None None
+C C 8
+s s True
+False
+AttributeError: property of 'C' object has no setter
+[True, True, True, False, True, False]
+[1, 2, 3] ['r', 'e', 'v'] 3
+['custom']
+True False 42 8 True
+None

@@ -153,6 +153,7 @@ SET(ADD_SOURCE
     rvm/time.cpp
     rvm/frozen.cpp
     rvm/frozen_functools.cpp
+    rvm/frozen_enum.cpp
     rvm/frozen_time.cpp
     rvm/frozen_string.cpp
     rvm/frozen_random.cpp
