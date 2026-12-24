@@ -1439,28 +1439,67 @@ static TValue ctor_super(VM& vm, TValue cls, CallArgs const& args) {
 // Builtin functions
 // =============================================================================
 
+// print(*objects, sep=' ', end='\n', file=sys.stdout, flush=False)
 static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
     Fn          a(vm, args, "print");
     std::string sep  = " ";
     std::string end  = "\n";
     if (TValue const* v = a.kw("sep"); v && !v->is_none()) {
-        sep = vm.to_str(*v);
+        if (!v->is<String>()) {
+            vm.raise(vm.b.TypeError, "sep must be None or a string, not " + vm.type_name(*v));
+        }
+        sep = v->as<String>()->data;
     }
     if (TValue const* v = a.kw("end"); v && !v->is_none()) {
-        end = vm.to_str(*v);
+        if (!v->is<String>()) {
+            vm.raise(vm.b.TypeError, "end must be None or a string, not " + vm.type_name(*v));
+        }
+        end = v->as<String>()->data;
+    }
+    TValue file = TValue::none();
+    if (TValue const* v = a.kw("file")) {
+        file = *v;
+    }
+    if (file.is_none()) {
+        file = vm.sys_attr("stdout");
+        if (file.is_undef()) {
+            vm.raise(vm.b.RuntimeError, "lost sys.stdout");
+        }
+        if (file.is_none()) {
+            return TValue::none();  // python prints nothing
+        }
+    }
+    bool flush = false;
+    if (TValue const* v = a.kw("flush"); v && vm.truthy(*v)) {
+        flush = true;
     }
 
-    std::string line;
+    // the standard streams get the whole line, a python file object a write per piece
+    if (file.same(vm.sys_stdout) || file.same(vm.sys_stderr)) {
+        std::string line;
+        for (int i = 0; i < a.size(); i++) {
+            if (i > 0) {
+                line += sep;
+            }
+            line += vm.to_str(a[i]);
+        }
+        line += end;
+        std::ostream& stream = file.same(vm.sys_stdout) ? *vm.out : *vm.err;
+        stream << line;
+        if (flush) {
+            stream.flush();
+        }
+        return TValue::none();
+    }
     for (int i = 0; i < a.size(); i++) {
         if (i > 0) {
-            line += sep;
+            vm.write_to(file, sep);
         }
-        line += vm.to_str(a[i]);
+        vm.write_to(file, vm.to_str(a[i]));
     }
-    line += end;
-    (*vm.out) << line;
-    if (TValue const* v = a.kw("flush"); v && vm.truthy(*v)) {
-        vm.out->flush();
+    vm.write_to(file, end);
+    if (flush) {
+        vm.call(vm.getattr(file, vm.intern("flush")), {});
     }
     return TValue::none();
 }
@@ -1528,7 +1567,11 @@ static std::vector<bool> cell_registers(Proto* proto) {
 static TValue fn_locals(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "locals");
     a.count(0, 0);
-    Frame* frame = calling_frame(vm);
+    return frame_locals(vm, calling_frame(vm));
+}
+
+// locals() of a frame (frame.f_locals)
+TValue frame_locals(VM& vm, Frame* frame) {
     if (frame == nullptr) {
         return TValue::object(vm.new_dict());
     }
@@ -2679,6 +2722,11 @@ METHOD(exception_init) {
     vm.set_exc_args(p.self, values);
     if (vm.isinstance(p.self, vm.b.StopIteration)) {
         p.self.as<Instance>()->attrs().set(obj(vm.names.value), values.empty() ? TValue::none() : values[0]);
+    }
+    // SystemExit.code: None, the argument or the tuple of the arguments
+    if (vm.isinstance(p.self, vm.b.SystemExit)) {
+        TValue code = values.empty() ? TValue::none() : values.size() == 1 ? values[0] : vm.exc_args(p.self);
+        p.self.as<Instance>()->attrs().set(vm.str("code"), code);
     }
     return TValue::none();
 }
@@ -6859,6 +6907,7 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
     g->table.set(vm.str("GenericAlias"), obj(vm.b.genericalias));
     g->table.set(vm.str("UnionType"), obj(vm.b.uniontype));
     g->table.set(vm.str("NoneType"), obj(vm.b.none));
+    g->table.set(vm.str("SimpleNamespace"), obj(vm.b.simplenamespace));
     return obj(mod);
 }
 
@@ -7028,7 +7077,7 @@ void VM::init_builtins() {
     b.Exception           = exception("Exception", b.BaseException);
     b.GeneratorExit       = exception("GeneratorExit", b.BaseException);
     exception("KeyboardInterrupt", b.BaseException);
-    exception("SystemExit", b.BaseException);
+    b.SystemExit          = exception("SystemExit", b.BaseException);
     b.ArithmeticError     = exception("ArithmeticError", b.Exception);
     b.ZeroDivisionError   = exception("ZeroDivisionError", b.ArithmeticError);
     b.OverflowError       = exception("OverflowError", b.ArithmeticError);
@@ -7108,6 +7157,10 @@ void VM::init_builtins() {
 
     def("__native_module_math", module_math);
     def("__native_module_types", module_types);
+    def("__native_module_importlib", module_importlib);
+    def("__native_module_sys", module_sys);
+    def("__native_module_builtins", module_builtins);
+    def("__import__", fn_import, "globals locals fromlist level");
 
     builtins->table.set(str("__name__"), str("builtins"));
 

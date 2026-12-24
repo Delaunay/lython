@@ -1149,7 +1149,19 @@ std::string VM::repr(TValue v) {
         copy->table = v.as<MappingProxy>()->table();
         return "mappingproxy(" + repr(TValue::object(copy)) + ")";
     }
-    case ObjType::Module: return "<module '" + v.as<Module>()->name + "'>";
+    case ObjType::Module: {
+        // <module 'm' from 'm.py'>, <module 'sys' (built-in)>
+        Module* mod = v.as<Module>();
+        TValue* file = mod->globals->table.find(str("__file__"));
+        if (file != nullptr && file->is<String>()) {
+            return "<module '" + mod->name + "' from '" + file->as<String>()->data + "'>";
+        }
+        // python's builtin modules (types and importlib are python files there)
+        if (file == nullptr && (mod->name == "sys" || mod->name == "builtins" || mod->name == "math")) {
+            return "<module '" + mod->name + "' (built-in)>";
+        }
+        return "<module '" + mod->name + "'>";
+    }
     case ObjType::Property: return "<property object at " + address(v.o) + ">";
     case ObjType::Traceback: return "<traceback object at " + address(v.o) + ">";
     case ObjType::StaticMethod: return "<staticmethod(" + repr(v.as<StaticMethod>()->fn) + ")>";
@@ -2740,6 +2752,10 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             }
             if (name == names.__name__) {
                 out = str(mod->name);
+                return true;
+            }
+            if (name == names.__dict__) {
+                out = TValue::object(mod->globals);
                 return true;
             }
             return false;

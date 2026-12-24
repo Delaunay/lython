@@ -1,0 +1,27 @@
+(None, None, None) None
+<class 'ValueError'> True True True
+<class 'KeyError'> KeyError('inner')
+<class 'ValueError'> ValueError('outer')
+finally ValueError('outer')
+(None, None, None) None
+ZeroDivisionError('division by zero')
+None
+cleanup sees TypeError('in try')
+RuntimeError('caller')
+IndexError('in gen')
+None
+('where', 72)
+inner outer True
+True <module>
+['caller', 'frame', 'y'] 1 True
+80 None
+frame True True
+inner 92 2 outer
+<module> None True
+101
+102
+call stack is not deep enough
+call stack is not deep enough
+True
+'str' object cannot be interpreted as an integer
+Body <module>

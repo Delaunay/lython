@@ -39,6 +39,10 @@ struct RunResult {
     bool        ok = true;
     std::string error;  // formatted traceback if the program raised
     TValue      value;
+    // the program raised SystemExit (sys.exit): the exit status of the process, `error` is
+    // the message to print (str(code) when the code is not an int or None)
+    bool        exited    = false;
+    int         exit_code = 0;
 };
 
 // Interned names used by the runtime
@@ -169,6 +173,9 @@ struct Names {
     X(cell)                 \
     X(traceback)            \
     X(frame)                \
+    X(textio)               \
+    X(version_info)         \
+    X(simplenamespace)      \
     X(complex)              \
     X(bytes)                \
     X(ellipsis)             \
@@ -181,6 +188,7 @@ struct Names {
     X(AssertionError)       \
     X(AttributeError)       \
     X(GeneratorExit)        \
+    X(SystemExit)           \
     X(ImportError)          \
     X(ModuleNotFoundError)  \
     X(IndexError)           \
@@ -237,7 +245,12 @@ struct VM {
     // Configuration
     // -------------
     std::ostream*            out = nullptr;  // print() output, defaults to std::cout
-    std::vector<std::string> path;           // import search path
+    std::ostream*            err = nullptr;  // sys.stderr, defaults to std::cerr
+    // the initial sys.path (the importer then uses sys.path), run_source adds the directory
+    // of the script; "." is added after them
+    std::vector<std::string> path;
+    // sys.argv, run_source makes it [filename] when it is empty
+    std::vector<std::string> argv;
     int                      max_depth = 1000;
     bool                     trace     = false;  // print executed instructions
     // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as
@@ -423,7 +436,30 @@ struct VM {
     Builtins b;
     Names    names;
     Dict*    builtins = nullptr;
-    Dict*    modules  = nullptr;
+    Dict*    modules  = nullptr;  // sys.modules
+
+    // The sys module (sys.cpp), made with the VM (permanent, like the objects below)
+    Module*  sys_module      = nullptr;
+    Module*  builtins_module = nullptr;  // `import builtins`: the module of the builtins dict
+    TValue   sys_stdout      = TValue::none();  // sys.__stdout__ / sys.__stderr__
+    TValue   sys_stderr      = TValue::none();
+    bool     sys_ready       = false;  // sys.path and sys.argv were filled from path / argv
+    void     init_sys();
+    // fills sys.path and sys.argv from `path` and `argv` (once, before the first module runs)
+    void     prepare_sys();
+    // the current value of sys.<name> (undef when it was deleted)
+    TValue   sys_attr(const char* name);
+    // writes `text` to a file object: sys.__stdout__ / sys.__stderr__ directly, else through
+    // its write method
+    void     write_to(TValue file, std::string const& text);
+    // the frame object of frames[index] (sys._getframe), made once per frame
+    TValue   frame_object(std::size_t index);
+    // a frame with a frame object returns: the object keeps its last line, locals and f_back
+    void     detach_frame_object(Frame* frame);
+    // the exception being handled (sys.exception()), None when there is none
+    TValue   handled_exception();
+    // the globals of a module made from a source file: __file__, __builtins__, ...
+    void     set_module_file(Module* module, std::string const& file);
 
     // keywords: the keyword arguments the native accepts (see Native::keywords)
     void def(Class* cls, const char* name, NativeFn fn, const char* keywords = nullptr);
@@ -437,6 +473,8 @@ struct VM {
 
     // Module import
     TValue import(std::string const& name, Dict* globals);
+    // builtins.__import__(name, globals, locals, fromlist, level)
+    TValue import_builtin(std::string const& name, Dict* globals, TValue fromlist, int level);
     TValue import_from(TValue module, String* name, Dict* globals);
     void   import_star(TValue module, Dict* target);
     std::string resolve_relative(std::string const& name, Dict* globals);

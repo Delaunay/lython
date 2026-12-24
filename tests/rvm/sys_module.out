@@ -1,0 +1,40 @@
+<class 'module'> sys True
+<class 'dict'> True __main__
+True
+<class 'list'> True
+<class 'list'> True True
+True True
+True True
+True True
+True True 5
+3 12 final
+version_info True
+3 12 3
+True True
+utf-8 utf-8
+abcd True
+intern() argument must be str, not int
+1000
+60
+RecursionError maximum recursion depth exceeded
+recursion limit must be greater or equal than 1
+recursion limit must be greater or equal than 1
+'float' object cannot be interpreted as an integer
+RecursionError cannot set the recursion limit to 3
+written
+é
+8 2
+<_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'> <_io.TextIOWrapper name='<stderr>' mode='w' encoding='utf-8'>
+1 2 True False
+True True TextIOWrapper
+write() argument must be str, not int
+namespace(a=1, b='x') 1 True False
+namespace(a=1, b='x', c=[namespace(...)])
+no positional arguments expected
+SystemExit SystemExit() None ()
+SystemExit SystemExit(3) 3 (3,)
+SystemExit SystemExit('message') message ('message',)
+SystemExit SystemExit() None ()
+(1, 2) True False
+finally runs
+caught 2

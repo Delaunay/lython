@@ -1,0 +1,881 @@
+//
+// The sys module, the builtins module, importlib and builtins.__import__
+//
+// The sys module is made with the VM: sys.modules is the dict of the importer (VM::modules),
+// sys.path the list it searches (read at every import, it can be replaced), sys.stdout /
+// sys.stderr the file objects print() writes to (VM::out / VM::err)
+//
+
+#include "rvm/compiler.h"
+#include "rvm/object.h"
+#include "rvm/vm.h"
+
+#include <climits>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <unistd.h>
+
+namespace lython {
+namespace rvm {
+
+namespace {
+
+TValue obj(GCObject* o) { return TValue::object(o); }
+
+const char* const VERSION    = "3.12.0 (lython)";
+int const         MAJOR      = 3;
+int const         MINOR      = 12;
+int const         MICRO      = 0;
+int64_t const     HEXVERSION = (3 << 24) | (12 << 16) | (0 << 8) | (0xF << 4);
+
+void count_args(VM& vm, CallArgs const& args, const char* name, int min, int max) {
+    int n = args.npos;
+    if (n >= min && n <= max) {
+        return;
+    }
+    std::string text = std::string(name);
+    if (min == max && min == 0) {
+        vm.raise(vm.b.TypeError, text + "() takes no arguments (" + std::to_string(n) + " given)");
+    }
+    if (min == max) {
+        vm.raise(vm.b.TypeError,
+                 text + "() takes exactly " +
+                     (min == 1 ? "one argument" : std::to_string(min) + " arguments") + " (" +
+                     std::to_string(n) + " given)");
+    }
+    if (n < min) {
+        vm.raise(vm.b.TypeError,
+                 text + " expected at least " + std::to_string(min) + " argument" +
+                     (min == 1 ? "" : "s") + ", got " + std::to_string(n));
+    }
+    vm.raise(vm.b.TypeError,
+             text + " expected at most " + std::to_string(max) + " argument" +
+                 (max == 1 ? "" : "s") + ", got " + std::to_string(n));
+}
+
+int64_t index_arg(VM& vm, TValue v) {
+    v = vm.plain(v);
+    if (v.is_integral()) {
+        return v.as_int();
+    }
+    if (v.is<Long>()) {
+        vm.raise(vm.b.OverflowError, "Python int too large to convert to C int");
+    }
+    TValue method;
+    if (vm.special(v, vm.names.__index__, method)) {
+        TValue r = vm.call(method, {});
+        if (r.is_integral()) {
+            return r.as_int();
+        }
+    }
+    vm.raise(vm.b.TypeError,
+             "'" + vm.type_name(v) + "' object cannot be interpreted as an integer");
+}
+
+// a read only attribute of a builtin class (a property, python's getset descriptor)
+void def_getter(VM& vm, Class* cls, const char* name, NativeFn fn) {
+    Native* native = vm.new_native(name, fn);
+    native->owner  = cls->name;
+    Property* prop = vm.alloc<Property>();
+    prop->fget     = obj(native);
+    prop->fset     = TValue::none();
+    prop->fdel     = TValue::none();
+    cls->dict.set(vm.str(name), obj(prop));
+}
+
+// the receiver of a method of a builtin class (bound or the first argument)
+TValue
+receiver(VM& vm, TValue bound, CallArgs const& args, Class* cls, const char* name, int& first) {
+    first       = 0;
+    TValue self = bound;
+    if (bound.is_undef()) {
+        if (args.npos == 0) {
+            vm.raise(vm.b.TypeError,
+                     std::string("descriptor '") + name + "' of '" + cls->name +
+                         "' object needs an argument");
+        }
+        self  = args.pos[0];
+        first = 1;
+    }
+    if (!vm.isinstance(self, cls)) {
+        vm.raise(vm.b.TypeError,
+                 std::string("descriptor '") + name + "' for '" + cls->name +
+                     "' objects doesn't apply to a '" + vm.type_name(self) + "' object");
+    }
+    return self;
+}
+
+// -----------------------------------------------------------------------------
+// sys.stdout / sys.stderr (_io.TextIOWrapper)
+// -----------------------------------------------------------------------------
+
+std::ostream& stream_of(VM& vm, TValue self) {
+    if (self.same(vm.sys_stderr)) {
+        return *vm.err;
+    }
+    return *vm.out;
+}
+
+TValue textio_write(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "write", first);
+    if (args.npos - first != 1) {
+        vm.raise(vm.b.TypeError,
+                 "write() takes exactly one argument (" + std::to_string(args.npos - first) +
+                     " given)");
+    }
+    TValue text = args.pos[first];
+    if (!text.is<String>()) {
+        vm.raise(vm.b.TypeError, "write() argument must be str, not " + vm.type_name(text));
+    }
+    String* s = text.as<String>();
+    stream_of(vm, self) << s->data;
+    return TValue::integer(int64_t(s->length));
+}
+
+TValue textio_flush(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "flush", first);
+    stream_of(vm, self).flush();
+    return TValue::none();
+}
+
+TValue textio_fileno(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "fileno", first);
+    return TValue::integer(self.same(vm.sys_stderr) ? 2 : 1);
+}
+
+TValue textio_isatty(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "isatty", first);
+    // a VM writing to a stream of its own (tests, embedding) is not a terminal
+    bool own = self.same(vm.sys_stderr) ? vm.err != &std::cerr : vm.out != &std::cout;
+    return TValue::boolean(!own && ::isatty(self.same(vm.sys_stderr) ? 2 : 1) != 0);
+}
+
+TValue textio_writable(VM& vm, TValue bound, CallArgs const& args) {
+    int first = 0;
+    receiver(vm, bound, args, vm.b.textio, "writable", first);
+    return TValue::boolean(true);
+}
+
+TValue textio_readable(VM& vm, TValue bound, CallArgs const& args) {
+    int first = 0;
+    receiver(vm, bound, args, vm.b.textio, "readable", first);
+    return TValue::boolean(false);
+}
+
+TValue textio_repr(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "__repr__", first);
+    return vm.str(std::string("<_io.TextIOWrapper name='") +
+                  (self.same(vm.sys_stderr) ? "<stderr>" : "<stdout>") +
+                  "' mode='w' encoding='utf-8'>");
+}
+
+// module(name, doc=None): types.ModuleType
+TValue module_ctor(VM& vm, TValue, CallArgs const& args) {
+    TValue name = args.npos > 0 ? args.pos[0] : TValue::undef();
+    TValue doc  = args.npos > 1 ? args.pos[1] : TValue::none();
+    if (TValue const* v = args.keyword("name")) {
+        name = *v;
+    }
+    if (TValue const* v = args.keyword("doc")) {
+        doc = *v;
+    }
+    if (name.is_undef() || args.npos > 2) {
+        vm.raise(vm.b.TypeError,
+                 name.is_undef() ? "module() missing required argument 'name' (pos 1)"
+                                 : "module() takes at most 2 arguments (" +
+                                       std::to_string(args.npos) + " given)");
+    }
+    if (!name.is<String>()) {
+        vm.raise(vm.b.TypeError,
+                 "module.__init__() argument 'name' must be str, not " + vm.type_name(name));
+    }
+    Module* mod = vm.new_module(name.as<String>()->data);
+    Pin     pin(vm, {obj(mod)});
+    mod->globals->table.set(obj(vm.names.__doc__), doc);
+    mod->globals->table.set(obj(vm.names.__package__), TValue::none());
+    mod->globals->table.set(vm.str("__loader__"), TValue::none());
+    mod->globals->table.set(vm.str("__spec__"), TValue::none());
+    return obj(mod);
+}
+
+TValue no_instances(VM& vm, TValue cls, CallArgs const&) {
+    std::string name = cls.is<Class>() ? cls.as<Class>()->name : "object";
+    vm.raise(vm.b.TypeError, "cannot create '" + name + "' instances");
+}
+
+// -----------------------------------------------------------------------------
+// sys.version_info (a tuple with named fields)
+// -----------------------------------------------------------------------------
+
+TValue version_field(VM& vm, CallArgs const& args, std::size_t index) {
+    TValue self = args.npos > 0 ? args.pos[0] : TValue::none();
+    if (!self.is<Tuple>() || self.as<Tuple>()->items.size() <= index) {
+        vm.raise(vm.b.TypeError,
+                 "descriptor for 'sys.version_info' objects doesn't apply to a '" +
+                     vm.type_name(self) + "' object");
+    }
+    return self.as<Tuple>()->items[index];
+}
+
+TValue version_major(VM& vm, TValue, CallArgs const& args) { return version_field(vm, args, 0); }
+TValue version_minor(VM& vm, TValue, CallArgs const& args) { return version_field(vm, args, 1); }
+TValue version_micro(VM& vm, TValue, CallArgs const& args) { return version_field(vm, args, 2); }
+TValue version_releaselevel(VM& vm, TValue, CallArgs const& args) {
+    return version_field(vm, args, 3);
+}
+TValue version_serial(VM& vm, TValue, CallArgs const& args) { return version_field(vm, args, 4); }
+
+TValue version_repr(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.version_info, "__repr__", first);
+    std::vector<TValue> const& items   = self.as<Tuple>()->items;
+    const char*                names[] = {"major", "minor", "micro", "releaselevel", "serial"};
+    std::string                out     = "sys.version_info(";
+    for (std::size_t i = 0; i < 5 && i < items.size(); i++) {
+        out += std::string(i > 0 ? ", " : "") + names[i] + "=" + vm.repr(items[i]);
+    }
+    return vm.str(out + ")");
+}
+
+// -----------------------------------------------------------------------------
+// types.SimpleNamespace
+// -----------------------------------------------------------------------------
+
+TValue namespace_ctor(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos > 0) {
+        vm.raise(vm.b.TypeError, "no positional arguments expected");
+    }
+    Instance* ns = vm.alloc<Instance>();
+    ns->cls      = vm.b.simplenamespace;
+    for (int i = 0; i < args.nkw; i++) {
+        ns->attrs().set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+    }
+    return obj(ns);
+}
+
+TValue namespace_repr(VM& vm, TValue bound, CallArgs const& args) {
+    static std::vector<GCObject*> active;  // the namespaces being printed (recursion)
+    int                           first = 0;
+    TValue self = receiver(vm, bound, args, vm.b.simplenamespace, "__repr__", first);
+    if (std::find(active.begin(), active.end(), self.o) != active.end()) {
+        return vm.str("namespace(...)");
+    }
+    active.push_back(self.o);
+    std::string out = "namespace(";
+    try {
+        bool first_item = true;
+        for (auto& e: self.as<Instance>()->attrs().entries) {
+            if (!e.alive || !e.key.is<String>()) {
+                continue;
+            }
+            out += (first_item ? "" : ", ") + e.key.as<String>()->data + "=" + vm.repr(e.value);
+            first_item = false;
+        }
+    } catch (...) {
+        active.pop_back();
+        throw;
+    }
+    active.pop_back();
+    return vm.str(out + ")");
+}
+
+TValue namespace_eq(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.simplenamespace, "__eq__", first);
+    if (args.npos - first != 1) {
+        vm.raise(vm.b.TypeError, "expected 1 argument, got " + std::to_string(args.npos - first));
+    }
+    TValue other = args.pos[first];
+    if (!vm.isinstance(other, vm.b.simplenamespace)) {
+        return vm.not_implemented;
+    }
+    HashTable& a = self.as<Instance>()->attrs();
+    HashTable& b = other.as<Instance>()->attrs();
+    if (a.size() != b.size()) {
+        return TValue::boolean(false);
+    }
+    for (auto& e: a.entries) {
+        if (!e.alive) {
+            continue;
+        }
+        TValue* v = b.find(e.key);
+        if (v == nullptr || !vm.equal(e.value, *v)) {
+            return TValue::boolean(false);
+        }
+    }
+    return TValue::boolean(true);
+}
+
+// -----------------------------------------------------------------------------
+// frame objects (sys._getframe, traceback.tb_frame)
+// -----------------------------------------------------------------------------
+
+// the index of the live frame of a frame object, -1 when its frame returned (or for the
+// frames of the tracebacks)
+int live_frame(VM& vm, TValue self) {
+    for (std::size_t i = vm.frames.size(); i-- > 0;) {
+        if (vm.frames[i]->object.same(self)) {
+            return int(i);
+        }
+    }
+    return -1;
+}
+
+TValue frame_self(VM& vm, CallArgs const& args, const char* name) {
+    TValue self = args.npos > 0 ? args.pos[0] : TValue::none();
+    if (!self.is<Instance>() || !vm.isinstance(self, vm.b.frame)) {
+        vm.raise(vm.b.TypeError,
+                 std::string("descriptor '") + name + "' for 'frame' objects doesn't apply to a '" +
+                     vm.type_name(self) + "' object");
+    }
+    return self;
+}
+
+// the attribute saved in the frame object (a traceback's frame, a frame that returned)
+TValue saved(VM& vm, TValue self, const char* name) {
+    TValue* v = self.as<Instance>()->attrs().find(vm.str(name));
+    return v != nullptr ? *v : TValue::none();
+}
+
+int current_line(Frame* f, int& lasti) {
+    lasti = std::max(f->pc - 1, 0);
+    return lasti < int(f->proto->lines.size()) ? f->proto->lines[std::size_t(lasti)] : -1;
+}
+
+TValue frame_lineno(VM& vm, TValue, CallArgs const& args) {
+    TValue self = frame_self(vm, args, "f_lineno");
+    int    i    = live_frame(vm, self);
+    if (i < 0) {
+        return saved(vm, self, "f_lineno");
+    }
+    int lasti = 0;
+    int line  = current_line(vm.frames[std::size_t(i)], lasti);
+    return line > 0 ? TValue::integer(line) : TValue::none();
+}
+
+TValue frame_lasti(VM& vm, TValue, CallArgs const& args) {
+    TValue self = frame_self(vm, args, "f_lasti");
+    int    i    = live_frame(vm, self);
+    if (i < 0) {
+        return saved(vm, self, "f_lasti");
+    }
+    int lasti = 0;
+    current_line(vm.frames[std::size_t(i)], lasti);
+    return TValue::integer(lasti);
+}
+
+TValue frame_locals_get(VM& vm, TValue, CallArgs const& args) {
+    TValue self = frame_self(vm, args, "f_locals");
+    int    i    = live_frame(vm, self);
+    if (i < 0) {
+        return saved(vm, self, "f_locals");
+    }
+    return frame_locals(vm, vm.frames[std::size_t(i)]);
+}
+
+TValue frame_back(VM& vm, TValue, CallArgs const& args) {
+    TValue self = frame_self(vm, args, "f_back");
+    int    i    = live_frame(vm, self);
+    if (i < 0) {
+        return saved(vm, self, "f_back");
+    }
+    return i > 0 ? vm.frame_object(std::size_t(i - 1)) : TValue::none();
+}
+
+TValue frame_repr(VM& vm, TValue bound, CallArgs const& args) {
+    int         first = 0;
+    TValue      self  = receiver(vm, bound, args, vm.b.frame, "__repr__", first);
+    TValue      code  = saved(vm, self, "f_code");
+    TValue      line  = vm.getattr(self, vm.intern("f_lineno"));
+    std::string text =
+        "<frame at " + vm.repr(TValue::integer(int64_t(reinterpret_cast<intptr_t>(self.o))));
+    if (code.is<Proto>()) {
+        text += ", file '" + code.as<Proto>()->source + "', line " + vm.repr(line) + ", code " +
+                code.as<Proto>()->name;
+    }
+    return vm.str(text + ">");
+}
+
+// -----------------------------------------------------------------------------
+// sys functions
+// -----------------------------------------------------------------------------
+
+TValue sys_exit(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "exit", 0, 1);
+    // sys.exit(None) is sys.exit()
+    TValue exc = args.npos == 0 || args.pos[0].is_none()
+                   ? vm.call(obj(vm.b.SystemExit), {})
+                   : vm.call(obj(vm.b.SystemExit), {args.pos[0]});
+    vm.raise_value(exc);
+}
+
+TValue sys_exception(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "exception", 0, 0);
+    return vm.handled_exception();
+}
+
+TValue sys_exc_info(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "exc_info", 0, 0);
+    TValue exc = vm.handled_exception();
+    if (exc.is_none()) {
+        return obj(vm.new_tuple({TValue::none(), TValue::none(), TValue::none()}));
+    }
+    TValue tb = vm.getattr(exc, vm.intern("__traceback__"));
+    return obj(vm.new_tuple({obj(vm.class_of(exc)), exc, tb}));
+}
+
+TValue sys_getframe(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "_getframe", 0, 1);
+    int64_t depth = args.npos > 0 ? index_arg(vm, args.pos[0]) : 0;
+    if (vm.frames.empty()) {
+        vm.raise(vm.b.ValueError, "call stack is not deep enough");
+    }
+    depth = std::max<int64_t>(depth, 0);
+    if (depth >= int64_t(vm.frames.size())) {
+        vm.raise(vm.b.ValueError, "call stack is not deep enough");
+    }
+    return vm.frame_object(vm.frames.size() - 1 - std::size_t(depth));
+}
+
+TValue sys_getrecursionlimit(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "getrecursionlimit", 0, 0);
+    return TValue::integer(vm.max_depth);
+}
+
+TValue sys_setrecursionlimit(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "setrecursionlimit", 1, 1);
+    TValue v = vm.plain(args.pos[0]);
+    if (v.is_float()) {
+        vm.raise(vm.b.TypeError, "'float' object cannot be interpreted as an integer");
+    }
+    int64_t limit = index_arg(vm, v);
+    if (limit < 1) {
+        vm.raise(vm.b.ValueError, "recursion limit must be greater or equal than 1");
+    }
+    if (limit > INT_MAX) {
+        vm.raise(vm.b.OverflowError, "Python int too large to convert to C int");
+    }
+    int64_t depth = int64_t(vm.frames.size());
+    if (limit <= depth) {
+        vm.raise(vm.b.RecursionError,
+                 "cannot set the recursion limit to " + std::to_string(limit) +
+                     " at the recursion depth " + std::to_string(depth) + ": the limit is too low");
+    }
+    vm.max_depth = int(limit);
+    return TValue::none();
+}
+
+TValue sys_intern(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "intern", 1, 1);
+    TValue s = args.pos[0];
+    if (!s.is<String>() || s.o->subclass != nullptr) {
+        vm.raise(vm.b.TypeError, "intern() argument must be str, not " + vm.type_name(s));
+    }
+    return vm.str(s.as<String>()->data);
+}
+
+TValue sys_getdefaultencoding(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "getdefaultencoding", 0, 0);
+    return vm.str("utf-8");
+}
+
+// -----------------------------------------------------------------------------
+// importlib
+// -----------------------------------------------------------------------------
+
+TValue importlib_import_module(VM& vm, TValue, CallArgs const& args) {
+    TValue name    = args.npos > 0 ? args.pos[0] : TValue::undef();
+    TValue package = args.npos > 1 ? args.pos[1] : TValue::none();
+    if (TValue const* v = args.keyword("name")) {
+        name = *v;
+    }
+    if (TValue const* v = args.keyword("package")) {
+        package = *v;
+    }
+    if (name.is_undef() || args.npos > 2) {
+        vm.raise(vm.b.TypeError,
+                 name.is_undef() ? "import_module() missing 1 required positional argument: 'name'"
+                                 : "import_module() takes from 1 to 2 positional arguments but " +
+                                       std::to_string(args.npos) + " were given");
+    }
+    if (!name.is<String>()) {
+        vm.raise(vm.b.AttributeError,
+                 "'" + vm.type_name(name) + "' object has no attribute 'startswith'");
+    }
+    std::string text = name.as<String>()->data;
+    if (!text.empty() && text[0] == '.') {
+        if (!package.is<String>() || package.as<String>()->data.empty()) {
+            vm.raise(vm.b.TypeError,
+                     "the 'package' argument is required to perform a relative import for " +
+                         vm.repr(name));
+        }
+        Dict* globals = vm.new_dict();
+        Pin   pin(vm, {obj(globals)});
+        globals->table.set(obj(vm.names.__package__), package);
+        text = vm.resolve_relative(text, globals);
+    }
+    if (text.empty()) {
+        vm.raise(vm.b.ValueError, "Empty module name");
+    }
+    return vm.import(text, nullptr);
+}
+
+TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "reload", 1, 1);
+    TValue module = args.pos[0];
+    if (!module.is<Module>()) {
+        vm.raise(vm.b.TypeError, "reload() argument must be a module");
+    }
+    Module* mod = module.as<Module>();
+    TValue* in  = vm.modules->table.find(vm.str(mod->name));
+    if (in == nullptr || !in->same(module)) {
+        vm.raise(vm.b.ImportError, "module " + mod->name + " not in sys.modules");
+    }
+    TValue* file = mod->globals->table.find(vm.str("__file__"));
+    if (file == nullptr || !file->is<String>()) {
+        return module;  // a native module
+    }
+    std::string   path = file->as<String>()->data;
+    std::ifstream input(path);
+    if (!input) {
+        vm.raise(vm.b.ModuleNotFoundError, "No module named '" + mod->name + "'");
+    }
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    std::string error;
+    Proto*      proto = compile_source(vm, buffer.str(), path, error);
+    if (proto == nullptr) {
+        vm.raise(vm.b.ImportError, "cannot compile module '" + mod->name + "': " + error);
+    }
+    vm.protos.push_back(proto);
+    Closure* cl = vm.new_closure(proto, mod->globals);
+    vm.call(obj(cl), {});
+    return module;
+}
+
+TValue importlib_invalidate_caches(VM& vm, TValue, CallArgs const& args) {
+    count_args(vm, args, "invalidate_caches", 0, 0);
+    return TValue::none();
+}
+
+}  // namespace
+
+// -----------------------------------------------------------------------------
+// VM
+// -----------------------------------------------------------------------------
+
+void VM::init_sys() {
+    auto internal = [&](const char* name, const char* module, std::vector<Class*> bases = {}) {
+        Class* cls      = new_class(name, std::move(bases));
+        cls->is_builtin = true;
+        cls->dict.set(str("__module__"), str(module));
+        return cls;
+    };
+
+    // builtins: the module of the builtins dict
+    builtins_module          = alloc_permanent<Module>();
+    builtins_module->name    = "builtins";
+    builtins_module->globals = builtins;
+
+    b.module->ctor          = module_ctor;
+    b.module->ctor_keywords = "name doc";
+
+    // sys.stdout, sys.stderr
+    b.textio       = internal("TextIOWrapper", "_io");
+    b.textio->ctor = no_instances;
+    def(b.textio, "write", textio_write);
+    def(b.textio, "flush", textio_flush);
+    def(b.textio, "fileno", textio_fileno);
+    def(b.textio, "isatty", textio_isatty);
+    def(b.textio, "writable", textio_writable);
+    def(b.textio, "readable", textio_readable);
+    def(b.textio, "__repr__", textio_repr);
+    for (TValue* stream: {&sys_stdout, &sys_stderr}) {
+        Instance* file = alloc_permanent<Instance>();
+        file->cls      = b.textio;
+        file->attrs().set(str("name"), str(stream == &sys_stdout ? "<stdout>" : "<stderr>"));
+        file->attrs().set(str("mode"), str("w"));
+        file->attrs().set(str("encoding"), str("utf-8"));
+        *stream = obj(file);
+    }
+
+    // types.SimpleNamespace (sys.implementation)
+    b.simplenamespace                = internal("SimpleNamespace", "types");
+    b.simplenamespace->ctor          = namespace_ctor;
+    b.simplenamespace->ctor_keywords = "*";
+    def(b.simplenamespace, "__repr__", namespace_repr);
+    def(b.simplenamespace, "__eq__", namespace_eq);
+
+    // sys.version_info
+    b.version_info       = internal("version_info", "sys", {b.tuple});
+    b.version_info->ctor = no_instances;
+    def_getter(*this, b.version_info, "major", version_major);
+    def_getter(*this, b.version_info, "minor", version_minor);
+    def_getter(*this, b.version_info, "micro", version_micro);
+    def_getter(*this, b.version_info, "releaselevel", version_releaselevel);
+    def_getter(*this, b.version_info, "serial", version_serial);
+    def(b.version_info, "__repr__", version_repr);
+
+    // frame objects: the live attributes
+    def_getter(*this, b.frame, "f_lineno", frame_lineno);
+    def_getter(*this, b.frame, "f_lasti", frame_lasti);
+    def_getter(*this, b.frame, "f_locals", frame_locals_get);
+    def_getter(*this, b.frame, "f_back", frame_back);
+    def(b.frame, "__repr__", frame_repr);
+
+    Module* sys = new_module("sys");
+    permanent.push_back(sys);
+    sys_module = sys;
+    Dict* g    = sys->globals;
+    g->table.set(str("modules"), obj(modules));
+    g->table.set(str("path"), obj(new_list()));
+    g->table.set(str("argv"), obj(new_list()));
+    g->table.set(str("stdout"), sys_stdout);
+    g->table.set(str("stderr"), sys_stderr);
+    g->table.set(str("__stdout__"), sys_stdout);
+    g->table.set(str("__stderr__"), sys_stderr);
+    g->table.set(str("maxsize"), TValue::integer(INT64_MAX));
+    g->table.set(str("maxunicode"), TValue::integer(0x10FFFF));
+    uint16_t probe = 1;
+    g->table.set(str("byteorder"),
+                 str(*reinterpret_cast<uint8_t*>(&probe) == 1 ? "little" : "big"));
+    g->table.set(str("platform"), str("linux"));
+    g->table.set(str("version"), str(VERSION));
+    g->table.set(str("hexversion"), TValue::integer(HEXVERSION));
+    Tuple* version_info    = new_tuple({TValue::integer(MAJOR),
+                                        TValue::integer(MINOR),
+                                        TValue::integer(MICRO),
+                                        str("final"),
+                                        TValue::integer(0)});
+    version_info->subclass = b.version_info;
+    g->table.set(str("version_info"), obj(version_info));
+    Instance* implementation = alloc<Instance>();
+    implementation->cls      = b.simplenamespace;
+    implementation->attrs().set(str("name"), str("lython"));
+    implementation->attrs().set(str("cache_tag"), TValue::none());
+    implementation->attrs().set(str("version"), obj(version_info));
+    implementation->attrs().set(str("hexversion"), TValue::integer(HEXVERSION));
+    g->table.set(str("implementation"), obj(implementation));
+    def(g, "exit", sys_exit);
+    def(g, "exc_info", sys_exc_info);
+    def(g, "exception", sys_exception);
+    def(g, "_getframe", sys_getframe);
+    def(g, "getrecursionlimit", sys_getrecursionlimit);
+    def(g, "setrecursionlimit", sys_setrecursionlimit);
+    def(g, "intern", sys_intern);
+    def(g, "getdefaultencoding", sys_getdefaultencoding);
+    def(g, "getfilesystemencoding", sys_getdefaultencoding);
+
+    modules->table.set(str("sys"), obj(sys));
+    modules->table.set(str("builtins"), obj(builtins_module));
+}
+
+void VM::prepare_sys() {
+    if (sys_ready) {
+        return;
+    }
+    sys_ready       = true;
+    TValue sys_path = sys_attr("path");
+    if (sys_path.is<List>()) {
+        std::vector<TValue>& items = sys_path.as<List>()->items;
+        for (std::string const& dir: path) {
+            items.push_back(str(dir));
+        }
+        if (std::find(path.begin(), path.end(), ".") == path.end()) {
+            items.push_back(str("."));
+        }
+    }
+    TValue sys_argv = sys_attr("argv");
+    if (sys_argv.is<List>()) {
+        std::vector<TValue>& items = sys_argv.as<List>()->items;
+        for (std::string const& arg: argv) {
+            items.push_back(str(arg));
+        }
+        if (argv.empty()) {
+            items.push_back(str(""));
+        }
+    }
+}
+
+TValue VM::sys_attr(const char* name) {
+    if (TValue* v = sys_module->globals->table.find(str(name))) {
+        return *v;
+    }
+    return TValue::undef();
+}
+
+void VM::write_to(TValue file, std::string const& text) {
+    if (file.same(sys_stdout)) {
+        *out << text;
+        return;
+    }
+    if (file.same(sys_stderr)) {
+        *err << text;
+        return;
+    }
+    TValue write = getattr(file, intern("write"));
+    Pin    pin(*this, {write});
+    call(write, {str(text)});
+}
+
+TValue VM::frame_object(std::size_t index) {
+    Frame* frame = frames[index];
+    if (frame->object.is_undef()) {
+        Instance* object = alloc<Instance>();
+        object->cls      = b.frame;
+        frame->object    = obj(object);
+        object->attrs().set(str("f_code"), obj(frame->proto));
+        object->attrs().set(str("f_globals"),
+                            frame->globals != nullptr ? obj(frame->globals) : TValue::none());
+        object->attrs().set(str("f_builtins"), obj(builtins));
+    }
+    return frame->object;
+}
+
+// the frame object of a frame that returns keeps its last values
+void VM::detach_frame_object(Frame* frame) {
+    Instance* object = frame->object.as<Instance>();
+    int       lasti  = 0;
+    int       line   = current_line(frame, lasti);
+    object->attrs().set(str("f_lineno"), line > 0 ? TValue::integer(line) : TValue::none());
+    object->attrs().set(str("f_lasti"), TValue::integer(lasti));
+    object->attrs().set(str("f_locals"), frame_locals(*this, frame));
+    object->attrs().set(str("f_back"),
+                        frames.empty() ? TValue::none() : frame_object(frames.size() - 1));
+}
+
+TValue VM::handled_exception() {
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+        std::vector<TValue> const& handling = (*it)->handling;
+        for (auto h = handling.rbegin(); h != handling.rend(); ++h) {
+            if (!h->is_none() && !h->is_undef()) {
+                return *h;
+            }
+        }
+    }
+    return TValue::none();
+}
+
+void VM::set_module_file(Module* module, std::string const& file) {
+    Dict* g = module->globals;
+    g->table.set(str("__file__"), str(file));
+    g->table.set(str("__cached__"), TValue::none());
+    g->table.set(str("__builtins__"), obj(builtins));
+}
+
+// python's importlib.__import__
+TValue VM::import_builtin(std::string const& name, Dict* globals, TValue fromlist, int level) {
+    if (level < 0) {
+        raise(b.ValueError, "level must be >= 0");
+    }
+    if (level == 0 && name.empty()) {
+        raise(b.ValueError, "Empty module name");
+    }
+    std::string requested = std::string(std::size_t(level), '.') + name;
+    TValue      module    = import(requested, globals);
+    Pin         pin(*this, {module});
+
+    bool has_fromlist = !fromlist.is_none() && truthy(fromlist);
+    if (!has_fromlist) {
+        // `import a.b` binds the top level package a
+        std::size_t dot = name.find('.');
+        if (dot == std::string::npos) {
+            return module;
+        }
+        if (level == 0) {
+            return import(name.substr(0, dot), globals);
+        }
+        std::string resolved = resolve_relative(requested, globals);
+        return import(resolved.substr(0, resolved.size() - (name.size() - dot)), globals);
+    }
+
+    // from package import submodule: the submodules of the fromlist are imported
+    if (module.is<Module>() &&
+        module.as<Module>()->globals->table.find(str("__path__")) != nullptr) {
+        std::string         base  = module.as<Module>()->name;
+        std::vector<TValue> items = to_vector(fromlist);
+        PinVector           pinned(*this, items);
+        for (TValue const& item: items) {
+            if (!item.is<String>()) {
+                raise(b.TypeError,
+                      "Item in " + base + ".__all__ must be str, not " + type_name(item));
+            }
+            std::string const& sub = item.as<String>()->data;
+            if (sub == "*" || hasattr(module, item.as<String>())) {
+                continue;
+            }
+            try {
+                import(base + "." + sub, globals);
+            } catch (ScriptError& e) {
+                if (!isinstance(e.exception, b.ModuleNotFoundError)) {
+                    throw;
+                }
+            }
+        }
+    }
+    return module;
+}
+
+// -----------------------------------------------------------------------------
+// natives
+// -----------------------------------------------------------------------------
+
+TValue module_sys(VM& vm, TValue, CallArgs const&) { return obj(vm.sys_module); }
+
+TValue module_builtins(VM& vm, TValue, CallArgs const&) { return obj(vm.builtins_module); }
+
+TValue module_importlib(VM& vm, TValue, CallArgs const&) {
+    Module* mod = vm.new_module("importlib");
+    Pin     pin(vm, {obj(mod)});
+    Dict*   g = mod->globals;
+    vm.def(g, "import_module", importlib_import_module, "name package");
+    vm.def(g, "reload", importlib_reload);
+    vm.def(g, "invalidate_caches", importlib_invalidate_caches);
+    return obj(mod);
+}
+
+// __import__(name, globals=None, locals=None, fromlist=(), level=0)
+TValue fn_import(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos > 5) {
+        vm.raise(vm.b.TypeError,
+                 "__import__() takes at most 5 arguments (" + std::to_string(args.npos) +
+                     " given)");
+    }
+    auto arg = [&](int i, const char* key, TValue def) {
+        if (i < args.npos) {
+            return args.pos[i];
+        }
+        if (TValue const* v = args.keyword(key)) {
+            return *v;
+        }
+        return def;
+    };
+    TValue name = args.npos > 0 ? args.pos[0] : TValue::undef();
+    if (TValue const* v = args.keyword("name")) {
+        name = *v;
+    }
+    if (name.is_undef()) {
+        vm.raise(vm.b.TypeError, "__import__() missing required argument 'name' (pos 1)");
+    }
+    if (!name.is<String>()) {
+        vm.raise(vm.b.TypeError, "module name must be a string");
+    }
+    TValue  globals  = arg(1, "globals", TValue::none());
+    TValue  fromlist = arg(3, "fromlist", TValue::none());
+    TValue  level    = arg(4, "level", TValue::integer(0));
+    Dict*   g        = globals.is<Dict>() ? globals.as<Dict>() : nullptr;
+    int64_t lvl      = index_arg(vm, level);
+    if (lvl > 0 && g == nullptr) {
+        vm.raise(vm.b.KeyError, "'__name__' not in globals");
+    }
+    return vm.import_builtin(name.as<String>()->data, g, fromlist, int(lvl));
+}
+
+}  // namespace rvm
+}  // namespace lython

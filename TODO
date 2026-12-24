@@ -18,6 +18,11 @@ Lexer / Parser
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
       errors; a yield / await / := nested in the value of a type alias or in a bound is not
       rejected (only at its top)
+* [ ] Parser_Pipeline_Inputs (parser_test) depends on the order of the inputs: a program starting
+      `# header\nimport sys\n\n# comment\nm = ...` is printed with the comment on its own line,
+      but reprinting that output attaches the comment to the import (`import sys  # comment`) in
+      the full run only (the program alone passes): some parser / printer state leaks between
+      parses
 
 
 Sema
@@ -138,10 +143,18 @@ Register VM (src/rvm)
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
       `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
-      `print(file=)` is accepted but ignored; frozenset methods are named `set.` in the errors
+      frozenset methods are named `set.` in the errors
       and their reprs (`<method 'copy' of 'set' objects>`)
-* [ ] Imports: the only native modules are `math` and a minimal `types` (GenericAlias,
-      UnionType, NoneType); no importlib / sys.modules / __import__
+* [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (GenericAlias,
+      UnionType, NoneType, SimpleNamespace) and a minimal `importlib` (import_module, reload,
+      invalidate_caches); the import statement does not call `builtins.__import__` (replacing it
+      has no effect), there are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
+      modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
+      is a SourceFileLoader), `__cached__` is None; ImportError has no `name` / `path`
+* [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,
+      sys.displayhook / excepthook, sys.float_info / int_info; sys.stdout / sys.stderr only have
+      write, flush, fileno, isatty, writable, readable (no buffer, no reconfigure); the site builtins
+      `exit()` / `quit()` / `help()` / `copyright` are missing
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
@@ -162,8 +175,7 @@ Register VM (src/rvm)
       them: the line is reported in the enclosing function); locals() in a comprehension
       lacks the variables of the enclosing function
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
-      does, and evaluates `n` / `d`, `k` without a value); the `__main__` globals lack
-      `__annotations__` (and `__builtins__`, `__file__`, `__spec__`, ...); annotations are compiled
+      does, and evaluates `n` / `d`, `k` without a value); annotations are compiled
       as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
       annotation is a compile error
 * [ ] Type parameters (`type X[T] = v`, `def f[T]()`, `class C[T]`): their annotation scope is
@@ -184,8 +196,7 @@ Register VM (src/rvm)
       other dunders the alias defines) is the alias' method (python forwards it to the origin:
       list's); `__mro_entries__` is called after the class body ran (python: before)
 * [ ] Imports: the submodules of a package are searched in every directory of the import path
-      (python only searches the package's `__path__`, extending it has no effect here); a module
-      has no `__file__` (a namespace package has `__file__ = None`), `__spec__`, `__loader__`
+      (python only searches the package's `__path__`, extending it has no effect here)
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
@@ -204,5 +215,9 @@ Register VM (src/rvm)
       (StopIteration.value, AttributeError.name / obj, ...) are plain attributes in `__dict__`
       (python: member descriptors); `tb_frame` is a minimal frame object (a plain instance with
       f_code, f_lineno, f_globals and f_lasti in its `__dict__`, no f_back / f_locals, its
-      f_lineno is the line of the traceback entry), there is no sys._getframe / sys.exc_info, code
-      objects only have co_name, co_qualname and co_filename
+      f_lineno is the line of the traceback entry), it is not the frame object sys._getframe returns
+      for that frame; the frame objects of sys._getframe keep f_code / f_globals / f_builtins in their
+      `__dict__`, f_locals is a snapshot (writes are not seen by the function), a suspended
+      generator's frame reports the values of when it last returned (python: its current line,
+      f_back None), there is no f_trace / clear(); code objects only have co_name, co_qualname
+      and co_filename

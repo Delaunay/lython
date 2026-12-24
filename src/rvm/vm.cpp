@@ -63,6 +63,7 @@ OpMode opcode_mode(OpCode op) {
 VM::VM() {
     ActiveVM active(this);
     out = &std::cout;
+    err = &std::cerr;
 
 #define X(name) names.name = intern(#name);
     RVM_NAMES(X)
@@ -71,6 +72,7 @@ VM::VM() {
     builtins = new_dict();
     modules  = new_dict();
     init_builtins();
+    init_sys();
 
     if (char const* stress = std::getenv("LYTHON_GC_STRESS")) {
         set_gc_stress(std::strtoull(stress, nullptr, 10));
@@ -472,6 +474,7 @@ void VM::free_frame(Frame* frame) {
         frame->closure = nullptr;
         frame->regs.clear();
         frame->handling.clear();
+        frame->object = TValue::undef();
         frame_pool.push_back(frame);
     } else {
         delete frame;
@@ -491,6 +494,9 @@ void VM::push_frame(Frame* frame) {
 void VM::pop_frame() {
     Frame* frame = frames.back();
     frames.pop_back();
+    if (!frame->object.is_undef()) {
+        detach_frame_object(frame);
+    }
     close_upvals(frame, 0);
     if (frame->generator == nullptr) {
         free_frame(frame);
@@ -1955,6 +1961,7 @@ RunResult VM::run_module(Proto* proto, Module* module) {
 
     protos.push_back(proto);
     modules->table.set(str(module->name), TValue::object(module));
+    prepare_sys();
 
     Closure* cl = new_closure(proto, module->globals);
     Frame*   frame = new_frame(cl);
@@ -1967,7 +1974,25 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     } catch (ScriptError& err) {
         result.ok = false;
 
-        result.error    = format_uncaught(err.exception);
+        if (isinstance(err.exception, b.SystemExit)) {
+            // python's handle_system_exit: no traceback, the code is the exit status
+            result.exited = true;
+            TValue code   = TValue::none();
+            try {
+                NoGC guard(*this);
+                code = getattr(err.exception, intern("code"));
+                if (code.is_integral()) {
+                    result.exit_code = int(code.as_int());
+                } else if (!code.is_none()) {
+                    result.error     = to_str(code) + "\n";
+                    result.exit_code = 1;
+                }
+            } catch (ScriptError&) {
+                result.exit_code = 1;
+            }
+        } else {
+            result.error = format_uncaught(err.exception);
+        }
         traceback       = TValue::none();
         traceback_frame = nullptr;
         last_exception  = TValue::undef();
@@ -2087,8 +2112,23 @@ RunResult VM::run_source(std::string const& code, std::string const& filename) {
         return result;
     }
 
+    if (argv.empty()) {
+        argv.push_back(filename == "<string>" ? "" : filename);
+    }
+
+    // the globals of python's __main__ (__loader__ is None, python's is a SourceFileLoader)
     Module* module = new_module("__main__");
     pins.push_back(TValue::object(module));
+    Dict* g = module->globals;
+    g->table.set(TValue::object(names.__package__), TValue::none());
+    g->table.set(str("__loader__"), TValue::none());
+    g->table.set(str("__spec__"), TValue::none());
+    g->table.set(str("__annotations__"), TValue::object(new_dict()));
+    g->table.set(str("__builtins__"), TValue::object(builtins_module));
+    if (filename != "<string>") {
+        g->table.set(str("__file__"), str(filename));
+    }
+    g->table.set(str("__cached__"), TValue::none());
     RunResult result = run_module(proto, module);
     pins.pop_back();
     return result;
@@ -2168,6 +2208,9 @@ TValue VM::import(std::string const& requested, Dict* globals) {
     std::string name = !requested.empty() && requested[0] == '.' ? resolve_relative(requested, globals)
                                                                  : requested;
     if (TValue* mod = modules->table.find(str(name))) {
+        if (mod->is_none()) {
+            raise(b.ModuleNotFoundError, "import of " + name + " halted; None in sys.modules");
+        }
         return *mod;
     }
 
@@ -2203,9 +2246,21 @@ TValue VM::import(std::string const& requested, Dict* globals) {
     std::string relative = name;
     std::replace(relative.begin(), relative.end(), '.', '/');
 
+    // sys.path, the str items (python ignores the others too)
+    std::vector<std::string> search;
+    TValue                   sys_path = sys_attr("path");
+    if (sys_path.is<List>()) {
+        for (TValue const& dir: sys_path.as<List>()->items) {
+            if (dir.is<String>()) {
+                std::string const& text = dir.as<String>()->data;
+                search.push_back(text.empty() ? "." : text);  // '' is the current directory
+            }
+        }
+    } else {
+        raise(b.ImportError, "sys.path must be a list of directory names");
+    }
+
     std::vector<std::string> candidates;
-    std::vector<std::string> search = path;
-    search.push_back(".");
     for (std::string const& dir: search) {
         candidates.push_back(dir + "/" + relative + ".py");
         candidates.push_back(dir + "/" + relative + ".ly");
@@ -2237,6 +2292,7 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         if (is_package) {
             module->globals->table.set(str("__path__"), TValue::object(new_list({str(dirname(candidate))})));
         }
+        set_module_file(module, candidate);
 
         // run the module body
         protos.push_back(proto);
@@ -2320,6 +2376,7 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
     mark_object(frame->globals, gray);
     mark_value(frame->ctor_self, gray);
     mark_value(frame->pending_throw, gray);
+    mark_value(frame->object, gray);
     for (TValue const& v: frame->handling) {
         mark_value(v, gray);
     }

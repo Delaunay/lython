@@ -47,5 +47,14 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentH
 // "{} {name}".format(*args, **kwargs)
 std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first);
 
+// locals() of a frame (frame.f_locals), a new dict when frame is null
+TValue frame_locals(VM& vm, Frame* frame);
+
+// sys.cpp: the native modules sys, builtins, importlib and builtins.__import__
+TValue module_sys(VM& vm, TValue, CallArgs const& args);
+TValue module_builtins(VM& vm, TValue, CallArgs const& args);
+TValue module_importlib(VM& vm, TValue, CallArgs const& args);
+TValue fn_import(VM& vm, TValue, CallArgs const& args);
+
 }  // namespace rvm
 }  // namespace lython

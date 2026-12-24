@@ -1,0 +1,32 @@
+importpkg visible-4-42visible
+importpkg.sub.deep visible-4-42visible
+importpkg importpkg.sub False
+4.0 True
+ValueError Empty module name
+TypeError module name must be a string
+ValueError level must be >= 0
+importpkg.sub.deep
+importpkg.helpers
+importpkg.base
+the 'package' argument is required to perform a relative import for '.x'
+No module named 'no_such_module_here'
+True True
+<class 'dict'> True
+True
+<module 'sys' (built-in)> <module 'builtins' (built-in)> <module 'math' (built-in)>
+True True
+<module 'fake'> None doc
+True 42
+42
+not a module
+No module named 'fake'
+import of fake halted; None in sys.modules
+False True 8
+True 6
+reload() argument must be a module
+No module named 'nspkg'
+nspkg None
+importing nspkg.mod nspkg
+nspkg.mod
+True True builtins
+from builtins

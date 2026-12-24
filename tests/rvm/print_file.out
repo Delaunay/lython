@@ -1,0 +1,12 @@
+['a', ' ', '1', ' ', '[2]', '\n']
+['x', '--', 'y', '!\n', '<flush>']
+['\n']
+none
+stdout
+['captured', ' ', '42', '\n']
+back
+'int' object has no attribute 'write'
+sep must be None or a string, not int
+end must be None or a string, not list
+'NoFlush' object has no attribute 'flush'
+['<str>', 'loud', ' ', '<str>', 'loud', '\n']

@@ -427,6 +427,8 @@ struct Frame {
     TValue               pending_throw = TValue::undef();  // generator.throw(): raised on resume
     // locals() of a function: the same dict, updated by every call (python's f_locals)
     struct Dict*         locals = nullptr;
+    // the frame object of sys._getframe (made when first asked for, undef until then)
+    TValue               object = TValue::undef();
 };
 
 struct Generator: public GCObject {
