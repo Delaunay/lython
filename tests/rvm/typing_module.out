@@ -1,0 +1,98 @@
+False
+typing.Any typing.Optional[int] typing.Union[int, str] typing.Optional[int] <class 'int'> typing.Union[int, str]
+typing.List[int] typing.Dict[str, int] typing.Tuple[int, ...] typing.Tuple[()] typing.Set[int] typing.FrozenSet[str] typing.Type[int]
+typing.Callable[[int, str], bool] typing.Callable[..., int] typing.Callable[[], NoneType]
+typing.Iterable[int] typing.Iterator[str] typing.Generator[int, NoneType, NoneType] typing.Sequence[int] typing.Mapping[str, int]
+typing.List typing.Dict typing.Callable typing.Tuple typing.Optional typing.Union typing.Literal typing.ClassVar typing.Final
+typing.Literal[1, 'a', True] typing.ClassVar[int] typing.Final[int] typing.Annotated[int, 'meta', 3]
+typing.List[typing.List[int]] typing.Optional[typing.List[int]] typing.Dict[str, typing.Optional[int]] typing.Optional[typing.List[int]]
+typing.Never typing.NoReturn typing.Self typing.LiteralString typing.TypeAlias ~AnyStr <class 'str'>
+typing.DefaultDict[str, int] typing.Deque[int] typing.Counter[str] typing.OrderedDict[str, int] typing.ChainMap[str, int]
+typing.Awaitable[int] typing.Coroutine[typing.Any, typing.Any, int] typing.AsyncIterator[int] typing.Hashable typing.Sized
+typing.IO[str] <class 'typing.TextIO'> <class 'typing.BinaryIO'>
+typing.List[int] <class 'list'> (<class 'int'>,)
+typing.Dict[str, int] <class 'dict'> (<class 'str'>, <class 'int'>)
+typing.Optional[int] typing.Union (<class 'int'>, <class 'NoneType'>)
+typing.Union[int, str] typing.Union (<class 'int'>, <class 'str'>)
+typing.Callable[[int], str] <class 'collections.abc.Callable'> ([<class 'int'>], <class 'str'>)
+typing.Callable[..., str] <class 'collections.abc.Callable'> (Ellipsis, <class 'str'>)
+typing.Literal[1, 2] typing.Literal (1, 2)
+typing.Annotated[int, 'x'] <class 'typing.Annotated'> (<class 'int'>, 'x')
+typing.Tuple[int, ...] <class 'tuple'> (<class 'int'>, Ellipsis)
+typing.ClassVar[int] typing.ClassVar (<class 'int'>,)
+list[int] <class 'list'> (<class 'int'>,)
+int | str <class 'types.UnionType'> (<class 'int'>, <class 'str'>)
+<class 'int'> None ()
+<class 'typing.Generic'> <class 'typing.Generic'> ()
+typing.Final[int] typing.Final (<class 'int'>,)
+typing.Type[int] <class 'type'> (<class 'int'>,)
+True True True
+False True True
+True False
+2
+True True True True
+True True True True
+TypeError Subscripted generics cannot be used with class and instance checks
+~T ~K ~V +T_co -T_contra <class 'typing.TypeVar'> T <class 'str'> (<class 'int'>, <class 'str'>)
+False True True None ()
+typing.List[~T] typing.Dict[~K, ~V] typing.List[int] typing.Dict[str, int] typing.Optional[~T] typing.Optional[int]
+(~T,) (~K, ~V) (~T, ~K)
+typing.Optional[~T] typing.Union[str, int]
+~P Ts P.args P.kwargs typing.Callable[~P, int] typing.Callable[typing.Concatenate[int, ~P], int]
+<class '__main__.Box'> __main__.Box[int] (~T,) (typing.Generic[~T],) (<class '__main__.Box'>, <class 'typing.Generic'>, <class 'object'>)
+3 __main__.Box[int] <class '__main__.Box'> <class '__main__.Box'> (<class 'int'>,)
+<class '__main__.Box'> (<class 'int'>,) True
+__main__.Pair[str, int] __main__.Pair[str, ~V] __main__.Pair[str, int] (~K, ~V)
+TypeError Too few arguments for <class '__main__.Pair'>; actual 1, expected 2
+(__main__.Box[int],) (<class '__main__.IntBox'>, <class '__main__.Box'>, <class 'typing.Generic'>, <class 'object'>) () 1
+(<class '__main__.MyList'>, <class 'list'>, <class 'typing.Generic'>, <class 'object'>) (~T,) __main__.MyList[int] [1, 2]
+(~K, ~V) {'a': 1} 2 True
+(~T,) __main__.Both[str]
+TypeError Parameters to Generic[...] must all be type variables or parameter specification variables.
+True False True
+TypeError Instance and class checks can only be used with @runtime_checkable protocols
+(~T,) __main__.GenProto[int]
+True False True True
+(<class '__main__.Closable'>, <class 'typing.Protocol'>, <class 'typing.Generic'>, <class 'object'>) True
+TypeError Protocols cannot be instantiated
+Point(x=3, y=4) 25 Point(x=1, y=0) ('x', 'y') {'y': 0} {'x': <class 'int'>, 'y': <class 'int'>} {'x': 3, 'y': 4}
+True Point(x=5, y=4) Point(x=7, y=8) Point
+Emp(name='a', id=1) {'name': <class 'str'>, 'id': <class 'int'>}
+GenNT(value=1) __main__.GenNT[int]
+{'name': 'Blade Runner', 'year': 1982} <class 'dict'> ['name', 'year'] ['name', 'year'] frozenset({'rating'})
+True False True False ['name', 'rating', 'year']
+{'a': 1, 'b': 'x'} True
+['a'] ['b', 'c']
+TypeError TypedDict does not support instance and class checks
+x [1] 3
+1 a 2
+NotImplementedError You should not call an overloaded function. A series of @overload-decorated functions outside a stub module should always be followed by an implementation that is not @overload-ed.
+True True
+__main__.UserId 5 <class 'int'> <class 'int'> UserId
+1
+AssertionError Expected code to be unreachable, but got: 1
+3
+True
+True
+{'a': <class 'int'>, 'b': <class 'str'>, 'c': typing.Optional[typing.List[int]], 'd': typing.ClassVar[int]}
+{'x': <class 'int'>, 'y': typing.List[str], 'return': typing.Dict[str, int]}
+{'a': <class 'int'>, 'b': typing.Optional[int], 'return': <class 'NoneType'>} {'a': typing.Annotated[int, 'm'], 'b': typing.Optional[int], 'return': <class 'NoneType'>}
+{'x': <class 'int'>, 'y': <class 'str'>}
+typing.Annotated[typing.List[int], 'doc'] ('doc',) typing.List[int] <class 'typing.Annotated'> (typing.List[int], 'doc')
+typing.Annotated[int, 1, 2]
+ForwardRef('int') True typing.List[ForwardRef('int')]
+{'return': typing.Self}
+TypeError typing.Optional requires a single type. Got (<class 'int'>, <class 'str'>).
+TypeError Cannot take a Union of no types.
+TypeError typing.ClassVar accepts only single type. Got (<class 'int'>, <class 'str'>).
+TypeError Parameters to Generic[...] must all be unique
+subclass of Any (<class '__main__.Bad'>, typing.Any, <class 'object'>)
+TypeError Cannot instantiate typing.Union
+typing True True
+(<class '__main__.Sub'>, <class '__main__.Base2'>, <class 'object'>) Base2
+(<class '__main__.Other'>, <class '__main__.Base2'>) (<class '__main__.SubSub'>, <class '__main__.Sub'>, <class '__main__.Other'>, <class '__main__.Base2'>, <class 'object'>)
+TypeError can only assign non-empty tuple to Sub.__bases__, not ()
+TypeError can only assign tuple to Sub.__bases__, not list
+TypeError Sub.__bases__ must be tuple of classes, not 'int'
+TypeError a __bases__ item causes an inheritance cycle
+(<class '__main__.Base2'>,) True

@@ -399,12 +399,12 @@ bool VM::isinstance_any(TValue v, TValue classinfo) {
         if (cls == b.genericalias) {
             raise(b.TypeError, "isinstance() argument 2 cannot be a parameterized generic");
         }
-        if (cls == b.typing_genericalias) {
-            raise(b.TypeError, "Subscripted generics cannot be used with class and instance checks");
-        }
-        // typing.Union.__instancecheck__ is issubclass(type(v), union)
-        if (cls == b.typing_union) {
-            return issubclass_any(class_of(v), classinfo);
+        // the __instancecheck__ of the class of classinfo (the typing objects: typing.List,
+        // typing.Union[int, str], ...)
+        TValue hook;
+        if (special(classinfo, names.__instancecheck__, hook)) {
+            Pin pin(*this, {hook});
+            return truthy(call(hook, {v}));
         }
     }
     raise(b.TypeError, "isinstance() arg 2 must be a type, a tuple of types, or a union");
@@ -421,8 +421,7 @@ bool VM::issubclass_any(Class* cls, TValue classinfo) {
         }
         return issubclass(cls, base);
     }
-    bool is_union = classinfo.is<Instance>() && (classinfo.as<Instance>()->cls == b.uniontype ||
-                                                 classinfo.as<Instance>()->cls == b.typing_union);
+    bool is_union = classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.uniontype;
     if (classinfo.is<Tuple>() || is_union) {
         TValue items = classinfo;
         if (is_union) {
@@ -438,8 +437,10 @@ bool VM::issubclass_any(Class* cls, TValue classinfo) {
     if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.genericalias) {
         raise(b.TypeError, "issubclass() argument 2 cannot be a parameterized generic");
     }
-    if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.typing_genericalias) {
-        raise(b.TypeError, "Subscripted generics cannot be used with class and instance checks");
+    TValue hook;
+    if (special(classinfo, names.__subclasscheck__, hook)) {
+        Pin pin(*this, {hook});
+        return truthy(call(hook, {TValue::object(cls)}));
     }
     raise(b.TypeError, "issubclass() arg 2 must be a class, a tuple of classes, or a union");
 }
@@ -2826,6 +2827,59 @@ void VM::update_hooks(Class* cls) {
     }
 }
 
+// cls.__bases__ = (A, B): the mro of the class and of its subclasses is computed again
+void VM::set_bases(Class* cls, TValue value) {
+    std::string const& name = cls->name;
+    if (!value.is<Tuple>()) {
+        raise(b.TypeError, "can only assign tuple to " + name + ".__bases__, not " + type_name(value));
+    }
+    std::vector<TValue> const& items = value.as<Tuple>()->items;
+    if (items.empty()) {
+        raise(b.TypeError, "can only assign non-empty tuple to " + name + ".__bases__, not ()");
+    }
+    std::vector<Class*> bases;
+    for (TValue const& item: items) {
+        if (!item.is<Class>()) {
+            raise(b.TypeError, name + ".__bases__ must be tuple of classes, not '" + type_name(item) + "'");
+        }
+        Class* base = item.as<Class>();
+        if (base == cls || issubclass(base, cls)) {
+            raise(b.TypeError, "a __bases__ item causes an inheritance cycle");
+        }
+        bases.push_back(base);
+    }
+    std::vector<Class*> saved_bases = cls->bases;
+    std::vector<Class*> saved_mro   = cls->mro;
+    cls->bases = bases;
+    try {
+        build_mro(cls);
+    } catch (ScriptError&) {
+        cls->bases = saved_bases;
+        cls->mro   = saved_mro;
+        throw;
+    }
+    // the subclasses, the shallower first (their mro holds the classes before them)
+    std::vector<Class*> affected;
+    for (GCObject* o = gc_objects; o != nullptr; o = o->gcnext) {
+        if (o->kind != ObjType::Class || static_cast<Class*>(o) == cls) {
+            continue;
+        }
+        Class* sub = static_cast<Class*>(o);
+        if (std::find(sub->mro.begin(), sub->mro.end(), cls) != sub->mro.end()) {
+            affected.push_back(sub);
+        }
+    }
+    std::stable_sort(affected.begin(), affected.end(),
+                     [](Class* a, Class* b) { return a->mro.size() < b->mro.size(); });
+    for (Class* sub: affected) {
+        build_mro(sub);
+    }
+    update_hooks(cls);
+    for (Class* sub: affected) {
+        update_hooks(sub);
+    }
+}
+
 void VM::class_hook_assigned(String* name) {
     std::string const& n = name->data;
     if (n != "__getattribute__" && n != "__setattr__" && n != "__delattr__") {
@@ -2887,7 +2941,7 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
         case ObjType::Instance: {
             Instance* inst = obj.as<Instance>();
             // list[int].x is list.x (but for the attributes of the alias)
-            if (inst->cls == b.genericalias || inst->cls == b.typing_genericalias) {
+            if (inst->cls == b.genericalias) {
                 static const char* const own[] = {"__origin__", "__args__", "__parameters__", "__unpacked__",
                                                   "__typing_unpacked_tuple_args__", "__mro_entries__",
                                                   "__reduce_ex__", "__reduce__", "__copy__", "__deepcopy__"};
@@ -3744,7 +3798,7 @@ void VM::generic_setattr(TValue obj, String* name, TValue value) {
             }
             // the typing objects have no instance dict
             Class* cls = inst->cls;
-            if (cls == b.genericalias || cls == b.typing_genericalias || cls == b.uniontype || cls == b.typealias) {
+            if (cls == b.genericalias || cls == b.uniontype || cls == b.typealias) {
                 raise(b.AttributeError, "'" + class_path(*this, cls) + "' object has no attribute '" + name->data + "'");
             }
             inst->attrs().set(TValue::object(name), value);
@@ -3779,6 +3833,10 @@ void VM::generic_setattr(TValue obj, String* name, TValue value) {
             }
             if (name->data == "__abstractmethods__") {
                 obj.as<Class>()->is_abstract = truthy(value);
+            }
+            if (name->data == "__bases__") {
+                set_bases(obj.as<Class>(), value);
+                return;
             }
             if (name == names.__name__ || name->data == "__qualname__") {
                 Class* cls = obj.as<Class>();

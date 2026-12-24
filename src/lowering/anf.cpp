@@ -2325,9 +2325,17 @@ StmtRet ANF::classdef(ClassDef_t* n, int depth) {
         return generic_definition(n, depth);
     }
 
+    // the decorators, then the bases and the keywords (python's order of evaluation): any
+    // expression (class C(A if x else B))
     Array<ExprNode*> exprs;
     for (Decorator& deco: n->decorator_list) {
         exprs.push_back(deco.expr);
+    }
+    for (ExprNode* base: n->bases) {
+        exprs.push_back(base);
+    }
+    for (Keyword const& kw: n->keywords) {
+        exprs.push_back(kw.value);
     }
     Array<ExprNode*> ops = operands(exprs, depth);
 
@@ -2343,13 +2351,13 @@ StmtRet ANF::classdef(ClassDef_t* n, int depth) {
                                          n->decorator_list[i].comment);
     }
 
-    // bases are type level expressions, keep them as is
+    std::size_t next = n->decorator_list.size();
     for (ExprNode* base: n->bases) {
-        cls->bases.push_back(raw_copy(base));
+        cls->bases.push_back(located(ops[int(next++)], base));
     }
     for (Keyword const& kw: n->keywords) {
         Keyword lowered = kw;
-        lowered.value   = raw_copy(kw.value);
+        lowered.value   = located(ops[int(next++)], kw.value);
         cls->keywords.push_back(lowered);
     }
 

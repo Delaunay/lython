@@ -175,6 +175,7 @@ SET(ADD_SOURCE
     rvm/frozen_operator.cpp
     rvm/frozen_itertools.cpp
     rvm/frozen_json.cpp
+    rvm/frozen_typing.cpp
     rvm/bytes.cpp
     rvm/portable.cpp
     rvm/threads.cpp

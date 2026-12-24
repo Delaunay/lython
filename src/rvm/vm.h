@@ -182,8 +182,8 @@ struct Names {
     X(paramspec)            \
     X(genericalias)         \
     X(uniontype)            \
-    X(typing_union)         \
-    X(typing_genericalias)  \
+    X(paramspecargs)        \
+    X(paramspeckwargs)      \
     X(generic)              \
     X(slice)                \
     X(module)               \
@@ -698,6 +698,7 @@ struct VM {
     Frame* prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& done);
 
     void   build_mro(Class* cls);
+    void   set_bases(Class* cls, TValue bases);
     TValue bind(TValue attr, TValue self, Class* cls);
 
     // the traceback entry of a frame, prepended to `next`

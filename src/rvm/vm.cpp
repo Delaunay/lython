@@ -2312,7 +2312,11 @@ VM::Status VM::run(std::size_t base) {
                     bool                changed = false;
                     for (TValue const& base: bases.as<Tuple>()->items) {
                         TValue entries;
-                        if (!base.is<Class>() && base.is<Instance>() && special(base, names.__mro_entries__, entries)) {
+                        // a function too (typing.NamedTuple, typing.TypedDict): python looks the
+                        // attribute up on the base itself
+                        bool has_entries = base.is<Instance>() ? special(base, names.__mro_entries__, entries)
+                                           : base.is<Closure>() && try_getattr(base, names.__mro_entries__, entries);
+                        if (has_entries) {
                             entries = call(entries, {bases});
                             if (!entries.is<Tuple>()) {
                                 raise(b.TypeError, "__mro_entries__ must return a tuple");

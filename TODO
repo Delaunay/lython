@@ -257,9 +257,7 @@ Register VM (src/rvm)
       - `heapq`, `bisect`, `keyword`: CPython's pure python modules
       - `dataclasses`: __init__ is generated with exec like python, the other generated methods
         (__repr__, __eq__, order, __hash__, frozen __setattr__) are closures over the fields
-        (python execs them too: same behavior, other __code__); ClassVar fields are only
-        recognized by their annotation (`ClassVar[...]` strings, typing.ClassVar), there is no
-        typing module
+        (python execs them too: same behavior, other __code__)
       - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,
         the same sequences as python for the same seeds)
       - `string`: CPython's module without re: Template only knows its default placeholders
@@ -276,10 +274,19 @@ Register VM (src/rvm)
         the bytes of loads() in utf-16 / utf-32 are a LookupError (no such codecs); no json.tool;
         the natives are not GC safe (nothing is collected during a loads / dumps, the hooks
         included)
+      - `typing`: CPython's module (without docstrings) on the builtin `_typing` (TypeVar,
+        ParamSpec, TypeVarTuple, ParamSpecArgs / Kwargs, TypeAliasType, Generic: the classes of
+        the VM, which call back into typing like CPython's C code); ContextManager /
+        AsyncContextManager wrap local copies of contextlib's ABCs (there is no contextlib),
+        Protocol's isinstance uses a small getattr_static (no inspect), nothing warns (no
+        warnings module: ByteString, TypedDict keywords), no pickling (copyreg), Pattern / Match
+        only exist when the re module does, no typing.io / typing.re; `from __future__ import
+        annotations` is a ModuleNotFoundError (no __future__ module, no PEP 563 string
+        annotations); `TypeVar(name=...)` (the name as a keyword) is not accepted
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules: re,
-      os, typing, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
+      os, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
@@ -333,16 +340,11 @@ Register VM (src/rvm)
       scopes do): the value of a type alias, the bounds, the bases and annotations of a generic
       method or nested class can not use them; sema binds the name of an alias but does not check
       the value, binds the type parameters as plain types (they stay bound after a generic class);
-      `class X(typing.Generic)` is accepted (python: Cannot inherit from plain Generic);
-      `class C[*Ts]` has the base `typing.Generic[Ts]` (python: `typing.Generic[*Ts]`), the
-      arguments of a ParamSpec (`C[[int, str]]`) are not checked; ParamSpec has no `args` /
-      `kwargs`; setting an attribute of `C[int]` is an AttributeError (python sets it on C);
       the printed lowered code shows `def f` where the function is stored in a temporary
       (FunctionDef::store_as)
-* [ ] Generic aliases and unions: a union with a type parameter (`T | None`) is a
-      typing.Union without `__origin__` (there is no typing module, no `typing.Union[...]`,
-      `Optional`), a str in it is kept as is (python: ForwardRef); the substitution
-      (`dict[T, U][int, str]`) treats TypeVarTuple and ParamSpec as plain type parameters,
+* [ ] Generic aliases (types.GenericAlias): the substitution (`dict[T, U][int, str]`) does
+      not call the `__typing_subst__` of the type parameters (`list[T][None]` is `list[None]`,
+      python: `list[NoneType]`), treats TypeVarTuple and ParamSpec as plain type parameters,
       there is no unpacking (`*tuple[int]`, `__unpacked__`); `list[int].__getitem__` (and the
       other dunders the alias defines) is the alias' method (python forwards it to the origin:
       list's)
