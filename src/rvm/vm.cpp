@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <sstream>
@@ -69,6 +70,10 @@ VM::VM() {
     builtins = new_dict();
     modules  = new_dict();
     init_builtins();
+
+    if (char const* stress = std::getenv("LYTHON_GC_STRESS")) {
+        set_gc_stress(std::strtoull(stress, nullptr, 10));
+    }
 }
 
 VM::~VM() {
@@ -1968,6 +1973,8 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
     mark_object(frame->ns, gray);
     mark_object(frame->globals, gray);
     mark_value(frame->ctor_self, gray);
+    mark_value(frame->pending_throw, gray);
+    mark_object(frame->generator, gray);
     for (UpVal* uv = frame->open_upvals; uv != nullptr; uv = uv->next_open) {
         mark_object(uv, gray);
     }
@@ -2125,12 +2132,13 @@ void VM::collect() {
     RVM_NAMES(X)
 #undef X
 
-    for (Class* cls: {b.object,      b.type,      b.none,       b.boolean,     b.integer,   b.floating,
-                      b.str,         b.list,      b.tuple,      b.dict,        b.set,       b.function,
-                      b.native,      b.method,    b.generator,  b.iterator,    b.range,     b.slice,
-                      b.module,      b.property,  b.staticmethod, b.classmethod, b.super,   b.code,
-                      b.cell,        b.typealias, b.typevar,  b.typevartuple, b.paramspec}) {
-        mark_object(cls, gray);
+#define X(name) mark_object(b.name, gray);
+    RVM_BUILTIN_TYPES(X)
+    RVM_BUILTIN_EXCEPTIONS(X)
+#undef X
+
+    for (GCObject* obj: permanent) {
+        mark_object(obj, gray);
     }
 
     // Propagate
@@ -2183,7 +2191,7 @@ void VM::collect() {
     }
 
     gc_count     = alive;
-    gc_threshold = std::max<std::size_t>(1 << 16, alive * 2);
+    gc_threshold = gc_stress > 0 ? alive + gc_stress : std::max<std::size_t>(1 << 16, alive * 2);
     gc_requested = false;
     stats.collections += 1;
 }

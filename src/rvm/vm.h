@@ -25,6 +25,7 @@
 #include "rvm/opcodes.h"
 #include "rvm/value.h"
 
+#include <algorithm>
 #include <initializer_list>
 #include <iosfwd>
 #include <string>
@@ -95,71 +96,80 @@ struct Names {
 #undef X
 };
 
-struct Builtins {
-    // builtin types
-    Class* object      = nullptr;
-    Class* type        = nullptr;
-    Class* none        = nullptr;
-    Class* boolean     = nullptr;
-    Class* integer     = nullptr;
-    Class* floating    = nullptr;
-    Class* str         = nullptr;
-    Class* list        = nullptr;
-    Class* tuple       = nullptr;
-    Class* dict        = nullptr;
-    Class* set         = nullptr;
-    Class* frozenset   = nullptr;
-    Class* function    = nullptr;
-    Class* native      = nullptr;
-    Class* method      = nullptr;
-    Class* generator   = nullptr;
-    Class* iterator    = nullptr;
-    Class* range       = nullptr;
-    Class* dict_keys   = nullptr;
-    Class* dict_values = nullptr;
-    Class* dict_items  = nullptr;
-    Class* mappingproxy = nullptr;
-    Class* typealias    = nullptr;  // typing.TypeAliasType
-    Class* typevar      = nullptr;
-    Class* typevartuple = nullptr;
-    Class* paramspec    = nullptr;
-    Class* slice       = nullptr;
-    Class* module      = nullptr;
-    Class* property    = nullptr;
-    Class* staticmethod = nullptr;
-    Class* classmethod = nullptr;
-    Class* super       = nullptr;
-    Class* code        = nullptr;
-    Class* cell        = nullptr;
-    Class* complex     = nullptr;
-    Class* bytes       = nullptr;
-    Class* ellipsis    = nullptr;
+// The builtin classes, held by the VM in C++ fields. collect() marks every class of these
+// lists: a builtin class must be declared here (never in a plain field) so that it can not be
+// freed when nothing else references it (the internal classes are not in the builtins dict)
+#define RVM_BUILTIN_TYPES(X) \
+    X(object)               \
+    X(type)                 \
+    X(none)                 \
+    X(boolean)              \
+    X(integer)              \
+    X(floating)             \
+    X(str)                  \
+    X(list)                 \
+    X(tuple)                \
+    X(dict)                 \
+    X(set)                  \
+    X(frozenset)            \
+    X(function)             \
+    X(native)               \
+    X(method)               \
+    X(generator)            \
+    X(iterator)             \
+    X(range)                \
+    X(dict_keys)            \
+    X(dict_values)          \
+    X(dict_items)           \
+    X(mappingproxy)         \
+    X(typealias)            \
+    X(typevar)              \
+    X(typevartuple)         \
+    X(paramspec)            \
+    X(slice)                \
+    X(module)               \
+    X(property)             \
+    X(staticmethod)         \
+    X(classmethod)          \
+    X(super)                \
+    X(code)                 \
+    X(cell)                 \
+    X(complex)              \
+    X(bytes)                \
+    X(ellipsis)             \
+    X(notimplemented_type)
 
-    // exceptions
-    Class* BaseException       = nullptr;
-    Class* Exception           = nullptr;
-    Class* ArithmeticError     = nullptr;
-    Class* AssertionError      = nullptr;
-    Class* AttributeError      = nullptr;
-    Class* GeneratorExit       = nullptr;
-    Class* ImportError         = nullptr;
-    Class* ModuleNotFoundError = nullptr;
-    Class* IndexError          = nullptr;
-    Class* KeyError            = nullptr;
-    Class* LookupError         = nullptr;
-    Class* NameError           = nullptr;
-    Class* NotImplementedError = nullptr;
-    Class* OverflowError       = nullptr;
-    Class* MemoryError         = nullptr;
-    Class* RecursionError      = nullptr;
-    Class* RuntimeError        = nullptr;
-    Class* StopIteration       = nullptr;
-    Class* TypeError           = nullptr;
-    Class* UnboundLocalError   = nullptr;
-    Class* ValueError          = nullptr;
-    Class* ZeroDivisionError   = nullptr;
-    Class* UnicodeEncodeError  = nullptr;
-    Class* UnicodeDecodeError  = nullptr;
+#define RVM_BUILTIN_EXCEPTIONS(X) \
+    X(BaseException)        \
+    X(Exception)            \
+    X(ArithmeticError)      \
+    X(AssertionError)       \
+    X(AttributeError)       \
+    X(GeneratorExit)        \
+    X(ImportError)          \
+    X(ModuleNotFoundError)  \
+    X(IndexError)           \
+    X(KeyError)             \
+    X(LookupError)          \
+    X(NameError)            \
+    X(NotImplementedError)  \
+    X(OverflowError)        \
+    X(MemoryError)          \
+    X(RecursionError)       \
+    X(RuntimeError)         \
+    X(StopIteration)        \
+    X(TypeError)            \
+    X(UnboundLocalError)    \
+    X(ValueError)           \
+    X(ZeroDivisionError)    \
+    X(UnicodeEncodeError)   \
+    X(UnicodeDecodeError)
+
+struct Builtins {
+#define X(name) Class* name = nullptr;
+    RVM_BUILTIN_TYPES(X)
+    RVM_BUILTIN_EXCEPTIONS(X)
+#undef X
 };
 
 struct VM {
@@ -193,6 +203,14 @@ struct VM {
     std::vector<std::string> path;           // import search path
     int                      max_depth = 1000;
     bool                     trace     = false;  // print executed instructions
+    // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as
+    // possible), to find the objects that are not rooted. Set from the LYTHON_GC_STRESS
+    // environment variable when it holds a number
+    std::size_t              gc_stress = 0;
+    void set_gc_stress(std::size_t every) {
+        gc_stress    = every;
+        gc_threshold = every > 0 ? gc_count + every : std::max<std::size_t>(1 << 16, gc_count * 2);
+    }
 
     // Allocation
     // ----------
@@ -241,8 +259,15 @@ struct VM {
     TValue   new_bytes(std::string data);
     // int from an arbitrary precision value (TValue::integer when it fits in int64)
     TValue   make_int(lython::BigInt const& value);
-    TValue   ellipsis = TValue::none();  // the `...` singleton (rooted by the builtins dict)
-    TValue   not_implemented = TValue::none();  // NotImplemented (rooted by the builtins dict)
+    // an object the VM keeps for its whole life (rooted by `permanent`, see collect())
+    template <typename T>
+    T* alloc_permanent() {
+        T* obj = alloc<T>();
+        permanent.push_back(obj);
+        return obj;
+    }
+    TValue   ellipsis = TValue::none();  // the `...` singleton (permanent)
+    TValue   not_implemented = TValue::none();  // NotImplemented (permanent)
 
     bool is_not_implemented(TValue const& v) const { return v.is_obj() && v.same(not_implemented); }
 
@@ -339,6 +364,11 @@ struct VM {
     // Garbage collector
     // -----------------
     void collect();
+    // Roots: the builtins and modules dicts, the builtin classes (RVM_BUILTIN_TYPES,
+    // RVM_BUILTIN_EXCEPTIONS), the interned names (RVM_NAMES), `permanent`, `protos`, `pins`,
+    // the frames and `last_exception`. Any other heap object stored in a C++ field must be
+    // reachable from one of them.
+    std::vector<GCObject*> permanent;  // objects held by the VM for its whole life
     // values protected from the collector (native code holding references)
     std::vector<TValue> pins;
 

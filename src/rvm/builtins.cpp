@@ -4677,12 +4677,13 @@ void VM::init_builtins() {
         (*cls)->dict.set(str("__module__"), str("typing"));
     }
 
-    ellipsis = obj(alloc<Ellipsis>());
+    ellipsis = obj(alloc_permanent<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
 
     // returned by the binary / comparison dunders that do not handle the other operand
-    Instance* not_impl = alloc<Instance>();
-    not_impl->cls      = internal("NotImplementedType");
+    Instance* not_impl    = alloc_permanent<Instance>();
+    b.notimplemented_type = internal("NotImplementedType");
+    not_impl->cls         = b.notimplemented_type;
     not_implemented    = obj(not_impl);
     builtins->table.set(str("NotImplemented"), not_implemented);
 

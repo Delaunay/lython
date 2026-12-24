@@ -1,0 +1,58 @@
+NoneType True None
+bool True True
+int True 1
+int True 1000000000000000000000000000000
+float True 1.5
+complex True 1j
+str True 's'
+bytes True b'b'
+list True [1]
+tuple True (1,)
+dict True {1: 2}
+set True {1}
+frozenset True frozenset({1})
+range True range(0, 3)
+slice True slice(1, 2, None)
+ellipsis True Ellipsis
+NotImplementedType True NotImplemented
+dict_keys True dict_keys(['a', 'b'])
+dict_values True dict_values([1, 2])
+dict_items True dict_items([('a', 1), ('b', 2)])
+mappingproxy True 
+type True <class '__main__.C'>
+C True 
+method True 
+function True 
+builtin_function_or_method True <built-in function len>
+builtin_function_or_method True 
+generator True 
+ True 
+property True 
+staticmethod True <staticmethod(<built-in function len>)>
+classmethod True <classmethod(<built-in function len>)>
+object True 
+type True <class 'type'>
+ValueError True ValueError('v')
+KeyError True KeyError('k')
+StopIteration True StopIteration(1)
+UnicodeDecodeError True UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+['a', 'b'] [1, 2] [('a', 1), ('b', 2)]
+2 True True True
+['a', 'b', 'c'] ['a'] [('b', 2)]
+['b', 'a'] [2, 1]
+1 True 0 dict_keys
+Ellipsis Ellipsis True 0
+NotImplemented NotImplementedType
+ZeroDivisionError ArithmeticError
+IndexError LookupError
+KeyError LookupError
+NameError Exception
+ValueError Exception
+AttributeError Exception
+TypeError Exception
+StopIteration Exception
+ZeroDivisionError ArithmeticError
+UnicodeDecodeError UnicodeError
+UnicodeEncodeError UnicodeError
+IndexError LookupError
+ModuleNotFoundError ImportError

@@ -26,12 +26,15 @@ struct Execution {
     std::string    output;
 };
 
-Execution execute(std::string const& code, std::string const& filename = "<string>") {
+Execution execute(std::string const& code, std::string const& filename = "<string>", std::size_t gc_stress = 0) {
     outlog().disable_all();
 
     std::stringstream out;
     rvm::VM           vm;
     vm.out = &out;
+    if (gc_stress > 0) {
+        vm.set_gc_stress(gc_stress);
+    }
 
     Execution exec;
     exec.result = vm.run_source(code, filename);
@@ -61,6 +64,37 @@ TEST_CASE("RVM_programs") {
             expected_path.replace_extension(".out");
 
             Execution exec = execute(read(program.string()), program.string());
+            INFO(exec.result.error);
+            REQUIRE(exec.result.ok);
+            REQUIRE(exec.output == read(expected_path.string()));
+        }
+    }
+}
+
+// The programs again, collecting very often: an object the VM holds without rooting it
+// (a builtin class, a cached value...) is freed and the output changes or the VM crashes
+TEST_CASE("RVM_programs_gc_stress") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+
+    std::vector<std::filesystem::path> programs;
+    for (auto const& entry: std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+
+    for (auto const& program: programs) {
+        SECTION(program.stem().string()) {
+            std::filesystem::path expected_path = program;
+            expected_path.replace_extension(".out");
+
+            // the collections are proportional to the live objects: the allocation heavy
+            // programs collect less often
+            std::string name      = program.stem().string();
+            std::size_t gc_stress = name.rfind("gc_", 0) == 0 ? 20000 : 50;
+
+            Execution exec = execute(read(program.string()), program.string(), gc_stress);
             INFO(exec.result.error);
             REQUIRE(exec.result.ok);
             REQUIRE(exec.output == read(expected_path.string()));

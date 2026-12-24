@@ -131,6 +131,8 @@ Register VM (src/rvm)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
+* [ ] float ** overflows to inf: `2.0 ** 10000`, `10.0 ** 400`, `math.pow(2.0, 10000)` print inf
+      (python raises OverflowError: (34, 'Numerical result out of range') / math range error)
 * [ ] GC never runs while native code is on the stack (sorted(key=...), map callbacks, dunder calls from natives)
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
@@ -148,9 +150,6 @@ Register VM (src/rvm)
       (no `__bound__`), a generic alias is not subscriptable (`X[int]`), `X.foo = 1` is allowed,
       and in a class body the value does not see the class variables (python evaluates it in
       an annotation scope); sema binds the name but does not check the value
-* [ ] GC: the internal classes that are neither in the builtins nor in the roots of VM::gc
-      (b.ellipsis, b.dict_keys, b.dict_values, b.dict_items, b.mappingproxy) are freed by a
-      collection: `type(C.__dict__)` after a loop allocating 200000 lists crashes or prints garbage
 * [ ] `list[int]`, `dict[str, int]` evaluate to the class itself (no types.GenericAlias,
       no __class_getitem__); `int | None` is a TypeError (no types.UnionType)
 * [ ] locals() of a function lists its cell variables (captured by a nested function) in
