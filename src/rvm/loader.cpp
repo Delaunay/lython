@@ -20,6 +20,7 @@ const char* capability_name(Capability cap) {
     case Capability::Threads: return "threads";
     case Capability::FileWrite: return "file write";
     case Capability::Input: return "input";
+    case Capability::Network: return "network";
     }
     return "?";
 }

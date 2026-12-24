@@ -180,8 +180,10 @@ Register VM (src/rvm)
       create_task, Task / Future, wait_for, shield, wait, as_completed, timeout / timeout_at,
       to_thread, TaskGroup, Event, Lock, Semaphore, Queue, iscoroutinefunction, the exception
       handler of the loop (call_exception_handler: a callback raising is reported on stderr, the
-      loop goes on); no streams / subprocesses / sockets, no contextvars (the context= arguments
-      are ignored); no "coroutine was never awaited" nor "Task exception was never retrieved"
+      loop goes on), TCP streams (open_connection / start_server: StreamReader, StreamWriter,
+      Server; libuv only, the Network capability); no subprocesses, no unix sockets / UDP /
+      SSL, no loop.create_connection / protocols / transports (the StreamWriter is its own
+      transport), no contextvars (the context= arguments are ignored); no "coroutine was never awaited" nor "Task exception was never retrieved"
       warnings (no finalizers); the default exception handler prints on stderr without the
       source location of the callback (python: "at file:line") and not through logging;
       run_in_executor only takes the default executor (None: a VM thread per call, like
@@ -192,13 +194,15 @@ Register VM (src/rvm)
       thread, blocking it; asyncio.run does not finalize the async generators
       (shutdown_asyncgens); types.coroutine (generator based coroutines) is missing; coroutines
       have no cr_frame / cr_code / cr_origin (like gi_frame)
-* [ ] Event loop backends (src/rvm/loop.h): timers and the inbox (ids posted from any thread),
-      no I/O (sockets, files, pipes, subprocesses) on libuv either; the portable backend
-      (std::chrono, used without libuv) blocks its thread while it waits: in a browser the loop
-      must return to the JS event loop (an emscripten backend, asyncio.run can not block the main
-      thread); without threads a loop whose tasks only wait for channels / threads raises
-      RuntimeError (nothing can post); the backend is chosen with VM::loop_backend / `lython rvm
-      --loop`, the repl always uses the default one
+* [ ] Event loop backends (src/rvm/loop.h): timers, the inbox (ids posted from any thread) and
+      TCP streams on libuv (the host names are resolved synchronously, "localhost" is
+      127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes stays open until
+      its VM is destroyed (no finalizers); the portable backend has no I/O (NotImplementedError)
+      and blocks its thread while it waits: in a browser the loop must return to the JS event
+      loop (an emscripten backend, asyncio.run can not block the main thread); without threads a
+      loop whose tasks only wait for channels / threads raises RuntimeError (nothing can post);
+      the backend is chosen with VM::loop_backend / `lython rvm --loop`, the repl always uses
+      the default one
 * [ ] Threads (src/rvm/threads.cpp, module `threads`): a VM per OS thread, values copied
       through channels (portable.h), shared memory + atomics. Channels and threads are awaited
       with ch.recv_async() / ch.send_async(v) / t.join_async() (the loop's inbox); left: the

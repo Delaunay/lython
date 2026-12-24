@@ -17,6 +17,22 @@
 namespace lython {
 namespace rvm {
 
+// The backends without I/O
+// -------------------------
+
+int64_t     LoopBackend::tcp_connect(std::string const&, int) { throw LoopIOError{0}; }
+int64_t     LoopBackend::tcp_listen(std::string const&, int, int) { throw LoopIOError{0}; }
+int64_t     LoopBackend::tcp_accept(int64_t) { throw LoopIOError{0}; }
+bool        LoopBackend::io_read(int64_t, std::size_t, std::string&) { throw LoopIOError{0}; }
+void        LoopBackend::io_write(int64_t, std::string) { throw LoopIOError{0}; }
+std::size_t LoopBackend::io_write_pending(int64_t) { throw LoopIOError{0}; }
+void        LoopBackend::io_shutdown(int64_t) { throw LoopIOError{0}; }
+void        LoopBackend::io_close(int64_t) { throw LoopIOError{0}; }
+bool        LoopBackend::io_watch(int64_t, bool, int64_t) { throw LoopIOError{0}; }
+void        LoopBackend::io_unwatch(int64_t, int64_t) { throw LoopIOError{0}; }
+int         LoopBackend::io_error(int64_t) { throw LoopIOError{0}; }
+void LoopBackend::io_address(int64_t, bool, std::string&, int&) { throw LoopIOError{0}; }
+
 // Portable backend
 // ----------------
 // The timers ordered by (deadline, start order); run_once waits on a condition variable until
@@ -209,6 +225,197 @@ static TValue loop_format_exception(VM& vm, TValue, CallArgs const& args) {
     return vm.str(vm.format_uncaught(args[0]));
 }
 
+// TCP
+// ---
+
+[[noreturn]] static void raise_io(VM& vm, LoopIOError const& e) {
+    if (e.code == 0) {
+        vm.raise(vm.b.NotImplementedError,
+                 std::string("the event loop backend '") + loop_of(vm).name() + "' has no I/O (sockets need libuv)");
+    }
+    vm.raise_os_error(e.code);
+}
+
+static int64_t handle_arg(VM& vm, CallArgs const& args, int i, const char* fn) {
+    if (args.npos <= i || !args[i].is_int()) {
+        vm.raise(vm.b.TypeError, std::string(fn) + "(): the handle must be an int");
+    }
+    return args[i].as_int();
+}
+
+static std::string host_arg(VM& vm, TValue host) {
+    if (host.is_none()) {
+        return "";
+    }
+    if (!host.is<String>()) {
+        vm.raise(vm.b.TypeError, "the host must be a str or None, not '" + vm.type_name(host) + "'");
+    }
+    std::string text = host.as<String>()->data;
+    return text == "localhost" ? "127.0.0.1" : text;
+}
+
+static int port_arg(VM& vm, TValue port) {
+    if (port.is_none()) {
+        return 0;
+    }
+    port = vm.plain(port);
+    if (!port.is_int() || port.as_int() < 0 || port.as_int() > 65535) {
+        vm.raise(vm.b.ValueError, "the port must be an int in 0..65535");
+    }
+    return int(port.as_int());
+}
+
+static TValue loop_tcp_connect(VM& vm, TValue, CallArgs const& args) {
+    vm.require(Capability::Network, "opening a connection");
+    if (args.npos != 2) {
+        vm.raise(vm.b.TypeError, "tcp_connect(host, port)");
+    }
+    std::string host = host_arg(vm, args[0]);
+    int         port = port_arg(vm, args[1]);
+    try {
+        return TValue::integer(loop_of(vm).tcp_connect(host.empty() ? "127.0.0.1" : host, port));
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+}
+
+static TValue loop_tcp_listen(VM& vm, TValue, CallArgs const& args) {
+    vm.require(Capability::Network, "listening for connections");
+    if (args.npos != 3 || !args[2].is_int()) {
+        vm.raise(vm.b.TypeError, "tcp_listen(host, port, backlog)");
+    }
+    std::string host = host_arg(vm, args[0]);
+    int         port = port_arg(vm, args[1]);
+    try {
+        return TValue::integer(loop_of(vm).tcp_listen(host, port, int(args[2].as_int())));
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+}
+
+static TValue loop_tcp_accept(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "tcp_accept");
+    try {
+        return TValue::integer(loop_of(vm).tcp_accept(h));
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+}
+
+static TValue loop_io_read(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_read");
+    if (args.npos != 2 || !args[1].is_int() || args[1].as_int() <= 0) {
+        vm.raise(vm.b.TypeError, "io_read(handle, max)");
+    }
+    std::string data;
+    bool        some;
+    try {
+        some = loop_of(vm).io_read(h, std::size_t(args[1].as_int()), data);
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    return some ? vm.new_bytes(std::move(data)) : TValue::none();
+}
+
+static TValue loop_io_write(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_write");
+    if (args.npos != 2 || !args[1].is<Bytes>()) {
+        vm.raise(vm.b.TypeError, "io_write(handle, bytes)");
+    }
+    try {
+        loop_of(vm).io_write(h, args[1].as<Bytes>()->data);
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    return TValue::none();
+}
+
+static TValue loop_io_write_pending(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_write_pending");
+    try {
+        return TValue::integer(int64_t(loop_of(vm).io_write_pending(h)));
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+}
+
+static TValue loop_io_shutdown(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_shutdown");
+    try {
+        loop_of(vm).io_shutdown(h);
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    return TValue::none();
+}
+
+static TValue loop_io_close(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_close");
+    try {
+        loop_of(vm).io_close(h);
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    return TValue::none();
+}
+
+static TValue loop_io_watch(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_watch");
+    if (args.npos != 3 || !args[2].is_int()) {
+        vm.raise(vm.b.TypeError, "io_watch(handle, writing, id)");
+    }
+    try {
+        return TValue::boolean(loop_of(vm).io_watch(h, vm.truthy(args[1]), args[2].as_int()));
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+}
+
+static TValue loop_io_unwatch(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_unwatch");
+    if (args.npos != 2 || !args[1].is_int()) {
+        vm.raise(vm.b.TypeError, "io_unwatch(handle, id)");
+    }
+    try {
+        loop_of(vm).io_unwatch(h, args[1].as_int());
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    return TValue::none();
+}
+
+static TValue loop_io_check(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_check");
+    int     err;
+    try {
+        err = loop_of(vm).io_error(h);
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    if (err != 0) {
+        vm.raise_os_error(err);
+    }
+    return TValue::none();
+}
+
+static TValue loop_io_address(VM& vm, TValue, CallArgs const& args) {
+    int64_t h = handle_arg(vm, args, 0, "io_address");
+    if (args.npos != 2) {
+        vm.raise(vm.b.TypeError, "io_address(handle, peer)");
+    }
+    std::string host;
+    int         port = 0;
+    try {
+        loop_of(vm).io_address(h, vm.truthy(args[1]), host, port);
+    } catch (LoopIOError const& e) {
+        raise_io(vm, e);
+    }
+    Pin    pin(vm, {});
+    TValue name = vm.str(host);
+    pin.add(name);
+    return TValue::object(vm.new_tuple({name, TValue::integer(port)}));
+}
+
 TValue module_loop(VM& vm, TValue, CallArgs const&) {
     LoopBackend& loop = loop_of(vm);
     Module*      mod  = vm.new_module("_loop");
@@ -220,6 +427,18 @@ TValue module_loop(VM& vm, TValue, CallArgs const&) {
     def("run", loop_run);
     def("pending", loop_pending);
     def("format_exception", loop_format_exception);
+    def("tcp_connect", loop_tcp_connect);
+    def("tcp_listen", loop_tcp_listen);
+    def("tcp_accept", loop_tcp_accept);
+    def("io_read", loop_io_read);
+    def("io_write", loop_io_write);
+    def("io_write_pending", loop_io_write_pending);
+    def("io_shutdown", loop_io_shutdown);
+    def("io_close", loop_io_close);
+    def("io_watch", loop_io_watch);
+    def("io_unwatch", loop_io_unwatch);
+    def("io_check", loop_io_check);
+    def("io_address", loop_io_address);
     mod->globals->table.set(vm.str("backend"), vm.str(loop.name()));
     mod->globals->table.set(vm.str("threads"), TValue::boolean(loop_has_threads()));
     return TValue::object(mod);

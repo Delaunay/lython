@@ -2,3 +2,4 @@
 deep_expressions nests expressions 2000-3000 deep, beyond the AST depth limit of wasm (utilities/recursion.h, LY_WASM_MAX_AST_DEPTH)
 threads_module starts threads: the wasm build has no pthreads (threads.available is False)
 threads_asyncio starts threads: the wasm build has no pthreads (threads.available is False)
+asyncio_streams opens sockets: the portable event loop of the wasm build has no I/O (NotImplementedError)

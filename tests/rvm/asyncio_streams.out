@@ -1,0 +1,24 @@
+127.0.0.1 True True
+True 127.0.0.1 True False
+b'HELLO\n'
+b'WORLD\n'
+b'ABC\n'
+1000020 b'XXX' b'X\n'
+b'PARTIAL'
+True b'' b''
+True
+[b'CLIENT 0\n', b'CLIENT 1\n', b'CLIENT 2\n', b'CLIENT 3\n', b'CLIENT 4\n']
+30001 30001
+False ()
+b'CLIENT FOREVER\n'
+serve_forever cancelled False
+ConnectionRefusedError
+OSError OSError
+b'line1\n' b'line2' b'\nr' b'est'
+IncompleteReadError b'' 3 0 bytes read on a total of 3 expected bytes
+IncompleteReadError b'no separator' None
+ValueError Separator is found, but chunk is longer than limit
+[b'a\n', b'b\n']
+RuntimeError readexactly() called while another coroutine is already waiting for incoming data
+b'x\n'
+ValueError Separator should be at least one-byte string

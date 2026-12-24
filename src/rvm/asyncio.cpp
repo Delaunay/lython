@@ -30,6 +30,8 @@ __all__ = [
     "Future", "Task", "TaskGroup", "Event", "Lock", "Semaphore", "BoundedSemaphore",
     "Queue", "QueueEmpty", "QueueFull", "CancelledError", "InvalidStateError",
     "TimeoutError", "AbstractEventLoop", "Handle", "TimerHandle",
+    "open_connection", "start_server", "StreamReader", "StreamWriter", "Server",
+    "IncompleteReadError", "LimitOverrunError",
 ]
 
 TimeoutError = TimeoutError
@@ -1319,6 +1321,389 @@ async def _channel_send(channel, value):
 async def _thread_join(thread):
     await _wait_native(thread)
     return thread.join()
+
+
+# Streams: TCP connections on the I/O of the loop (libuv; the Network capability)
+# ------------------------------------------------------------------------------
+
+_DEFAULT_LIMIT = 2 ** 16
+_HIGH_WATER = 2 ** 16
+
+
+class IncompleteReadError(EOFError):
+    def __init__(self, partial, expected):
+        r_expected = "undefined" if expected is None else repr(expected)
+        super().__init__(f"{len(partial)} bytes read on a total of {r_expected} expected bytes")
+        self.partial = partial
+        self.expected = expected
+
+
+class LimitOverrunError(Exception):
+    def __init__(self, message, consumed):
+        super().__init__(message)
+        self.consumed = consumed
+
+
+class _IOWatch:
+    # the readiness of a handle of the loop, awaited by _wait_native
+    def __init__(self, handle):
+        self._handle = handle
+
+    def _watch(self, watch_id, writing=False):
+        return _loop.io_watch(self._handle, writing, watch_id)
+
+    def _unwatch(self, watch_id):
+        _loop.io_unwatch(self._handle, watch_id)
+
+
+class StreamReader:
+    def __init__(self, limit=_DEFAULT_LIMIT, loop=None):
+        if limit <= 0:
+            raise ValueError("Limit cannot be <= 0")
+        self._limit = limit
+        self._buffer = bytearray()
+        self._eof = False
+        self._exception = None
+        self._handle = None  # the connection it reads from (None: fed by feed_data)
+        self._waiter = None
+        self._reading = False
+
+    def __repr__(self):
+        info = ["StreamReader"]
+        if self._buffer:
+            info.append(f"{len(self._buffer)} bytes")
+        if self._eof:
+            info.append("eof")
+        return "<{}>".format(" ".join(info))
+
+    def exception(self):
+        return self._exception
+
+    def set_exception(self, exc):
+        self._exception = exc
+        self._wake()
+
+    def _wake(self):
+        if self._waiter is not None and not self._waiter.done():
+            self._waiter.set_result(None)
+
+    def feed_data(self, data):
+        if not data:
+            return
+        self._buffer.extend(data)
+        self._wake()
+
+    def feed_eof(self):
+        self._eof = True
+        self._wake()
+
+    def at_eof(self):
+        return self._eof and not self._buffer
+
+    async def _fill(self, func_name="read"):
+        # more bytes in the buffer, or the end of the stream
+        if self._exception is not None:
+            raise self._exception
+        if self._reading or self._waiter is not None:
+            raise RuntimeError(f"{func_name}() called while another coroutine is already waiting for incoming data")
+        self._reading = True
+        try:
+            await self._fill_once()
+        finally:
+            self._reading = False
+
+    async def _fill_once(self):
+        if self._handle is None:
+            self._waiter = get_running_loop().create_future()
+            try:
+                await self._waiter
+            finally:
+                self._waiter = None
+            return
+        while True:
+            data = _loop.io_read(self._handle, 65536)
+            if data is not None:
+                if data:
+                    self._buffer.extend(data)
+                else:
+                    self._eof = True
+                return
+            await _wait_native(_IOWatch(self._handle))
+
+    async def read(self, n=-1):
+        if self._exception is not None:
+            raise self._exception
+        if n == 0:
+            return b""
+        if n < 0:
+            while not self._eof:
+                await self._fill()
+            data = bytes(self._buffer)
+            self._buffer.clear()
+            return data
+        if not self._buffer and not self._eof:
+            await self._fill()
+        data = bytes(self._buffer[:n])
+        del self._buffer[:n]
+        return data
+
+    async def readline(self):
+        sep = b"\n"
+        try:
+            return await self.readuntil(sep)
+        except IncompleteReadError as e:
+            return e.partial
+        except LimitOverrunError as e:
+            if self._buffer.startswith(sep, e.consumed):
+                del self._buffer[:e.consumed + len(sep)]
+            else:
+                self._buffer.clear()
+            raise ValueError(e.args[0])
+
+    async def readuntil(self, separator=b"\n"):
+        seplen = len(separator)
+        if seplen == 0:
+            raise ValueError("Separator should be at least one-byte string")
+        if self._exception is not None:
+            raise self._exception
+        offset = 0
+        while True:
+            pos = self._buffer.find(separator, offset)
+            if pos != -1:
+                break
+            offset = max(0, len(self._buffer) + 1 - seplen)
+            if offset > self._limit:
+                raise LimitOverrunError("Separator is not found, and chunk exceed the limit", offset)
+            if self._eof:
+                chunk = bytes(self._buffer)
+                self._buffer.clear()
+                raise IncompleteReadError(chunk, None)
+            await self._fill("readuntil")
+        if pos > self._limit:
+            raise LimitOverrunError("Separator is found, but chunk is longer than limit", pos)
+        chunk = bytes(self._buffer[:pos + seplen])
+        del self._buffer[:pos + seplen]
+        return chunk
+
+    async def readexactly(self, n):
+        if n < 0:
+            raise ValueError("readexactly size can not be less than zero")
+        if self._exception is not None:
+            raise self._exception
+        if n == 0:
+            return b""
+        while len(self._buffer) < n:
+            if self._eof:
+                incomplete = bytes(self._buffer)
+                self._buffer.clear()
+                raise IncompleteReadError(incomplete, n)
+            await self._fill("readexactly")
+        data = bytes(self._buffer[:n])
+        del self._buffer[:n]
+        return data
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        line = await self.readline()
+        if line == b"":
+            raise StopAsyncIteration
+        return line
+
+
+class StreamWriter:
+    """The writing side of a connection (it is its own transport: close, is_closing,
+    get_extra_info)."""
+
+    def __init__(self, handle, reader, loop):
+        self._handle = handle
+        self._reader = reader
+        self._loop = loop
+        self._closing = False
+
+    def __repr__(self):
+        return f"<StreamWriter handle={self._handle}{' closing' if self._closing else ''}>"
+
+    @property
+    def transport(self):
+        return self
+
+    def get_loop(self):
+        return self._loop
+
+    def write(self, data):
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError(f"data argument must be a bytes-like object, not {type(data).__name__!r}")
+        if self._closing or not data:
+            return
+        _loop.io_write(self._handle, bytes(data))
+
+    def writelines(self, data):
+        for chunk in data:
+            self.write(chunk)
+
+    def can_write_eof(self):
+        return True
+
+    def write_eof(self):
+        if not self._closing:
+            _loop.io_shutdown(self._handle)
+
+    def get_extra_info(self, name, default=None):
+        if name in ("peername", "sockname"):
+            try:
+                return _loop.io_address(self._handle, name == "peername")
+            except OSError:
+                return default
+        return default
+
+    def is_closing(self):
+        return self._closing
+
+    def close(self):
+        # the pending writes are sent first
+        if not self._closing:
+            self._closing = True
+            _loop.io_close(self._handle)
+
+    async def wait_closed(self):
+        while _loop.io_write_pending(self._handle) > 0:
+            await _wait_native(_IOWatch(self._handle), True)
+
+    async def drain(self):
+        if self._reader is not None and self._reader._exception is not None:
+            raise self._reader._exception
+        if self._closing:
+            await sleep(0)
+            raise ConnectionResetError("Connection lost")
+        while _loop.io_write_pending(self._handle) > _HIGH_WATER:
+            await _wait_native(_IOWatch(self._handle), True)
+        _loop.io_check(self._handle)
+
+
+class _ServerSocket:
+    def __init__(self, handle):
+        self._handle = handle
+
+    def getsockname(self):
+        return _loop.io_address(self._handle, False)
+
+    def __repr__(self):
+        host, port = self.getsockname()[:2]
+        return f"<asyncio.TransportSocket laddr=({host!r}, {port})>"
+
+
+class Server:
+    def __init__(self, loop, handle, client_connected_cb, limit):
+        self._loop = loop
+        self._handle = handle
+        self._client_connected_cb = client_connected_cb
+        self._limit = limit
+        self._accepting = None  # the task accepting the connections
+        self._serving_forever = None
+
+    def __repr__(self):
+        return f"<Server sockets={self.sockets!r}>"
+
+    def get_loop(self):
+        return self._loop
+
+    def is_serving(self):
+        return self._accepting is not None
+
+    @property
+    def sockets(self):
+        if self._handle is None:
+            return ()
+        return (_ServerSocket(self._handle),)
+
+    def close(self):
+        if self._handle is None:
+            return
+        if self._accepting is not None:
+            self._accepting.cancel()
+            self._accepting = None
+        _loop.io_close(self._handle)
+        self._handle = None
+        if self._serving_forever is not None and not self._serving_forever.done():
+            self._serving_forever.cancel()
+            self._serving_forever = None
+
+    async def start_serving(self):
+        self._start()
+        await sleep(0)
+
+    def _start(self):
+        if self._handle is not None and self._accepting is None:
+            self._accepting = self._loop.create_task(self._accept())
+
+    async def serve_forever(self):
+        if self._serving_forever is not None:
+            raise RuntimeError(f"server {self!r} is already being awaited on serve_forever()")
+        if self._handle is None:
+            raise RuntimeError(f"server {self!r} is closed")
+        self._start()
+        self._serving_forever = self._loop.create_future()
+        try:
+            await self._serving_forever
+        except CancelledError:
+            try:
+                self.close()
+                await self.wait_closed()
+            finally:
+                raise
+        finally:
+            self._serving_forever = None
+
+    async def wait_closed(self):
+        # the listening socket is closed by close(); the connections are the handlers' own
+        await sleep(0)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.close()
+        await self.wait_closed()
+
+    async def _accept(self):
+        handle = self._handle
+        while True:
+            client = _loop.tcp_accept(handle)
+            if client < 0:
+                await _wait_native(_IOWatch(handle))
+                continue
+            reader = StreamReader(limit=self._limit)
+            reader._handle = client
+            writer = StreamWriter(client, reader, self._loop)
+            result = self._client_connected_cb(reader, writer)
+            if iscoroutine(result):
+                self._loop.create_task(result)
+
+
+async def open_connection(host=None, port=None, *, limit=_DEFAULT_LIMIT, **kwds):
+    loop = get_running_loop()
+    handle = _loop.tcp_connect(host, port)
+    try:
+        await _wait_native(_IOWatch(handle), True)
+        _loop.io_check(handle)
+    except BaseException:
+        _loop.io_close(handle)
+        raise
+    reader = StreamReader(limit=limit)
+    reader._handle = handle
+    return reader, StreamWriter(handle, reader, loop)
+
+
+async def start_server(client_connected_cb, host=None, port=None, *, limit=_DEFAULT_LIMIT,
+                       backlog=100, start_serving=True, **kwds):
+    loop = get_running_loop()
+    handle = _loop.tcp_listen(host, port if port is not None else 0, backlog)
+    server = Server(loop, handle, client_connected_cb, limit)
+    if start_serving:
+        server._start()
+    return server
 
 
 # asyncio.run

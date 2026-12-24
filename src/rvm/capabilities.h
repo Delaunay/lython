@@ -23,6 +23,8 @@
 //  Input        the standard input of the process: input(), os.read(0)
 //  Exit         sys.exit() / exit() / quit() (SystemExit asks the host to end the process)
 //  Threads      starting VMs on other threads (threads.Thread.start: a PermissionError)
+//  Network      the sockets of the event loop: asyncio.open_connection / start_server (_loop's
+//               tcp_connect / tcp_listen)
 
 #include <cstdint>
 #include <initializer_list>
@@ -43,6 +45,7 @@ enum class Capability : uint32_t
     Threads     = 1u << 7,
     FileWrite   = 1u << 8,
     Input       = 1u << 9,
+    Network     = 1u << 10,
 };
 
 // the name of a capability in the error messages ("clock", "event loop", ...)

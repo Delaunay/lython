@@ -886,6 +886,24 @@ TEST_CASE("RVM_asyncio_loop_backends") {
         }
     }
 
+    // the sockets need libuv: the portable backend has no I/O
+    {
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out          = &out;
+        vm.loop_backend = "portable";
+        rvm::RunResult result = vm.run_source("import asyncio\n"
+                                              "async def main():\n"
+                                              "    try:\n"
+                                              "        await asyncio.open_connection('127.0.0.1', 1)\n"
+                                              "    except NotImplementedError as e:\n"
+                                              "        print(e)\n"
+                                              "asyncio.run(main())\n");
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(out.str() == "the event loop backend 'portable' has no I/O (sockets need libuv)\n");
+    }
+
     // an unknown backend
     rvm::VM vm;
     vm.loop_backend       = "nope";

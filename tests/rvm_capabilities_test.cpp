@@ -182,6 +182,50 @@ TEST_CASE("RVM_capabilities_gated") {
     REQUIRE(r.out == "True\n");
 }
 
+// the network: the sockets of the event loop (asyncio streams) need Network, the rest of asyncio
+// only EventLoop
+TEST_CASE("RVM_capabilities_network") {
+    outlog().disable_all();
+    Capabilities loop = Capabilities::comptime().with(Capability::EventLoop);
+    std::string  code = "import asyncio\n"
+                        "async def main():\n"
+                        "    await asyncio.sleep(0)\n"
+                        "    for f in [lambda: asyncio.open_connection('127.0.0.1', 1),\n"
+                        "              lambda: asyncio.start_server(print, '127.0.0.1', 0)]:\n"
+                        "        try:\n"
+                        "            await f()\n"
+                        "        except OSError as e:\n"
+                        "            print(type(e).__name__, e)\n"
+                        "asyncio.run(main())\n";
+    Run r = run(loop, code);
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "PermissionError opening a connection is not allowed: the VM has no 'network' capability\n"
+                     "PermissionError listening for connections is not allowed: the VM has no 'network' capability\n");
+    REQUIRE(!Capabilities::comptime().has(Capability::Network));
+    REQUIRE(Capabilities::all().has(Capability::Network));
+
+#if WITH_LIBUV
+    // granted: a server and a client in the VM
+    r = run(loop.with(Capability::Network),
+            "import asyncio\n"
+            "async def echo(reader, writer):\n"
+            "    writer.write(await reader.readline())\n"
+            "    writer.close()\n"
+            "async def main():\n"
+            "    server = await asyncio.start_server(echo, '127.0.0.1', 0)\n"
+            "    reader, writer = await asyncio.open_connection('127.0.0.1', server.sockets[0].getsockname()[1])\n"
+            "    writer.write(b'ping\\n')\n"
+            "    print(await reader.read())\n"
+            "    writer.close()\n"
+            "    server.close()\n"
+            "asyncio.run(main())\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "b'ping\\n'\n");
+#endif
+}
+
 // the disk: the modules of sys.path are not found without FileRead
 TEST_CASE("RVM_capabilities_disk") {
     outlog().disable_all();

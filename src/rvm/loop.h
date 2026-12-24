@@ -19,6 +19,24 @@
 //  _loop.pending()               the number of pending timers
 //  _loop.backend                 the name of the backend ("libuv", "portable")
 //  _loop.format_exception(exc)   the text python prints for an uncaught exception
+//
+// TCP (libuv only, the Network capability; the portable backend raises NotImplementedError): a
+// connection or a listening socket is an integer handle of the backend
+//
+//  _loop.tcp_connect(host, port) -> handle      connecting (watch it writable: connected)
+//  _loop.tcp_listen(host, port, backlog) -> handle
+//  _loop.tcp_accept(server) -> handle, -1 when no connection is waiting
+//  _loop.io_read(handle, max) -> bytes (b"": the end of the stream), None when nothing is
+//                                buffered yet (the backend reads ahead: a buffer of ~1MB)
+//  _loop.io_write(handle, data)  queued; io_write_pending(handle) the bytes not sent yet
+//  _loop.io_shutdown(handle)     the end of the writes (write_eof)
+//  _loop.io_close(handle)        once the pending writes are sent; unknown handles are closed
+//  _loop.io_watch(handle, writing, id) -> bool   posts `id` once the handle is readable (data,
+//                                the end, an error, a connection to accept) / writable (no
+//                                pending write, connected, an error): False when it is now
+//  _loop.io_unwatch(handle, id), _loop.io_check(handle) (raises the error of the handle),
+//  _loop.io_address(handle, peer) -> (host, port)
+// The errors are the OSError subclasses of their errno (ConnectionRefusedError...)
 //  _loop.threads                 False when no other thread can post (a build without threads:
 //                                a blocking run waiting only for posts would wait forever)
 //
@@ -43,6 +61,11 @@
 
 namespace lython {
 namespace rvm {
+
+// An error of the I/O of a loop: the errno, 0 when the backend has no I/O
+struct LoopIOError {
+    int code;
+};
 
 // The ids posted to a loop by any thread
 struct LoopInbox {
@@ -88,6 +111,21 @@ struct LoopBackend {
 
     // interrupts a blocked run_once, from any thread
     virtual void wakeup() = 0;
+
+    // TCP streams (see _loop above): the backends without I/O throw LoopIOError{0}; the errors
+    // throw LoopIOError{errno}. The ids of the watches fire in the output of run_once
+    virtual int64_t     tcp_connect(std::string const& host, int port);
+    virtual int64_t     tcp_listen(std::string const& host, int port, int backlog);
+    virtual int64_t     tcp_accept(int64_t server);
+    virtual bool        io_read(int64_t handle, std::size_t max, std::string& out);
+    virtual void        io_write(int64_t handle, std::string data);
+    virtual std::size_t io_write_pending(int64_t handle);
+    virtual void        io_shutdown(int64_t handle);
+    virtual void        io_close(int64_t handle);
+    virtual bool        io_watch(int64_t handle, bool writing, int64_t id);
+    virtual void        io_unwatch(int64_t handle, int64_t id);
+    virtual int         io_error(int64_t handle);
+    virtual void        io_address(int64_t handle, bool peer, std::string& host, int& port);
 
   protected:
     std::shared_ptr<LoopInbox> inbox_ = std::make_shared<LoopInbox>();
