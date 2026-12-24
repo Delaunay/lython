@@ -81,3 +81,26 @@ try:
 except TypeError as e:
     print("TypeError:", e)
 print(int.__module__, "abc".upper())
+
+# builtin types do not accept attribute assignment either
+for t in [int, str, dict, object, type, bool]:
+    for attr in ["foo", "__module__", "__name__", "__qualname__", "__doc__"]:
+        try:
+            setattr(t, attr, "x")
+            print("set", attr)
+        except TypeError as e:
+            print("TypeError:", e)
+try:
+    int.foo = 1
+except TypeError as e:
+    print("TypeError:", e)
+print(hasattr(int, "foo"), int.__module__, int.__name__, str.__qualname__)
+
+
+class G(int):
+    pass
+
+
+G.foo = 1
+G.__module__ = "g"
+print(G.foo, G.__module__)

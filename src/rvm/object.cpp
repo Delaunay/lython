@@ -2585,11 +2585,12 @@ void VM::setattr(TValue obj, String* name, TValue value) {
             if (name == names.__dict__) {
                 raise(b.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
             }
+            if (obj.as<Class>()->is_builtin) {
+                raise(b.TypeError, "cannot set '" + name->data + "' attribute of immutable type '" +
+                                       obj.as<Class>()->name + "'");
+            }
             if (name == names.__name__ || name->data == "__qualname__") {
                 Class* cls = obj.as<Class>();
-                if (cls->is_builtin) {
-                    raise(b.TypeError, "cannot set '" + name->data + "' attribute of immutable type '" + cls->name + "'");
-                }
                 if (!value.is<String>()) {
                     raise(b.TypeError, "can only assign string to " + cls->name + "." + name->data + ", not '" +
                                            type_name(value) + "'");
