@@ -26,7 +26,7 @@ from _os import environ as _environ_data, environ_access as _environ_access
 from _random import urandom
 __all__ = ['altsep', 'curdir', 'pardir', 'sep', 'pathsep', 'linesep', 'defpath', 'name', 'path', 'devnull', 'SEEK_SET', 'SEEK_CUR', 'SEEK_END', 'fsencode', 'fsdecode', 'get_exec_path', 'fdopen', 'extsep']
 __all__.extend((n for n in dir(_os) if n[0] != '_' and n not in ('environ', 'environ_access')))
-__all__.extend(('stat_result', 'scandir', 'DirEntry', 'urandom', 'getcwdb', 'error', 'PathLike'))
+__all__.extend(('stat_result', 'scandir', 'DirEntry', 'urandom', 'getcwdb', 'error', 'PathLike', 'terminal_size', 'get_terminal_size'))
 name = 'posix'
 linesep = '\n'
 error = OSError
@@ -136,6 +136,32 @@ def fstat(fd):
 
 def getcwdb():
     return getcwd().encode()
+
+class terminal_size(tuple):
+    n_fields = 2
+    n_sequence_fields = 2
+    __match_args__ = ('columns', 'lines')
+
+    def __new__(cls, sequence):
+        values = tuple(sequence)
+        if len(values) != 2:
+            raise TypeError(f'os.terminal_size() takes a 2-sequence ({len(values)}-sequence given)')
+        return tuple.__new__(cls, values)
+
+    @property
+    def columns(self):
+        return self[0]
+
+    @property
+    def lines(self):
+        return self[1]
+
+    def __repr__(self):
+        return f'os.terminal_size(columns={self[0]!r}, lines={self[1]!r})'
+terminal_size.__module__ = 'os'
+
+def get_terminal_size(fd=1, /):
+    return terminal_size(_os._get_terminal_size(fd))
 
 def truncate(path, length):
     if isinstance(path, int):

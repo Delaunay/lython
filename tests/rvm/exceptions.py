@@ -202,3 +202,21 @@ except Exception as e:
 
 e = StopIteration(5)
 print(e.value, isinstance(e, Exception))
+
+
+# a bare raise in a function called by an except block re-raises the handled exception
+def reraise_handled():
+    raise
+
+
+try:
+    try:
+        raise KeyError("handled")
+    except KeyError:
+        reraise_handled()
+except KeyError as e:
+    print("re-raised", repr(e))
+try:
+    reraise_handled()
+except RuntimeError as e:
+    print(e)

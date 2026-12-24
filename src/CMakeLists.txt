@@ -184,9 +184,14 @@ SET(ADD_SOURCE
     rvm/frozen_stat.cpp
     rvm/frozen_io.cpp
     rvm/frozen_codecs.cpp
+    rvm/frozen_shutil.cpp
+    rvm/frozen_tempfile.cpp
+    rvm/frozen_pathlib.cpp
+    rvm/frozen_ntpath.cpp
     rvm/frozen_linecache.cpp
     rvm/frozen_pprint.cpp
     rvm/frozen_textwrap.cpp
+    rvm/frozen_glob.cpp
     rvm/frozen_fnmatch.cpp
     rvm/frozen_warnings.cpp
     rvm/frozen_contextlib.cpp

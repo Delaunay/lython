@@ -70,6 +70,15 @@ int rename(std::string const& src, std::string const& dst);
 
 // the target of a symbolic link
 int readlink(std::string const& path, std::string& out);
+// chmod(2) / lchmod (fchmodat AT_SYMLINK_NOFOLLOW) when !follow_symlinks
+int chmod(std::string const& path, int mode, bool follow_symlinks = true);
+// utimensat(2): the times in nanoseconds, the current time when `now`
+int utime(std::string const& path, int64_t atime_ns, int64_t mtime_ns, bool now,
+          bool follow_symlinks = true);
+// access(2): `ok` tells whether the access is granted (0 is returned for a refusal too)
+int access(std::string const& path, int mode, bool& ok);
+int symlink(std::string const& target, std::string const& link);
+int link(std::string const& src, std::string const& dst);
 
 // the whole content of a file
 int read_file(std::string const& path, std::string& out);

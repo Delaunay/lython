@@ -376,12 +376,36 @@ TEST_CASE("RVM_capabilities_os") {
             probe +
                 "print(os.path.isdir('/'), isinstance(os.listdir('/'), list), os.path.isabs(os.getcwd()))\n"
                 "check('mkdir', lambda: os.mkdir('lython_never_made'))\n"
-                "check('remove', lambda: os.remove('lython_never_made'))\n");
+                "check('remove', lambda: os.remove('lython_never_made'))\n"
+                "check('chmod', lambda: os.chmod('lython_never_made', 0o600))\n"
+                "check('utime', lambda: os.utime('lython_never_made'))\n"
+                "check('symlink', lambda: os.symlink('a', 'lython_never_made'))\n"
+                "check('link', lambda: os.link('a', 'lython_never_made'))\n"
+                "print(os.access('/', os.R_OK), os.access('/lython_never_made', os.F_OK))\n");
     INFO(r.result.error);
     REQUIRE(r.result.ok);
     REQUIRE(r.out == "True True True\n"
                      "mkdir PermissionError os.mkdir() is not allowed: the VM has no 'file write' capability\n"
-                     "remove PermissionError os.remove() is not allowed: the VM has no 'file write' capability\n");
+                     "remove PermissionError os.remove() is not allowed: the VM has no 'file write' capability\n"
+                     "chmod PermissionError os.chmod() is not allowed: the VM has no 'file write' capability\n"
+                     "utime PermissionError os.utime() is not allowed: the VM has no 'file write' capability\n"
+                     "symlink PermissionError os.symlink() is not allowed: the VM has no 'file write' capability\n"
+                     "link PermissionError os.link() is not allowed: the VM has no 'file write' capability\n"
+                     "True False\n");
+
+    // pathlib / tempfile / shutil go through os: the same errors
+    r = run(Capabilities::comptime(),
+            "import pathlib, tempfile, shutil\n"
+            "print(pathlib.PurePath('a/b').name, pathlib.Path('a') / 'b')\n"
+            "for fn in [tempfile.mkdtemp, pathlib.Path('/').exists, pathlib.Path('x').touch,\n"
+            "           lambda: shutil.copyfile('a', 'b')]:\n"
+            "    try:\n"
+            "        fn()\n"
+            "    except OSError as e:\n"
+            "        print(type(e).__name__)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "b a/b\nPermissionError\nPermissionError\nPermissionError\nPermissionError\n");
 
     // Environment: the variables of the process, os.environ changes them
     r = run(Capabilities::comptime().with(Capability::Environment),

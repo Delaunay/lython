@@ -2263,7 +2263,17 @@ VM::Status VM::run(std::size_t base) {
                     last_exception = TValue::undef();
                     throw ScriptError{exc};
                 }
-                case OpCode::RERAISE: throw ScriptError{R[a], true};
+                case OpCode::RERAISE:
+                    if (get_B(i) == 1) {
+                        // a bare `raise` outside an except block: the exception a caller
+                        // handles (sys.exception())
+                        TValue handled = handled_exception();
+                        if (handled.is_none()) {
+                            raise(b.RuntimeError, "No active exception to reraise");
+                        }
+                        throw ScriptError{handled, true};
+                    }
+                    throw ScriptError{R[a], true};
 
                 case OpCode::PUSHEXCINFO:
                     if (int(frame->handling.size()) > get_B(i)) {

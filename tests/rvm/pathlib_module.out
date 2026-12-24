@@ -1,0 +1,28 @@
+True True False True
+FileExistsError
+FileNotFoundError
+15 print('hello')
+ 15
+8 b'\x00\x01binary'
+['line 1\n', 'line 2\n']
+['line 1', 'line 2', 'line 3']
+True 0
+FileExistsError
+['pkg', 'top.txt']
+['top.txt'] ['pkg/module.py'] ['pkg/sub/data.json']
+['pkg/module.py', 'pkg/sub', 'pkg/touched.txt'] ['pkg'] ['pkg', 'pkg/module.py', 'pkg/sub', 'pkg/sub/data.json', 'pkg/touched.txt', 'top.txt']
+[('.', ['pkg'], ['top.txt']), ('pkg', ['sub'], ['module.py', 'touched.txt']), ('pkg/sub', [], ['data.json'])]
+renamed.txt False True
+True
+FileNotFoundError True
+False
+0o600 True False
+True True
+True True
+True
+FileNotFoundError
+True top True True
+False False False False False False
+True True
+True True
+False

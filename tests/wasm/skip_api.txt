@@ -2,3 +2,7 @@
 # besides skip.txt: <name> <reason>
 os_module works with the disk (FileRead / FileWrite): the playground's VM has none
 io_module works with the disk (FileRead / FileWrite): the playground's VM has none
+tempfile_module works with the disk (FileRead / FileWrite): the playground's VM has none
+shutil_module works with the disk (FileRead / FileWrite): the playground's VM has none
+glob_module works with the disk (FileRead / FileWrite): the playground's VM has none
+pathlib_module works with the disk (FileRead / FileWrite): the playground's VM has none

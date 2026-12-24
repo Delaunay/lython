@@ -46,3 +46,5 @@ exit 1 None
 loop done
 bare class Exception()
 5 True
+re-raised KeyError('handled')
+No active exception to reraise

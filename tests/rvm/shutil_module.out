@@ -1,0 +1,22 @@
+True
+alpha
+b.py 0o755
+1234567890.0
+0o755
+SameFileError
+FileNotFoundError True
+100000
+dst [('./a.txt', 'alpha'), ('./b.py', 'print(1)'), ('sub/c.txt', 'gamma'), ('sub/deep/d.log', 'delta')]
+[('./a.txt', 'alpha'), ('sub/c.txt', 'gamma')]
+FileExistsError
+moved False [('./a.txt', 'alpha'), ('sub/c.txt', 'gamma')]
+['a.txt', 'copy.txt', 'sub']
+False
+FileNotFoundError
+FileNotFoundError
+None
+True None
+True
+True True terminal_size
+OSError True
+False

@@ -100,7 +100,7 @@ namespace rvm {
     X(SETUPEXCEPT, AsBx)  /* push handler: on raise R[A] = exception; pc += sBx             */ \
     X(POPEXCEPT,   ABC)   /* pop handler                                                    */ \
     X(RAISE,       ABC)   /* raise R[A] (from R[C] if B)                                    */ \
-    X(RERAISE,     ABC)   /* raise R[A] without touching its traceback                      */ \
+    X(RERAISE,     ABC)   /* raise R[A] without touching its traceback (B=1: the handled one) */ \
     X(PUSHEXCINFO, ABC)   /* handling[B:] = [R[A]]  (R[A] is the exception being handled)    */ \
     X(POPEXCINFO,  ABC)   /* handling[B:] = []                                              */ \
     X(EXCMATCH,    ABC)   /* R[A] = isinstance(R[B], R[C])  (class or tuple of classes)     */ \

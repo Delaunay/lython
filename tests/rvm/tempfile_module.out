@@ -1,0 +1,23 @@
+True True True
+tmp tmp
+True True True True
+mkstemp data True True
+bytes True
+True
+'hello\n' True True w+
+False
+True b'kept'
+closed True
+after with False
+anonymous
+False
+True
+short and now longer
+True ['sub']
+False
+True True
+False
+True
+linked 2
+[]
+False

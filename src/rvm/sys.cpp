@@ -505,6 +505,17 @@ TValue structseq_repr(VM& vm, TValue bound, CallArgs const& args) {
     return vm.str(out + ")");
 }
 
+// sys.audit(event, *args): there are no audit hooks
+TValue sys_audit(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos < 1) {
+        vm.raise(vm.b.TypeError, "audit() missing 1 required positional argument: 'event'");
+    }
+    if (!args.pos[0].is<String>()) {
+        vm.raise(vm.b.TypeError, "expected str for argument 'event', not " + vm.type_name(args.pos[0]));
+    }
+    return TValue::none();
+}
+
 // sys.getsizeof(object, default): object.__sizeof__() and the header of the garbage
 // collector for the containers
 TValue sys_getsizeof(VM& vm, TValue, CallArgs const& args) {
@@ -1075,6 +1086,7 @@ void VM::init_sys() {
     g->table.set(str("base_exec_prefix"), str(""));
     g->table.set(str("dont_write_bytecode"), TValue::boolean(true));
     def(g, "getsizeof", sys_getsizeof);
+    def(g, "audit", sys_audit);
     def(g, "exit", sys_exit);
     def(g, "exc_info", sys_exc_info);
     def(g, "exception", sys_exception);

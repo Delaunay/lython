@@ -1,0 +1,28 @@
+/usr/local/lib/python3.12/site-packages/module.tar.gz PurePosixPath('/usr/local/lib/python3.12/site-packages/module.tar.gz')
+('/', 'usr', 'local', 'lib', 'python3.12', 'site-packages', 'module.tar.gz')  / /
+module.tar.gz .gz ['.tar', '.gz'] module.tar
+/usr/local/lib/python3.12/site-packages [PurePosixPath('/usr/local/lib/python3.12/site-packages'), PurePosixPath('/usr/local/lib/python3.12'), PurePosixPath('/usr/local/lib')] 6
+True False
+/usr/local/lib/python3.12/site-packages/other.py /usr/local/lib/python3.12/site-packages/module.tar.zip /usr/local/lib/python3.12/site-packages/renamed.gz
+lib/python3.12/site-packages/module.tar.gz True False
+ValueError '/usr/local/lib/python3.12/site-packages/module.tar.gz' is not in the subpath of '/opt'
+a/b/c.txt prefix/x
+/c/d a/b/c . .
+/a/b/c/d a/b/../c
+True True False False
+True True True False
+[PurePosixPath('a'), PurePosixPath('a/b'), PurePosixPath('c')]
+/tmp/x b'/tmp/x' file:///a%20b/c
+/a/b x/y
+x/y PurePosixPath True
+//host/share /x
+ValueError Invalid name ''
+ValueError Invalid suffix 'x'
+ValueError PurePosixPath('.') has an empty name
+TypeError argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'
+C:\Users\me\file.TXT PureWindowsPath('C:/Users/me/file.TXT') ('C:\\', 'Users', 'me', 'file.TXT') C: \ C:\ file.TXT .TXT
+C:\Users\me C:/Users/me/file.TXT True True
+('\\\\server\\share\\', 'dir', 'f.txt') C:x file:///C:/a
+True b
+True PosixPath True
+a/b.c True

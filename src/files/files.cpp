@@ -172,6 +172,40 @@ int rename(std::string const& src, std::string const& dst) {
     return ::rename(src.c_str(), dst.c_str()) != 0 ? errno : 0;
 }
 
+int chmod(std::string const& path, int mode, bool follow_symlinks) {
+    int flags = follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW;
+    return ::fchmodat(AT_FDCWD, path.c_str(), mode_t(mode), flags) != 0 ? errno : 0;
+}
+
+int utime(std::string const& path, int64_t atime_ns, int64_t mtime_ns, bool now, bool follow_symlinks) {
+    struct timespec times[2];
+    times[0].tv_sec  = time_t(atime_ns / 1000000000);
+    times[0].tv_nsec = long(atime_ns % 1000000000);
+    times[1].tv_sec  = time_t(mtime_ns / 1000000000);
+    times[1].tv_nsec = long(mtime_ns % 1000000000);
+    for (struct timespec& t: times) {
+        if (t.tv_nsec < 0) {
+            t.tv_sec -= 1;
+            t.tv_nsec += 1000000000;
+        }
+    }
+    int flags = follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW;
+    return ::utimensat(AT_FDCWD, path.c_str(), now ? nullptr : times, flags) != 0 ? errno : 0;
+}
+
+int access(std::string const& path, int mode, bool& ok) {
+    ok = ::access(path.c_str(), mode) == 0;
+    return 0;
+}
+
+int symlink(std::string const& target, std::string const& link) {
+    return ::symlink(target.c_str(), link.c_str()) != 0 ? errno : 0;
+}
+
+int link(std::string const& src, std::string const& dst) {
+    return ::link(src.c_str(), dst.c_str()) != 0 ? errno : 0;
+}
+
 int readlink(std::string const& path, std::string& out) {
     std::string buffer(256, '\0');
     for (;;) {

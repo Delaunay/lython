@@ -317,9 +317,9 @@ Register VM (src/rvm)
         `posixpath` (os.path), `genericpath`, `stat` (CPython's modules) and a native `errno`.
         stat_result is a tuple subclass (python: a structseq, `os.stat_result(...)` is not
         accepted with keywords); scandir / DirEntry are python code on listdir and lstat; no
-        dir_fd / fd= / follow_symlinks= but on stat, no fwalk, chdir, chmod, chown, symlink,
-        link, utime, access, umask, umask, uname, times, process functions (fork, exec*, spawn*,
-        system, popen, kill, wait*), environb / getenvb; fsencode / fsdecode / the names of
+        dir_fd / fd= / follow_symlinks= but on stat / chmod / utime (supports_dir_fd & co are
+        empty), no fwalk, chdir, chown, umask, uname, times, statvfs, process functions (fork,
+        exec*, spawn*, system, popen, kill, wait*), environb / getenvb; fsencode / fsdecode / the names of
         listdir use utf-8 without surrogateescape (not supported by the codecs)
       - `io` / builtin `open()`: CPython's _pyio (FileIO on `_os`, the Buffered* classes,
         TextIOWrapper, BytesIO) with its own StringIO (python code with the C StringIO's
@@ -339,6 +339,19 @@ Register VM (src/rvm)
       - `contextlib`, `fnmatch`, `textwrap`, `pprint`: CPython's modules (pprint's dataclass
         support relies on the `__create_fn__` qualname of the generated __repr__, set by
         dataclasses like python's exec'd functions)
+      - `pathlib` (with `ntpath` for PureWindowsPath), `glob`: CPython's modules on os (the
+        file system needs FileRead / FileWrite: Path.exists() raises the PermissionError like
+        python's for an inaccessible path); as_uri() quotes with a local quote_from_bytes (no
+        urllib); no owner() / group() (no pwd / grp)
+      - `tempfile`: CPython's module without weakref / _thread: the locks are no-ops (a VM runs
+        one thread), TemporaryDirectory's finalizer runs when called (cleanup(), the end of the
+        with block) and a NamedTemporaryFile is removed when closed: a temporary file or
+        directory never closed stays on the disk (no finalizers in the VM)
+      - `shutil`: CPython's module on os: rmtree is the "unsafe" version (no fd functions: the
+        error handler is called for the scandir and the rmdir of a missing directory, python's
+        linux rmtree calls it once for the lstat), no sendfile fast copies, no chown, no
+        extended attributes, no archives (no zlib / bz2 / lzma / tarfile / zipfile), no
+        disk_usage (no os.statvfs)
       - `linecache`: CPython's module reading the files as utf-8 (no tokenize: no coding
         cookie), the frozen modules have no source lines (python: `<frozen x>` neither)
       - `warnings`: CPython's python implementation (no native _warnings; its default filters
@@ -349,8 +362,8 @@ Register VM (src/rvm)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules:
-      inspect, pathlib, tempfile, shutil, glob, datetime, math extras (fractions, decimal,
-      statistics), threading, weakref, ...
+      inspect, datetime, math extras (fractions, decimal, statistics), threading, weakref,
+      urllib, tarfile / zipfile / zlib, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`

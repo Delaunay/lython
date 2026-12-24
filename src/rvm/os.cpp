@@ -5,8 +5,9 @@
 // The capabilities of the VM (capabilities.h) gate the access to the host:
 //
 //  FileRead     getcwd, listdir, stat / lstat, readlink, open for reading, read
-//  FileWrite    mkdir, rmdir, unlink, rename, open for writing (O_WRONLY, O_RDWR, O_CREAT,
-//               O_TRUNC, O_APPEND), write, ftruncate
+//  FileRead     access
+//  FileWrite    mkdir, rmdir, unlink, rename, chmod, utime, symlink, link, open for writing
+//               (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND), write, ftruncate
 //  either       fstat, lseek, close (the descriptors opened by the VM are closed with it)
 //  Input        read(0) (stdin)
 //  Output       write(1) / write(2) (stdout, stderr)
@@ -22,7 +23,10 @@
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
+#include <cmath>
+#include <cerrno>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <set>
 #include <thread>
 #include <unistd.h>
@@ -219,6 +223,105 @@ TValue os_readlink(VM& vm, TValue, CallArgs const& args) {
         fail(vm, err, args[0]);
     }
     return is_bytes ? vm.new_bytes(std::move(target)) : vm.str(target);
+}
+
+// chmod(path, mode, *, follow_symlinks=True)
+TValue os_chmod(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "chmod", 1, 2);
+    std::string   path = path_arg(vm, args[0], "chmod");
+    TValue const* kw   = args.keyword("mode");
+    if (args.npos < 2 && kw == nullptr) {
+        vm.raise(vm.b.TypeError, "chmod() missing required argument 'mode' (pos 2)");
+    }
+    int mode = int(int_arg(vm, args.npos > 1 ? args[1] : *kw, "mode"));
+    vm.require(Capability::FileWrite, "os.chmod()");
+    if (int err = files::chmod(path, mode, follow_symlinks(vm, args))) {
+        fail(vm, err, args[0]);
+    }
+    return TValue::none();
+}
+
+// seconds (int or float) as nanoseconds
+int64_t seconds_ns(VM& vm, TValue value) {
+    TValue v = vm.plain(value);
+    if (v.is_integral()) {
+        return v.as_int() * 1000000000;
+    }
+    if (v.is_float()) {
+        return int64_t(std::floor(v.as_float() * 1e9));
+    }
+    vm.raise(vm.b.TypeError, "an integer or float is required, not " + vm.type_name(v));
+}
+
+// utime(path, times=None, *, ns=None, follow_symlinks=True)
+TValue os_utime(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "utime", 1, 2);
+    std::string   path  = path_arg(vm, args[0], "utime");
+    TValue        times = args.npos > 1 ? args[1] : TValue::none();
+    if (TValue const* kw = args.keyword("times")) {
+        times = *kw;
+    }
+    TValue const* ns    = args.keyword("ns");
+    bool          now   = true;
+    int64_t       atime = 0;
+    int64_t       mtime = 0;
+    if (!times.is_none()) {
+        if (ns != nullptr) {
+            vm.raise(vm.b.ValueError, "utime: you may specify either 'times' or 'ns' but not both");
+        }
+        if (!times.is<Tuple>() || times.as<Tuple>()->items.size() != 2) {
+            vm.raise(vm.b.TypeError, "utime: 'times' must be either a tuple of two ints or None");
+        }
+        atime = seconds_ns(vm, times.as<Tuple>()->items[0]);
+        mtime = seconds_ns(vm, times.as<Tuple>()->items[1]);
+        now   = false;
+    } else if (ns != nullptr) {
+        if (!ns->is<Tuple>() || ns->as<Tuple>()->items.size() != 2) {
+            vm.raise(vm.b.TypeError, "utime: 'ns' must be a tuple of two ints");
+        }
+        atime = int_arg(vm, ns->as<Tuple>()->items[0], "ns");
+        mtime = int_arg(vm, ns->as<Tuple>()->items[1], "ns");
+        now   = false;
+    }
+    vm.require(Capability::FileWrite, "os.utime()");
+    if (int err = files::utime(path, atime, mtime, now, follow_symlinks(vm, args))) {
+        fail(vm, err, args[0]);
+    }
+    return TValue::none();
+}
+
+// access(path, mode): whether the process may access the file
+TValue os_access(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "access", 2, 2);
+    std::string path = path_arg(vm, args[0], "access");
+    int         mode = int(int_arg(vm, args[1], "mode"));
+    vm.require(Capability::FileRead, "os.access()");
+    bool ok = false;
+    files::access(path, mode, ok);
+    return TValue::boolean(ok);
+}
+
+// symlink(src, dst, target_is_directory=False)
+TValue os_symlink(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "symlink", 2, 3);
+    std::string src = path_arg(vm, args[0], "symlink", "src");
+    std::string dst = path_arg(vm, args[1], "symlink", "dst");
+    vm.require(Capability::FileWrite, "os.symlink()");
+    if (int err = files::symlink(src, dst)) {
+        fail(vm, err, args[0], args[1]);
+    }
+    return TValue::none();
+}
+
+TValue os_link(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "link", 2, 2);
+    std::string src = path_arg(vm, args[0], "link", "src");
+    std::string dst = path_arg(vm, args[1], "link", "dst");
+    vm.require(Capability::FileWrite, "os.link()");
+    if (int err = files::link(src, dst)) {
+        fail(vm, err, args[0], args[1]);
+    }
+    return TValue::none();
 }
 
 TValue os_mkdir(VM& vm, TValue, CallArgs const& args) {
@@ -438,6 +541,22 @@ TValue os_getpid(VM& vm, TValue, CallArgs const& args) {
     return TValue::integer(int64_t(::getpid()));
 }
 
+// _get_terminal_size(fd): (columns, lines) of the terminal of fd
+TValue os_get_terminal_size(VM& vm, TValue, CallArgs const& args) {
+    count(vm, args, "get_terminal_size", 1, 1);
+    int fd = int(int_arg(vm, args[0], "fd"));
+#if defined(TIOCGWINSZ) && !defined(__EMSCRIPTEN__)
+    struct winsize size;
+    if (::ioctl(fd, TIOCGWINSZ, &size) != 0) {
+        fail(vm, errno);
+    }
+    return obj(vm.new_tuple({TValue::integer(size.ws_col), TValue::integer(size.ws_row)}));
+#else
+    (void)fd;
+    fail(vm, ENOTTY);
+#endif
+}
+
 TValue os_cpu_count(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "cpu_count", 0, 0);
     unsigned n = std::thread::hardware_concurrency();
@@ -463,6 +582,11 @@ TValue module_os_native(VM& vm, TValue, CallArgs const&) {
     def("fstat", os_fstat);
     def("readlink", os_readlink);
     def("mkdir", os_mkdir, "mode");
+    def("chmod", os_chmod, "mode follow_symlinks");
+    def("utime", os_utime, "times ns follow_symlinks");
+    def("access", os_access);
+    def("symlink", os_symlink, "target_is_directory");
+    def("link", os_link);
     def("rmdir", os_rmdir);
     def("unlink", os_unlink);
     def("remove", os_unlink);
@@ -481,6 +605,7 @@ TValue module_os_native(VM& vm, TValue, CallArgs const&) {
     def("unsetenv", os_unsetenv);
     def("getpid", os_getpid);
     def("cpu_count", os_cpu_count);
+    def("_get_terminal_size", os_get_terminal_size);
     for (files::Constant const& flag: files::open_flags()) {
         g->table.set(vm.str(flag.name), TValue::integer(flag.value));
     }

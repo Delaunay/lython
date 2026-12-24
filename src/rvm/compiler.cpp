@@ -1677,14 +1677,8 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                     goto done;
                 }
             }
-            {
-                int exc = alloc_reg();
-                int msg = alloc_reg();
-                emit_ABx(OpCode::GETGLOBAL, exc, constant_str("RuntimeError"));
-                emit_ABx(OpCode::LOADK, msg, constant_str("No active exception to reraise"));
-                emit_ABC(OpCode::CALL, exc, 1, 0);
-                emit_ABC(OpCode::RAISE, exc, 0, 0);
-            }
+            // outside an except block: the exception handled by a caller, if any
+            emit_ABC(OpCode::RERAISE, alloc_reg(), 1, 0);
             break;
         }
 
