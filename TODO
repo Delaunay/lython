@@ -190,6 +190,8 @@ Register VM (src/rvm)
         *args / **kwargs, inspect.signature can not see the fields); ClassVar fields are only
         recognized by their annotation (`ClassVar[...]` strings, typing.ClassVar), there is no
         typing module
+      - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,
+        the same sequences as python for the same seeds), no bytearray seeds
       Missing stdlib modules: string, random, time, enum, re, json, os,
       typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`

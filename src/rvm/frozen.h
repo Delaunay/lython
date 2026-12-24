@@ -19,6 +19,7 @@ FrozenModule const* find_frozen(std::string const& name);
 
 // the sources (frozen_<module>.cpp)
 extern char const* const frozen_functools;
+extern char const* const frozen_random;
 extern char const* const frozen_dataclasses;
 extern char const* const frozen_collections_abc;
 extern char const* const frozen_collections;

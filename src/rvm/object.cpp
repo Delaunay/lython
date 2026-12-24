@@ -1303,7 +1303,51 @@ std::size_t VM::user_hash(TValue method) {
     if (!is_int_like(r)) {
         raise(b.TypeError, "__hash__ method should return an integer");
     }
-    return r.is<Long>() ? r.as<Long>()->value.hash() : std::hash<int64_t>()(r.as_int());
+    if (r.is<Long>()) {
+        return r.as<Long>()->value.hash();
+    }
+    int64_t h = plain(r).as_int();
+    return std::size_t(h == -1 ? -2 : h);
+}
+
+// python's numeric hashes (CPython's Python/pyhash.c): the value modulo 2^61 - 1, the same
+// for equal ints, floats and complex numbers, -1 is -2
+static constexpr uint64_t hash_modulus = (uint64_t(1) << 61) - 1;
+
+static std::size_t hash_int(int64_t v) {
+    uint64_t magnitude = v < 0 ? uint64_t(0) - uint64_t(v) : uint64_t(v);
+    int64_t  h         = int64_t(magnitude % hash_modulus);
+    h                  = v < 0 ? -h : h;
+    return std::size_t(h == -1 ? -2 : h);
+}
+
+static std::size_t hash_double(double v) {
+    if (!std::isfinite(v)) {
+        return std::isinf(v) ? std::size_t(v > 0 ? 314159 : -314159) : 0;
+    }
+    int      e    = 0;
+    double   m    = std::frexp(v, &e);
+    int      sign = 1;
+    if (m < 0) {
+        sign = -1;
+        m    = -m;
+    }
+    uint64_t x = 0;
+    while (m != 0.0) {
+        x = ((x << 28) & hash_modulus) | x >> (61 - 28);
+        m *= 268435456.0;
+        e -= 28;
+        uint64_t y = uint64_t(m);
+        m -= double(y);
+        x += y;
+        if (x >= hash_modulus) {
+            x -= hash_modulus;
+        }
+    }
+    e = e >= 0 ? e % 61 : 61 - 1 - ((-1 - e) % 61);
+    x = ((x << e) & hash_modulus) | x >> (61 - e);
+    int64_t h = int64_t(x) * sign;
+    return std::size_t(h == -1 ? -2 : h);
 }
 
 std::size_t VM::hash(TValue v) {
@@ -1311,14 +1355,8 @@ std::size_t VM::hash(TValue v) {
     case VType::Undef:
     case VType::None: return 0x5bd1e995;
     case VType::Bool:
-    case VType::Int: return std::hash<int64_t>()(v.as_int());
-    case VType::Float: {
-        double ipart;
-        if (std::modf(v.f, &ipart) == 0.0 && std::abs(v.f) < 9.2e18) {
-            return std::hash<int64_t>()(int64_t(v.f));
-        }
-        return std::hash<double>()(v.f);
-    }
+    case VType::Int: return hash_int(v.as_int());
+    case VType::Float: return hash_double(v.f);
     case VType::Obj: break;
     }
 
@@ -1396,12 +1434,9 @@ std::size_t VM::hash(TValue v) {
     case ObjType::Long: return v.as<Long>()->value.hash();
     case ObjType::Bytes: return std::hash<std::string>()(v.as<Bytes>()->data);
     case ObjType::Complex: {
-        Complex*    c  = v.as<Complex>();
-        std::size_t hr = hash(TValue::number(c->real));
-        if (c->imag == 0) {
-            return hr;
-        }
-        return hash_combine(hr, hash(TValue::number(c->imag)));
+        Complex* c = v.as<Complex>();
+        uint64_t h = uint64_t(hash_double(c->real)) + 1000003 * uint64_t(hash_double(c->imag));
+        return std::size_t(int64_t(h) == -1 ? -2 : int64_t(h));
     }
     default: return std::hash<void*>()(v.o);
     }

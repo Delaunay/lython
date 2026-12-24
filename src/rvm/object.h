@@ -75,5 +75,8 @@ TValue module_asyncio(VM& vm, TValue, CallArgs const& args);
 TValue module_uv(VM& vm, TValue, CallArgs const& args);
 void   destroy_uv(struct UVState* state);
 
+// _random (random.cpp): the Mersenne Twister of the random module
+TValue module_random_native(VM& vm, TValue, CallArgs const& args);
+
 }  // namespace rvm
 }  // namespace lython
