@@ -97,3 +97,20 @@ class E(A, B):
 # <<
 
 # >> error:: TypeError: Cannot create a consistent method resolution order (MRO) for bases A, B
+
+
+# > 
+# >> code
+class Stmts:
+    print(1)
+    n = 0
+    for i in range(3):
+        n += i
+    if n > 1:
+        big = True
+    else:
+        big = False
+    n
+    del i
+# <<
+

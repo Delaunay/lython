@@ -19,3 +19,26 @@ class Point(Base):
 
 # <<
 
+
+# > any statement is allowed in a class body
+# >> code
+class Stmts:
+    print(1)
+    for i in range(3):
+        print(i)
+    n = 1
+    n
+# <<
+
+# >> ANF
+class Stmts:
+    print(1)
+    LY_0 = range(3)
+
+    for i in LY_0:
+        print(i)
+    n = 1
+
+    n
+
+# <<

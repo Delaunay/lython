@@ -537,22 +537,6 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
     }
     stmt->docstring = extract_docstring(stmt->body);
 
-    for (auto child: stmt->body) {
-        // this checks we do not have expression inside the body of a class
-        Expr* exprstmt = cast<Expr>(child);
-
-        // Comments are fine though
-        if (exprstmt && exprstmt->value->kind != NodeKind::Comment) {
-            ParsingError& error = parser_kwerror(          //
-                LOC,                                       //
-                "SyntaxError",                             //
-                "Unsupported statement inside a classdef"  //
-            );
-            add_wip_expr(error, parent);
-            PARSER_THROW(SyntaxError, error);
-        }
-    }
-
     end_code_loc(stmt, last);
     return stmt;
 }

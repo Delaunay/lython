@@ -270,6 +270,44 @@ TEST_CASE("Parser_BlankLines_After_Class") {
     REQUIRE(strip(parse_it(code)) == expected);
 }
 
+// A class body accepts any statement, expression statements included
+TEST_CASE("Parser_ClassBody_Statements") {
+    String code = "class C:\n"
+                  "    \"doc\"\n"
+                  "    print(1)\n"
+                  "    a = 1\n"
+                  "    a\n"
+                  "    if a:\n        b = 2\n"
+                  "    for i in range(2):\n        print(i)\n"
+                  "    while a < 3:\n        a += 1\n"
+                  "    try:\n        pass\n    except E:\n        pass\n"
+                  "    with c as d:\n        pass\n"
+                  "    del a\n"
+                  "    import math\n"
+                  "    assert b\n"
+                  "x = 2\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module       mod;
+    parser.parse_to_module(&mod);
+    REQUIRE(!parser.has_errors());
+    REQUIRE(mod.body.size() == 2);
+    ClassDef* cls = cast<ClassDef>(mod.body[0]);
+    REQUIRE(cls != nullptr);
+    REQUIRE(cls->docstring.has_value());
+    REQUIRE(cls->body.size() == 11);
+    REQUIRE(cls->body[0]->kind == NodeKind::Expr);
+    REQUIRE(cls->body[2]->kind == NodeKind::Expr);
+    REQUIRE(mod.body[1]->kind == NodeKind::Assign);
+
+    String printed;
+    REQUIRE(reparse("class C:\n    print(1)\nx = 2\n", printed));
+    REQUIRE(strip(printed) == "class C:\n    print(1)\n\n\nx = 2");
+    REQUIRE(reparse("class C: print(1); y = 1\n", printed));
+    REQUIRE(strip(printed) == "class C:\n    print(1)\n    y = 1");
+}
+
 // Sequence patterns are printed with the brackets they were written with
 TEST_CASE("Parser_MatchSequence_Brackets") {
     String code = "match x:\n"

@@ -10,8 +10,6 @@ Lexer / Parser
       is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,
       the token based reformat (`tok_reformat_file`) is unreachable
-* [ ] An expression statement in a class body is a SyntaxError "Unsupported statement inside a
-      classdef" (`class C:\n    print(1)\nx = 2`), raised on the following line
 
 
 Sema
@@ -128,6 +126,9 @@ Register VM (src/rvm)
       `(1).__doc__` raises AttributeError
 * [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
       them: the line is reported in the enclosing function)
+* [ ] Annotated assignments in a class body do not fill `__annotations__`
+      (`class A:\n    t: int = 4` then `A.__annotations__` is an AttributeError, python:
+      `{'t': <class 'int'>}`)
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
