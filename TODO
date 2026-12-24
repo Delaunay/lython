@@ -1,8 +1,15 @@
 
 Lexer / Parser
 --------------
-* [ ] An unexpected indent (`x = 1\n  y = 1`) is reported as `SyntaxError: Expected an
-      expression`; python says `IndentationError: unexpected indent`
+* [ ] The lexer counts indentation by groups of 4 spaces: a dedent that matches no outer
+      level (`if x:\n    a\n  b`) is accepted; python says `IndentationError: unindent
+      does not match any outer indentation level`
+* [ ] Tabs are not indentation (they are skipped as whitespace), mixing tabs and spaces
+      (`if x:\n\ta\n        b`) is not a `TabError: inconsistent use of tabs and spaces
+      in indentation`
+* [ ] Keyword tokens have no text size, their begin_col is their end: the `^` of an error
+      on a keyword is after it (`if x:\npass` underlines after `pass`, python is under `p`)
+      and the col_offset of the statements starting with a keyword is off
 
 
 Sema

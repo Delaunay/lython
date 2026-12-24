@@ -84,6 +84,24 @@ void Parser::expect_token(int expected, bool eat, Node* wip_expression, CodeLoca
     return expect_tokens(Array<int>{expected}, eat, wip_expression, loc);
 }
 
+void Parser::expect_block(String const&       what,
+                          int                 line,
+                          Node*               wip_expression,
+                          CodeLocation const& loc) {
+    if (token().type() == tok_indent) {
+        next_token();
+        return;
+    }
+
+    ParsingError& error = parser_kwerror(                                       //
+        loc,                                                                    //
+        "IndentationError",                                                     //
+        fmtstr("expected an indented block after {} on line {}", what, line)  //
+    );
+    add_wip_expr(error, wip_expression);
+    PARSER_THROW(SyntaxError, error);
+}
+
 OpConfig const& Parser::get_operator_config(Token const& tok) const {
     static OpConfig nothing;
 
@@ -188,6 +206,23 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
         // continue;
     }
 
+    // a statement indented deeper than its block: `x = 1\n  y = 1`
+    if (token().type() == tok_indent) {
+        ParsingError& error = parser_kwerror(LOC, "IndentationError", "unexpected indent");
+        add_wip_expr(error, parent);
+        while (token().type() == tok_indent) {
+            _unexpected_indents += 1;
+            next_token();
+        }
+        // the `^` is under the first character of the statement
+        error.received_token = token();
+        error_recovery(&error);
+
+        InvalidStatement* stmt = parent->new_object<InvalidStatement>();
+        stmt->tokens           = error.line;
+        return stmt;
+    }
+
     // Comment attach themselves to the next statement
     // when comments are inserted at the beginning of a block
     // they can be inserted to the previous block instead
@@ -286,8 +321,17 @@ Optional<Docstring> Parser::extract_docstring(Array<StmtNode*>& body) {
 Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
     TRACE_START();
 
-    while (!in(token().type(), tok_desindent, tok_eof)) {
-        
+    while (!in(token().type(), tok_desindent, tok_eof) || _unexpected_indents > 0) {
+        // the desindent closing an unexpected indent keeps the statements in this block
+        if (token().type() == tok_desindent && _unexpected_indents > 0) {
+            _unexpected_indents -= 1;
+            next_token();
+            continue;
+        }
+        if (token().type() == tok_eof) {
+            break;
+        }
+
         if (StmtNode* stmt = parse_one(parent, depth)) {
             out.push_back(stmt);
             continue;
@@ -367,7 +411,7 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
 
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, stmt, LOC);
+    expect_block("function definition", stmt->lineno, stmt, LOC);
 
     auto last      = parse_body(stmt, stmt->body, depth + 1);
     stmt->docstring = extract_docstring(stmt->body);
@@ -396,7 +440,7 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
 
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, stmt, LOC);
+    expect_block("class definition", stmt->lineno, stmt, LOC);
 
     auto last      = parse_body(stmt, stmt->body, depth + 1);
     stmt->docstring = extract_docstring(stmt->body);
@@ -580,18 +624,19 @@ StmtNode* Parser::parse_for(Node* parent, int depth, bool is_async) {
     expect_token(':', true, parent, LOC);
 
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, parent, LOC);
+    expect_block("'for' statement", stmt->lineno, parent, LOC);
 
     auto last = parse_body(stmt, stmt->body, depth + 1);
 
     if (token().type() == tok_else) {
+        int else_line = token().line();
         next_token();
         expect_token(':', true, stmt, LOC);
 
         MAYBE_COMMENT(stmt, else_comment);
         expect_newline(stmt, LOC);
 
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'else' statement", else_line, stmt, LOC);
 
         last = parse_body(stmt, stmt->orelse, depth + 1);
     }
@@ -610,18 +655,19 @@ StmtNode* Parser::parse_while(Node* parent, int depth) {
     stmt->test = parse_expression(stmt, depth + 1);
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, stmt, LOC);
+    expect_block("'while' statement", stmt->lineno, stmt, LOC);
 
     auto last = parse_body(stmt, stmt->body, depth + 1);
 
     if (token().type() == tok_else) {
+        int else_line = token().line();
         next_token();
         expect_token(':', true, stmt, LOC);
 
         MAYBE_COMMENT(stmt, else_comment);
         expect_newline(stmt, LOC);
 
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'else' statement", else_line, stmt, LOC);
         last = parse_body(stmt, stmt->orelse, depth + 1);
     }
 
@@ -643,12 +689,13 @@ StmtNode* Parser::parse_if_alt(Node* parent, int depth) {
 
         expect_token(':', true, stmt, LOC);
         expect_comment_or_newline(stmt, depth, LOC);
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'if' statement", stmt->lineno, stmt, LOC);
 
         auto last = parse_body(stmt, stmt->body, depth + 1);
     }
 
     while (token().type() == tok_elif) {
+        int elif_line = token().line();
         next_token();
 
         auto test = parse_expression(stmt, depth + 1);
@@ -661,7 +708,7 @@ StmtNode* Parser::parse_if_alt(Node* parent, int depth) {
 
         MAYBE_COMMENT(stmt, tests_comment[n]);
         expect_newline(stmt, LOC);
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'elif' statement", elif_line, stmt, LOC);
 
         Array<StmtNode*> body;
         last = parse_body(stmt, body, depth + 1);
@@ -672,6 +719,7 @@ StmtNode* Parser::parse_if_alt(Node* parent, int depth) {
 
     // The else belongs to the last ifexpr if any
     if (token().type() == tok_else) {
+        int else_line = token().line();
         next_token();
 
         expect_token(':', true, stmt, LOC);
@@ -679,7 +727,7 @@ StmtNode* Parser::parse_if_alt(Node* parent, int depth) {
         MAYBE_COMMENT(stmt, else_comment);
         expect_newline(stmt, LOC);
 
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'else' statement", else_line, stmt, LOC);
 
         last = parse_body(stmt, stmt->orelse, depth + 1);
     }
@@ -699,12 +747,13 @@ StmtNode* Parser::parse_if(Node* parent, int depth) {
 
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, stmt, LOC);
+    expect_block("'if' statement", stmt->lineno, stmt, LOC);
 
     auto last = parse_body(stmt, stmt->body, depth + 1);
 
     // The else belongs to the last if if any
     if (token().type() == tok_else) {
+        int else_line = token().line();
         next_token();
 
         expect_token(':', true, stmt, LOC);
@@ -712,7 +761,7 @@ StmtNode* Parser::parse_if(Node* parent, int depth) {
         MAYBE_COMMENT(stmt, else_comment);
         expect_newline(stmt, LOC);
 
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'else' statement", else_line, stmt, LOC);
 
         last = parse_body(stmt, stmt->orelse, depth + 1);
     }
@@ -1247,6 +1296,7 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
 
     while (token().type() != tok_desindent) {
         MatchCase case_;
+        int case_line = token().line();
         expect_token(tok_case, true, parent, LOC);
         // Patern
         case_.pattern = parse_case_patterns(parent, depth);
@@ -1260,7 +1310,7 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
         expect_token(':', true, parent, LOC);
         MAYBE_COMMENT(&case_, comment);
         expect_newline(parent, LOC);
-        expect_token(tok_indent, true, parent, LOC);
+        expect_block("'case' statement", case_line, parent, LOC);
 
         // Branch
         last = parse_body(parent, case_.body, depth + 1);
@@ -1286,7 +1336,7 @@ StmtNode* Parser::parse_match(Node* parent, int depth) {
     stmt->subject = parse_expression(stmt, depth + 1);
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, parent, LOC);
+    expect_block("'match' statement", stmt->lineno, parent, LOC);
 
     auto last = parse_match_case(stmt, stmt->cases, depth);
 
@@ -1336,7 +1386,7 @@ StmtNode* Parser::parse_with(Node* parent, int depth, bool is_async) {
 
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, stmt, LOC);
+    expect_block("'with' statement", stmt->lineno, stmt, LOC);
 
     auto last = parse_body(stmt, stmt->body, depth + 1);
     end_code_loc(stmt, token());
@@ -1375,6 +1425,7 @@ Token Parser::parse_except_handler(Try* parent, Array<ExceptHandler>& out, int d
     TRACE_START();
 
     while (token().type() == tok_except) {
+        int except_line = token().line();
         next_token();
         ExceptHandler handler;
 
@@ -1391,7 +1442,7 @@ Token Parser::parse_except_handler(Try* parent, Array<ExceptHandler>& out, int d
         expect_token(':', true, parent, LOC);
         add_inline_comment(parent, &handler, depth);
         expect_newline(parent, LOC);
-        expect_token(tok_indent, true, parent, LOC);
+        expect_block("'except' statement", except_line, parent, LOC);
 
         parse_body(parent, handler.body, depth + 1);
 
@@ -1410,7 +1461,7 @@ StmtNode* Parser::parse_try(Node* parent, int depth) {
 
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
-    expect_token(tok_indent, true, stmt, LOC);
+    expect_block("'try' statement", stmt->lineno, stmt, LOC);
 
     auto last = parse_body(stmt, stmt->body, depth + 1);
 
@@ -1422,24 +1473,26 @@ StmtNode* Parser::parse_try(Node* parent, int depth) {
 
     // else is only allowed after an except
     if (token().type() == tok_else && stmt->handlers.size() > 0) {
+        int else_line = token().line();
         next_token();  // else
         expect_token(':', true, stmt, LOC);
 
         MAYBE_COMMENT(stmt, else_comment);
         expect_newline(stmt, LOC);
 
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'else' statement", else_line, stmt, LOC);
         parse_body(stmt, stmt->orelse, depth + 1);
     }
 
     if (token().type() == tok_finally) {
+        int finally_line = token().line();
         next_token();  // finally
         expect_token(':', true, stmt, LOC);
 
         MAYBE_COMMENT(stmt, finally_comment);
         expect_newline(stmt, LOC);
 
-        expect_token(tok_indent, true, stmt, LOC);
+        expect_block("'finally' statement", finally_line, stmt, LOC);
         parse_body(stmt, stmt->finalbody, depth + 1);
     }
 

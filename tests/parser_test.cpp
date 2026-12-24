@@ -358,6 +358,52 @@ TEST_CASE("Parser_Error_SourceLine") {
     INFO(out);
     REQUIRE(out.find("|     2 3]") != String::npos);
     REQUIRE(out.find("but got int") != String::npos);
+
+    // python's IndentationError messages
+    out = diagnostics("x = 1\n  y = 1\n");
+    INFO(out);
+    REQUIRE(out.find("IndentationError: unexpected indent") != String::npos);
+    REQUIRE(out.find("|  y = 1\n") != String::npos);
+    REQUIRE(out.find("|  ^\n") != String::npos);
+
+    // the block keeps going after the unexpected indent: one error, `return` is in the function
+    out = diagnostics("def f():\n    x = 1\n            y = 2\n    return 1\nz = 1 +\n");
+    INFO(out);
+    REQUIRE(out.find("Parsing error messages (2)") != String::npos);
+    REQUIRE(out.find("|            ^\n") != String::npos);
+    REQUIRE(out.find("|z = 1 +\n") != String::npos);
+
+    struct Block {
+        const char* code;
+        const char* message;
+    };
+    for (Block const& block: {
+             Block{"if x:\npass\n", "after 'if' statement on line 1"},
+             Block{"if x:\n", "after 'if' statement on line 1"},
+             Block{"if x:\n    pass\nelif y:\nx\n", "after 'elif' statement on line 3"},
+             Block{"if x:\n    pass\nelse:\nx\n", "after 'else' statement on line 3"},
+             Block{"def f():\nreturn 1\n", "after function definition on line 1"},
+             Block{"async def f():\nreturn 1\n", "after function definition on line 1"},
+             Block{"class A:\nx = 1\n", "after class definition on line 1"},
+             Block{"for i in x:\nx\n", "after 'for' statement on line 1"},
+             Block{"for i in x:\n    x\nelse:\nx\n", "after 'else' statement on line 3"},
+             Block{"while x:\nx\n", "after 'while' statement on line 1"},
+             Block{"while x:\n    x\nelse:\nx\n", "after 'else' statement on line 3"},
+             Block{"with x:\nx\n", "after 'with' statement on line 1"},
+             Block{"try:\nx\n", "after 'try' statement on line 1"},
+             Block{"try:\n    x\nexcept E:\nx\n", "after 'except' statement on line 3"},
+             Block{"try:\n    x\nexcept E:\n    x\nelse:\nx\n",
+                   "after 'else' statement on line 5"},
+             Block{"try:\n    x\nfinally:\nx\n", "after 'finally' statement on line 3"},
+             Block{"match x:\ncase 1:\n    pass\n", "after 'match' statement on line 1"},
+             Block{"match x:\n    case 1:\n    pass\n", "after 'case' statement on line 2"},
+         }) {
+        out = diagnostics(block.code);
+        INFO(block.code);
+        INFO(out);
+        REQUIRE(out.find(String("IndentationError: expected an indented block ") + block.message) !=
+                String::npos);
+    }
 }
 
 // Nodes keep where they start and end, assignments own their target and start at it

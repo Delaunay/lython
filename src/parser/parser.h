@@ -260,6 +260,10 @@ class Parser {
 
     void expect_operator(String const& op, bool eat, Node* wip_expression, CodeLocation const& loc);
 
+    // eats the indent token starting the block of a compound statement
+    // `what` names the statement for the IndentationError: "'if' statement", "function definition"
+    void expect_block(String const& what, int line, Node* wip_expression, CodeLocation const& loc);
+
     void expect_tokens(Array<int> const&   expected,
                        bool                eat,
                        Node*               wip_expression,
@@ -345,6 +349,8 @@ class Parser {
 
     private:
     Array<StmtNode*>      _pending_comments;
+    // indent tokens of unexpected indents, their desindent tokens do not close the block
+    int                   _unexpected_indents = 0;
     bool                  with_extension = true;
     Array<ExprContext>    _context;
     Array<bool>           async_mode;

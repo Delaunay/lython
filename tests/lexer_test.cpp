@@ -177,6 +177,25 @@ TEST_CASE("Lexer_Invalid_Utf8_Literals_Comments") {
 }
 
 // A 0xFF byte is not the end of the input (it reads as char(EOF))
+// the parser reports `IndentationError`s from the indent tokens
+TEST_CASE("Lexer_Indentation_Errors") {
+    auto types = [](String code) {
+        Array<int> out;
+        for (Token const& tok: tokens_of(code)) {
+            out.push_back(tok.type());
+        }
+        return out;
+    };
+    // unexpected indent: an indent token starts the second statement, its desindent follows
+    REQUIRE(types("x = 1\n  y = 1\nz = 2\n") ==
+            Array<int>{tok_identifier, tok_assign, tok_int, tok_newline, tok_indent,
+                       tok_identifier, tok_assign, tok_int, tok_newline, tok_desindent,
+                       tok_identifier, tok_assign, tok_int, tok_newline, tok_eof});
+    // a block without indentation: no indent token after the `:`
+    REQUIRE(types("if x:\npass\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_pass, tok_newline, tok_eof});
+}
+
 TEST_CASE("Lexer_FF_Byte_Is_Not_EOF") {
     String code = "x = 1\xff\nprint(x)\n";
 
