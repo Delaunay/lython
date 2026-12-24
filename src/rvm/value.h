@@ -22,6 +22,10 @@ namespace rvm {
 
 struct GCObject;
 struct VM;
+// declared here: an elaborated `struct Dict*` member of GCObject would find lython::Dict (the
+// alias template of dtypes.h) with clang
+struct Class;
+struct Dict;
 
 enum class VType : uint8_t
 {
@@ -182,7 +186,7 @@ struct String: public GCObject {
     RVM_OBJECT(String)
 
     std::string data;  // utf-8
-    std::size_t hash   = 0;
+    uint64_t    hash   = 0;
     int64_t     length = 0;  // number of code points
     bool        ascii  = true;
 };

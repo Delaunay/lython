@@ -1289,12 +1289,12 @@ std::string VM::exception_str(TValue v) {
 // Hash & equality
 // =============================================================================
 
-static std::size_t hash_combine(std::size_t seed, std::size_t value) {
+static uint64_t hash_combine(uint64_t seed, uint64_t value) {
     return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
 }
 
 // the result of a python __hash__ method
-std::size_t VM::user_hash(TValue method) {
+uint64_t VM::user_hash(TValue method) {
     TValue r = call_dunder(method, {});
     if (!is_int_like(r)) {
         raise(b.TypeError, "__hash__ method should return an integer");
@@ -1303,23 +1303,23 @@ std::size_t VM::user_hash(TValue method) {
         return r.as<Long>()->value.hash();
     }
     int64_t h = plain(r).as_int();
-    return std::size_t(h == -1 ? -2 : h);
+    return uint64_t(h == -1 ? -2 : h);
 }
 
 // python's numeric hashes (CPython's Python/pyhash.c): the value modulo 2^61 - 1, the same
 // for equal ints, floats and complex numbers, -1 is -2
 static constexpr uint64_t hash_modulus = (uint64_t(1) << 61) - 1;
 
-static std::size_t hash_int(int64_t v) {
+static uint64_t hash_int(int64_t v) {
     uint64_t magnitude = v < 0 ? uint64_t(0) - uint64_t(v) : uint64_t(v);
     int64_t  h         = int64_t(magnitude % hash_modulus);
     h                  = v < 0 ? -h : h;
-    return std::size_t(h == -1 ? -2 : h);
+    return uint64_t(h == -1 ? -2 : h);
 }
 
-static std::size_t hash_double(double v) {
+static uint64_t hash_double(double v) {
     if (!std::isfinite(v)) {
-        return std::isinf(v) ? std::size_t(v > 0 ? 314159 : -314159) : 0;
+        return std::isinf(v) ? uint64_t(v > 0 ? 314159 : -314159) : 0;
     }
     int      e    = 0;
     double   m    = std::frexp(v, &e);
@@ -1343,10 +1343,10 @@ static std::size_t hash_double(double v) {
     e = e >= 0 ? e % 61 : 61 - 1 - ((-1 - e) % 61);
     x = ((x << e) & hash_modulus) | x >> (61 - e);
     int64_t h = int64_t(x) * sign;
-    return std::size_t(h == -1 ? -2 : h);
+    return uint64_t(h == -1 ? -2 : h);
 }
 
-std::size_t VM::hash(TValue v) {
+uint64_t VM::hash(TValue v) {
     switch (v.type) {
     case VType::Undef:
     case VType::None: return 0x5bd1e995;
@@ -1381,7 +1381,7 @@ std::size_t VM::hash(TValue v) {
     switch (v.o->kind) {
     case ObjType::String: return v.as<String>()->hash;
     case ObjType::Tuple: {
-        std::size_t h = 0x345678;
+        uint64_t h = 0x345678;
         for (TValue const& item: v.as<Tuple>()->items) {
             h = hash_combine(h, hash(item));
         }
@@ -1392,10 +1392,10 @@ std::size_t VM::hash(TValue v) {
             raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
         }
         // independent of the order of the elements
-        std::size_t h = 0x1f3d5b79;
+        uint64_t h = 0x1f3d5b79;
         for (auto& e: v.as<Set>()->table.entries) {
             if (e.alive) {
-                std::size_t x = hash(e.key);
+                uint64_t x = hash(e.key);
                 h ^= (x ^ (x << 16) ^ 89869747) * 3644798167u;
             }
         }
@@ -1418,7 +1418,7 @@ std::size_t VM::hash(TValue v) {
         // like CPython: hash((len, start, step)), start and step are None when they do not
         // matter (empty range, one item), equal ranges have the same hash
         BigRange    r = range_values(v.as<Range>());
-        std::size_t h = r.length.hash();
+        uint64_t h = r.length.hash();
         if (!r.length.is_zero()) {
             h = hash_combine(h, r.start.hash());
             if (r.length != BigInt(1)) {
@@ -1432,7 +1432,7 @@ std::size_t VM::hash(TValue v) {
     case ObjType::Complex: {
         Complex* c = v.as<Complex>();
         uint64_t h = uint64_t(hash_double(c->real)) + 1000003 * uint64_t(hash_double(c->imag));
-        return std::size_t(int64_t(h) == -1 ? -2 : int64_t(h));
+        return uint64_t(int64_t(h) == -1 ? -2 : int64_t(h));
     }
     default: return std::hash<void*>()(v.o);
     }

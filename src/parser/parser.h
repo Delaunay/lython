@@ -1,6 +1,7 @@
 ﻿#ifndef LYTHON_PARSER_H
 #define LYTHON_PARSER_H
 
+#include "utilities/recursion.h"
 #include "ast/nodes.h"
 #include "dependencies/coz_wrap.h"
 #include "lexer/lexer.h"
@@ -365,11 +366,13 @@ class Parser {
 
     public:
     int expression_depth = 0;  // nested parse_expression_primary
+    int nesting_depth    = 0;  // nested parse_expression / parse_operators
     int fstring_depth    = 0;  // nested f-strings
 
     // python's limits: the depth of its parser stack (MAXSTACK), the nesting of the
     // f-strings (MAXFSTRINGLEVEL)
-    static constexpr int max_expression_depth = 6000;
+    // (less in WebAssembly, see max_ast_depth)
+    static constexpr int max_expression_depth = max_ast_depth < 6000 ? max_ast_depth : 6000;
     static constexpr int max_fstring_depth    = 150;
 
     // lexer nesting inside the replacement fields of the f-strings being parsed:

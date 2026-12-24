@@ -23,6 +23,14 @@
 
 namespace lython {
 
+// counts the nesting of a recursive parsing function (Parser::expression_depth, nesting_depth)
+struct ParserDepthGuard {
+    int& depth;
+    ParserDepthGuard(int& depth): depth(depth) { depth += 1; }
+    ~ParserDepthGuard() { depth -= 1; }
+};
+
+
 #define SHOW_TOK(parser, tok) kwerror((parser->parsinglog), "{}", str(tok));
 
 // Reduce the number of dynamic alloc
@@ -3490,6 +3498,13 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
 ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_precedence, int depth) {
     TRACE_START();
 
+    ParserDepthGuard guard(nesting_depth);
+    if (nesting_depth > max_ast_depth || stack_exhausted()) {
+        ParsingError& error = parser_kwerror(
+            LOC, "MemoryError", "Parser stack overflowed - Python source too complex to parse");
+        PARSER_THROW(SyntaxError, error);
+    }
+
     Node*    parent = og_parent;
     BinOp*   binop  = nullptr;
     Compare* comp   = nullptr;
@@ -3648,6 +3663,15 @@ ExprNode* Parser::parse_operand(Node* parent, int depth) {
 ExprNode* Parser::parse_expression(Node* parent, int depth, bool comma) {
     TRACE_START();
 
+    // the recursion that does not go through parse_expression_primary (`a if b else c if ...`,
+    // `a ** b ** ...`) is bounded by max_ast_depth (WebAssembly: the JS stack, recursion.h)
+    ParserDepthGuard guard(nesting_depth);
+    if (nesting_depth > max_ast_depth) {
+        ParsingError& error = parser_kwerror(
+            LOC, "MemoryError", "Parser stack overflowed - Python source too complex to parse");
+        PARSER_THROW(SyntaxError, error);
+    }
+
     // parse primary
     auto primary = parse_expression_primary(parent, depth);
 
@@ -3665,11 +3689,7 @@ ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
     // the nested expressions (-(-(-x)), a if b else c if ...) recurse: like python, a
     // nesting deeper than the parser stack is an error (python's MAXSTACK), the C stack
     // must not overflow
-    struct DepthGuard {
-        int& depth;
-        DepthGuard(int& depth): depth(depth) { depth += 1; }
-        ~DepthGuard() { depth -= 1; }
-    } guard(expression_depth);
+    ParserDepthGuard guard(expression_depth);
 
     if (expression_depth > max_expression_depth || stack_exhausted()) {
         ParsingError& error = parser_kwerror(

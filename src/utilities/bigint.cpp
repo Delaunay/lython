@@ -212,14 +212,14 @@ double BigInt::to_double() const {
 }
 
 // python's numeric hash: the value modulo 2^61 - 1 with its sign, -1 is -2
-std::size_t BigInt::hash() const {
+uint64_t BigInt::hash() const {
     constexpr uint64_t modulus = (uint64_t(1) << 61) - 1;
     unsigned __int128  r       = 0;
     for (std::size_t i = mag.size(); i-- > 0;) {
         r = ((r << 32) | mag[i]) % modulus;
     }
     int64_t h = neg ? -int64_t(r) : int64_t(r);
-    return std::size_t(h == -1 ? -2 : h);
+    return uint64_t(h == -1 ? -2 : h);
 }
 
 BigInt BigInt::from_double_exact(double value) {

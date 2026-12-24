@@ -53,12 +53,11 @@ build-debug:
 	cmake --build --preset conan-debug
 
 
-build-emacscripten:
-	# build emsdk 3.1.64 that does not exist on conan.io
-	# conan create /home/newton/work/lython/dependencies/toolset/emsdk_recipe
-	conan install conanfile.txt --build=missing --profile:build=./conan/debug --profile:host=./conan/emscripten
-	/home/newton/miniconda3/bin/cmake -DCMAKE_VERBOSE_MAKEFILE=ON --preset conan-release -DNO_LLVM=1
-	/home/newton/miniconda3/bin/cmake --build --preset conan-release
+# the WebAssembly bundle (emscripten: emcc on the PATH or EMSDK set), see scripts/build_wasm.sh
+build-wasm:
+	scripts/build_wasm.sh build-wasm
+
+build-emacscripten: build-wasm
 
 
 # conan install . -pr:b default -pr:h emscripten-wasm-clang -s build_type=Release -if cmake-build-release -b missing

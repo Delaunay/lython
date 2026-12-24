@@ -56,7 +56,7 @@ static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* paren
 
 static void fill_children_locations(StmtNode* stmt) {
     // `a and b and ...` is lowered to nested ifs
-    check_recursion();
+    RecursionScope recursion_scope;
     switch (stmt->kind) {
     case NodeKind::If: {
         If* n = cast<If>(stmt);

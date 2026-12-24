@@ -63,13 +63,14 @@ SET(BUILD_WEBASSEMBLY 0)
 SET(BUILD_POSIX 0)
 SET(BUILD_WINDOWS 0)
 
-IF(CMAKE_CXX_COMPILER MATCHES "/em.*$")
+IF(EMSCRIPTEN OR CMAKE_CXX_COMPILER MATCHES "/em.*$")
     MESSAGE(" * Platform: Emscripten")
     SET(BUILD_WEBASSEMBLY 1)
 
-    # Disable not supported targets
-    SET(BUILD_TESTING OFF) #
+    # Disable not supported targets (the wasm bundle has its own smoke test, see
+    # tests/wasm/CMakeLists.txt and scripts/build_wasm.sh)
     SET(BUILD_BENCHMARKS OFF) #
+    SET(NO_LLVM 1)
 
     # Disable not supported features
     SET(WITH_COZ 0)
@@ -78,7 +79,9 @@ IF(CMAKE_CXX_COMPILER MATCHES "/em.*$")
     SET(WITH_VALGRIND 1)
 ENDIF()
 
-IF(UNIX)
+IF(BUILD_WEBASSEMBLY)
+    # the emscripten toolchain sets UNIX, the posix specific parts (os/posix.cpp) do not apply
+ELSEIF(UNIX)
     MESSAGE(" * Platform: Unix-Like")
     SET(BUILD_POSIX 1)
     SET(WITH_LOG 1)
@@ -116,10 +119,16 @@ SET(CXX_STANDARD_REQUIRED ON)
 # FIND_PACKAGE(Boost REQUIRED)
 FIND_PACKAGE(Git REQUIRED)
 FIND_PACKAGE(ZLIB)
+IF(BUILD_WEBASSEMBLY)
+    # Dependencies of the wasm build: fmt only (from its git submodule), the CLI (argparse),
+    # the unit tests (Catch2), mimalloc and libuv are not part of the wasm bundle
+    INCLUDE(ConfigureWasm)
+ELSE()
 FIND_PACKAGE(argparse)
 FIND_PACKAGE(mimalloc)
 FIND_PACKAGE(fmt REQUIRED)
 FIND_PACKAGE(Catch2 REQUIRED)
+ENDIF()
 INCLUDE(${CMAKE_SOURCE_DIR}/cmake/ConfigureLibuv.cmake)
 # FIND_PACKAGE(backtrace)
 
@@ -159,11 +168,16 @@ ADD_SUBDIRECTORY(dependencies)
 ADD_SUBDIRECTORY(src)
 
 # Tests and Coverage
-IF(BUILD_TESTING)
+IF(BUILD_WEBASSEMBLY)
+    IF(BUILD_TESTING)
+        ENABLE_TESTING()
+        ADD_SUBDIRECTORY(tests/wasm)
+    ENDIF()
+ELSEIF(BUILD_TESTING)
     ENABLE_TESTING()
     MESSAGE(STATUS "Building tests")
     ADD_SUBDIRECTORY(tests)
-ENDIF(BUILD_TESTING)
+ENDIF()
 
 IF(BUILD_BENCHMARKS)
     MESSAGE(STATUS "Building benchmarks")

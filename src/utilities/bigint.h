@@ -47,7 +47,7 @@ class BigInt {
     uint64_t bit_length() const;
 
     // equal values hash the same as the equal double when the double is exact
-    std::size_t hash() const;
+    uint64_t hash() const;
 
     int compare(BigInt const& other) const;
 

@@ -1,0 +1,53 @@
+#!/bin/bash
+# Builds the WebAssembly bundle of lython (compiler + register VM) with emscripten
+#
+#   scripts/build_wasm.sh [build-dir]          (default: build-wasm)
+#
+#   EMSDK=/path/to/emsdk   the emsdk to use when emcc is not on the PATH
+#                          (git clone https://github.com/emscripten-core/emsdk &&
+#                           ./emsdk install 3.1.74 && ./emsdk activate 3.1.74)
+#   LY_WASM_TEST=1         runs the wasm tests (ctest, needs node: the emsdk has one)
+#
+# Outputs, in <build-dir>/bin:
+#   lython-rvm.js + lython-rvm.wasm  the register VM as a node program (tests)
+#
+# The build needs python with libclang and argklass (lython/header/header.py generates the
+# AST metadata): a venv is made in the build dir when the python on the PATH does not have them.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+build="$(realpath -m "${1:-$root/build-wasm}")"
+
+if ! command -v emcc >/dev/null 2>&1; then
+    if [ -n "${EMSDK:-}" ] && [ -f "$EMSDK/emsdk_env.sh" ]; then
+        # shellcheck disable=SC1091
+        source "$EMSDK/emsdk_env.sh" >/dev/null 2>&1
+    else
+        echo "emcc not found: put it on the PATH or set EMSDK" >&2
+        exit 1
+    fi
+fi
+
+mkdir -p "$build"
+
+python="${PYTHON:-python3}"
+if ! "$python" -c "import clang.cindex, argklass" >/dev/null 2>&1; then
+    if [ ! -x "$build/venv/bin/python" ]; then
+        python3 -m venv "$build/venv"
+        "$build/venv/bin/pip" install -q libclang==18.1.1 argklass
+    fi
+    python="$build/venv/bin/python"
+fi
+
+emcmake cmake -S "$root" -B "$build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DNO_LLVM=1 \
+    -DPython_EXECUTABLE="$python"
+
+cmake --build "$build" -j "$(nproc)"
+
+if [ "${LY_WASM_TEST:-0}" = "1" ]; then
+    ctest --test-dir "$build" --output-on-failure
+fi
+
+echo "built: $build/bin"

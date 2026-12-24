@@ -2,7 +2,9 @@
 
 #include <cstdint>
 
-#if defined(__linux__)
+#if defined(__EMSCRIPTEN__)
+#    include <emscripten/stack.h>
+#elif defined(__linux__)
 #    include <pthread.h>
 #endif
 
@@ -18,7 +20,12 @@ struct StackBounds {
     bool           known = false;
 
     StackBounds() {
-#if defined(__linux__)
+#if defined(__EMSCRIPTEN__)
+        // the stack of the wasm program (-sSTACK_SIZE) is in the linear memory, it grows down
+        // to emscripten_stack_get_end()
+        low   = reinterpret_cast<std::uintptr_t>(emscripten_stack_get_end());
+        known = low != 0;
+#elif defined(__linux__)
         pthread_attr_t attr;
         if (pthread_getattr_np(pthread_self(), &attr) == 0) {
             void*       addr = nullptr;
@@ -51,5 +58,17 @@ void check_recursion(int depth) {
         throw RecursionDepthError();
     }
 }
+
+static thread_local int recursion_nesting = 0;
+
+RecursionScope::RecursionScope() {
+    recursion_nesting += 1;
+    if (recursion_nesting > max_ast_depth || stack_exhausted()) {
+        recursion_nesting -= 1;
+        throw RecursionDepthError();
+    }
+}
+
+RecursionScope::~RecursionScope() { recursion_nesting -= 1; }
 
 }  // namespace lython

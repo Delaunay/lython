@@ -426,8 +426,9 @@ struct VM {
     std::string type_name(TValue v);
     Class*      iterator_class(Iterator* it);  // list_iterator, dict_keyiterator, zip, ...
 
-    std::size_t hash(TValue v);
-    std::size_t user_hash(TValue method);  // calls a python __hash__, checks its result
+    // python hashes are 64 bits (Py_hash_t), size_t is 32 bits in wasm32
+    uint64_t hash(TValue v);
+    uint64_t user_hash(TValue method);  // calls a python __hash__, checks its result
     bool        equal(TValue a, TValue b);
     bool        less(TValue a, TValue b);
 

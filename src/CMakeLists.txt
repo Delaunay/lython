@@ -40,7 +40,6 @@ SET(ADD_HEADERS
     # ast/values/native.h
     # ast/values/generator.h
     utilities/magic.h
-    wasm/interface.cpp
 
     # ast/values/constant.h
     ast/values/value.h
@@ -190,17 +189,15 @@ SET(ADD_SOURCE
 IF(BUILD_WINDOWS)
 ENDIF()
 
-IF(BUILD_POSIX AND !BUILD_WEBASSEMBLY)
+IF(BUILD_POSIX AND NOT BUILD_WEBASSEMBLY)
     ADD_COMPILE_OPTIONS(-mavx2)
 ENDIF()
 
 IF(BUILD_WEBASSEMBLY)
-    LIST(APPEND LIBRARIES embind)
-    ADD_COMPILE_OPTIONS(-sEXCEPTION_CATCHING_ALLOWED=YES)
-    ADD_LINK_OPTIONS(-sEXCEPTION_CATCHING_ALLOWED=YES)
-    # add_definitions()
-    # add_definitions("-s LINKABLE=1")
-    # add_definitions("-s EXPORT_ALL=1")
+    # the compiler and the VM use C++ exceptions (errors, RecursionDepthError, python
+    # exceptions crossing natives): wasm exception handling
+    ADD_COMPILE_OPTIONS(-fwasm-exceptions)
+    ADD_LINK_OPTIONS(-fwasm-exceptions)
 ENDIF()
 
 # Defintions
@@ -230,10 +227,18 @@ TARGET_LINK_LIBRARIES(liblython ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()
-ADD_DEPENDENCIES(liblython ZLIB::ZLIB)
+IF(TARGET ZLIB::ZLIB)
+    ADD_DEPENDENCIES(liblython ZLIB::ZLIB)
+ENDIF()
 
 ADD_LIBRARY(stblyb stdlib/siphash.cpp)
 SET_PROPERTY(TARGET stblyb PROPERTY CXX_STANDARD ${LY_CXX_STANDARD})
+
+IF(BUILD_WEBASSEMBLY)
+    # the wasm bundle (lython.js + lython.wasm) and its node runner, see src/wasm/CMakeLists.txt
+    ADD_SUBDIRECTORY(wasm)
+    RETURN()
+ENDIF()
 
 # CLI
 SET(ADD_CLI_SOURCE
@@ -279,36 +284,6 @@ ENDIF()
 
 # emcc -lembind -o library.js -Wl,--whole-archive library.a -Wl,--no-whole-archive
 
-
-
-IF (BUILD_WEBASSEMBLY)
-    # How can I make this better
-    #
-    # /home/newton/.conan2/p/b/fmte41f475119a6f/p/lib/libfmt.a
-    # $<TARGET_PROPERTY:LINK_LIBRARIES>
-    #
-    get_target_property(FMT_LIBRARIES fmt::fmt INTERFACE_LINK_LIBRARIES)
-    message(STATUS "FMT_LIBRARIES:" $<fmt::fmt>)
-
-    ADD_CUSTOM_COMMAND(
-        TARGET liblython
-        POST_BUILD
-        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-        COMMAND emcc -lembind -o liblython.js -Wl,--whole-archive 
-            ${CMAKE_BINARY_DIR}/lib/libliblogging.a 
-            ${CMAKE_BINARY_DIR}/lib/libliblython.a  
-            /home/newton/.conan2/p/b/fmte41f475119a6f/p/lib/libfmt.a
-            -Wl,--no-whole-archive
-        COMMAND_EXPAND_LISTS
-        VERBATIM
-    )
-
-    # ADD_EXECUTABLE(liblython.js nothing.cpp)
-    # # target_compile_options(liblython.js PRIVATE)
-    # TARGET_LINK_LIBRARIES(liblython.js liblython ${LIBRARIES} embind)
-
-    # ADD_LIBRARY()
-ENDIF()
 
 
 # SET (CUDA_SUPPORT

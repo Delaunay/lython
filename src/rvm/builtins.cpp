@@ -8100,7 +8100,7 @@ static TValue genericalias_eq(VM& vm, TValue bound, CallArgs const& args) {
 static TValue genericalias_hash(VM& vm, TValue bound, CallArgs const& args) {
     Params p(vm, bound, args, "__hash__");
     alias_self(p, vm.b.genericalias, "__hash__");
-    std::size_t h = vm.hash(own_attr(vm, p.self, "__origin__")) ^ vm.hash(own_attr(vm, p.self, "__args__"));
+    uint64_t h = vm.hash(own_attr(vm, p.self, "__origin__")) ^ vm.hash(own_attr(vm, p.self, "__args__"));
     return TValue::integer(int64_t(h));
 }
 

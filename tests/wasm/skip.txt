@@ -1,0 +1,2 @@
+# The tests/rvm programs the wasm runs skip: <name> <reason>
+deep_expressions nests expressions 2000-3000 deep, beyond the AST depth limit of wasm (utilities/recursion.h, LY_WASM_MAX_AST_DEPTH)

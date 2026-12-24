@@ -182,7 +182,7 @@ public:
         if (VisitorTrait::MaxRecursionDepth > 0 && depth > VisitorTrait::MaxRecursionDepth) {
             throw RecursionDepthError();
         }
-        if (stack_exhausted()) {
+        if (depth > max_ast_depth || stack_exhausted()) {
             throw RecursionDepthError();
         }
     }
