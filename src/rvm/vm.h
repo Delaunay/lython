@@ -22,6 +22,8 @@
 //    rvm::RunResult r = vm.run_source(code);   // parse + lower + compile + run
 //
 
+#include "rvm/capabilities.h"
+#include "rvm/loader.h"
 #include "rvm/opcodes.h"
 #include "rvm/value.h"
 
@@ -29,6 +31,7 @@
 #include <cassert>
 #include <initializer_list>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -226,7 +229,9 @@ struct Names {
     X(UnicodeEncodeError)   \
     X(UnicodeDecodeError)   \
     X(BaseExceptionGroup)   \
-    X(ExceptionGroup)
+    X(ExceptionGroup)       \
+    X(OSError)              \
+    X(PermissionError)
 
 struct Builtins {
 #define X(name) Class* name = nullptr;
@@ -236,7 +241,8 @@ struct Builtins {
 };
 
 struct VM {
-    VM();
+    // `caps`: what the VM may do besides computing (capabilities.h), everything by default
+    explicit VM(Capabilities caps = Capabilities::all());
     ~VM();
 
     VM(VM const&)            = delete;
@@ -275,8 +281,22 @@ struct VM {
 
     // Configuration
     // -------------
-    std::ostream*            out = nullptr;  // print() output, defaults to std::cout
-    std::ostream*            err = nullptr;  // sys.stderr, defaults to std::cerr
+    // print() output: std::cout, or a buffer of the VM without the Output capability
+    std::ostream*            out = nullptr;
+    std::ostream*            err = nullptr;  // sys.stderr: std::cerr or a buffer
+    // what was written to the buffers of a VM without the Output capability
+    std::string captured_stdout() const;
+    std::string captured_stderr() const;
+
+    // Capabilities (capabilities.h): granted when the VM is made
+    Capabilities const capabilities;
+    bool allowed(Capability cap) const { return capabilities.has(cap); }
+    // raise a PermissionError when the capability is missing: "`what` is not allowed ..."
+    void require(Capability cap, std::string const& what);
+
+    // Module loaders (loader.h) asked in order by the importer: the frozen modules, then
+    // sys.path on the disk (with FileRead). Hosts add theirs (a MemoryFileSystem: wasm, tests)
+    std::vector<std::shared_ptr<Loader>> loaders;
     // the initial sys.path (the importer then uses sys.path), run_source adds the directory
     // of the script; "." is added after them
     std::vector<std::string> path;
@@ -644,6 +664,9 @@ struct VM {
     // the containers whose repr is being made (recursive containers print `[...]`), not
     // rooted: they are on the C++ stack of the repr calls
     std::vector<GCObject*>   repr_stack;
+    // the buffers of print() / sys.stderr without the Output capability
+    std::unique_ptr<std::stringstream> capture_out;
+    std::unique_ptr<std::stringstream> capture_err;
     // the traceback of `last_exception` (its __traceback__ as it is unwound, rooted)
     TValue                   traceback       = TValue::none();
     Frame*                   traceback_frame = nullptr;  // the frame of the first entry of `traceback`

@@ -204,14 +204,21 @@ Register VM (src/rvm)
       - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
         C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
       - `enum`: CPython's module (with the DynamicClassAttribute of types.py)
-      A frozen module is found before sys.path: a `random.py` next to the script does not
-      shadow it (python searches the script directory first). Missing stdlib modules: re, json,
+      A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
+      rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
+      script directory first). Missing stdlib modules: re, json,
       os, typing, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
-      There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
+      There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
+      loaders are C++ objects of the host, not visible from python);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
       m has no attribute x, without the replaced `builtins.__import__`
+* [ ] Capabilities (rvm/capabilities.h): there is no open() / input() / os.environ yet to gate
+      (FileRead / Environment), no write access to files; the Threads capability is reserved;
+      `lython rvm` / repl always grant everything (no command line option to restrict them);
+      a gated native module is an ImportError, the rest a PermissionError (python has no such
+      sandbox errors)
 * [ ] Builtins: there is no exec / eval / compile (namedtuple and dataclasses can not generate
       their methods from source like python)
 * [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,

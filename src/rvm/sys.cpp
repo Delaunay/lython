@@ -179,6 +179,9 @@ TValue textio_repr(VM& vm, TValue bound, CallArgs const& args) {
 TValue quitter_call(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.quitter, "__call__", first);
+    if (!vm.allowed(Capability::Exit)) {
+        vm.require(Capability::Exit, vm.to_str(vm.getattr(self, vm.intern("name"))) + "()");
+    }
     TValue code  = TValue::none();
     int    n     = args.npos - first;
     if (n > 1) {
@@ -441,6 +444,7 @@ TValue frame_repr(VM& vm, TValue bound, CallArgs const& args) {
 
 TValue sys_exit(VM& vm, TValue, CallArgs const& args) {
     count_args(vm, args, "exit", 0, 1);
+    vm.require(Capability::Exit, "sys.exit()");
     // sys.exit(None) is sys.exit()
     TValue exc = args.npos == 0 || args.pos[0].is_none()
                    ? vm.call(obj(vm.b.SystemExit), {})
@@ -746,11 +750,14 @@ void VM::prepare_sys() {
     }
     TValue sys_argv = sys_attr("argv");
     if (sys_argv.is<List>()) {
+        // the arguments of the process need the Environment capability
         std::vector<TValue>& items = sys_argv.as<List>()->items;
-        for (std::string const& arg: argv) {
-            items.push_back(str(arg));
-        }
-        if (argv.empty()) {
+        bool                 given = allowed(Capability::Environment) && !argv.empty();
+        if (given) {
+            for (std::string const& arg: argv) {
+                items.push_back(str(arg));
+            }
+        } else {
             items.push_back(str(""));
         }
     }

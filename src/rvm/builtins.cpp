@@ -8821,8 +8821,9 @@ void VM::init_builtins() {
     b.StopAsyncIteration  = exception("StopAsyncIteration", b.Exception);
     b.TypeError           = exception("TypeError", b.Exception);
     b.ValueError          = exception("ValueError", b.Exception);
-    Class* os_error = exception("OSError", b.Exception);
-    exception("TimeoutError", os_error);
+    b.OSError         = exception("OSError", b.Exception);
+    b.PermissionError = exception("PermissionError", b.OSError);
+    exception("TimeoutError", b.OSError);
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
     b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);

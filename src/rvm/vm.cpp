@@ -62,10 +62,20 @@ OpMode opcode_mode(OpCode op) {
 // Life cycle
 // =============================================================================
 
-VM::VM() {
+VM::VM(Capabilities caps): capabilities(caps) {
     ActiveVM active(this);
-    out = &std::cout;
-    err = &std::cerr;
+    if (allowed(Capability::Output)) {
+        out = &std::cout;
+        err = &std::cerr;
+    } else {
+        capture_out = std::make_unique<std::stringstream>();
+        capture_err = std::make_unique<std::stringstream>();
+        out         = capture_out.get();
+        err         = capture_err.get();
+    }
+
+    loaders.push_back(std::make_shared<FrozenLoader>());
+    loaders.push_back(std::make_shared<PathLoader>(std::make_shared<DiskFileSystem>()));
 
 #define X(name) names.name = intern(#name);
     RVM_NAMES(X)
@@ -100,6 +110,16 @@ VM::~VM() {
         GCObject* next = obj->gcnext;
         delete obj;
         obj = next;
+    }
+}
+
+std::string VM::captured_stdout() const { return capture_out ? capture_out->str() : std::string(); }
+std::string VM::captured_stderr() const { return capture_err ? capture_err->str() : std::string(); }
+
+void VM::require(Capability cap, std::string const& what) {
+    if (!allowed(cap)) {
+        raise(b.PermissionError,
+              what + " is not allowed: the VM has no '" + capability_name(cap) + "' capability");
     }
 }
 
@@ -2689,28 +2709,6 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     return result;
 }
 
-static std::string read_file(std::string const& path, bool& ok) {
-    FILE* file = fopen(path.c_str(), "rb");
-    if (file == nullptr) {
-        ok = false;
-        return "";
-    }
-    std::string content;
-    char        buffer[4096];
-    std::size_t n;
-    while ((n = fread(buffer, 1, sizeof(buffer), file)) > 0) {
-        content.append(buffer, n);
-    }
-    fclose(file);
-    ok = true;
-    return content;
-}
-
-static bool is_directory(std::string const& path) {
-    struct stat info;
-    return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
-}
-
 static std::string dirname(std::string const& path) {
     std::size_t pos = path.find_last_of('/');
     if (pos == std::string::npos) {
@@ -2725,9 +2723,14 @@ bool VM::source_line(std::string const& file, int line, std::string& out) {
     }
     auto found = sources.find(file);
     if (found == sources.end()) {
-        bool        ok;
-        std::string content = read_file(file, ok);
-        found               = sources.emplace(file, ok ? content : std::string()).first;
+        std::string content;
+        for (auto const& loader: loaders) {
+            if ((loader->required() & ~capabilities.bits) == 0 && loader->read_source(file, content)) {
+                break;
+            }
+            content.clear();
+        }
+        found = sources.emplace(file, content).first;
     }
     std::string const& text  = found->second;
     std::size_t        start = 0;
@@ -3015,6 +3018,20 @@ TValue VM::import(std::string const& requested, Dict* globals) {
 
     // native modules
     if (TValue* factory = builtins->table.find(str("__native_module_" + name))) {
+        // the modules giving access to the host need a capability (capabilities.h)
+        static const std::pair<const char*, Capability> gated[] = {
+            {"_time", Capability::Clock},
+            {"_uv", Capability::EventLoop},
+            {"asyncio", Capability::EventLoop},
+        };
+        for (auto const& [module, cap]: gated) {
+            if (name == module && !allowed(cap)) {
+                raise_import(b.ImportError,
+                             "import of '" + name + "' is not allowed: the VM has no '" +
+                                 capability_name(cap) + "' capability",
+                             name);
+            }
+        }
         TValue mod = call(*factory, {});
         modules->table.set(str(name), mod);
         return mod;
@@ -3042,29 +3059,74 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         }
     }
 
-    // the stdlib modules written in python (frozen.cpp), compiled when first imported
-    if (FrozenModule const* frozen = find_frozen(name)) {
+    // sys.path, the str items (python ignores the others too); the frozen modules do not need it
+    std::vector<std::string> search;
+    TValue                   sys_path = sys_attr("path");
+    bool                     bad_path = !sys_path.is<List>();
+    if (!bad_path) {
+        for (TValue const& dir: sys_path.as<List>()->items) {
+            if (dir.is<String>()) {
+                std::string const& text = dir.as<String>()->data;
+                search.push_back(text.empty() ? "." : text);  // '' is the current directory
+            }
+        }
+    }
+
+    // the loaders (loader.h): the frozen stdlib modules, sys.path on the disk, the hosts' ones;
+    // the loaders needing a capability the VM does not have are skipped
+    auto usable = [&](Loader const& loader) { return (loader.required() & ~capabilities.bits) == 0; };
+
+    ModuleSource source;
+    bool         found = false;
+    for (auto const& loader: loaders) {
+        if (usable(*loader) && loader->find(name, search, source)) {
+            found = true;
+            break;
+        }
+    }
+
+    if (!found && bad_path) {
+        raise(b.ImportError, "sys.path must be a list of directory names");
+    }
+
+    if (found) {
         std::string error;
-        Proto*      proto = compile_source(*this, frozen->source, "<frozen " + name + ">", error);
+        Proto*      proto = compile_source(*this, source.code, source.file, error);
         if (proto == nullptr) {
             raise(b.ImportError, "cannot compile module '" + name + "': " + error);
         }
         protos.push_back(proto);
+
         Module* module = new_module(name);
         TValue  result = TValue::object(module);
         modules->table.set(str(name), result);
+
+        // the package relative imports resolve against
         std::size_t last_dot = name.rfind('.');
-        std::string package  = frozen->is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
+        std::string package  = source.is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
         module->globals->table.set(TValue::object(names.__package__), str(package));
-        if (frozen->is_package) {
-            module->globals->table.set(str("__path__"), TValue::object(new_list({})));
+        if (source.is_package) {
+            std::vector<TValue> dirs;
+            if (!source.package_dir.empty()) {
+                dirs.push_back(str(source.package_dir));
+            }
+            module->globals->table.set(str("__path__"), TValue::object(new_list(std::move(dirs))));
         }
+        if (!source.builtin) {
+            set_module_file(module, source.file);
+        }
+
+        // run the module body
         try {
             call(TValue::object(new_closure(proto, module->globals)), {});
         } catch (...) {
-            modules->table.erase(str(name));
+            if (source.builtin) {
+                modules->table.erase(str(name));
+            }
             throw;
         }
+
+        // bind the submodule on its parent package
         if (last_dot != std::string::npos) {
             TValue parent = import(name.substr(0, last_dot), globals);
             setattr(parent, intern(name.substr(last_dot + 1)), result);
@@ -3072,83 +3134,19 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         return result;
     }
 
-    std::string relative = name;
-    std::replace(relative.begin(), relative.end(), '.', '/');
-
-    // sys.path, the str items (python ignores the others too)
-    std::vector<std::string> search;
-    TValue                   sys_path = sys_attr("path");
-    if (sys_path.is<List>()) {
-        for (TValue const& dir: sys_path.as<List>()->items) {
-            if (dir.is<String>()) {
-                std::string const& text = dir.as<String>()->data;
-                search.push_back(text.empty() ? "." : text);  // '' is the current directory
-            }
-        }
-    } else {
-        raise(b.ImportError, "sys.path must be a list of directory names");
-    }
-
-    std::vector<std::string> candidates;
-    for (std::string const& dir: search) {
-        candidates.push_back(dir + "/" + relative + ".py");
-        candidates.push_back(dir + "/" + relative + ".ly");
-        candidates.push_back(dir + "/" + relative + "/__init__.py");
-    }
-
-    for (std::string const& candidate: candidates) {
-        bool        ok   = false;
-        std::string code = read_file(candidate, ok);
-        if (!ok) {
-            continue;
-        }
-
-        std::string error;
-        Proto*      proto = compile_source(*this, code, candidate, error);
-        if (proto == nullptr) {
-            raise(b.ImportError, "cannot compile module '" + name + "': " + error);
-        }
-
-        Module* module = new_module(name);
-        modules->table.set(str(name), TValue::object(module));
-
-        // the package relative imports resolve against
-        bool        is_package = candidate.size() >= 12 &&
-                          candidate.compare(candidate.size() - 12, 12, "/__init__.py") == 0;
-        std::size_t last_dot   = name.rfind('.');
-        std::string package    = is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
-        module->globals->table.set(TValue::object(names.__package__), str(package));
-        if (is_package) {
-            module->globals->table.set(str("__path__"), TValue::object(new_list({str(dirname(candidate))})));
-        }
-        set_module_file(module, candidate);
-
-        // run the module body
-        protos.push_back(proto);
-        Closure* cl = new_closure(proto, module->globals);
-        call(TValue::object(cl), {});
-
-        // bind the submodule on its parent package
-        std::size_t dot = name.rfind('.');
-        if (dot != std::string::npos) {
-            TValue parent = import(name.substr(0, dot), globals);
-            setattr(parent, intern(name.substr(dot + 1)), TValue::object(module));
-        }
-        return TValue::object(module);
-    }
-
     // namespace package (PEP 420): the directories without __init__.py, when no module or regular
     // package is found on the whole path; its __path__ lists them all
-    std::vector<TValue>      portions;
-    std::vector<std::string> seen;  // the script directory is often `.` too
-    for (std::string const& dir: search) {
-        std::string portion = dir + "/" + relative;
-        if (std::find(seen.begin(), seen.end(), portion) == seen.end() && is_directory(portion)) {
-            seen.push_back(portion);
-            portions.push_back(str(portion));
+    std::vector<std::string> portion_dirs;  // the script directory is often `.` too
+    for (auto const& loader: loaders) {
+        if (usable(*loader)) {
+            loader->namespace_portions(name, search, portion_dirs);
         }
     }
-    if (!portions.empty()) {
+    if (!portion_dirs.empty()) {
+        std::vector<TValue> portions;
+        for (std::string const& dir: portion_dirs) {
+            portions.push_back(str(dir));
+        }
         Module* module = new_module(name);
         TValue  result = TValue::object(module);
         modules->table.set(str(name), result);

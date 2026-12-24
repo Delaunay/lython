@@ -958,7 +958,12 @@ class SystemRandom(Random):
 # for most programs and is easier for the casual user than making them
 # instantiate their own Random() instance.
 
-_inst = Random()
+try:
+    _inst = Random()
+except PermissionError:
+    # lython: a VM without the randomness of the system (compile time) gets a deterministic
+    # generator
+    _inst = Random(0)
 seed = _inst.seed
 random = _inst.random
 uniform = _inst.uniform

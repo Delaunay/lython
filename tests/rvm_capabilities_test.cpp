@@ -1,0 +1,237 @@
+#include <catch2/catch_all.hpp>
+
+#include "logging/logging.h"
+#include "revision_data.h"
+#include "rvm/vm.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+
+using namespace lython;
+using rvm::Capabilities;
+using rvm::Capability;
+
+// A VM is made with capabilities (rvm/capabilities.h): what it may do besides computing.
+// The compile time VMs have none: the pure code runs, the access to the host fails cleanly.
+
+namespace {
+
+struct Run {
+    rvm::RunResult result;
+    std::string    out;
+    std::string    err;
+};
+
+Run run(rvm::VM& vm, std::string const& code) {
+    Run r;
+    r.result = vm.run_source(code);
+    r.out    = vm.captured_stdout();
+    r.err    = vm.captured_stderr();
+    return r;
+}
+
+Run run(Capabilities caps, std::string const& code) {
+    rvm::VM vm(caps);
+    return run(vm, code);
+}
+
+// the last line of the traceback of a failed run
+std::string error_line(Run const& r) {
+    std::string text = r.result.error;
+    while (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+    }
+    return text.substr(text.rfind('\n') + 1);
+}
+
+}  // namespace
+
+TEST_CASE("RVM_capabilities_pure_code") {
+    outlog().disable_all();
+    // the frozen stdlib modules work without any capability
+    Run r = run(Capabilities::comptime(),
+                "import math, functools, itertools, collections, operator, heapq, bisect, copy, string\n"
+                "import dataclasses, enum\n"
+                "print(math.factorial(10), math.gcd(12, 18))\n"
+                "print(functools.reduce(operator.add, range(10)))\n"
+                "print(list(itertools.accumulate([1, 2, 3])))\n"
+                "print(collections.Counter('abca').most_common(1))\n"
+                "@dataclasses.dataclass\n"
+                "class P:\n"
+                "    x: int\n"
+                "    y: int = 2\n"
+                "print(P(1))\n"
+                "class C(enum.Enum):\n"
+                "    A = 1\n"
+                "print(C.A)\n"
+                "@functools.lru_cache\n"
+                "def fib(n):\n"
+                "    return n if n < 2 else fib(n - 1) + fib(n - 2)\n"
+                "print(fib(50))\n"
+                "print(heapq.nsmallest(2, [5, 1, 4]), bisect.bisect([1, 3], 2), copy.deepcopy([[1]]))\n"
+                "print(string.ascii_lowercase[:3])\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "3628800 6\n45\n[1, 3, 6]\n[('a', 2)]\nP(x=1, y=2)\nC.A\n12586269025\n[1, 4] 1 [[1]]\nabc\n");
+}
+
+TEST_CASE("RVM_capabilities_output") {
+    outlog().disable_all();
+    // without Output, print() and sys.stderr write to the buffers of the VM
+    Run r = run(Capabilities::none(), "import sys\nprint('hello')\nprint('oops', file=sys.stderr)\nsys.stdout.write('x\\n')\n");
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "hello\nx\n");
+    REQUIRE(r.err == "oops\n");
+
+    // the host can still give its own stream
+    std::stringstream out;
+    rvm::VM           vm(Capabilities::none());
+    vm.out = &out;
+    REQUIRE(vm.run_source("print(1)\n").ok);
+    REQUIRE(out.str() == "1\n");
+    REQUIRE(vm.captured_stdout().empty());
+
+    // a VM with Output has no buffers
+    rvm::VM all;
+    REQUIRE(all.out == &std::cout);
+}
+
+TEST_CASE("RVM_capabilities_gated") {
+    outlog().disable_all();
+    Capabilities none = Capabilities::comptime();
+
+    // the clock and the event loop: the modules can not be imported
+    Run r = run(none, "import time\n");
+    REQUIRE(!r.result.ok);
+    REQUIRE(error_line(r) == "ImportError: import of '_time' is not allowed: the VM has no 'clock' capability");
+    r = run(none, "import asyncio\n");
+    REQUIRE(!r.result.ok);
+    REQUIRE(error_line(r) == "ImportError: import of 'asyncio' is not allowed: the VM has no 'event loop' capability");
+    r = run(none, "try:\n    import _uv\nexcept ImportError as e:\n    print(e.name)\n");
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "_uv\n");
+
+    // the randomness of the system: a PermissionError (an OSError); the generators seeded by
+    // the program are deterministic, the module level one is seeded with 0
+    r = run(none,
+            "import random\n"
+            "print(random.Random(42).random() == random.Random(42).random())\n"
+            "print(random.random() == random.Random(0).random())\n"
+            "for f in [random.seed, lambda: random.Random(), lambda: random.SystemRandom().random(),\n"
+            "          lambda: random.randbytes(2) and random.SystemRandom().randbytes(2)]:\n"
+            "    try:\n"
+            "        f()\n"
+            "    except OSError as e:\n"
+            "        print(type(e).__name__, e)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out ==
+            "True\nTrue\n"
+            "PermissionError seeding from the system randomness is not allowed: the VM has no 'random' capability\n"
+            "PermissionError seeding from the system randomness is not allowed: the VM has no 'random' capability\n"
+            "PermissionError os.urandom() is not allowed: the VM has no 'random' capability\n"
+            "PermissionError os.urandom() is not allowed: the VM has no 'random' capability\n");
+
+    // the exit of the process
+    for (const char* code: {"import sys\nsys.exit(3)\n", "exit(3)\n", "quit()\n"}) {
+        r = run(none, code);
+        REQUIRE(!r.result.ok);
+        REQUIRE(!r.result.exited);
+        REQUIRE(error_line(r).rfind("PermissionError: ", 0) == 0);
+        REQUIRE(error_line(r).find("is not allowed: the VM has no 'exit' capability") != std::string::npos);
+    }
+
+    // the arguments of the process
+    {
+        rvm::VM vm(none);
+        vm.argv = {"script.py", "--secret"};
+        Run r   = run(vm, "import sys\nprint(sys.argv)\n");
+        REQUIRE(r.out == "['']\n");
+    }
+    {
+        rvm::VM vm(none.with(Capability::Environment).with(Capability::Output));
+        std::stringstream out;
+        vm.out  = &out;
+        vm.argv = {"script.py", "--x"};
+        REQUIRE(vm.run_source("import sys\nprint(sys.argv)\n").ok);
+        REQUIRE(out.str() == "['script.py', '--x']\n");
+    }
+
+    // a single capability: the clock
+    r = run(none.with(Capability::Clock), "import time\nprint(time.monotonic() > 0)\n");
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "True\n");
+}
+
+// the disk: the modules of sys.path are not found without FileRead
+TEST_CASE("RVM_capabilities_disk") {
+    outlog().disable_all();
+    std::filesystem::path dir = std::filesystem::temp_directory_path() / "lython_capabilities_test";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream file(dir / "disk_module.py");
+        file << "value = 42\n";
+    }
+    std::string code = "import disk_module\nprint(disk_module.value)\n";
+
+    rvm::VM restricted(Capabilities::comptime());
+    restricted.path = {dir.string()};
+    Run r           = run(restricted, code);
+    REQUIRE(!r.result.ok);
+    REQUIRE(error_line(r) == "ModuleNotFoundError: No module named 'disk_module'");
+
+    rvm::VM vm(Capabilities::all().without(Capability::Output));
+    vm.path = {dir.string()};
+    r       = run(vm, code);
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "42\n");
+
+    std::filesystem::remove_all(dir);
+}
+
+// the modules of a memory file system (WebAssembly, tests, compile time)
+TEST_CASE("RVM_memory_loader") {
+    outlog().disable_all();
+    auto fs = std::make_shared<rvm::MemoryFileSystem>();
+    fs->add("/lib/helper.py", "def double(x):\n    return 2 * x\n\ndef fail():\n    raise ValueError('from memory')\n");
+    fs->add("/lib/pkg/__init__.py", "from .mod import NAME\n");
+    fs->add("/lib/pkg/mod.py", "from helper import double\nNAME = 'mod' + str(double(21))\n");
+    fs->add("/lib/./ns//part.py", "X = 'portion'\n");
+
+    rvm::VM vm(Capabilities::comptime());
+    vm.path = {"/lib"};
+    vm.loaders.push_back(rvm::memory_loader(fs));
+
+    Run r = run(vm,
+                "import helper, pkg, pkg.mod\n"
+                "from ns import part\n"
+                "import ns\n"
+                "print(helper.double(4), pkg.NAME, pkg.mod.NAME, part.X)\n"
+                "print(helper.__file__, pkg.__path__, ns.__path__, pkg.__package__)\n"
+                "try:\n"
+                "    import missing\n"
+                "except ModuleNotFoundError as e:\n"
+                "    print(e)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "8 mod42 mod42 portion\n"
+                     "/lib/helper.py ['/lib/pkg'] ['/lib/ns'] pkg\n"
+                     "No module named 'missing'\n");
+
+    // the tracebacks show the lines of the memory files
+    r = run(vm, "import helper\nhelper.fail()\n");
+    REQUIRE(!r.result.ok);
+    REQUIRE(r.result.error.find("File \"/lib/helper.py\", line 5, in fail\n    raise ValueError('from memory')\n") !=
+            std::string::npos);
+
+    // the memory file system itself
+    REQUIRE(rvm::MemoryFileSystem::normalize("./a//b/../c/") == "a/c");
+    REQUIRE(rvm::MemoryFileSystem::normalize("/x/./y") == "/x/y");
+    REQUIRE(fs->is_directory("/lib/pkg"));
+    REQUIRE(fs->is_directory("/lib/ns/"));
+    REQUIRE(!fs->is_directory("/lib/helper.py"));
+    REQUIRE(!fs->is_directory("/li"));
+}

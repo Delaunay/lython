@@ -140,6 +140,7 @@ TValue random_seed(VM& vm, TValue, CallArgs const& args) {
     TValue                n = vm.plain(args[1]);
     std::vector<uint32_t> key;
     if (n.is_none()) {
+        vm.require(Capability::Random, "seeding from the system randomness");
         std::string bytes = urandom_bytes(N * 4);
         key.resize(N);
         std::memcpy(key.data(), bytes.data(), N * 4);
@@ -267,6 +268,7 @@ TValue random_urandom(VM& vm, TValue, CallArgs const& args) {
     if (n < 0) {
         vm.raise(vm.b.ValueError, "negative argument not allowed");
     }
+    vm.require(Capability::Random, "os.urandom()");
     return vm.new_bytes(urandom_bytes(std::size_t(n)));
 }
 
