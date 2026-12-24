@@ -86,6 +86,12 @@ TEST_CASE("Lexer_string_source") {
     REQUIRE(bad[2].source() == "'abc\\xZZ'");
     REQUIRE(strip(lex_it("x = 'abc\\xZZ'")) == "x = 'abc\\xZZ'");
 
+    // an invalid literal starting a statement spans the literal as written
+    Array<Token> first = tokens_of("'a\\xZZ' + 1");
+    REQUIRE(first[0].type() == tok_incorrect);
+    REQUIRE(first[0].begin_col() == 0);
+    REQUIRE(first[0].end_col() == 7);
+
     Array<Token> nonascii = tokens_of("b'\xc3\xa9'");
     REQUIRE(nonascii[1].type() == tok_incorrect);
     REQUIRE(nonascii[1].identifier() == "bytes can only contain ASCII literal characters");
@@ -117,6 +123,9 @@ TEST_CASE("Lexer_Unicode_Identifiers") {
 
     // € is not XID_Start / XID_Continue
     REQUIRE(error_of("\xe2\x82\xac = 1", 0) == "invalid character '\xe2\x82\xac' (U+20AC)");
+    // the invalid identifier spans the bytes as written
+    REQUIRE(tokens_of("\xe2\x82\xac = 1")[0].begin_col() == 0);
+    REQUIRE(tokens_of("\xe2\x82\xac = 1")[0].end_col() == 3);
     REQUIRE(error_of("x = a\xe2\x82\xac\xc3\xa9 + 1", 2) == "invalid character '\xe2\x82\xac' (U+20AC)");
     // the fullwidth digit 1 is XID_Continue but not XID_Start
     REQUIRE(error_of("\xef\xbc\x91" "a = 1", 0) == "invalid character '\xef\xbc\x91' (U+FF11)");

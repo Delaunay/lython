@@ -2680,7 +2680,9 @@ void Parser::error_recovery(ParsingError* error) {
         Token const& end   = error->line[int(error->line.size() - 1)];
 
         // then we got a new line
-        if (!error->received_token.isbetween(start, end)) {
+        // (the received token can be the first or the last token of the line: `€ = 1`)
+        Token& received = error->received_token;
+        if (received.isbefore(start) || received.isafter(end)) {
             error->received_token = end;
         }
     } else {

@@ -1,8 +1,8 @@
 
 Lexer / Parser
 --------------
-* [ ] An invalid token at the start of a statement (`€ = 1`, `'a\xZZ' + 1`) puts the `^` at the
-      end of the line instead of under the token
+* [ ] An unexpected indent (`x = 1\n  y = 1`) is reported as `SyntaxError: Expected an
+      expression`; python says `IndentationError: unexpected indent`
 * [ ] Invalid utf-8 inside string literals and comments is accepted (`x = "a\x80"` prints
       the raw byte, `# \xff` is ignored); python rejects the whole file
 

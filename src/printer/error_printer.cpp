@@ -32,7 +32,7 @@ void BaseErrorPrinter::underline(CommonAttributes const& attr) {
         size = std::max(char_column(attr.end_col_offset.value()) - begin, 1);
     }
 
-    int32 start = std::max(1, begin);
+    int32 start = std::max(0, begin);
     codeline() << String(start, ' ') << String(size, '^');
 }
 
@@ -71,7 +71,7 @@ StmtNode* get_parent_stmt(Node* node) {
 void BaseErrorPrinter::underline(Token const& tok) {
     int32 begin     = char_column(tok.begin_col());
     int32 tok_size  = std::max(1, char_column(tok.end_col()) - begin);
-    int32 tok_start = std::max(1, begin);
+    int32 tok_start = std::max(0, begin);
     codeline() << String(tok_start, ' ') << String(tok_size, '^');
 }
 
