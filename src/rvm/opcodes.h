@@ -106,7 +106,11 @@ namespace rvm {
     X(EGRERAISE,   ABC)   /* R[A] = exception leaving except* (orig R[B], raised R[C],      */ \
                           /*   re-raised R[C+1], unmatched R[C+2]), None if none            */ \
     X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value                                  */ \
-    X(BUILDCLASS,  ABC)   /* R[A] = class(R[A] name, R[B] bases, R[C] ns, **R[B+1])         */ \
+    X(PREPCLASS,   ABC)   /* class R[A] name, R[A+1] bases, **R[A+2] keywords: R[A+3] = the  */ \
+                          /*   metaclass, R[A+4] = the bases (__mro_entries__), R[B] = the  */ \
+                          /*   namespace (__prepare__), the class body runs in it           */ \
+    X(BUILDCLASS,  ABC)   /* R[A] = R[A+3](R[A] name, R[A+4] bases, R[C] ns, **R[A+2])      */ \
+                          /*   (after PREPCLASS A)                                          */ \
     X(LOADLOCALS,  ABC)   /* R[A] = class body namespace                                    */ \
     X(CLASSCELL,   ABC)   /* NS["__classcell__"] = cell of R[A]  (BUILDCLASS fills it)       */ \
     X(SUPER,       ABC)   /* R[A] = super(U[C-1] (__class__ cell), R[B])  (C = 0: no cell)   */ \

@@ -2340,8 +2340,8 @@ void Compiler::compile_class(ClassDef* n) {
     }
 
     // like python, the namespace starts with __module__ (the name of the module) and
-    // __qualname__ (BUILDCLASS takes it out of the namespace), then __doc__ (None without docstring, so the
-    // docstring of a base class is not inherited)
+    // __qualname__ (type.__new__ takes it out of the namespace), then __doc__ (type.__new__ sets it to
+    // None without docstring, so the docstring of a base class is not inherited)
     {
         int reg = alloc_reg();
         emit_ABx(OpCode::GETGLOBAL, reg, constant_str("__name__"));
@@ -2357,10 +2357,8 @@ void Compiler::compile_class(ClassDef* n) {
         }
         if (n->docstring.has_value()) {
             emit_ABx(OpCode::LOADK, reg, constant_str(to_std(n->docstring.value().docstring)));
-        } else {
-            emit_ABC(OpCode::LOADNONE, reg, 0, 0);
+            emit_ABx(OpCode::SETNAME, reg, constant_str("__doc__"));
         }
-        emit_ABx(OpCode::SETNAME, reg, constant_str("__doc__"));
         free_to(reg);
     }
 
@@ -2380,12 +2378,15 @@ void Compiler::compile_class(ClassDef* n) {
     int    index  = int(parent->protos.size());
     parent->protos.push_back(proto);
 
-    // like python, the bases and the keywords are evaluated before the body runs:
-    // ns = body(); cls = BUILDCLASS(name, bases, ns, keywords)
+    // like python, the bases and the keywords are evaluated before the body runs, then the
+    // metaclass and the namespace are prepared:
+    //   PREPCLASS(name, bases, keywords); ns = body(ns); cls = BUILDCLASS(...)
     int body = alloc_reg();
-    int cls  = alloc_reg();
+    int nsreg = alloc_reg();  // the argument of the body: the namespace made by PREPCLASS
+    int cls  = alloc_reg();  // the name, then the class
     int base = alloc_reg();
-    int kw   = alloc_reg();  // keywords dict or None, BUILDCLASS reads it after the bases
+    int kw   = alloc_reg();  // keywords dict or None
+    alloc_reg(2);            // the metaclass and the bases after __mro_entries__ (PREPCLASS)
 
     bool starred = false;
     for (ExprNode* b: n->bases) {
@@ -2421,11 +2422,11 @@ void Compiler::compile_class(ClassDef* n) {
         compile_keywords(n->keywords, kw, 1);
     }
 
-    emit_ABx(OpCode::CLOSURE, body, index);
-    emit_ABC(OpCode::CALL, body, 0, 0);
     emit_ABx(OpCode::LOADK, cls, constant_str(name));
-
-    emit_ABC(OpCode::BUILDCLASS, cls, base, body);
+    emit_ABC(OpCode::PREPCLASS, cls, nsreg, 0);
+    emit_ABx(OpCode::CLOSURE, body, index);
+    emit_ABC(OpCode::CALL, body, 1, 0);
+    emit_ABC(OpCode::BUILDCLASS, cls, 0, body);
 
     for (auto it = n->decorator_list.rbegin(); it != n->decorator_list.rend(); ++it) {
         int w = alloc_reg(2);

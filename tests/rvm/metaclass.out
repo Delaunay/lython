@@ -1,0 +1,86 @@
+Meta.__new__ Meta A [] ['method', 'x'] {}
+Meta.__init__ A {}
+True Meta True
+True True True
+Meta class A A from meta
+A.method 1
+AttributeError 'A' object has no attribute 'describe'
+AttributeError 'A' object has no attribute 'upper_name'
+AttributeError 'A' object has no attribute 'meta_attr'
+True False
+Meta.__new__ Meta B ['A'] [] {'flag': 1}
+Meta.__init__ B {'flag': 1}
+True Meta
+Meta.__new__ Meta C ['B'] [] {}
+B.__init_subclass__ C {}
+Meta.__init__ C {}
+Meta
+Meta.__new__ Meta D [] ['describe', 'meta_attr'] {}
+Meta.__init__ D {}
+from class shadowed D
+Meta.__new__ SubMeta E ['A'] [] {}
+Meta.__init__ E {}
+SubMeta SubMeta
+Meta.__new__ SubMeta F ['E'] [] {}
+Meta.__init__ F {}
+SubMeta
+TypeError metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases
+TypeError metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases
+creating Config (1,) {'flag': True}
+True 1 True Config
+('made', 'Product', (1, 2))
+eval option
+__prepare__ OrderedMeta Ordered () {'option': 1}
+body sees 42
+ns keys ['injected', '__module__', '__qualname__', 'b', 'a']
+42
+set x 1
+set y 2
+magic: magic value
+ns type RecordingDict
+2 False
+TypeError duplicate f
+TypeError BadPrepare.__prepare__() must return a mapping, not int
+prepare kw {}
+new kw {}
+init kw {}
+prepare kw {'color': 'red'}
+new kw {'color': 'red'}
+init_subclass kw KwChild {'color': 'red'}
+init kw {'color': 'red'}
+make_class NotAClass () ['y'] {'extra': 1}
+42
+Meta.__new__ Meta Dyn ['A'] ['z'] {}
+Meta.__init__ Dyn {}
+Meta 3 Meta
+Meta.__new__ Meta Dyn2 [] ['w'] {}
+Meta.__init__ Dyn2 {}
+Meta 4
+True
+CellMeta CellMeta
+True WithCell
+True
+RuntimeError __class__ not set defining 'Dropped' as <class '__main__.Dropped'>. Was __classcell__ propagated to type.__new__?
+True False True
+True False True
+True
+3 [1, 2, 3] ('item', 0) <Container Box> <Container Box> True or False
+[<Container Box>] Box
+set count 5
+5 5
+1 missing absent
+['Leaf1', 'Leaf2']
+mro_entries 1
+body
+Meta.__new__ Meta FromEntry ['A'] [] {}
+Meta.__init__ FromEntry {}
+Meta Entry A
+TypeError type.__new__() takes exactly 3 arguments (1 given)
+TypeError type.__new__() takes exactly 3 arguments (4 given)
+TypeError type.__new__() argument 1 must be str, not int
+TypeError type.__new__() argument 2 must be tuple, not int
+TypeError type.__new__() argument 3 must be dict, not int
+TypeError type.__new__(int): int is not a subtype of type
+True True False
+['describe', 'meta_attr', 'upper_name']
+{}

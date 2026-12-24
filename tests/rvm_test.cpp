@@ -153,11 +153,19 @@ TEST_CASE("RVM_uncaught_exception") {
     REQUIRE(exec.result.error.find("IndexError: list index out of range") != std::string::npos);
 }
 
-// metaclasses are not supported: `metaclass=` must not reach __init_subclass__ silently
-TEST_CASE("RVM_metaclass_unsupported") {
-    Execution exec = execute("class Meta(type):\n    pass\n\nclass A(metaclass=Meta):\n    pass\n");
+// metaclasses: a conflict is a TypeError; a __prepare__ returning a mapping that is not a dict
+// (or a dict subclass) is not supported
+TEST_CASE("RVM_metaclass_limits") {
+    Execution exec = execute("class M1(type):\n    pass\n\nclass M2(type):\n    pass\n\n"
+                             "class A(metaclass=M1):\n    pass\n\nclass B(A, metaclass=M2):\n    pass\n");
     REQUIRE(!exec.result.ok);
-    REQUIRE(exec.result.error.find("NotImplementedError: metaclasses are not supported") != std::string::npos);
+    REQUIRE(exec.result.error.find("TypeError: metaclass conflict") != std::string::npos);
+
+    exec = execute("class Mapping:\n    def __getitem__(self, key):\n        raise KeyError(key)\n\n"
+                   "class M(type):\n    @classmethod\n    def __prepare__(mcs, name, bases):\n"
+                   "        return Mapping()\n\nclass A(metaclass=M):\n    pass\n");
+    REQUIRE(!exec.result.ok);
+    REQUIRE(exec.result.error.find("NotImplementedError: M.__prepare__() returned a 'Mapping'") != std::string::npos);
 }
 
 TEST_CASE("RVM_compile_errors") {

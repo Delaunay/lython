@@ -361,7 +361,14 @@ bool VM::isinstance(TValue v, Class* cls) { return issubclass(class_of(v), cls);
 // True, isinstance(1, list[int] | int) an error
 bool VM::isinstance_any(TValue v, TValue classinfo) {
     if (classinfo.is<Class>()) {
-        return isinstance(v, classinfo.as<Class>());
+        Class* cls = classinfo.as<Class>();
+        // the __instancecheck__ of a user metaclass (an exact match does not ask it)
+        if (cls->subclass != nullptr && class_of(v) != cls) {
+            if (TValue* hook = meta_lookup(cls->subclass, names.__instancecheck__)) {
+                return truthy(call(bind(*hook, classinfo, cls->subclass), {v}));
+            }
+        }
+        return isinstance(v, cls);
     }
     if (classinfo.is<Tuple>() || (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.uniontype)) {
         TValue items = classinfo;
@@ -393,7 +400,14 @@ bool VM::isinstance_any(TValue v, TValue classinfo) {
 
 bool VM::issubclass_any(Class* cls, TValue classinfo) {
     if (classinfo.is<Class>()) {
-        return issubclass(cls, classinfo.as<Class>());
+        Class* base = classinfo.as<Class>();
+        // the __subclasscheck__ of a user metaclass
+        if (base->subclass != nullptr) {
+            if (TValue* hook = meta_lookup(base->subclass, names.__subclasscheck__)) {
+                return truthy(call(bind(*hook, classinfo, base->subclass), {TValue::object(cls)}));
+            }
+        }
+        return issubclass(cls, base);
     }
     bool is_union = classinfo.is<Instance>() && (classinfo.as<Instance>()->cls == b.uniontype ||
                                                  classinfo.as<Instance>()->cls == b.typing_union);
@@ -2679,6 +2693,21 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out                 = TValue::object(proxy);
                 return true;
             }
+            // the data descriptors of a user metaclass win over the class namespace
+            if (cls->subclass != nullptr) {
+                if (TValue* meta_attr = meta_lookup(cls->subclass, name)) {
+                    if (meta_attr->is<Property>()) {
+                        out = bind(*meta_attr, obj, cls->subclass);
+                        return true;
+                    }
+                    TValue get;
+                    if (is_data_descriptor(*this, *meta_attr) &&
+                        descriptor_method(*this, *meta_attr, names.__get__, get)) {
+                        out = call(get, {obj, TValue::object(cls->subclass)});
+                        return true;
+                    }
+                }
+            }
             // not inherited: a user class without annotations gets an empty dict in its namespace
             if (name->data == "__annotations__" && !cls->is_builtin) {
                 if (TValue* own = cls->dict.find_str(name)) {
@@ -2737,6 +2766,18 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 }
                 return true;
             }
+            // the attributes of the metaclass: the methods of a user metaclass and of type are
+            // bound to the class (C.describe(), C.mro())
+            Class* meta = metaclass_of(cls);
+            if (TValue* attr = lookup(meta, name)) {
+                TValue get;
+                if (descriptor_method(*this, *attr, names.__get__, get)) {
+                    out = call(get, {obj, TValue::object(meta)});
+                } else {
+                    out = bind(*attr, obj, meta);
+                }
+                return true;
+            }
             std::string n = name->data;
             // classes made by a class statement or type() have __module__ in their namespace
             if (n == "__module__") {
@@ -2747,6 +2788,12 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             if (name == names.__doc__) {
                 out = TValue::none();
                 return true;
+            }
+            if (cls->subclass != nullptr) {
+                if (TValue* getattr_ = meta_lookup(cls->subclass, names.__getattr__)) {
+                    out = call(bind(*getattr_, obj, cls->subclass), {TValue::object(name)});
+                    return true;
+                }
             }
             return false;
         }
@@ -2771,7 +2818,10 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         case ObjType::Super: {
             Super* sup = obj.as<Super>();
             Class* cls = class_of(sup->self);
-            if (sup->self.is<Class>()) {
+            // super() in a classmethod (or __new__): the mro of the class itself, else the mro
+            // of the class of self (a class in the methods of its metaclass)
+            bool on_class = sup->self.is<Class>() && issubclass(sup->self.as<Class>(), sup->start);
+            if (on_class) {
                 cls = sup->self.as<Class>();
             }
             bool found = false;
@@ -2783,7 +2833,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 if (TValue* attr = c->dict.find_str(name)) {
                     if (attr->is<StaticMethod>()) {
                         out = attr->as<StaticMethod>()->fn;  // super().__new__(cls)
-                    } else if (sup->self.is<Class>()) {
+                    } else if (on_class) {
                         // super() in a classmethod
                         out = attr->is<ClassMethod>() ? bind(*attr, sup->self, cls) : *attr;
                     } else {
@@ -3283,6 +3333,25 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                 raise(b.TypeError, "cannot set '" + name->data + "' attribute of immutable type '" +
                                        obj.as<Class>()->name + "'");
             }
+            if (Class* meta = obj.as<Class>()->subclass) {
+                // the data descriptors of a user metaclass
+                if (TValue* attr = meta_lookup(meta, name)) {
+                    TValue set;
+                    if (descriptor_method(*this, *attr, names.__set__, set)) {
+                        call(set, {obj, value});
+                        return;
+                    }
+                    if (attr->is<Property>()) {
+                        TValue setter = attr->as<Property>()->fset;
+                        if (setter.is_none()) {
+                            raise(b.AttributeError,
+                                  "property '" + name->data + "' of '" + meta->name + "' object has no setter");
+                        }
+                        call(setter, {obj, value});
+                        return;
+                    }
+                }
+            }
             if (name == names.__name__ || name->data == "__qualname__") {
                 Class* cls = obj.as<Class>();
                 if (!value.is<String>()) {
@@ -3364,6 +3433,24 @@ void VM::delattr(TValue obj, String* name) {
     } else if (obj.is<Class>()) {
         Class*             cls = obj.as<Class>();
         std::string const& n   = name->data;
+        if (cls->subclass != nullptr) {
+            // the data descriptors of a user metaclass
+            if (TValue* attr = meta_lookup(cls->subclass, name)) {
+                TValue del;
+                if (descriptor_method(*this, *attr, names.__delete__, del)) {
+                    call(del, {obj});
+                    return;
+                }
+                if (attr->is<Property>()) {
+                    if (attr->as<Property>()->fdel.is_none()) {
+                        raise(b.AttributeError, "property '" + n + "' of '" + cls->subclass->name +
+                                                    "' object has no deleter");
+                    }
+                    call(attr->as<Property>()->fdel, {obj});
+                    return;
+                }
+            }
+        }
         if (name == names.__dict__ || n == "__mro__") {
             raise(b.AttributeError, "attribute '" + n + "' of 'type' objects is not writable");
         }

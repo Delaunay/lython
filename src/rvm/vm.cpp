@@ -387,7 +387,7 @@ void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
 
     // descriptors learn their name: value.__set_name__(cls, name)
     std::vector<std::pair<TValue, TValue>> named;
-    for (auto& e: ns->table.entries) {
+    for (auto& e: cls->dict.entries) {
         if (e.alive && e.value.is<Instance>()) {
             named.push_back({e.key, e.value});
         }
@@ -706,6 +706,11 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
     if (fn.is<Closure>()) {
         Closure* cl    = fn.as<Closure>();
         Frame*   frame = new_frame(cl);
+        if (cl->proto->is_class_body) {
+            // the class statement passes the namespace PREPCLASS made (a dict or a dict subclass)
+            frame->ns = args.npos == 1 && args[0].is<Dict>() ? args[0].as<Dict>() : new_dict();
+            return frame;
+        }
         try {
             bind_args(frame, cl, args);
         } catch (...) {
@@ -722,9 +727,6 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
             result           = TValue::object(gen);
             done             = true;
             return nullptr;
-        }
-        if (cl->proto->is_class_body) {
-            frame->ns = new_dict();
         }
         return frame;
     }
@@ -751,11 +753,45 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
 
         case ObjType::Class: {
             Class* cls = fn.as<Class>();
+            // the __call__ of a user metaclass makes the instances (singletons...)
+            if (cls->subclass != nullptr) {
+                if (TValue* call_ = meta_lookup(cls->subclass, names.__call__)) {
+                    return prepare_call(bind(*call_, fn, cls->subclass), args, result, done);
+                }
+            }
+            return prepare_construct(fn, args, result, done);
+        }
 
+        case ObjType::Instance: {
+            TValue method;
+            if (special(fn, names.__call__, method)) {
+                return prepare_call(method, args, result, done);
+            }
+            break;
+        }
+
+        case ObjType::StaticMethod: return prepare_call(fn.as<StaticMethod>()->fn, args, result, done);
+
+        default: break;
+        }
+    }
+
+    raise(b.TypeError, "'" + type_name(fn) + "' object is not callable");
+}
+
+// type.__call__: the instance is made by __new__, then __init__ runs
+Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bool& done) {
+    done       = false;
+    Class* cls = fn.as<Class>();
+    {
+        {
             // builtin types (int, str, list...) have a native constructor
             for (Class* c: cls->mro) {
                 if (c->ctor == nullptr) {
                     continue;
+                }
+                if (c == b.type && cls != b.type) {
+                    break;  // a metaclass: type.__new__ then __init__ below
                 }
                 bool subclass = c != cls && is_subclassable(c);
                 if (!subclass) {
@@ -834,6 +870,14 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
             } else if (issubclass(cls, b.BaseExceptionGroup)) {
                 // checks its arguments, BaseExceptionGroup(...) may be an ExceptionGroup
                 instance = new_exception_group(cls, args);
+            } else if (issubclass(cls, b.type)) {
+                // Meta(name, bases, ns): type.__new__ makes the class
+                instance = type_new(cls, args);
+                if (!isinstance(instance, cls)) {
+                    result = instance;
+                    done   = true;
+                    return nullptr;
+                }
             } else {
                 instance = new_instance(cls, args);
             }
@@ -873,22 +917,7 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
             done   = true;
             return nullptr;
         }
-
-        case ObjType::Instance: {
-            TValue method;
-            if (special(fn, names.__call__, method)) {
-                return prepare_call(method, args, result, done);
-            }
-            break;
-        }
-
-        case ObjType::StaticMethod: return prepare_call(fn.as<StaticMethod>()->fn, args, result, done);
-
-        default: break;
-        }
     }
-
-    raise(b.TypeError, "'" + type_name(fn) + "' object is not callable");
 }
 
 TValue VM::call(TValue fn, CallArgs const& args) {
@@ -938,6 +967,174 @@ TValue VM::call(TValue fn, std::initializer_list<TValue> args) {
     CallArgs            a;
     a.pos  = values.data();
     a.npos = int(values.size());
+    return call(fn, a);
+}
+
+// =============================================================================
+// Metaclasses
+// =============================================================================
+
+Class* VM::calculate_metaclass(Class* meta, Tuple* bases) {
+    Class* winner = meta;
+    for (TValue const& base: bases->items) {
+        Class* type = class_of(base);
+        if (issubclass(winner, type)) {
+            continue;
+        }
+        if (issubclass(type, winner)) {
+            winner = type;
+            continue;
+        }
+        raise(b.TypeError, "metaclass conflict: the metaclass of a derived class must be a (non-strict) "
+                           "subclass of the metaclasses of all its bases");
+    }
+    return winner;
+}
+
+TValue* VM::meta_lookup(Class* meta, String* name) {
+    for (Class* c: meta->mro) {
+        if (c->is_builtin) {
+            return nullptr;
+        }
+        if (TValue* v = c->dict.find_str(name)) {
+            return v;
+        }
+    }
+    return nullptr;
+}
+
+TValue VM::type_new(Class* mcs, CallArgs const& args) {
+    if (args.npos != 3) {
+        raise(b.TypeError, "type.__new__() takes exactly 3 arguments (" + std::to_string(args.npos) + " given)");
+    }
+    TValue name  = args[0];
+    TValue bases = args[1];
+    TValue ns    = args[2];
+    if (!name.is<String>()) {
+        raise(b.TypeError, "type.__new__() argument 1 must be str, not " + type_name(name));
+    }
+    if (!bases.is<Tuple>()) {
+        raise(b.TypeError, "type.__new__() argument 2 must be tuple, not " + type_name(bases));
+    }
+    if (!ns.is<Dict>()) {
+        raise(b.TypeError, "type.__new__() argument 3 must be dict, not " + type_name(ns));
+    }
+
+    // the metaclass of a base may be more derived: type("X", (A,), {}) is made by type(A)
+    Class* winner = calculate_metaclass(mcs, bases.as<Tuple>());
+    if (winner != mcs) {
+        TValue* new_ = lookup(winner, names.__new__);
+        if (is_user_new(new_)) {
+            std::vector<TValue> values = prepend(TValue::object(winner), args);
+            CallArgs            a      = args;
+            a.pos                      = values.data();
+            a.npos                     = int(values.size());
+            return call(new_->is<StaticMethod>() ? new_->as<StaticMethod>()->fn : *new_, a);
+        }
+        mcs = winner;
+    }
+
+    std::vector<Class*> parents;
+    for (TValue const& base: bases.as<Tuple>()->items) {
+        if (!base.is<Class>()) {
+            raise(b.TypeError, "bases must be types");
+        }
+        parents.push_back(base.as<Class>());
+    }
+    Class* cls = new_class(name.as<String>()->data, std::move(parents));
+    if (mcs != b.type) {
+        cls->subclass = mcs;
+    }
+
+    UpVal* cell = nullptr;
+    for (auto& e: ns.as<Dict>()->table.entries) {
+        if (!e.alive) {
+            continue;
+        }
+        // the __class__ cell of the methods (zero argument super()), like python it is not a
+        // class attribute
+        if (e.key.is<String>() && e.key.as<String>()->data == "__classcell__") {
+            if (!e.value.is<UpVal>()) {
+                raise(b.TypeError, "__classcell__ must be a nonlocal cell, not " + type_name(e.value));
+            }
+            cell = e.value.as<UpVal>();
+            continue;
+        }
+        cls->dict.set(e.key, e.value);
+    }
+    TValue qualname_key = TValue::object(names.__qualname__);
+    if (TValue* qualname = cls->dict.find(qualname_key)) {
+        if (!qualname->is<String>()) {
+            raise(b.TypeError, "type __qualname__ must be a str, not " + type_name(*qualname));
+        }
+        cls->qualname = qualname->as<String>()->data;
+        cls->dict.erase(qualname_key);
+    }
+    // __module__: the module calling type()
+    TValue module_key = TValue::object(names.__module__);
+    if (cls->dict.find(module_key) == nullptr && !frames.empty() && frames.back()->globals != nullptr) {
+        if (TValue* mod = frames.back()->globals->table.find_str(names.__name__)) {
+            cls->dict.set(module_key, *mod);
+        }
+    }
+    // no docstring: __doc__ is None (the docstring of a base class is not inherited)
+    if (cls->dict.find_str(names.__doc__) == nullptr) {
+        cls->dict.set(TValue::object(names.__doc__), TValue::none());
+    }
+    if (cell != nullptr) {
+        *cell->v = TValue::object(cls);
+    }
+
+    // type(name, bases, ns, **kwargs): the keywords go to __init_subclass__
+    Dict* kwargs = nullptr;
+    if (args.nkw > 0) {
+        kwargs = new_dict();
+        for (int i = 0; i < args.nkw; i++) {
+            kwargs->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        }
+    }
+    class_created(cls, ns.as<Dict>(), kwargs);
+    return TValue::object(cls);
+}
+
+TValue VM::construct(TValue cls, CallArgs const& args) {
+    ActiveVM active(this);
+    NoGC     guard(*this);
+
+    TValue result;
+    bool   done  = false;
+    Frame* frame = prepare_construct(cls, args, result, done);
+    if (done) {
+        return result;
+    }
+    frame->ret_reg = -1;
+    push_frame(frame);
+    return run(frames.size() - 1).value;
+}
+
+TValue VM::call_kwargs(TValue fn, std::vector<TValue> pos, Dict* kwargs) {
+    CallArgs a;
+    int      npos    = int(pos.size());
+    Tuple*   kwnames = nullptr;
+    if (kwargs != nullptr && kwargs->table.size() > 0) {
+        std::vector<TValue> keys;
+        for (auto& e: kwargs->table.entries) {
+            if (!e.alive) {
+                continue;
+            }
+            if (!e.key.is<String>()) {
+                raise(b.TypeError, "keywords must be strings");
+            }
+            keys.push_back(plain(e.key));
+            pos.push_back(e.value);
+        }
+        kwnames = new_tuple(std::move(keys));
+    }
+    a.pos     = pos.data();
+    a.npos    = npos;
+    a.kwnames = kwnames;
+    a.kw      = pos.data() + npos;
+    a.nkw     = int(pos.size()) - npos;
     return call(fn, a);
 }
 
@@ -1052,6 +1249,24 @@ static TValue exception_value(VM& vm, TValue exc) {
     return exc;
 }
 
+// the class body namespace is a dict subclass (made by __prepare__): name lookups go through its
+// __getitem__ (del through __delitem__), false when it raises KeyError
+static bool namespace_get(VM& vm, Dict* ns, TValue key, TValue& out, bool del = false) {
+    try {
+        if (del) {
+            vm.delitem(TValue::object(ns), key);
+        } else {
+            out = vm.getitem(TValue::object(ns), key);
+        }
+        return true;
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.KeyError)) {
+            return false;
+        }
+        throw;
+    }
+}
+
 VM::Status VM::run(std::size_t base) {
     for (;;) {
         Frame* frame = frames.back();
@@ -1153,8 +1368,17 @@ VM::Status VM::run(std::size_t base) {
 
                 case OpCode::GETNAME: {
                     TValue key = K[get_Bx(i)];
-                    if (TValue* v = frame->ns->table.find(key)) {
-                        R[a] = *v;
+                    if (frame->ns->subclass != nullptr) {
+                        // a dict subclass made by __prepare__: its __getitem__
+                        TValue found;
+                        if (namespace_get(*this, frame->ns, key, found)) {
+                            R[a] = found;
+                            break;
+                        }
+                    }
+                    TValue* own = frame->ns->subclass == nullptr ? frame->ns->table.find(key) : nullptr;
+                    if (own != nullptr) {
+                        R[a] = *own;
                     } else if (TValue* v = frame->globals->table.find(key)) {
                         R[a] = *v;
                     } else if (TValue* v = builtins->table.find(key)) {
@@ -1164,9 +1388,22 @@ VM::Status VM::run(std::size_t base) {
                     }
                     break;
                 }
-                case OpCode::SETNAME: frame->ns->table.set(K[get_Bx(i)], R[a]); break;
+                case OpCode::SETNAME:
+                    if (frame->ns->subclass != nullptr) {
+                        setitem(TValue::object(frame->ns), K[get_Bx(i)], R[a]);  // its __setitem__
+                        break;
+                    }
+                    frame->ns->table.set(K[get_Bx(i)], R[a]);
+                    break;
                 case OpCode::DELNAME: {
                     TValue key = K[get_Bx(i)];
+                    if (frame->ns->subclass != nullptr) {
+                        TValue ignored;
+                        if (namespace_get(*this, frame->ns, key, ignored, true)) {
+                            break;
+                        }
+                        raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
+                    }
                     if (!frame->ns->table.erase(key)) {
                         raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
                     }
@@ -1612,75 +1849,113 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
 
-                case OpCode::BUILDCLASS: {
-                    TValue name  = R[a];
-                    TValue bases = R[get_B(i)];
-                    TValue ns    = R[get_C(i)];
-                    Dict*  kwargs = R[get_B(i) + 1].is<Dict>() ? R[get_B(i) + 1].as<Dict>() : nullptr;
-
-                    // metaclasses are not supported: `metaclass=type` is the default, anything
-                    // else is an error (it must not reach __init_subclass__)
+                case OpCode::PREPCLASS: {
+                    // python's __build_class__ before the body: the bases that are not classes
+                    // are replaced by their __mro_entries__(bases) (class L(list[int])), the
+                    // metaclass is the most derived one, its __prepare__ makes the namespace
+                    TValue name   = R[a];
+                    TValue bases  = R[a + 1];
+                    Dict*  kwargs = R[a + 2].is<Dict>() ? R[a + 2].as<Dict>() : nullptr;
+                    TValue meta   = TValue::undef();
                     if (kwargs != nullptr) {
-                        TValue key = TValue::object(intern("metaclass"));
-                        if (TValue* meta = kwargs->table.find(key)) {
-                            if (!(meta->is<Class>() && meta->as<Class>() == b.type)) {
-                                raise(b.NotImplementedError,
-                                      "metaclasses are not supported (metaclass=" + repr(*meta) + ")");
-                            }
+                        TValue key = TValue::object(names.metaclass);
+                        if (TValue* found = kwargs->table.find(key)) {
+                            meta = *found;
                             kwargs->table.erase(key);
                         }
                     }
 
-                    // the bases that are not classes are replaced by their __mro_entries__(bases)
-                    // (class L(list[int])), the original bases are kept in __orig_bases__
-                    std::vector<Class*> parents;
-                    bool                resolved = false;
+                    std::vector<TValue> resolved;
+                    bool                changed = false;
                     for (TValue const& base: bases.as<Tuple>()->items) {
-                        if (!base.is<Class>()) {
-                            TValue entries;
-                            if (base.is<Instance>() && special(base, intern("__mro_entries__"), entries)) {
-                                entries = call(entries, {bases});
-                                if (!entries.is<Tuple>()) {
-                                    raise(b.TypeError, "__mro_entries__ must return a tuple");
-                                }
-                                resolved = true;
-                                for (TValue const& entry: entries.as<Tuple>()->items) {
-                                    if (!entry.is<Class>()) {
-                                        raise(b.TypeError, "bases must be types, not '" + type_name(entry) + "'");
-                                    }
-                                    parents.push_back(entry.as<Class>());
-                                }
-                                continue;
+                        TValue entries;
+                        if (!base.is<Class>() && base.is<Instance>() && special(base, names.__mro_entries__, entries)) {
+                            entries = call(entries, {bases});
+                            if (!entries.is<Tuple>()) {
+                                raise(b.TypeError, "__mro_entries__ must return a tuple");
                             }
-                            raise(b.TypeError, "bases must be types, not '" + type_name(base) + "'");
+                            changed = true;
+                            for (TValue const& entry: entries.as<Tuple>()->items) {
+                                resolved.push_back(entry);
+                            }
+                            continue;
                         }
-                        parents.push_back(base.as<Class>());
+                        resolved.push_back(base);
                     }
-                    if (resolved) {
-                        ns.as<Dict>()->table.set(TValue::object(intern("__orig_bases__")), bases);
+                    R[a + 4] = changed ? TValue::object(new_tuple(std::move(resolved))) : bases;
+                    Tuple* rbases = R[a + 4].as<Tuple>();
+
+                    bool is_class = true;
+                    if (meta.is_undef()) {
+                        meta = TValue::object(rbases->items.empty() ? b.type : class_of(rbases->items[0]));
+                    } else {
+                        is_class = meta.is<Class>();
+                    }
+                    if (is_class) {
+                        meta = TValue::object(calculate_metaclass(meta.as<Class>(), rbases));
+                    }
+                    R[a + 3] = meta;
+
+                    TValue ns;
+                    TValue prepare;
+                    if (meta.is<Class>() && meta.as<Class>() == b.type) {
+                        ns = TValue::object(new_dict());
+                    } else if (try_getattr(meta, names.__prepare__, prepare)) {
+                        ns = call_kwargs(prepare, {name, R[a + 4]}, kwargs);
+                        if (!ns.is<Dict>()) {
+                            std::string owner = is_class ? meta.as<Class>()->name : "<metaclass>";
+                            TValue      ignored;
+                            if (!ns.is<Instance>() || !special(ns, names.__getitem__, ignored)) {
+                                raise(b.TypeError,
+                                      owner + ".__prepare__() must return a mapping, not " + type_name(ns));
+                            }
+                            raise(b.NotImplementedError, owner + ".__prepare__() returned a '" + type_name(ns) +
+                                                             "': the class namespace must be a dict or a dict subclass");
+                        }
+                    } else {
+                        ns = TValue::object(new_dict());
+                    }
+                    R[get_B(i)] = ns;
+                    break;
+                }
+
+                case OpCode::BUILDCLASS: {
+                    // python's __build_class__ after the body: cls = metaclass(name, bases, ns, **kwargs)
+                    TValue name   = R[a];
+                    TValue meta   = R[a + 3];
+                    TValue bases  = R[a + 4];
+                    TValue ns     = R[get_C(i)];
+                    Dict*  kwargs = R[a + 2].is<Dict>() ? R[a + 2].as<Dict>() : nullptr;
+                    Dict*  table  = ns.as<Dict>();
+                    if (!bases.same(R[a + 1])) {
+                        table->table.set(TValue::object(intern("__orig_bases__")), R[a + 1]);
+                    }
+                    // the __class__ cell of the methods (zero argument super()): type.__new__
+                    // sets it to the class
+                    UpVal* cell = nullptr;
+                    if (TValue* found = table->table.find_str(names.__classcell__); found != nullptr && found->is<UpVal>()) {
+                        cell = found->as<UpVal>();
                     }
 
-                    Class* cls = new_class(name.as<String>()->data, std::move(parents));
-                    set_class_qualname(cls, ns.as<Dict>());
-                    UpVal* cell = nullptr;
-                    for (auto& e: ns.as<Dict>()->table.entries) {
-                        if (!e.alive) {
-                            continue;
-                        }
-                        // the __class__ cell of the methods (zero argument super()), like
-                        // python it is not a class attribute
-                        if (e.key.is<String>() && e.key.as<String>() == names.__classcell__ &&
-                            e.value.is<UpVal>()) {
-                            cell = e.value.as<UpVal>();
-                            continue;
-                        }
-                        cls->dict.set(e.key, e.value);
+                    TValue cls;
+                    if (meta.is<Class>() && meta.as<Class>() == b.type && kwargs == nullptr) {
+                        TValue   values[3] = {name, bases, ns};
+                        CallArgs targs;
+                        targs.pos  = values;
+                        targs.npos = 3;
+                        cls        = type_new(b.type, targs);
+                    } else {
+                        cls = call_kwargs(meta, {name, bases, ns}, kwargs);
                     }
-                    if (cell != nullptr) {
-                        *cell->v = TValue::object(cls);
+                    if (cell != nullptr && cls.is<Class>() && !cell->v->same(cls)) {
+                        if (!cell->v->is<Class>()) {
+                            raise(b.RuntimeError, "__class__ not set defining " + repr(name) + " as " + repr(cls) +
+                                                      ". Was __classcell__ propagated to type.__new__?");
+                        }
+                        raise(b.TypeError,
+                              "__class__ set to " + repr(*cell->v) + " defining " + repr(name) + " as " + repr(cls));
                     }
-                    R[a] = TValue::object(cls);
-                    class_created(cls, ns.as<Dict>(), kwargs);
+                    R[a] = cls;
                     break;
                 }
 

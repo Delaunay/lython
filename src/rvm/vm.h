@@ -96,7 +96,14 @@ struct RunResult {
     X(__cause__)              \
     X(__context__)            \
     X(__suppress_context__)   \
-    X(__main__)
+    X(__main__)               \
+    X(__prepare__)            \
+    X(__instancecheck__)      \
+    X(__subclasscheck__)      \
+    X(__mro_entries__)        \
+    X(__qualname__)           \
+    X(__module__)             \
+    X(metaclass)
 
 struct Names {
 #define X(name) String* name = nullptr;
@@ -289,6 +296,22 @@ struct VM {
     void     set_class_qualname(Class* cls, Dict* ns);
     // name of the callee in the errors of DICTUPDATE (C = kind): `f()`, `__build_class__()`
     std::string keywords_owner(int kind, TValue fn);
+    // Metaclasses: the metaclass of a class is `type` or its user metaclass (a subclass of type
+    // held in GCObject::subclass, like the user subclasses of the builtin types)
+    Class* metaclass_of(Class* cls) const { return cls->subclass != nullptr ? cls->subclass : b.type; }
+    // the most derived metaclass of meta and of the classes of the bases (python's
+    // _PyType_CalculateMetaclass), a TypeError on a conflict
+    Class*  calculate_metaclass(Class* meta, Tuple* bases);
+    // type.__new__(mcs, name, bases, ns, **kwargs): a new class of the metaclass mcs
+    TValue  type_new(Class* mcs, CallArgs const& args);
+    // an attribute defined by a user metaclass (the classes of its mro before type)
+    TValue* meta_lookup(Class* meta, String* name);
+    // type.__call__(cls, *args, **kwargs): __new__ then __init__ (the class call without the
+    // __call__ of its metaclass)
+    TValue  construct(TValue cls, CallArgs const& args);
+    Frame*  prepare_construct(TValue fn, CallArgs const& args, TValue& result, bool& done);
+    // fn(*pos, **kwargs) (kwargs may be null)
+    TValue  call_kwargs(TValue fn, std::vector<TValue> pos, Dict* kwargs);
     // a new class is complete: __set_name__ of its descriptors, then
     // super(cls, cls).__init_subclass__(**kwargs) (kwargs may be null)
     void     class_created(Class* cls, Dict* ns, Dict* kwargs);

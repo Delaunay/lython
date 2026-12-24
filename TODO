@@ -134,7 +134,12 @@ Register VM (src/rvm)
       BaseExceptionGroup.message), traceback.tb_* and code.co_* are properties (python:
       getset_descriptor / member_descriptor, `<attribute 'real' of 'int' objects>`); the unbound methods do not check the type of self (`str.upper(1)`: python
       says descriptor 'upper' for 'str' objects doesn't apply to a 'int' object)
-* [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
+* [ ] No __slots__
+* [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
+      accepts any mapping, a NotImplementedError here)
+* [ ] object has no `__repr__`, `__str__`, `__eq__`, `__setattr__`, `__getattribute__`, ...:
+      `super().__repr__()` / `object.__repr__(x)` raise AttributeError; `bool` (and the other final
+      builtin types) can be subclassed (python: type 'bool' is not an acceptable base type)
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
       `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
@@ -191,10 +196,10 @@ Register VM (src/rvm)
       (`dict[T, U][int, str]`) treats TypeVarTuple and ParamSpec as plain type parameters,
       there is no unpacking (`*tuple[int]`, `__unpacked__`); `list[int].__getitem__` (and the
       other dunders the alias defines) is the alias' method (python forwards it to the origin:
-      list's); `__mro_entries__` is called after the class body ran (python: before)
+      list's)
 * [ ] Imports: the submodules of a package are searched in every directory of the import path
       (python only searches the package's `__path__`, extending it has no effect here)
-* [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
+* [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
       are views of a copy, not of the live namespace. dir() lists these namespaces, so it

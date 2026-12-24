@@ -1281,48 +1281,26 @@ static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
         }
         return obj(vm.class_of(a[0]));
     }
-    a.count(3, 3);
-    std::vector<Class*> bases;
-    for (TValue const& base: vm.to_vector(a[1])) {
-        if (!base.is<Class>()) {
-            vm.raise(vm.b.TypeError, "bases must be types");
-        }
-        bases.push_back(base.as<Class>());
+    if (a.size() != 3) {
+        vm.raise(vm.b.TypeError, "type() takes 1 or 3 arguments");
     }
-    Class* result = vm.new_class(str_arg(vm, a[0], "type")->data, bases);
-    if (!a[2].is<Dict>()) {
-        vm.raise(vm.b.TypeError, "type() argument 3 must be dict");
-    }
-    TValue qualname_key = obj(vm.intern("__qualname__"));
-    for (auto& e: a[2].as<Dict>()->table.entries) {
-        if (e.alive) {
-            result->dict.set(e.key, e.value);
-        }
-    }
-    if (TValue* qualname = a[2].as<Dict>()->table.find(qualname_key)) {
-        if (!qualname->is<String>()) {
-            vm.raise(vm.b.TypeError, "type __qualname__ must be a str, not " + vm.type_name(*qualname));
-        }
-        result->qualname = qualname->as<String>()->data;
-        result->dict.erase(qualname_key);
-    }
-    // __module__: the module calling type()
-    TValue module_key = obj(vm.intern("__module__"));
-    if (result->dict.find(module_key) == nullptr && !vm.frames.empty() && vm.frames.back()->globals != nullptr) {
-        if (TValue* mod = vm.frames.back()->globals->table.find_str(vm.names.__name__)) {
-            result->dict.set(module_key, *mod);
+    // type(name, bases, ns, **kwargs): type.__new__ (the class may be made by the metaclass of
+    // a base), then the __init__ of its metaclass
+    TValue result = vm.type_new(vm.b.type, args);
+    if (result.is<Class>() && result.as<Class>()->subclass != nullptr) {
+        Class*  meta = result.as<Class>()->subclass;
+        TValue* init = vm.meta_lookup(meta, vm.names.__init__);
+        if (init != nullptr) {
+            Pin pin(vm, {result});
+            std::vector<TValue> values = {result};
+            values.insert(values.end(), args.pos, args.pos + args.npos);
+            CallArgs ia = args;
+            ia.pos      = values.data();
+            ia.npos     = int(values.size());
+            vm.call(*init, ia);
         }
     }
-    // type(name, bases, ns, **kwargs): the keywords go to __init_subclass__
-    Dict* kwargs = nullptr;
-    if (args.nkw > 0) {
-        kwargs = vm.new_dict();
-        for (int i = 0; i < args.nkw; i++) {
-            kwargs->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
-        }
-    }
-    vm.class_created(result, a[2].as<Dict>(), kwargs);
-    return obj(result);
+    return result;
 }
 
 static lython::BigInt math_index(VM& vm, TValue v);
@@ -2507,6 +2485,112 @@ METHOD(object_init_subclass) {
                  name + ".__init_subclass__() takes no arguments (" + std::to_string(args.npos - 1) + " given)");
     }
     return TValue::none();
+}
+
+// type: the methods of the classes, found on a class after its own attributes (C.mro(),
+// C.__call__) and in the mro of the metaclasses (super().__new__(mcs, name, bases, ns))
+static Class* type_receiver(VM& vm, TValue bound, CallArgs const& args, const char* name, int& first) {
+    TValue self = bound;
+    first       = 0;
+    if (self.is_undef()) {
+        if (args.npos == 0) {
+            vm.raise(vm.b.TypeError, std::string("descriptor '") + name + "' of 'type' object needs an argument");
+        }
+        self  = args[0];
+        first = 1;
+    }
+    if (!self.is<Class>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + name + "' for 'type' objects doesn't apply to a '" +
+                                     vm.type_name(self) + "' object");
+    }
+    return self.as<Class>();
+}
+
+static CallArgs shifted(CallArgs const& args, int first) {
+    CallArgs rest = args;
+    rest.pos += first;
+    rest.npos -= first;
+    return rest;
+}
+
+// type.__new__(mcs, name, bases, ns, **kwargs) (a staticmethod)
+METHOD(type_new_method) {
+    if (args.npos == 0) {
+        vm.raise(vm.b.TypeError, "type.__new__(): not enough arguments");
+    }
+    if (!args[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "type.__new__(X): X is not a type object (" + vm.type_name(args[0]) + ")");
+    }
+    Class* mcs = args[0].as<Class>();
+    if (!vm.issubclass(mcs, vm.b.type)) {
+        vm.raise(vm.b.TypeError, "type.__new__(" + mcs->name + "): " + mcs->name + " is not a subtype of type");
+    }
+    CallArgs rest = shifted(args, 1);
+    if (mcs == vm.b.type && rest.npos == 1 && rest.nkw == 0) {
+        return obj(vm.class_of(rest[0]));
+    }
+    return vm.type_new(mcs, rest);
+}
+
+// type.__init__(cls, name, bases, ns, **kwargs): the class is complete, it checks its arguments
+METHOD(type_init) {
+    int first = 0;
+    type_receiver(vm, bound, args, "__init__", first);
+    int n = args.npos - first;
+    if (n == 1 && args.nkw > 0) {
+        vm.raise(vm.b.TypeError, "type.__init__() takes no keyword arguments");
+    }
+    if (n != 1 && n != 3) {
+        vm.raise(vm.b.TypeError, "type.__init__() takes 1 or 3 arguments");
+    }
+    return TValue::none();
+}
+
+// type.__call__(cls, *args, **kwargs): __new__ then __init__ (super().__call__() in a metaclass)
+METHOD(type_call) {
+    int    first = 0;
+    Class* cls   = type_receiver(vm, bound, args, "__call__", first);
+    return vm.construct(obj(cls), shifted(args, first));
+}
+
+// type.__prepare__(name, bases, **kwargs) (a classmethod): the namespace of a class body
+METHOD(type_prepare) { return obj(vm.new_dict()); }
+
+METHOD(type_instancecheck) {
+    int    first = 0;
+    Class* cls   = type_receiver(vm, bound, args, "__instancecheck__", first);
+    if (args.npos - first != 1) {
+        vm.raise(vm.b.TypeError, "type.__instancecheck__() takes exactly one argument (" +
+                                     std::to_string(args.npos - first) + " given)");
+    }
+    return TValue::boolean(vm.isinstance(args[first], cls));
+}
+
+METHOD(type_subclasscheck) {
+    int    first = 0;
+    Class* cls   = type_receiver(vm, bound, args, "__subclasscheck__", first);
+    if (args.npos - first != 1) {
+        vm.raise(vm.b.TypeError, "type.__subclasscheck__() takes exactly one argument (" +
+                                     std::to_string(args.npos - first) + " given)");
+    }
+    if (!args[first].is<Class>()) {
+        vm.raise(vm.b.TypeError, "issubclass() arg 1 must be a class");
+    }
+    return TValue::boolean(vm.issubclass(args[first].as<Class>(), cls));
+}
+
+// type.mro(cls): the method resolution order as a list
+METHOD(type_mro) {
+    int    first = 0;
+    Class* cls   = type_receiver(vm, bound, args, "mro", first);
+    if (args.npos - first != 0) {
+        vm.raise(vm.b.TypeError, "type.mro() takes no arguments (" + std::to_string(args.npos - first) + " given)");
+    }
+    std::vector<TValue> mro;
+    for (Class* c: cls->mro) {
+        mro.push_back(obj(c));
+    }
+    return obj(vm.new_list(std::move(mro)));
 }
 
 // The attributes of BaseException that are not in the instance __dict__ (python's getset
@@ -6962,6 +7046,21 @@ void VM::init_builtins() {
     }
 
     b.type         = type("type", ctor_type);
+    def_new(b.type, type_new_method);
+    b.type->dict.find_str(names.__new__)->as<StaticMethod>()->fn.as<Native>()->self = TValue::undef();
+    def(b.type, "__init__", type_init, "*");
+    def(b.type, "__call__", type_call, "*");
+    def(b.type, "__instancecheck__", type_instancecheck);
+    def(b.type, "__subclasscheck__", type_subclasscheck);
+    def(b.type, "mro", type_mro);
+    {
+        ClassMethod* prepare = alloc<ClassMethod>();
+        Native*      native  = new_native("__prepare__", type_prepare);
+        native->keywords     = "*";
+        native->owner        = "type";
+        prepare->fn          = obj(native);
+        b.type->dict.set(str("__prepare__"), obj(prepare));
+    }
     b.integer      = type("int", ctor_int);
     b.boolean      = type("bool", ctor_bool, {b.integer});
     b.floating     = type("float", ctor_float);
