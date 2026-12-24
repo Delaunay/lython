@@ -61,7 +61,7 @@ MACRO(TEST_MACRO NAME PATH)
   ADD_TEST(
     NAME ${NAME}
     WORKING_DIRECTORY .
-    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${NAME}_test)
+    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${NAME}_test ${ARGN})
 ENDMACRO(TEST_MACRO)
 
 
@@ -78,7 +78,13 @@ TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
 TEST_MACRO(vm .)
-TEST_MACRO(rvm .)
+# the tests/rvm programs under GC stress are a ctest of their own (each ctest has the 60s
+# timeout of CI): `rvm` runs the other test cases
+TEST_MACRO(rvm . "~RVM_programs_gc_stress")
+ADD_TEST(
+  NAME rvm_gc_stress
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs_gc_stress")
 TEST_MACRO(rvm_threads .)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(meta .)

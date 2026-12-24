@@ -115,9 +115,8 @@ Tests / CI
       (a tag is expected on a master commit that tests.yml already tested)
 * [ ] The nightly pre-release is moved on every push to master (publish-nightly): there is no
       dated archive of the previous nightlies
-* [ ] The `rvm` ctest runs every tests/rvm program twice (the second time under GC stress) in
-      one test: ~50s in CI against the 60s `--timeout` of tests.yml (it timed out once); split
-      it (one ctest per program, or per group) instead of keeping the programs small
+* [ ] The tests/rvm programs run in two ctests (`rvm`, `rvm_gc_stress`): each ~25-40s in CI
+      against the 60s `--timeout` of tests.yml; one ctest per program (or group) would scale
 * [ ] RVM_loop_backend_timers is flaky in CI: `loop->time() - start >= 0.029` failed with
       0.0289 (the timers of a backend may fire a fraction of a millisecond early, libuv counts
       milliseconds)
