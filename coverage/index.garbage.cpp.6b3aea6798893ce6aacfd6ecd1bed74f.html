@@ -95,7 +95,7 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L7">lython::BoehmGarbageCollector::is_pointer(lython::GCGen, void*) (src/stdlib/garbage.cpp:7)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="662154">called 662154 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="660954">called 660954 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">83.3%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">89.0%</div>
@@ -229,7 +229,7 @@
         <td class="text-right src linenos"><a class="normal" id="L7" href="#L7">7</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">662154</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">660954</td>
         <td class="src coveredLine show_coveredLine"><span class="kt">int</span><span class="w"> </span><span class="nf">BoehmGarbageCollector::is_pointer</span><span class="p">(</span><span class="n">GCGen</span><span class="w"> </span><span class="n">gen</span><span class="p">,</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="w"> </span><span class="n">ptr</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
@@ -259,12 +259,12 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 78519 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 583635 times.</div>
+              <div class="color-taken-branch">&check; Branch 0 taken 77514 times.</div>
+              <div class="color-taken-branch">&check; Branch 1 taken 583440 times.</div>
             </div>
           </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">662154</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">660954</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">ptr</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">heap_start</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">ptr</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="n">heap_end</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
@@ -334,7 +334,7 @@
         <td class="text-right src linenos"><a class="normal" id="L21" href="#L21">21</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">662154</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">660954</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">GCObjectHeader</span><span class="o">*</span><span class="w"> </span><span class="n">hdr</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">header</span><span class="p">(</span><span class="n">ptr</span><span class="p">);</span></td>
       </tr>
       <tr>
@@ -343,12 +343,12 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 5 taken 662154 times.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 660954 times.</div>
               <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">662154</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">660954</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">find</span><span class="p">(</span><span class="n">allocations</span><span class="p">(</span><span class="n">gen</span><span class="p">).</span><span class="n">begin</span><span class="p">(),</span><span class="w"> </span><span class="n">allocations</span><span class="p">(</span><span class="n">gen</span><span class="p">).</span><span class="n">end</span><span class="p">(),</span><span class="w"> </span><span class="n">hdr</span><span class="p">)</span><span class="w"> </span><span class="o">!=</span></td>
       </tr>
       <tr>
@@ -358,11 +358,11 @@
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="color-taken-branch">&check; Branch 2 taken 25 times.</div>
-              <div class="color-taken-branch">&check; Branch 3 taken 662129 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 660929 times.</div>
             </div>
           </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">1324308</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">1321908</td>
         <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">allocations</span><span class="p">(</span><span class="n">gen</span><span class="p">).</span><span class="n">end</span><span class="p">())</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
@@ -411,7 +411,7 @@
         <td class="text-right src linenos"><a class="normal" id="L30" href="#L30">30</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">662129</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">660929</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span></td>
       </tr>
       <tr>
@@ -1830,7 +1830,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-24 20:17:28+00:00
+          at 2026-12-24 20:51:25+00:00
         </footer>
       </div>
     </div>
