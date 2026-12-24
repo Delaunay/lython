@@ -126,7 +126,6 @@ Register VM (src/rvm)
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
       `(1).__doc__` raises AttributeError
-* [ ] Generator objects have no `__name__` / `__qualname__` (AttributeError)
 * [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
       them: the line is reported in the enclosing function)
 * [ ] `del C.__module__` removes it (python: TypeError "cannot delete '__module__' attribute

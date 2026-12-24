@@ -27,3 +27,11 @@ cannot set '__name__' attribute of immutable type 'int'
 <lambda>() takes 1 positional argument but 2 were given
 C.Inner.f() takes 1 positional argument but 2 were given
 top() got an unexpected keyword argument 'x'
+items G.items <generator object G.items
+<genexpr> outer.<locals>.<genexpr>
+<genexpr> <genexpr>
+renamed Q.renamed <generator object Q.renamed
+own own.q <generator object own.q Q.renamed
+TypeError: __name__ must be set to a string object
+TypeError: __qualname__ must be set to a string object
+TypeError: __name__ must be set to a string object

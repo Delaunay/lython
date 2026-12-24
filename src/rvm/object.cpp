@@ -834,7 +834,7 @@ std::string VM::repr(TValue v) {
     }
     case ObjType::Generator: {
         Generator*  g    = v.as<Generator>();
-        std::string name = g->frame ? g->frame->proto->qualname : "?";
+        std::string name = g->qualname.is<String>() ? g->qualname.as<String>()->data : "?";
         return "<generator object " + name + " at " + address(v.o) + ">";
     }
     case ObjType::Iterator: return "<iterator object at " + address(v.o) + ">";
@@ -2352,6 +2352,19 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             break;
         }
 
+        case ObjType::Generator: {
+            Generator* g = obj.as<Generator>();
+            if (name == names.__name__) {
+                out = g->name;
+                return true;
+            }
+            if (name->data == "__qualname__") {
+                out = g->qualname;
+                return true;
+            }
+            break;
+        }
+
         case ObjType::DictView: {
             if (name->data == "mapping") {
                 MappingProxy* proxy = alloc<MappingProxy>();
@@ -2469,6 +2482,14 @@ bool VM::hasattr(TValue obj, String* name) {
     }
 }
 
+// gen.__name__ / gen.__qualname__ = value (undef: del, a TypeError like a non string)
+void VM::set_generator_name(Generator* gen, String* name, TValue value) {
+    if (!value.is<String>()) {
+        raise(b.TypeError, name->data + " must be set to a string object");
+    }
+    (name == names.__name__ ? gen->name : gen->qualname) = value;
+}
+
 // f.name = value (or del f.name when `del`), false if a deleted attribute does not exist
 bool VM::set_function_attr(Closure* fn, String* name, TValue value, bool del) {
     std::string const& n = name->data;
@@ -2583,6 +2604,12 @@ void VM::setattr(TValue obj, String* name, TValue value) {
             return;
         case ObjType::Module: obj.as<Module>()->globals->table.set(TValue::object(name), value); return;
         case ObjType::Closure: set_function_attr(obj.as<Closure>(), name, value, false); return;
+        case ObjType::Generator:
+            if (name == names.__name__ || name->data == "__qualname__") {
+                set_generator_name(obj.as<Generator>(), name, value);
+                return;
+            }
+            break;
         case ObjType::DictView:
             if (name->data == "mapping") {
                 raise(b.AttributeError, "attribute 'mapping' of '" + type_name(obj) + "' objects is not writable");
@@ -2628,6 +2655,8 @@ void VM::delattr(TValue obj, String* name) {
         removed = obj.as<Module>()->globals->table.erase(TValue::object(name));
     } else if (obj.is<Closure>()) {
         removed = set_function_attr(obj.as<Closure>(), name, TValue::undef(), true);
+    } else if (obj.is<Generator>() && (name == names.__name__ || name->data == "__qualname__")) {
+        set_generator_name(obj.as<Generator>(), name, TValue::undef());
     }
     if (!removed) {
         raise(b.AttributeError, "'" + type_name(obj) + "' object has no attribute '" + name->data + "'");

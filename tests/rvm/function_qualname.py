@@ -146,3 +146,40 @@ try:
     top(x=1)
 except TypeError as e:
     print(e)
+
+
+# generator objects take __name__ / __qualname__ from the function when they are created
+class G:
+    def items(self):
+        yield 1
+
+
+def counter():
+    yield 0
+
+
+g = G().items()
+print(g.__name__, g.__qualname__, repr(g).split(" at ")[0])
+print(gen.__name__, gen.__qualname__)
+print((x for x in "ab").__name__, (x for x in "ab").__qualname__)
+counter.__name__ = "renamed"
+counter.__qualname__ = "Q.renamed"
+c = counter()
+counter.__name__ = "later"
+print(c.__name__, c.__qualname__, repr(c).split(" at ")[0])
+c.__name__ = "own"
+c.__qualname__ = "own.q"
+list(c)
+print(c.__name__, c.__qualname__, repr(c).split(" at ")[0], counter.__qualname__)
+try:
+    c.__name__ = 1
+except TypeError as e:
+    print("TypeError:", e)
+try:
+    del c.__qualname__
+except TypeError as e:
+    print("TypeError:", e)
+try:
+    del c.__name__
+except TypeError as e:
+    print("TypeError:", e)

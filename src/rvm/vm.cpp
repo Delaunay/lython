@@ -471,6 +471,8 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
             Generator* gen = alloc<Generator>();
             gen->frame.reset(frame);
             frame->generator = gen;
+            gen->name        = cl->name.is_undef() ? str(cl->proto->name) : cl->name;
+            gen->qualname    = cl->qualname.is_undef() ? str(cl->proto->qualname) : cl->qualname;
             result           = TValue::object(gen);
             done             = true;
             return nullptr;
@@ -1773,6 +1775,8 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
             mark_frame(gen->frame.get(), gray);
         }
         mark_value(gen->retval, gray);
+        mark_value(gen->name, gray);
+        mark_value(gen->qualname, gray);
         break;
     }
     case ObjType::Iterator: {

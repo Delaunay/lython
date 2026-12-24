@@ -400,6 +400,8 @@ struct Generator: public GCObject {
     bool                   running  = false;
     bool                   finished = false;
     TValue                 retval;
+    TValue                 name;      // __name__ / __qualname__: the function's ones at the call
+    TValue                 qualname;
 };
 
 enum class IterKind : uint8_t
