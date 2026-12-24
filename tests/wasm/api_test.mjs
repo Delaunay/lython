@@ -65,8 +65,11 @@ check("api_run_exit", !r.ok && r.exited && r.status === 3, JSON.stringify(r));
 r = s.run("open('/etc/passwd').read()\n", "main.py");
 check("api_run_no_disk", !r.ok && r.status === 1, JSON.stringify(r));
 
-r = s.run("import os\n", "main.py");
-check("api_run_no_disk_import", !r.ok && r.error.includes("ModuleNotFoundError"), JSON.stringify(r));
+r = s.run("import os\nos.listdir('/')\n", "main.py");
+check("api_run_no_disk_os", !r.ok && r.error.includes("PermissionError: os.listdir() is not allowed"), JSON.stringify(r));
+
+r = s.run("import os\nprint(os.path.join('a', 'b'), len(os.environ))\n", "main.py");
+check("api_run_os_path", r.ok && r.stdout === "a/b 0\n", JSON.stringify(r));
 
 s.addFile("counter.py", "N = 1\n");
 r = s.run("import counter, importlib\nprint(importlib.reload(counter).N)\n", "main.py");

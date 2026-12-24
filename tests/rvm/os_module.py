@@ -58,10 +58,11 @@ print(p.expanduser('~/data'), p.expanduser('~'), p.expanduser('x/~'))
 print(isinstance(os.get_exec_path(), list))
 
 # errno and the errors
-print(errno.ENOENT, errno.errorcode[errno.ENOENT], os.strerror(errno.ENOENT), errno.EEXIST, errno.EACCES)
+# (the errno values of the system are not printed: they differ, WebAssembly's are WASI's)
+print(errno.errorcode[errno.ENOENT], os.strerror(errno.ENOENT), errno.errorcode[errno.EEXIST], errno.EACCES != errno.EEXIST)
 e = OSError(errno.ENOENT, 'No such file or directory', 'missing.txt')
-print(type(e).__name__, e, e.args, e.errno, e.strerror, e.filename, e.filename2)
-print(OSError(errno.EEXIST, 'exists'), type(OSError(errno.EISDIR, 'x')).__name__, OSError('plain'), OSError())
+print(type(e).__name__, str(e).replace(str(errno.ENOENT), 'ENOENT'), e.args == (errno.ENOENT, e.strerror), e.errno == errno.ENOENT, e.strerror, e.filename, e.filename2)
+print(str(OSError(errno.EEXIST, 'exists')).replace(str(errno.EEXIST), 'EEXIST'), type(OSError(errno.EISDIR, 'x')).__name__, OSError('plain'), OSError())
 print(OSError(1, 'a', 'b', None, 'c'), IOError is OSError, EnvironmentError is OSError)
 print(issubclass(FileNotFoundError, OSError), issubclass(BrokenPipeError, ConnectionError), os.error is OSError)
 for code in ('EAGAIN', 'ECHILD', 'EPIPE', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EEXIST', 'ENOENT',

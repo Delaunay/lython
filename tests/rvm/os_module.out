@@ -24,9 +24,9 @@ KeyError 'LYTHON_OS_TEST'
 TypeError str expected, not int
 /home/someone/data /home/someone x/~
 True
-2 ENOENT No such file or directory 17 13
-FileNotFoundError [Errno 2] No such file or directory: 'missing.txt' (2, 'No such file or directory') 2 No such file or directory missing.txt None
-[Errno 17] exists IsADirectoryError plain 
+ENOENT No such file or directory EEXIST True
+FileNotFoundError [Errno ENOENT] No such file or directory: 'missing.txt' True True No such file or directory missing.txt None
+[Errno EEXIST] exists IsADirectoryError plain 
 [Errno 1] a: 'b' -> 'c' True True
 True True True
 EAGAIN BlockingIOError

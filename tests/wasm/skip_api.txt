@@ -1,0 +1,4 @@
+# The tests/rvm programs the JS API runner (run_rvm_programs.mjs: the playground's VM) also skips,
+# besides skip.txt: <name> <reason>
+os_module works with the disk (FileRead / FileWrite): the playground's VM has none
+io_module works with the disk (FileRead / FileWrite): the playground's VM has none

@@ -12,9 +12,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-// the programs that are not run (tests/wasm/skip.txt: `<name> <reason>`)
+// the programs that are not run (tests/wasm/skip.txt and skip_api.txt: `<name> <reason>`)
 const skipped = Object.fromEntries(
-    fs.readFileSync(new URL("./skip.txt", import.meta.url), "utf8")
+    ["./skip.txt", "./skip_api.txt"]
+        .map((file) => fs.readFileSync(new URL(file, import.meta.url), "utf8"))
+        .join("\n")
         .split("\n")
         .filter((line) => line.trim() && !line.startsWith("#"))
         .map((line) => [line.split(" ")[0], line.slice(line.indexOf(" ") + 1)]));
