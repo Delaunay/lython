@@ -1,0 +1,238 @@
+math.frexp(0) -> (0.0, 0)
+math.frexp(math.inf) -> (inf, 0)
+math.frexp(8) -> (0.5, 4)
+math.modf(3.5) -> (0.5, 3.0)
+math.modf(-math.inf) -> (-0.0, -inf)
+math.modf(math.nan) -> (nan, nan)
+math.factorial(25) -> 15511210043330985984000000
+math.factorial(-1) !! ValueError factorial() not defined for negative values
+math.factorial(2.0) !! TypeError 'float' object cannot be interpreted as an integer
+math.factorial(True) -> 1
+math.comb(100, 50) -> 100891344545564193334812497256
+math.comb(5, -1) !! ValueError k must be a non-negative integer
+math.comb(-5, 1) !! ValueError n must be a non-negative integer
+math.comb(5, 7) -> 0
+math.comb(5.0, 1) !! TypeError 'float' object cannot be interpreted as an integer
+math.perm(10) -> 3628800
+math.perm(10, 3) -> 720
+math.perm(3, 5) -> 0
+math.perm(-1, 2) !! ValueError n must be a non-negative integer
+math.perm(5,-1) !! ValueError k must be a non-negative integer
+math.perm(30, 25) -> 2210440498434925488635904000000
+math.gcd() -> 0
+math.gcd(12, 18, 27) -> 3
+math.gcd(-4, 6) -> 2
+math.gcd(2**100, 2**80*3) -> 1208925819614629174706176
+math.gcd(1.0) !! TypeError 'float' object cannot be interpreted as an integer
+math.lcm() -> 1
+math.lcm(4, 6, 10) -> 60
+math.lcm(0, 5) -> 0
+math.lcm(-4, 6) -> 12
+math.lcm(2**70, 3) -> 3541774862152233910272
+math.isqrt(10**40) -> 100000000000000000000
+math.isqrt(-1) !! ValueError isqrt() argument must be nonnegative
+math.isqrt(15) -> 3
+math.isqrt(2.0) !! TypeError 'float' object cannot be interpreted as an integer
+math.isqrt(0) -> 0
+math.prod([1,2,3]) -> 6
+math.prod([]) -> 1
+math.prod([1.5, 2]) -> 3.0
+math.prod(range(1,30)) -> 8841761993739701954543616000000
+math.prod([2,3], start=10) -> 60
+math.prod([2, 'a']) -> 'aa'
+math.dist((0,0),(3,4)) -> 5.0
+math.dist((0,),(3,4)) !! ValueError both points must have the same number of dimensions
+math.dist([0],[1]) -> 1.0
+math.dist((1e308,),(-1e308,)) -> inf
+math.nextafter(1.0, 2.0) -> 1.0000000000000002
+math.nextafter(1.0, 0.0) -> 0.9999999999999999
+math.nextafter(0.0, 1.0) -> 5e-324
+math.nextafter(1.0, 2.0, steps=3) -> 1.0000000000000007
+math.nextafter(1.0, 2.0, steps=-1) !! ValueError steps must be a non-negative integer
+math.ulp(1.0) -> 2.220446049250313e-16
+math.ulp(0.0) -> 5e-324
+math.ulp(math.inf) -> inf
+math.ulp(-1e308) -> 1.99584030953472e+292
+math.ulp(math.nan) -> nan
+math.sumprod([1,2,3],[4,5,6]) -> 32
+math.sumprod([1.5,2],[2,3]) -> 9.0
+math.sumprod([1,2],[3]) !! ValueError Inputs are not the same length
+math.sumprod([],[]) -> 0
+math.sumprod([0.1]*10,[1]*10) -> 1.0
+math.sumprod(['a'],[2]) !! TypeError unsupported operand type(s) for +: 'int' and 'str'
+math.sumprod([2**70],[3]) -> 3541774862152233910272
+math.fsum([0.1]*10) -> 1.0
+math.fsum([1e100, 1.0, -1e100, 1e-100, 1e50, -1.0, -1e50]) -> 1e-100
+math.fsum([math.inf, -math.inf]) !! ValueError -inf + inf in fsum
+math.fsum([math.inf, 1]) -> inf
+math.fsum([1e308, 1e308]) !! OverflowError intermediate overflow in fsum
+math.fsum([math.nan, 1]) -> nan
+math.fsum([]) -> 0.0
+math.fsum([2**1100]) !! OverflowError int too large to convert to float
+math.fsum(['a']) !! TypeError must be real number, not str
+math.trunc(3.7) -> 3
+math.trunc(-3.7) -> -3
+math.trunc(math.inf) !! OverflowError cannot convert float infinity to integer
+math.trunc(math.nan) !! ValueError cannot convert float NaN to integer
+math.floor(1e300) -> 1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160
+math.floor(math.inf) !! OverflowError cannot convert float infinity to integer
+math.ceil(math.nan) !! ValueError cannot convert float NaN to integer
+math.floor(2**100) -> 1267650600228229401496703205376
+math.floor('a') !! TypeError must be real number, not str
+math.trunc('a') !! TypeError type str doesn't define __trunc__ method
+math.ceil(-0.5) -> 0
+math.isqrt(2**200+1) -> 1267650600228229401496703205376
+math.factorial(-1.0) !! TypeError 'float' object cannot be interpreted as an integer
+math.comb(10**20, 3) -> 166666666666666666661666666666666666666700000000000000000000
+math.factorial(10**20) !! OverflowError factorial() argument should not exceed 9223372036854775807
+math.dist(1,2) !! TypeError 'int' object is not iterable
+math.dist((1,),2) !! TypeError 'int' object is not iterable
+math.isclose(1,2,rel_tol=-1) !! ValueError tolerances must be non-negative
+math.isclose(math.inf, 1e308) -> False
+math.isclose(math.inf, math.inf) -> True
+math.isclose(1, 1.1, abs_tol=0.2) -> True
+math.isclose(1,2,3) !! TypeError isclose() takes exactly 2 positional arguments (3 given)
+math.prod(5) !! TypeError 'int' object is not iterable
+math.fsum(5) !! TypeError 'int' object is not iterable
+math.floor(A()) -> 'fl'
+math.ceil(A()) -> 'ce'
+math.trunc(A()) -> 'tr'
+math.floor(F(2.5)) -> 'F.floor'
+math.floor(N(3)) -> 3
+type(math.floor(N(3))) -> <class 'int'>
+math.floor(True) -> 1
+math.trunc(True) -> 1
+math.ceil(2**70) -> 1180591620717411303424
+math.trunc(2**70) -> 1180591620717411303424
+math.trunc(-2.5e30) -> -2499999999999999908974073741312
+math.factorial(2**70) !! OverflowError factorial() argument should not exceed 9223372036854775807
+math.factorial(I()) -> 5040
+math.comb(2**70, 2**68) !! OverflowError min(n - k, k) must not exceed 9223372036854775807
+math.perm(2**70, 2**68) !! OverflowError k must not exceed 9223372036854775807
+math.comb(2**70, 2**70-1) -> 1180591620717411303424
+math.comb(I(), 2) -> 21
+math.gcd(True, 4) -> 1
+math.gcd(I(), 21) -> 7
+math.lcm(2**64, 2**65, 3) -> 110680464442257309696
+math.isqrt(I()) -> 2
+math.isqrt(True) -> 1
+math.isqrt(10**100) -> 100000000000000000000000000000000000000000000000000
+math.nextafter(math.nan, 1) -> nan
+math.nextafter(1, math.nan) -> nan
+math.nextafter(0.0, -1.0) -> -5e-324
+math.nextafter(1.0, 2.0, steps=2**70) -> 2.0
+math.nextafter(-0.0, 0.0) -> 0.0
+math.nextafter(1.0, -1.0, steps=2**62) -> -2.2250738585072014e-308
+math.nextafter(1.0, 2.0, steps=0) -> 1.0
+math.nextafter(1.0, 2.0, steps=1.0) !! TypeError 'float' object cannot be interpreted as an integer
+math.nextafter(1, 2) -> 1.0000000000000002
+math.sumprod(1, [2]) !! TypeError 'int' object is not iterable
+math.sumprod([1], 2) !! TypeError 'int' object is not iterable
+math.sumprod([1,2.5],[True, 2]) -> 6.0
+math.sumprod([2**62, 2**62],[2, 2]) -> 18446744073709551616
+math.sumprod([1.0, 2], [1, 3]) -> 7.0
+math.sumprod([1e308, 1e308],[10, -10]) -> nan
+math.sumprod([F(1.5)],[2]) -> 3.0
+math.sumprod([1, 2], [3, 4.5]) -> 12.0
+math.frexp(5e-324) -> (0.5, -1073)
+math.frexp(-0.0) -> (-0.0, 0)
+math.frexp(2**2000) !! OverflowError int too large to convert to float
+math.modf(2**60) -> (0.0, 1.152921504606847e+18)
+math.dist((1,2)) !! TypeError dist expected 2 arguments, got 1
+math.prod() !! TypeError prod() takes exactly 1 positional argument (0 given)
+math.fsum() !! TypeError math.fsum() takes exactly one argument (0 given)
+math.nextafter(1) !! TypeError nextafter() takes exactly 2 positional arguments (1 given)
+math.ulp() !! TypeError math.ulp() takes exactly one argument (0 given)
+math.gcd(x=1) !! TypeError math.gcd() takes no keyword arguments
+math.factorial() !! TypeError math.factorial() takes exactly one argument (0 given)
+math.comb(1) !! TypeError comb expected 2 arguments, got 1
+math.perm() !! TypeError perm expected at least 1 argument, got 0
+math.perm(1,2,3) !! TypeError perm expected at most 2 arguments, got 3
+math.floor() !! TypeError math.floor() takes exactly one argument (0 given)
+math.frexp() !! TypeError math.frexp() takes exactly one argument (0 given)
+math.modf() !! TypeError math.modf() takes exactly one argument (0 given)
+math.isqrt() !! TypeError math.isqrt() takes exactly one argument (0 given)
+math.sumprod([1]) !! TypeError sumprod expected 2 arguments, got 1
+math.isclose(1) !! TypeError isclose() missing required argument 'b' (pos 2)
+math.prod([1], 2) !! TypeError prod() takes exactly 1 positional argument (2 given)
+math.nextafter(1, 2, 3) !! TypeError nextafter() takes exactly 2 positional arguments (3 given)
+math.ceil(G(2.5)) -> 3
+math.trunc(G(-2.5)) -> -2
+math.floor(N(5)) -> 5
+type(math.ceil(N(5))).__name__ -> 'int'
+math.trunc(Idx()) !! TypeError type Idx doesn't define __trunc__ method
+math.floor(Idx()) -> 3
+math.floor(1j) !! TypeError must be real number, not complex
+math.trunc(None) !! TypeError type NoneType doesn't define __trunc__ method
+math.ceil(None) !! TypeError must be real number, not NoneType
+math.fsum(range(10)) -> 45.0
+math.fsum([1e16, 1.0, 1e-16]) -> 1.0000000000000002e+16
+math.fsum([0.1, 0.2, 0.3, -0.6]) -> 2.7755575615628914e-17
+math.fsum(iter([1.5, 2**53, 1.0])) -> 9007199254740994.0
+math.fsum([1e-16, 1, 1e16]) -> 1.0000000000000002e+16
+math.fsum([-math.inf, -math.inf, 1]) -> -inf
+math.sumprod([0.1, 0.2], [0.3, 0.4]) -> 0.11000000000000001
+math.sumprod([1, 2, 3.5], [4, 5, 6]) -> 35.0
+math.sumprod([1.0]*3, [True, False, True]) -> 2.0
+math.sumprod([2**63, 1], [1, 1]) -> 9223372036854775809
+math.sumprod([1, 2], [1.5, 'a']) !! TypeError unsupported operand type(s) for +: 'float' and 'str'
+math.sumprod(['ab'], [2]) !! TypeError unsupported operand type(s) for +: 'int' and 'str'
+math.sumprod([[1]], [3]) !! TypeError unsupported operand type(s) for +: 'int' and 'list'
+math.sumprod([1j], [2]) -> 2j
+math.prod([1, 2.5, 3]) -> 7.5
+math.prod([2**40, 2**40, 2**40]) -> 1329227995784915872903807060280344576
+math.prod([[1]], start=1) -> [1]
+math.prod((), start='x') -> 'x'
+math.prod([3], start=[1]) -> [1, 1, 1]
+math.dist([1, 2, 3], (4, 6, 3)) -> 5.0
+math.dist(range(3), range(1, 4)) -> 1.7320508075688772
+math.dist((1e-320,), (-1e-320,)) -> 2e-320
+math.dist((1, 'a'), (1, 2)) !! TypeError must be real number, not str
+math.dist((math.nan,), (1,)) -> nan
+math.dist((math.inf, math.nan), (0, 0)) -> inf
+math.isclose(1e10, 1.00000001e10) -> False
+math.isclose(0.0, 1e-10) -> False
+math.isclose(0.0, 1e-10, abs_tol=1e-9) -> True
+math.isclose(math.nan, math.nan) -> False
+math.isclose(-math.inf, math.inf) -> False
+math.isclose(1, 1.5, rel_tol=0.5) -> True
+math.isclose('a', 1) !! TypeError must be real number, not str
+math.comb(N(10), 3) -> 120
+math.perm(Idx(), 2) -> 6
+math.perm(5, None) -> 120
+math.perm(-3) !! ValueError factorial() not defined for negative values
+math.comb(10**30, 2) -> 499999999999999999999999999999500000000000000000000000000000
+math.perm(10**30, 2) -> 999999999999999999999999999999000000000000000000000000000000
+math.factorial(30) -> 265252859812191058636308480000000
+math.factorial(0) -> 1
+math.gcd(0, 0) -> 0
+math.gcd(-2**70, 2**65) -> 36893488147419103232
+math.lcm(2**70, 0) -> 0
+math.lcm(-7) -> 7
+math.gcd(-7) -> 7
+math.lcm(3, 4.0) !! TypeError 'float' object cannot be interpreted as an integer
+math.isqrt(2**128 - 1) -> 18446744073709551615
+math.isqrt(2**128) -> 18446744073709551616
+math.isqrt(99) -> 9
+math.isqrt(N(17)) -> 4
+math.frexp(-3.5) -> (-0.875, 2)
+math.frexp(math.nan) -> (nan, 0)
+math.modf(-2.25) -> (-0.25, -2.0)
+math.modf(math.inf) -> (0.0, inf)
+math.ulp(5e-324) -> 5e-324
+math.ulp(2.0) -> 4.440892098500626e-16
+math.ulp(1e308) -> 1.99584030953472e+292
+math.ulp(-math.inf) -> inf
+math.ulp(1.7976931348623157e308) -> 1.99584030953472e+292
+math.nextafter(math.inf, 0) -> 1.7976931348623157e+308
+math.nextafter(1.7976931348623157e308, math.inf) -> inf
+math.nextafter(-1.0, 1.0, steps=10) -> -0.9999999999999989
+math.nextafter(5e-324, -1.0, steps=3) -> -1e-323
+math.nextafter(0.0, -0.0) -> -0.0
+math.nextafter(2.0, 1.0, steps=2**52) -> 1.0
+math.nextafter(1.0, 1.0, steps=5) -> 1.0
+math.pi -> 3.141592653589793
+math.e -> 2.718281828459045
+math.tau -> 6.283185307179586
+math.inf -> inf
+math.nan -> nan

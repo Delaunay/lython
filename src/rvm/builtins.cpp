@@ -8,6 +8,7 @@
 #include <locale>
 #include <algorithm>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -4381,74 +4382,521 @@ METHOD(property_deleter) { return property_with(vm, bound, args, 2, "deleter"); 
 // math module
 // =============================================================================
 
-#define MATH1(name, expr)                                                     \
-    static TValue math_##name(VM& vm, TValue, CallArgs const& args) {         \
-        Fn a(vm, args, #name);                                                \
-        a.count(1, 1);                                                        \
-        double x = float_arg(vm, a[0], #name);                                \
-        return expr;                                                          \
+// The functions follow CPython's mathmodule.c: math_1 / math_2 turn a nan result from non nan
+// arguments into ValueError: math domain error and an infinite result from finite arguments
+// into OverflowError: math range error (or into a domain error for a singularity: atanh(1)).
+// The math natives are not GC safe (nothing is collected while they run, see GCSafe).
+
+[[noreturn]] static void math_domain(VM& vm) { vm.raise(vm.b.ValueError, "math domain error"); }
+[[noreturn]] static void math_range(VM& vm) { vm.raise(vm.b.OverflowError, "math range error"); }
+
+// the argument count errors of CPython: METH_O functions, then the argument clinic ones
+static void math_one(VM& vm, CallArgs const& args, const char* name) {
+    if (args.npos != 1) {
+        vm.raise(vm.b.TypeError, std::string("math.") + name + "() takes exactly one argument (" +
+                                     std::to_string(args.npos) + " given)");
+    }
+}
+
+static void math_count(VM& vm, CallArgs const& args, const char* name, int min, int max) {
+    int n = args.npos;
+    if (n >= min && n <= max) {
+        return;
+    }
+    auto plural = [](int k) { return std::to_string(k) + (k == 1 ? " argument" : " arguments"); };
+    if (min == max) {
+        vm.raise(vm.b.TypeError, std::string(name) + " expected " + plural(min) + ", got " + std::to_string(n));
+    }
+    if (n < min) {
+        vm.raise(vm.b.TypeError,
+                 std::string(name) + " expected at least " + plural(min) + ", got " + std::to_string(n));
+    }
+    vm.raise(vm.b.TypeError, std::string(name) + " expected at most " + plural(max) + ", got " + std::to_string(n));
+}
+
+static void math_positional(VM& vm, CallArgs const& args, const char* name, int count) {
+    if (args.npos != count) {
+        vm.raise(vm.b.TypeError, std::string(name) + "() takes exactly " + std::to_string(count) +
+                                     (count == 1 ? " positional argument (" : " positional arguments (") +
+                                     std::to_string(args.npos) + " given)");
+    }
+}
+
+// PyFloat_AsDouble: float, int, __float__, __index__
+static double math_float(VM& vm, TValue v) {
+    if (v.is_number() || v.is<Long>() || v.is<BoxedFloat>()) {
+        return real_value(vm, v);
+    }
+    TValue method;
+    if (!v.is<Complex>() && vm.special(v, vm.names.__float__, method)) {
+        TValue r = vm.call(method, {});
+        if (!r.is_float() && !r.is<BoxedFloat>()) {
+            vm.raise(vm.b.TypeError, vm.type_name(v) + ".__float__ returned non-float (type " + vm.type_name(r) + ")");
+        }
+        return real_value(vm, r);
+    }
+    if (!v.is<Complex>() && vm.special(v, vm.names.__index__, method)) {
+        TValue r = vm.call(method, {});
+        if (!r.is_integral() && !r.is<Long>()) {
+            vm.raise(vm.b.TypeError, "__index__ returned non-int (type " + vm.type_name(r) + ")");
+        }
+        return real_value(vm, r);
+    }
+    vm.raise(vm.b.TypeError, "must be real number, not " + vm.type_name(v));
+}
+
+// PyNumber_Index
+static lython::BigInt math_index(VM& vm, TValue v) {
+    TValue p = vm.plain(v);
+    if (p.is_integral()) {
+        return lython::BigInt(p.as_int());
+    }
+    if (p.is<Long>()) {
+        return p.as<Long>()->value;
+    }
+    TValue method;
+    if (!p.is_number() && !p.is<Complex>() && vm.special(p, vm.names.__index__, method)) {
+        TValue r = vm.plain(vm.call(method, {}));
+        if (r.is_integral()) {
+            return lython::BigInt(r.as_int());
+        }
+        if (r.is<Long>()) {
+            return r.as<Long>()->value;
+        }
+        vm.raise(vm.b.TypeError, "__index__ returned non-int (type " + vm.type_name(r) + ")");
+    }
+    vm.raise(vm.b.TypeError, "'" + vm.type_name(v) + "' object cannot be interpreted as an integer");
+}
+
+static TValue math_tuple(VM& vm, TValue a, TValue b) { return obj(vm.new_tuple({a, b})); }
+
+static TValue math_1(VM& vm, CallArgs const& args, const char* name, double (*fn)(double), bool can_overflow) {
+    math_one(vm, args, name);
+    double x = math_float(vm, args.pos[0]);
+    double r = fn(x);
+    if (std::isnan(r) && !std::isnan(x)) {
+        math_domain(vm);
+    }
+    if (std::isinf(r) && std::isfinite(x)) {
+        if (can_overflow) {
+            math_range(vm);
+        }
+        math_domain(vm);  // singularity
+    }
+    return TValue::number(r);
+}
+
+static TValue math_2(VM& vm, CallArgs const& args, const char* name, double (*fn)(double, double)) {
+    math_count(vm, args, name, 2, 2);
+    double x = math_float(vm, args.pos[0]);
+    double y = math_float(vm, args.pos[1]);
+    double r = fn(x, y);
+    if (std::isnan(r) && !std::isnan(x) && !std::isnan(y)) {
+        math_domain(vm);
+    }
+    if (std::isinf(r) && std::isfinite(x) && std::isfinite(y)) {
+        math_range(vm);
+    }
+    return TValue::number(r);
+}
+
+#define MATH1(name, can_overflow)                                                                        \
+    static TValue math_##name(VM& vm, TValue, CallArgs const& args) {                                    \
+        return math_1(vm, args, #name, [](double x) -> double { return std::name(x); }, can_overflow); \
     }
 
-MATH1(sqrt, (x < 0 ? (vm.raise(vm.b.ValueError, "math domain error"), TValue()) : TValue::number(std::sqrt(x))))
-MATH1(exp, TValue::number(std::exp(x)))
-MATH1(sin, TValue::number(std::sin(x)))
-MATH1(cos, TValue::number(std::cos(x)))
-MATH1(tan, TValue::number(std::tan(x)))
-MATH1(asin, TValue::number(std::asin(x)))
-MATH1(acos, TValue::number(std::acos(x)))
-MATH1(atan, TValue::number(std::atan(x)))
-MATH1(fabs, TValue::number(std::fabs(x)))
-MATH1(log2, (x <= 0 ? (vm.raise(vm.b.ValueError, "math domain error"), TValue()) : TValue::number(std::log2(x))))
-MATH1(log10, (x <= 0 ? (vm.raise(vm.b.ValueError, "math domain error"), TValue()) : TValue::number(std::log10(x))))
-MATH1(isnan, TValue::boolean(std::isnan(x)))
-MATH1(isinf, TValue::boolean(std::isinf(x)))
-MATH1(isfinite, TValue::boolean(std::isfinite(x)))
-MATH1(degrees, TValue::number(x * 180.0 / M_PI))
-MATH1(radians, TValue::number(x * M_PI / 180.0))
+MATH1(acos, false)
+MATH1(acosh, false)
+MATH1(asin, false)
+MATH1(asinh, false)
+MATH1(atan, false)
+MATH1(atanh, false)
+MATH1(cbrt, false)
+MATH1(cos, false)
+MATH1(cosh, true)
+MATH1(exp, true)
+MATH1(exp2, true)
+MATH1(expm1, true)
+MATH1(fabs, false)
+MATH1(log1p, false)
+MATH1(sin, false)
+MATH1(sinh, true)
+MATH1(sqrt, false)
+MATH1(tan, false)
+MATH1(tanh, false)
+MATH1(erf, false)
+MATH1(erfc, false)
 #undef MATH1
 
-static TValue math_floor(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "floor");
-    a.count(1, 1);
-    if (a[0].is_integral()) {
-        return TValue::integer(a[0].as_int());
+#define MATH2(name, fn)                                                                    \
+    static TValue math_##name(VM& vm, TValue, CallArgs const& args) {                      \
+        return math_2(vm, args, #name, [](double x, double y) -> double { return fn(x, y); }); \
     }
-    return TValue::integer(int64_t(std::floor(float_arg(vm, a[0], "floor"))));
+
+MATH2(atan2, std::atan2)
+MATH2(copysign, std::copysign)
+MATH2(remainder, std::remainder)
+#undef MATH2
+
+#define MATH_PREDICATE(name)                                              \
+    static TValue math_##name(VM& vm, TValue, CallArgs const& args) {     \
+        math_one(vm, args, #name);                                        \
+        return TValue::boolean(std::name(math_float(vm, args.pos[0])));   \
+    }
+
+MATH_PREDICATE(isnan)
+MATH_PREDICATE(isinf)
+MATH_PREDICATE(isfinite)
+#undef MATH_PREDICATE
+
+static TValue math_degrees(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "degrees");
+    return TValue::number(math_float(vm, args.pos[0]) * (180.0 / M_PI));
+}
+
+static TValue math_radians(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "radians");
+    return TValue::number(math_float(vm, args.pos[0]) * (M_PI / 180.0));
+}
+
+static TValue math_fmod(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "fmod", 2, 2);
+    double x = math_float(vm, args.pos[0]);
+    double y = math_float(vm, args.pos[1]);
+    if (std::isinf(y) && std::isfinite(x)) {
+        return TValue::number(x);
+    }
+    double r = std::fmod(x, y);
+    if (std::isnan(r) && !std::isnan(x) && !std::isnan(y)) {
+        math_domain(vm);
+    }
+    return TValue::number(r);
+}
+
+// CPython's own gamma and lgamma (m_tgamma, m_lgamma, not the libm ones: the results are the
+// same to the last digit): Lanczos' approximation with N = 13 and g = 6.024680040776729583740234375
+static double const lanczos_g = 6.024680040776729583740234375;
+static double const lanczos_g_minus_half = 5.524680040776729583740234375;
+static double const lanczos_num_coeffs[13] = {
+    23531376880.410759688572007674451636754734846804940, 42919803642.649098768957899047001988850926355848959,
+    35711959237.355668049440185451547166705960488635843, 17921034426.037209699919755754458931112671403265390,
+    6039542586.3520280050642916443072979210699388420708, 1439720407.3117216736632230727949123939715485786772,
+    248874557.86205415651146038641322942321632125127801, 31426415.585400194380614231628318205362874684987640,
+    2876370.6289353724412254090516208496135991145378768, 186056.26539522349504029498971604569928220784236328,
+    8071.6720023658162106380029022722506138218516325024, 210.82427775157934587250973392071336271166969580291,
+    2.5066282746310002701649081771338373386264310793408};
+// the coefficients of x (x + 1) ... (x + 11)
+static double const lanczos_den_coeffs[13] = {0.0,        39916800.0, 120543840.0, 150917976.0, 105258076.0,
+                                              45995730.0, 13339535.0, 2637558.0,   357423.0,    32670.0,
+                                              1925.0,     66.0,       1.0};
+static double const gamma_integral[23] = {
+    1.0, 1.0, 2.0, 6.0, 24.0, 120.0, 720.0, 5040.0, 40320.0, 362880.0, 3628800.0, 39916800.0,
+    479001600.0, 6227020800.0, 87178291200.0, 1307674368000.0, 20922789888000.0,
+    355687428096000.0, 6402373705728000.0, 121645100408832000.0, 2432902008176640000.0,
+    51090942171709440000.0, 1124000727777607680000.0};
+
+static double lanczos_sum(double x) {
+    double num = 0.0;
+    double den = 0.0;
+    if (x < 5.0) {
+        for (int i = 13; --i >= 0;) {
+            num = num * x + lanczos_num_coeffs[i];
+            den = den * x + lanczos_den_coeffs[i];
+        }
+    } else {
+        for (int i = 0; i < 13; i++) {
+            num = num / x + lanczos_num_coeffs[i];
+            den = den / x + lanczos_den_coeffs[i];
+        }
+    }
+    return num / den;
+}
+
+// sin(pi * x) for a finite x
+static double m_sinpi(double x) {
+    double y = std::fmod(std::fabs(x), 2.0);
+    double r = 0;
+    switch (int(std::round(2.0 * y))) {
+    case 0: r = std::sin(M_PI * y); break;
+    case 1: r = std::cos(M_PI * (y - 0.5)); break;
+    case 2: r = std::sin(M_PI * (1.0 - y)); break;
+    case 3: r = -std::cos(M_PI * (y - 1.5)); break;
+    default: r = std::sin(M_PI * (y - 2.0)); break;
+    }
+    return std::copysign(1.0, x) * r;
+}
+
+static TValue math_gamma(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "gamma");
+    double x = math_float(vm, args.pos[0]);
+    if (!std::isfinite(x)) {
+        if (std::isnan(x) || x > 0.0) {
+            return TValue::number(x);
+        }
+        math_domain(vm);
+    }
+    if (x == 0.0) {
+        math_domain(vm);
+    }
+    if (x == std::floor(x)) {
+        if (x < 0.0) {
+            math_domain(vm);
+        }
+        if (x <= 23) {
+            return TValue::number(gamma_integral[int(x) - 1]);
+        }
+    }
+    double absx = std::fabs(x);
+    double r    = 0;
+    if (absx < 1e-20) {
+        r = 1.0 / x;
+    } else if (absx > 200.0) {
+        if (x > 0.0) {
+            math_range(vm);
+        }
+        r = 0.0 / m_sinpi(x);
+    } else {
+        double y = absx + lanczos_g_minus_half;
+        double z = 0;
+        if (absx > lanczos_g_minus_half) {
+            double q = y - absx;
+            z        = q - lanczos_g_minus_half;
+        } else {
+            double q = y - lanczos_g_minus_half;
+            z        = q - absx;
+        }
+        z = z * lanczos_g / y;
+        if (x < 0.0) {
+            r = -M_PI / m_sinpi(absx) / absx * std::exp(y) / lanczos_sum(absx);
+            r -= z * r;
+            if (absx < 140.0) {
+                r /= std::pow(y, absx - 0.5);
+            } else {
+                double sqrtpow = std::pow(y, absx / 2.0 - 0.25);
+                r /= sqrtpow;
+                r /= sqrtpow;
+            }
+        } else {
+            r = lanczos_sum(absx) / std::exp(y);
+            r += z * r;
+            if (absx < 140.0) {
+                r *= std::pow(y, absx - 0.5);
+            } else {
+                double sqrtpow = std::pow(y, absx / 2.0 - 0.25);
+                r *= sqrtpow;
+                r *= sqrtpow;
+            }
+        }
+    }
+    if (std::isinf(r)) {
+        math_range(vm);
+    }
+    return TValue::number(r);
+}
+
+static TValue math_lgamma(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "lgamma");
+    double x = math_float(vm, args.pos[0]);
+    if (!std::isfinite(x)) {
+        return TValue::number(std::isnan(x) ? x : INFINITY);
+    }
+    if (x == std::floor(x) && x <= 2.0) {
+        if (x <= 0.0) {
+            math_domain(vm);  // poles
+        }
+        return TValue::number(0.0);  // lgamma(1) = lgamma(2) = 0
+    }
+    double absx = std::fabs(x);
+    if (absx < 1e-20) {
+        return TValue::number(-std::log(absx));
+    }
+    double r = std::log(lanczos_sum(absx)) - lanczos_g;
+    r += (absx - 0.5) * (std::log(absx + lanczos_g - 0.5) - 1);
+    if (x < 0.0) {
+        // reflection formula
+        r = 1.144729885849400174143427351353058711647 - std::log(std::fabs(m_sinpi(absx))) - std::log(absx) - r;
+    }
+    if (std::isinf(r)) {
+        math_range(vm);
+    }
+    return TValue::number(r);
+}
+
+// loghelper: an int is handled without a conversion to float (log(2 ** 2000))
+static double math_log_of(VM& vm, TValue v, double (*fn)(double)) {
+    if (v.is_integral()) {
+        if (v.as_int() <= 0) {
+            math_domain(vm);
+        }
+        return fn(double(v.as_int()));
+    }
+    if (v.is<Long>()) {
+        lython::BigInt const& n = v.as<Long>()->value;
+        if (n.sign() <= 0) {
+            math_domain(vm);
+        }
+        double d = n.to_double();
+        if (std::isfinite(d)) {
+            return fn(d);
+        }
+        // n ~= x * 2 ** e with x in [0.5, 1): the top bits of n with a sticky bit, correctly rounded
+        int64_t        shift = int64_t(n.bit_length()) - 1000;
+        lython::BigInt top   = n.shr(uint64_t(shift));
+        if (top.shl(uint64_t(shift)) != n) {
+            top = top | lython::BigInt(1);
+        }
+        int    e = 0;
+        double x = std::frexp(top.to_double(), &e);
+        return fn(x) + fn(2.0) * double(e + shift);
+    }
+    double x = math_float(vm, v);
+    double r = fn(x);
+    if ((std::isnan(r) && !std::isnan(x)) || (std::isinf(r) && std::isfinite(x))) {
+        math_domain(vm);
+    }
+    return r;
+}
+
+static double math_ln(double x) { return std::log(x); }
+
+static TValue math_log(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "log", 1, 2);
+    double num = math_log_of(vm, args.pos[0], math_ln);
+    if (args.npos == 1) {
+        return TValue::number(num);
+    }
+    double den = math_log_of(vm, args.pos[1], math_ln);
+    if (den == 0) {
+        vm.raise(vm.b.ZeroDivisionError, "float division by zero");
+    }
+    return TValue::number(num / den);
+}
+
+static TValue math_log2(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "log2");
+    return TValue::number(math_log_of(vm, args.pos[0], [](double x) -> double { return std::log2(x); }));
+}
+
+static TValue math_log10(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "log10");
+    return TValue::number(math_log_of(vm, args.pos[0], [](double x) -> double { return std::log10(x); }));
+}
+
+// PyLong_FromDouble
+static TValue math_float_to_int(VM& vm, double x) {
+    if (std::isnan(x)) {
+        vm.raise(vm.b.ValueError, "cannot convert float NaN to integer");
+    }
+    if (std::isinf(x)) {
+        vm.raise(vm.b.OverflowError, "cannot convert float infinity to integer");
+    }
+    if (std::fabs(x) < 9.2e18) {
+        return TValue::integer(int64_t(x));
+    }
+    return vm.make_int(lython::BigInt::from_double_exact(x));
+}
+
+// floor / ceil / trunc: a float, else the __floor__ / __ceil__ / __trunc__ of the value (ints
+// have them), floor and ceil then convert the value to float
+static TValue math_rounding(VM& vm, CallArgs const& args, const char* name, const char* dunder, double (*fn)(double)) {
+    math_one(vm, args, name);
+    TValue v = args.pos[0];
+    if (v.is_float()) {
+        return math_float_to_int(vm, fn(v.f));
+    }
+    String* method_name = vm.intern(dunder);
+    TValue  method;
+    if (vm.user_special(v, method_name, method)) {
+        return vm.call(method, {});
+    }
+    TValue p = vm.plain(v);
+    if (p.is_integral()) {
+        return TValue::integer(p.as_int());
+    }
+    if (p.is<Long>()) {
+        return p;
+    }
+    if (p.is_float()) {
+        return math_float_to_int(vm, fn(p.f));
+    }
+    if (!p.is<Complex>() && vm.special(p, method_name, method)) {
+        return vm.call(method, {});
+    }
+    if (std::strcmp(name, "trunc") == 0) {
+        vm.raise(vm.b.TypeError, "type " + vm.type_name(v) + " doesn't define __trunc__ method");
+    }
+    return math_float_to_int(vm, fn(math_float(vm, p)));
+}
+
+static TValue math_floor(VM& vm, TValue, CallArgs const& args) {
+    return math_rounding(vm, args, "floor", "__floor__", [](double x) -> double { return std::floor(x); });
 }
 
 static TValue math_ceil(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "ceil");
-    a.count(1, 1);
-    if (a[0].is_integral()) {
-        return TValue::integer(a[0].as_int());
-    }
-    return TValue::integer(int64_t(std::ceil(float_arg(vm, a[0], "ceil"))));
+    return math_rounding(vm, args, "ceil", "__ceil__", [](double x) -> double { return std::ceil(x); });
 }
 
 static TValue math_trunc(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "trunc");
-    a.count(1, 1);
-    return TValue::integer(int64_t(std::trunc(float_arg(vm, a[0], "trunc"))));
+    return math_rounding(vm, args, "trunc", "__trunc__", [](double x) -> double { return std::trunc(x); });
 }
 
-static TValue math_log(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "log");
-    a.count(1, 2);
-    double x = float_arg(vm, a[0], "log");
-    if (x <= 0) {
-        vm.raise(vm.b.ValueError, "math domain error");
+static TValue math_frexp(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "frexp");
+    double x = math_float(vm, args.pos[0]);
+    int    e = 0;
+    if (!std::isnan(x) && !std::isinf(x) && x != 0) {
+        x = std::frexp(x, &e);
     }
-    if (a.size() == 2) {
-        return TValue::number(std::log(x) / std::log(float_arg(vm, a[1], "log")));
+    return math_tuple(vm, TValue::number(x), TValue::integer(e));
+}
+
+static TValue math_modf(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "modf");
+    double x = math_float(vm, args.pos[0]);
+    if (std::isinf(x)) {
+        return math_tuple(vm, TValue::number(std::copysign(0., x)), TValue::number(x));
     }
-    return TValue::number(std::log(x));
+    if (std::isnan(x)) {
+        return math_tuple(vm, TValue::number(x), TValue::number(x));
+    }
+    double ip = 0;
+    double fp = std::modf(x, &ip);
+    return math_tuple(vm, TValue::number(fp), TValue::number(ip));
+}
+
+static TValue math_ldexp(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "ldexp", 2, 2);
+    double  x = math_float(vm, args.pos[0]);
+    TValue  i = args.pos[1];
+    int64_t e = 0;
+    if (i.is_integral()) {
+        e = i.as_int();
+    } else if (i.is<Long>()) {
+        lython::BigInt const& n = i.as<Long>()->value;
+        e = n.fits_int64() ? n.to_int64() : (n.negative() ? INT64_MIN : INT64_MAX);
+    } else {
+        vm.raise(vm.b.TypeError, "Expected an int as second argument to ldexp.");
+    }
+    if (x == 0 || !std::isfinite(x)) {
+        return TValue::number(x);
+    }
+    if (e > INT_MAX) {
+        math_range(vm);
+    }
+    if (e < INT_MIN) {
+        return TValue::number(std::copysign(0., x));
+    }
+    double r = std::ldexp(x, int(e));
+    if (std::isinf(r)) {
+        math_range(vm);
+    }
+    return TValue::number(r);
 }
 
 static TValue math_pow(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "pow");
-    a.count(2, 2);
-    double x = float_arg(vm, a[0], "pow");
-    double y = float_arg(vm, a[1], "pow");
+    math_count(vm, args, "pow", 2, 2);
+    double x = math_float(vm, args.pos[0]);
+    double y = math_float(vm, args.pos[1]);
     // CPython's math_pow: the special values, then libm with the errors of its result
     auto odd = [](double v) { return std::isfinite(v) && std::fmod(std::fabs(v), 2.0) == 1.0; };
     if (!std::isfinite(x) || !std::isfinite(y)) {
@@ -4481,95 +4929,626 @@ static TValue math_pow(VM& vm, TValue, CallArgs const& args) {
     }
     double r = std::pow(x, y);
     if (std::isnan(r) || (std::isinf(r) && x == 0.)) {
-        vm.raise(vm.b.ValueError, "math domain error");  // (-8) ** (1/3), 0 ** -1
+        math_domain(vm);  // (-8) ** (1/3), 0 ** -1
     }
     if (std::isinf(r)) {
-        vm.raise(vm.b.OverflowError, "math range error");
+        math_range(vm);
     }
     return TValue::number(r);
 }
 
-static TValue math_atan2(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "atan2");
-    a.count(2, 2);
-    return TValue::number(std::atan2(float_arg(vm, a[0], "atan2"), float_arg(vm, a[1], "atan2")));
+// Error free transformations of CPython (hypot, dist, sumprod)
+struct DoubleLength {
+    double hi;
+    double lo;
+};
+
+static DoubleLength dl_fast_sum(double a, double b) {
+    double x = a + b;
+    return {x, (a - x) + b};
+}
+
+static DoubleLength dl_sum(double a, double b) {
+    double x = a + b;
+    double z = x - a;
+    return {x, (a - (x - z)) + (b - z)};
+}
+
+static DoubleLength dl_mul(double x, double y) {
+    double z = x * y;
+    return {z, std::fma(x, y, -z)};
+}
+
+struct TripleLength {
+    double hi   = 0;
+    double lo   = 0;
+    double tiny = 0;
+};
+
+static TripleLength tl_fma(double x, double y, TripleLength total) {
+    DoubleLength pr = dl_mul(x, y);
+    DoubleLength sm = dl_sum(total.hi, pr.hi);
+    DoubleLength r1 = dl_sum(total.lo, pr.lo);
+    DoubleLength r2 = dl_sum(r1.hi, sm.lo);
+    return {sm.hi, r2.hi, total.tiny + r1.lo + r2.lo};
+}
+
+static double tl_to_d(TripleLength total) {
+    DoubleLength last = dl_sum(total.lo, total.hi);
+    return total.tiny + last.lo + last.hi;
+}
+
+// CPython's vector_norm: the euclidean norm of the non negative values of vec, max is the
+// largest one, accurate and without intermediate overflow
+static double vector_norm(double* vec, std::size_t n, double max, bool found_nan) {
+    if (std::isinf(max)) {
+        return max;
+    }
+    if (found_nan) {
+        return NAN;
+    }
+    if (max == 0.0 || n <= 1) {
+        return max;
+    }
+    int max_e = 0;
+    std::frexp(max, &max_e);
+    if (max_e < -1023) {
+        for (std::size_t i = 0; i < n; i++) {
+            vec[i] /= DBL_MIN;  // the subnormals become normal
+        }
+        return DBL_MIN * vector_norm(vec, n, max / DBL_MIN, found_nan);
+    }
+    double scale = std::ldexp(1.0, -max_e);
+    double csum  = 1.0;
+    double frac1 = 0.0;
+    double frac2 = 0.0;
+    for (std::size_t i = 0; i < n; i++) {
+        double       x  = vec[i] * scale;  // lossless scaling
+        DoubleLength pr = dl_mul(x, x);    // lossless squaring
+        DoubleLength sm = dl_fast_sum(csum, pr.hi);
+        csum            = sm.hi;
+        frac1 += pr.lo;
+        frac2 += sm.lo;
+    }
+    double       h  = std::sqrt(csum - 1.0 + (frac1 + frac2));
+    DoubleLength pr = dl_mul(-h, h);
+    DoubleLength sm = dl_fast_sum(csum, pr.hi);
+    csum            = sm.hi;
+    frac1 += pr.lo;
+    frac2 += sm.lo;
+    double x = csum - 1.0 + (frac1 + frac2);
+    h += x / (2.0 * h);  // differential correction
+    return h / scale;
 }
 
 static TValue math_hypot(VM& vm, TValue, CallArgs const& args) {
-    Fn     a(vm, args, "hypot");
-    double total = 0;
-    for (int i = 0; i < a.size(); i++) {
-        double x = float_arg(vm, a[i], "hypot");
-        total += x * x;
+    std::vector<double> coordinates(std::size_t(args.npos));
+    double              max       = 0;
+    bool                found_nan = false;
+    for (int i = 0; i < args.npos; i++) {
+        double x       = std::fabs(math_float(vm, args.pos[i]));
+        coordinates[i] = x;
+        found_nan |= std::isnan(x);
+        max = x > max ? x : max;
     }
-    return TValue::number(std::sqrt(total));
+    return TValue::number(vector_norm(coordinates.data(), coordinates.size(), max, found_nan));
+}
+
+static std::vector<TValue> math_items(VM& vm, TValue v) {
+    if (v.is<Tuple>()) {
+        return v.as<Tuple>()->items;
+    }
+    std::vector<TValue> items;
+    TValue              it = vm.iter(v);
+    TValue              item;
+    while (vm.next(it, item)) {
+        items.push_back(item);
+    }
+    return items;
+}
+
+static TValue math_dist(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "dist", 2, 2);
+    std::vector<TValue> p = math_items(vm, args.pos[0]);
+    std::vector<TValue> q = math_items(vm, args.pos[1]);
+    if (p.size() != q.size()) {
+        vm.raise(vm.b.ValueError, "both points must have the same number of dimensions");
+    }
+    std::vector<double> diffs(p.size());
+    double              max       = 0;
+    bool                found_nan = false;
+    for (std::size_t i = 0; i < p.size(); i++) {
+        double px = math_float(vm, p[i]);
+        double qx = math_float(vm, q[i]);
+        double x  = std::fabs(px - qx);
+        diffs[i]  = x;
+        found_nan |= std::isnan(x);
+        max = x > max ? x : max;
+    }
+    return TValue::number(vector_norm(diffs.data(), diffs.size(), max, found_nan));
+}
+
+// Shewchuk's exact summation (CPython's msum): the partials hold the exact sum
+static TValue math_fsum(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "fsum");
+    TValue              it = vm.iter(args.pos[0]);
+    TValue              item;
+    std::vector<double> p;
+    double              special_sum = 0.0;
+    double              inf_sum     = 0.0;
+    while (vm.next(it, item)) {
+        double x     = math_float(vm, item);
+        double xsave = x;
+        std::size_t i = 0;
+        for (std::size_t j = 0; j < p.size(); j++) {
+            double y = p[j];
+            if (std::fabs(x) < std::fabs(y)) {
+                std::swap(x, y);
+            }
+            double hi = x + y;
+            double yr = hi - x;
+            double lo = y - yr;
+            if (lo != 0.0) {
+                p[i++] = lo;
+            }
+            x = hi;
+        }
+        p.resize(i);
+        if (x != 0.0) {
+            if (!std::isfinite(x)) {
+                // an inf or nan summand, or an intermediate overflow
+                if (std::isfinite(xsave)) {
+                    vm.raise(vm.b.OverflowError, "intermediate overflow in fsum");
+                }
+                if (std::isinf(xsave)) {
+                    inf_sum += xsave;
+                }
+                special_sum += xsave;
+                p.clear();
+            } else {
+                p.push_back(x);
+            }
+        }
+    }
+    if (special_sum != 0.0) {
+        if (std::isnan(inf_sum)) {
+            vm.raise(vm.b.ValueError, "-inf + inf in fsum");
+        }
+        return TValue::number(special_sum);
+    }
+    double      hi = 0.0;
+    double      lo = 0.0;
+    std::size_t n  = p.size();
+    if (n > 0) {
+        hi = p[--n];
+        // sum_exact(ps, hi) from the top, stop when the sum becomes inexact
+        while (n > 0) {
+            double x  = hi;
+            double y  = p[--n];
+            hi        = x + y;
+            double yr = hi - x;
+            lo        = y - yr;
+            if (lo != 0.0) {
+                break;
+            }
+        }
+        // half even rounding across the partials
+        if (n > 0 && ((lo < 0.0 && p[n - 1] < 0.0) || (lo > 0.0 && p[n - 1] > 0.0))) {
+            double y  = lo * 2.0;
+            double x  = hi + y;
+            double yr = x - hi;
+            if (y == yr) {
+                hi = x;
+            }
+        }
+    }
+    return TValue::number(hi);
+}
+
+static lython::BigInt big_gcd(lython::BigInt a, lython::BigInt b) {
+    a = a.abs();
+    b = b.abs();
+    while (!b.is_zero()) {
+        if (a.fits_int64() && b.fits_int64()) {
+            return lython::BigInt(std::gcd(a.to_int64(), b.to_int64()));
+        }
+        lython::BigInt q;
+        lython::BigInt r;
+        lython::BigInt::divmod(a, b, q, r);
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+static lython::BigInt big_div(lython::BigInt const& a, lython::BigInt const& b) {
+    lython::BigInt q;
+    lython::BigInt r;
+    lython::BigInt::divmod(a, b, q, r);
+    return q;
 }
 
 static TValue math_gcd(VM& vm, TValue, CallArgs const& args) {
-    Fn      a(vm, args, "gcd");
-    int64_t g = 0;
-    for (int i = 0; i < a.size(); i++) {
-        g = std::gcd(g, int_arg(vm, a[i], "gcd"));
+    lython::BigInt g(0);
+    for (int i = 0; i < args.npos; i++) {
+        g = big_gcd(g, math_index(vm, args.pos[i]));
     }
-    return TValue::integer(g);
+    return vm.make_int(g);
+}
+
+static TValue math_lcm(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos == 0) {
+        return TValue::integer(1);
+    }
+    lython::BigInt r = math_index(vm, args.pos[0]).abs();
+    for (int i = 1; i < args.npos; i++) {
+        lython::BigInt x = math_index(vm, args.pos[i]);
+        if (r.is_zero() || x.is_zero()) {
+            r = lython::BigInt(0);
+            continue;
+        }
+        r = (big_div(r, big_gcd(r, x)) * x).abs();
+    }
+    return vm.make_int(r);
+}
+
+static TValue math_isqrt(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "isqrt");
+    lython::BigInt n = math_index(vm, args.pos[0]);
+    if (n.negative()) {
+        vm.raise(vm.b.ValueError, "isqrt() argument must be nonnegative");
+    }
+    if (n.is_zero()) {
+        return TValue::integer(0);
+    }
+    // Newton's iteration from above
+    lython::BigInt x = lython::BigInt(1).shl((n.bit_length() + 1) / 2);
+    while (true) {
+        lython::BigInt y = (x + big_div(n, x)).shr(1);
+        if (!(y < x)) {
+            return vm.make_int(x);
+        }
+        x = y;
+    }
+}
+
+// lo * (lo + 1) * ... * hi
+static lython::BigInt big_range_product(int64_t lo, int64_t hi) {
+    if (lo > hi) {
+        return lython::BigInt(1);
+    }
+    if (hi - lo < 16) {
+        lython::BigInt r(lo);
+        for (int64_t i = lo + 1; i <= hi; i++) {
+            r = r * lython::BigInt(i);
+        }
+        return r;
+    }
+    int64_t mid = lo + (hi - lo) / 2;
+    return big_range_product(lo, mid) * big_range_product(mid + 1, hi);
+}
+
+static TValue math_factorial_of(VM& vm, TValue arg) {
+    lython::BigInt n = math_index(vm, arg);
+    if (!n.fits_int64() && !n.negative()) {
+        vm.raise(vm.b.OverflowError, "factorial() argument should not exceed 9223372036854775807");
+    }
+    if (n.negative()) {
+        vm.raise(vm.b.ValueError, "factorial() not defined for negative values");
+    }
+    return vm.make_int(big_range_product(2, n.to_int64()));
 }
 
 static TValue math_factorial(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "factorial");
-    a.count(1, 1);
-    int64_t n = int_arg(vm, a[0], "factorial");
-    if (n < 0) {
-        vm.raise(vm.b.ValueError, "factorial() not defined for negative values");
+    math_one(vm, args, "factorial");
+    return math_factorial_of(vm, args.pos[0]);
+}
+
+static void math_comb_args(VM& vm, CallArgs const& args, lython::BigInt& n, lython::BigInt& k) {
+    n = math_index(vm, args.pos[0]);
+    k = math_index(vm, args.pos[1]);
+    if (n.negative()) {
+        vm.raise(vm.b.ValueError, "n must be a non-negative integer");
     }
-    int64_t r = 1;
-    for (int64_t i = 2; i <= n; i++) {
-        r *= i;
+    if (k.negative()) {
+        vm.raise(vm.b.ValueError, "k must be a non-negative integer");
     }
-    return TValue::integer(r);
+}
+
+static TValue math_comb(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "comb", 2, 2);
+    lython::BigInt n;
+    lython::BigInt k;
+    math_comb_args(vm, args, n, k);
+    if (n < k) {
+        return TValue::integer(0);
+    }
+    lython::BigInt rest = n - k;
+    if (rest < k) {
+        k = rest;
+    }
+    if (!k.fits_int64()) {
+        vm.raise(vm.b.OverflowError, "min(n - k, k) must not exceed 9223372036854775807");
+    }
+    lython::BigInt r(1);
+    int64_t        count = k.to_int64();
+    for (int64_t i = 0; i < count; i++) {
+        r = big_div(r * (n - lython::BigInt(i)), lython::BigInt(i + 1));
+    }
+    return vm.make_int(r);
+}
+
+static TValue math_perm(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "perm", 1, 2);
+    if (args.npos == 1 || args.pos[1].is_none()) {
+        return math_factorial_of(vm, args.pos[0]);
+    }
+    lython::BigInt n;
+    lython::BigInt k;
+    math_comb_args(vm, args, n, k);
+    if (n < k) {
+        return TValue::integer(0);
+    }
+    if (!k.fits_int64()) {
+        vm.raise(vm.b.OverflowError, "k must not exceed 9223372036854775807");
+    }
+    if (n.fits_int64()) {
+        return vm.make_int(big_range_product(n.to_int64() - k.to_int64() + 1, n.to_int64()));
+    }
+    lython::BigInt r(1);
+    int64_t        count = k.to_int64();
+    for (int64_t i = 0; i < count; i++) {
+        r = r * (n - lython::BigInt(i));
+    }
+    return vm.make_int(r);
+}
+
+static TValue math_prod(VM& vm, TValue, CallArgs const& args) {
+    math_positional(vm, args, "prod", 1);
+    TValue const* start = args.keyword("start");
+    TValue        total = start != nullptr ? *start : TValue::integer(1);
+    TValue        it    = vm.iter(args.pos[0]);
+    TValue        v;
+    while (vm.next(it, v)) {
+        int64_t r;
+        if (total.is_int() && v.is_int() && !__builtin_mul_overflow(total.i, v.i, &r)) {
+            total.i = r;
+        } else {
+            total = vm.binop(OpCode::MUL, total, v);
+        }
+    }
+    return total;
+}
+
+// CPython's sumprod: exact int products while they fit in an int64, then the products of
+// floats (and of a float with an int) accumulated with an extended precision, then the generic
+// p * q and +; a path once left is not taken again
+static TValue math_sumprod(VM& vm, TValue, CallArgs const& args) {
+    math_count(vm, args, "sumprod", 2, 2);
+    TValue       p_it      = vm.iter(args.pos[0]);
+    TValue       q_it      = vm.iter(args.pos[1]);
+    TValue       total     = TValue::integer(0);
+    bool         int_path  = true;
+    bool         flt_path  = true;
+    int64_t      int_total = 0;
+    bool         int_used  = false;
+    TripleLength flt_total;
+    bool         flt_used = false;
+    auto exact_int  = [](TValue v) { return v.is_int() || (v.is<Long>() && v.o->subclass == nullptr); };
+    while (true) {
+        TValue p;
+        TValue q;
+        bool   p_stopped = !vm.next(p_it, p);
+        bool   q_stopped = !vm.next(q_it, q);
+        if (p_stopped != q_stopped) {
+            vm.raise(vm.b.ValueError, "Inputs are not the same length");
+        }
+        bool finished = p_stopped;
+        if (int_path) {
+            if (!finished && p.is_int() && q.is_int()) {
+                int64_t prod;
+                int64_t sum;
+                if (!__builtin_mul_overflow(p.i, q.i, &prod) && !__builtin_add_overflow(int_total, prod, &sum)) {
+                    int_total = sum;
+                    int_used  = true;
+                    continue;
+                }
+            }
+            int_path = false;
+            if (int_used) {
+                total    = vm.binop(OpCode::ADD, total, TValue::integer(int_total));
+                int_used = false;
+            }
+        }
+        if (flt_path) {
+            bool ok = false;
+            if (!finished) {
+                double fp = 0;
+                double fq = 0;
+                if (p.is_float() && q.is_float()) {
+                    fp = p.f, fq = q.f, ok = true;
+                } else if (p.is_float() && (exact_int(q) || q.is_bool())) {
+                    fp = p.f, fq = q.is<Long>() ? q.as<Long>()->value.to_double() : double(q.as_int());
+                    ok = std::isfinite(fq);
+                } else if (q.is_float() && (exact_int(p) || p.is_bool())) {
+                    fq = q.f, fp = p.is<Long>() ? p.as<Long>()->value.to_double() : double(p.as_int());
+                    ok = std::isfinite(fp);
+                }
+                if (ok) {
+                    TripleLength next = tl_fma(fp, fq, flt_total);
+                    if (std::isfinite(next.hi)) {
+                        flt_total = next;
+                        flt_used  = true;
+                        continue;
+                    }
+                }
+            }
+            flt_path = false;
+            if (flt_used) {
+                total    = vm.binop(OpCode::ADD, total, TValue::number(tl_to_d(flt_total)));
+                flt_used = false;
+            }
+        }
+        if (finished) {
+            return total;
+        }
+        total = vm.binop(OpCode::ADD, total, vm.binop(OpCode::MUL, p, q));
+    }
+}
+
+static TValue math_nextafter(VM& vm, TValue, CallArgs const& args) {
+    math_positional(vm, args, "nextafter", 2);
+    double        x     = math_float(vm, args.pos[0]);
+    double        y     = math_float(vm, args.pos[1]);
+    TValue const* steps = args.keyword("steps");
+    if (steps == nullptr || steps->is_none()) {
+        return TValue::number(std::nextafter(x, y));
+    }
+    lython::BigInt n = math_index(vm, *steps);
+    if (n.negative()) {
+        vm.raise(vm.b.ValueError, "steps must be a non-negative integer");
+    }
+    uint64_t usteps = UINT64_MAX;
+    if (n.bit_length() <= 64) {
+        usteps = (uint64_t(n.shr(32).to_int64()) << 32) | uint64_t((n & lython::BigInt(0xFFFFFFFF)).to_int64());
+    }
+    if (usteps == 0 || std::isnan(x)) {
+        return TValue::number(x);
+    }
+    if (std::isnan(y)) {
+        return TValue::number(y);
+    }
+    uint64_t ux;
+    uint64_t uy;
+    std::memcpy(&ux, &x, 8);
+    std::memcpy(&uy, &y, 8);
+    if (ux == uy) {
+        return TValue::number(x);
+    }
+    auto as_double = [](uint64_t bits) {
+        double d;
+        std::memcpy(&d, &bits, 8);
+        return TValue::number(d);
+    };
+    uint64_t const sign_bit = 1ULL << 63;
+    uint64_t       ax       = ux & ~sign_bit;
+    uint64_t       ay       = uy & ~sign_bit;
+    if ((ux ^ uy) & sign_bit) {  // opposite signs
+        if (ax + ay <= usteps) {
+            return TValue::number(y);
+        }
+        if (ax < usteps) {
+            return as_double((uy & sign_bit) | (usteps - ax));
+        }
+        return as_double(ux - usteps);
+    }
+    if (ax > ay) {
+        return ax - ay >= usteps ? as_double(ux - usteps) : TValue::number(y);
+    }
+    return ay - ax >= usteps ? as_double(ux + usteps) : TValue::number(y);
+}
+
+static TValue math_ulp(VM& vm, TValue, CallArgs const& args) {
+    math_one(vm, args, "ulp");
+    double x = math_float(vm, args.pos[0]);
+    if (std::isnan(x)) {
+        return TValue::number(x);
+    }
+    x = std::fabs(x);
+    if (std::isinf(x)) {
+        return TValue::number(x);
+    }
+    double x2 = std::nextafter(x, INFINITY);
+    if (std::isinf(x2)) {
+        return TValue::number(x - std::nextafter(x, -INFINITY));  // the largest float
+    }
+    return TValue::number(x2 - x);
 }
 
 static TValue math_isclose(VM& vm, TValue, CallArgs const& args) {
-    Fn     a(vm, args, "isclose");
-    double x       = float_arg(vm, a[0], "isclose");
-    double y       = float_arg(vm, a[1], "isclose");
-    double rel_tol = a.kw("rel_tol") ? a.kw("rel_tol")->as_float() : 1e-9;
-    double abs_tol = a.kw("abs_tol") ? a.kw("abs_tol")->as_float() : 0.0;
-    if (x == y) {
+    if (args.npos < 2) {
+        vm.raise(vm.b.TypeError, args.npos == 0 ? "isclose() missing required argument 'a' (pos 1)"
+                                                : "isclose() missing required argument 'b' (pos 2)");
+    }
+    math_positional(vm, args, "isclose", 2);
+    double        a       = math_float(vm, args.pos[0]);
+    double        b       = math_float(vm, args.pos[1]);
+    TValue const* rel     = args.keyword("rel_tol");
+    TValue const* abs     = args.keyword("abs_tol");
+    double        rel_tol = rel != nullptr ? math_float(vm, *rel) : 1e-9;
+    double        abs_tol = abs != nullptr ? math_float(vm, *abs) : 0.0;
+    if (rel_tol < 0.0 || abs_tol < 0.0) {
+        vm.raise(vm.b.ValueError, "tolerances must be non-negative");
+    }
+    if (a == b) {
         return TValue::boolean(true);
     }
-    double diff = std::fabs(x - y);
-    return TValue::boolean(diff <= std::max(rel_tol * std::max(std::fabs(x), std::fabs(y)), abs_tol));
+    if (std::isinf(a) || std::isinf(b)) {
+        return TValue::boolean(false);
+    }
+    double diff = std::fabs(b - a);
+    return TValue::boolean(diff <= std::fabs(rel_tol * b) || diff <= std::fabs(rel_tol * a) || diff <= abs_tol);
 }
 
 static TValue module_math(VM& vm, TValue, CallArgs const&) {
     Module* mod = vm.new_module("math");
     Dict*   g   = mod->globals;
-    vm.def(g, "sqrt", math_sqrt);
-    vm.def(g, "exp", math_exp);
-    vm.def(g, "sin", math_sin);
-    vm.def(g, "cos", math_cos);
-    vm.def(g, "tan", math_tan);
-    vm.def(g, "asin", math_asin);
     vm.def(g, "acos", math_acos);
+    vm.def(g, "acosh", math_acosh);
+    vm.def(g, "asin", math_asin);
+    vm.def(g, "asinh", math_asinh);
     vm.def(g, "atan", math_atan);
     vm.def(g, "atan2", math_atan2);
-    vm.def(g, "fabs", math_fabs);
-    vm.def(g, "log", math_log);
-    vm.def(g, "log2", math_log2);
-    vm.def(g, "log10", math_log10);
-    vm.def(g, "pow", math_pow);
-    vm.def(g, "floor", math_floor);
+    vm.def(g, "atanh", math_atanh);
+    vm.def(g, "cbrt", math_cbrt);
     vm.def(g, "ceil", math_ceil);
-    vm.def(g, "trunc", math_trunc);
-    vm.def(g, "hypot", math_hypot);
-    vm.def(g, "gcd", math_gcd);
-    vm.def(g, "factorial", math_factorial);
-    vm.def(g, "isnan", math_isnan);
-    vm.def(g, "isinf", math_isinf);
-    vm.def(g, "isfinite", math_isfinite);
-    vm.def(g, "isclose", math_isclose, "rel_tol abs_tol");
+    vm.def(g, "comb", math_comb);
+    vm.def(g, "copysign", math_copysign);
+    vm.def(g, "cos", math_cos);
+    vm.def(g, "cosh", math_cosh);
     vm.def(g, "degrees", math_degrees);
+    vm.def(g, "dist", math_dist);
+    vm.def(g, "erf", math_erf);
+    vm.def(g, "erfc", math_erfc);
+    vm.def(g, "exp", math_exp);
+    vm.def(g, "exp2", math_exp2);
+    vm.def(g, "expm1", math_expm1);
+    vm.def(g, "fabs", math_fabs);
+    vm.def(g, "factorial", math_factorial);
+    vm.def(g, "floor", math_floor);
+    vm.def(g, "fmod", math_fmod);
+    vm.def(g, "frexp", math_frexp);
+    vm.def(g, "fsum", math_fsum);
+    vm.def(g, "gamma", math_gamma);
+    vm.def(g, "gcd", math_gcd);
+    vm.def(g, "hypot", math_hypot);
+    vm.def(g, "isclose", math_isclose, "rel_tol abs_tol");
+    vm.def(g, "isfinite", math_isfinite);
+    vm.def(g, "isinf", math_isinf);
+    vm.def(g, "isnan", math_isnan);
+    vm.def(g, "isqrt", math_isqrt);
+    vm.def(g, "lcm", math_lcm);
+    vm.def(g, "ldexp", math_ldexp);
+    vm.def(g, "lgamma", math_lgamma);
+    vm.def(g, "log", math_log);
+    vm.def(g, "log10", math_log10);
+    vm.def(g, "log1p", math_log1p);
+    vm.def(g, "log2", math_log2);
+    vm.def(g, "modf", math_modf);
+    vm.def(g, "nextafter", math_nextafter, "steps");
+    vm.def(g, "perm", math_perm);
+    vm.def(g, "pow", math_pow);
+    vm.def(g, "prod", math_prod, "start");
     vm.def(g, "radians", math_radians);
+    vm.def(g, "remainder", math_remainder);
+    vm.def(g, "sin", math_sin);
+    vm.def(g, "sinh", math_sinh);
+    vm.def(g, "sqrt", math_sqrt);
+    vm.def(g, "sumprod", math_sumprod);
+    vm.def(g, "tan", math_tan);
+    vm.def(g, "tanh", math_tanh);
+    vm.def(g, "trunc", math_trunc);
+    vm.def(g, "ulp", math_ulp);
     g->table.set(vm.str("pi"), TValue::number(M_PI));
     g->table.set(vm.str("e"), TValue::number(M_E));
     g->table.set(vm.str("tau"), TValue::number(2 * M_PI));

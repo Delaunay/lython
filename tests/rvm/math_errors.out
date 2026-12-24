@@ -1,0 +1,216 @@
+math.exp(1000) !! OverflowError math range error
+math.exp(-math.inf) -> 0
+math.exp(math.nan) -> nan
+math.hypot(1e308,1e308) -> 1.41421356237e+308
+math.hypot() -> 0
+math.hypot(3) -> 3
+math.hypot(-3) -> 3
+math.hypot(math.inf, math.nan) -> inf
+math.acos(2) !! ValueError math domain error
+math.sqrt(-1) !! ValueError math domain error
+math.log(0) !! ValueError math domain error
+math.log(-1) !! ValueError math domain error
+math.log(0.0) !! ValueError math domain error
+math.log(10, 0) !! ValueError math domain error
+math.log(10, 1) !! ZeroDivisionError float division by zero
+math.log(1, 1) !! ZeroDivisionError float division by zero
+math.log(2**2000) -> 1386.29436112
+math.log(2**2000, 2) -> 2000
+math.log(-2**2000) !! ValueError math domain error
+math.log(math.inf) -> inf
+math.log('a') !! TypeError must be real number, not str
+math.gamma(0) !! ValueError math domain error
+math.gamma(-1) !! ValueError math domain error
+math.gamma(-0.0) !! ValueError math domain error
+math.gamma(200) !! OverflowError math range error
+math.gamma(math.inf) -> inf
+math.gamma(-math.inf) !! ValueError math domain error
+math.gamma(-1.5) -> 2.36327180121
+math.erf(math.inf) -> 1
+math.sin(math.inf) !! ValueError math domain error
+math.cosh(1000) !! OverflowError math range error
+math.sinh(-1000) !! OverflowError math range error
+math.cbrt(-27) -> -3
+math.fmod(1, 0) !! ValueError math domain error
+math.fmod(math.inf, 1) !! ValueError math domain error
+math.fmod(1, math.inf) -> 1
+math.remainder(1, 0) !! ValueError math domain error
+math.remainder(math.inf, 1) !! ValueError math domain error
+math.remainder(5, 3) -> -1
+math.copysign(1, -0.0) -> -1
+math.ldexp(1, 2000) !! OverflowError math range error
+math.ldexp(1, -2000) -> 0
+math.ldexp(1, 2**100) !! OverflowError math range error
+math.ldexp(1, -2**100) -> 0
+math.ldexp(0, 2**100) -> 0
+math.ldexp(1.5, 2.0) !! TypeError Expected an int as second argument to ldexp.
+math.ldexp(math.inf, -5) -> inf
+math.ldexp(1,'a') !! TypeError Expected an int as second argument to ldexp.
+math.isfinite(2**2000) !! OverflowError int too large to convert to float
+math.sqrt(2**2000) !! OverflowError int too large to convert to float
+math.exp(2**2000) !! OverflowError int too large to convert to float
+math.degrees(1e308) -> inf
+math.fabs(-2**70) -> 1.18059162072e+21
+math.pow(2, 0.5) -> 1.41421356237
+math.copysign(3, 'a') !! TypeError must be real number, not str
+math.cos('a') !! TypeError must be real number, not str
+math.sqrt(A()) -> 1.58113883008
+math.ldexp(True, 3) -> 8
+math.ldexp(1, True) -> 2
+math.ldexp(5e-324, -1) -> 0
+math.ldexp(-1.0, 1025) !! OverflowError math range error
+math.log(I()) -> 1.94591014906
+math.log(True) -> 0
+math.log(0, 10) !! ValueError math domain error
+math.log(8, 2) -> 3
+math.log(2**3000, 2**1500) -> 2
+math.log(10**400, 10) -> 400
+math.log(1.0) -> 0
+math.copysign(math.nan, -1) -> nan
+math.copysign(1, math.nan) -> 1
+math.remainder(1, math.inf) -> 1
+math.remainder(math.inf, math.nan) -> nan
+math.fmod(-5, 3) -> -2
+math.fmod(math.nan, 0) -> nan
+math.fmod(5, -0.0) !! ValueError math domain error
+math.hypot(1, 'a') !! TypeError must be real number, not str
+math.hypot(3, 4) -> 5
+math.hypot(1e-320, 1e-320) -> 1.4140158784e-320
+math.hypot(1, 2, 3) -> 3.74165738677
+math.hypot(2**2000) !! OverflowError int too large to convert to float
+math.hypot(1.5, 2**70) -> 1.18059162072e+21
+math.exp(1, 2) !! TypeError math.exp() takes exactly one argument (2 given)
+math.ldexp(1) !! TypeError ldexp expected 2 arguments, got 1
+math.gamma(171.5) -> 9.48336756682e+307
+math.gamma(-200.5) -> -0
+math.erf(0.5) -> 0.520499877813
+math.cosh(-math.inf) -> inf
+math.sinh(math.nan) -> nan
+math.tan(math.inf) !! ValueError math domain error
+math.cbrt(math.inf) -> inf
+math.isfinite(5) -> True
+math.isnan('a') !! TypeError must be real number, not str
+math.isinf(I()) -> False
+math.degrees(math.pi) -> 180
+math.radians(180) -> 3.14159265359
+math.degrees(1) -> 57.2957795131
+math.radians(1) -> 0.0174532925199
+math.log() !! TypeError log expected at least 1 argument, got 0
+math.log(1,2,3) !! TypeError log expected at most 2 arguments, got 3
+math.isnan() !! TypeError math.isnan() takes exactly one argument (0 given)
+math.degrees(1,2) !! TypeError math.degrees() takes exactly one argument (2 given)
+math.copysign(1) !! TypeError copysign expected 2 arguments, got 1
+math.fmod(1) !! TypeError fmod expected 2 arguments, got 1
+math.remainder() !! TypeError remainder expected 2 arguments, got 0
+math.gamma() !! TypeError math.gamma() takes exactly one argument (0 given)
+math.hypot(x=1) !! TypeError math.hypot() takes no keyword arguments
+math.pow(1) !! TypeError pow expected 2 arguments, got 1
+math.sqrt(Idx()) -> 1.73205080757
+math.sqrt(Bad()) !! TypeError Bad.__float__ returned non-float (type int)
+math.sqrt(1j) !! TypeError must be real number, not complex
+math.ldexp(1.0, N(3)) -> 8
+math.ldexp(3, -1074) -> 1.48219693752e-323
+math.ldexp(1.0, -1075) -> 0
+math.ldexp(1.0, 1023) -> 8.98846567431e+307
+math.ldexp(-0.0, 5) -> -0
+math.ldexp(math.nan, 3) -> nan
+math.log(100, 10) -> 2
+math.log(N(8), 2) -> 3
+math.log(2**1024) -> 709.782712893
+math.log(2**1024, 2**512) -> 2
+math.log(math.nan) -> nan
+math.log(-math.inf) !! ValueError math domain error
+math.exp(709) -> 8.21840746155e+307
+math.exp(710) !! OverflowError math range error
+math.exp(-1000) -> 0
+math.sqrt(-0.0) -> -0
+math.sqrt(math.inf) -> inf
+math.sqrt(-math.inf) !! ValueError math domain error
+math.cos(math.inf) !! ValueError math domain error
+math.atan(math.inf) -> 1.57079632679
+math.asin(-1.5) !! ValueError math domain error
+math.acos(math.nan) -> nan
+math.cosh(710) -> 1.11699738308e+308
+math.sinh(710.5) !! OverflowError math range error
+math.cbrt(8) -> 2
+math.cbrt(-math.inf) -> -inf
+math.erf(-math.inf) -> -1
+math.fmod(7, 3) -> 1
+math.fmod(-7, math.inf) -> -7
+math.fmod(math.inf, math.inf) !! ValueError math domain error
+math.fmod(1, math.nan) -> nan
+math.remainder(7, 2) -> -1
+math.remainder(6, 4) -> -2
+math.remainder(-math.inf, 2) !! ValueError math domain error
+math.remainder(3, -0.0) !! ValueError math domain error
+math.copysign(math.inf, -2) -> -inf
+math.copysign(-0.0, 1) -> 0
+math.hypot(1e308, 1e308) -> 1.41421356237e+308
+math.hypot(-1e308, 1e308, 1e308) -> 1.73205080757e+308
+math.hypot(math.nan, math.inf) -> inf
+math.hypot(math.nan, 1) -> nan
+math.hypot(3, 4, 12) -> 13
+math.hypot(1.5) -> 1.5
+math.hypot(1e-310, 1e-310) -> 1.41421356237e-310
+math.hypot(True, True) -> 1.41421356237
+math.degrees(math.tau) -> 360
+math.radians(-90) -> -1.57079632679
+math.degrees(math.inf) -> inf
+math.isinf(-math.inf) -> True
+math.isnan(math.nan) -> True
+math.isfinite(math.nan) -> False
+math.isfinite(1e308) -> True
+math.log2(2**2000) -> 2000
+math.log10(10**500) -> 500
+math.lgamma(0) !! ValueError math domain error
+math.lgamma(-1) !! ValueError math domain error
+math.lgamma(1e308) !! OverflowError math range error
+math.lgamma(-math.inf) -> inf
+math.erfc(-math.inf) -> 2
+math.atanh(1) !! ValueError math domain error
+math.log1p(-1) !! ValueError math domain error
+math.log1p(-2) !! ValueError math domain error
+math.tanh(1000) -> 1
+math.expm1(1000) !! OverflowError math range error
+math.exp2(2000) !! OverflowError math range error
+math.acosh(0) !! ValueError math domain error
+math.atan2(1e308, 1e-308) -> 1.57079632679
+math.log10(-5) !! ValueError math domain error
+math.log2(0) !! ValueError math domain error
+math.log2(2**1100+1) -> 1100
+math.atan2(math.nan, 1) -> nan
+math.lgamma(-0.5) -> 1.26551212348
+math.lgamma(1) -> 0
+math.lgamma(2) -> 0
+math.lgamma(-2.5) -> -0.0562437164977
+math.erfc(30) -> 0
+math.expm1(-math.inf) -> -1
+math.atanh(-1) !! ValueError math domain error
+math.atanh(2) !! ValueError math domain error
+math.asinh(-math.inf) -> -inf
+math.acosh(math.inf) -> inf
+math.log1p(math.inf) -> inf
+math.exp2(-math.inf) -> 0
+math.atan2(1) !! TypeError atan2 expected 2 arguments, got 1
+math.lgamma(1,2) !! TypeError math.lgamma() takes exactly one argument (2 given)
+math.log2(2**1024) -> 1024
+math.log10(2**1024) -> 308.25471556
+math.log2(-0.0) !! ValueError math domain error
+math.log10(math.inf) -> inf
+math.log1p(-0.5) -> -0.69314718056
+math.log2(1024) -> 10
+math.log10(1000) -> 3
+math.tanh(-math.inf) -> -1
+math.expm1(709) -> 8.21840746155e+307
+math.expm1(710) !! OverflowError math range error
+math.exp2(1023) -> 8.98846567431e+307
+math.exp2(1024) !! OverflowError math range error
+math.exp2(-1080) -> 0
+math.acosh(1) -> 0
+math.asinh(0) -> 0
+math.atanh(0.5) -> 0.549306144334
+math.atanh(-1.0) !! ValueError math domain error
+math.erfc(math.inf) -> 0
+math.erfc(math.nan) -> nan
+math.atan2(0.0, -0.0) -> 3.14159265359
+math.atan2(-math.inf, math.inf) -> -0.785398163397
