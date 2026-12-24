@@ -198,8 +198,10 @@ Register VM (src/rvm)
       - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
         C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
       - `enum`: CPython's module (with the DynamicClassAttribute of types.py)
-      Missing stdlib modules: re, json, os,
-      typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
+      A frozen module is found before sys.path: a `random.py` next to the script does not
+      shadow it (python searches the script directory first). Missing stdlib modules: re, json,
+      os, typing, pathlib, datetime, math extras (fractions, decimal, statistics), io, ...
+      There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
