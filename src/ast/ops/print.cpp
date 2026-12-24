@@ -659,9 +659,15 @@ ReturnType Printer::match(Match const* self, int depth, std::ostream& out, int l
 }
 
 ReturnType Printer::lambda(Lambda const* self, int depth, std::ostream& out, int level) {
-    out << "lambda ";
-    arguments(self->args, depth, out, 0);
-    out << ": ";
+    Arguments const& args = self->args;
+    if (args.posonlyargs.size() == 0 && args.args.size() == 0 && !args.vararg.has_value() &&
+        args.kwonlyargs.size() == 0 && !args.kwarg.has_value()) {
+        out << "lambda: ";  // python: lambda: 1
+    } else {
+        out << "lambda ";
+        arguments(args, depth, out, 0);
+        out << ": ";
+    }
     PRINT_OPERAND(self->body, get_precedence(self->body) < get_precedence(self));
     return false;
 }

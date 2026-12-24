@@ -1267,11 +1267,11 @@ TEST_CASE("Parser_Print_Parentheses") {
          "    x = y = yield 1, 2\n    x += yield\n    x: int = yield from g()\n");
     same("def g():\n    f((yield))\n    f((yield 1), a=(yield from x))\n    return (yield)\n"
          "    x = a + (yield)\n    x = (yield).a\n    x = (yield)[0]\n    x = not (yield)\n"
-         "    x = (yield) if a else b\n    x = lambda : (yield)\n    x = {(yield): (yield)}\n"
+         "    x = (yield) if a else b\n    x = lambda: (yield)\n    x = {(yield): (yield)}\n"
          "    x = (yield),\n    x = f\"{(yield)}\"\n    for x in (yield):\n        pass\n");
 
     // await takes a primary
-    same("async def h():\n    x = await (a + b)\n    x = await (lambda : 1)\n"
+    same("async def h():\n    x = await (a + b)\n    x = await (lambda: 1)\n"
          "    x = await x ** 2\n    x = -await x\n    x = (await x).a\n    x = await (yield)\n");
     check("async def h():\n    x = (await x) ** 2\n", "async def h():\n    x = await x ** 2\n");
     // and binds tighter than the binary operators
@@ -1284,8 +1284,8 @@ TEST_CASE("Parser_Print_Parentheses") {
     same("f(a := 1)\nf(b, a := 1)\nf(a=(x := 1))\nf(**(x := 1))\n");
     same("if a := 1:\n    pass\nelif b := 2:\n    pass\n");
     same("while (x := f()) > 1:\n    pass\n");
-    same("x = [y for y in z if (w := y)]\nx = lambda : (y := 1)\nx = (y := 1), 2\nx = (y := (1, 2))\n");
-    same("x = f\"{(y := 3)} {(lambda : 1)}\"\n");
+    same("x = [y for y in z if (w := y)]\nx = lambda: (y := 1)\nx = (y := 1), 2\nx = (y := (1, 2))\n");
+    same("x = f\"{(y := 3)} {(lambda: 1)}\"\n");
 
     // the operand of a star is an `|` expression
     check("f(*a or b)\n", "f(*(a or b))\n");
@@ -1293,7 +1293,10 @@ TEST_CASE("Parser_Print_Parentheses") {
     same("x = [*a, *(b or c), *await d]\nx = {**(a or b), **c}\nf(**a or b)\n");
 
     // lambda and conditional expressions
-    same("f(lambda : 1)\nf((lambda : 1)())\nx = (lambda : 1) if a else b\nx = a if b else (lambda : 1)\n");
+    same("f(lambda: 1)\nf((lambda: 1)())\nx = (lambda: 1) if a else b\nx = a if b else (lambda: 1)\n");
+    same("x = lambda a: a\nx = lambda a, b=1, *c, d, **e: a\nx = lambda *, a: a\nx = lambda a, /: a\n"
+         "x = lambda *a: a\nx = lambda **a: a\nx = lambda: lambda: 1\n");
+    check("x = lambda : 1\n", "x = lambda: 1\n");
     same("x = (a if b else c) if d else e\nx = a if (b if c else d) else e\nf(a if b else c)\n");
     same("f((x for x in y))\nf((x for x in y), 1)\n");
 
@@ -1604,7 +1607,7 @@ TEST_CASE("Parser_TypeAlias") {
     same("type X = int\n");
     same("type X = int | None\n");
     same("type X = (int, str)\n");
-    same("type X = lambda : 1\n");
+    same("type X = lambda: 1\n");
     same("type X = list[X]\n");
     same("type X[T] = list[T]\n");
     same("type X[T, *Ts, **P] = dict[T, P]\n");
