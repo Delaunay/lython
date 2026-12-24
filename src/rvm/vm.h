@@ -218,6 +218,13 @@ struct VM {
     // a new class is complete: __set_name__ of its descriptors, then
     // super(cls, cls).__init_subclass__(**kwargs) (kwargs may be null)
     void     class_created(Class* cls, Dict* ns, Dict* kwargs);
+    // the builtin `base` (list, dict, set, tuple, int) value of an instance of its user subclass
+    // `cls`, made from args
+    TValue   new_builtin_subclass(Class* base, Class* cls, CallArgs const& args);
+    // a __new__ defined in python (not object's or a builtin's)
+    bool     is_user_new(TValue const* new_);
+    // an exception instance has its args, like BaseException.__new__
+    TValue   new_instance(Class* cls, CallArgs const& args);
     Module*  new_module(std::string const& name);
     Closure* new_closure(Proto* proto, Dict* globals);
     TValue   new_complex(double real, double imag);

@@ -331,6 +331,14 @@ void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
             *own                = TValue::object(method);
         }
     }
+    // and a plain __new__ function a staticmethod
+    if (TValue* own = cls->dict.find_str(names.__new__)) {
+        if (own->is<Closure>()) {
+            StaticMethod* method = alloc<StaticMethod>();
+            method->fn           = *own;
+            *own                 = TValue::object(method);
+        }
+    }
 
     // descriptors learn their name: value.__set_name__(cls, name)
     std::vector<std::pair<TValue, TValue>> named;
@@ -581,6 +589,42 @@ static std::vector<TValue> prepend(TValue self, CallArgs const& args) {
     return values;
 }
 
+TValue VM::new_builtin_subclass(Class* base, Class* cls, CallArgs const& args) {
+    NoGC   guard(*this);
+    TValue value = base->ctor(*this, TValue::object(base), args);
+    if (cls == base) {
+        return value;
+    }
+    if (value.is_integral()) {
+        // ints are immediate values: boxed to carry the class
+        Long* boxed  = alloc<Long>();
+        boxed->value = BigInt(value.as_int());
+        value        = TValue::object(boxed);
+    }
+    value.o->subclass = cls;
+    return value;
+}
+
+bool VM::is_user_new(TValue const* new_) {
+    if (new_ == nullptr || new_->is<Native>()) {
+        return false;
+    }
+    return !(new_->is<StaticMethod>() && new_->as<StaticMethod>()->fn.is<Native>());
+}
+
+TValue VM::new_instance(Class* cls, CallArgs const& args) {
+    Instance* inst = alloc<Instance>();
+    inst->cls      = cls;
+    TValue instance = TValue::object(inst);
+    if (issubclass(cls, b.BaseException)) {
+        std::vector<TValue> values(args.pos, args.pos + args.npos);
+        inst->attrs().set(TValue::object(names.args), TValue::object(new_tuple(std::move(values))));
+    }
+    return instance;
+}
+
+// cls(*args): instance = cls.__new__(cls, *args), then instance.__init__(*args) when the
+// instance is a cls
 Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& done) {
     done = false;
 
@@ -653,21 +697,34 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                 TValue* init      = lookup(cls, names.__init__);
                 bool    user_init = init != nullptr && init->is<Closure>();
                 bool    mutable_  = c == b.list || c == b.dict || c == b.set;
+                TValue* new_      = lookup(cls, names.__new__);
                 TValue  value;
-                if (!user_init) {
-                    check_keywords(c->ctor_keywords, "", c->name, args);
-                }
-                {
-                    NoGC     guard(*this);
-                    CallArgs none;
-                    value = c->ctor(*this, TValue::object(c), user_init && mutable_ ? none : args);
-                    if (value.is_integral()) {
-                        // ints are immediate values: boxed to carry the class
-                        Long* boxed  = alloc<Long>();
-                        boxed->value = BigInt(value.as_int());
-                        value        = TValue::object(boxed);
+                if (is_user_new(new_)) {
+                    // class Pos(int): def __new__(cls, v): return super().__new__(cls, abs(v))
+                    std::vector<TValue> values = prepend(fn, args);
+                    CallArgs            a      = args;
+                    a.pos                      = values.data();
+                    a.npos                     = int(values.size());
+                    value = call(new_->is<StaticMethod>() ? new_->as<StaticMethod>()->fn : *new_, a);
+                    if (!isinstance(value, cls)) {
+                        result = value;
+                        done   = true;
+                        return nullptr;
                     }
-                    value.o->subclass = cls;
+                    // the builtin __init__ fills the mutable containers: list.__init__(self, values)
+                    if (!user_init && init != nullptr && init->is<Native>() && mutable_) {
+                        std::vector<TValue> ivalues = prepend(value, args);
+                        CallArgs            ia      = args;
+                        ia.pos                      = ivalues.data();
+                        ia.npos                     = int(ivalues.size());
+                        call(*init, ia);
+                    }
+                } else {
+                    if (!user_init) {
+                        check_keywords(c->ctor_keywords, "", c->name, args);
+                    }
+                    CallArgs none;
+                    value = new_builtin_subclass(c, cls, user_init && mutable_ ? none : args);
                 }
                 if (!user_init) {
                     result = value;
@@ -685,9 +742,10 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                 return frame;
             }
 
-            TValue instance;
-            TValue* new_ = lookup(cls, names.__new__);
-            if (new_ != nullptr && !new_->is<Native>()) {
+            TValue  instance;
+            TValue* new_     = lookup(cls, names.__new__);
+            bool    user_new = is_user_new(new_);
+            if (user_new) {
                 std::vector<TValue> values = prepend(fn, args);
                 CallArgs            a      = args;
                 a.pos                      = values.data();
@@ -700,16 +758,15 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                     return nullptr;
                 }
             } else {
-                Instance* inst = alloc<Instance>();
-                inst->cls      = cls;
-                instance       = TValue::object(inst);
+                instance = new_instance(cls, args);
             }
 
-            TValue* init = lookup(cls, names.__init__);
+            // __new__ may return an instance of a subclass: its __init__ runs
+            TValue* init = lookup(class_of(instance), names.__init__);
             if (init != nullptr && init == b.object->dict.find_str(names.__init__)) {
                 init = nullptr;  // object.__init__ does nothing
                 // neither __init__ nor __new__ is defined: `A(1)` (python's object.__new__)
-                if ((args.npos > 0 || args.nkw > 0) && new_ == nullptr) {
+                if ((args.npos > 0 || args.nkw > 0) && !user_new) {
                     raise(b.TypeError, cls->name + "() takes no arguments");
                 }
             }

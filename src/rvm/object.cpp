@@ -2252,7 +2252,9 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                     continue;
                 }
                 if (TValue* attr = c->dict.find_str(name)) {
-                    if (sup->self.is<Class>()) {
+                    if (attr->is<StaticMethod>()) {
+                        out = attr->as<StaticMethod>()->fn;  // super().__new__(cls)
+                    } else if (sup->self.is<Class>()) {
                         // super() in a classmethod
                         out = attr->is<ClassMethod>() ? bind(*attr, sup->self, cls) : *attr;
                     } else {

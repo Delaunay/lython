@@ -2118,10 +2118,83 @@ METHOD(object_init) {
     if (init != object_in) {
         vm.raise(vm.b.TypeError, "object.__init__() takes exactly one argument (the instance to initialize)");
     }
-    if (vm.lookup(cls, vm.names.__new__) == nullptr) {
+    if (vm.lookup(cls, vm.names.__new__) == vm.b.object->dict.find_str(vm.names.__new__)) {
         vm.raise(vm.b.TypeError, cls->name + ".__init__() takes exactly one argument (the instance to initialize)");
     }
     return TValue::none();
+}
+
+// type.__new__(cls) builds the values of `type` only: object.__new__(int) is not safe, the
+// first class of cls without a python __new__ must use type's (python's tp_new_wrapper)
+static void check_new_safe(VM& vm, Class* type, Class* cls) {
+    Class* base = cls;
+    for (Class* c: cls->mro) {
+        base = c;
+        if (!vm.is_user_new(vm.lookup(c, vm.names.__new__))) {
+            break;
+        }
+    }
+    bool same = vm.lookup(base, vm.names.__new__) == type->dict.find_str(vm.names.__new__);
+    // bool inherits int.__new__ here, int.__new__(bool) is not safe in python
+    if (!same || (base != type && base->ctor != nullptr)) {
+        vm.raise(vm.b.TypeError,
+                 type->name + ".__new__(" + cls->name + ") is not safe, use " + base->name + ".__new__()");
+    }
+}
+
+// object.__new__(cls, *args, **kwargs) (a staticmethod): python's object_new; the extra arguments
+// are for __init__, they are an error when __new__ is overridden or __init__ is not
+METHOD(object_new) {
+    if (args.npos == 0) {
+        vm.raise(vm.b.TypeError, "object.__new__(): not enough arguments");
+    }
+    if (!args[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "object.__new__(X): X is not a type object (" + vm.type_name(args[0]) + ")");
+    }
+    Class* cls = args[0].as<Class>();
+    check_new_safe(vm, vm.b.object, cls);
+    if (args.npos > 1 || args.nkw > 0) {
+        if (vm.lookup(cls, vm.names.__new__) != vm.b.object->dict.find_str(vm.names.__new__)) {
+            vm.raise(vm.b.TypeError, "object.__new__() takes exactly one argument (the type to instantiate)");
+        }
+        if (vm.lookup(cls, vm.names.__init__) == vm.b.object->dict.find_str(vm.names.__init__)) {
+            vm.raise(vm.b.TypeError, cls->name + "() takes no arguments");
+        }
+    }
+    return vm.new_instance(cls, CallArgs());
+}
+
+// <base>.__new__(cls, *args): `base` is the class of the native (int, tuple, list...) or
+// BaseException
+METHOD(builtin_new) {
+    Class*      base = bound.as<Class>();
+    std::string name = base->name + ".__new__";
+    if (args.npos == 0) {
+        vm.raise(vm.b.TypeError, name + "(): not enough arguments");
+    }
+    if (!args[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, name + "(X): X is not a type object (" + vm.type_name(args[0]) + ")");
+    }
+    Class* cls = args[0].as<Class>();
+    if (!vm.issubclass(cls, base)) {
+        vm.raise(vm.b.TypeError,
+                 name + "(" + cls->name + "): " + cls->name + " is not a subtype of " + base->name);
+    }
+    check_new_safe(vm, base, cls);
+    CallArgs rest = args;
+    rest.pos += 1;
+    rest.npos -= 1;
+    if (base == vm.b.BaseException) {
+        return vm.new_instance(cls, rest);
+    }
+    // list.__new__ ignores its arguments, list.__init__ fills the list
+    if (base == vm.b.list || base == vm.b.dict || base == vm.b.set) {
+        return vm.new_builtin_subclass(base, cls, CallArgs());
+    }
+    if (cls == base) {
+        vm.check_keywords(base->ctor_keywords, "", base->name, rest);
+    }
+    return vm.new_builtin_subclass(base, cls, rest);
 }
 
 // object.__init_subclass__ (a classmethod): the default hook accepts no argument
@@ -3842,6 +3915,16 @@ void VM::init_builtins() {
     b.object = type("object", nullptr);
     b.object->mro = {b.object};
     def(b.object, "__init__", object_init, "*");
+    // __new__ is a staticmethod: object.__new__(cls)
+    auto def_new = [&](Class* cls, NativeFn fn) {
+        Native* native   = new_native("__new__", fn, cls == b.object ? TValue::undef() : obj(cls));
+        native->keywords = "*";
+        native->owner    = cls->name;
+        StaticMethod* method = alloc<StaticMethod>();
+        method->fn           = obj(native);
+        cls->dict.set(str("__new__"), obj(method));
+    };
+    def_new(b.object, object_new);
     {
         ClassMethod* init_subclass = alloc<ClassMethod>();
         b.object->dict.set(str("__init_subclass__"), obj(init_subclass));
@@ -3916,6 +3999,7 @@ void VM::init_builtins() {
     };
     b.BaseException = exception("BaseException", nullptr);
     def(b.BaseException, "__init__", exception_init);
+    def_new(b.BaseException, builtin_new);
 
     b.Exception           = exception("Exception", b.BaseException);
     b.GeneratorExit       = exception("GeneratorExit", b.BaseException);
@@ -4082,6 +4166,9 @@ void VM::init_builtins() {
         }
     }
     def(b.list, "__init__", list_init);
+    for (Class* cls: {b.list, b.dict, b.set, b.tuple, b.integer}) {
+        def_new(cls, builtin_new);
+    }
     def(b.set, "__init__", set_init);
     def(b.dict, "copy", dict_copy);
     def(b.dict, "clear", dict_clear);

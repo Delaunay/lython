@@ -1,0 +1,52 @@
+new Single (1,)
+init 1
+new Single (2,)
+init 2
+True 2
+3 P
+Q init 4 4
+42
+True False
+object.__new__() takes exactly one argument (the type to instantiate)
+N() takes no arguments
+I
+object.__new__() takes exactly one argument (the type to instantiate)
+object.__new__() takes exactly one argument (the type to instantiate)
+object.__new__(X): X is not a type object (int)
+object.__new__(): not enough arguments
+object.__new__(int) is not safe, use int.__new__()
+object
+False
+new Sub (5,)
+Single
+new Sub ()
+True
+E new ('boom',)
+E('boom')
+5 Pos 6 True
+(1, 2) 1 Point 2
+L new ([1, 2],)
+[1, 2] L
+[3, 4, 5] 3
+{'a': 1} t
+0 int
+12 (1,) []
+Pos
+int.__new__(str): str is not a subtype of int
+int.__new__(X): X is not a type object (int)
+int.__new__(): not enough arguments
+int.__new__(bool) is not safe, use bool.__new__()
+object.__new__(Pos) is not safe, use int.__new__()
+(1,)
+(1, 2)
+staticmethod
+S new S (1,) {'k': 2}
+S new S () {}
+S
+S new S () {}
+S
+Base init Base
+Child init 1
+N() takes no arguments
+object.__new__(ValueError) is not safe, use ValueError.__new__()
+object.__new__(list) is not safe, use list.__new__()
