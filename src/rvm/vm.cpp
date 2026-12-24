@@ -94,6 +94,8 @@ VM::VM(Capabilities caps): capabilities(caps) {
 
 VM::~VM() {
     ActiveVM active(this);
+    // the threads the VM started end first
+    host_resources.clear();
     loop.reset();
 
     for (Frame* frame: frames) {
@@ -2827,6 +2829,10 @@ RunResult VM::run_source(std::string const& code, std::string const& filename) {
 
     if (argv.empty()) {
         argv.push_back(filename == "<string>" ? "" : filename);
+    }
+    if (main_file.empty()) {
+        main_source = code;
+        main_file   = filename;
     }
 
     // the globals of python's __main__ (__loader__ is None, python's is a SourceFileLoader)

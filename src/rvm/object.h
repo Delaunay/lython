@@ -104,6 +104,8 @@ TValue module_loop(VM& vm, TValue, CallArgs const& args);  // loop.cpp
 TValue module_random_native(VM& vm, TValue, CallArgs const& args);
 // _time (time.cpp): the clocks and calendar functions of the time module
 TValue module_time_native(VM& vm, TValue, CallArgs const& args);
+// threads (threads.cpp): VMs on other threads, channels, shared memory and atomics
+TValue module_threads(VM& vm, TValue, CallArgs const& args);
 
 }  // namespace rvm
 }  // namespace lython

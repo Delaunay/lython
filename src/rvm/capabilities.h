@@ -19,7 +19,7 @@
 //  EventLoop    asyncio and its event loop (_loop)
 //  Environment  sys.argv (the arguments of the process; sys.argv is [''] without it)
 //  Exit         sys.exit() / exit() / quit() (SystemExit asks the host to end the process)
-//  Threads      reserved: running VMs on other threads
+//  Threads      starting VMs on other threads (threads.Thread.start: a PermissionError)
 
 #include <cstdint>
 #include <initializer_list>

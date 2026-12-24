@@ -135,9 +135,12 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
       playground runs the VM in one) but not on the main thread of a page. A browser backend
       would return to the JS event loop between timers (setTimeout, the VM suspended with
       emscripten's JSPI / Asyncify) so a program can await JS promises (fetch, DOM events)
-* [ ] Threads in wasm: the build has no pthreads (Capability::Threads is reserved); VMs on
-      threads would be Web Workers with SharedArrayBuffer + Atomics (-pthread, the page served
-      with COOP / COEP headers), a single threaded build must keep working
+* [ ] Threads in wasm: the build has no pthreads, `threads.available` is False and
+      Thread.start() a RuntimeError (channels, shared buffers and atomics work in the one VM: a
+      wait that nothing can end is a RuntimeError, a wait with a timeout returns at once);
+      tests/rvm/threads_module is skipped. VMs on threads would be Web Workers with
+      SharedArrayBuffer + Atomics (-pthread, the page served with COOP / COEP headers), a single
+      threaded build must keep working
 * [ ] Playground (web/playground): a textarea (no highlighting, no line numbers), one file (the
       API takes more: no UI to add modules), no share link; Stop kills the worker (the VM has
       no interrupt). Deployed from master: https://delaunay.github.io/lython/playground/
@@ -184,13 +187,20 @@ Register VM (src/rvm)
       blocks its thread while it waits: in a browser the loop must return to the JS event loop
       (an emscripten backend, asyncio.run can not block the main thread); the backend is chosen
       with VM::loop_backend / `lython rvm --loop`, the repl always uses the default one
-* [ ] Threads: VMs (and the lexer / parser / lowering / compiler) run concurrently on different
-      threads (tests/rvm_threads_test.cpp, clean under ThreadSanitizer) but there is no API to
-      run a VM on a thread nor to pass values between VMs / loops (channels, shared buffers +
-      atomics). The building blocks of the shared buffers exist (src/buffer: an external
-      buffer::ByteArray over a region kept alive by a shared owner, VM::new_bytearray /
-      new_memoryview of host memory, atomic export counts) but there are no atomic operations
-      on the items of a view (load / store / compare_exchange) nor a python API to share one
+* [ ] Threads (src/rvm/threads.cpp, module `threads`): a VM per OS thread, values copied
+      through channels (portable.h), shared memory + atomics. Left: a channel can not be awaited
+      (asyncio: recv / send block the thread and its event loop; an awaitable recv would wake
+      the loop through LoopBackend::wakeup); no daemon threads (a VM joins the threads it
+      started when it is destroyed: a thread blocked forever hangs the end of the program, like
+      python's non-daemon threads) and no way to interrupt a blocked recv / join / atomic_wait;
+      a target crosses by name only (a top level function: the main module is imported again as
+      `__mp_main__` in each thread, from its source, so a thread pays its compilation); the
+      copies keep no identity (a list held twice is copied twice, a cycle is a ValueError) and
+      the instances of user classes / exceptions (as values) can not be copied; the exception
+      re-raised by join() is made again from its class and args (its other attributes, its
+      __cause__ / __context__ and its traceback are lost: Thread.traceback has the text); a
+      shared buffer is a memoryview only (no shared bytearray), atomics need a memoryview (not a
+      bytearray); the waits of atomic_wait are in a process wide table of 64 buckets
 * [ ] Process wide state left (thread safe, but shared): the StringDatabase interning every
       StringRef of the AST (a mutex taken by each StringRef copy / destruction: contention when
       compiling on many threads, it never shrinks), the TypeRegistry (allocation statistics are
@@ -267,7 +277,7 @@ Register VM (src/rvm)
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
       m has no attribute x, without the replaced `builtins.__import__`
 * [ ] Capabilities (rvm/capabilities.h): there is no open() / input() / os.environ yet to gate
-      (FileRead / Environment), no write access to files; the Threads capability is reserved;
+      (FileRead / Environment), no write access to files; Threads only gates threads.Thread.start;
       `lython rvm` / repl always grant everything (no command line option to restrict them);
       a gated native module is an ImportError, the rest a PermissionError (python has no such
       sandbox errors)

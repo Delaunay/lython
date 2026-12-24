@@ -456,6 +456,17 @@ struct Class: public GCObject {
     Class* slot_base   = nullptr;
 };
 
+// The C++ state of an instance of a class implemented by a native module (threads.Channel,
+// threads.Thread): Instance::native. It is shared with the other VMs holding the same object when
+// it is transferable (portable.h: a channel sent through a channel)
+struct NativeState {
+    virtual ~NativeState() = default;
+
+    // the object of this state in `vm` (`self` is this state): a new instance of the class of
+    // its module in that VM; undef when the state can not leave its VM
+    virtual TValue wrap(VM& vm, std::shared_ptr<NativeState> const& self) { return TValue::undef(); }
+};
+
 struct Instance: public GCObject {
     RVM_OBJECT(Instance)
 
@@ -472,6 +483,9 @@ struct Instance: public GCObject {
     // exceptions: the state python keeps in the C struct (args, chaining, traceback), made
     // when first used (see VM::exc_state)
     std::unique_ptr<struct ExcState> exc;
+
+    // the instances of the classes of native modules: their C++ state (null for the others)
+    std::shared_ptr<NativeState> native;
 
     HashTable& attrs();
 };

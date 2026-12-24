@@ -308,6 +308,12 @@ struct VM {
     std::vector<std::string> path;
     // sys.argv, run_source makes it [filename] when it is empty
     std::vector<std::string> argv;
+    // the source and the file of the main module (the first run_source): the threads (threads.cpp)
+    // run the functions of __main__ in a new VM, which imports this code as __mp_main__
+    std::string              main_source;
+    std::string              main_file;
+    // released first when the VM is destroyed: the threads it started are joined there
+    std::vector<std::shared_ptr<void>> host_resources;
     int                      max_depth = 1000;
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;

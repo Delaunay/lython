@@ -139,3 +139,124 @@ TEST_CASE("RVM_concurrent_vms") { run_concurrently(4, 0); }
 
 // the collector runs often in every VM at the same time
 TEST_CASE("RVM_concurrent_vms_gc_stress") { run_concurrently(3, 200); }
+
+// =============================================================================
+// The threads module (src/rvm/threads.cpp) and the portable values (src/rvm/portable.h)
+// =============================================================================
+
+#include "rvm/portable.h"
+
+namespace {
+
+std::string run_captured(rvm::VM& vm, std::string const& code, rvm::RunResult& result) {
+    std::stringstream out;
+    vm.out = &out;
+    result = vm.run_source(code, "<string>");
+    return out.str();
+}
+
+}  // namespace
+
+// a value copied out of a VM is made again in another VM running on another thread
+TEST_CASE("RVM_portable_values") {
+    outlog().disable_all();
+    rvm::Portable portable;
+    {
+        rvm::VM        vm;
+        rvm::RunResult result = vm.run_source(
+            "value = {'a': [1, 2.5, (3, None)], 2: {1, 2}, 'b': b'x', 'big': 10**30, 'c': 1j,\n"
+            "         'f': frozenset({4}), 'e': ..., 't': (True, False), 'ba': bytearray(b'y')}\n");
+        REQUIRE(result.ok);
+        rvm::TValue* value = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>()->globals->table.find(
+            vm.str("value"));
+        REQUIRE(value != nullptr);
+        portable = rvm::to_portable(vm, *value);
+    }
+    std::string expected = "{'a': [1, 2.5, (3, None)], 2: {1, 2}, 'b': b'x', 'big': "
+                           "1000000000000000000000000000000, 'c': 1j, 'f': frozenset({4}), 'e': Ellipsis, "
+                           "'t': (True, False), 'ba': bytearray(b'y')}";
+    REQUIRE(portable.repr() == expected);
+
+    std::string repr;
+    std::thread other([&]() {
+        rvm::VM     vm;
+        rvm::TValue value = rvm::from_portable(vm, portable);
+        repr              = vm.repr(value);
+    });
+    other.join();
+    REQUIRE(repr == expected);
+
+    // what can not be copied
+    rvm::VM vm;
+    for (const char* code: {"object()", "lambda: 1", "memoryview(b'x')", "type"}) {
+        rvm::RunResult result = vm.run_source(std::string("import threads\nthreads.Channel().send(") + code + ")\n");
+        INFO(code);
+        REQUIRE(!result.ok);
+        REQUIRE(result.error.find("TypeError: cannot copy") != std::string::npos);
+    }
+}
+
+// starting a thread needs the Threads capability
+TEST_CASE("RVM_threads_capability") {
+    outlog().disable_all();
+    rvm::VM        vm(rvm::Capabilities::all().without(rvm::Capability::Threads));
+    rvm::RunResult result;
+    std::string    out = run_captured(vm,
+                                   "import threads\n"
+                                   "ch = threads.Channel()\n"
+                                   "ch.send([1, 2])\n"
+                                   "print(ch.recv())\n"
+                                   "t = threads.Thread('main', source='def main(): return 1\\n')\n"
+                                   "try:\n"
+                                   "    t.start()\n"
+                                   "except PermissionError as e:\n"
+                                   "    print(e)\n",
+                                   result);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(out == "[1, 2]\nstarting a thread is not allowed: the VM has no 'threads' capability\n");
+}
+
+// a thread of a VM without the Output capability prints to buffers, written to the output of
+// the VM that joins it
+TEST_CASE("RVM_threads_captured_output") {
+    outlog().disable_all();
+    rvm::VM vm(rvm::Capabilities::comptime().with(rvm::Capability::Threads));
+    rvm::RunResult result = vm.run_source("import threads\n"
+                                          "src = 'def main(n):\\n    print(\"in thread\", n)\\n    return n * 2\\n'\n"
+                                          "print('before')\n"
+                                          "t = threads.Thread('main', args=(21,), source=src)\n"
+                                          "print(t.start().join())\n",
+                                          "<string>");
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(vm.captured_stdout() == "before\nin thread 21\n42\n");
+}
+
+// many threads exchanging values through one channel while their VMs collect often
+TEST_CASE("RVM_threads_channel_stress") {
+    outlog().disable_all();
+    rvm::VM vm;
+    vm.set_gc_stress(100);
+    rvm::RunResult result;
+    std::string    out = run_captured(vm,
+                                   "import threads\n"
+                                   "src = '''\n"
+                                   "def produce(ch, k, n):\n"
+                                   "    for i in range(n):\n"
+                                   "        ch.send((k, [i] * 3, {'i': str(i)}))\n"
+                                   "    return k\n"
+                                   "'''\n"
+                                   "ch = threads.Channel(4)\n"
+                                   "ts = [threads.Thread('produce', args=(ch, k, 200), source=src).start() for k in range(6)]\n"
+                                   "seen = {}\n"
+                                   "for _ in range(6 * 200):\n"
+                                   "    k, items, d = ch.recv()\n"
+                                   "    assert items == [items[0]] * 3 and d == {'i': str(items[0])}\n"
+                                   "    seen[k] = seen.get(k, 0) + items[0]\n"
+                                   "print(sorted(t.join() for t in ts), sorted(seen.items()))\n",
+                                   result);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(out == "[0, 1, 2, 3, 4, 5] [(0, 19900), (1, 19900), (2, 19900), (3, 19900), (4, 19900), (5, 19900)]\n");
+}

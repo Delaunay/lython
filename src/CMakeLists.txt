@@ -71,6 +71,7 @@ SET(ADD_HEADERS
     rvm/loader.h
     rvm/loop.h
     rvm/capabilities.h
+    rvm/portable.h
 
     # vm/garbage_collector.h
     utilities/names.h
@@ -172,6 +173,8 @@ SET(ADD_SOURCE
     rvm/frozen_operator.cpp
     rvm/frozen_itertools.cpp
     rvm/bytes.cpp
+    rvm/portable.cpp
+    rvm/threads.cpp
 
     # vm/garbage_collector.cpp
     utilities/allocator.cpp

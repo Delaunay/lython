@@ -1,0 +1,47 @@
+True True
+(0, 332833500) 0
+[11, 31, 51, 71, 91, 111, 131, 151] 8 8 True
+[1500, 1500, 1500, 1500] [0, 6000]
+[None, None, None, None] [0, 6000]
+12000
+<threads.Thread(failing, initial)> None False
+WorkError ('failed', 3) True
+<threads.Thread(failing, stopped)> __mp_main__.WorkError: ('failed', 3)
+KeyError: 'missing'
+TypeError: cannot copy a 'function' object to another VM
+True True None
+3
+3 2 [3, 2, 1]
+42
+AttributeError: module '__mp_main__' has no attribute 'nope'
+True False {'a': [1, 2.5, (3, None)], 2: {1, 2}, 'b': b'x', 'ba': bytearray(b'y'), 'big': 1000000000000000000000000000000, 'c': 1j, 'f': frozenset({4}), 'e': Ellipsis, 't': (True, False)}
+41 x
+('i', (3,), True) [0, 0, 7, 8, 9, 0, 0, 0]
+True True False
+TypeError: cannot run '<lambda>' in a thread: only the functions defined at the top level of a module (or in a class) can be found by name in the new VM
+TypeError: cannot copy a 'memoryview' object to another VM: only the views of shared memory (threads.shared_buffer) are shared, send bytes(view) to copy it
+ValueError: cannot copy a recursive list
+TypeError: cannot copy a 'object' object to another VM
+TypeError: cannot copy a 'WorkError' object to another VM
+TimeoutError: recv timed out: the channel is empty
+TimeoutError: send timed out: the channel is full
+TimeoutError: send timed out: the channel is full
+1 0 1 False <threads.Channel len=0 maxsize=1>
+ChannelClosed: send on a closed channel
+True [5] <threads.Channel len=0 maxsize=1 closed>
+ChannelClosed: recv on a closed channel
+ValueError: maxsize must be >= 0
+TimeoutError: the thread 'Thread-30 (wait_for)' did not finish in time
+late False
+RuntimeError: cannot join thread before it is started
+RuntimeError: threads can only be started once
+0 127 -128
+128 127 0 5 4 4
+4 18446744073709551615 3 3 18446744073709551615
+ValueError: atomic_store() needs an aligned item
+TypeError: atomic_load() needs a view of integers (format b B h H i I l L q Q n N), not 'd'
+IndexError: index out of bounds on dimension 1
+TypeError: cannot modify read-only memory
+TypeError: atomic_load() needs a memoryview, not 'bytearray'
+not-equal timed-out 0 None
+True True
