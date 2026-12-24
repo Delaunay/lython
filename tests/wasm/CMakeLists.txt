@@ -4,6 +4,7 @@
 #   wasm_deep_nesting       deep nesting is a RecursionError, not a JS stack overflow
 #   wasm_api                the JS API of lython.js (api_test.mjs)
 #   wasm_rvm_programs       the tests/rvm programs through the JS API (run_rvm_programs.mjs)
+#   wasm_playground         the requests of the playground (playground_test.mjs)
 
 SET(LY_NODE ${CMAKE_CROSSCOMPILING_EMULATOR})
 IF(NOT LY_NODE)
@@ -32,3 +33,8 @@ ADD_TEST(
     COMMAND ${LY_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rvm_programs.mjs $<TARGET_FILE:lython-web> ${CMAKE_SOURCE_DIR}/tests/rvm
 )
 
+# the requests of the playground's worker (web/playground/core.js)
+ADD_TEST(
+    NAME wasm_playground
+    COMMAND ${LY_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/playground_test.mjs $<TARGET_FILE:lython-web> ${CMAKE_SOURCE_DIR}/web/playground
+)

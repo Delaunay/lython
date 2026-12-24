@@ -138,6 +138,9 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
 * [ ] Threads in wasm: the build has no pthreads (Capability::Threads is reserved); VMs on
       threads would be Web Workers with SharedArrayBuffer + Atomics (-pthread, the page served
       with COOP / COEP headers), a single threaded build must keep working
+* [ ] Playground (web/playground): a textarea (no highlighting, no line numbers), one file (the
+      API takes more: no UI to add modules), no share link, no deployment (GitHub pages);
+      Stop kills the worker (the VM has no interrupt)
 * [ ] CI: no workflow builds the wasm bundle nor runs its tests (scripts/build_wasm.sh with
       LY_WASM_TEST=1 does, given an emsdk)
 * [ ] The conan emscripten profile (conan/emscripten) is not used by the wasm build (fmt comes

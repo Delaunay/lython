@@ -11,6 +11,8 @@
 # Outputs, in <build-dir>/bin:
 #   lython.js + lython.wasm          the ES module of the playground (web/playground)
 #   lython-rvm.js + lython-rvm.wasm  the register VM as a node program (tests)
+# and <build-dir>/playground: the playground page with the bundle, a static site
+#   python3 -m http.server -d <build-dir>/playground
 #
 # The build needs python with libclang and argklass (lython/header/header.py generates the
 # AST metadata): a venv is made in the build dir when the python on the PATH does not have them.

@@ -3,6 +3,7 @@
 #   lython-rvm.js   the register VM as a node program (NODERAWFS: the host's disk), runs files
 #                   like `lython rvm --file` (tests/wasm)
 #   lython.js       the ES module of the playground (embind API of api.cpp)
+#   <build>/playground  web/playground with lython.js / lython.wasm: a static site
 
 # the C stack of the program (emscripten's default is 64KB): the recursive passes of the
 # compiler check what is left (utilities/recursion.cpp) and keep a margin of 512KB
@@ -32,3 +33,13 @@ TARGET_LINK_OPTIONS(lython-web PRIVATE
     -sFILESYSTEM=1
 )
 
+# <build>/playground: the page of web/playground with the bundle, a static site
+#   python3 -m http.server -d <build>/playground
+SET(LY_PLAYGROUND_DIR ${CMAKE_BINARY_DIR}/playground)
+FILE(GLOB LY_PLAYGROUND_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/web/playground/*)
+ADD_CUSTOM_COMMAND(
+    TARGET lython-web POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${LY_PLAYGROUND_DIR}
+    COMMAND ${CMAKE_COMMAND} -E copy ${LY_PLAYGROUND_FILES} ${LY_PLAYGROUND_DIR}
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:lython-web> $<TARGET_FILE_DIR:lython-web>/lython.wasm ${LY_PLAYGROUND_DIR}
+)
