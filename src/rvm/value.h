@@ -429,6 +429,7 @@ enum class IterKind : uint8_t
     Filter,
     Reversed,
     Callable,  // iter(callable, sentinel)
+    LongRange,  // range beyond the fast path: subs = {next value, step, remaining count}
 };
 
 struct Iterator: public GCObject {
@@ -470,13 +471,29 @@ struct MappingProxy: public GCObject {
     TValue     source() const;  // the object iterated (Class or Dict)
 };
 
+// the values of a range beyond the fast path
+struct BigRange {
+    lython::BigInt start;
+    lython::BigInt stop;
+    lython::BigInt step;
+    lython::BigInt length;
+};
+
 struct Range: public GCObject {
     RVM_OBJECT(Range)
+
+    // fast path: start, stop and step are below fast_limit in magnitude so length(), r[i],
+    // `x in r` and the iteration (index + step) can not overflow int64; else `big` holds the
+    // values (VM::new_range chooses)
+    static constexpr int64_t fast_limit = int64_t(1) << 61;
 
     int64_t start = 0;
     int64_t stop  = 0;
     int64_t step  = 1;
 
+    std::unique_ptr<BigRange> big;
+
+    // fast path only
     int64_t length() const {
         if (step > 0 && start < stop) {
             return (stop - start + step - 1) / step;

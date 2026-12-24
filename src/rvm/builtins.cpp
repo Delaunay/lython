@@ -1325,23 +1325,60 @@ static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
     return obj(result);
 }
 
+static lython::BigInt math_index(VM& vm, TValue v);
+
+// the bounds are arbitrary precision ints (range(10 ** 30))
 static TValue ctor_range(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "range");
     a.count(1, 3);
-    Range* r = vm.alloc<Range>();
+    lython::BigInt start(0), stop(0), step(1);
     if (a.size() == 1) {
-        r->stop = int_arg(vm, a[0], "range");
+        stop = math_index(vm, a[0]);
     } else {
-        r->start = int_arg(vm, a[0], "range");
-        r->stop  = int_arg(vm, a[1], "range");
+        start = math_index(vm, a[0]);
+        stop  = math_index(vm, a[1]);
         if (a.size() == 3) {
-            r->step = int_arg(vm, a[2], "range");
+            step = math_index(vm, a[2]);
         }
     }
-    if (r->step == 0) {
+    if (step.is_zero()) {
         vm.raise(vm.b.ValueError, "range() arg 3 must not be zero");
     }
-    return obj(r);
+    return obj(vm.new_range(start, stop, step));
+}
+
+// range.index(x) / range.count(x): computed for ints, searched by == for the other values
+static TValue range_search(VM& vm, TValue bound, CallArgs const& args, bool count) {
+    Params p(vm, bound, args, count ? "count" : "index");
+    p.count(1, 1);
+    Range*         r = p.self.as<Range>();
+    lython::BigInt index;
+    int            found = vm.range_find(r, p[0], index);
+    if (found >= 0) {
+        if (count) {
+            return TValue::integer(found);
+        }
+        if (found == 0) {
+            vm.raise(vm.b.ValueError, vm.repr(p[0]) + " is not in range");
+        }
+        return vm.make_int(index);
+    }
+    Pin     it(vm, {vm.iter(p.self)});
+    TValue  v;
+    int64_t i = 0, n = 0;
+    while (vm.next(it[0], v)) {
+        if (vm.equal(v, p[0])) {
+            if (!count) {
+                return TValue::integer(i);
+            }
+            n += 1;
+        }
+        i += 1;
+    }
+    if (!count) {
+        vm.raise(vm.b.ValueError, "sequence.index(x): x not in sequence");
+    }
+    return TValue::integer(n);
 }
 
 static TValue ctor_slice(VM& vm, TValue cls, CallArgs const& args) {
@@ -1875,6 +1912,15 @@ static TValue fn_reversed(VM& vm, TValue, CallArgs const& args) {
     }
     if (v.is<Set>()) {
         vm.raise(vm.b.TypeError, "'" + vm.type_name(v) + "' object is not reversible");
+    }
+    // range(start + (len - 1) * step, start - step, -step) without len() (it may not fit)
+    if (v.is<Range>()) {
+        BigRange r    = vm.range_values(v.as<Range>());
+        auto     last = r.start + (r.length - lython::BigInt(1)) * r.step;
+        if (r.length.is_zero()) {
+            last = r.start;
+        }
+        return vm.iter(obj(vm.new_range(last, r.length.is_zero() ? r.start : r.start - r.step, -r.step)));
     }
     Iterator* it  = vm.alloc<Iterator>();
     it->iter_kind = IterKind::Reversed;
@@ -6271,6 +6317,9 @@ void VM::init_builtins() {
     def(b.bytes, "split", bytes_split, "sep");
     def(b.bytes, "replace", bytes_replace);
     def(b.floating, "is_integer", float_is_integer);
+
+    def(b.range, "index", [](VM& vm, TValue bound, CallArgs const& args) { return range_search(vm, bound, args, false); });
+    def(b.range, "count", [](VM& vm, TValue bound, CallArgs const& args) { return range_search(vm, bound, args, true); });
 
     def(b.generator, "send", generator_send);
     def(b.generator, "close", generator_close);

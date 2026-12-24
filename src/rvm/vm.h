@@ -257,6 +257,11 @@ struct VM {
     Module*  new_module(std::string const& name);
     Closure* new_closure(Proto* proto, Dict* globals);
     TValue   new_complex(double real, double imag);
+    // range(start, stop, step) (fast path when the values allow it, see Range)
+    Range*   new_range(lython::BigInt const& start, lython::BigInt const& stop, lython::BigInt const& step);
+    BigRange range_values(Range* r);  // the values of both representations
+    // position of the int `item` in r: 1 found (index set), 0 not in r, -1 not an int
+    int      range_find(Range* r, TValue item, lython::BigInt& index);
     TValue   new_bytes(std::string data);
     // int from an arbitrary precision value (TValue::integer when it fits in int64)
     TValue   make_int(lython::BigInt const& value);

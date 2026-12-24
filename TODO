@@ -109,7 +109,8 @@ Register VM (src/rvm)
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
-* [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
+* [ ] range objects have no dunder methods: range(3).__len__ / __iter__ / __getitem__ / __contains__
+      / __reversed__ are AttributeErrors (len(), iter(), r[i], `in` and reversed() work)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops

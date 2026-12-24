@@ -361,6 +361,81 @@ static bool is_numeric(TValue v) { return v.is_number() || v.is<Long>() || v.is<
 
 static BigInt to_big(TValue v) { return v.is<Long>() ? v.as<Long>()->value : BigInt(v.as_int()); }
 
+// =============================================================================
+// range
+// =============================================================================
+
+// (a - 1) // b + 1 for a, b > 0
+static BigInt ceil_div_positive(BigInt const& a, BigInt const& b) {
+    BigInt q, r;
+    BigInt::divmod(a - BigInt(1), b, q, r);
+    return q + BigInt(1);
+}
+
+static BigInt range_length(BigInt const& start, BigInt const& stop, BigInt const& step) {
+    if (step.sign() > 0 && start < stop) {
+        return ceil_div_positive(stop - start, step);
+    }
+    if (step.sign() < 0 && stop < start) {
+        return ceil_div_positive(start - stop, -step);
+    }
+    return BigInt(0);
+}
+
+Range* VM::new_range(BigInt const& start, BigInt const& stop, BigInt const& step) {
+    Range* r     = alloc<Range>();
+    auto   small = [](BigInt const& v) {
+        return v.fits_int64() && v.to_int64() < Range::fast_limit && v.to_int64() > -Range::fast_limit;
+    };
+    if (small(start) && small(stop) && small(step)) {
+        r->start = start.to_int64();
+        r->stop  = stop.to_int64();
+        r->step  = step.to_int64();
+        return r;
+    }
+    r->big = std::make_unique<BigRange>(BigRange{start, stop, step, range_length(start, stop, step)});
+    return r;
+}
+
+BigRange VM::range_values(Range* r) {
+    if (r->big) {
+        return *r->big;
+    }
+    return {BigInt(r->start), BigInt(r->stop), BigInt(r->step), BigInt(r->length())};
+}
+
+int VM::range_find(Range* r, TValue item, BigInt& index) {
+    item = plain(item);
+    BigInt x;
+    if (item.is_integral() && !r->big) {
+        int64_t v = item.as_int();
+        if (r->step > 0 ? (v < r->start || v >= r->stop) : (v > r->start || v <= r->stop)) {
+            return 0;
+        }
+        if ((v - r->start) % r->step != 0) {
+            return 0;
+        }
+        index = BigInt((v - r->start) / r->step);
+        return 1;
+    }
+    if (item.is_integral() || item.is<Long>()) {
+        x = to_big(item);
+    } else {
+        return -1;
+    }
+    BigRange v = range_values(r);
+    if (v.step.sign() > 0 ? (x < v.start || !(x < v.stop)) : (v.start < x || !(v.stop < x))) {
+        return 0;
+    }
+    BigInt q, rem;
+    BigInt::divmod(x - v.start, v.step, q, rem);
+    if (!rem.is_zero()) {
+        return 0;
+    }
+    index = q;
+    return 1;
+}
+
 static double long_to_double(VM& vm, BigInt const& v) {
     double d = v.to_double();
     if (std::isinf(d)) {
@@ -726,7 +801,7 @@ bool VM::truthy(TValue v) {
     case ObjType::Tuple: return !v.as<Tuple>()->items.empty();
     case ObjType::Dict: return v.as<Dict>()->table.size() > 0;
     case ObjType::Set: return v.as<Set>()->table.size() > 0;
-    case ObjType::Range: return v.as<Range>()->length() > 0;
+    case ObjType::Range: return v.as<Range>()->big ? !v.as<Range>()->big->length.is_zero() : v.as<Range>()->length() > 0;
     case ObjType::DictView: return v.as<DictView>()->dict->table.size() > 0;
     case ObjType::MappingProxy: return v.as<MappingProxy>()->table().size() > 0;
     case ObjType::Complex: return v.as<Complex>()->real != 0 || v.as<Complex>()->imag != 0;
@@ -955,12 +1030,11 @@ std::string VM::repr(TValue v) {
         return "slice(" + repr(s->start) + ", " + repr(s->stop) + ", " + repr(s->step) + ")";
     }
     case ObjType::Range: {
-        Range* r = v.as<Range>();
-        if (r->step == 1) {
-            return "range(" + std::to_string(r->start) + ", " + std::to_string(r->stop) + ")";
+        BigRange r = range_values(v.as<Range>());
+        if (r.step == BigInt(1)) {
+            return "range(" + r.start.to_string() + ", " + r.stop.to_string() + ")";
         }
-        return "range(" + std::to_string(r->start) + ", " + std::to_string(r->stop) + ", " +
-               std::to_string(r->step) + ")";
+        return "range(" + r.start.to_string() + ", " + r.stop.to_string() + ", " + r.step.to_string() + ")";
     }
     case ObjType::DictView: {
         static const char* names[] = {"dict_keys", "dict_values", "dict_items"};
@@ -1139,8 +1213,17 @@ std::size_t VM::hash(TValue v) {
         return std::hash<void*>()(v.o);
     }
     case ObjType::Range: {
-        Range* r = v.as<Range>();
-        return hash_combine(hash_combine(std::size_t(r->start), std::size_t(r->stop)), std::size_t(r->step));
+        // like CPython: hash((len, start, step)), start and step are None when they do not
+        // matter (empty range, one item), equal ranges have the same hash
+        BigRange    r = range_values(v.as<Range>());
+        std::size_t h = r.length.hash();
+        if (!r.length.is_zero()) {
+            h = hash_combine(h, r.start.hash());
+            if (r.length != BigInt(1)) {
+                h = hash_combine(h, r.step.hash());
+            }
+        }
+        return h;
     }
     case ObjType::Long: return v.as<Long>()->value.hash();
     case ObjType::Bytes: return std::hash<std::string>()(v.as<Bytes>()->data);
@@ -1301,9 +1384,19 @@ bool VM::builtin_equal(TValue a, TValue b_) {
         return ta.size() == tb.size() && table_keys_subset(*this, ta, tb);
     }
     case ObjType::Range: {
-        Range* ra = a.as<Range>();
-        Range* rb = b_.as<Range>();
-        return ra->start == rb->start && ra->stop == rb->stop && ra->step == rb->step;
+        // ranges are equal when they are the same sequence (range(0) == range(2, 2))
+        BigRange ra = range_values(a.as<Range>());
+        BigRange rb = range_values(b_.as<Range>());
+        if (ra.length != rb.length) {
+            return false;
+        }
+        if (ra.length.is_zero()) {
+            return true;
+        }
+        if (ra.start != rb.start) {
+            return false;
+        }
+        return ra.length == BigInt(1) || ra.step == rb.step;
     }
     case ObjType::BoundMethod: {
         BoundMethod* ma = a.as<BoundMethod>();
@@ -1646,18 +1739,21 @@ bool VM::contains(TValue container, TValue item) {
             return false;
         }
         case ObjType::Range: {
-            if (!item.is_number()) {
-                return false;
-            }
             Range* r = container.as<Range>();
-            if (item.is_float() && std::floor(item.f) != item.f) {
+            BigInt index;
+            int    found = range_find(r, item, index);
+            if (found >= 0) {
+                return found == 1;
+            }
+            TValue p = plain(item);
+            if (!p.is_float()) {
                 return false;
             }
-            int64_t x = item.is_float() ? int64_t(item.f) : item.as_int();
-            if (r->step > 0 ? (x < r->start || x >= r->stop) : (x > r->start || x <= r->stop)) {
+            // an integral float is equal to the int
+            if (!std::isfinite(p.f) || std::floor(p.f) != p.f) {
                 return false;
             }
-            return (x - r->start) % r->step == 0;
+            return range_find(r, make_int(BigInt::from_double_exact(p.f)), index) == 1;
         }
         case ObjType::Instance: {
             TValue method;
@@ -2685,15 +2781,15 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         case ObjType::Range: {
             Range* r = obj.as<Range>();
             if (name->data == "start") {
-                out = TValue::integer(r->start);
+                out = r->big ? make_int(r->big->start) : TValue::integer(r->start);
                 return true;
             }
             if (name->data == "stop") {
-                out = TValue::integer(r->stop);
+                out = r->big ? make_int(r->big->stop) : TValue::integer(r->stop);
                 return true;
             }
             if (name->data == "step") {
-                out = TValue::integer(r->step);
+                out = r->big ? make_int(r->big->step) : TValue::integer(r->step);
                 return true;
             }
             break;
@@ -3161,6 +3257,64 @@ static std::vector<TValue> slice_items(VM& vm, std::vector<TValue> const& items,
     return out;
 }
 
+// PyNumber_Index as an arbitrary precision int, `error` + type name is the TypeError
+static BigInt big_index(VM& vm, TValue key, std::string const& error) {
+    key = vm.plain(key);
+    if (key.is_integral() || key.is<Long>()) {
+        return to_big(key);
+    }
+    TValue method;
+    if (!key.is_number() && vm.special(key, vm.names.__index__, method)) {
+        TValue r = vm.plain(vm.call(method, {}));
+        if (r.is_integral() || r.is<Long>()) {
+            return to_big(r);
+        }
+        vm.raise(vm.b.TypeError, "__index__ returned non-int (type " + vm.type_name(r) + ")");
+    }
+    vm.raise(vm.b.TypeError, error + vm.type_name(key));
+}
+
+// slice_indices for a length that may not fit int64 (_PySlice_GetLongIndices)
+static void big_slice_indices(VM& vm, Slice* s, BigInt const& length, BigInt& start, BigInt& stop, BigInt& step) {
+    const char* error = "slice indices must be integers or None or have an __index__ method";
+    auto        index = [&](TValue v) {
+        v = vm.plain(v);
+        if (v.is_integral() || v.is<Long>()) {
+            return to_big(v);
+        }
+        TValue method;
+        if (!v.is_number() && vm.special(v, vm.names.__index__, method)) {
+            return big_index(vm, v, error);
+        }
+        vm.raise(vm.b.TypeError, error);
+    };
+    step = s->step.is_none() ? BigInt(1) : index(s->step);
+    if (step.is_zero()) {
+        vm.raise(vm.b.ValueError, "slice step cannot be zero");
+    }
+    bool   back  = step.negative();
+    BigInt lower = back ? BigInt(-1) : BigInt(0);
+    BigInt upper = back ? length - BigInt(1) : length;
+
+    auto adjust = [&](TValue v, BigInt const& def) {
+        if (v.is_none()) {
+            return def;
+        }
+        BigInt x = index(v);
+        if (x.negative()) {
+            x = x + length;
+            if (x < lower) {
+                x = lower;
+            }
+        } else if (upper < x) {
+            x = upper;
+        }
+        return x;
+    };
+    start = adjust(s->start, back ? upper : lower);
+    stop  = adjust(s->stop, back ? lower : upper);
+}
+
 TValue VM::getitem(TValue obj, TValue key) {
     TValue user;
     if (user_special(obj, names.__getitem__, user)) {
@@ -3243,16 +3397,25 @@ TValue VM::getitem(TValue obj, TValue key) {
         case ObjType::Range: {
             Range* r = obj.as<Range>();
             if (key.is<Slice>()) {
-                int64_t start, stop, step;
-                slice_indices(*this, key.as<Slice>(), r->length(), start, stop, step);
-                Range* out = alloc<Range>();
-                out->start = r->start + start * r->step;
-                out->stop  = r->start + stop * r->step;
-                out->step  = r->step * step;
-                return TValue::object(out);
+                BigRange v = range_values(r);
+                BigInt   start, stop, step;
+                big_slice_indices(*this, key.as<Slice>(), v.length, start, stop, step);
+                return TValue::object(new_range(v.start + start * v.step, v.start + stop * v.step, v.step * step));
             }
-            int64_t i = normalize_index(*this, to_index(*this, key, "range"), r->length(), "range object");
-            return TValue::integer(r->start + i * r->step);
+            TValue plain_key = plain(key);
+            if (!r->big && plain_key.is_integral()) {
+                int64_t i = normalize_index(*this, plain_key.as_int(), r->length(), "range object");
+                return TValue::integer(r->start + i * r->step);
+            }
+            BigInt   i = big_index(*this, key, "range indices must be integers or slices, not ");
+            BigRange v = range_values(r);
+            if (i.negative()) {
+                i = i + v.length;
+            }
+            if (i.negative() || !(i < v.length)) {
+                raise(b.IndexError, "range object index out of range");
+            }
+            return make_int(v.start + i * v.step);
         }
         case ObjType::Instance: {
             TValue method;
@@ -3381,7 +3544,16 @@ int64_t VM::len(TValue v) {
         case ObjType::Set: return int64_t(v.as<Set>()->table.size());
         case ObjType::DictView: return int64_t(v.as<DictView>()->dict->table.size());
         case ObjType::MappingProxy: return int64_t(v.as<MappingProxy>()->table().size());
-        case ObjType::Range: return v.as<Range>()->length();
+        case ObjType::Range: {
+            Range* r = v.as<Range>();
+            if (!r->big) {
+                return r->length();
+            }
+            if (!r->big->length.fits_int64()) {
+                raise(b.OverflowError, "Python int too large to convert to C ssize_t");
+            }
+            return r->big->length.to_int64();
+        }
         case ObjType::Instance: {
             TValue method;
             if (special(v, names.__len__, method)) {
@@ -3418,6 +3590,11 @@ TValue VM::iter(TValue v) {
         case ObjType::Range: {
             Range*    r   = v.as<Range>();
             Iterator* it  = alloc<Iterator>();
+            if (r->big) {
+                it->iter_kind = IterKind::LongRange;
+                it->subs      = {make_int(r->big->start), make_int(r->big->step), make_int(r->big->length)};
+                return TValue::object(it);
+            }
             it->iter_kind = IterKind::Range;
             it->index     = r->start;
             it->stop      = r->stop;
@@ -3635,6 +3812,17 @@ bool VM::next(TValue itv, TValue& out) {
                 return false;
             }
             out = getitem(it->source, TValue::integer(it->index--));
+            return true;
+        }
+        case IterKind::LongRange: {
+            // subs: next value, step, remaining count
+            BigInt remaining = to_big(it->subs[2]);
+            if (remaining.is_zero()) {
+                return false;
+            }
+            out         = it->subs[0];
+            it->subs[0] = make_int(to_big(out) + to_big(it->subs[1]));
+            it->subs[2] = make_int(remaining - BigInt(1));
             return true;
         }
         case IterKind::Callable: {
