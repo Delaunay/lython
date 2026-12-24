@@ -165,6 +165,46 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_rvm_uncaught PROPERTIES
   PASS_REGULAR_EXPRESSION "Traceback \\(most recent call last\\):\n  File \"[^\"]*tests/cli/uncaught.ly\", line 5, in <module>\n    f\\(\\[\\]\\)\n  File \"[^\"]*tests/cli/uncaught.ly\", line 2, in f\n    return x\\[3\\]\nIndexError: list index out of range")
+# sys.argv holds the arguments after the file, SystemExit is the exit status (no traceback)
+ADD_TEST(
+  NAME lython_rvm_sys_exit
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\" 3 x -y 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sys_exit.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sys_exit PROPERTIES
+  PASS_REGULAR_EXPRESSION "argv \\['3', 'x', '-y'\\]\nfinally\nstatus=3"
+  FAIL_REGULAR_EXPRESSION "not reached")
+# print(file=sys.stderr) and sys.stderr.write write to stderr
+ADD_TEST(
+  NAME lython_rvm_sys_stderr
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\" 0 >/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sys_exit.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sys_stderr PROPERTIES
+  PASS_REGULAR_EXPRESSION "to stderr\nwritten to stderr\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "argv|Traceback")
+# sys.exit(message): the message is printed to stderr, the exit status is 1
+ADD_TEST(
+  NAME lython_rvm_sys_exit_message
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\" 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sys_exit_message.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sys_exit_message PROPERTIES
+  PASS_REGULAR_EXPRESSION "^goodbye\nstatus=1"
+  FAIL_REGULAR_EXPRESSION "Traceback")
+# SystemExit ends the repl with its code
+ADD_TEST(
+  NAME lython_repl_sys_exit
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf 'import sys\\nprint(1)\\nsys.exit(4)\\nprint(2)\\n' | \"$0\" repl; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_repl_sys_exit PROPERTIES
+  PASS_REGULAR_EXPRESSION "^1\nstatus=4"
+  FAIL_REGULAR_EXPRESSION "2\n")
 ADD_TEST(
   NAME lython_repl_syntax_error
   WORKING_DIRECTORY .

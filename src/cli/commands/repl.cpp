@@ -160,6 +160,8 @@ struct Repl {
     rvm::VM      vm;
     rvm::Module* module      = nullptr;
     bool         interactive = false;
+    int          exit_code   = 0;
+    bool         exited      = false;  // SystemExit: exit_code is the status
 
     Repl() {
         module = vm.new_module("__main__");
@@ -197,6 +199,10 @@ struct Repl {
         if (!result.ok) {
             std::cerr << result.error;
             std::cerr.flush();
+            if (result.exited) {
+                exited    = true;  // SystemExit ends the repl
+                exit_code = result.exit_code;
+            }
             return;
         }
 
@@ -223,6 +229,9 @@ struct Repl {
                 starts_statement(line)) {
                 run(chunk);
                 chunk.clear();
+                if (exited) {
+                    return exit_code;
+                }
             }
 
             if (chunk.empty() && is_blank(line)) {
@@ -242,12 +251,18 @@ struct Repl {
 
             run(chunk);
             chunk.clear();
+            if (exited) {
+                return exit_code;
+            }
             state = ChunkState::Complete;
             prompt(false);
         }
 
         // end of the input: run what is left
         run(chunk);
+        if (exited) {
+            return exit_code;
+        }
         if (interactive) {
             std::cout << "\n";
         }

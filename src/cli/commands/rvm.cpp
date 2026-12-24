@@ -29,6 +29,7 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
     p->add_argument("--stats").help("print execution statistics").default_value(false).implicit_value(true);
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
+    p->add_argument("args").help("the arguments of the program (sys.argv[1:])").remaining();
     return p;
 }
 
@@ -49,6 +50,12 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
 
     rvm::VM vm;
     vm.trace = args.get<bool>("--trace");
+    vm.argv.push_back(file);
+    if (args.is_used("args")) {
+        for (std::string const& arg: args.get<std::vector<std::string>>("args")) {
+            vm.argv.push_back(arg);
+        }
+    }
 
     if (args.get<bool>("--lowered")) {
         StringBuffer reader(String(code.c_str()));
@@ -86,7 +93,9 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
 
     if (!result.ok) {
         std::cerr << result.error;
-        return 1;
+        std::cerr.flush();
+        // SystemExit: its code is the exit status
+        return result.exited ? result.exit_code : 1;
     }
     return 0;
 }
