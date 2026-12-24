@@ -2647,10 +2647,20 @@ void VM::delattr(TValue obj, String* name) {
         }
         removed = inst->attrs().erase(TValue::object(name));
     } else if (obj.is<Class>()) {
-        if (name == names.__dict__) {
-            raise(b.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
+        Class*             cls = obj.as<Class>();
+        std::string const& n   = name->data;
+        if (name == names.__dict__ || n == "__mro__") {
+            raise(b.AttributeError, "attribute '" + n + "' of 'type' objects is not writable");
         }
-        removed = obj.as<Class>()->dict.erase(TValue::object(name));
+        if (cls->is_builtin) {
+            raise(b.TypeError, "cannot set '" + n + "' attribute of immutable type '" + cls->name + "'");
+        }
+        // the special attributes of a class cannot be deleted (python: type's getset descriptors)
+        if (name == names.__name__ || name == names.__doc__ || n == "__qualname__" || n == "__module__" ||
+            n == "__bases__") {
+            raise(b.TypeError, "cannot delete '" + n + "' attribute of immutable type '" + cls->name + "'");
+        }
+        removed = cls->dict.erase(TValue::object(name));
     } else if (obj.is<Module>()) {
         removed = obj.as<Module>()->globals->table.erase(TValue::object(name));
     } else if (obj.is<Closure>()) {

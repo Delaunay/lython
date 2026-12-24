@@ -12,3 +12,15 @@ DeepError('x') x
 __main__ <class '__main__.X'> given <class 'given.Y'>
 custom <class 'custom.E'>
 elsewhere elsewhere <class 'elsewhere.C'> __main__
+TypeError: cannot delete '__module__' attribute of immutable type 'F'
+TypeError: cannot delete '__name__' attribute of immutable type 'F'
+TypeError: cannot delete '__qualname__' attribute of immutable type 'F'
+TypeError: cannot delete '__doc__' attribute of immutable type 'F'
+TypeError: cannot delete '__bases__' attribute of immutable type 'F'
+AttributeError: attribute '__dict__' of 'type' objects is not writable
+AttributeError: attribute '__mro__' of 'type' objects is not writable
+__main__ F F doc __main__
+TypeError: cannot set '__module__' attribute of immutable type 'int'
+TypeError: cannot set '__module__' attribute of immutable type 'dict'
+TypeError: cannot set 'upper' attribute of immutable type 'str'
+builtins ABC

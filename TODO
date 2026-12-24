@@ -128,8 +128,9 @@ Register VM (src/rvm)
       `(1).__doc__` raises AttributeError
 * [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
       them: the line is reported in the enclosing function)
-* [ ] `del C.__module__` removes it (python: TypeError "cannot delete '__module__' attribute
-      of immutable type"), then `C.__module__` is 'builtins' instead of the deleted value
+* [ ] Builtin types accept attribute assignment: `int.foo = 1` and `int.__module__ = 'x'` succeed
+      (python: TypeError "cannot set 'foo' attribute of immutable type 'int'"; del already raises it)
+* [ ] No dir() builtin (NameError)
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()

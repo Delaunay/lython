@@ -57,3 +57,27 @@ class E:
 print(E.__module__, repr(E))
 C.__module__ = "elsewhere"
 print(C.__module__, C.__dict__["__module__"], repr(C), D.__module__)
+
+
+# the special attributes of a class cannot be deleted, builtin types are immutable
+class F:
+    """doc"""
+
+
+for attr in ["__module__", "__name__", "__qualname__", "__doc__", "__bases__", "__dict__", "__mro__"]:
+    try:
+        delattr(F, attr)
+        print("deleted", attr)
+    except (TypeError, AttributeError) as e:
+        print(type(e).__name__ + ":", e)
+print(F.__module__, F.__name__, F.__qualname__, F.__doc__, F.__dict__["__module__"])
+for t in [int, dict]:
+    try:
+        del t.__module__
+    except TypeError as e:
+        print("TypeError:", e)
+try:
+    del str.upper
+except TypeError as e:
+    print("TypeError:", e)
+print(int.__module__, "abc".upper())
