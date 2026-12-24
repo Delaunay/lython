@@ -99,7 +99,7 @@ Register VM (src/rvm)
       a StopIteration value raised by a user iterator class is lost by next()
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
-* [ ] dict views: changing the dict size while iterating is not detected, no reversed(view), no view.mapping
+* [ ] dict views: no reversed(view), no view.mapping
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] Subclassing builtin types: list, dict, set, tuple and int work (the builtin value carries the
       user class); str, bytes, float and complex subclasses still return plain builtin values

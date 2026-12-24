@@ -2778,6 +2778,7 @@ TValue VM::iter(TValue v) {
         case ObjType::Set: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Table;
+            it->stop      = -1;
             it->source    = v;
             it->step      = 0;  // keys
             return TValue::object(it);
@@ -2785,6 +2786,7 @@ TValue VM::iter(TValue v) {
         case ObjType::DictView: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Table;
+            it->stop      = -1;
             it->source    = TValue::object(v.as<DictView>()->dict);
             it->step      = v.as<DictView>()->mode;
             return TValue::object(it);
@@ -2876,6 +2878,14 @@ bool VM::next(TValue itv, TValue& out) {
         }
         case IterKind::Table: {
             HashTable& table = it->source.is<Dict>() ? it->source.as<Dict>()->table : it->source.as<Set>()->table;
+            // the size when the iteration started (stop = -1 before the first step)
+            if (it->stop < 0) {
+                it->stop = int64_t(table.size());
+            } else if (it->stop != int64_t(table.size())) {
+                it->stop = int64_t(table.size());  // raised once, like CPython
+                raise(b.RuntimeError, it->source.is<Dict>() ? "dictionary changed size during iteration"
+                                                            : "Set changed size during iteration");
+            }
             while (it->index < int64_t(table.entries.size()) && !table.entries[std::size_t(it->index)].alive) {
                 it->index += 1;
             }
