@@ -311,3 +311,13 @@ class Registry(cabc.Mapping):
 
 reg = Registry({"a": 1, "b": 2})
 print(dict(reg), list(reg.items()), reg.get("z", 0), reg == {"a": 1, "b": 2}, "a" in reg, list(reg.values()))
+
+# namedtuple's __new__ is generated from source (eval): its signature is the fields
+NT = namedtuple("NT", "a b c", defaults=[3])
+for args, kwargs in [((1,), {}), ((1, 2, 3, 4), {}), ((1, 2), {"d": 4}), ((1, 2), {"a": 1}), ((), {"b": 2, "a": 1})]:
+    try:
+        print(NT(*args, **kwargs))
+    except TypeError as e:
+        print("TypeError", e)
+print(NT.__new__.__defaults__, NT.__new__.__name__, NT.__new__.__qualname__, NT.__new__.__doc__)
+print(NT.__new__.__module__, NT.__new__.__code__.co_filename)

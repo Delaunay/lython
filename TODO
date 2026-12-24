@@ -255,8 +255,7 @@ Register VM (src/rvm)
         cls.__new__(cls) and its state, not by the pickle protocol
       - `collections`: CPython's module with python versions of deque (a ring buffer, ~40x
         slower than python's C deque), defaultdict and OrderedDict (a dict subclass: move_to_end
-        to the front is O(n), no OrderedDict views); namedtuple's __new__ takes *args / **kwargs
-        (no exec: its signature is not (cls, x, y))
+        to the front is O(n), no OrderedDict views)
       - `collections.abc` / `_collections_abc`: CPython's module
       - `heapq`, `bisect`, `keyword`: CPython's pure python modules
       - `dataclasses`: no exec, the generated methods are closures over the fields (__init__ takes

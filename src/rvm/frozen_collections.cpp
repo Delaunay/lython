@@ -1,7 +1,7 @@
 //
 // collections: python code compiled when the module is first imported (frozen.h),
 // CPython's Lib/collections/__init__.py with python versions of deque (a ring buffer), defaultdict
-// and OrderedDict (a dict subclass), namedtuple without eval
+// and OrderedDict (a dict subclass)
 //
 
 #include "rvm/frozen.h"
@@ -656,41 +656,17 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
 
     # Create all the named tuple methods to be added to the class namespace
 
-    # no eval: __new__ binds its arguments to the fields itself
-    def __new__(_cls, *args, **kwargs):
-        n = _len(args)
-        if n == num_fields and not kwargs:
-            return tuple_new(_cls, args)
-        if n > num_fields:
-            raise TypeError(f'{typename}.__new__() takes {num_fields + 1} positional arguments '
-                            f'but {n + 1} were given')
-        values = list(args)
-        missing = []
-        for name in field_names[n:]:
-            if name in kwargs:
-                values.append(kwargs.pop(name))
-            elif name in field_defaults:
-                values.append(field_defaults[name])
-            else:
-                missing.append(name)
-        for name in kwargs:
-            if name in field_names:
-                raise TypeError(f"{typename}.__new__() got multiple values for argument '{name}'")
-            raise TypeError(f"{typename}.__new__() got an unexpected keyword argument '{name}'")
-        if missing:
-            names = [repr(name) for name in missing]
-            if len(names) == 1:
-                listed = names[0]
-            elif len(names) == 2:
-                listed = f'{names[0]} and {names[1]}'
-            else:
-                listed = ', '.join(names[:-1]) + f', and {names[-1]}'
-            s = '' if len(names) == 1 else 's'
-            raise TypeError(f'{typename}.__new__() missing {len(names)} required positional '
-                            f'argument{s}: {listed}')
-        return tuple_new(_cls, values)
-
+    namespace = {
+        '_tuple_new': tuple_new,
+        '__builtins__': {},
+        '__name__': f'namedtuple_{typename}',
+    }
+    code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
+    __new__ = eval(code, namespace)
+    __new__.__name__ = '__new__'
     __new__.__doc__ = f'Create new instance of {typename}({arg_list})'
+    if defaults is not None:
+        __new__.__defaults__ = defaults
 
     @classmethod
     def _make(cls, iterable):

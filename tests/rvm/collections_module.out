@@ -83,3 +83,10 @@ collections.abc Iterable True
 [0, 1, 1, 2, 3, 5, 8, 13, 21, 34] 6 2 True [34, 21, 13]
 TypeError: Can't instantiate abstract class Incomplete without an implementation for abstract methods '__getitem__', '__iter__', '__len__'
 {'a': 1, 'b': 2} [('a', 1), ('b', 2)] 0 True True [1, 2]
+TypeError NT.__new__() missing 1 required positional argument: 'b'
+TypeError NT.__new__() takes from 3 to 4 positional arguments but 5 were given
+TypeError NT.__new__() got an unexpected keyword argument 'd'
+TypeError NT.__new__() got multiple values for argument 'a'
+NT(a=1, b=2, c=3)
+(3,) __new__ NT.__new__ Create new instance of NT(a, b, c)
+namedtuple_NT <string>
