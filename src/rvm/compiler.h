@@ -210,6 +210,8 @@ struct Compiler {
     void compile_expr(ExprNode* expr, int target);
     int  operand(ExprNode* expr);  // register holding the value of expr (may allocate)
     void compile_call(Call* call, int target, bool discard);
+    // the keywords of a call (kind 2) or a class statement (kind 1) into the dict R[dict]
+    void compile_keywords(Array<Keyword>& keywords, int dict, int kind);
     bool compile_intrinsic(Call* call, int target, bool discard);
     void compile_sequence(ExprNode* expr, int target);
     void compile_dict(ExprNode* expr, int target);

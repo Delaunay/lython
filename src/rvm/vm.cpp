@@ -155,6 +155,26 @@ Class* VM::new_class(std::string const& name, std::vector<Class*> bases) {
     return cls;
 }
 
+std::string VM::keywords_owner(int kind, TValue fn) {
+    // like python's _PyObject_FunctionStr: module.qualname() (no module for builtins)
+    if (kind == 1) {
+        return "__build_class__()";
+    }
+    if (fn.is<Native>()) {
+        return fn.as<Native>()->name + "()";
+    }
+    TValue qualname;
+    if (try_getattr(fn, intern("__qualname__"), qualname) && qualname.is<String>()) {
+        TValue module;
+        if (try_getattr(fn, intern("__module__"), module) && module.is<String>() &&
+            module.as<String>()->data != "builtins") {
+            return module.as<String>()->data + "." + qualname.as<String>()->data + "()";
+        }
+        return qualname.as<String>()->data + "()";
+    }
+    return to_str(fn);
+}
+
 void VM::set_class_qualname(Class* cls, Dict* ns) {
     TValue key = TValue::object(intern("__qualname__"));
     if (TValue* qualname = ns->table.find(key)) {
@@ -1202,16 +1222,34 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
                 case OpCode::DICTUPDATE: {
+                    // C = 0: {**src}; the keywords of a call (C = 2, the function is in R[A-2])
+                    // or of a class statement (C = 1) reject the names given twice
                     TValue src = R[get_B(i)];
+                    int    c   = get_C(i);
                     if (!src.is<Dict>() && !src.is<MappingProxy>()) {
+                        if (c != 0) {
+                            raise(b.TypeError, keywords_owner(c, R[a - 2]) +
+                                                   " argument after ** must be a mapping, not " + type_name(src));
+                        }
                         raise(b.TypeError, "'" + type_name(src) + "' object is not a mapping");
                     }
                     HashTable& dest  = R[a].as<Dict>()->table;
                     HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->table();
                     for (auto& e: table.entries) {
-                        if (e.alive) {
-                            dest.set(e.key, e.value);
+                        if (!e.alive) {
+                            continue;
                         }
+                        if (c != 0) {
+                            if (!e.key.is<String>()) {
+                                raise(b.TypeError, "keywords must be strings");
+                            }
+                            if (dest.find(e.key) != nullptr) {
+                                raise(b.TypeError, keywords_owner(c, R[a - 2]) +
+                                                       " got multiple values for keyword argument '" +
+                                                       e.key.as<String>()->data + "'");
+                            }
+                        }
+                        dest.set(e.key, e.value);
                     }
                     break;
                 }

@@ -2197,18 +2197,7 @@ void Compiler::compile_class(ClassDef* n) {
     } else {
         // class C(Base, flag=True, **extra)
         emit_ABC(OpCode::NEWDICT, kw, kw, 0);
-        for (Keyword& keyword: n->keywords) {
-            int        s    = fs->freereg;
-            StringView kname = keyword.arg;
-            if (kname.size() == 0) {
-                emit_ABC(OpCode::DICTUPDATE, kw, operand(keyword.value), 0);
-            } else {
-                int k = alloc_reg();
-                emit_ABx(OpCode::LOADK, k, constant_str(ident(keyword.arg)));
-                emit_ABC(OpCode::SETITEM, kw, k, operand(keyword.value));
-            }
-            free_to(s);
-        }
+        compile_keywords(n->keywords, kw, 1);
     }
 
     emit_ABx(OpCode::CLOSURE, body, index);
@@ -2233,6 +2222,31 @@ void Compiler::compile_class(ClassDef* n) {
 // -----------------------------------------------------------------------------
 // Expressions
 // -----------------------------------------------------------------------------
+
+void Compiler::compile_keywords(Array<Keyword>& keywords, int dict, int kind) {
+    // f(a=1, **b, c=2): like python, a name given twice is a TypeError
+    // (DICTUPDATE with C = kind checks the names once a ** has been merged)
+    bool merged = false;
+    for (Keyword& keyword: keywords) {
+        int        s     = fs->freereg;
+        StringView kname = keyword.arg;
+        if (kname.size() == 0) {
+            emit_ABC(OpCode::DICTUPDATE, dict, operand(keyword.value), kind);
+            merged = true;
+        } else if (merged) {
+            int pair = alloc_reg(2);
+            emit_ABx(OpCode::LOADK, pair, constant_str(ident(keyword.arg)));
+            compile_expr(keyword.value, pair + 1);
+            emit_ABC(OpCode::NEWDICT, pair, pair, 1);
+            emit_ABC(OpCode::DICTUPDATE, dict, pair, kind);
+        } else {
+            int k = alloc_reg();
+            emit_ABx(OpCode::LOADK, k, constant_str(ident(keyword.arg)));
+            emit_ABC(OpCode::SETITEM, dict, k, operand(keyword.value));
+        }
+        free_to(s);
+    }
+}
 
 int Compiler::operand(ExprNode* expr) {
     if (Name* name = cast<Name>(expr)) {
@@ -2786,18 +2800,7 @@ void Compiler::compile_call(Call* call, int target, bool discard) {
         bool has_kw = nkw > 0;
         if (has_kw) {
             emit_ABC(OpCode::NEWDICT, base + 2, base + 2, 0);
-            for (Keyword& kw: call->keywords) {
-                int        s    = fs->freereg;
-                StringView name = kw.arg;
-                if (name.size() == 0) {
-                    emit_ABC(OpCode::DICTUPDATE, base + 2, operand(kw.value), 0);
-                } else {
-                    int k = alloc_reg();
-                    emit_ABx(OpCode::LOADK, k, constant_str(ident(kw.arg)));
-                    emit_ABC(OpCode::SETITEM, base + 2, k, operand(kw.value));
-                }
-                free_to(s);
-            }
+            compile_keywords(call->keywords, base + 2, 2);
         }
         emit_ABC(OpCode::CALLEX, base, has_kw ? 1 : 0, 0);
         if (base != target) {

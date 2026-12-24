@@ -213,6 +213,8 @@ struct VM {
     Class*   new_class(std::string const& name, std::vector<Class*> bases);
     // class statement / type(name, bases, ns): __qualname__ is taken out of the namespace
     void     set_class_qualname(Class* cls, Dict* ns);
+    // name of the callee in the errors of DICTUPDATE (C = kind): `f()`, `__build_class__()`
+    std::string keywords_owner(int kind, TValue fn);
     // a new class is complete: __set_name__ of its descriptors, then
     // super(cls, cls).__init_subclass__(**kwargs) (kwargs may be null)
     void     class_created(Class* cls, Dict* ns, Dict* kwargs);

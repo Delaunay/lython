@@ -91,7 +91,8 @@ namespace rvm {
     X(LISTAPPEND,  ABC)   /* R[A].append(R[B])                                              */ \
     X(LISTEXTEND,  ABC)   /* R[A].extend(R[B])                                              */ \
     X(LISTCONVERT, ABC)   /* R[A] = tuple(R[B]) if C == 0 else set(R[B])                    */ \
-    X(DICTUPDATE,  ABC)   /* R[A].update(R[B])                                              */ \
+    X(DICTUPDATE,  ABC)   /* R[A].update(R[B])  C: keywords, a duplicate is a TypeError     */ \
+                          /*   (C = 1: class keywords, C = 2: call, function in R[A-2])     */ \
     X(GETITER,     ABC)   /* R[A] = iter(R[B])                                              */ \
     X(FORITER,     ABC)   /* R[B] = next(R[A]); pc++  |  exhausted: fallthrough (JMP exit)  */ \
     X(SETUPEXCEPT, AsBx)  /* push handler: on raise R[A] = exception; pc += sBx             */ \

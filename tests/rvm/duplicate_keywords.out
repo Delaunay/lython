@@ -1,0 +1,28 @@
+{'a': 1, 'b': 2, 'c': 3, 'd': 4}
+{'x': 1, 'y': 2}
+{}
+{'x': 2}
+TypeError: __main__.f() got multiple values for keyword argument 'x'
+TypeError: __main__.f() got multiple values for keyword argument 'x'
+TypeError: __main__.f() got multiple values for keyword argument 'x'
+TypeError: __main__.f() got multiple values for keyword argument 'b'
+TypeError: __main__.f() got multiple values for keyword argument 'x'
+TypeError: __main__.f() got multiple values for keyword argument 'x'
+TypeError: __main__.A.m() got multiple values for keyword argument 'x'
+TypeError: __main__.A.m() got multiple values for keyword argument 'x'
+TypeError: __main__.A.Inner.g() got multiple values for keyword argument 'x'
+TypeError: __main__.make.<locals>.inner() got multiple values for keyword argument 'x'
+TypeError: __main__.<lambda>.<locals>.<lambda>() got multiple values for keyword argument 'x'
+TypeError: print() got multiple values for keyword argument 'x'
+TypeError: len() got multiple values for keyword argument 'x'
+TypeError: __main__.A() got multiple values for keyword argument 'x'
+TypeError: __main__.f() argument after ** must be a mapping, not int
+TypeError: __main__.f() argument after ** must be a mapping, not NoneType
+TypeError: keywords must be strings
+TypeError: keywords must be strings
+TypeError: __build_class__() got multiple values for keyword argument 'x'
+TypeError: __build_class__() got multiple values for keyword argument 'x'
+TypeError: keywords must be strings
+TypeError: __build_class__() argument after ** must be a mapping, not int
+C {'a': 1, 'b': 2, 'c': 3}
+C
