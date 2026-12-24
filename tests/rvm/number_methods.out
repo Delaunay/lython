@@ -1,0 +1,69 @@
+0 0 0 1 0 int
+0 0 (0, 1) True
+5 0 5 1 5 int
+3 2 (5, 1) True
+-7 0 -7 1 -7 int
+3 3 (-7, 1) True
+1000000000000000000000000000000 0 1000000000000000000000000000000 1 1000000000000000000000000000000 int
+100 37 (1000000000000000000000000000000, 1) True
+-1000000000000000000000000000000 0 -1000000000000000000000000000000 1 -1000000000000000000000000000000 int
+100 37 (-1000000000000000000000000000000, 1) True
+1 0 1 1 1 int
+1 1 (1, 1) True
+0 0 0 1 0 int
+0 0 (0, 1) True
+9 0 9 1 9 int
+4 2 (9, 1) True
+1 64 <class 'int'>
+b'\x05' b'\x04\x00' b'\x00\x04'
+b'\x00\x04\x00\x00' b'\xff\xff'
+b'\x7f\xff' b'' b'\x0c\x9f,\x9c\xd0Ft\xed\xea@\x00\x00\x00'
+b'\x7f' b'\x80'
+5 1280
+-1 65535
+0 258 256
+True 7
+I 1
+bool False
+OverflowError int too big to convert
+OverflowError int too big to convert
+OverflowError int too big to convert
+OverflowError can't convert negative int to unsigned
+OverflowError int too big to convert
+ValueError length argument must be non-negative
+ValueError byteorder must be either 'little' or 'big'
+TypeError 'float' object cannot be interpreted as an integer
+TypeError cannot convert 'str' object to bytes
+ValueError byteorder must be either 'little' or 'big'
+TypeError from_bytes() missing required argument 'bytes' (pos 1)
+TypeError int.conjugate() takes no arguments (1 given)
+TypeError descriptor 'conjugate' for 'int' objects doesn't apply to a 'float' object
+2.5 0.0 2.5 float False
+0x1.4000000000000p+1 True (5, 2)
+-0.0 0.0 -0.0 float True
+-0x0.0p+0 True (0, 1)
+1e+300 0.0 1e+300 float True
+0x1.7e43c8800759cp+996 True (1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160, 1)
+5e-324 0.0 5e-324 float False
+0x0.0000000000001p-1022 True (1, 202402253307310618352495346718917307049556649764142118356901358027430339567995346891960383701437124495187077864316811911389808737385793476867013399940738509921517424276566361364466907742093216341239767678472745068562007483424692698618103355649159556340810056512358769552333414615230502532186327508646006263307707741093494784)
+-1.75 0.0 -1.75 float False
+-0x1.c000000000000p+0 True (-7, 4)
+3.0 0.0 3.0 float True
+0x1.8000000000000p+1 True (3, 1)
+0.5 0.0 0.5 float False
+0x1.0000000000000p-1 True (1, 2)
+0x0.0p+0 0x1.0000000000000p+0 0x1.999999999999ap-4 -0x0.0000000000001p-1022 0x1.0000000000000p-1022
+inf -inf nan 0x1.fffffffffffffp+1023
+2.5 -3.0 1.5 255.0
+0.5 0.25 inf -inf
+nan 5e-324 0.0 16.0
+F 1.0
+(3602879701896397, 36028797018963968) (-1, 2) (0, 1) (100000000000000000000, 1)
+OverflowError cannot convert Infinity to integer ratio
+ValueError cannot convert NaN to integer ratio
+ValueError invalid hexadecimal floating-point string
+ValueError invalid hexadecimal floating-point string
+ValueError invalid hexadecimal floating-point string
+OverflowError hexadecimal value too large to represent as a float
+TypeError bad argument type for built-in operation
+TypeError float.hex() takes no arguments (1 given)

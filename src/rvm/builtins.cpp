@@ -7,6 +7,7 @@
 
 #include <locale>
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -3755,6 +3756,341 @@ METHOD(float_is_integer) {
     return TValue::boolean(std::isfinite(v) && std::floor(v) == v);
 }
 
+// a method without parameters: python's METH_NOARGS message
+static void no_args(Params const& p, const char* qualname) {
+    if (p.size() != 0 || p.raw.nkw > 0) {
+        p.vm.raise(p.vm.b.TypeError,
+                   std::string(qualname) + "() takes no arguments (" + std::to_string(p.size() + p.raw.nkw) + " given)");
+    }
+}
+
+// the int value of an int or a bool (True.real is 1)
+static TValue int_value(VM& vm, TValue self, const char* name) {
+    if (self.is<Long>()) {
+        return self;
+    }
+    if (!self.is_integral()) {
+        vm.raise(vm.b.TypeError,
+                 std::string("descriptor '") + name + "' for 'int' objects doesn't apply to a '" +
+                     vm.type_name(self) + "' object");
+    }
+    return TValue::integer(self.as_int());
+}
+
+static BigInt int_big(TValue v) { return v.is<Long>() ? v.as<Long>()->value : BigInt(v.as_int()); }
+
+// int.real, int.numerator, int.conjugate()
+METHOD(int_self) {
+    Params p(vm, bound, args, "conjugate");
+    no_args(p, "int.conjugate");
+    return int_value(vm, p.self, "conjugate");
+}
+
+METHOD(int_zero) {
+    Params p(vm, bound, args, "imag");
+    int_value(vm, p.self, "imag");
+    return TValue::integer(0);
+}
+
+METHOD(int_one) {
+    Params p(vm, bound, args, "denominator");
+    int_value(vm, p.self, "denominator");
+    return TValue::integer(1);
+}
+
+METHOD(int_bit_count) {
+    Params p(vm, bound, args, "bit_count");
+    no_args(p, "int.bit_count");
+    TValue self = int_value(vm, p.self, "bit_count");
+    if (self.is<Long>()) {
+        std::string bits = self.as<Long>()->value.to_string(2);
+        return TValue::integer(int64_t(std::count(bits.begin(), bits.end(), '1')));
+    }
+    int64_t  v   = self.as_int();
+    uint64_t mag = v < 0 ? uint64_t(0) - uint64_t(v) : uint64_t(v);
+    return TValue::integer(int64_t(__builtin_popcountll(mag)));
+}
+
+METHOD(int_as_integer_ratio) {
+    Params p(vm, bound, args, "as_integer_ratio");
+    no_args(p, "int.as_integer_ratio");
+    TValue self = int_value(vm, p.self, "as_integer_ratio");
+    return obj(vm.new_tuple({self, TValue::integer(1)}));
+}
+
+METHOD(int_is_integer) {
+    Params p(vm, bound, args, "is_integer");
+    no_args(p, "int.is_integer");
+    int_value(vm, p.self, "is_integer");
+    return TValue::boolean(true);
+}
+
+// the byteorder argument of to_bytes / from_bytes: true for 'little'
+static bool little_endian(VM& vm, TValue order) {
+    order = vm.plain(order);
+    if (!order.is<String>()) {
+        vm.raise(vm.b.TypeError, "to_bytes() argument 'byteorder' must be str, not " + vm.type_name(order));
+    }
+    std::string const& o = order.as<String>()->data;
+    if (o != "little" && o != "big") {
+        vm.raise(vm.b.ValueError, "byteorder must be either 'little' or 'big'");
+    }
+    return o == "little";
+}
+
+// int.to_bytes(length=1, byteorder='big', *, signed=False)
+METHOD(int_to_bytes) {
+    Params p(vm, bound, args, "to_bytes");
+    p.count(0, 2);
+    TValue self   = int_value(vm, p.self, "to_bytes");
+    TValue length = vm.plain(p.arg(0, "length", TValue::integer(1)));
+    TValue order  = p.arg(1, "byteorder", vm.str("big"));
+    bool   sign   = vm.truthy(p.kw("signed") ? *p.kw("signed") : TValue::boolean(false));
+    if (!length.is_integral()) {
+        vm.raise(vm.b.TypeError, "'" + vm.type_name(length) + "' object cannot be interpreted as an integer");
+    }
+    if (length.as_int() < 0) {
+        vm.raise(vm.b.ValueError, "length argument must be non-negative");
+    }
+    bool         little = little_endian(vm, order);
+    std::size_t  n      = std::size_t(length.as_int());
+    BigInt       value  = int_big(self);
+    if (value.negative() && !sign) {
+        vm.raise(vm.b.OverflowError, "can't convert negative int to unsigned");
+    }
+    BigInt limit = BigInt(1).shl(uint64_t(8 * n) - (sign && n > 0 ? 1 : 0));
+    bool   fits  = n == 0 ? value.is_zero() : (value < limit && !(value < -limit));
+    if (!fits) {
+        vm.raise(vm.b.OverflowError, "int too big to convert");
+    }
+    if (value.negative()) {
+        value = value + BigInt(1).shl(uint64_t(8 * n));
+    }
+    std::string out(n, '\0');
+    BigInt      mask(0xff);
+    for (std::size_t i = 0; i < n; i++) {
+        char byte = char((value & mask).to_int64());
+        out[little ? i : n - 1 - i] = byte;
+        value                       = value.shr(8);
+    }
+    return vm.new_bytes(std::move(out));
+}
+
+// int.from_bytes(bytes, byteorder='big', *, signed=False), a classmethod
+METHOD(int_from_bytes) {
+    Fn a(vm, args, "from_bytes");
+    if (a.size() < 1 || !a[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "from_bytes() needs a class");
+    }
+    Class* cls = a[0].as<Class>();
+    if (a.size() > 3) {
+        vm.raise(vm.b.TypeError,
+                 "from_bytes() takes at most 2 positional arguments (" + std::to_string(a.size() - 1) + " given)");
+    }
+    TValue data = a.size() > 1 ? a[1] : (a.kw("bytes") ? *a.kw("bytes") : TValue::undef());
+    if (data.is_undef()) {
+        vm.raise(vm.b.TypeError, "from_bytes() missing required argument 'bytes' (pos 1)");
+    }
+    TValue order = a.size() > 2 ? a[2] : (a.kw("byteorder") ? *a.kw("byteorder") : vm.str("big"));
+    bool   sign  = vm.truthy(a.kw("signed") ? *a.kw("signed") : TValue::boolean(false));
+    data         = vm.plain(data);
+    if (!data.is<Bytes>()) {
+        if (data.is<String>()) {
+            vm.raise(vm.b.TypeError, "cannot convert 'str' object to bytes");
+        }
+        data = vm.call(obj(vm.b.bytes), {data});
+    }
+    bool               little = little_endian(vm, order);
+    std::string const& bytes  = data.as<Bytes>()->data;
+    std::size_t        n      = bytes.size();
+    BigInt             value(0);
+    for (std::size_t i = 0; i < n; i++) {
+        unsigned char byte = (unsigned char)(bytes[little ? n - 1 - i : i]);
+        value              = value.shl(8) + BigInt(int64_t(byte));
+    }
+    if (sign && n > 0 && (unsigned char)(bytes[little ? n - 1 : 0]) & 0x80) {
+        value = value - BigInt(1).shl(uint64_t(8 * n));
+    }
+    TValue result = vm.make_int(value);
+    if (cls != vm.b.integer) {
+        return vm.call(obj(cls), {result});
+    }
+    return result;
+}
+
+static double float_value(VM& vm, TValue self, const char* name) {
+    if (!self.is_float()) {
+        vm.raise(vm.b.TypeError,
+                 std::string("descriptor '") + name + "' for 'float' objects doesn't apply to a '" +
+                     vm.type_name(self) + "' object");
+    }
+    return self.as_float();
+}
+
+// float.real, float.conjugate()
+METHOD(float_self) {
+    Params p(vm, bound, args, "conjugate");
+    no_args(p, "float.conjugate");
+    return TValue::number(float_value(vm, p.self, "conjugate"));
+}
+
+METHOD(float_zero) {
+    Params p(vm, bound, args, "imag");
+    float_value(vm, p.self, "imag");
+    return TValue::number(0.0);
+}
+
+METHOD(float_as_integer_ratio) {
+    Params p(vm, bound, args, "as_integer_ratio");
+    no_args(p, "float.as_integer_ratio");
+    double v = float_value(vm, p.self, "as_integer_ratio");
+    if (std::isinf(v)) {
+        vm.raise(vm.b.OverflowError, "cannot convert Infinity to integer ratio");
+    }
+    if (std::isnan(v)) {
+        vm.raise(vm.b.ValueError, "cannot convert NaN to integer ratio");
+    }
+    int    exp  = 0;
+    double mant = std::frexp(v, &exp);
+    // mant * 2**53 is an integer
+    BigInt num = BigInt::from_double_exact(std::ldexp(mant, 53));
+    exp -= 53;
+    while (exp < 0 && !num.is_zero() && (num & BigInt(1)).is_zero()) {
+        num = num.shr(1);
+        exp++;
+    }
+    BigInt den(1);
+    if (exp > 0) {
+        num = num.shl(uint64_t(exp));
+    } else if (exp < 0 && !num.is_zero()) {
+        den = den.shl(uint64_t(-exp));
+    }
+    return obj(vm.new_tuple({vm.make_int(num), vm.make_int(den)}));
+}
+
+// float.hex(): python's float_hex
+METHOD(float_hex) {
+    Params p(vm, bound, args, "hex");
+    no_args(p, "float.hex");
+    double v = float_value(vm, p.self, "hex");
+    if (std::isnan(v)) {
+        return vm.str("nan");
+    }
+    if (std::isinf(v)) {
+        return vm.str(v < 0 ? "-inf" : "inf");
+    }
+    std::string sign = std::signbit(v) ? "-" : "";
+    if (v == 0) {
+        return vm.str(sign + "0x0.0p+0");
+    }
+    int    exp   = 0;
+    double m     = std::frexp(std::fabs(v), &exp);
+    int    shift = 1 - std::max(DBL_MIN_EXP - exp, 0);
+    m            = std::ldexp(m, shift);
+    exp -= shift;
+    static const char* hex = "0123456789abcdef";
+    std::string        out = sign + "0x";
+    int                d   = int(m);
+    out += hex[d];
+    m -= d;
+    out += '.';
+    for (int i = 0; i < (DBL_MANT_DIG - 2) / 4 + 1; i++) {
+        m *= 16.0;
+        d = int(m);
+        out += hex[d];
+        m -= d;
+    }
+    out += 'p';
+    out += exp < 0 ? "-" : "+";
+    out += std::to_string(std::abs(exp));
+    return vm.str(out);
+}
+
+// float.fromhex(string), a classmethod
+METHOD(float_fromhex) {
+    Fn a(vm, args, "fromhex");
+    if (a.size() < 1 || !a[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "fromhex() needs a class");
+    }
+    if (a.size() != 2) {
+        vm.raise(vm.b.TypeError,
+                 "float.fromhex() takes exactly one argument (" + std::to_string(a.size() - 1) + " given)");
+    }
+    Class* cls  = a[0].as<Class>();
+    TValue text = vm.plain(a[1]);
+    if (!text.is<String>()) {
+        vm.raise(vm.b.TypeError, "bad argument type for built-in operation");
+    }
+    std::string const& s   = text.as<String>()->data;
+    std::size_t        i   = 0;
+    std::size_t        end = s.size();
+    while (i < end && std::isspace((unsigned char)(s[i]))) {
+        i++;
+    }
+    while (end > i && std::isspace((unsigned char)(s[end - 1]))) {
+        end--;
+    }
+    std::string body = s.substr(i, end - i);
+    std::string sign;
+    if (!body.empty() && (body[0] == '+' || body[0] == '-')) {
+        sign = body.substr(0, 1);
+        body = body.substr(1);
+    }
+    std::string lower = body;
+    for (char& c: lower) {
+        c = char(std::tolower((unsigned char)(c)));
+    }
+    double value = 0;
+    if (lower == "inf" || lower == "infinity") {
+        value = HUGE_VAL;
+    } else if (lower == "nan") {
+        value = std::nan("");
+    } else {
+        std::size_t k = 0;
+        if (lower.size() >= 2 && lower[0] == '0' && lower[1] == 'x') {
+            k = 2;
+        }
+        std::size_t digits = 0;
+        while (k < lower.size() && std::isxdigit((unsigned char)(lower[k]))) {
+            k++;
+            digits++;
+        }
+        if (k < lower.size() && lower[k] == '.') {
+            k++;
+            while (k < lower.size() && std::isxdigit((unsigned char)(lower[k]))) {
+                k++;
+                digits++;
+            }
+        }
+        bool ok = digits > 0;
+        if (ok && k < lower.size() && lower[k] == 'p') {
+            k++;
+            if (k < lower.size() && (lower[k] == '+' || lower[k] == '-')) {
+                k++;
+            }
+            std::size_t exp_digits = 0;
+            while (k < lower.size() && std::isdigit((unsigned char)(lower[k]))) {
+                k++;
+                exp_digits++;
+            }
+            ok = exp_digits > 0;
+        }
+        if (!ok || k != lower.size()) {
+            vm.raise(vm.b.ValueError, "invalid hexadecimal floating-point string");
+        }
+        std::string literal = lower.compare(0, 2, "0x") == 0 ? lower : "0x" + lower;
+        value               = std::strtod(literal.c_str(), nullptr);
+        if (std::isinf(value)) {
+            vm.raise(vm.b.OverflowError, "hexadecimal value too large to represent as a float");
+        }
+    }
+    TValue result = TValue::number(sign == "-" ? -value : value);
+    if (cls != vm.b.floating) {
+        return vm.call(obj(cls), {result});
+    }
+    return result;
+}
+
 // generator
 METHOD(generator_send) {
     Params p(vm, bound, args, "send");
@@ -4431,6 +4767,40 @@ void VM::init_builtins() {
     }
 
     def(b.integer, "bit_length", int_bit_length);
+    def(b.integer, "bit_count", int_bit_count);
+    def(b.integer, "conjugate", int_self);
+    def(b.integer, "as_integer_ratio", int_as_integer_ratio);
+    def(b.integer, "is_integer", int_is_integer);
+    def(b.integer, "to_bytes", int_to_bytes, "length byteorder signed");
+    def(b.floating, "conjugate", float_self);
+    def(b.floating, "as_integer_ratio", float_as_integer_ratio);
+    def(b.floating, "hex", float_hex);
+    // the read only attributes of the numbers: int.real, float.imag
+    auto def_getter = [&](Class* cls, const char* name, NativeFn fn) {
+        Native* native = new_native(name, fn);
+        native->owner  = cls->name;
+        Property* prop = alloc<Property>();
+        prop->fget     = obj(native);
+        prop->fset     = TValue::none();
+        prop->fdel     = TValue::none();
+        cls->dict.set(str(name), obj(prop));
+    };
+    def_getter(b.integer, "real", int_self);
+    def_getter(b.integer, "numerator", int_self);
+    def_getter(b.integer, "imag", int_zero);
+    def_getter(b.integer, "denominator", int_one);
+    def_getter(b.floating, "real", float_self);
+    def_getter(b.floating, "imag", float_zero);
+    auto def_classmethod = [&](Class* cls, const char* name, NativeFn fn, const char* keywords) {
+        Native* native   = new_native(name, fn);
+        native->owner    = cls->name;
+        native->keywords = keywords;
+        ClassMethod* method = alloc<ClassMethod>();
+        method->fn          = obj(native);
+        cls->dict.set(str(name), obj(method));
+    };
+    def_classmethod(b.integer, "from_bytes", int_from_bytes, "bytes byteorder signed");
+    def_classmethod(b.floating, "fromhex", float_fromhex, nullptr);
 
     def(b.complex, "conjugate", complex_conjugate);
 

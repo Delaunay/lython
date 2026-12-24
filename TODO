@@ -15,6 +15,8 @@ Lexer / Parser
       initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
       or delete it
 * [ ] The `type` statement (`type X = int`, python 3.12) is a syntax error
+* [ ] The printer drops the parentheses of an attribute of an int literal: `(5).real` and
+      `5 .real` are printed `5.real` (a syntax error, the lexer reads `5.` as a float)
 
 
 Sema
@@ -116,7 +118,6 @@ Register VM (src/rvm)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] The builtin methods print as `<built-in function __init__>` (python: `<slot wrapper '__init__'
       of 'object' objects>`, `<method 'upper' of 'str' objects>`)
-* [ ] int and float have no `.real` / `.imag` / `.conjugate()`, float has no `.hex()` / `float.fromhex`
 * [ ] `str(b"x", "ascii")` (the positional encoding / errors of str()) raises TypeError
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
