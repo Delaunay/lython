@@ -503,6 +503,9 @@ struct VM {
     // the text of a line of a source file (python's linecache): the code compiled by
     // compile_source, else the file read from the disk; none for `<stdin>`, `<string>`...
     bool source_line(std::string const& file, int line, std::string& out);
+    // the text of a source file read by the loaders the VM may use (capabilities): the disk
+    // with FileRead, the memory file systems...
+    bool read_source(std::string const& file, std::string& out);
     std::unordered_map<std::string, std::string> sources;
     // the attributes of an exception that are not in its __dict__ (made when first used)
     ExcState&           exc_state(Instance* exc);

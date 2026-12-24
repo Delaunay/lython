@@ -2717,6 +2717,16 @@ static std::string dirname(std::string const& path) {
     return path.substr(0, pos);
 }
 
+bool VM::read_source(std::string const& file, std::string& out) {
+    for (auto const& loader: loaders) {
+        if ((loader->required() & ~capabilities.bits) == 0 && loader->read_source(file, out)) {
+            return true;
+        }
+        out.clear();
+    }
+    return false;
+}
+
 bool VM::source_line(std::string const& file, int line, std::string& out) {
     if (file.empty() || (file.front() == '<' && file.back() == '>') || line < 1) {
         return false;
@@ -2724,12 +2734,7 @@ bool VM::source_line(std::string const& file, int line, std::string& out) {
     auto found = sources.find(file);
     if (found == sources.end()) {
         std::string content;
-        for (auto const& loader: loaders) {
-            if ((loader->required() & ~capabilities.bits) == 0 && loader->read_source(file, content)) {
-                break;
-            }
-            content.clear();
-        }
+        read_source(file, content);
         found = sources.emplace(file, content).first;
     }
     std::string const& text  = found->second;

@@ -227,6 +227,21 @@ TEST_CASE("RVM_memory_loader") {
     REQUIRE(r.result.error.find("File \"/lib/helper.py\", line 5, in fail\n    raise ValueError('from memory')\n") !=
             std::string::npos);
 
+    // importlib.reload reads the module again through the loaders (the memory file system)
+    {
+        rvm::VM reloading(Capabilities::comptime());
+        reloading.path = {"/lib"};
+        reloading.loaders.push_back(rvm::memory_loader(fs));
+        fs->add("/lib/counter.py", "N = 1\n");
+        r = run(reloading, "import importlib, counter\nprint(counter.N)\n");
+        REQUIRE(r.out == "1\n");
+        fs->add("/lib/counter.py", "N = 2\n");
+        r = run(reloading, "import importlib, counter\nprint(importlib.reload(counter) is counter, counter.N)\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "1\nTrue 2\n");
+    }
+
     // the memory file system itself
     REQUIRE(rvm::MemoryFileSystem::normalize("./a//b/../c/") == "a/c");
     REQUIRE(rvm::MemoryFileSystem::normalize("/x/./y") == "/x/y");

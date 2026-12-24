@@ -578,15 +578,14 @@ TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
     if (file == nullptr || !file->is<String>()) {
         return module;  // a native module
     }
-    std::string   path = file->as<String>()->data;
-    std::ifstream input(path);
-    if (!input) {
+    // read by the loaders of the VM (the disk needs FileRead, the memory file systems)
+    std::string path = file->as<String>()->data;
+    std::string code;
+    if (!vm.read_source(path, code)) {
         vm.raise_import(vm.b.ModuleNotFoundError, "No module named '" + mod->name + "'", mod->name);
     }
-    std::stringstream buffer;
-    buffer << input.rdbuf();
     std::string error;
-    Proto*      proto = compile_source(vm, buffer.str(), path, error);
+    Proto*      proto = compile_source(vm, code, path, error);
     if (proto == nullptr) {
         // a module nested too deeply: python raises the RecursionError of its compiler
         std::string const too_deep = "RecursionError: ";

@@ -9,6 +9,7 @@
 #   LY_WASM_TEST=1         runs the wasm tests (ctest, needs node: the emsdk has one)
 #
 # Outputs, in <build-dir>/bin:
+#   lython.js + lython.wasm          the ES module of the playground (web/playground)
 #   lython-rvm.js + lython-rvm.wasm  the register VM as a node program (tests)
 #
 # The build needs python with libclang and argklass (lython/header/header.py generates the
