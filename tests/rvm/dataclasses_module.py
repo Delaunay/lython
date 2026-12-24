@@ -244,3 +244,39 @@ print(rec)
 print(dataclasses.MISSING is not None, repr(fields(Point)[0].default_factory) != "", Point.__dataclass_params__.frozen)
 print(fields(Inventory)[1].default_factory is list, fields(Inventory)[2].repr, fields(Inventory)[3].compare)
 print(dict(field(metadata={"unit": "m"}).metadata), len(fields(Point)[0].metadata))
+
+
+# __init__ is generated from source (exec): a real signature, python's argument errors
+@dataclass
+class Generated:
+    a: int
+    b: "list[int]" = field(default_factory=list)
+    c: str = "c"
+    _: KW_ONLY
+    d: float = 1.5
+    e: InitVar[int] = 0
+
+    def __post_init__(self, e):
+        self.total = self.a + e
+
+
+g = Generated(1, [2], e=3)
+print(g, g.total)
+print(Generated.__init__.__qualname__, Generated.__init__.__name__, Generated.__init__.__module__)
+print(Generated.__init__.__annotations__)
+print(Generated.__init__.__defaults__, Generated.__init__.__kwdefaults__)
+for args, kwargs in [((), {}), ((1, 2, 3, 4), {}), ((1,), {"z": 0}), ((1,), {"a": 2})]:
+    try:
+        Generated(*args, **kwargs)
+    except TypeError as e:
+        print("TypeError", e)
+
+
+@dataclass(frozen=True)
+class SelfField:
+    self: int
+    other: int = 2
+
+
+s = SelfField(self=1)
+print(s, Generated(5).b is not Generated(5).b)

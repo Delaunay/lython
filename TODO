@@ -258,8 +258,9 @@ Register VM (src/rvm)
         to the front is O(n), no OrderedDict views)
       - `collections.abc` / `_collections_abc`: CPython's module
       - `heapq`, `bisect`, `keyword`: CPython's pure python modules
-      - `dataclasses`: no exec, the generated methods are closures over the fields (__init__ takes
-        *args / **kwargs, inspect.signature can not see the fields); ClassVar fields are only
+      - `dataclasses`: __init__ is generated with exec like python, the other generated methods
+        (__repr__, __eq__, order, __hash__, frozen __setattr__) are closures over the fields
+        (python execs them too: same behavior, other __code__); ClassVar fields are only
         recognized by their annotation (`ClassVar[...]` strings, typing.ClassVar), there is no
         typing module
       - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,

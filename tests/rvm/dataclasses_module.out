@@ -42,3 +42,12 @@ Node(value=0, children=[...])
 True True False
 True False False
 {'unit': 'm'} 0
+Generated(a=1, b=[2], c='c', d=1.5) 4
+Generated.__init__ __init__ __main__
+{'a': <class 'int'>, 'b': 'list[int]', 'c': <class 'str'>, 'd': <class 'float'>, 'e': dataclasses.InitVar[int], 'return': None}
+(<factory>, 'c') {'d': 1.5, 'e': 0}
+TypeError Generated.__init__() missing 1 required positional argument: 'a'
+TypeError Generated.__init__() takes from 2 to 4 positional arguments but 5 were given
+TypeError Generated.__init__() got an unexpected keyword argument 'z'
+TypeError Generated.__init__() got multiple values for argument 'a'
+SelfField(self=1, other=2) True
