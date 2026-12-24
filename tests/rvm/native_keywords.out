@@ -1,0 +1,57 @@
+print TypeError: 'x' is an invalid keyword argument for print()
+len TypeError: len() takes no keyword arguments
+int TypeError: 'x' is an invalid keyword argument for int()
+int str TypeError: 'x' is an invalid keyword argument for int()
+float TypeError: float() takes no keyword arguments
+str TypeError: 'x' is an invalid keyword argument for str()
+list TypeError: list() takes no keyword arguments
+tuple TypeError: tuple() takes no keyword arguments
+set TypeError: set() takes no keyword arguments
+bool TypeError: bool() takes no keyword arguments
+range TypeError: range() takes no keyword arguments
+complex TypeError: 'x' is an invalid keyword argument for complex()
+bytes TypeError: 'x' is an invalid keyword argument for bytes()
+property TypeError: 'x' is an invalid keyword argument for property()
+min TypeError: 'x' is an invalid keyword argument for min()
+sum TypeError: 'x' is an invalid keyword argument for sum()
+enumerate TypeError: 'x' is an invalid keyword argument for enumerate()
+sorted TypeError: 'x' is an invalid keyword argument for sort()
+round TypeError: 'x' is an invalid keyword argument for round()
+map TypeError: map() takes no keyword arguments
+isinstance TypeError: isinstance() takes no keyword arguments
+type TypeError: type() takes no keyword arguments
+append TypeError: list.append() takes no keyword arguments
+list.append TypeError: list.append() takes no keyword arguments
+sort TypeError: 'x' is an invalid keyword argument for sort()
+dict.get TypeError: dict.get() takes no keyword arguments
+fromkeys TypeError: dict.fromkeys() takes no keyword arguments
+split TypeError: 'x' is an invalid keyword argument for split()
+join TypeError: str.join() takes no keyword arguments
+encode TypeError: 'x' is an invalid keyword argument for encode()
+decode TypeError: 'x' is an invalid keyword argument for decode()
+set.add TypeError: set.add() takes no keyword arguments
+math.floor TypeError: math.floor() takes no keyword arguments
+math.isclose TypeError: 'x' is an invalid keyword argument for isclose()
+send TypeError: generator.send() takes no keyword arguments
+ValueError TypeError: ValueError() takes no keyword arguments
+E TypeError: E() takes no keyword arguments
+S TypeError: list() takes no keyword arguments
+I TypeError: 'x' is an invalid keyword argument for int()
+A() -> A
+A(1) TypeError: A() takes no arguments
+A(x=1) TypeError: A() takes no arguments
+object(1) TypeError: object() takes no arguments
+C(1) TypeError: object.__init__() takes exactly one argument (the instance to initialize)
+N(1) -> 1
+A.__init__ TypeError: A.__init__() takes exactly one argument (the instance to initialize)
+object.__init__ TypeError: A.__init__() takes exactly one argument (the instance to initialize)
+1-2!
+255 12 [1, 2, 3]
+0 1 13
+[(1, 'a'), (2, 'b')] 1.26
+['a', 'b,c'] ['a', 'b']
+b'\xc3\xa9' é [b'a', b'b']
+[3, 2, 1] {'a': 1} {'b': 2} True
+{'c': 3} (1+2j) b'\xc3\xa9' 4
+True
+init_subclass [('flag', True)]

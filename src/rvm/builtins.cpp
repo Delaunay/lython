@@ -1064,10 +1064,11 @@ static TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
 static TValue ctor_str(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "str");
     a.count(0, 1);
-    if (a.size() == 0) {
+    TValue value = a.arg(0, "object", TValue::undef());
+    if (value.is_undef()) {
         return vm.str("");
     }
-    return vm.str(vm.to_str(a[0]));
+    return vm.str(vm.to_str(value));
 }
 
 static TValue ctor_bool(VM& vm, TValue cls, CallArgs const& args) {
@@ -1168,6 +1169,9 @@ static TValue ctor_frozenset(VM& vm, TValue cls, CallArgs const& args) {
 static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "type");
     if (a.size() == 1) {
+        if (args.nkw > 0) {
+            vm.raise(vm.b.TypeError, "type() takes no keyword arguments");
+        }
         return obj(vm.class_of(a[0]));
     }
     a.count(3, 3);
@@ -2100,7 +2104,25 @@ static TValue fn_mapping_rest(VM& vm, TValue, CallArgs const& args) {
 #define METHOD(name) static TValue name(VM& vm, TValue bound, CallArgs const& args)
 
 // object
-METHOD(object_init) { return TValue::none(); }
+// object.__init__(self): extra arguments are an error, unless the class defines __new__ and
+// not __init__ (python's object_init)
+METHOD(object_init) {
+    TValue self  = bound.is_undef() ? (args.npos > 0 ? args[0] : TValue::none()) : bound;
+    int    extra = args.npos - (bound.is_undef() ? 1 : 0);
+    if (extra <= 0 && args.nkw == 0) {
+        return TValue::none();
+    }
+    Class*  cls       = vm.class_of(self);
+    TValue* init      = vm.lookup(cls, vm.names.__init__);
+    TValue* object_in = vm.b.object->dict.find_str(vm.names.__init__);
+    if (init != object_in) {
+        vm.raise(vm.b.TypeError, "object.__init__() takes exactly one argument (the instance to initialize)");
+    }
+    if (vm.lookup(cls, vm.names.__new__) == nullptr) {
+        vm.raise(vm.b.TypeError, cls->name + ".__init__() takes exactly one argument (the instance to initialize)");
+    }
+    return TValue::none();
+}
 
 // object.__init_subclass__ (a classmethod): the default hook accepts no argument
 METHOD(object_init_subclass) {
@@ -3793,7 +3815,7 @@ static TValue module_math(VM& vm, TValue, CallArgs const&) {
     vm.def(g, "isnan", math_isnan);
     vm.def(g, "isinf", math_isinf);
     vm.def(g, "isfinite", math_isfinite);
-    vm.def(g, "isclose", math_isclose);
+    vm.def(g, "isclose", math_isclose, "rel_tol abs_tol");
     vm.def(g, "degrees", math_degrees);
     vm.def(g, "radians", math_radians);
     g->table.set(vm.str("pi"), TValue::number(M_PI));
@@ -3819,11 +3841,13 @@ void VM::init_builtins() {
 
     b.object = type("object", nullptr);
     b.object->mro = {b.object};
-    def(b.object, "__init__", object_init);
+    def(b.object, "__init__", object_init, "*");
     {
         ClassMethod* init_subclass = alloc<ClassMethod>();
         b.object->dict.set(str("__init_subclass__"), obj(init_subclass));
-        init_subclass->fn = obj(new_native("__init_subclass__", object_init_subclass));
+        Native* native   = new_native("__init_subclass__", object_init_subclass);
+        native->keywords = "*";  // the default hook raises its own error
+        init_subclass->fn = obj(native);
     }
 
     b.type         = type("type", ctor_type);
@@ -3844,6 +3868,15 @@ void VM::init_builtins() {
     b.complex      = type("complex", ctor_complex);
     b.bytes        = type("bytes", ctor_bytes);
     b.frozenset    = type("frozenset", ctor_frozenset);
+
+    // the keyword arguments of the constructors (none by default)
+    b.type->ctor_keywords     = "*";  // type(name, bases, ns, **kwargs) for __init_subclass__
+    b.integer->ctor_keywords  = "base";
+    b.str->ctor_keywords      = "object";
+    b.dict->ctor_keywords     = "*";
+    b.property->ctor_keywords = "fget fset fdel";
+    b.complex->ctor_keywords  = "real imag";
+    b.bytes->ctor_keywords    = "source encoding";
 
     auto internal = [&](const char* name) {
         Class* cls      = new_class(name, {});
@@ -3913,7 +3946,7 @@ void VM::init_builtins() {
     b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);
 
     // Functions
-    def("print", fn_print);
+    def("print", fn_print, "sep end file flush");
     def("len", fn_len);
     def("globals", fn_globals);
     def("locals", fn_locals);
@@ -3931,18 +3964,18 @@ void VM::init_builtins() {
     def("iter", fn_iter);
     def("next", fn_next);
     def("abs", fn_abs);
-    def("min", fn_min);
-    def("max", fn_max);
-    def("sum", fn_sum);
+    def("min", fn_min, "key default");
+    def("max", fn_max, "key default");
+    def("sum", fn_sum, "start");
     def("any", fn_any);
     def("all", fn_all);
-    def("enumerate", fn_enumerate);
+    def("enumerate", fn_enumerate, "start");
     def("zip", fn_zip);
     def("map", fn_map);
     def("filter", fn_filter);
-    def("sorted", fn_sorted);
+    def("sorted", fn_sorted, "sort: key reverse");
     def("reversed", fn_reversed);
-    def("round", fn_round);
+    def("round", fn_round, "ndigits");
     def("divmod", fn_divmod);
     def("pow", fn_pow);
     def("hash", fn_hash);
@@ -3957,14 +3990,14 @@ void VM::init_builtins() {
     def("vars", fn_vars);
     def("dir", fn_dir);
 
-    def("__builtin_unpack", fn_unpack);
-    def("__builtin_yield_from", fn_yield_from);
-    def("__builtin_unpack_ex", fn_unpack_ex);
-    def("__builtin_is_sequence", fn_is_sequence);
-    def("__builtin_is_mapping", fn_is_mapping);
-    def("__builtin_mapping_rest", fn_mapping_rest);
-    def("__builtin_match_args", fn_match_args);
-    def("__builtin_check_keys", fn_check_keys);
+    def("__builtin_unpack", fn_unpack, "*");
+    def("__builtin_yield_from", fn_yield_from, "*");
+    def("__builtin_unpack_ex", fn_unpack_ex, "*");
+    def("__builtin_is_sequence", fn_is_sequence, "*");
+    def("__builtin_is_mapping", fn_is_mapping, "*");
+    def("__builtin_mapping_rest", fn_mapping_rest, "*");
+    def("__builtin_match_args", fn_match_args, "*");
+    def("__builtin_check_keys", fn_check_keys, "*");
 
     def("__native_module_math", module_math);
 
@@ -3972,8 +4005,8 @@ void VM::init_builtins() {
 
     // Methods
     def(b.str, "join", str_join);
-    def(b.str, "split", str_split);
-    def(b.str, "rsplit", str_rsplit);
+    def(b.str, "split", str_split, "sep maxsplit");
+    def(b.str, "rsplit", str_rsplit, "sep maxsplit");
     def(b.str, "splitlines", str_splitlines);
     def(b.str, "strip", str_strip);
     def(b.str, "lstrip", str_lstrip);
@@ -3997,13 +4030,13 @@ void VM::init_builtins() {
     def(b.str, "isspace", str_isspace);
     def(b.str, "isupper", str_isupper);
     def(b.str, "islower", str_islower);
-    def(b.str, "format", str_format_method);
+    def(b.str, "format", str_format_method, "*");
     def(b.str, "partition", str_partition);
     def(b.str, "center", str_center);
     def(b.str, "ljust", str_ljust);
     def(b.str, "rjust", str_rjust);
     def(b.str, "zfill", str_zfill);
-    def(b.str, "encode", str_encode);
+    def(b.str, "encode", str_encode, "encoding");
 
     def(b.list, "append", list_append);
     def(b.list, "extend", list_extend);
@@ -4012,7 +4045,7 @@ void VM::init_builtins() {
     def(b.list, "remove", list_remove);
     def(b.list, "index", list_index);
     def(b.list, "count", list_count);
-    def(b.list, "sort", list_sort);
+    def(b.list, "sort", list_sort, "key reverse");
     def(b.list, "reverse", list_reverse);
     def(b.list, "copy", list_copy);
     def(b.list, "clear", list_clear);
@@ -4033,8 +4066,8 @@ void VM::init_builtins() {
     def(b.dict, "pop", dict_pop);
     def(b.dict, "popitem", dict_popitem);
     def(b.dict, "setdefault", dict_setdefault);
-    def(b.dict, "update", dict_update);
-    def(b.dict, "__init__", dict_init);
+    def(b.dict, "update", dict_update, "*");
+    def(b.dict, "__init__", dict_init, "*");
     for (Class* container: {b.list, b.dict, b.set, b.tuple}) {
         def(container, "__len__", builtin_len);
         def(container, "__contains__", builtin_contains);
@@ -4054,12 +4087,16 @@ void VM::init_builtins() {
     def(b.dict, "clear", dict_clear);
     {
         StaticMethod* fromkeys = alloc<StaticMethod>();
-        fromkeys->fn           = obj(new_native("fromkeys", dict_fromkeys));
+        Native* native         = new_native("fromkeys", dict_fromkeys);
+        native->owner          = "dict";
+        fromkeys->fn           = obj(native);
         b.dict->dict.set(str("fromkeys"), obj(fromkeys));
     }
     {
         StaticMethod* fromhex = alloc<StaticMethod>();
-        fromhex->fn           = obj(new_native("fromhex", bytes_fromhex));
+        Native* native        = new_native("fromhex", bytes_fromhex);
+        native->owner         = "bytes";
+        fromhex->fn           = obj(native);
         b.bytes->dict.set(str("fromhex"), obj(fromhex));
     }
 
@@ -4089,7 +4126,7 @@ void VM::init_builtins() {
 
     def(b.complex, "conjugate", complex_conjugate);
 
-    def(b.bytes, "decode", bytes_decode);
+    def(b.bytes, "decode", bytes_decode, "encoding");
     def(b.bytes, "hex", bytes_hex);
     def(b.bytes, "startswith", bytes_startswith);
     def(b.bytes, "endswith", bytes_endswith);
@@ -4098,7 +4135,7 @@ void VM::init_builtins() {
     def(b.bytes, "join", bytes_join);
     def(b.bytes, "upper", bytes_upper);
     def(b.bytes, "lower", bytes_lower);
-    def(b.bytes, "split", bytes_split);
+    def(b.bytes, "split", bytes_split, "sep");
     def(b.bytes, "replace", bytes_replace);
     def(b.floating, "is_integer", float_is_integer);
 

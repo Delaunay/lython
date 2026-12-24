@@ -337,6 +337,12 @@ struct Native: public GCObject {
     std::string name;
     NativeFn    fn   = nullptr;
     TValue      self = TValue::undef();  // bound receiver
+
+    // the keyword arguments the native accepts, checked before it is called:
+    // nullptr: none, "*": any, else the names separated by spaces ("sep end file flush");
+    // a "name:" prefix is the name the error message uses ("sort: key reverse" for sorted)
+    const char* keywords = nullptr;
+    std::string owner;  // the class or module of a method, for the error messages (list.append)
 };
 
 struct BoundMethod: public GCObject {
@@ -356,7 +362,8 @@ struct Class: public GCObject {
     HashTable           dict;
 
     // builtin types: constructor used when the class is called
-    NativeFn ctor = nullptr;
+    NativeFn    ctor          = nullptr;
+    const char* ctor_keywords = nullptr;  // the keywords the constructor accepts (see Native)
     bool     is_builtin = false;
 };
 

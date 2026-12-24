@@ -120,10 +120,11 @@ Register VM (src/rvm)
       user class); str, bytes, float and complex subclasses still return plain builtin values
       (strings are interned and compared by identity); comparison dunders are not overridable
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
-* [ ] Natives ignore the keyword arguments they do not know: `print(1, x=2)`, `int(x=1)`,
-      `len([], x=1)`, `[].append(1, x=2)` (python: "'x' is an invalid keyword argument for
-      print()", "len() takes no keyword arguments"); a class without __init__ accepts any
-      argument: `A(1)` (python: "A() takes no arguments")
+* [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
+      `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`, `str(encoding=, errors=)`,
+      `bytes(errors=)`, `property(doc=)`, `encode/decode(errors=)` are rejected (python accepts them);
+      `print(file=)` is accepted but ignored; frozenset methods are named `set.` in the errors
+* [ ] No `object.__new__`: `object.__new__(cls)` and `super().__new__(cls)` raise AttributeError
 * [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,

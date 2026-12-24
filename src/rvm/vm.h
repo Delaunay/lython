@@ -295,9 +295,15 @@ struct VM {
     Dict*    builtins = nullptr;
     Dict*    modules  = nullptr;
 
-    void def(Class* cls, const char* name, NativeFn fn);
-    void def(Dict* dict, const char* name, NativeFn fn);
-    void def(const char* name, NativeFn fn) { def(builtins, name, fn); }
+    // keywords: the keyword arguments the native accepts (see Native::keywords)
+    void def(Class* cls, const char* name, NativeFn fn, const char* keywords = nullptr);
+    void def(Dict* dict, const char* name, NativeFn fn, const char* keywords = nullptr);
+    void def(const char* name, NativeFn fn, const char* keywords = nullptr) { def(builtins, name, fn, keywords); }
+
+    // raise the TypeError of a call to `name` (qualified: `owner.name`) with keyword arguments
+    // it does not accept
+    void check_keywords(const char* keywords, std::string const& owner, std::string const& name,
+                        CallArgs const& args);
 
     // Module import
     TValue import(std::string const& name, Dict* globals);

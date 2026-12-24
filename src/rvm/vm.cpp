@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 
@@ -270,12 +271,55 @@ void VM::build_mro(Class* cls) {
     cls->mro = std::move(mro);
 }
 
-void VM::def(Class* cls, const char* name, NativeFn fn) {
-    cls->dict.set(str(name), TValue::object(new_native(name, fn)));
+void VM::def(Class* cls, const char* name, NativeFn fn, const char* keywords) {
+    Native* native   = new_native(name, fn);
+    native->keywords = keywords;
+    native->owner    = cls->name;
+    cls->dict.set(str(name), TValue::object(native));
 }
 
-void VM::def(Dict* dict, const char* name, NativeFn fn) {
-    dict->table.set(str(name), TValue::object(new_native(name, fn)));
+void VM::def(Dict* dict, const char* name, NativeFn fn, const char* keywords) {
+    Native* native   = new_native(name, fn);
+    native->keywords = keywords;
+    // the functions of a native module are qualified by the module name (math.floor)
+    if (dict != builtins) {
+        if (TValue* module = dict->table.find(TValue::object(names.__name__)); module && module->is<String>()) {
+            native->owner = module->as<String>()->data;
+        }
+    }
+    dict->table.set(str(name), TValue::object(native));
+}
+
+void VM::check_keywords(const char* keywords, std::string const& owner, std::string const& name,
+                        CallArgs const& args) {
+    if (args.nkw <= 0 || (keywords != nullptr && std::strcmp(keywords, "*") == 0)) {
+        return;
+    }
+    if (keywords == nullptr) {
+        raise(b.TypeError, (owner.empty() ? name : owner + "." + name) + "() takes no keyword arguments");
+    }
+    std::string_view spec(keywords);
+    std::string_view shown = name;
+    if (std::size_t colon = spec.find(':'); colon != std::string_view::npos) {
+        shown = spec.substr(0, colon);
+        spec  = spec.substr(colon + 1);
+    }
+    for (int k = 0; k < args.nkw; k++) {
+        std::string const& kw    = args.kwnames->items[std::size_t(k)].as<String>()->data;
+        bool               found = false;
+        std::size_t        pos   = 0;
+        while (pos < spec.size() && !found) {
+            std::size_t end = spec.find(' ', pos);
+            if (end == std::string_view::npos) {
+                end = spec.size();
+            }
+            found = spec.substr(pos, end - pos) == kw;
+            pos   = end + 1;
+        }
+        if (!found) {
+            raise(b.TypeError, "'" + kw + "' is an invalid keyword argument for " + std::string(shown) + "()");
+        }
+    }
 }
 
 void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
@@ -570,6 +614,7 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         switch (fn.o->kind) {
         case ObjType::Native: {
             Native* native = fn.as<Native>();
+            check_keywords(native->keywords, native->owner, native->name, args);
             NoGC    guard(*this);
             result = native->fn(*this, native->self, args);
             done   = true;
@@ -596,6 +641,7 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                 bool subclass = c != cls && (c == b.list || c == b.dict || c == b.set || c == b.tuple ||
                                              c == b.integer);
                 if (!subclass) {
+                    check_keywords(c->ctor_keywords, "", c->name, args);
                     NoGC guard(*this);
                     result = c->ctor(*this, fn, args);
                     done   = true;
@@ -608,6 +654,9 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                 bool    user_init = init != nullptr && init->is<Closure>();
                 bool    mutable_  = c == b.list || c == b.dict || c == b.set;
                 TValue  value;
+                if (!user_init) {
+                    check_keywords(c->ctor_keywords, "", c->name, args);
+                }
                 {
                     NoGC     guard(*this);
                     CallArgs none;
@@ -659,6 +708,10 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
             TValue* init = lookup(cls, names.__init__);
             if (init != nullptr && init == b.object->dict.find_str(names.__init__)) {
                 init = nullptr;  // object.__init__ does nothing
+                // neither __init__ nor __new__ is defined: `A(1)` (python's object.__new__)
+                if ((args.npos > 0 || args.nkw > 0) && new_ == nullptr) {
+                    raise(b.TypeError, cls->name + "() takes no arguments");
+                }
             }
             if (init != nullptr && init->is<Closure>()) {
                 std::vector<TValue> values = prepend(instance, args);
@@ -672,6 +725,10 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                 return frame;
             }
             if (init != nullptr) {
+                // a native __init__ (exceptions): `E(x=1)` names the class
+                if (init->is<Native>()) {
+                    check_keywords(init->as<Native>()->keywords, "", cls->name, args);
+                }
                 std::vector<TValue> values = prepend(instance, args);
                 CallArgs            a      = args;
                 a.pos                      = values.data();

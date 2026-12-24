@@ -2058,7 +2058,10 @@ TValue VM::bind(TValue attr, TValue self, Class* cls) {
         if (!n->self.is_undef()) {
             return attr;
         }
-        return TValue::object(new_native(n->name, n->fn, self));
+        Native* bound   = new_native(n->name, n->fn, self);
+        bound->keywords = n->keywords;
+        bound->owner    = n->owner;
+        return TValue::object(bound);
     }
     case ObjType::StaticMethod: return attr.as<StaticMethod>()->fn;
     case ObjType::ClassMethod: {
