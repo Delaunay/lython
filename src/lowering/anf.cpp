@@ -182,6 +182,12 @@ Call* ANF::make_call(String const& function, Array<ExprNode*> const& args) {
     return call;
 }
 
+// a call to the builtin `function` the lowering introduces: __builtin_<function>, a name the
+// program does not shadow (a module defining getitem or a local named len do not change a[i])
+Call* ANF::builtin_call(String const& function, Array<ExprNode*> const& args) {
+    return make_call(String("__builtin_") + function, args);
+}
+
 Expr* ANF::make_expr(ExprNode* value) {
     Expr* expr  = new_object<Expr>();
     expr->value = value;
@@ -986,7 +992,7 @@ ExprNode* ANF::lower_comprehension(
         break;
     }
     case NodeKind::SetComp: {
-        def->body.push_back(make_assign(result, make_call("set", {})));
+        def->body.push_back(make_assign(result, builtin_call("set", {})));
         break;
     }
     case NodeKind::DictComp: {
@@ -1033,7 +1039,7 @@ ExprNode* ANF::lower_comprehension(
     }
     case NodeKind::DictComp: {
         // key is evaluated before value
-        cursor->push_back(make_expr(make_call("setitem", {load(result), elt, value})));
+        cursor->push_back(make_expr(builtin_call("setitem", {load(result), elt, value})));
         break;
     }
     case NodeKind::GeneratorExp: {
@@ -1099,7 +1105,7 @@ ExprNode* ANF::lower_comprehension(
 
     Call* call = new_object<Call>();
     call->func = load(def->name);
-    call->args.push_back(make_call(generators[0].is_async ? "aiter" : "iter", {generators[0].iter}));
+    call->args.push_back(builtin_call(generators[0].is_async ? "aiter" : "iter", {generators[0].iter}));
 
     // an async list / set / dict comprehension is awaited where it is written,
     // an async generator expression gives the async generator
@@ -1185,12 +1191,12 @@ ExprRet ANF::call(Call_t* n, int depth) {
 // Store and Del contexts are handled by assign_to and delete_target
 ExprRet ANF::attribute(Attribute_t* n, int depth) {
     ExprNode* obj = atom(n->value, depth);
-    return make_call("getattr", {obj, const_str(mangle(n->attr))});
+    return builtin_call("getattr", {obj, const_str(mangle(n->attr))});
 }
 
 // a[i]  =>  getitem(a, i)
 ExprRet ANF::subscript(Subscript_t* n, int depth) {
-    return make_call("getitem", operands({n->value, n->slice}, depth));
+    return builtin_call("getitem", operands({n->value, n->slice}, depth));
 }
 
 // a:b:c  =>  slice(a, b, c)
@@ -1199,7 +1205,7 @@ ExprRet ANF::slice(Slice_t* n, int depth) {
     ExprNode* upper = n->upper.has_value() ? n->upper.value() : const_none();
     ExprNode* step  = n->step.has_value() ? n->step.value() : const_none();
 
-    return make_call("slice", operands({lower, upper, step}, depth));
+    return builtin_call("slice", operands({lower, upper, step}, depth));
 }
 
 ExprRet ANF::starred(Starred_t* n, int depth) { return operand(n, depth); }
@@ -1280,7 +1286,7 @@ ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
         kept->value     = atom(n->value, depth);
         return kept;
     }
-    StringRef it   = assign_temp_id(make_call("iter", {atom(n->value, depth)}));
+    StringRef it   = assign_temp_id(builtin_call("iter", {atom(n->value, depth)}));
     StringRef sent = new_temp();
     StringRef step = new_temp();
     emit_assign(sent, const_none());
@@ -1289,20 +1295,20 @@ ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
     loop->test  = const_bool(true);
     with_body(loop->body, [&]() {
         emit_assign(step, make_call("__builtin_yield_from", {load(it), load(sent)}));
-        StringRef done = assign_temp_id(make_call("getitem", {load(step), const_int(0)}));
+        StringRef done = assign_temp_id(builtin_call("getitem", {load(step), const_int(0)}));
 
         If* finished = make_if(load(done));
         finished->body.push_back(new_object<Break>());
         emit(finished);
 
-        StringRef value = assign_temp_id(make_call("getitem", {load(step), const_int(1)}));
+        StringRef value = assign_temp_id(builtin_call("getitem", {load(step), const_int(1)}));
         Yield*    yield = new_object<Yield>();
         yield->value    = some<ExprNode*>(load(value));
         emit_assign(sent, yield);
     });
     emit(loop);
 
-    return make_call("getitem", {load(step), const_int(1)});
+    return builtin_call("getitem", {load(step), const_int(1)});
 }
 
 // f"{a + b:>{w}}"  =>  LY_0 = a + b; f"{LY_0:>{w}}"
@@ -1390,7 +1396,7 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         Attribute* attr  = cast<Attribute>(target);
         ExprNode*  value = atomize(lowered);
         ExprNode*  obj   = atom(attr->value, depth);
-        emit(make_expr(located(make_call("setattr", {obj, const_str(mangle(attr->attr)), value}), attr)));
+        emit(make_expr(located(builtin_call("setattr", {obj, const_str(mangle(attr->attr)), value}), attr)));
         return;
     }
 
@@ -1399,7 +1405,7 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         Subscript*       sub   = cast<Subscript>(target);
         ExprNode*        value = atomize(lowered);
         Array<ExprNode*> ops   = operands({sub->value, sub->slice}, depth);
-        emit(make_expr(located(make_call("setitem", {ops[0], ops[1], value}), sub)));
+        emit(make_expr(located(builtin_call("setitem", {ops[0], ops[1], value}), sub)));
         return;
     }
 
@@ -1453,7 +1459,7 @@ void ANF::destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth, E
         if (Starred* starred = cast<Starred>(target)) {
             target = starred->value;
         }
-        assign_to(target, make_call("getitem", {load(tuple), const_int(i)}), depth);
+        assign_to(target, builtin_call("getitem", {load(tuple), const_int(i)}), depth);
     }
 }
 
@@ -1550,13 +1556,13 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
         ExprNode*  obj     = atom(attr->value, depth);
         Pin        mark    = pin();
         String     name    = mangle(attr->attr);
-        StringRef  current = assign_temp_id(located(make_call("getattr", {dup(obj), const_str(name)}), attr));
+        StringRef  current = assign_temp_id(located(builtin_call("getattr", {dup(obj), const_str(name)}), attr));
         ExprNode*  value   = atom(n->value, depth);
 
         obj = protect(obj, mark);
 
         emit(augmented(current, value));
-        emit(make_expr(located(make_call("setattr", {dup(obj), const_str(name), load(current)}), attr)));
+        emit(make_expr(located(builtin_call("setattr", {dup(obj), const_str(name), load(current)}), attr)));
         return nullptr;
     }
 
@@ -1574,14 +1580,14 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
         ExprNode* index = ops[1];
         Pin       mark  = pin();
 
-        StringRef current = assign_temp_id(located(make_call("getitem", {dup(obj), dup(index)}), sub));
+        StringRef current = assign_temp_id(located(builtin_call("getitem", {dup(obj), dup(index)}), sub));
         ExprNode* value   = atom(n->value, depth);
 
         obj   = protect(obj, mark);
         index = protect(index, mark);
 
         emit(augmented(current, value));
-        emit(make_expr(located(make_call("setitem", {dup(obj), dup(index), load(current)}), sub)));
+        emit(make_expr(located(builtin_call("setitem", {dup(obj), dup(index), load(current)}), sub)));
         return nullptr;
     }
 
@@ -1634,12 +1640,12 @@ void ANF::delete_target(ExprNode* target, int depth) {
     case NodeKind::Attribute: {
         Attribute* attr = cast<Attribute>(target);
         ExprNode*  obj  = atom(attr->value, depth);
-        emit(make_expr(located(make_call("delattr", {obj, const_str(mangle(attr->attr))}), attr)));
+        emit(make_expr(located(builtin_call("delattr", {obj, const_str(mangle(attr->attr))}), attr)));
         return;
     }
     case NodeKind::Subscript: {
         Subscript* sub = cast<Subscript>(target);
-        emit(make_expr(located(make_call("delitem", operands({sub->value, sub->slice}, depth)), sub)));
+        emit(make_expr(located(builtin_call("delitem", operands({sub->value, sub->slice}, depth)), sub)));
         return;
     }
     case NodeKind::TupleExpr:
@@ -1708,7 +1714,7 @@ StmtRet ANF::assertstmt(Assert_t* n, int depth) {
 
         // python reports the test as the location of the AssertionError
         Raise* raise = located<Raise>(new_object<Raise>(), n->test);
-        raise->exc   = some<ExprNode*>(make_call("AssertionError", args));
+        raise->exc   = some<ExprNode*>(builtin_call("AssertionError", args));
         emit(raise);
     });
 
@@ -2559,9 +2565,9 @@ void ANF::compile_sequence(MatchSequence* pat, ExprNode* subject, Continuation c
                 stop       = assign_temp(sub);
             }
 
-            ExprNode* range = assign_temp(make_call("slice", {const_int(star), stop, const_none()}));
-            ExprNode* part  = assign_temp(make_call("getitem", {dup(subject), range}));
-            emit_assign(starred->name.value(), make_call("list", {part}));
+            ExprNode* range = assign_temp(builtin_call("slice", {const_int(star), stop, const_none()}));
+            ExprNode* part  = assign_temp(builtin_call("getitem", {dup(subject), range}));
+            emit_assign(starred->name.value(), builtin_call("list", {part}));
             return next();
         }
 
@@ -2572,12 +2578,12 @@ void ANF::compile_sequence(MatchSequence* pat, ExprNode* subject, Continuation c
 
         // elements after the star are indexed from the end
         int       index   = (star >= 0 && i > star) ? i - size : i;
-        ExprNode* element = assign_temp(make_call("getitem", {dup(subject), const_int(index)}));
+        ExprNode* element = assign_temp(builtin_call("getitem", {dup(subject), const_int(index)}));
         compile_pattern(item, element, next, depth);
     };
 
     branch(assign_temp(make_call("__builtin_is_sequence", {dup(subject)})), [&]() {
-        length = assign_temp_id(make_call("len", {dup(subject)}));
+        length = assign_temp_id(builtin_call("len", {dup(subject)}));
 
         ExprNode* check = star < 0 ? make_compare(load(length), CmpOperator::Eq, const_int(size))
                                    : make_compare(load(length), CmpOperator::GtE, const_int(size - 1));
@@ -2615,7 +2621,7 @@ void ANF::compile_mapping(MatchMapping* pat, ExprNode* subject, Continuation con
         ExprNode* key = keys[i];
 
         branch(assign_temp(make_compare(dup(key), CmpOperator::In, dup(subject))), [&, i, key]() {
-            ExprNode* value = assign_temp(make_call("getitem", {dup(subject), dup(key)}));
+            ExprNode* value = assign_temp(builtin_call("getitem", {dup(subject), dup(key)}));
             compile_pattern(pat->patterns[i], value, [&, i]() { items(i + 1); }, depth);
         });
     };
@@ -2649,7 +2655,7 @@ void ANF::compile_mapping(MatchMapping* pat, ExprNode* subject, Continuation con
         if (size == 0) {
             return lookups();
         }
-        ExprNode* length = assign_temp(make_call("len", {dup(subject)}));
+        ExprNode* length = assign_temp(builtin_call("len", {dup(subject)}));
         branch(assign_temp(make_compare(length, CmpOperator::GtE, const_int(size))), lookups);
     });
 }
@@ -2704,8 +2710,8 @@ void ANF::compile_class(MatchClass* pat, ExprNode* subject, Continuation const& 
         }
 
         String name = text(pat->kwd_attrs[i]);
-        branch(assign_temp(make_call("hasattr", {dup(subject), const_str(name)})), [&, i, name]() {
-            ExprNode* value = assign_temp(make_call("getattr", {dup(subject), const_str(name)}));
+        branch(assign_temp(builtin_call("hasattr", {dup(subject), const_str(name)})), [&, i, name]() {
+            ExprNode* value = assign_temp(builtin_call("getattr", {dup(subject), const_str(name)}));
             compile_pattern(pat->kwd_patterns[i], value, [&, i]() { keywords(i + 1); }, depth);
         });
     };
@@ -2719,14 +2725,14 @@ void ANF::compile_class(MatchClass* pat, ExprNode* subject, Continuation const& 
             return compile_pattern(pat->patterns[0], subject, [&]() { keywords(0); }, depth);
         }
 
-        ExprNode* attr = assign_temp(make_call("getitem", {load(match_args), const_int(i)}));
-        branch(assign_temp(make_call("hasattr", {dup(subject), attr})), [&, i, attr]() {
-            ExprNode* value = assign_temp(make_call("getattr", {dup(subject), dup(attr)}));
+        ExprNode* attr = assign_temp(builtin_call("getitem", {load(match_args), const_int(i)}));
+        branch(assign_temp(builtin_call("hasattr", {dup(subject), attr})), [&, i, attr]() {
+            ExprNode* value = assign_temp(builtin_call("getattr", {dup(subject), dup(attr)}));
             compile_pattern(pat->patterns[i], value, [&, i]() { positional(i + 1); }, depth);
         });
     };
 
-    branch(assign_temp(make_call("isinstance", {dup(subject), dup(cls)})), [&]() {
+    branch(assign_temp(builtin_call("isinstance", {dup(subject), dup(cls)})), [&]() {
         // raises TypeError when the class accepts less positional sub-patterns
         if (npos > 0 && !self_match) {
             match_args = assign_temp_id(make_call("__builtin_match_args", {dup(cls), const_int(npos)}));

@@ -3012,7 +3012,7 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
     case NodeKind::Slice: {
         lython::Slice* n = cast<lython::Slice>(expr);
         int    w = alloc_reg(4);
-        emit_ABx(OpCode::GETGLOBAL, w, constant_str("slice"));
+        emit_ABx(OpCode::GETGLOBAL, w, constant_str("__builtin_slice"));
         ExprNode* parts[] = {
             n->lower.has_value() ? n->lower.value() : nullptr,
             n->upper.has_value() ? n->upper.value() : nullptr,
@@ -3244,6 +3244,12 @@ bool Compiler::compile_intrinsic(Call* call, int target, bool discard) {
 
     std::string name  = name_id(fname->id);
     std::size_t nargs = call->args.size();
+    // the calls the lowering introduces (a.b, a[i], ...) are always the operation
+    bool internal = name.rfind("__builtin_", 0) == 0;
+    if (internal) {
+        name = name.substr(10);
+    }
+    auto is_intrinsic = [&](std::string const& n) { return internal || this->is_intrinsic(n); };
 
     auto constant_name = [&](ExprNode* expr) -> int {
         Constant* cst = cast<Constant>(expr);
@@ -3316,7 +3322,7 @@ bool Compiler::compile_intrinsic(Call* call, int target, bool discard) {
     }
 
     // zero argument super() inside a method: super(__class__, <first argument>)
-    if (name == "super" && nargs == 0 && is_intrinsic(name) && fs->kind == ScopeKind::Function &&
+    if (name == "super" && nargs == 0 && !internal && is_intrinsic(name) && fs->kind == ScopeKind::Function &&
         fs->proto->nargs > 0) {
         Var cell = resolve("__class__");
         int c    = cell.kind == VarKind::Upval ? cell.index + 1 : 0;

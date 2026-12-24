@@ -14,7 +14,7 @@ LY_2 = f(1)
 
 @LY_1
 def fun(a: List[int], b=LY_2) -> Dict[str, int]:
-    LY_3 = getitem(a, 0)
+    LY_3 = __builtin_getitem(a, 0)
     return LY_3 + b# <<
 
 
@@ -44,7 +44,7 @@ def LY_4(LY_6, LY_7):
         return fun(a)
 
     LY_9 = T, U
-    setattr(LY_5, "__type_params__", LY_9)
+    __builtin_setattr(LY_5, "__type_params__", LY_9)
     return LY_5
 
 

@@ -19,17 +19,17 @@ a -= LY_0# <<
 o.x += f(1)# <<
 
 # >> ANF
-LY_0 = getattr(o, "x")
+LY_0 = __builtin_getattr(o, "x")
 LY_1 = f(1)
 LY_0 += LY_1
-setattr(o, "x", LY_0)# <<
+__builtin_setattr(o, "x", LY_0)# <<
 
 # > subscript
 # >> code
 l[i] *= 2# <<
 
 # >> ANF
-LY_0 = getitem(l, i)
+LY_0 = __builtin_getitem(l, i)
 LY_0 *= 2
-setitem(l, i, LY_0)# <<
+__builtin_setitem(l, i, LY_0)# <<
 

@@ -10,6 +10,8 @@ namespace rvm {
 // immutable data: shared by every VM
 static FrozenModule const frozen_modules[] = {
     {"functools", frozen_functools, false},
+    {"copy", frozen_copy, false},
+    {"operator", frozen_operator, false},
     {"itertools", frozen_itertools, false},
 };
 

@@ -5,6 +5,6 @@ del a, o.x, l[0]# <<
 
 # >> ANF
 del a
-delattr(o, "x")
-delitem(l, 0)# <<
+__builtin_delattr(o, "x")
+__builtin_delitem(l, 0)# <<
 

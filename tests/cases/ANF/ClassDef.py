@@ -13,8 +13,8 @@ class Point(Base):
     x: int
 
     def norm(self):
-        LY_0 = getattr(self, "x")
-        LY_1 = getattr(self, "x")
+        LY_0 = __builtin_getattr(self, "x")
+        LY_1 = __builtin_getattr(self, "x")
         return LY_0 * LY_1# <<
 
 
@@ -62,10 +62,10 @@ def LY_0():
             U = __builtin_typeparam("U")
 
             def get(self, u: U) -> T:
-                return getattr(self, "x")
+                return __builtin_getattr(self, "x")
 
             LY_5 = U,
-            setattr(LY_4, "__type_params__", LY_5)
+            __builtin_setattr(LY_4, "__type_params__", LY_5)
             return LY_4
 
         LY_6 = LY_3()

@@ -276,6 +276,7 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     void       emit_assign(StringRef id, ExprNode* value);
     Assign*    make_assign(StringRef id, ExprNode* value);
     Call*      make_call(String const& function, Array<ExprNode*> const& args);
+    Call*      builtin_call(String const& function, Array<ExprNode*> const& args);
     Expr*      make_expr(ExprNode* value);
     If*        make_if(ExprNode* test);
     UnaryOp*   make_not(ExprNode* operand);

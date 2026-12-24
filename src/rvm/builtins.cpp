@@ -2770,6 +2770,38 @@ METHOD(object_reduce_ex) {
     return reduce_instance(vm, self);
 }
 
+// function.__call__(*args, **kwargs) (and the builtin functions and the methods): self(...)
+METHOD(callable_call) {
+    CallArgs rest = args;
+    if (bound.is_undef()) {
+        if (args.npos == 0) {
+            vm.raise(vm.b.TypeError, "descriptor '__call__' needs an argument");
+        }
+        bound = args[0];
+        rest.pos += 1;
+        rest.npos -= 1;
+    }
+    return vm.call(bound, rest);
+}
+
+// function.__get__(instance, owner=None): the function bound to instance (itself for None)
+METHOD(function_get) {
+    TValue const* rest = nullptr;
+    if (bound.is_undef() ? args.npos == 3 : args.npos == 2) {
+        TValue self = bound.is_undef() ? args[0] : bound;
+        TValue inst = bound.is_undef() ? args[1] : args[0];
+        if (inst.is_none()) {
+            return self;
+        }
+        return vm.bind(self, inst, vm.class_of(inst));
+    }
+    TValue self = receiver(vm, bound, args, "function", "__get__", 1, rest);
+    if (rest[0].is_none()) {
+        return self;
+    }
+    return vm.bind(self, rest[0], vm.class_of(rest[0]));
+}
+
 // object.__subclasshook__(subclass) (a classmethod): NotImplemented, the normal mechanism
 static TValue object_subclasshook(VM& vm, TValue, CallArgs const&) { return vm.not_implemented; }
 
@@ -7958,6 +7990,33 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
     g->table.set(vm.str("UnionType"), obj(vm.b.uniontype));
     g->table.set(vm.str("NoneType"), obj(vm.b.none));
     g->table.set(vm.str("SimpleNamespace"), obj(vm.b.simplenamespace));
+    std::pair<const char*, Class*> const classes[] = {
+        {"FunctionType", vm.b.function},
+        {"LambdaType", vm.b.function},
+        {"BuiltinFunctionType", vm.b.native},
+        {"BuiltinMethodType", vm.b.native},
+        {"MethodType", vm.b.method},
+        {"MethodDescriptorType", vm.b.method_descriptor},
+        {"WrapperDescriptorType", vm.b.wrapper_descriptor},
+        {"MethodWrapperType", vm.b.method_wrapper},
+        {"GeneratorType", vm.b.generator},
+        {"CoroutineType", vm.b.coroutine},
+        {"AsyncGeneratorType", vm.b.async_generator},
+        {"ModuleType", vm.b.module},
+        {"MappingProxyType", vm.b.mappingproxy},
+        {"MemberDescriptorType", vm.b.member_descriptor},
+        {"CodeType", vm.b.code},
+        {"CellType", vm.b.cell},
+        {"TracebackType", vm.b.traceback},
+        {"FrameType", vm.b.frame},
+        {"EllipsisType", vm.b.ellipsis},
+        {"NotImplementedType", vm.b.notimplemented_type},
+    };
+    for (auto const& [name, cls]: classes) {
+        if (cls != nullptr) {
+            g->table.set(vm.str(name), obj(cls));
+        }
+    }
     return obj(mod);
 }
 
@@ -8481,6 +8540,11 @@ void VM::init_builtins() {
     def(b.list, "copy", list_copy);
     def(b.list, "clear", list_clear);
 
+    for (Class* cls: {b.function, b.native, b.method}) {
+        def_raw(cls, "__call__", callable_call);
+        cls->dict.find_str(intern("__call__"))->as<Native>()->keywords = "*";
+    }
+    def_raw(b.function, "__get__", function_get);
     def(b.tuple, "index", tuple_index);
     def(b.tuple, "count", tuple_count);
 
@@ -8863,6 +8927,16 @@ void VM::init_builtins() {
     def(b.property, "getter", property_getter);
     def(b.property, "setter", property_setter);
     def(b.property, "deleter", property_deleter);
+
+    // the builtins the lowering calls (ANF::builtin_call): __builtin_len is len, whatever the
+    // program names len
+    for (const char* name: {"getattr", "setattr", "delattr", "getitem", "setitem", "delitem", "slice", "iter", "aiter", "len",
+                            "list", "set", "hasattr", "isinstance", "AssertionError"}) {
+        TValue* value = builtins->table.find(str(name));
+        if (value != nullptr) {
+            builtins->table.set(str(std::string("__builtin_") + name), *value);
+        }
+    }
 }
 
 }  // namespace rvm

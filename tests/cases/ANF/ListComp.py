@@ -9,14 +9,14 @@ def LY_0(LY_1):
     for i in LY_1:
         LY_3 = i % 2
         if LY_3:
-            LY_4 = getattr(LY_2, "append")
+            LY_4 = __builtin_getattr(LY_2, "append")
             LY_5 = i * 2
             LY_4(LY_5)
     return LY_2
 
 
 LY_6 = range(n)
-LY_7 = iter(LY_6)
+LY_7 = __builtin_iter(LY_6)
 x = LY_0(LY_7)# <<
 
 
@@ -34,24 +34,24 @@ async def f(ys):
         LY_2 = []
         async for x in LY_1:
             if x:
-                LY_3 = getattr(LY_2, "append")
+                LY_3 = __builtin_getattr(LY_2, "append")
                 LY_3(x)
         return LY_2
 
-    LY_4 = aiter(ys)
+    LY_4 = __builtin_aiter(ys)
     LY_5 = LY_0(LY_4)
     a = await LY_5
 
     async def LY_6(LY_7):
         LY_8 = []
         for x in LY_7:
-            LY_9 = getattr(LY_8, "append")
+            LY_9 = __builtin_getattr(LY_8, "append")
             LY_10 = g(x)
             LY_11 = await LY_10
             LY_9(LY_11)
         return LY_8
 
-    LY_12 = iter(ys)
+    LY_12 = __builtin_iter(ys)
     LY_13 = LY_6(LY_12)
     b = await LY_13
 
@@ -59,6 +59,6 @@ async def f(ys):
         async for x in LY_15:
             yield x
 
-    LY_16 = aiter(ys)
+    LY_16 = __builtin_aiter(ys)
     c = LY_14(LY_16)
     return a# <<

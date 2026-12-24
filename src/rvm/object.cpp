@@ -3143,6 +3143,12 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
                 out = m->func;
                 return true;
             }
+            // the methods of the method type (__call__) before the attributes of the function
+            Class* cls = class_of(obj);
+            if (TValue* own = cls->dict.find_str(name); own != nullptr && own->is<Native>()) {
+                out = bind(*own, obj, cls);
+                return true;
+            }
             return try_getattr(m->func, name, out);
         }
 

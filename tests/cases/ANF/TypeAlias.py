@@ -22,7 +22,7 @@ def LY_1():
 
     def LY_0():
         LY_2 = T, T
-        return getitem(tuple, LY_2)
+        return __builtin_getitem(tuple, LY_2)
 
     return __builtin_typealias("Pair", LY_0, T, Ts, P)
 
@@ -47,7 +47,7 @@ def LY_1():
 
     def LY_0():
         LY_4 = K, V
-        return getitem(dict, LY_4)
+        return __builtin_getitem(dict, LY_4)
 
     return __builtin_typealias("Map", LY_0, K, V)
 

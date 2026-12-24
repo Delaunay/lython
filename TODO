@@ -167,19 +167,27 @@ Register VM (src/rvm)
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
       frozenset methods are named `set.` in the errors
       and their reprs (`<method 'copy' of 'set' objects>`)
-* [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (GenericAlias,
-      UnionType, NoneType, SimpleNamespace), a minimal `importlib` (import_module, reload,
-      invalidate_caches), `asyncio` / `_uv` (see asyncio below) and `abc` (python code like _py_abc, without weak references nor the
-      deprecated abstractclassmethod / abstractstaticmethod / abstractproperty); the frozen modules
-      (python code compiled on first import, src/rvm/frozen.cpp): `functools` (no
-      singledispatch on abc virtual subclasses, the lru_cache is not thread safe, partial is a
-      python class), `itertools` (its iterators are python generators: slower than
-      python's, type(chain()) is the generator type); missing stdlib modules: collections, operator, copy, dataclasses,
-      string, random, time, enum, re, json, os, ...; there are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
+* [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
+      the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
+      DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),
+      `asyncio` / `_uv` (see asyncio below) and `abc` (python code like _py_abc, without weak
+      references nor the deprecated abstractclassmethod / abstractstaticmethod / abstractproperty).
+      The frozen modules are python code compiled on first import (src/rvm/frozen.cpp):
+      - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,
+        partial is a python class
+      - `itertools`: its iterators are python generators (slower than python's, type(chain())
+        is the generator type)
+      - `operator`: CPython's pure python module, its functions are python functions
+      - `copy`: an instance without its own __reduce_ex__ / __reduce__ is copied by
+        cls.__new__(cls) and its state, not by the pickle protocol
+      Missing stdlib modules: collections, dataclasses, string, random, time, enum, re, json, os,
+      typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
       m has no attribute x, without the replaced `builtins.__import__`
+* [ ] Builtins: there is no exec / eval / compile (namedtuple and dataclasses can not generate
+      their methods from source like python)
 * [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,
       sys.displayhook / excepthook, sys.float_info / int_info; sys.stdout / sys.stderr only have
       write, flush, fileno, isatty, writable, readable (no buffer, no reconfigure); the site builtins

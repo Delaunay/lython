@@ -1,0 +1,24 @@
+True False True False False True
+True True
+True False False
+{1, 2} frozenset({1}) s 3.5 None
+True True range(0, 3)
+{'k': [1], 'j': (2, [3])} {'k': [1, 9], 'j': (2, [3, 9])}
+True True 2
+True True
+True True
+Point(1, 2, ['a', 'b']) Point(1, 2, ['a', 'b']) Point(1, 2, ['a']) Point True False
+True True False False
+__copy__ called
+__deepcopy__ called dict
+2 1
+__deepcopy__ called dict
+True
+1 rebuilt
+Reduced [1] 2
+MyList [1, [2]] n True [1, [2]] False n
+MyDict {'a': [1]} False
+MyTuple (1, [2]) False
+True True
+True True True
+Error True

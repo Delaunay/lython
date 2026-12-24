@@ -8,5 +8,5 @@ LY_0 = x > 0
 if not LY_0:
     LY_1 = str(x)
     LY_2 = "negative " + LY_1
-    raise AssertionError(LY_2)# <<
+    raise __builtin_AssertionError(LY_2)# <<
 

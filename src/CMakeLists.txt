@@ -151,6 +151,8 @@ SET(ADD_SOURCE
     rvm/asyncio.cpp
     rvm/frozen.cpp
     rvm/frozen_functools.cpp
+    rvm/frozen_copy.cpp
+    rvm/frozen_operator.cpp
     rvm/frozen_itertools.cpp
 
     # vm/garbage_collector.cpp

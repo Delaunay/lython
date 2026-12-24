@@ -1,0 +1,28 @@
+3 2 12 3.5
+3 1 1024 -3 -3
+4 -6 -1 16 8
+8 14 6 True False
+True True True True False True
+True True [1, 2] True
+3 2 7
+20 el
+[9, 3] 3 5 7
+5 2 False
+12
+True 6
+3 4 [1, 1] [1, 2]
+True [1, 2] 8 {1, 2} 0.25
+TypeError: 'int' object can't be concatenated
+ValueError: sequence.index(x): x not in sequence
+2 b operator.itemgetter(1)
+('a', 'c') operator.itemgetter(0, 2) 5
+[('c', 1), ('b', 2), ('a', 3)] [('a', 3), ('b', 2), ('c', 1)]
+['x', 'z']
+outer in ('outer', 'in')
+operator.attrgetter('name') operator.attrgetter('a.b', 'c')
+['x', 'y']
+TypeError: attribute name must be a string
+ABC ['a', 'b'] baa
+operator.methodcaller('split', ',', maxsplit=1) ['a', 'b,c']
+['aa', 'Bb', 'C']
+120 [-1, 2]

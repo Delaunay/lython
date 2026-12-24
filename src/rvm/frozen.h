@@ -19,6 +19,8 @@ FrozenModule const* find_frozen(std::string const& name);
 
 // the sources (frozen_<module>.cpp)
 extern char const* const frozen_functools;
+extern char const* const frozen_copy;
+extern char const* const frozen_operator;
 extern char const* const frozen_itertools;
 
 }  // namespace rvm

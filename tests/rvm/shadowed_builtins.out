@@ -1,0 +1,14 @@
+{'b': 2} 2 user getitem
+el olleh hell
+1 {'x': 1, 'y': 2}
+1 [2, 3] list
+[0, 2, 4] {0, 1} {1: 2}
+6
+[11, 2] 6
+seq 1 [2, 3]
+map 1
+class 6 2
+tuple 2
+builtins AssertionError message
+-1 user iter user getattr False False
+(['a', 'b'], 1, 2, 3, 'y')
