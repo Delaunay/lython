@@ -487,6 +487,64 @@ static Cx c_powi(VM& vm, Cx x, long n) {
     return c_quot(vm, Cx{1, 0}, c_powu(x, -n));
 }
 
+// float ** float like CPython's float_pow: the special values, a negative base with a
+// fractional exponent gives a complex, an overflow raises OverflowError(34, ...) (ERANGE)
+static TValue float_pow(VM& vm, double iv, double iw) {
+    auto odd_integer = [](double y) { return std::fmod(std::fabs(y), 2.0) == 1.0; };
+    if (iw == 0) {
+        return TValue::number(1.0);
+    }
+    if (std::isnan(iv)) {
+        return TValue::number(iv);
+    }
+    if (std::isnan(iw)) {
+        return TValue::number(iv == 1.0 ? 1.0 : iw);
+    }
+    if (std::isinf(iw)) {
+        iv = std::fabs(iv);
+        if (iv == 1.0) {
+            return TValue::number(1.0);
+        }
+        return TValue::number((iw > 0) == (iv > 1) ? std::fabs(iw) : 0.0);
+    }
+    if (std::isinf(iv)) {
+        bool odd = odd_integer(iw);
+        if (iw > 0) {
+            return TValue::number(odd ? iv : std::fabs(iv));
+        }
+        return TValue::number(odd ? std::copysign(0.0, iv) : 0.0);
+    }
+    if (iv == 0.0) {
+        if (iw < 0) {
+            vm.raise(vm.b.ZeroDivisionError, "0.0 cannot be raised to a negative power");
+        }
+        return TValue::number(odd_integer(iw) ? iv : 0.0);
+    }
+    bool negate = false;
+    if (iv < 0.0) {
+        if (iw != std::floor(iw)) {
+            // (-8) ** (1/3) is complex
+            Cx r = c_pow(vm, Cx{iv, 0}, Cx{iw, 0});
+            if (std::isinf(r.re) || std::isinf(r.im)) {
+                vm.raise(vm.b.OverflowError, "complex exponentiation");
+            }
+            return vm.new_complex(r.re, r.im);
+        }
+        iv     = -iv;
+        negate = odd_integer(iw);
+    }
+    if (iv == 1.0) {
+        return TValue::number(negate ? -1.0 : 1.0);
+    }
+    double ix = std::pow(iv, iw);
+    if (std::isinf(ix)) {
+        // PyErr_SetFromErrno(OverflowError): the args are (errno, strerror(errno))
+        vm.raise_value(vm.call(TValue::object(vm.b.OverflowError),
+                               {TValue::integer(34), vm.str("Numerical result out of range")}));
+    }
+    return TValue::number(negate ? -ix : ix);
+}
+
 static TValue complex_arith(VM& vm, OpCode op, Cx a, Cx b) {
     Cx r;
     switch (op) {
@@ -502,6 +560,9 @@ static TValue complex_arith(VM& vm, OpCode op, Cx a, Cx b) {
             r = c_powi(vm, a, long(b.re));
         } else {
             r = c_pow(vm, a, b);
+        }
+        if (std::isinf(r.re) || std::isinf(r.im)) {
+            vm.raise(vm.b.OverflowError, "complex exponentiation");
         }
         break;
     default: return TValue::undef();
@@ -601,7 +662,7 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
             if (x.is_zero()) {
                 vm.raise(vm.b.ZeroDivisionError, "0.0 cannot be raised to a negative power");
             }
-            return TValue::number(std::pow(long_to_double(vm, x), y.to_double()));
+            return float_pow(vm, long_to_double(vm, x), y.to_double());
         }
         if (!y.fits_int64()) {
             // only 0, 1 and -1 can be raised to a huge power
@@ -1730,7 +1791,7 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
             if (x == 0) {
                 vm.raise(vm.b.ZeroDivisionError, "0.0 cannot be raised to a negative power");
             }
-            return TValue::number(std::pow(double(x), double(y)));
+            return float_pow(vm, double(x), double(y));
         }
         int64_t result = 1;
         int64_t base   = x;
@@ -1790,11 +1851,7 @@ static TValue float_arith(VM& vm, OpCode op, double x, double y) {
             vm.raise(vm.b.ZeroDivisionError, "float modulo");
         }
         return TValue::number(float_mod(x, y));
-    case OpCode::POW:
-        if (x == 0 && y < 0) {
-            vm.raise(vm.b.ZeroDivisionError, "0.0 cannot be raised to a negative power");
-        }
-        return TValue::number(std::pow(x, y));
+    case OpCode::POW: return float_pow(vm, x, y);
     default: break;
     }
     return TValue::undef();

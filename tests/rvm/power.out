@@ -1,0 +1,77 @@
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+OverflowError (34, 'Numerical result out of range') (34, 'Numerical result out of range')
+100000000.0
+ipow (34, 'Numerical result out of range')
+0.0
+-0.0
+0.0
+ZeroDivisionError 0.0 cannot be raised to a negative power ('0.0 cannot be raised to a negative power',)
+ZeroDivisionError 0.0 cannot be raised to a negative power ('0.0 cannot be raised to a negative power',)
+ZeroDivisionError 0.0 cannot be raised to a negative power ('0.0 cannot be raised to a negative power',)
+ZeroDivisionError 0.0 cannot be raised to a negative power ('0.0 cannot be raised to a negative power',)
+ZeroDivisionError 0.0 cannot be raised to a negative power ('0.0 cannot be raised to a negative power',)
+-0.0
+1.0
+0.5
+-0.125
+9.999999999999999e-31
+OverflowError int too large to convert to float ('int too large to convert to float',)
+(1.0000000000000002+1.7320508075688772j)
+(1.7319121124709868e-16+2.8284271247461903j)
+(6.123233995736766e-17+1j)
+(8.659560562354934e-17+1.4142135623730951j)
+(-1.8369701987210295e+284-9.999999999999999e+299j)
+-8.0
+inf
+-inf
+inf
+-0.0
+inf
+inf
+0.0
+0.0
+1.0
+1.0
+1.0
+nan
+nan
+OverflowError complex exponentiation ('complex exponentiation',)
+OverflowError complex exponentiation ('complex exponentiation',)
+OverflowError complex exponentiation ('complex exponentiation',)
+(nan+nanj)
+ZeroDivisionError 0.0 to a negative or complex power ('0.0 to a negative or complex power',)
+2j
+OverflowError math range error ('math range error',)
+OverflowError math range error ('math range error',)
+ValueError math domain error ('math domain error',)
+ValueError math domain error ('math domain error',)
+-8.0
+0.0
+-inf
+inf
+inf
+1.0
+1.0
+1.0
+1.4142135623730951
+3
+-2
+2
+5
+-2
+2
+ValueError base is not invertible for the given modulus ('base is not invertible for the given modulus',)
+0
+1
+145069005
+1
+ValueError pow() 3rd argument cannot be 0 ('pow() 3rd argument cannot be 0',)
+TypeError pow() 3rd argument not allowed unless all arguments are integers ('pow() 3rd argument not allowed unless all arguments are integers',)
+TypeError pow() 3rd argument not allowed unless all arguments are integers ('pow() 3rd argument not allowed unless all arguments are integers',)
+8.0

@@ -1913,49 +1913,52 @@ static TValue fn_divmod(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_pow(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "pow");
     a.count(2, 3);
-    if (a.size() == 3 && !a[2].is_none() && (a[0].is<Long>() || a[1].is<Long>() || a[2].is<Long>())) {
+    if (a.size() == 3 && !a[2].is_none()) {
         for (int i = 0; i < 3; i++) {
             if (!a[i].is_integral() && !a[i].is<Long>()) {
                 vm.raise(vm.b.TypeError, "pow() 3rd argument not allowed unless all arguments are integers");
             }
         }
-        auto big = [](TValue v) { return v.is<Long>() ? v.as<Long>()->value : lython::BigInt(v.as_int()); };
-        lython::BigInt base = big(a[0]), exp = big(a[1]), mod = big(a[2]), q, r;
+        using lython::BigInt;
+        auto   big  = [](TValue v) { return v.is<Long>() ? v.as<Long>()->value : BigInt(v.as_int()); };
+        BigInt base = big(a[0]), exp = big(a[1]), mod = big(a[2]), q, r;
         if (mod.is_zero()) {
             vm.raise(vm.b.ValueError, "pow() 3rd argument cannot be 0");
         }
+        // the result has the sign of the modulus (floor division), like CPython
+        bool   negative_mod = mod.negative();
+        BigInt m            = mod.abs();
+        BigInt::divmod(base, m, q, base);
         if (exp.negative()) {
-            vm.raise(vm.b.ValueError, "base is not invertible for the given modulus");
+            // the inverse of base modulo m (extended Euclid), then the positive power
+            BigInt old_r = base, cur_r = m, old_s(1), cur_s(0);
+            while (!cur_r.is_zero()) {
+                BigInt::divmod(old_r, cur_r, q, r);
+                old_r = cur_r;
+                cur_r = r;
+                BigInt s = old_s - q * cur_s;
+                old_s    = cur_s;
+                cur_s    = s;
+            }
+            if (old_r != BigInt(1) && m != BigInt(1)) {
+                vm.raise(vm.b.ValueError, "base is not invertible for the given modulus");
+            }
+            BigInt::divmod(old_s, m, q, base);
+            exp = -exp;
         }
-        lython::BigInt result(1);
-        lython::BigInt::divmod(base, mod, q, base);
+        BigInt result(1);
         while (!exp.is_zero()) {
-            if (!(exp & lython::BigInt(1)).is_zero()) {
-                lython::BigInt::divmod(result * base, mod, q, result);
+            if (!(exp & BigInt(1)).is_zero()) {
+                BigInt::divmod(result * base, m, q, result);
             }
             exp = exp.shr(1);
-            lython::BigInt::divmod(base * base, mod, q, base);
+            BigInt::divmod(base * base, m, q, base);
         }
-        lython::BigInt::divmod(result, mod, q, result);
+        BigInt::divmod(result, m, q, result);
+        if (negative_mod && !result.is_zero()) {
+            result = result - m;
+        }
         return vm.make_int(result);
-    }
-    if (a.size() == 3 && !a[2].is_none()) {
-        int64_t base = int_arg(vm, a[0], "pow");
-        int64_t exp  = int_arg(vm, a[1], "pow");
-        int64_t mod  = int_arg(vm, a[2], "pow");
-        if (mod == 0) {
-            vm.raise(vm.b.ValueError, "pow() 3rd argument cannot be 0");
-        }
-        __int128 result = 1;
-        __int128 b      = ((base % mod) + mod) % mod;
-        while (exp > 0) {
-            if (exp & 1) {
-                result = (result * b) % mod;
-            }
-            b = (b * b) % mod;
-            exp >>= 1;
-        }
-        return TValue::integer(int64_t(result));
     }
     return vm.binop(OpCode::POW, a[0], a[1]);
 }
@@ -4444,7 +4447,46 @@ static TValue math_log(VM& vm, TValue, CallArgs const& args) {
 static TValue math_pow(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "pow");
     a.count(2, 2);
-    return TValue::number(std::pow(float_arg(vm, a[0], "pow"), float_arg(vm, a[1], "pow")));
+    double x = float_arg(vm, a[0], "pow");
+    double y = float_arg(vm, a[1], "pow");
+    // CPython's math_pow: the special values, then libm with the errors of its result
+    auto odd = [](double v) { return std::isfinite(v) && std::fmod(std::fabs(v), 2.0) == 1.0; };
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        if (std::isnan(x)) {
+            return TValue::number(y == 0.0 ? 1.0 : x);
+        }
+        if (std::isnan(y)) {
+            return TValue::number(x == 1.0 ? 1.0 : y);
+        }
+        if (std::isinf(x)) {
+            if (y > 0.) {
+                return TValue::number(odd(y) ? x : std::fabs(x));
+            }
+            if (y == 0.) {
+                return TValue::number(1.0);
+            }
+            return TValue::number(odd(y) ? std::copysign(0., x) : 0.);
+        }
+        // y is infinite
+        if (std::fabs(x) == 1.0) {
+            return TValue::number(1.0);
+        }
+        if (y > 0. && std::fabs(x) > 1.0) {
+            return TValue::number(y);
+        }
+        if (y < 0. && std::fabs(x) < 1.0) {
+            return TValue::number(-y);
+        }
+        return TValue::number(0.0);
+    }
+    double r = std::pow(x, y);
+    if (std::isnan(r) || (std::isinf(r) && x == 0.)) {
+        vm.raise(vm.b.ValueError, "math domain error");  // (-8) ** (1/3), 0 ** -1
+    }
+    if (std::isinf(r)) {
+        vm.raise(vm.b.OverflowError, "math range error");
+    }
+    return TValue::number(r);
 }
 
 static TValue math_atan2(VM& vm, TValue, CallArgs const& args) {

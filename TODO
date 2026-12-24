@@ -129,8 +129,9 @@ Register VM (src/rvm)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
-* [ ] float ** overflows to inf: `2.0 ** 10000`, `10.0 ** 400`, `math.pow(2.0, 10000)` print inf
-      (python raises OverflowError: (34, 'Numerical result out of range') / math range error)
+* [ ] math: exp overflows to inf (`math.exp(1000)`: python raises OverflowError: math range
+      error), `math.acos(2)` is nan (ValueError: math domain error), `math.hypot(1e308, 1e308)`
+      is inf; no cosh / sinh / ldexp / fsum / expm1
 * [ ] GC while native code is on the stack: only the GC safe natives (GCSafe, call_rooted,
       DunderGC in vm.h) collect in their callbacks: sorted / list.sort (keys and user __lt__),
       min / max, sum / any / all, the list / tuple / set / frozenset / dict constructors, str.join,
