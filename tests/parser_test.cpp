@@ -594,6 +594,26 @@ TEST_CASE("Parser_ImportFrom") {
     REQUIRE(!parser.has_errors());
 }
 
+// Comments inside brackets are allowed (python), they are not kept
+TEST_CASE("Parser_Comment_In_Brackets") {
+    auto check = [](String const& code, String const& expected) {
+        INFO(code);
+        REQUIRE(strip(parse_it(code)) == expected);
+    };
+    check("print(1 # c\n)", "print(1)");
+    check("[1, # a\n 2]", "[1, 2]");
+    check("x = {  # a\n    # b\n    1: 2,  # c\n    3: 4,\n}", "x = {1: 2, 3: 4}");
+    check("x = {1,  # a\n     2}", "x = {1, 2}");
+    check("x = (  # a\n    1,\n)", "x = 1,");
+    check("f(a,  # a\n  b=1,  # b\n  *c,  # c\n  **d)", "f(a, *c, b=1, **d)");
+    check("x[  # a\n    1:  # b\n    2]", "x[1:2]");
+    check("from m import (  # a\n    b,  # b\n    # c\n    d,\n)", "from m import b, d");
+    check("[i  # a\n for i in y  # b\n if i]", "[i for i in y if i]");
+    check("def f(a,  # a\n      b=2,  # b\n      ):  # c\n    pass",
+          "def f(a, b=2):  # c\n    pass");
+    check("class C(  # a\n    B,\n):\n    pass", "class C(B):\n    pass");
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

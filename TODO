@@ -4,7 +4,8 @@ Lexer / Parser
 * [ ] Keyword tokens have no text size, their begin_col is their end: the `^` of an error
       on a keyword is after it (`if x:\npass` underlines after `pass`, python is under `p`)
       and the col_offset of the statements starting with a keyword is off
-* [ ] A comment inside brackets is a syntax error: `print(1 # c\n)`, `[1, # a\n 2]`
+* [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
+      them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
       is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,

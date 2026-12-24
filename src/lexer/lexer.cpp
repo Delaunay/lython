@@ -768,6 +768,12 @@ Token const& Lexer::next_token() {
             return _token;
         }
 
+        // inside ( [ { the comment is dropped like the newline after it, the parser only
+        // keeps the comments between statements: `f(1,  # c\n 2)`
+        if (_nesting > 0) {
+            return next_token();
+        }
+
         return make_token(tok_comment, comment);
     }
 

@@ -464,3 +464,27 @@ TEST_CASE("Lexer_Unlex_Comments") {
     check("x = 1  # c\n");
     check("# c\nx = 1\n");
 }
+
+// Inside brackets a comment is dropped like the newline after it (python)
+TEST_CASE("Lexer_Comment_In_Brackets") {
+    auto types = [](String code) {
+        Array<int> out;
+        for (Token const& tok: tokens_of(code)) {
+            out.push_back(tok.type());
+        }
+        return out;
+    };
+    REQUIRE(types("print(1 # c\n)\n") == types("print(1)\n"));
+    REQUIRE(types("[1, # a\n 2]\n") == types("[1, 2]\n"));
+    REQUIRE(types("{  # a\n    # b\n    1: 2,  # c\n}\n") == types("{1: 2,}\n"));
+    REQUIRE(types("def f(a,  # a\n      b):  # c\n    pass\n") ==
+            types("def f(a, b):  # c\n    pass\n"));
+    REQUIRE(types("x[  # a\n0]\n") == types("x[0]\n"));
+    REQUIRE(types("from m import (  # a\n    b,  # b\n)\n") == types("from m import (b,)\n"));
+    // after the closing bracket the comment is kept
+    REQUIRE(types("x = (1  # a\n)  # b\n") ==
+            Array<int>{tok_identifier, tok_assign, '(', tok_int, ')', tok_comment, tok_newline,
+                       tok_eof});
+    // a `#` in a string is not a comment
+    REQUIRE(types("f('#',  # a\n  2)\n") == types("f('#', 2)\n"));
+}
