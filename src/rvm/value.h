@@ -8,6 +8,8 @@
 // to a garbage collected object.
 //
 
+#include "buffer/bytearray.h"
+#include "buffer/memoryview.h"
 #include "utilities/bigint.h"
 
 #include <cstdint>
@@ -141,6 +143,8 @@ enum class ObjType : uint8_t
     BoxedFloat,
     Traceback,
     Member,
+    ByteArray,
+    MemoryView,
 };
 
 struct GCObject {
@@ -155,6 +159,12 @@ struct GCObject {
 
     GCObject(ObjType k): kind(k) {}
     virtual ~GCObject() = default;
+
+    // the buffer protocol (buffer/buffer.h): the exporter of the memory of the object (bytearray,
+    // a native array, a region shared with another VM...), null when it has none. memoryview(x)
+    // and the functions taking bytes-like objects accept the objects that have one (bytes and
+    // memoryview are handled by the VM)
+    virtual buffer::Exporter* buffer_exporter() { return nullptr; }
 };
 
 #define RVM_OBJECT(Name)                                         \
@@ -705,6 +715,27 @@ struct Bytes: public GCObject {
     RVM_OBJECT(Bytes)
 
     std::string data;
+};
+
+// mutable byte string, a thin wrapper of buffer::ByteArray (the export counts of the memoryviews
+// are in it)
+struct ByteArray: public GCObject {
+    RVM_OBJECT(ByteArray)
+
+    buffer::ByteArray data;
+
+    buffer::Exporter* buffer_exporter() override { return &data; }
+};
+
+// a view of the memory of a bytes-like object: buffer::MemoryView and the object it views (`obj`,
+// keeps the exporter alive; None for the memory of the host, kept alive by the view's keepalive).
+// The export of the view is released by release(), or by the collector when the view is
+// unreachable (see VM::collect and VM::release_unreachable_views)
+struct MemoryView: public GCObject {
+    RVM_OBJECT(MemoryView)
+
+    buffer::MemoryView view;
+    TValue             obj = TValue::none();
 };
 
 // arbitrary precision int, its class is `int`

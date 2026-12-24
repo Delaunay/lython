@@ -1,6 +1,6 @@
 //
 // _collections_abc: python code compiled when the module is first imported
-// (frozen.h), CPython's Lib/_collections_abc.py without bytearray / memoryview, ByteString is
+// (frozen.h), CPython's Lib/_collections_abc.py, ByteString is
 // not deprecated (no warnings module)
 //
 
@@ -77,6 +77,7 @@ __name__ = "collections.abc"
 # and they may have their own implementation specific types that
 # are not included on this list.
 bytes_iterator = type(iter(b''))
+bytearray_iterator = type(iter(bytearray()))
 #callable_iterator = ???
 dict_keyiterator = type(iter({}.keys()))
 dict_valueiterator = type(iter({}.values()))
@@ -325,6 +326,7 @@ class Iterator(Iterable):
 
 
 Iterator.register(bytes_iterator)
+Iterator.register(bytearray_iterator)
 #Iterator.register(callable_iterator)
 Iterator.register(dict_keyiterator)
 Iterator.register(dict_valueiterator)
@@ -1080,6 +1082,7 @@ class Sequence(Reversible, Collection):
 Sequence.register(tuple)
 Sequence.register(str)
 Sequence.register(range)
+Sequence.register(memoryview)
 
 class ByteString(Sequence):
     """This unifies bytes and bytearray.
@@ -1090,6 +1093,7 @@ class ByteString(Sequence):
     __slots__ = ()
 
 ByteString.register(bytes)
+ByteString.register(bytearray)
 
 
 class MutableSequence(Sequence):
@@ -1159,6 +1163,7 @@ class MutableSequence(Sequence):
 
 
 MutableSequence.register(list)
+MutableSequence.register(bytearray)
 )PY";
 
 }  // namespace rvm

@@ -361,12 +361,13 @@ struct Sha512 {
     }
 };
 
-// _random.sha512(data): the 64 bytes digest of a bytes object
+// _random.sha512(data): the 64 bytes digest of a bytes-like object
 TValue random_sha512(VM& vm, TValue, CallArgs const& args) {
-    if (args.npos != 1 || !args[0].is<Bytes>()) {
-        vm.raise(vm.b.TypeError, "sha512() takes a bytes object");
+    buffer::MemoryView view;
+    if (args.npos != 1 || !vm.get_buffer(args[0], view)) {
+        vm.raise(vm.b.TypeError, "sha512() takes a bytes-like object");
     }
-    return vm.new_bytes(Sha512::digest(args[0].as<Bytes>()->data));
+    return vm.new_bytes(Sha512::digest(view.tobytes()));
 }
 
 }  // namespace

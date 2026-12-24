@@ -150,7 +150,18 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
 
 Register VM (src/rvm)
 ---------------------
-* [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs
+* [ ] bytes: only utf-8, ascii and latin-1 codecs; bytes has no __bytes__ / __getnewargs__;
+      bytearray.__alloc__ is an estimate (the capacity of the storage + 1)
+* [ ] memoryview (src/rvm/bytes.cpp on src/buffer): only the native single character formats
+      (B b c h H i I l L q Q n N f d ?, no 'e' / 'P', no struct strings with byte orders or
+      counts), no suboffsets; tobytes('F' / 'A') returns the C order; slicing more than the
+      first dimension is NotImplementedError (like python); no PEP 688 (`__buffer__` /
+      `__release_buffer__`: a user class can not export a buffer, inspect.BufferFlags missing)
+* [ ] A dropped memoryview (`del m`) keeps its export until the next collection (python frees it
+      at once): a bytearray resize refused with BufferError marks the reachable objects and
+      releases the views nobody references (VM::release_unreachable_views) before retrying. A
+      dead view still in a register of a live frame (a temporary of the module code) keeps
+      the export; a view held only by a C++ local of a native would be released (none does)
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
 * [ ] Missing dunder methods on builtin values: the builtin types inherit object's __eq__ /
@@ -179,7 +190,10 @@ Register VM (src/rvm)
 * [ ] Threads: VMs (and the lexer / parser / lowering / compiler) run concurrently on different
       threads (tests/rvm_threads_test.cpp, clean under ThreadSanitizer) but there is no API to
       run a VM on a thread nor to pass values between VMs / loops (channels, shared buffers +
-      atomics)
+      atomics). The building blocks of the shared buffers exist (src/buffer: an external
+      buffer::ByteArray over a region kept alive by a shared owner, VM::new_bytearray /
+      new_memoryview of host memory, atomic export counts) but there are no atomic operations
+      on the items of a view (load / store / compare_exchange) nor a python API to share one
 * [ ] Process wide state left (thread safe, but shared): the StringDatabase interning every
       StringRef of the AST (a mutex taken by each StringRef copy / destruction: contention when
       compiling on many threads, it never shrinks), the TypeRegistry (allocation statistics are
@@ -227,14 +241,14 @@ Register VM (src/rvm)
         slower than python's C deque), defaultdict and OrderedDict (a dict subclass: move_to_end
         to the front is O(n), no OrderedDict views); namedtuple's __new__ takes *args / **kwargs
         (no exec: its signature is not (cls, x, y))
-      - `collections.abc` / `_collections_abc`: CPython's module, without bytearray / memoryview
+      - `collections.abc` / `_collections_abc`: CPython's module
       - `heapq`, `bisect`, `keyword`: CPython's pure python modules
       - `dataclasses`: no exec, the generated methods are closures over the fields (__init__ takes
         *args / **kwargs, inspect.signature can not see the fields); ClassVar fields are only
         recognized by their annotation (`ClassVar[...]` strings, typing.ClassVar), there is no
         typing module
       - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,
-        the same sequences as python for the same seeds), no bytearray seeds
+        the same sequences as python for the same seeds)
       - `string`: CPython's module without re: Template only knows its default placeholders
         ($$, $identifier, ${identifier} with the class delimiter; a custom pattern, idpattern or
         flags is ignored)

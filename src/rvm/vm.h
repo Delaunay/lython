@@ -199,6 +199,10 @@ struct Names {
     X(simplenamespace)      \
     X(complex)              \
     X(bytes)                \
+    X(bytearray)            \
+    X(bytearray_iterator)   \
+    X(memoryview)           \
+    X(memory_iterator)      \
     X(ellipsis)             \
     X(notimplemented_type)
 
@@ -232,7 +236,8 @@ struct Names {
     X(BaseExceptionGroup)   \
     X(ExceptionGroup)       \
     X(OSError)              \
-    X(PermissionError)
+    X(PermissionError)      \
+    X(BufferError)
 
 struct Builtins {
 #define X(name) Class* name = nullptr;
@@ -373,7 +378,7 @@ struct VM {
     // the builtin types whose values can carry a user subclass (class S(str))
     bool is_subclassable(Class* c) const {
         return c == b.list || c == b.dict || c == b.set || c == b.tuple || c == b.integer || c == b.str ||
-               c == b.bytes || c == b.floating || c == b.complex || c == b.frozenset;
+               c == b.bytes || c == b.floating || c == b.complex || c == b.frozenset || c == b.bytearray;
     }
     // an exception instance has its args, like BaseException.__new__
     TValue   new_instance(Class* cls, CallArgs const& args);
@@ -386,6 +391,18 @@ struct VM {
     // position of the int `item` in r: 1 found (index set), 0 not in r, -1 not an int
     int      range_find(Range* r, TValue item, lython::BigInt& index);
     TValue   new_bytes(std::string data);
+    // Buffers (bytes.cpp): a bytearray of the buffer::ByteArray (an external one views memory of
+    // the host), a memoryview of a view of `obj` (None: memory of the host kept alive by the
+    // view's keepalive)
+    TValue   new_bytearray(buffer::ByteArray data);
+    TValue   new_memoryview(buffer::MemoryView view, TValue obj = TValue::none());
+    // the buffer of a bytes-like object (bytes, bytearray, memoryview, an object with a
+    // buffer_exporter): false when it has none
+    bool     get_buffer(TValue v, buffer::MemoryView& out);
+    // a bytearray can not be resized while views of it are held: the memoryviews nothing
+    // references anymore (python frees them, a collection has not run yet) release their
+    // export. Marks the reachable objects without sweeping
+    void     release_unreachable_views(GCObject* exporter);
     // int from an arbitrary precision value (TValue::integer when it fits in int64)
     TValue   make_int(lython::BigInt const& value);
     // an object the VM keeps for its whole life (rooted by `permanent`, see collect())
@@ -694,6 +711,9 @@ struct VM {
     void traverse(GCObject* obj, std::vector<GCObject*>& gray);
 
     void init_builtins();  // builtins.cpp
+    void init_bytes();     // bytes.cpp: the methods of bytes, bytearray and memoryview
+    // the roots and the objects they reach are marked (collect, release_unreachable_views)
+    void mark_reachable();
 };
 
 // VM being executed by the current thread, used by the hash table key functions

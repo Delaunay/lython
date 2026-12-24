@@ -1,0 +1,60 @@
+bytearray(b'') bytearray(b'\x00\x00\x00') bytearray(b'\x01\x02') bytearray(b'abc')
+bytearray(b'ab') bytearray(b'cd') bytearray(b'ef') bytearray(b'AB')
+bytearray(b'h\xc3\xa9') bytearray(b'kw') bytearray(b'x')
+str TypeError string argument without an encoding
+encoding TypeError encoding without a string argument
+negative ValueError negative count
+float TypeError cannot convert 'float' object to bytearray
+bad item ValueError byte must be in range(0, 256)
+str item TypeError 'str' object cannot be interpreted as an integer
+6 97 102 bytearray(b'bc') bytearray(b'fedcba') bytearray(b'ace') [97, 98, 99, 100, 101, 102]
+index error IndexError bytearray index out of range
+index type TypeError bytearray indices must be integers or slices, not str
+bytearray(b'AbcdeF')
+set range ValueError byte must be in range(0, 256)
+set bytes TypeError 'bytes' object cannot be interpreted as an integer
+set index error IndexError bytearray index out of range
+bytearray(b'AXYZWdeF')
+bytearray(b'A4Y3W2e1')
+extended size ValueError attempt to assign bytes of size 5 to extended slice of size 4
+bytearray(b'AABY3W2e1')
+bytearray(b'zzAABY3W2e1')
+bytearray(b'QQAABY3W2e1')
+assign int TypeError can assign only bytes, buffers, or iterables of ints in range(0, 256)
+assign str TypeError can assign only bytes, buffers, or iterables of ints in range(0, 256)
+bytearray(b'QQQAABY3W2e1')
+bytearray(b'QAYWe')
+bytearray(b'QAY')
+del index IndexError bytearray index out of range
+bytearray(b'_abcdefghi!j$')
+append range ValueError byte must be in range(0, 256)
+append bytes TypeError 'bytes' object cannot be interpreted as an integer
+extend int TypeError can't extend bytearray with int
+extend str TypeError 'str' object cannot be interpreted as an integer
+36 95 33 bytearray(b'abcdefghij')
+pop range IndexError pop index out of range
+pop empty IndexError pop from empty bytearray
+remove missing ValueError value not found in bytearray
+bytearray(b'abcdfghij')
+bytearray(b'jihgfdcba')
+bytearray(b'jihgfdcba') bytearray(b'') True
+bytearray(b'jihgfdcbajihgfdcba')
+bytearray(b'abcde') True
+bytearray(b'abcdeabcde') True
+bytearray(b'') True
+iadd str TypeError can't concat str to bytearray
+BufferError Existing exports of data: object cannot be re-sized
+bytearray(b'abab') bytearray(b'xxx') bytearray(b'ab') b'ab'
+bytes bytearray
+bytearray(b"a\'b") bytearray(b'a"b') bytearray(b'a\'"b') bytearray(b'x\x00')
+hash TypeError unhashable type: 'bytearray'
+None False True
+True 0
+bytearray_iterator 2 97 [98]
+bytearray(b'abcd')
+[97, 98, 99] 99 1
+Buf(b'\x01\x02\x03') 6 True Buf 3 bytearray(b'\x01\x02')
+Named(b'nnn') bytearray(b'a') Buf(b'bc')
+True True
+True False True
+True

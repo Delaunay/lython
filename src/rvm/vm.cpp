@@ -105,6 +105,12 @@ VM::~VM() {
         delete frame;
     }
 
+    // the objects are deleted in any order: the memoryviews forget the exporters of the VM
+    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+        if (obj->kind == ObjType::MemoryView && static_cast<MemoryView*>(obj)->obj.is_obj()) {
+            static_cast<MemoryView*>(obj)->view.detach();
+        }
+    }
     GCObject* obj = gc_objects;
     while (obj != nullptr) {
         GCObject* next = obj->gcnext;
@@ -902,7 +908,7 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
                 // receives the arguments (the mutable containers start empty, like list.__new__)
                 TValue* init      = lookup(cls, names.__init__);
                 bool    user_init = init != nullptr && init->is<Closure>();
-                bool    mutable_  = c == b.list || c == b.dict || c == b.set;
+                bool    mutable_  = c == b.list || c == b.dict || c == b.set || c == b.bytearray;
                 TValue* new_      = lookup(cls, names.__new__);
                 TValue  value;
                 if (is_user_new(new_)) {
@@ -3226,6 +3232,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
     case ObjType::Range:
     case ObjType::Complex:
     case ObjType::Bytes:
+    case ObjType::ByteArray:
     case ObjType::Long:
     case ObjType::BoxedFloat:
     case ObjType::Ellipsis: break;
@@ -3241,6 +3248,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         break;
     case ObjType::Dict: mark_table(static_cast<Dict*>(obj)->table, gray); break;
     case ObjType::DictView: mark_object(static_cast<DictView*>(obj)->dict, gray); break;
+    case ObjType::MemoryView: mark_value(static_cast<MemoryView*>(obj)->obj, gray); break;
     case ObjType::MappingProxy:
         mark_object(static_cast<MappingProxy*>(obj)->cls, gray);
         mark_object(static_cast<MappingProxy*>(obj)->dict, gray);
@@ -3376,7 +3384,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
     }
 }
 
-void VM::collect() {
+void VM::mark_reachable() {
     std::vector<GCObject*> gray;
 
     // Roots
@@ -3418,6 +3426,25 @@ void VM::collect() {
         gray.pop_back();
         traverse(obj, gray);
     }
+}
+
+void VM::release_unreachable_views(GCObject* exporter) {
+    mark_reachable();
+    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+        if (!obj->marked && obj->kind == ObjType::MemoryView) {
+            MemoryView* mv = static_cast<MemoryView*>(obj);
+            if (mv->obj.is_obj() && mv->obj.o == exporter && !mv->view.released()) {
+                mv->view.release();
+            }
+        }
+    }
+    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+        obj->marked = false;
+    }
+}
+
+void VM::collect() {
+    mark_reachable();
 
     // Unreachable generators: close the upvalues still referenced by live closures
     for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
@@ -3442,6 +3469,17 @@ void VM::collect() {
             it = strings.erase(it);
         } else {
             ++it;
+        }
+    }
+
+    // Unreachable memoryviews of unreachable objects: the exporter is freed with them (in any
+    // order), forget it; the views of a live object release their export when they are deleted
+    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+        if (!obj->marked && obj->kind == ObjType::MemoryView) {
+            MemoryView* mv = static_cast<MemoryView*>(obj);
+            if (mv->obj.is_obj() && !mv->obj.o->marked) {
+                mv->view.detach();
+            }
         }
     }
 

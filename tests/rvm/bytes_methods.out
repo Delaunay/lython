@@ -1,0 +1,211 @@
+== bytes
+find 3 int
+find start 17 int
+find end -1 int
+find int 4 int
+find empty -1 int
+rfind 17 int
+index 7 int
+index missing ValueError subsection not found
+rindex missing ValueError subsection not found
+count 5 int
+count empty 20 int
+count range 2 int
+count bad ValueError byte must be in range(0, 256)
+count str TypeError argument should be integer or bytes-like object, not 'str'
+startswith True bool
+startswith tuple True bool
+startswith start True bool
+endswith True bool
+endswith end True bool
+startswith str TypeError startswith first arg must be bytes or a tuple of bytes, not str
+split [b'a', b'b', b'c'] list
+split max [b'a', b'b c '] list
+split sep [b'a', b'b', b'', b'c'] list
+split kw [b'a', b'b', b',c'] list
+split empty ValueError empty separator
+rsplit [b'a,b', b'c'] list
+rsplit ws [b'  a b', b'c'] list
+splitlines [b'a', b'b', b'c', b'd'] list
+splitlines keep [b'a\n', b'b\r\n'] list
+partition (b'a', b'=', b'b=c') tuple
+partition missing (b'abc', b'', b'') tuple
+rpartition (b'a=b', b'=', b'c') tuple
+rpartition missing (b'', b'', b'abc') tuple
+join b'a-b-c' bytes
+join bad TypeError sequence item 1: expected a bytes-like object, str found
+join gen b'abc' bytes
+replace b'bcbcbc' bytes
+replace count b'bba' bytes
+replace empty b'-a-b-c-' bytes
+strip b'ab' bytes
+strip chars b'ab' bytes
+lstrip b'abxx' bytes
+rstrip b'xxab' bytes
+strip str TypeError a bytes-like object is required, not 'str'
+removeprefix b'c' bytes
+removesuffix b'a' bytes
+upper b'ABC\xe9' bytes
+lower b'abc' bytes
+swapcase b'AbC' bytes
+capitalize b'Hello world' bytes
+title b'Hello World 2X' bytes
+isalnum [False, True, True, True, True, False, False, False]
+isalpha [False, True, True, False, False, False, False, False]
+isascii [True, True, True, True, True, True, True, False]
+isdigit [False, False, False, False, True, False, False, False]
+islower [False, True, False, True, False, False, False, False]
+isupper [False, False, True, False, False, False, False, False]
+isspace [False, False, False, False, False, True, False, False]
+istitle [False, False, False, False, False, False, True, False]
+center b'***ab**' bytes
+center odd b' abc  ' bytes
+ljust b'ab...' bytes
+rjust b'   ab' bytes
+center bad fill TypeError center() argument 2 must be a byte string of length 1, not bytes
+center str fill TypeError center() argument 2 must be a byte string of length 1, not str
+zfill b'-005' bytes
+zfill plus b'+12' bytes
+expandtabs b'a   bc  d\n    e' bytes
+expandtabs default b'a       b' bytes
+maketrans ('bytes', 256, b'xy') tuple
+translate b'xycxy' bytes
+translate delete b'aca' bytes
+translate bad ValueError translation table must be 256 characters long
+hex '01ab' str
+hex sep '6162-636465-666768' str
+hex sep left '616263 646566 6768' str
+hex bad sep ValueError sep must be length 1.
+fromhex b'abc' bytes
+fromhex bad ValueError non-hexadecimal number found in fromhex() arg at position 1
+decode 'hé' str
+decode latin 'hé' str
+decode error UnicodeDecodeError 'ascii' codec can't decode byte 0xe9 in position 1: ordinal not in range(128)
+decode replace 'h�' str
+mod b'x-3' bytes
+mod b b'z' bytes
+mul b'ababab' bytes
+rmul b'abab' bytes
+add bytes b'ab' bytes
+add bytearray b'ab' bytes
+add memoryview b'ab' bytes
+add str TypeError can't concat str to bytes
+in int True bool
+in bytes True bool
+in bytearray True bool
+in memoryview True bool
+in bad ValueError byte must be in range(0, 256)
+in str TypeError a bytes-like object is required, not 'str'
+unbound b'AB' bytes
+unbound wrong TypeError descriptor 'upper' for 'bytes' objects doesn't apply to a 'str' object
+== bytearray
+find 3 int
+find start 17 int
+find end -1 int
+find int 4 int
+find empty -1 int
+rfind 17 int
+index 7 int
+index missing ValueError subsection not found
+rindex missing ValueError subsection not found
+count 5 int
+count empty 20 int
+count range 2 int
+count bad ValueError byte must be in range(0, 256)
+count str TypeError argument should be integer or bytes-like object, not 'str'
+startswith True bool
+startswith tuple True bool
+startswith start True bool
+endswith True bool
+endswith end True bool
+startswith str TypeError startswith first arg must be bytes or a tuple of bytes, not str
+split [bytearray(b'a'), bytearray(b'b'), bytearray(b'c')] list
+split max [bytearray(b'a'), bytearray(b'b c ')] list
+split sep [bytearray(b'a'), bytearray(b'b'), bytearray(b''), bytearray(b'c')] list
+split kw [bytearray(b'a'), bytearray(b'b'), bytearray(b',c')] list
+split empty ValueError empty separator
+rsplit [bytearray(b'a,b'), bytearray(b'c')] list
+rsplit ws [bytearray(b'  a b'), bytearray(b'c')] list
+splitlines [bytearray(b'a'), bytearray(b'b'), bytearray(b'c'), bytearray(b'd')] list
+splitlines keep [bytearray(b'a\n'), bytearray(b'b\r\n')] list
+partition (bytearray(b'a'), bytearray(b'='), bytearray(b'b=c')) tuple
+partition missing (bytearray(b'abc'), bytearray(b''), bytearray(b'')) tuple
+rpartition (bytearray(b'a=b'), bytearray(b'='), bytearray(b'c')) tuple
+rpartition missing (bytearray(b''), bytearray(b''), bytearray(b'abc')) tuple
+join bytearray(b'a-b-c') bytearray
+join bad TypeError sequence item 1: expected a bytes-like object, str found
+join gen bytearray(b'abc') bytearray
+replace bytearray(b'bcbcbc') bytearray
+replace count bytearray(b'bba') bytearray
+replace empty bytearray(b'-a-b-c-') bytearray
+strip bytearray(b'ab') bytearray
+strip chars bytearray(b'ab') bytearray
+lstrip bytearray(b'abxx') bytearray
+rstrip bytearray(b'xxab') bytearray
+strip str TypeError a bytes-like object is required, not 'str'
+removeprefix bytearray(b'c') bytearray
+removesuffix bytearray(b'a') bytearray
+upper bytearray(b'ABC\xe9') bytearray
+lower bytearray(b'abc') bytearray
+swapcase bytearray(b'AbC') bytearray
+capitalize bytearray(b'Hello world') bytearray
+title bytearray(b'Hello World 2X') bytearray
+isalnum [False, True, True, True, True, False, False, False]
+isalpha [False, True, True, False, False, False, False, False]
+isascii [True, True, True, True, True, True, True, False]
+isdigit [False, False, False, False, True, False, False, False]
+islower [False, True, False, True, False, False, False, False]
+isupper [False, False, True, False, False, False, False, False]
+isspace [False, False, False, False, False, True, False, False]
+istitle [False, False, False, False, False, False, True, False]
+center bytearray(b'***ab**') bytearray
+center odd bytearray(b' abc  ') bytearray
+ljust bytearray(b'ab...') bytearray
+rjust bytearray(b'   ab') bytearray
+center bad fill TypeError center() argument 2 must be a byte string of length 1, not bytes
+center str fill TypeError center() argument 2 must be a byte string of length 1, not str
+zfill bytearray(b'-005') bytearray
+zfill plus bytearray(b'+12') bytearray
+expandtabs bytearray(b'a   bc  d\n    e') bytearray
+expandtabs default bytearray(b'a       b') bytearray
+maketrans ('bytes', 256, b'xy') tuple
+translate bytearray(b'xycxy') bytearray
+translate delete bytearray(b'aca') bytearray
+translate bad ValueError translation table must be 256 characters long
+hex '01ab' str
+hex sep '6162-636465-666768' str
+hex sep left '616263 646566 6768' str
+hex bad sep ValueError sep must be length 1.
+fromhex bytearray(b'abc') bytearray
+fromhex bad ValueError non-hexadecimal number found in fromhex() arg at position 1
+decode 'hé' str
+decode latin 'hé' str
+decode error UnicodeDecodeError 'ascii' codec can't decode byte 0xe9 in position 1: ordinal not in range(128)
+decode replace 'h�' str
+mod bytearray(b'x-3') bytearray
+mod b bytearray(b'z') bytearray
+mul bytearray(b'ababab') bytearray
+rmul bytearray(b'abab') bytearray
+add bytes bytearray(b'ab') bytearray
+add bytearray bytearray(b'ab') bytearray
+add memoryview bytearray(b'ab') bytearray
+add str TypeError can't concat str to bytearray
+in int True bool
+in bytes True bool
+in bytearray True bool
+in memoryview True bool
+in bad ValueError byte must be in range(0, 256)
+in str TypeError a bytes-like object is required, not 'str'
+unbound bytearray(b'AB') bytearray
+unbound wrong TypeError descriptor 'upper' for 'bytearray' objects doesn't apply to a 'str' object
+True
+b'ab' b'cd' b'\x01\x02' b'\x00\x00\x00'
+b'h\xc3\xa9' b'x'
+string argument without an encoding
+cannot convert 'float' object to bytes
+b'from __bytes__'
+1 -1
+abc xyz
+True True True
+True False True
+'<' not supported between instances of 'bytes' and 'memoryview'

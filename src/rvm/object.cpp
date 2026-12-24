@@ -4,6 +4,7 @@
 
 #include "rvm/object.h"
 #include "rvm/vm.h"
+#include "buffer/bytes_ops.h"
 
 #include <algorithm>
 #include <charconv>
@@ -185,36 +186,7 @@ std::string string_repr(std::string_view s) {
     return out;
 }
 
-std::string bytes_repr(std::string_view s) {
-    bool has_single = s.find('\'') != std::string_view::npos;
-    bool has_double = s.find('"') != std::string_view::npos;
-    char quote      = (has_single && !has_double) ? '"' : '\'';
-
-    std::string out = "b";
-    out += quote;
-    for (char c: s) {
-        unsigned char u = (unsigned char)(c);
-        switch (c) {
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        case '\\': out += "\\\\"; break;
-        default:
-            if (c == quote) {
-                out += '\\';
-                out += c;
-            } else if (u < 0x20 || u >= 0x7F) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "\\x%02x", u);
-                out += buf;
-            } else {
-                out += c;
-            }
-        }
-    }
-    out += quote;
-    return out;
-}
+std::string bytes_repr(std::string_view s) { return buffer::ops::repr(s); }
 
 // component of a complex repr: repr of the float without the `.0` suffix
 static std::string complex_part(double d) {
@@ -300,6 +272,8 @@ Class* VM::class_of(TValue v) {
     case ObjType::Super: return b.super;
     case ObjType::Complex: return b.complex;
     case ObjType::Bytes: return b.bytes;
+    case ObjType::ByteArray: return b.bytearray;
+    case ObjType::MemoryView: return b.memoryview;
     case ObjType::Long: return b.integer;
     case ObjType::BoxedFloat: return b.floating;
     case ObjType::Ellipsis: return b.ellipsis;
@@ -326,6 +300,12 @@ Class* VM::iterator_class(Iterator* it) {
         }
         if (src.is<Bytes>()) {
             return b.bytes_iterator;
+        }
+        if (src.is<ByteArray>()) {
+            return b.bytearray_iterator;
+        }
+        if (src.is<MemoryView>()) {
+            return b.memory_iterator;
         }
         return b.iterator;  // the sequence protocol of an instance (__getitem__)
     case IterKind::Range: return b.range_iterator;
@@ -929,6 +909,8 @@ bool VM::truthy(TValue v) {
     case ObjType::MappingProxy: return v.as<MappingProxy>()->table().size() > 0;
     case ObjType::Complex: return v.as<Complex>()->real != 0 || v.as<Complex>()->imag != 0;
     case ObjType::Bytes: return !v.as<Bytes>()->data.empty();
+    case ObjType::ByteArray: return !v.as<ByteArray>()->data.empty();
+    case ObjType::MemoryView: return buffer_len(*this, v) > 0;
     case ObjType::Instance: {
         TValue method;
         if (special(v, names.__bool__, method)) {
@@ -1191,6 +1173,10 @@ std::string VM::repr(TValue v) {
     case ObjType::Super: return "<super: <class '" + v.as<Super>()->start->name + "'>>";
     case ObjType::Complex: return complex_repr(v.as<Complex>()->real, v.as<Complex>()->imag);
     case ObjType::Bytes: return bytes_repr(v.as<Bytes>()->data);
+    case ObjType::ByteArray: return bytearray_repr(*this, v);
+    case ObjType::MemoryView:
+        return std::string(v.as<MemoryView>()->view.released() ? "<released memory at " : "<memory at ") +
+               address(v.o) + ">";
     case ObjType::Long: return v.as<Long>()->value.to_string();
     case ObjType::BoxedFloat: return float_repr(v.as<BoxedFloat>()->value);
     case ObjType::Ellipsis: return "Ellipsis";
@@ -1429,6 +1415,8 @@ uint64_t VM::hash(TValue v) {
     }
     case ObjType::Long: return v.as<Long>()->value.hash();
     case ObjType::Bytes: return std::hash<std::string>()(v.as<Bytes>()->data);
+    case ObjType::ByteArray: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
+    case ObjType::MemoryView: return memoryview_hash(*this, v);
     case ObjType::Complex: {
         Complex* c = v.as<Complex>();
         uint64_t h = uint64_t(hash_double(c->real)) + 1000003 * uint64_t(hash_double(c->imag));
@@ -1546,6 +1534,13 @@ bool VM::builtin_equal(TValue a, TValue b_) {
         };
         Pin pin(*this, {as_dict(a), as_dict(b_)});
         return pin[0].is<Dict>() && pin[1].is<Dict>() && equal(pin[0], pin[1]);
+    }
+
+    if (a.is<ByteArray>() || b_.is<ByteArray>() || a.is<MemoryView>() || b_.is<MemoryView>()) {
+        int r = bytes_compare(*this, OpCode::EQ, a, b_);
+        if (r >= 0) {
+            return r == 1;
+        }
     }
 
     if (a.o->kind != b_.o->kind) {
@@ -1849,6 +1844,12 @@ TValue VM::builtin_compare(OpCode op, TValue a, TValue b_) {
     if (a.is<Bytes>() && b_.is<Bytes>()) {
         return TValue::boolean(ordered(op, a.as<Bytes>()->data, b_.as<Bytes>()->data));
     }
+    if (a.is<ByteArray>() || b_.is<ByteArray>()) {
+        int r = bytes_compare(*this, op, a, b_);
+        if (r >= 0) {
+            return TValue::boolean(r == 1);
+        }
+    }
     if (a.is<List>() && b_.is<List>()) {
         return TValue::boolean(sequence_compare(*this, op, a.as<List>()->items, b_.as<List>()->items));
     }
@@ -1887,8 +1888,12 @@ bool VM::contains(TValue container, TValue item) {
             }
             return container.as<String>()->data.find(item.as<String>()->data) != std::string::npos;
         }
+        case ObjType::ByteArray: return bytes_contains(*this, container, item);
         case ObjType::Bytes: {
             std::string const& data = container.as<Bytes>()->data;
+            if (item.is<Bytes>() || item.is<ByteArray>() || item.is<MemoryView>()) {
+                return bytes_contains(*this, container, item);
+            }
             if (item.is<Bytes>()) {
                 return data.find(item.as<Bytes>()->data) != std::string::npos;
             }
@@ -2183,10 +2188,9 @@ static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int6
     return out;
 }
 
-std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);
 
 static bool is_repeatable(TValue const& v) {
-    return v.is<String>() || v.is<List>() || v.is<Tuple>() || v.is<Bytes>();
+    return v.is<String>() || v.is<List>() || v.is<Tuple>() || v.is<Bytes>() || v.is<ByteArray>();
 }
 
 // the count of sequence * count (python's PyNumber_AsSsize_t on the __index__ result)
@@ -2356,20 +2360,11 @@ TValue VM::builtin_binop(OpCode op, TValue a, TValue b_, bool inplace) {
             }
             break;
         }
-        case ObjType::Bytes: {
-            std::string const& s = a.as<Bytes>()->data;
-            if (op == OpCode::ADD && b_.is<Bytes>()) {
-                return new_bytes(s + b_.as<Bytes>()->data);
-            }
-            if (op == OpCode::MOD) {
-                return new_bytes(bytes_percent_format(*this, s, b_));
-            }
-            if (op == OpCode::MUL && b_.is_integral()) {
-                std::string out = repeat(*this, s, b_.as_int());
-                return new_bytes(std::move(out));
-            }
-            if (op == OpCode::ADD && !b_.is<Instance>()) {
-                raise(b.TypeError, "can't concat " + type_name(b_) + " to bytes");
+        case ObjType::Bytes:
+        case ObjType::ByteArray: {
+            TValue r = bytes_binop(*this, op, a, b_);
+            if (!r.is_undef()) {
+                return r;
             }
             break;
         }
@@ -2530,6 +2525,12 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
             int64_t n           = repeat_count(*this, b_);
             a.as<List>()->items = repeat(*this, a.as<List>()->items, n);
             return a;
+        }
+    }
+    if (a.is<ByteArray>()) {
+        TValue r = bytearray_inplace(*this, op, a, b_);
+        if (!r.is_undef()) {
+            return r;
         }
     }
     if (a.is<Set>() && b_.is<Set>() && !a.as<Set>()->frozen) {
@@ -4057,6 +4058,8 @@ TValue VM::getitem(TValue obj, TValue key) {
             }
             return str(utf8_chars(s->data)[std::size_t(i)]);
         }
+        case ObjType::ByteArray:
+        case ObjType::MemoryView: return buffer_getitem(*this, obj, key);
         case ObjType::Bytes: {
             std::string const& data = obj.as<Bytes>()->data;
             if (key.is<Slice>()) {
@@ -4174,6 +4177,8 @@ void VM::setitem(TValue obj, TValue key, TValue value) {
             return;
         }
         case ObjType::Dict: obj.as<Dict>()->table.set(key, value); return;
+        case ObjType::ByteArray:
+        case ObjType::MemoryView: buffer_setitem(*this, obj, key, value); return;
         case ObjType::Instance: {
             TValue method;
             if (special(obj, names.__setitem__, method)) {
@@ -4210,6 +4215,8 @@ void VM::delitem(TValue obj, TValue key) {
             items.erase(items.begin() + i);
             return;
         }
+        case ObjType::ByteArray:
+        case ObjType::MemoryView: buffer_delitem(*this, obj, key); return;
         case ObjType::Dict:
             if (!obj.as<Dict>()->table.erase(key)) {
                 TValue exc = make_exception(b.KeyError, "");
@@ -4240,6 +4247,8 @@ int64_t VM::len(TValue v) {
         switch (v.o->kind) {
         case ObjType::String: return v.as<String>()->length;
         case ObjType::Bytes: return int64_t(v.as<Bytes>()->data.size());
+        case ObjType::ByteArray:
+        case ObjType::MemoryView: return buffer_len(*this, v);
         case ObjType::List: return int64_t(v.as<List>()->items.size());
         case ObjType::Tuple: return int64_t(v.as<Tuple>()->items.size());
         case ObjType::Dict: return int64_t(v.as<Dict>()->table.size());
@@ -4280,9 +4289,23 @@ TValue VM::iter(TValue v) {
     }
     if (v.is_obj()) {
         switch (v.o->kind) {
+        case ObjType::MemoryView: {
+            buffer::MemoryView const& view = v.as<MemoryView>()->view;
+            if (view.released()) {
+                raise(b.ValueError, "operation forbidden on released memoryview object");
+            }
+            if (view.ndim() == 0) {
+                raise(b.TypeError, "invalid indexing of 0-dim memory");
+            }
+            if (view.ndim() > 1) {
+                raise(b.NotImplementedError, "multi-dimensional sub-views are not implemented");
+            }
+            [[fallthrough]];
+        }
         case ObjType::List:
         case ObjType::Tuple:
         case ObjType::Bytes:
+        case ObjType::ByteArray:
         case ObjType::String: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Seq;
@@ -4390,6 +4413,9 @@ bool VM::next(TValue itv, TValue& out) {
                 }
                 out = TValue::integer((unsigned char)(data[std::size_t(it->index++)]));
                 return true;
+            }
+            if (src.is<ByteArray>() || src.is<MemoryView>()) {
+                return buffer_next(*this, it, out);
             }
             if (src.is<String>()) {
                 // index is a byte offset

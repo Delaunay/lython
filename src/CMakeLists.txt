@@ -171,6 +171,7 @@ SET(ADD_SOURCE
     rvm/frozen_copy.cpp
     rvm/frozen_operator.cpp
     rvm/frozen_itertools.cpp
+    rvm/bytes.cpp
 
     # vm/garbage_collector.cpp
     utilities/allocator.cpp

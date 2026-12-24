@@ -730,6 +730,53 @@ TEST_CASE("RVM_host_api") {
     REQUIRE(vm.call(add, {rvm::TValue::integer(5), rvm::TValue::integer(5)}).as_int() == 10);
 }
 
+// Memory of the host seen by a script: an external bytearray and a memoryview of a region the
+// host owns (the shared buffers of VMs on different threads will be such regions)
+TEST_CASE("RVM_host_buffers") {
+    outlog().disable_all();
+    std::vector<uint8_t> region(8, 0);
+    auto                 owner = std::make_shared<int>(0);
+    {
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out = &out;
+        vm.set_gc_stress(1);
+
+        rvm::RunResult r = vm.run_source("def fill(buf, value):\n"
+                                         "    for i in range(len(buf)):\n"
+                                         "        buf[i] = value\n"
+                                         "    return bytes(buf[:2])\n"
+                                         "def grow(buf):\n"
+                                         "    try:\n"
+                                         "        buf.append(1)\n"
+                                         "    except BufferError as e:\n"
+                                         "        return str(e)\n");
+        REQUIRE(r.ok);
+        rvm::Module* main = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>();
+        rvm::TValue  fill = *main->globals->table.find(vm.str("fill"));
+        rvm::TValue  grow = *main->globals->table.find(vm.str("grow"));
+
+        // a bytearray over the region: writes reach the host memory, it can not grow
+        rvm::TValue ba = vm.new_bytearray(buffer::ByteArray::external(region.data(), 4, false, owner));
+        vm.pins.push_back(ba);
+        rvm::TValue head = vm.call(fill, {ba, rvm::TValue::integer(7)});
+        REQUIRE(head.as<rvm::Bytes>()->data == std::string("\x07\x07"));
+        REQUIRE(region[0] == 7);
+        REQUIRE(region[4] == 0);
+        REQUIRE(vm.call(grow, {ba}).as<rvm::String>()->data == "external buffer: object cannot be re-sized");
+
+        // a memoryview of the second half (no exporter: the keepalive owns the memory)
+        rvm::TValue mv = vm.new_memoryview(buffer::MemoryView::of_memory(region.data() + 4, 4, false, owner));
+        vm.pins.push_back(mv);
+        vm.call(fill, {mv, rvm::TValue::integer(9)});
+        REQUIRE(region[7] == 9);
+        REQUIRE(owner.use_count() >= 3);  // the bytearray, the view (and its slices)
+        vm.pins.clear();
+        vm.collect();
+    }
+    REQUIRE(owner.use_count() == 1);  // the VM released the memory of the host
+}
+
 TEST_CASE("RVM_disassemble") {
     outlog().disable_all();
     rvm::VM     vm;

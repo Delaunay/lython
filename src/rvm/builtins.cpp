@@ -957,7 +957,6 @@ static TValue ctor_float(VM& vm, TValue cls, CallArgs const& args) {
     return TValue::number(float_arg(vm, v, "float"));
 }
 
-static std::string encode_text(VM& vm, std::string const& text, std::string encoding);
 
 // complex("1+2j"), returns false if the text is not a complex number
 static bool parse_complex(std::string text, double& real, double& imag) {
@@ -1074,48 +1073,6 @@ static TValue ctor_complex(VM& vm, TValue cls, CallArgs const& args) {
     return vm.new_complex(rr, ir);
 }
 
-static TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
-    Fn a(vm, args, "bytes");
-    a.count(0, 3);
-    TValue source = a.arg(0, "source", TValue::undef());
-    TValue enc    = a.arg(1, "encoding", TValue::undef());
-    if (source.is_undef()) {
-        return vm.new_bytes("");
-    }
-    if (source.is<String>()) {
-        if (enc.is_undef()) {
-            vm.raise(vm.b.TypeError, "string argument without an encoding");
-        }
-        return vm.new_bytes(encode_text(vm, source.as<String>()->data, str_arg(vm, enc, "bytes")->data));
-    }
-    if (!enc.is_undef()) {
-        vm.raise(vm.b.TypeError, "encoding without a string argument");
-    }
-    if (source.is<Bytes>()) {
-        return source;
-    }
-    if (source.is_integral() || source.is<Long>()) {
-        int64_t n = int_arg(vm, source, "bytes");
-        if (n < 0) {
-            vm.raise(vm.b.ValueError, "negative count");
-        }
-        return vm.new_bytes(std::string(std::size_t(n), '\0'));
-    }
-    std::string out;
-    for (TValue const& item: vm.to_vector(source)) {
-        if (!item.is_integral() && !item.is<Long>()) {
-            vm.raise(vm.b.TypeError, "'" + vm.type_name(item) + "' object cannot be interpreted as an integer");
-        }
-        if (item.is<Long>() || item.as_int() < 0 || item.as_int() > 255) {
-            vm.raise(vm.b.ValueError, "bytes must be in range(0, 256)");
-        }
-        out += char(item.as_int());
-    }
-    return vm.new_bytes(std::move(out));
-}
-
-static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding);
-static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors);
 
 // str(object='', encoding='utf-8', errors='strict'): the encoding or errors decode a bytes object
 static TValue ctor_str(VM& vm, TValue cls, CallArgs const& args) {
@@ -1155,10 +1112,11 @@ static TValue ctor_str(VM& vm, TValue cls, CallArgs const& args) {
     if (value.is<String>()) {
         vm.raise(vm.b.TypeError, "decoding str is not supported");
     }
-    if (!value.is<Bytes>()) {
+    buffer::MemoryView view;
+    if (!vm.get_buffer(value, view)) {
         vm.raise(vm.b.TypeError, "decoding to str: need a bytes-like object, " + vm.type_name(value) + " found");
     }
-    return vm.str(decode_bytes(vm, value.as<Bytes>()->data, enc, err));
+    return vm.str(decode_bytes(vm, view.tobytes(), enc, err));
 }
 
 static TValue ctor_bool(VM& vm, TValue cls, CallArgs const& args) {
@@ -2981,7 +2939,7 @@ METHOD(builtin_new) {
         return vm.new_instance(cls, rest);
     }
     // list.__new__ ignores its arguments, list.__init__ fills the list
-    if (base == vm.b.list || base == vm.b.dict || base == vm.b.set) {
+    if (base == vm.b.list || base == vm.b.dict || base == vm.b.set || base == vm.b.bytearray) {
         return vm.new_builtin_subclass(base, cls, CallArgs());
     }
     if (cls == base) {
@@ -4193,7 +4151,6 @@ METHOD(str_zfill) {
     return vm.str(sign + std::string(std::size_t(width) - s.size() - sign.size(), '0') + s);
 }
 
-static std::string encode_text(VM& vm, std::string const& text, std::string encoding);
 
 // bytes % args: formatted like str % args on the latin-1 text, %s / %b take bytes, %(key)
 // looks up the bytes key
@@ -4209,15 +4166,26 @@ std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
     };
     hooks.convert = [&](TValue value, char type) -> TValue {
         if (type == 's') {  // %s and %b insert the bytes as they are
-            if (!value.is<Bytes>()) {
+            buffer::MemoryView view;
+            if (!vm.get_buffer(value, view)) {
+                TValue method;
+                if (vm.special(value, vm.intern("__bytes__"), method)) {
+                    value = vm.call(method, {});
+                    vm.get_buffer(value, view);
+                }
+            }
+            if (view.released()) {
                 vm.raise(vm.b.TypeError, "%b requires a bytes-like object, or an object that implements "
                                          "__bytes__, not '" + vm.type_name(value) + "'");
             }
-            return vm.str(decode_bytes(vm, value.as<Bytes>()->data, "latin-1"));
+            return vm.str(decode_bytes(vm, view.tobytes(), "latin-1"));
         }
         if (type == 'c') {  // an int in range(256) or a single byte
             if (value.is<Bytes>() && value.as<Bytes>()->data.size() == 1) {
                 return vm.str(decode_bytes(vm, value.as<Bytes>()->data, "latin-1"));
+            }
+            if (value.is<ByteArray>() && value.as<ByteArray>()->data.size() == 1) {
+                return vm.str(decode_bytes(vm, value.as<ByteArray>()->data.str(), "latin-1"));
             }
             if (!value.is_integral() && !value.is<Long>()) {
                 vm.raise(vm.b.TypeError, "%c requires an integer in range(256) or a single byte");
@@ -4259,40 +4227,8 @@ std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
     return encode_text(vm, percent_format(vm, text, args, &hooks), "latin-1");
 }
 
-static TValue bytes_fromhex(VM& vm, TValue bound, CallArgs const& args) {
-    Fn a(vm, args, "fromhex");
-    a.count(1, 1);
-    if (!a[0].is<String>()) {
-        vm.raise(vm.b.TypeError, "fromhex() argument must be str, not " + vm.type_name(a[0]));
-    }
-    std::string const& text = a[0].as<String>()->data;
-    std::string        out;
-    auto               digit = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    for (std::size_t i = 0; i < text.size();) {
-        if (std::isspace((unsigned char)text[i])) {
-            i += 1;
-            continue;
-        }
-        int hi = digit(text[i]);
-        int lo = i + 1 < text.size() ? digit(text[i + 1]) : -1;
-        if (hi < 0 || lo < 0) {
-            std::size_t pos = hi < 0 ? i : i + 1;
-            vm.raise(vm.b.ValueError,
-                     "non-hexadecimal number found in fromhex() arg at position " + std::to_string(pos));
-        }
-        out += char(hi * 16 + lo);
-        i += 2;
-    }
-    return vm.new_bytes(std::move(out));
-}
-
 // utf-8 text to bytes in the given encoding
-static std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
+std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
     std::replace(encoding.begin(), encoding.end(), '_', '-');
     if (encoding == "utf-8" || encoding == "utf8") {
@@ -4320,7 +4256,7 @@ static std::string encode_text(VM& vm, std::string const& text, std::string enco
 }
 
 // bytes -> utf-8 text; errors is the python error handler (strict, ignore, replace, backslashreplace)
-static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors) {
+std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
     std::replace(encoding.begin(), encoding.end(), '_', '-');
     if (encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
@@ -4402,7 +4338,7 @@ static std::string decode_bytes(VM& vm, std::string const& data, std::string enc
     return out;
 }
 
-static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding) {
+std::string decode_bytes(VM& vm, std::string const& data, std::string encoding) {
     return decode_bytes(vm, data, std::move(encoding), "strict");
 }
 
@@ -4411,201 +4347,6 @@ METHOD(str_encode) {
     p.count(0, 2);
     TValue enc = p.arg(0, "encoding", vm.str("utf-8"));
     return vm.new_bytes(encode_text(vm, str_arg(vm, p.self, "encode")->data, str_arg(vm, enc, "encode")->data));
-}
-
-// bytes
-static std::string const& bytes_arg(VM& vm, TValue v, const char* what) {
-    if (!v.is<Bytes>()) {
-        vm.raise(vm.b.TypeError, std::string(what) + "() argument must be bytes, not " + vm.type_name(v));
-    }
-    return v.as<Bytes>()->data;
-}
-
-// bytes or an int in range(256) (find, count)
-static std::string bytes_sub(VM& vm, TValue v, const char* what) {
-    if (v.is_integral()) {
-        if (v.as_int() < 0 || v.as_int() > 255) {
-            vm.raise(vm.b.ValueError, "byte must be in range(0, 256)");
-        }
-        return std::string(1, char(v.as_int()));
-    }
-    if (!v.is<Bytes>()) {
-        vm.raise(vm.b.TypeError, std::string("argument should be integer or bytes-like object, not '") +
-                                     vm.type_name(v) + "'");
-    }
-    return v.as<Bytes>()->data;
-}
-
-METHOD(bytes_decode) {
-    Params p(vm, bound, args, "decode");
-    p.count(0, 2);
-    TValue enc    = vm.plain(p.arg(0, "encoding", vm.str("utf-8")));
-    TValue errors = vm.plain(p.arg(1, "errors", vm.str("strict")));
-    for (auto [value, name]: {std::pair{enc, "encoding"}, std::pair{errors, "errors"}}) {
-        if (!value.is<String>()) {
-            vm.raise(vm.b.TypeError,
-                     std::string("decode() argument '") + name + "' must be str, not " + vm.type_name(value));
-        }
-    }
-    return vm.str(decode_bytes(vm, bytes_arg(vm, p.self, "decode"), enc.as<String>()->data,
-                               errors.as<String>()->data));
-}
-
-METHOD(bytes_hex) {
-    Params             p(vm, bound, args, "hex");
-    std::string const& data = bytes_arg(vm, p.self, "hex");
-    static const char* hex  = "0123456789abcdef";
-    std::string        out;
-    for (char c: data) {
-        out += hex[(unsigned char)(c) >> 4];
-        out += hex[(unsigned char)(c) & 0xF];
-    }
-    return vm.str(out);
-}
-
-static TValue bytes_affix(VM& vm, TValue bound, CallArgs const& args, bool prefix, const char* name) {
-    Params             p(vm, bound, args, name);
-    std::string const& s = bytes_arg(vm, p.self, name);
-    p.count(1, 1);
-    std::vector<TValue> options;
-    if (p[0].is<Tuple>()) {
-        options = p[0].as<Tuple>()->items;
-    } else {
-        options.push_back(p[0]);
-    }
-    for (TValue const& opt: options) {
-        std::string const& a = bytes_arg(vm, opt, name);
-        if (a.size() <= s.size() && s.compare(prefix ? 0 : s.size() - a.size(), a.size(), a) == 0) {
-            return TValue::boolean(true);
-        }
-    }
-    return TValue::boolean(false);
-}
-
-METHOD(bytes_startswith) { return bytes_affix(vm, bound, args, true, "startswith"); }
-METHOD(bytes_endswith) { return bytes_affix(vm, bound, args, false, "endswith"); }
-
-METHOD(bytes_find) {
-    Params      p(vm, bound, args, "find");
-    p.count(1, 1);
-    std::size_t pos = bytes_arg(vm, p.self, "find").find(bytes_sub(vm, p[0], "find"));
-    return TValue::integer(pos == std::string::npos ? -1 : int64_t(pos));
-}
-
-METHOD(bytes_count) {
-    Params             p(vm, bound, args, "count");
-    p.count(1, 1);
-    std::string const& s   = bytes_arg(vm, p.self, "count");
-    std::string        sub = bytes_sub(vm, p[0], "count");
-    if (sub.empty()) {
-        return TValue::integer(int64_t(s.size()) + 1);
-    }
-    int64_t     n   = 0;
-    std::size_t pos = 0;
-    while ((pos = s.find(sub, pos)) != std::string::npos) {
-        n++;
-        pos += sub.size();
-    }
-    return TValue::integer(n);
-}
-
-METHOD(bytes_join) {
-    Params             p(vm, bound, args, "join");
-    p.count(1, 1);
-    std::string const& sep   = bytes_arg(vm, p.self, "join");
-    std::string        out;
-    bool               first = true;
-    int                index = 0;
-    for (TValue const& item: vm.to_vector(p[0])) {
-        if (!item.is<Bytes>()) {
-            vm.raise(vm.b.TypeError, "sequence item " + std::to_string(index) +
-                                         ": expected a bytes-like object, " + vm.type_name(item) + " found");
-        }
-        if (!first) {
-            out += sep;
-        }
-        first = false;
-        out += item.as<Bytes>()->data;
-        index++;
-    }
-    return vm.new_bytes(std::move(out));
-}
-
-static TValue bytes_case(VM& vm, TValue bound, CallArgs const& args, const char* name, int (*fn)(int)) {
-    Params      p(vm, bound, args, name);
-    std::string out = bytes_arg(vm, p.self, name);
-    for (char& c: out) {
-        if ((unsigned char)(c) < 0x80) {
-            c = char(fn((unsigned char)(c)));
-        }
-    }
-    return vm.new_bytes(std::move(out));
-}
-
-METHOD(bytes_upper) { return bytes_case(vm, bound, args, "upper", ::toupper); }
-METHOD(bytes_lower) { return bytes_case(vm, bound, args, "lower", ::tolower); }
-
-METHOD(bytes_split) {
-    Params             p(vm, bound, args, "split");
-    std::string const& s   = bytes_arg(vm, p.self, "split");
-    TValue             sep = p.arg(0, "sep");
-
-    std::vector<TValue> parts;
-    if (sep.is_none()) {
-        std::size_t i = 0;
-        while (i < s.size()) {
-            while (i < s.size() && whitespace.find(s[i]) != std::string::npos) {
-                i++;
-            }
-            if (i >= s.size()) {
-                break;
-            }
-            std::size_t j = i;
-            while (j < s.size() && whitespace.find(s[j]) == std::string::npos) {
-                j++;
-            }
-            parts.push_back(vm.new_bytes(s.substr(i, j - i)));
-            i = j;
-        }
-        return obj(vm.new_list(std::move(parts)));
-    }
-    std::string const& d = bytes_arg(vm, sep, "split");
-    if (d.empty()) {
-        vm.raise(vm.b.ValueError, "empty separator");
-    }
-    std::size_t start = 0;
-    std::size_t pos;
-    while ((pos = s.find(d, start)) != std::string::npos) {
-        parts.push_back(vm.new_bytes(s.substr(start, pos - start)));
-        start = pos + d.size();
-    }
-    parts.push_back(vm.new_bytes(s.substr(start)));
-    return obj(vm.new_list(std::move(parts)));
-}
-
-METHOD(bytes_replace) {
-    Params             p(vm, bound, args, "replace");
-    p.count(2, 2);
-    std::string const& s   = bytes_arg(vm, p.self, "replace");
-    std::string const& old = bytes_arg(vm, p[0], "replace");
-    std::string const& rep = bytes_arg(vm, p[1], "replace");
-    if (old.empty()) {
-        std::string out = rep;
-        for (char c: s) {
-            out += c;
-            out += rep;
-        }
-        return vm.new_bytes(std::move(out));
-    }
-    std::string out;
-    std::size_t start = 0;
-    std::size_t pos;
-    while ((pos = s.find(old, start)) != std::string::npos) {
-        out += s.substr(start, pos - start) + rep;
-        start = pos + old.size();
-    }
-    out += s.substr(start);
-    return vm.new_bytes(std::move(out));
 }
 
 // complex
@@ -6412,6 +6153,9 @@ METHOD(iterator_length_hint) {
         }
         if (src.is<Bytes>()) {
             return int_(int64_t(src.as<Bytes>()->data.size()) - it->index);
+        }
+        if (src.is<ByteArray>()) {
+            return int_(std::max<int64_t>(int64_t(src.as<ByteArray>()->data.size()) - it->index, 0));
         }
         if (src.is<String>()) {
             // index is a byte offset
@@ -8652,6 +8396,8 @@ void VM::init_builtins() {
     b.super        = type("super", ctor_super);
     b.complex      = type("complex", ctor_complex);
     b.bytes        = type("bytes", ctor_bytes);
+    b.bytearray    = type("bytearray", ctor_bytearray);
+    b.memoryview   = type("memoryview", ctor_memoryview);
     b.frozenset    = type("frozenset", ctor_frozenset);
     b.enumerate    = type("enumerate", fn_enumerate);
     b.zip          = type("zip", fn_zip);
@@ -8666,7 +8412,9 @@ void VM::init_builtins() {
     b.dict->ctor_keywords     = "*";
     b.property->ctor_keywords = "fget fset fdel doc";
     b.complex->ctor_keywords  = "real imag";
-    b.bytes->ctor_keywords    = "source encoding";
+    b.bytes->ctor_keywords    = "source encoding errors";
+    b.bytearray->ctor_keywords = "source encoding errors";
+    b.memoryview->ctor_keywords = "object";
     b.enumerate->ctor_keywords = "start";
 
     auto internal = [&](const char* name) {
@@ -8696,6 +8444,8 @@ void VM::init_builtins() {
              {&b.str_iterator, "str_iterator"},
              {&b.str_ascii_iterator, "str_ascii_iterator"},
              {&b.bytes_iterator, "bytes_iterator"},
+             {&b.bytearray_iterator, "bytearray_iterator"},
+             {&b.memory_iterator, "memory_iterator"},
              {&b.dict_keyiterator, "dict_keyiterator"},
              {&b.dict_valueiterator, "dict_valueiterator"},
              {&b.dict_itemiterator, "dict_itemiterator"},
@@ -8756,7 +8506,8 @@ void VM::init_builtins() {
                       b.method_wrapper, b.method, b.generator, b.coroutine, b.coroutine_wrapper,
                       b.async_generator, b.async_generator_asend, b.async_generator_athrow,
                       b.anext_awaitable, b.iterator, b.list_iterator, b.tuple_iterator,
-                      b.str_iterator, b.str_ascii_iterator, b.bytes_iterator, b.dict_keyiterator,
+                      b.str_iterator, b.str_ascii_iterator, b.bytes_iterator, b.bytearray_iterator,
+                      b.memory_iterator, b.memoryview, b.dict_keyiterator,
                       b.dict_valueiterator, b.dict_itemiterator, b.dict_reversekeyiterator,
                       b.dict_reversevalueiterator, b.dict_reverseitemiterator, b.set_iterator, b.range_iterator,
                       b.longrange_iterator, b.list_reverseiterator, b.callable_iterator, b.range, b.slice,
@@ -8823,6 +8574,7 @@ void VM::init_builtins() {
     b.ValueError          = exception("ValueError", b.Exception);
     b.OSError         = exception("OSError", b.Exception);
     b.PermissionError = exception("PermissionError", b.OSError);
+    b.BufferError     = exception("BufferError", b.Exception);
     exception("TimeoutError", b.OSError);
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
@@ -9053,9 +8805,34 @@ void VM::init_builtins() {
     }
     def(b.dict, "__ior__", builtin_inplace<OpCode::BOR>);
     for (Class* cls: {b.list, b.dict, b.set, b.frozenset, b.tuple, b.integer, b.str, b.bytes, b.floating,
-                      b.complex}) {
+                      b.complex, b.bytearray}) {
         def_new(cls, builtin_new);
     }
+    // bytearray and memoryview (their methods: bytes.cpp)
+    for (Class* cls: {b.bytearray, b.memoryview}) {
+        def(cls, "__len__", builtin_len);
+        def(cls, "__iter__", builtin_iter);
+        def(cls, "__repr__", builtin_repr);
+        def(cls, "__getitem__", builtin_getitem);
+        def(cls, "__setitem__", builtin_setitem);
+        def(cls, "__delitem__", builtin_delitem);
+        def(cls, "__eq__", compare_dunder_fn<OpCode::EQ>);
+        def(cls, "__ne__", compare_dunder_fn<OpCode::NE>);
+    }
+    def(b.memoryview, "__hash__", builtin_hash);
+    b.bytearray->dict.set(str("__hash__"), TValue::none());
+    def(b.bytearray, "__contains__", builtin_contains);
+    def(b.bytearray, "__str__", builtin_str);
+    def(b.bytearray, "__mod__", builtin_arith<OpCode::MOD, false>);
+    def(b.bytearray, "__add__", builtin_arith<OpCode::ADD, false>);
+    def(b.bytearray, "__mul__", builtin_arith<OpCode::MUL, false>);
+    def(b.bytearray, "__rmul__", builtin_arith<OpCode::MUL, true>);
+    def(b.bytearray, "__iadd__", builtin_inplace<OpCode::ADD>);
+    def(b.bytearray, "__imul__", builtin_inplace<OpCode::MUL>);
+    def(b.bytearray, "__lt__", compare_dunder_fn<OpCode::LT>);
+    def(b.bytearray, "__le__", compare_dunder_fn<OpCode::LE>);
+    def(b.bytearray, "__gt__", compare_dunder_fn<OpCode::GT>);
+    def(b.bytearray, "__ge__", compare_dunder_fn<OpCode::GE>);
     // the dunders of the builtin values, for the subclasses: super().__eq__(other)
     for (Class* cls: {b.str, b.bytes}) {
         def(cls, "__len__", builtin_len);
@@ -9133,13 +8910,6 @@ void VM::init_builtins() {
         native->owner          = "dict";
         fromkeys->fn           = obj(native);
         b.dict->dict.set(str("fromkeys"), obj(fromkeys));
-    }
-    {
-        StaticMethod* fromhex = alloc<StaticMethod>();
-        Native* native        = new_native("fromhex", bytes_fromhex);
-        native->owner         = "bytes";
-        fromhex->fn           = obj(native);
-        b.bytes->dict.set(str("fromhex"), obj(fromhex));
     }
 
     def(b.set, "add", set_add);
@@ -9295,17 +9065,8 @@ void VM::init_builtins() {
 
     def(b.complex, "conjugate", complex_conjugate);
 
-    def(b.bytes, "decode", bytes_decode, "encoding errors");
-    def(b.bytes, "hex", bytes_hex);
-    def(b.bytes, "startswith", bytes_startswith);
-    def(b.bytes, "endswith", bytes_endswith);
-    def(b.bytes, "find", bytes_find);
-    def(b.bytes, "count", bytes_count);
-    def(b.bytes, "join", bytes_join);
-    def(b.bytes, "upper", bytes_upper);
-    def(b.bytes, "lower", bytes_lower);
-    def(b.bytes, "split", bytes_split, "sep");
-    def(b.bytes, "replace", bytes_replace);
+    // the methods of bytes, bytearray and memoryview (bytes.cpp)
+    init_bytes();
     def(b.floating, "is_integer", float_is_integer);
 
     def(b.range, "index", [](VM& vm, TValue bound, CallArgs const& args) { return range_search(vm, bound, args, false); });
@@ -9341,7 +9102,8 @@ void VM::init_builtins() {
     // the builtin iterators: __length_hint__ when the count is known (not zip, map, filter,
     // enumerate, iter(f, sentinel))
     for (Class* cls: {b.iterator, b.list_iterator, b.tuple_iterator, b.str_iterator, b.str_ascii_iterator,
-                      b.bytes_iterator, b.dict_keyiterator, b.dict_valueiterator, b.dict_itemiterator,
+                      b.bytes_iterator, b.bytearray_iterator, b.memory_iterator, b.dict_keyiterator,
+                      b.dict_valueiterator, b.dict_itemiterator,
                       b.dict_reversekeyiterator, b.dict_reversevalueiterator, b.dict_reverseitemiterator,
                       b.set_iterator, b.range_iterator, b.longrange_iterator, b.list_reverseiterator,
                       b.callable_iterator, b.reversed, b.enumerate, b.zip, b.map, b.filter}) {
@@ -9351,7 +9113,7 @@ void VM::init_builtins() {
             cls->ctor = ctor_no_instances;
         }
         bool hint = cls != b.callable_iterator && cls != b.enumerate && cls != b.zip && cls != b.map &&
-                    cls != b.filter;
+                    cls != b.filter && cls != b.memory_iterator;
         if (hint) {
             def(cls, "__length_hint__", iterator_length_hint);
         }

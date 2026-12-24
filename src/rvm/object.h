@@ -2,6 +2,7 @@
 
 // Helpers shared by the object protocol and the builtins
 
+#include "rvm/opcodes.h"
 #include "rvm/value.h"
 
 #include <functional>
@@ -50,6 +51,31 @@ int64_t to_index(VM& vm, TValue key, const char* what);
 // fmt.format(*args[first:], **kwargs), fmt.format_map(mapping) when mapping is not undef
 std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first,
                        TValue mapping = TValue::undef());
+
+// bytes, bytearray and memoryview (bytes.cpp)
+TValue      ctor_bytes(VM& vm, TValue cls, CallArgs const& args);
+TValue      ctor_bytearray(VM& vm, TValue cls, CallArgs const& args);
+TValue      ctor_memoryview(VM& vm, TValue cls, CallArgs const& args);
+std::string bytearray_repr(VM& vm, TValue v);
+// a + b, a * n, a % args of a bytes / bytearray a (undef: not handled)
+TValue      bytes_binop(VM& vm, OpCode op, TValue a, TValue b);
+// bytearray += b, *= n in place (undef: not handled)
+TValue      bytearray_inplace(VM& vm, OpCode op, TValue a, TValue b);
+// the comparison of bytes-like objects: 1 / 0, -1 when not handled
+int         bytes_compare(VM& vm, OpCode op, TValue a, TValue b);
+bool        bytes_contains(VM& vm, TValue container, TValue item);
+// the item protocol of bytearray and memoryview
+TValue      buffer_getitem(VM& vm, TValue obj, TValue key);
+void        buffer_setitem(VM& vm, TValue obj, TValue key, TValue value);
+void        buffer_delitem(VM& vm, TValue obj, TValue key);
+int64_t     buffer_len(VM& vm, TValue obj);
+uint64_t    memoryview_hash(VM& vm, TValue obj);
+bool        buffer_next(VM& vm, Iterator* it, TValue& out);
+// the codecs (builtins.cpp): utf-8 text to bytes, bytes to utf-8 text (errors: the handler)
+std::string encode_text(VM& vm, std::string const& text, std::string encoding);
+std::string decode_bytes(VM& vm, std::string const& data, std::string encoding);
+std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors);
+std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);
 
 // locals() of a frame (frame.f_locals), a new dict when frame is null
 TValue frame_locals(VM& vm, Frame* frame);
