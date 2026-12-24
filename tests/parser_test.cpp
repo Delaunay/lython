@@ -731,6 +731,88 @@ TEST_CASE("Parser_InlineBody") {
     check("if a:\n    if b: raise\n", "if a:\n    if b:\n        raise\n");
 }
 
+// `match` and `case` are soft keywords: `match` starts a match statement only when it is
+// followed by a subject and a `:` ending the line, they are names everywhere else
+TEST_CASE("Parser_SoftKeywords") {
+    auto check = [](String const& code, String const& expected) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        REQUIRE(strip(printed) == strip(expected));
+    };
+    auto first_kind = [](String const& code) {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        INFO(code);
+        REQUIRE(!parser.has_errors());
+        REQUIRE(!mod.body.empty());
+        return mod.body[0]->kind;
+    };
+
+    for (char const* code: {"match = 1\n",
+                            "match += 1\n",
+                            "match, rest = f()\n",
+                            "match: int = 1\n",
+                            "match[0]: int = 1\n",
+                            "match(x): int\n",
+                            "match.group()\n",
+                            "match(x)\n",
+                            "match[x]\n",
+                            "match - x\n",
+                            "match * x\n",
+                            "match(lambda y: 1)\n",
+                            "match = lambda y: 1\n",
+                            "match(f\"{x}\")\n",
+                            "case = 1\n",
+                            "case(x)\n",
+                            "type = 1\n",
+                            "_ = 1\n"}) {
+        CHECK(first_kind(code) != NodeKind::Match);
+        String printed;
+        INFO(code);
+        CHECK(reparse(code, printed));
+        CHECK(strip(printed) == strip(code));
+    }
+
+    for (char const* code: {"match x:\n    case 1: pass\n",
+                            "match (x):\n    case 1: pass\n",
+                            "match [x]:\n    case 1: pass\n",
+                            "match -x:\n    case 1: pass\n",
+                            "match *x, y:\n    case 1: pass\n",
+                            "match x, y:\n    case 1: pass\n",
+                            "match x:  # c\n    case 1: pass\n",
+                            "match (lambda: 1)():\n    case 1: pass\n",
+                            "match {1: 2}:\n    case 1: pass\n",
+                            "match x[1:2]:\n    case 1: pass\n",
+                            "match f\"{x}\":\n    case 1: pass\n",
+                            "match match:\n    case case: pass\n",
+                            "match x:\n    case [match, case, *_]: pass\n"}) {
+        CHECK(first_kind(code) == NodeKind::Match);
+    }
+
+    check("print(match, case, type, _)\n", "print(match, case, type, _)\n");
+    check("def match(match, case=1): return match.case\n",
+          "def match(match, case=1):\n    return match.case\n");
+    check("f(match=1, case=2)\n", "f(match=1, case=2)\n");
+    check("class match: case = 1\n", "class match:\n    case = 1\n");
+    check("import match as case\n", "import match as case\n");
+    check("match x, y:\n    case (1, 2): pass\n", "match (x, y):\n    case (1, 2):\n        pass\n");
+    check("match match:\n    case case: pass\n", "match match:\n    case case:\n        pass\n");
+    // the statement following a match is not in it
+    check("match x:\n    case 1: pass\nmatch = 1\n", "match x:\n    case 1:\n        pass\nmatch = 1\n");
+
+    // a match statement is a compound statement
+    REQUIRE(parse_fails("if a: match x:\n    case 1: pass\n"));
+    REQUIRE(parse_fails("x = 1; match x:\n    case 1: pass\n"));
+    REQUIRE(!parse_fails("if a: match = 1\n"));
+    REQUIRE(!parse_fails("x = 1; match = 1\n"));
+    REQUIRE(parse_fails("match x:\n    pass\n"));
+    REQUIRE(parse_fails("match x\n"));
+}
+
 // Nodes keep where they start and end, assignments own their target and start at it
 TEST_CASE("Parser_Locations") {
     String       code = "def f(xs):\n    total: i32 = xs + 1\n    total += 1\n    a = b = total\n";

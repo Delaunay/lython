@@ -5,8 +5,10 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] `match` can not be used as a name (it is a soft keyword): `match = 1`,
-      `match, rest = eg.split(E)` are syntax errors
+* [ ] `match` is a name or starts a match statement depending on the `:` ending its line; the
+      lexer can not read past an f-string, so `match (f"{x}"):` and `match [f"{x}"]:` are taken
+      for a call / subscript of the name `match` (a SyntaxError)
+* [ ] The printer prints a lambda without parameters `lambda : 1` (python: `lambda: 1`)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it

@@ -49,7 +49,6 @@ bool starts_compound(int tok) {
     case tok_try:
     case tok_with:
     case tok_async:
-    case tok_match:
     case tok_decorator: return true;
     default: return false;
     }
@@ -77,7 +76,20 @@ ChunkState chunk_state(std::string const& chunk, std::string const& last, bool& 
 
     bool block = false;
     bool first = true;
+    // `match` is a soft keyword: `match x:` starts a block, `match = 1` does not
+    bool  soft_match = false;
+    int   lines      = 0;
+    Token previous   = Token(tok_eof, 0, 0);
     for (Token tok = lex.next_token(); tok.type() != tok_eof; tok = lex.next_token()) {
+        if (tok.type() == tok_newline && soft_match && lines == 0 && previous.type() == ':') {
+            block = true;
+        }
+        if (tok.type() == tok_newline) {
+            lines += 1;
+        }
+        if (tok.type() != tok_comment) {
+            previous = tok;
+        }
         if (tok.type() == tok_incorrect) {
             // a triple-quoted string continues on the next lines
             if (tok.identifier() == "unterminated triple-quoted string literal") {
@@ -94,11 +106,18 @@ ChunkState chunk_state(std::string const& chunk, std::string const& last, bool& 
         if (first && (starts_compound(tok.type()) || decorator)) {
             block = true;
         }
+        if (first && tok.type() == tok_identifier && tok.identifier() == "match") {
+            soft_match = true;
+        }
         if (tok.type() == tok_indent) {
             block    = true;
             has_body = true;
         }
         first = false;
+    }
+
+    if (soft_match && lines == 0 && previous.type() == ':') {
+        block = true;
     }
 
     // implicit line joining

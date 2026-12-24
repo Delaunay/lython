@@ -290,6 +290,9 @@ TEST_CASE("Lexer_Token_Columns") {
     REQUIRE(columns("a not in b\n") == Array<T>{T{tok_identifier, 0, 1}, T{op, 2, 8}, T{tok_identifier, 9, 10}});
     REQUIRE(columns("a is b\n") == Array<T>{T{tok_identifier, 0, 1}, T{op, 2, 4}, T{tok_identifier, 5, 6}});
     REQUIRE(columns("lambda: True\n") == Array<T>{T{tok_lambda, 0, 6}, T{':', 6, 7}, T{tok_true, 8, 12}});
+    // `match` and `case` are soft keywords: the parser tells them from names
+    REQUIRE(columns("match x:\n") == Array<T>{T{tok_identifier, 0, 5}, T{tok_identifier, 6, 7}, T{':', 7, 8}});
+    REQUIRE(columns("case = 1\n") == Array<T>{T{tok_identifier, 0, 4}, T{tok_assign, 5, 6}, T{tok_int, 7, 8}});
 }
 
 // Explicit line joining: a backslash followed by a newline joins the two lines

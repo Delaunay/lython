@@ -111,9 +111,7 @@
     X("else", tok_else)         \
     X("try", tok_try)           \
     X("except", tok_except)     \
-    X("match", tok_match)       \
     X("raise", tok_raise)       \
-    X("case", tok_case)         \
     X("while", tok_while)       \
     X("for", tok_for)           \
     X("with", tok_with)         \

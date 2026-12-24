@@ -145,7 +145,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/repl_input.ly
 )
 SET_TESTS_PROPERTIES(lython_repl PROPERTIES
-  PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
+  PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nfive\n5\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
   FAIL_REGULAR_EXPRESSION "SyntaxError")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl

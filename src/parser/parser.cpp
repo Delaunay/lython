@@ -400,7 +400,8 @@ bool Parser::parse_inline_body(Node* parent, Array<StmtNode*>& out, Token& last,
     while (true) {
         // compound statements cannot follow the `:` on the same line: `if a: if b: pass`
         if (in(token().type(), tok_def, tok_class, tok_if, tok_for, tok_while, tok_with, tok_try,
-               tok_match, tok_async, tok_decorator)) {
+               tok_async, tok_decorator) ||
+            is_match_statement()) {
             ParsingError& error = parser_kwerror(LOC, "SyntaxError", "invalid syntax");
             add_wip_expr(error, parent);
             PARSER_THROW(SyntaxError, error);
@@ -506,6 +507,107 @@ Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
     //
     expect_tokens({tok_desindent, tok_eof}, true, parent, LOC);
     return last;
+}
+
+bool Parser::is_soft_keyword(char const* name) const {
+    return token().type() == tok_identifier && token().identifier() == name;
+}
+
+// The current token is the name `match`: it starts a match statement when it is followed by a
+// subject and a `:` ending the line (`match x:`), otherwise it is a name
+// (`match = 1`, `match.group()`, `match(x)`, `match[0]: int = 1`, `match, rest = f()`).
+// python only checks the subject is an expression followed by `: NEWLINE INDENT case`,
+// an expression statement can not end with a `:`, so finding it is enough
+bool Parser::is_match_statement() {
+    if (!is_soft_keyword("match")) {
+        return false;
+    }
+
+    Token        current = token();
+    Array<Token> ahead;
+    int          depth   = 0;   // brackets
+    int          lambdas = 0;   // the `:` of a lambda is not the one of the match
+    int          result  = -1;  // -1: unknown, 0: a name, 1: a match statement
+
+    auto is_fstring = [](Token const& tok) {
+        if (tok.type() != tok_formatstr) {
+            return false;
+        }
+        for (char c: tok.identifier()) {
+            if (c == 'f' || c == 'F') {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    while (result < 0) {
+        Token const& tok = _lex.next_token();
+        ahead.push_back(tok);
+
+        // the lexer can not read past the prefix of an f-string (the parser reads its
+        // characters)
+        if (is_fstring(tok) || tok.type() == tok_incorrect) {
+            break;
+        }
+
+        switch (tok.type()) {
+        case tok_newline:
+        case tok_eof:
+        case ';': result = 0; break;
+        case '(':
+        case '[':
+        case '{': depth += 1; break;
+        case ')':
+        case ']':
+        case '}': depth -= 1; break;
+        case tok_lambda:
+            if (depth == 0) {
+                lambdas += 1;
+            }
+            break;
+        case ':':
+            if (depth > 0) {
+                break;
+            }
+            if (lambdas > 0) {
+                lambdas -= 1;
+                break;
+            }
+            // `match: int` is an annotation, `match x: y` is not a match statement
+            if (ahead.size() == 1) {
+                result = 0;
+                break;
+            }
+            Token const& next = _lex.next_token();
+            ahead.push_back(next);
+            result = in(next.type(), tok_newline, tok_comment, tok_eof) ? 1 : 0;
+            break;
+        }
+
+    }
+
+    if (result < 0) {
+        // undecided: the name is followed by something that can not continue an expression
+        // (`match f"{x}":`), unlike `match(...)`, `match[...]`, `match - x`
+        Token const& first = ahead[0];
+        result             = in(first.type(),
+                    tok_identifier,
+                    tok_int,
+                    tok_float,
+                    tok_string,
+                    tok_formatstr,
+                    '{',
+                    tok_lambda,
+                    tok_await,
+                    tok_none,
+                    tok_true,
+                    tok_false,
+                    tok_ellipsis) ? 1 : 0;
+    }
+
+    _lex.unread(ahead, current);
+    return result == 1;
 }
 
 bool Parser::is_tok_statement_ender() const {
@@ -1466,7 +1568,12 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
     while (token().type() != tok_desindent) {
         MatchCase case_;
         int case_line = token().line();
-        expect_token(tok_case, true, parent, LOC);
+        // `case` is a soft keyword (a name elsewhere)
+        if (is_soft_keyword("case")) {
+            next_token();
+        } else {
+            expect_token(tok_case, true, parent, LOC);
+        }
         // Patern
         case_.pattern = parse_case_patterns(parent, depth);
 
@@ -1487,7 +1594,7 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
         out.push_back(case_);
 
         // Stop if next token is not for another branch
-        if (token().type() != tok_case) {
+        if (!is_soft_keyword("case")) {
             expect_tokens({tok_desindent, tok_eof}, false, parent, LOC);
             break;
         }
@@ -1504,6 +1611,11 @@ StmtNode* Parser::parse_match(Node* parent, int depth) {
     next_token();
 
     stmt->subject = parse_expression(stmt, depth + 1);
+    // `match a, *b:` the subject is a tuple
+    if (token().type() == tok_comma) {
+        next_token();
+        stmt->subject = parse_literal<TupleExpr>(this, stmt, stmt->subject, 0, depth + 1);
+    }
     expect_token(':', true, stmt, LOC);
     expect_comment_or_newline(stmt, depth, LOC);
     expect_block("'match' statement", stmt->lineno, parent, LOC);
@@ -3172,7 +3284,8 @@ StmtNode* Parser::parse_statement(Node* parent, int depth) {
 
         // compound statements cannot follow a `;`: `x = 1; if x: pass`
         if (in(token().type(), tok_def, tok_class, tok_if, tok_for, tok_while, tok_with, tok_try,
-               tok_match, tok_async, tok_decorator)) {
+               tok_async, tok_decorator) ||
+            is_match_statement()) {
             ParsingError& error = parser_kwerror(LOC, "SyntaxError", "invalid syntax");
             add_wip_expr(error, parent);
             PARSER_THROW(SyntaxError, error);
@@ -3311,6 +3424,9 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
         if (token().identifier() == "type" && peek_token().type() == tok_identifier) {
             return parse_typealias(parent, depth + 1);
         }
+        if (is_match_statement()) {
+            return parse_match(parent, depth + 1);
+        }
         break;
     // <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 
@@ -3340,7 +3456,6 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
     case tok_for: return parse_for(parent, depth + 1);
     case tok_try: return parse_try(parent, depth + 1);
     case tok_while: return parse_while(parent, depth + 1);
-    case tok_match: return parse_match(parent, depth + 1);
     }
 
     bool parenthesized = token().type() == tok_parens;

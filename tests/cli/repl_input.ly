@@ -19,5 +19,10 @@ else:
 s = """a
 b"""
 print(s.split())
+match = 5
+match match:
+    case 5:
+        print("five")
+print(match)
 undefined
 print("after the error")

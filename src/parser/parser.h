@@ -340,6 +340,10 @@ class Parser {
     }
 
     bool is_tok_statement_ender() const;
+
+    // `match` and `case` are soft keywords: names, unless `match` starts a match statement
+    bool is_soft_keyword(char const* name) const;
+    bool is_match_statement();
     // the end of a simple statement: a statement ender or the `;` before the next statement
     bool is_tok_simple_statement_ender() const;
     void expect_simple_statement_end(Node* stmt, CodeLocation const& loc);

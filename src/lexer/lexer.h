@@ -95,6 +95,10 @@ class AbstractLexer {
     virtual void   start_capture() {}
     virtual String stop_capture() { return String(); }
 
+    // give back tokens read ahead with next_token: `tokens` were read after `current`,
+    // which becomes the current token again (soft keywords: `match` needs a long lookahead)
+    virtual void unread(Array<Token> const& tokens, Token const& current) = 0;
+
     // print tokens with their info
     ::std::ostream& debug_print(::std::ostream& out);
 
@@ -146,6 +150,10 @@ class ReplayLexer: public AbstractLexer {
 
     Token const& token() override final { return tokens[i]; }
 
+    void unread(Array<Token> const& read, Token const& current) override final {
+        i -= std::min(i, read.size());
+    }
+
     const String& file_name() override {
         static String fakefile = "<replay buffer>";
         return fakefile;
@@ -194,6 +202,15 @@ class Lexer: public AbstractLexer {
         _buffer.push_back(next_token());
         _token = current_token;
         return _buffer[_buffer.size() - 1];
+    }
+
+    void unread(Array<Token> const& tokens, Token const& current) override final {
+        // _buffer is a stack: the next token is at the back
+        for (std::size_t k = tokens.size(); k > 0; k--) {
+            _buffer.push_back(tokens[k - 1]);
+        }
+        _token = current;
+        _count -= int(tokens.size());
     }
 
     Token const& make_token(int8 t) {
