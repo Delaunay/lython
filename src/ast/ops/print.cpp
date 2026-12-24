@@ -410,19 +410,20 @@ ReturnType Printer::importfrom(ImportFrom const* self, int depth, std::ostream& 
 }
 
 ReturnType Printer::slice(Slice const* self, int depth, std::ostream& out, int level) {
+    // a[(1, 2):3]: the bounds are never bare tuples (the subscript prints its slice bare)
     if (self->lower.has_value()) {
-        exec(self->lower.value(), depth, out, level);
+        exec(self->lower.value(), depth, out, 0);
     }
 
     out << ":";
 
     if (self->upper.has_value()) {
-        exec(self->upper.value(), depth, out, level);
+        exec(self->upper.value(), depth, out, 0);
     }
 
     if (self->step.has_value()) {
         out << ":";
-        exec(self->step.value(), depth, out, level);
+        exec(self->step.value(), depth, out, 0);
     }
     return false;
 }
@@ -684,7 +685,8 @@ ReturnType Printer::ifexp(IfExp const* self, int depth, std::ostream& out, int l
 
 ReturnType Printer::listcomp(ListComp const* self, int depth, std::ostream& out, int level) {
     out << "[";
-    exec(self->elt, depth, out, level);
+    // [(a, b) for ...]: the element of a comprehension is never a bare tuple
+    exec(self->elt, depth, out, 0);
 
     out << join(" ", self->generators);
 
@@ -694,7 +696,7 @@ ReturnType Printer::listcomp(ListComp const* self, int depth, std::ostream& out,
 
 ReturnType Printer::setcomp(SetComp const* self, int depth, std::ostream& out, int level) {
     out << "{";
-    exec(self->elt, depth, out, level);
+    exec(self->elt, depth, out, 0);
 
     out << join(" ", self->generators);
 
@@ -705,7 +707,7 @@ ReturnType Printer::setcomp(SetComp const* self, int depth, std::ostream& out, i
 ReturnType
 Printer::generateexpr(GeneratorExp const* self, int depth, std::ostream& out, int level) {
     out << "(";
-    exec(self->elt, depth, out, level);
+    exec(self->elt, depth, out, 0);
 
     out << join(" ", self->generators);
 
@@ -715,9 +717,9 @@ Printer::generateexpr(GeneratorExp const* self, int depth, std::ostream& out, in
 
 ReturnType Printer::dictcomp(DictComp const* self, int depth, std::ostream& out, int level) {
     out << "{";
-    exec(self->key, depth, out, level);
+    exec(self->key, depth, out, 0);
     out << ": ";
-    exec(self->value, depth, out, level);
+    exec(self->value, depth, out, 0);
 
     out << join(" ", self->generators);
     out << "}";
@@ -1494,12 +1496,27 @@ void print_op(std::ostream& out, UnaryOperator op) {
 void comprehension(Printer& p, Comprehension const& self, int depth, std::ostream& out, int level) {
     out << (self.is_async ? " async for " : " for ");
     p.exec(self.target, depth, out, level);
+
+    // [x for x in (lambda: y)]: the iterable and the conditions are `or` expressions,
+    // a lambda or a conditional expression needs parentheses (a tuple prints its own)
+    auto operand = [&](ExprNode const* expr) {
+        int  prec   = get_precedence(expr);
+        bool parens = prec >= 0 && prec < 3;
+        if (parens) {
+            out << "(";
+        }
+        p.exec(expr, depth, out, 0);
+        if (parens) {
+            out << ")";
+        }
+    };
+
     out << " in ";
-    p.exec(self.iter, depth, out, level);
+    operand(self.iter);
 
     for (auto* expr: self.ifs) {
         out << " if ";
-        p.exec(expr, depth, out, level);
+        operand(expr);
     }
 }
 

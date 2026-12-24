@@ -2574,6 +2574,10 @@ ExprNode* Parser::parse_lambda(Node* parent, int depth) {
     start_code_loc(expr, token());
     next_token();
 
+    // z[lambda a=1: a:2]: the `:` ends the default and the body, they are not slices;
+    // [x for x in y if (lambda: a if b else c)]: the `if` belongs to the body
+    PopGuard _(parsing_context, ParsingContext::None);
+
     expr->args = parse_arguments(expr, ':', depth + 1);
     expr->body = parse_expression(expr, depth + 1);
     end_code_loc(expr);
@@ -2838,6 +2842,8 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
 // [a, b] or [a for b in c]
 ExprNode* Parser::parse_list(Node* parent, int depth) {
     TRACE_START();
+    // [x for x in [a if b else c]]: the context of the brackets does not reach their content
+    PopGuard _(parsing_context, ParsingContext::None);
     return parse_comprehension_or_literal<ListComp, ListExpr>(
         this, parent, tok_square, ']', depth + 1);
 }
@@ -2848,6 +2854,7 @@ ExprNode* Parser::parse_tuple_generator(Node* parent, int depth) {
 
     // auto expr = parse_expression_primary(parent, depth + 1);
 
+    PopGuard _(parsing_context, ParsingContext::None);
     return parse_comprehension_or_literal<GeneratorExp, TupleExpr>(
         this, parent, tok_parens, ')', depth + 1);
 }
@@ -2855,6 +2862,7 @@ ExprNode* Parser::parse_tuple_generator(Node* parent, int depth) {
 // {a, b} or {a for b in c} or {a: b, c: d} or {a: b for a, b in c}
 ExprNode* Parser::parse_set_dict(Node* parent, int depth) {
     TRACE_START();
+    PopGuard _(parsing_context, ParsingContext::None);
     return parse_comprehension_or_literal<SetComp, SetExpr>(this, parent, tok_curly, '}', depth);
 }
 
@@ -3036,6 +3044,8 @@ ExprNode* Parser::parse_call(Node* parent, ExprNode* primary, int depth) {
     Token open = token();
     expect_token(tok_parens, true, expr, LOC);
 
+    // [x for x in f(a if b else c)]: the context of the brackets does not reach the arguments
+    PopGuard _(parsing_context, ParsingContext::None);
     parse_call_args(expr, expr->args, expr->keywords, depth + 1);
     end_code_loc(expr);
 

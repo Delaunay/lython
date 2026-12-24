@@ -65,7 +65,7 @@ def closures():
     for i in range(2):
         out += [lambda: x for x in range(i, i + 2)]
     print([f() for f in out])
-    gs = [[lambda: x, lambda v: x + v] for x in range(2)]
+    gs = [(lambda: x, lambda v: x + v) for x in range(2)]
     print([(a(), b(10)) for a, b in gs])
     # a cell made by a comprehension that raised is not reused
     saved = []

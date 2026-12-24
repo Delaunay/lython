@@ -943,6 +943,12 @@ struct PythonLocations {
 
 // clang-format off
 Array<PythonLocations> python_locations = {
+    {"x = [(lambda: x, lambda v: v) for x in y]\n",
+     {"Assign 1:0-1:41", "Lambda 1:17-1:28", "Lambda 1:6-1:15", "ListComp 1:4-1:41", "Name 1:0-1:1", "Name 1:14-1:15", "Name 1:27-1:28", "Name 1:34-1:35", "Name 1:39-1:40", "TupleExpr 1:5-1:29"}},
+    {"x = a[(1, 2):3, z[lambda a=1: a:2]]\n",
+     {"Assign 1:0-1:35", "Constant 1:10-1:11", "Constant 1:13-1:14", "Constant 1:27-1:28", "Constant 1:32-1:33", "Constant 1:7-1:8", "Lambda 1:18-1:31", "Name 1:0-1:1", "Name 1:16-1:17", "Name 1:30-1:31", "Name 1:4-1:5", "Slice 1:18-1:33", "Slice 1:6-1:14", "Subscript 1:16-1:34", "Subscript 1:4-1:35", "TupleExpr 1:6-1:12", "TupleExpr 1:6-1:34"}},
+    {"x = [i for i in (a if b else c) if f(d if e else g)]\n",
+     {"Assign 1:0-1:52", "Call 1:35-1:51", "IfExp 1:17-1:30", "IfExp 1:37-1:50", "ListComp 1:4-1:52", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:17-1:18", "Name 1:22-1:23", "Name 1:29-1:30", "Name 1:35-1:36", "Name 1:37-1:38", "Name 1:42-1:43", "Name 1:49-1:50", "Name 1:5-1:6"}},
     {"x = a + b * c\n",
      {"Assign 1:0-1:13", "BinOp 1:4-1:13", "BinOp 1:8-1:13", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:4-1:5", "Name 1:8-1:9"}},
     {"a - b\n",
@@ -1322,6 +1328,31 @@ TEST_CASE("Parser_Print_Parentheses") {
     check("x = 5 .real\n", "x = (5).real\n");
     same("x = 5.0.real\nx = 1e5.real\nx = 0x10.real\nx = 5j.imag\nx = True.real\nx = 'a'.upper()\n");
     same("x = (-5).real\n");
+
+    // a tuple is bare only where python accepts it: the element of a comprehension, the
+    // bounds of a slice and a lambda body keep their parentheses
+    same("x = [(lambda: x, lambda v: v) for x in y]\nx = {(a, b) for c in d}\n"
+         "x = ((a, b) for c in d)\nx = {(a, b): (c, d) for e in f}\nx = [(*a, b) for c in d]\n"
+         "x = [((a, b),) for c in d]\nx = lambda: ((a, b) for c in d)\n"
+         "x = lambda: [(a, b) for c in d]\nx = lambda: (a, b)\n");
+    same("def g():\n    return [(a, b) for c in d]\n    return x[(1, 2):3]\n"
+         "    return [[(a, b) for c in d] for e in f]\n");
+    same("x = a[(1, 2):3]\nx = a[1:(2, 3)]\nx = a[1:2:(3, 4)]\nx = a[(1, 2):3, 4]\n"
+         "x = a[1, 2]\nx = a[(1, 2), 3]\nx = a[*b, c]\nx = a[[(b, c) for d in e]]\n"
+         "x = 1 ** x[(1, 2):3]\nx = f'{x[(1, 2):3]}'\n");
+    same("def g():\n    return *a, b\n    yield *a, b\n    x = yield a, b\n");
+    same("for a, (b, c) in d:\n    pass\nfor a in *b, c:\n    pass\n"
+         "x = (a, b) if (c, d) else (e, f)\nx = (a, b).c\nx = (a, b)[0]\nx = -(a, b)\n");
+    same("x = lambda a=(1, 2): a\n");
+    same("def h(a=(1, 2), *, b=(3, 4)):\n    pass\n");
+    // the iterable and the conditions of a comprehension are `or` expressions
+    same("x = [i for i in (a, b) if (c, d)]\nx = [i for i in (lambda: a) if (lambda: b)]\n"
+         "x = [i for i in (a if b else c) if (d if e else f)]\n");
+    // a lambda with defaults in a subscript, a conditional expression in the brackets of
+    // the iterable of a comprehension
+    same("x = z[lambda a=1: a]\nx = z[lambda a=(1, 2): a:1]\nx = z[lambda: 1:2]\n");
+    same("x = [i for i in f(a if b else c)]\nx = [i for i in j if [a if b else c]]\n"
+         "x = {k: v for (k, v) in (a if b else c)}\n");
 }
 
 // the type parameters of functions and classes (PEP 695)

@@ -5,9 +5,6 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] The printer drops the parentheses of a tuple of lambdas that is the element of a
-      comprehension: `[(lambda: x, lambda v: v) for x in y]` is printed
-      `[lambda: x, lambda v: v for x in y]` (not valid)
 * [ ] A deeply nested expression (a sum of 300 terms is 300 nested BinOp) aborts `lython rvm`:
       the AST visitors (the printer used by the lowering) limit the depth to 256 and throw a
       std::runtime_error nobody catches (python compiles a sum of thousands of terms)
