@@ -112,10 +112,12 @@ Register VM (src/rvm)
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
-* [ ] Missing dunder methods on builtin values: object has no __eq__ / __ne__ / __lt__ / ...,
-      __repr__, __str__, __format__, __getattribute__, __setattr__, __dir__, __sizeof__,
-      __reduce__, __subclasshook__ (so None, slices, functions, generators, properties lack them
-      too, and the containers lack __str__ / __format__); int / float lack __round__, __trunc__,
+* [ ] Missing dunder methods on builtin values: the builtin types inherit object's __eq__ /
+      __lt__ / __repr__ / __format__ / ... (python: their own, `object.__eq__([1], [1])` is
+      NotImplemented there, True here); object.__reduce_ex__ always returns the protocol 2 form
+      (python: copyreg._reconstructor below 2), without the __slots__ state, `__newobj__` is not
+      copyreg's, the builtin values can not be reduced; object.__sizeof__ is an estimate;
+      int / float lack __round__, __trunc__,
       __floor__, __ceil__, __divmod__, __getnewargs__; complex lacks __complex__; str / bytes lack
       __rmod__; functions and type lack __call__;
       property lacks __get__ / __set__; the dict views lack < <= > >= (also as operators:
@@ -140,9 +142,8 @@ Register VM (src/rvm)
       class namespace (there are no weak references)
 * [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
       accepts any mapping, a NotImplementedError here)
-* [ ] object has no `__repr__`, `__str__`, `__eq__`, `__setattr__`, `__getattribute__`, ...:
-      `super().__repr__()` / `object.__repr__(x)` raise AttributeError; `bool` (and the other final
-      builtin types) can be subclassed (python: type 'bool' is not an acceptable base type)
+* [ ] `bool` (and the other final builtin types) can be subclassed (python: type 'bool' is not
+      an acceptable base type)
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
       `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
@@ -207,7 +208,7 @@ Register VM (src/rvm)
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
       are views of a copy, not of the live namespace. dir() lists these namespaces, so it
-      misses the same names (`'__dict__' in dir(C)`, `'__eq__' in dir(1)`, `'__name__' in dir(f)`)
+      misses the same names (`'__dict__' in dir(C)`, `'__name__' in dir(f)`, `'__class__' in dir(object)`)
 * [ ] Exception groups: the traceback of an uncaught group does not show the traceback and the
       chain (context / cause) of each sub-exception (python does, in their boxes); except* tells a
       re-raise (python: same traceback, notes, cause and context as the original group) from a

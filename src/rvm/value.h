@@ -351,6 +351,9 @@ struct Native: public GCObject {
     // method-wrapper
     enum class Kind : uint8_t { Function, Method, Slot };
     Kind kind = Kind::Function;
+    // bound to the value itself (the methods of object), not to the builtin value of an
+    // instance of a user subclass of str, int... (VM::plain)
+    bool raw_self = false;
 };
 
 struct BoundMethod: public GCObject {
@@ -373,6 +376,10 @@ struct Class: public GCObject {
     NativeFn    ctor          = nullptr;
     const char* ctor_keywords = nullptr;  // the keywords the constructor accepts (see Native)
     bool     is_builtin = false;
+    // the attribute hooks (Hook bits) defined by a user class of the mro: __getattribute__,
+    // __setattr__, __delattr__ (the attribute access takes the slow path only when set)
+    enum Hook : uint8_t { HookGetattribute = 1, HookSetattr = 2, HookDelattr = 4 };
+    uint8_t  hooks = 0;
 
     // __slots__: the instances have no __dict__ when the class and its bases define __slots__
     // without '__dict__'; the slots of the instances (Instance::slots) are numbered from the

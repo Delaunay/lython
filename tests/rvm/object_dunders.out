@@ -1,0 +1,80 @@
+True True True
+True
+True NotImplemented False NotImplemented
+NotImplemented NotImplemented NotImplemented NotImplemented
+True NotImplemented True True
+NotImplemented NotImplemented
+<slot wrapper '__repr__' of 'object' objects> <slot wrapper '__eq__' of 'object' objects> <slot wrapper '__getattribute__' of 'object' objects> <slot wrapper '__setattr__' of 'object' objects>
+<method '__format__' of 'object' objects> <method '__dir__' of 'object' objects> <method '__sizeof__' of 'object' objects> <method '__reduce_ex__' of 'object' objects>
+True <class 'int'>
+True True
+format TypeError unsupported format string passed to Plain.__format__
+format list TypeError unsupported format string passed to list.__format__
+format None TypeError unsupported format string passed to NoneType.__format__
+format arg TypeError __format__() argument must be str, not int
+<__ c 005   ab
+no self TypeError descriptor '__repr__' of 'object' object needs an argument
+eq no self TypeError descriptor '__eq__' of 'object' object needs an argument
+name TypeError attribute name must be string, not 'int'
+setattr name TypeError attribute name must be string, not 'int'
+missing AttributeError 'Plain' object has no attribute 'zz'
+type TypeError can't apply this __setattr__ to type object
+type del TypeError can't apply this __delattr__ to type object
+del missing AttributeError 'Plain' object has no attribute 'q'
+int AttributeError 'int' object has no attribute 'x'
+type setattr TypeError descriptor '__setattr__' requires a 'type' object but received a 'Plain'
+1 <class '__main__.Plain'>
+set x 1
+get x
+10
+set y 2
+get y
+get y
+get y
+20 20 True
+set z 3
+get z
+30
+fallback secret_code
+get missing
+fallback missing
+get method
+method
+del y
+get __dict__
+True
+deleted AttributeError 'Traced' object has no attribute 'y'
+set x 1
+get x
+42 10
+a default False
+strict AttributeError 'Strict' object has no attribute 'b'
+late v late anything
+1
+3
+frozen AttributeError frozen
+Point object Point object Point object
+True False False NotImplemented True
+Meta:<class '__main__.WithMeta'>
+meta set attr
+1
+S'a' True True NotImplemented True
+x 3 [1, 2] b
+<1> E! (2, 3) E(2)
+True 'k' ValueError()
+only str
+list True True
+['a', 'b', 'own']
+__newobj__ (<class '__main__.Plain'>,) {'attr': 1} (None, None)
+Plain 1
+None
+reduce int TypeError cannot pickle 'int' object
+(<class '__main__.Reduced'>, ())
+Other hello from Other
+to int TypeError __class__ assignment only supported for mutable types or ModuleType subclasses
+not a class TypeError __class__ must be set to a class, not 'int' object
+int instance TypeError __class__ assignment only supported for mutable types or ModuleType subclasses
+layout TypeError __class__ assignment: 'Slotted' object layout differs from 'Other'
+True None [] 1 slice(None, 1, None)
+NotImplemented {1: 2} 1.5 [1]
+None {'attr': 1}

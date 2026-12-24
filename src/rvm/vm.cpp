@@ -1207,6 +1207,7 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
             kwargs->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
         }
     }
+    update_hooks(cls);
     class_created(cls, ns.as<Dict>(), kwargs);
     return TValue::object(cls);
 }

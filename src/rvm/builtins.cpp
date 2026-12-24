@@ -464,7 +464,12 @@ std::string VM::format(TValue v, std::string const& spec) {
     if (spec.empty()) {
         return to_str(v);
     }
-    v = plain(v);
+    // object.__format__: only the numbers and str have a format specification
+    std::string type = type_name(v);
+    v                = plain(v);
+    if (!v.is_number() && !v.is<Long>() && !v.is<Complex>() && !v.is<String>()) {
+        raise(b.TypeError, "unsupported format string passed to " + type + ".__format__");
+    }
 
     FormatSpec s = parse_spec(*this, spec);
 
@@ -2186,13 +2191,8 @@ static TValue fn_vars(VM& vm, TValue, CallArgs const& args) {
     return dict;
 }
 
-// dir(): the sorted names of the calling scope, or the attributes of an object
-// (its __dir__, else its own namespace and the one of its class and bases)
-static TValue fn_dir(VM& vm, TValue self, CallArgs const& args) {
-    Fn a(vm, args, "dir");
-    if (a.size() > 1) {
-        vm.raise(vm.b.TypeError, "dir expected at most 1 argument, got " + std::to_string(a.size()));
-    }
+// object.__dir__: the names of the namespace of v, of its class and bases (unsorted)
+static std::vector<TValue> default_dir(VM& vm, TValue v) {
     std::vector<TValue> names;
     auto add_keys = [&](HashTable& seen, HashTable const& table) {
         for (auto const& e: table.entries) {
@@ -2201,6 +2201,49 @@ static TValue fn_dir(VM& vm, TValue self, CallArgs const& args) {
             }
         }
     };
+    if (v.is<Module>()) {
+        for (auto const& e: v.as<Module>()->globals->table.entries) {
+            if (e.alive) {
+                names.push_back(e.key);
+            }
+        }
+        return names;
+    }
+    HashTable seen;
+    auto      add_class = [&](Class* cls) {
+        for (Class* base: cls->mro) {
+            add_keys(seen, base->dict);
+        }
+    };
+    if (v.is<Instance>()) {
+        add_keys(seen, v.as<Instance>()->attrs());
+    } else if (v.is<Closure>() && v.as<Closure>()->dict != nullptr) {
+        add_keys(seen, v.as<Closure>()->dict->table);
+    } else if (v.is_obj() && v.o->subclass_attrs != nullptr) {
+        add_keys(seen, v.o->subclass_attrs->table);
+    }
+    if (v.is<Class>()) {
+        add_class(v.as<Class>());
+    } else {
+        seen.set(obj(vm.intern("__class__")), TValue::none());
+        add_class(vm.class_of(v));
+    }
+    for (auto const& e: seen.entries) {
+        if (e.alive) {
+            names.push_back(e.key);
+        }
+    }
+    return names;
+}
+
+// dir(): the sorted names of the calling scope, or the attributes of an object
+// (its __dir__, else its own namespace and the one of its class and bases)
+static TValue fn_dir(VM& vm, TValue self, CallArgs const& args) {
+    Fn a(vm, args, "dir");
+    if (a.size() > 1) {
+        vm.raise(vm.b.TypeError, "dir expected at most 1 argument, got " + std::to_string(a.size()));
+    }
+    std::vector<TValue> names;
     auto sorted = [&](std::vector<TValue> items) {
         sort_values(vm, items, TValue::none(), false);
         return obj(vm.new_list(std::move(items)));
@@ -2226,40 +2269,10 @@ static TValue fn_dir(VM& vm, TValue self, CallArgs const& args) {
         if (TValue const* fn = globals.find_str(vm.intern("__dir__"))) {
             return sorted(vm.to_vector(vm.call(*fn, {})));
         }
-        for (auto const& e: globals.entries) {
-            if (e.alive) {
-                names.push_back(e.key);
-            }
-        }
-        return sorted(std::move(names));
     }
-
-    HashTable seen;
-    auto      add_class = [&](Class* cls) {
-        for (Class* base: cls->mro) {
-            add_keys(seen, base->dict);
-        }
-    };
-    if (v.is<Instance>()) {
-        add_keys(seen, v.as<Instance>()->attrs());
-    } else if (v.is<Closure>() && v.as<Closure>()->dict != nullptr) {
-        add_keys(seen, v.as<Closure>()->dict->table);
-    } else if (v.is_obj() && v.o->subclass_attrs != nullptr) {
-        add_keys(seen, v.o->subclass_attrs->table);
-    }
-    if (v.is<Class>()) {
-        add_class(v.as<Class>());
-    } else {
-        seen.set(obj(vm.intern("__class__")), TValue::none());
-        add_class(vm.class_of(v));
-    }
-    for (auto const& e: seen.entries) {
-        if (e.alive) {
-            names.push_back(e.key);
-        }
-    }
-    return sorted(std::move(names));
+    return sorted(default_dir(vm, v));
 }
+
 
 // Helpers introduced by the lowering pass
 // ---------------------------------------
@@ -2404,6 +2417,313 @@ METHOD(object_hash) {
         return TValue::integer(int64_t(std::hash<void*>()(self.o)));
     }
     return TValue::integer(int64_t(vm.hash(self)));
+}
+
+// The receiver of a method of object or type: the bound value, else the first argument
+// (object.__repr__(x)); `n` the number of arguments after it
+static TValue receiver(VM& vm, TValue bound, CallArgs const& args, const char* owner, const char* name, int n,
+                       TValue const*& rest) {
+    if (bound.is_undef()) {
+        if (args.npos == 0) {
+            vm.raise(vm.b.TypeError, std::string("descriptor '") + name + "' of '" + owner +
+                                         "' object needs an argument");
+        }
+        bound = args[0];
+        rest  = args.pos + 1;
+    } else {
+        rest = args.pos;
+    }
+    int given = args.npos - int(rest - args.pos);
+    if (given != n) {
+        vm.raise(vm.b.TypeError, std::string(owner) + "." + name + "() takes exactly " + std::to_string(n) +
+                                     " argument" + (n == 1 ? "" : "s") + " (" + std::to_string(given) +
+                                     " given)");
+    }
+    return bound;
+}
+
+static String* attribute_name(VM& vm, TValue name) {
+    if (!name.is<String>()) {
+        vm.raise(vm.b.TypeError, "attribute name must be string, not '" + vm.type_name(name) + "'");
+    }
+    return name.as<String>();
+}
+
+// a builtin value (int, list, ...): its type defines the comparisons in python
+static bool is_builtin_value(TValue v) { return !v.is<Instance>(); }
+
+METHOD(object_repr) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__repr__", 0, rest);
+    // the builtin types define their own __repr__ (super().__repr__() in class S(str))
+    if (self.is<Instance>() || self.is<Class>()) {
+        return vm.str(vm.default_repr(self));
+    }
+    return vm.str(vm.repr(vm.plain(self)));
+}
+
+// object.__str__: type(self).__repr__(self)
+METHOD(object_str) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__str__", 0, rest);
+    if (!self.is<Instance>() && self.is_obj() && self.o->subclass == nullptr) {
+        return vm.str(vm.to_str(self));  // str.__str__, ...
+    }
+    return vm.str(vm.repr(self));
+}
+
+METHOD(object_eq) {
+    TValue const* rest  = nullptr;
+    TValue        self  = receiver(vm, bound, args, "object", "__eq__", 1, rest);
+    TValue        other = rest[0];
+    if (self.same(other)) {
+        return TValue::boolean(true);
+    }
+    if (is_builtin_value(self)) {
+        self = vm.plain(self);
+        return vm.builtin_comparable(self, vm.plain(other)) ? TValue::boolean(vm.builtin_equal(self, other))
+                                                           : vm.not_implemented;
+    }
+    return vm.not_implemented;
+}
+
+// object.__ne__: the inverse of type(self).__eq__
+METHOD(object_ne) {
+    TValue const* rest  = nullptr;
+    TValue        self  = receiver(vm, bound, args, "object", "__ne__", 1, rest);
+    TValue        other = rest[0];
+    if (is_builtin_value(self)) {
+        if (self.same(other)) {
+            return TValue::boolean(false);
+        }
+        self = vm.plain(self);
+        return vm.builtin_comparable(self, vm.plain(other)) ? TValue::boolean(!vm.builtin_equal(self, other))
+                                                           : vm.not_implemented;
+    }
+    Class*  cls = vm.class_of(self);
+    TValue* eq  = vm.lookup(cls, vm.names.__eq__);
+    TValue  r;
+    if (eq == nullptr || eq->same(*vm.b.object->dict.find_str(vm.names.__eq__))) {
+        r = self.same(other) ? TValue::boolean(true) : vm.not_implemented;
+    } else {
+        r = vm.call(vm.bind(*eq, self, cls), {other});
+    }
+    return vm.is_not_implemented(r) ? r : TValue::boolean(!vm.truthy(r));
+}
+
+// object.__lt__, ...: NotImplemented (the builtin types compare their values)
+template <OpCode op>
+static TValue object_order(VM& vm, TValue bound, CallArgs const& args) {
+    const char* name = op == OpCode::LT ? "__lt__" : op == OpCode::LE ? "__le__" : op == OpCode::GT ? "__gt__" : "__ge__";
+    TValue const* rest  = nullptr;
+    TValue        self  = receiver(vm, bound, args, "object", name, 1, rest);
+    TValue        other = vm.plain(rest[0]);
+    self                = vm.plain(self);
+    if (is_builtin_value(self) && vm.builtin_comparable(self, other)) {
+        try {
+            return vm.builtin_compare(op, self, other);
+        } catch (ScriptError& err) {
+            if (!vm.isinstance(err.exception, vm.b.TypeError)) {
+                throw;
+            }
+        }
+    }
+    return vm.not_implemented;
+}
+
+METHOD(object_format) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__format__", 1, rest);
+    if (!rest[0].is<String>()) {
+        vm.raise(vm.b.TypeError, "__format__() argument must be str, not " + vm.type_name(rest[0]));
+    }
+    std::string const& spec = rest[0].as<String>()->data;
+    if (!self.is<Instance>()) {
+        return vm.str(vm.format(vm.plain(self), spec));  // int.__format__, str.__format__, ...
+    }
+    if (!spec.empty()) {
+        vm.raise(vm.b.TypeError, "unsupported format string passed to " + vm.type_name(self) + ".__format__");
+    }
+    return vm.str(vm.to_str(self));
+}
+
+METHOD(object_getattribute) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__getattribute__", 1, rest);
+    String*       name = attribute_name(vm, rest[0]);
+    TValue        out;
+    if (!vm.generic_getattr(self, name, out, false)) {
+        vm.raise_no_attribute(self, name);
+    }
+    return out;
+}
+
+METHOD(object_setattr) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__setattr__", 2, rest);
+    String*       name = attribute_name(vm, rest[0]);
+    if (self.is<Class>()) {
+        vm.raise(vm.b.TypeError, "can't apply this __setattr__ to type object");
+    }
+    vm.generic_setattr(self, name, rest[1]);
+    return TValue::none();
+}
+
+METHOD(object_delattr) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__delattr__", 1, rest);
+    String*       name = attribute_name(vm, rest[0]);
+    if (self.is<Class>()) {
+        vm.raise(vm.b.TypeError, "can't apply this __delattr__ to type object");
+    }
+    vm.generic_delattr(self, name);
+    return TValue::none();
+}
+
+static Class* type_receiver(VM& vm, TValue bound, CallArgs const& args, const char* name, int n,
+                            TValue const*& rest) {
+    TValue self = receiver(vm, bound, args, "type", name, n, rest);
+    if (!self.is<Class>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + name + "' requires a 'type' object but received a '" +
+                                     vm.type_name(self) + "'");
+    }
+    return self.as<Class>();
+}
+
+METHOD(type_getattribute) {
+    TValue const* rest = nullptr;
+    Class*        cls  = type_receiver(vm, bound, args, "__getattribute__", 1, rest);
+    String*       name = attribute_name(vm, rest[0]);
+    TValue        out;
+    if (!vm.generic_getattr(obj(cls), name, out, false)) {
+        vm.raise_no_attribute(obj(cls), name);
+    }
+    return out;
+}
+
+METHOD(type_setattr) {
+    TValue const* rest = nullptr;
+    Class*        cls  = type_receiver(vm, bound, args, "__setattr__", 2, rest);
+    vm.generic_setattr(obj(cls), attribute_name(vm, rest[0]), rest[1]);
+    return TValue::none();
+}
+
+METHOD(type_delattr) {
+    TValue const* rest = nullptr;
+    Class*        cls  = type_receiver(vm, bound, args, "__delattr__", 1, rest);
+    vm.generic_delattr(obj(cls), attribute_name(vm, rest[0]));
+    return TValue::none();
+}
+
+METHOD(type_repr) {
+    TValue const* rest = nullptr;
+    return vm.str(vm.default_repr(obj(type_receiver(vm, bound, args, "__repr__", 0, rest))));
+}
+
+METHOD(object_dir) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__dir__", 0, rest);
+    return obj(vm.new_list(default_dir(vm, self)));
+}
+
+// object.__sizeof__: the size of the C struct of python's objects (an estimate)
+METHOD(object_sizeof) {
+    TValue const* rest = nullptr;
+    TValue        self = vm.plain(receiver(vm, bound, args, "object", "__sizeof__", 0, rest));
+    int64_t       size = 16;
+    if (self.is<List>()) {
+        size = 40 + 8 * int64_t(self.as<List>()->items.size());
+    } else if (self.is<Tuple>()) {
+        size = 24 + 8 * int64_t(self.as<Tuple>()->items.size());
+    } else if (self.is<String>()) {
+        size = 41 + int64_t(self.as<String>()->data.size());
+    } else if (self.is<Bytes>()) {
+        size = 33 + int64_t(self.as<Bytes>()->data.size());
+    } else if (self.is_integral() || self.is_float()) {
+        size = self.is_float() ? 24 : 28;
+    }
+    return TValue::integer(size);
+}
+
+// copyreg.__newobj__(cls, *args): cls.__new__(cls, *args)
+static TValue fn_newobj(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos == 0 || !args[0].is<Class>()) {
+        vm.raise(vm.b.TypeError, "__newobj__() needs a class");
+    }
+    return vm.call(vm.getattr(args[0], vm.names.__new__), args);
+}
+
+// object.__reduce_ex__(protocol) / object.__reduce__(): (copyreg.__newobj__, (cls,), state,
+// None, None), the state is the __dict__ (None when empty)
+static TValue reduce_instance(VM& vm, TValue self) {
+    if (!self.is<Instance>() || self.as<Instance>()->cls->is_builtin) {
+        vm.raise(vm.b.TypeError, "cannot pickle '" + vm.type_name(self) + "' object");
+    }
+    Instance* inst  = self.as<Instance>();
+    TValue    state = TValue::none();
+    if (inst->attrs().size() > 0) {
+        Dict* copy  = vm.new_dict();
+        copy->table = inst->attrs();
+        state       = obj(copy);
+    }
+    Pin    pin(vm, {state});
+    TValue fn = obj(vm.new_native("__newobj__", fn_newobj));
+    pin.add(fn);
+    TValue cls = obj(vm.new_tuple({obj(inst->cls)}));
+    pin.add(cls);
+    return obj(vm.new_tuple({fn, cls, state, TValue::none(), TValue::none()}));
+}
+
+// object.__getstate__(): the __dict__ of the instance, None when it is empty
+METHOD(object_getstate) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__getstate__", 0, rest);
+    TValue        dict;
+    if (self.is<Instance>() && self.as<Instance>()->attrs().size() > 0 &&
+        vm.generic_getattr(self, vm.names.__dict__, dict, false)) {
+        return dict;
+    }
+    return TValue::none();
+}
+
+METHOD(object_reduce) {
+    TValue const* rest = nullptr;
+    return reduce_instance(vm, receiver(vm, bound, args, "object", "__reduce__", 0, rest));
+}
+
+METHOD(object_reduce_ex) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__reduce_ex__", 1, rest);
+    // a class overriding __reduce__ is reduced by it
+    Class*  cls    = vm.class_of(self);
+    TValue* reduce = vm.lookup(cls, vm.intern("__reduce__"));
+    if (reduce != nullptr && !reduce->same(*vm.b.object->dict.find_str(vm.intern("__reduce__")))) {
+        return vm.call(vm.bind(*reduce, self, cls), {});
+    }
+    return reduce_instance(vm, self);
+}
+
+// object.__subclasshook__(subclass) (a classmethod): NotImplemented, the normal mechanism
+static TValue object_subclasshook(VM& vm, TValue, CallArgs const&) { return vm.not_implemented; }
+
+METHOD(exception_repr_method) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "BaseException", "__repr__", 0, rest);
+    if (!(self.is<Instance>() && vm.isinstance(self, vm.b.BaseException))) {
+        vm.raise(vm.b.TypeError, "descriptor '__repr__' requires a 'BaseException' object but received a '" +
+                                     vm.type_name(self) + "'");
+    }
+    return vm.str(vm.exception_repr(self));
+}
+
+METHOD(exception_str_method) {
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "BaseException", "__str__", 0, rest);
+    if (!(self.is<Instance>() && vm.isinstance(self, vm.b.BaseException))) {
+        vm.raise(vm.b.TypeError, "descriptor '__str__' requires a 'BaseException' object but received a '" +
+                                     vm.type_name(self) + "'");
+    }
+    return vm.str(vm.exception_str(self));
 }
 
 // type.__new__(cls) builds the values of `type` only: object.__new__(int) is not safe, the
@@ -7220,6 +7540,36 @@ void VM::init_builtins() {
     };
     def_new(b.object, object_new);
     def(b.object, "__hash__", object_hash);
+    // the methods bound to the value itself (not to the builtin value of a str subclass...)
+    auto def_raw = [&](Class* cls, const char* name, NativeFn fn) {
+        def(cls, name, fn);
+        cls->dict.find_str(intern(name))->as<Native>()->raw_self = true;
+    };
+    def_raw(b.object, "__repr__", object_repr);
+    def_raw(b.object, "__str__", object_str);
+    def_raw(b.object, "__eq__", object_eq);
+    def_raw(b.object, "__ne__", object_ne);
+    def_raw(b.object, "__lt__", object_order<OpCode::LT>);
+    def_raw(b.object, "__le__", object_order<OpCode::LE>);
+    def_raw(b.object, "__gt__", object_order<OpCode::GT>);
+    def_raw(b.object, "__ge__", object_order<OpCode::GE>);
+    def_raw(b.object, "__format__", object_format);
+    def_raw(b.object, "__getattribute__", object_getattribute);
+    def_raw(b.object, "__setattr__", object_setattr);
+    def_raw(b.object, "__delattr__", object_delattr);
+    def_raw(b.object, "__dir__", object_dir);
+    def_raw(b.object, "__sizeof__", object_sizeof);
+    def_raw(b.object, "__reduce__", object_reduce);
+    def_raw(b.object, "__getstate__", object_getstate);
+    def_raw(b.object, "__reduce_ex__", object_reduce_ex);
+    {
+        ClassMethod* hook = alloc<ClassMethod>();
+        b.object->dict.set(str("__subclasshook__"), obj(hook));
+        Native* native = new_native("__subclasshook__", object_subclasshook);
+        native->keywords = nullptr;
+        native->owner    = "object";
+        hook->fn         = obj(native);
+    }
     {
         ClassMethod* init_subclass = alloc<ClassMethod>();
         b.object->dict.set(str("__init_subclass__"), obj(init_subclass));
@@ -7236,6 +7586,10 @@ void VM::init_builtins() {
     def(b.type, "__instancecheck__", type_instancecheck);
     def(b.type, "__subclasscheck__", type_subclasscheck);
     def(b.type, "mro", type_mro);
+    def_raw(b.type, "__repr__", type_repr);
+    def_raw(b.type, "__getattribute__", type_getattribute);
+    def_raw(b.type, "__setattr__", type_setattr);
+    def_raw(b.type, "__delattr__", type_delattr);
     {
         ClassMethod* prepare = alloc<ClassMethod>();
         Native*      native  = new_native("__prepare__", type_prepare);
@@ -7374,6 +7728,8 @@ void VM::init_builtins() {
     def_new(b.BaseException, builtin_new);
     def(b.BaseException, "with_traceback", exception_with_traceback);
     def(b.BaseException, "add_note", exception_add_note);
+    def_raw(b.BaseException, "__repr__", exception_repr_method);
+    def_raw(b.BaseException, "__str__", exception_str_method);
 
     b.Exception           = exception("Exception", b.BaseException);
     b.GeneratorExit       = exception("GeneratorExit", b.BaseException);

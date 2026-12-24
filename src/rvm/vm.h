@@ -378,6 +378,10 @@ struct VM {
     std::string repr(TValue v);
     std::string to_str(TValue v);
     std::string format(TValue v, std::string const& spec);
+    // object.__repr__, BaseException.__repr__ / __str__ (without the user overrides)
+    std::string default_repr(TValue v);
+    std::string exception_repr(TValue v);
+    std::string exception_str(TValue v);
     std::string type_name(TValue v);
     Class*      iterator_class(Iterator* it);  // list_iterator, dict_keyiterator, zip, ...
 
@@ -397,6 +401,17 @@ struct VM {
     bool   try_getattr(TValue obj, String* name, TValue& out);
     void   setattr(TValue obj, String* name, TValue value);
     void   delattr(TValue obj, String* name);
+    // the attribute access without the user __getattribute__ / __setattr__ / __delattr__
+    // (object.__getattribute__, ...); fallback: call __getattr__ when the attribute is missing
+    bool   generic_getattr(TValue obj, String* name, TValue& out, bool fallback);
+    void   generic_setattr(TValue obj, String* name, TValue value);
+    void   generic_delattr(TValue obj, String* name);
+    void   set_instance_class(TValue obj, TValue value);  // obj.__class__ = value
+    [[noreturn]] void raise_no_attribute(TValue obj, String* name);
+    // Class::hooks of a user class (after its namespace changed), class_hook_assigned updates
+    // every user class when `name` is one of the hooks
+    void   update_hooks(Class* cls);
+    void   class_hook_assigned(String* name);
     bool   set_function_attr(Closure* fn, String* name, TValue value, bool del);
     void   set_generator_name(Generator* gen, String* name, TValue value);
     bool   hasattr(TValue obj, String* name);

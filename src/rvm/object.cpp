@@ -442,18 +442,24 @@ TValue* VM::lookup(Class* cls, String* name) {
     return nullptr;
 }
 
-// look a special method up on the type (instances only, builtin types are handled natively)
+// look a special method up on the type (instances only, builtin types are handled natively);
+// the methods of object and BaseException (__repr__, __eq__, __str__, ...) are the default
+// behaviour of the callers, they are not returned
 bool VM::special(TValue v, String* name, TValue& method) {
     if (!v.is<Instance>()) {
         return false;
     }
-    Class*  cls  = v.as<Instance>()->cls;
-    TValue* attr = lookup(cls, name);
-    if (attr == nullptr) {
-        return false;
+    Class* cls = v.as<Instance>()->cls;
+    for (Class* c: cls->mro) {
+        if (c == b.object || c == b.BaseException) {
+            return false;
+        }
+        if (TValue* attr = c->dict.find_str(name)) {
+            method = bind(*attr, v, cls);
+            return true;
+        }
     }
-    method = bind(*attr, v, cls);
-    return true;
+    return false;
 }
 
 // =============================================================================
@@ -1131,11 +1137,7 @@ std::string VM::repr(TValue v) {
             }
             return r.as<String>()->data;
         }
-        if (is_exception(*this, v)) {
-            std::string inner = join_repr(*this, exc_args(v).as<Tuple>()->items);
-            return v.as<Instance>()->cls->name + "(" + inner + ")";
-        }
-        return "<" + class_path(*this, v.as<Instance>()->cls) + " object at " + address(v.o) + ">";
+        return is_exception(*this, v) ? exception_repr(v) : default_repr(v);
     }
     case ObjType::Generator: {
         Generator*  g    = v.as<Generator>();
@@ -1232,30 +1234,50 @@ std::string VM::to_str(TValue v) {
             }
             return r.as<String>()->data;
         }
-        if (is_exception(*this, v) && lookup(v.as<Instance>()->cls, names.__repr__) == nullptr) {
-            // ImportError shows its msg attribute when it is a str
-            if (isinstance(v, b.ImportError)) {
-                TValue* msg = v.as<Instance>()->attrs().find(TValue::object(intern("msg")));
-                if (msg != nullptr && msg->is<String>()) {
-                    return msg->as<String>()->data;
-                }
-            }
-            TValue args  = exc_args(v);
-            auto&  items = args.as<Tuple>()->items;
-            if (items.empty()) {
-                return "";
-            }
-            if (items.size() == 1) {
-                // KeyError shows the repr of the missing key
-                if (isinstance(v, b.KeyError)) {
-                    return repr(items[0]);
-                }
-                return to_str(items[0]);
-            }
-            return repr(args);
+        if (is_exception(*this, v)) {
+            return exception_str(v);
         }
     }
     return repr(v);
+}
+
+// BaseException.__repr__: E('message')
+std::string VM::exception_repr(TValue v) {
+    std::string inner = join_repr(*this, exc_args(v).as<Tuple>()->items);
+    return v.as<Instance>()->cls->name + "(" + inner + ")";
+}
+
+// object.__repr__: <__main__.C object at 0x...>
+std::string VM::default_repr(TValue v) {
+    if (v.is<Class>()) {
+        return "<class '" + class_path(*this, v.as<Class>()) + "'>";
+    }
+    std::string at = v.is_obj() ? address(v.o) : address((void const*)(uintptr_t)hash(v));
+    return "<" + class_path(*this, class_of(v)) + " object at " + at + ">";
+}
+
+// BaseException.__str__: the argument, or the arguments
+std::string VM::exception_str(TValue v) {
+    // ImportError shows its msg attribute when it is a str
+    if (isinstance(v, b.ImportError)) {
+        TValue* msg = v.as<Instance>()->attrs().find(TValue::object(intern("msg")));
+        if (msg != nullptr && msg->is<String>()) {
+            return msg->as<String>()->data;
+        }
+    }
+    TValue args  = exc_args(v);
+    auto&  items = args.as<Tuple>()->items;
+    if (items.empty()) {
+        return "";
+    }
+    if (items.size() == 1) {
+        // KeyError shows the repr of the missing key
+        if (isinstance(v, b.KeyError)) {
+            return repr(items[0]);
+        }
+        return to_str(items[0]);
+    }
+    return repr(args);
 }
 
 // =============================================================================
@@ -2635,10 +2657,11 @@ TValue VM::bind(TValue attr, TValue self, Class* cls) {
             return attr;
         }
         // the methods of str, int... work on the builtin value: S("a").upper() is a str
-        Native* bound   = new_native(n->name, n->fn, plain(self));
+        Native* bound   = new_native(n->name, n->fn, n->raw_self ? self : plain(self));
         bound->keywords = n->keywords;
         bound->owner    = n->owner;
         bound->kind     = n->kind;
+        bound->raw_self = n->raw_self;
         return TValue::object(bound);
     }
     case ObjType::StaticMethod: return attr.as<StaticMethod>()->fn;
@@ -2680,7 +2703,98 @@ static bool is_data_descriptor(VM& vm, TValue const& attr) {
            descriptor_method(vm, attr, vm.names.__delete__, ignored);
 }
 
+// The class whose attribute hooks (__getattribute__, __setattr__, __delattr__) apply to obj:
+// the class of an instance, the user metaclass of a class or the user class of an instance of
+// a builtin subclass, null when there is none
+static Class* hook_class(TValue const& obj) {
+    if (!obj.is_obj()) {
+        return nullptr;
+    }
+    switch (obj.o->kind) {
+    case ObjType::Instance: return obj.as<Instance>()->cls;
+    case ObjType::Class: return obj.as<Class>()->subclass;
+    default: return obj.o->subclass;
+    }
+}
+
+void VM::update_hooks(Class* cls) {
+    static const std::pair<const char*, uint8_t> hooks[] = {
+        {"__getattribute__", Class::HookGetattribute},
+        {"__setattr__", Class::HookSetattr},
+        {"__delattr__", Class::HookDelattr},
+    };
+    cls->hooks = 0;
+    for (auto [name, bit]: hooks) {
+        String* key = intern(name);
+        for (Class* c: cls->mro) {
+            if (c->is_builtin) {
+                continue;
+            }
+            if (TValue* v = c->dict.find_str(key)) {
+                // __setattr__ = object.__setattr__ is the generic attribute access
+                bool generic = v->is<Native>() && (b.object->dict.find_str(key)->same(*v) ||
+                                                   (b.type->dict.find_str(key) != nullptr &&
+                                                    b.type->dict.find_str(key)->same(*v)));
+                if (!generic) {
+                    cls->hooks |= bit;
+                }
+                break;
+            }
+        }
+    }
+}
+
+void VM::class_hook_assigned(String* name) {
+    std::string const& n = name->data;
+    if (n != "__getattribute__" && n != "__setattr__" && n != "__delattr__") {
+        return;
+    }
+    // the subclasses inherit the hook: every user class is updated
+    for (GCObject* o = gc_objects; o != nullptr; o = o->gcnext) {
+        if (o->kind == ObjType::Class && !static_cast<Class*>(o)->is_builtin) {
+            update_hooks(static_cast<Class*>(o));
+        }
+    }
+}
+
+void VM::raise_no_attribute(TValue obj, String* name) {
+    if (obj.is<Module>()) {
+        raise(b.AttributeError,
+              "module '" + obj.as<Module>()->name + "' has no attribute '" + name->data + "'");
+    }
+    if (obj.is<Class>()) {
+        raise(b.AttributeError,
+              "type object '" + obj.as<Class>()->name + "' has no attribute '" + name->data + "'");
+    }
+    // the builtin classes of a module are named with it (typing.TypeVar)
+    Class* cls = class_of(obj);
+    raise(b.AttributeError, "'" + (cls->is_builtin ? class_path(*this, cls) : cls->name) +
+                                "' object has no attribute '" + name->data + "'");
+}
+
 bool VM::try_getattr(TValue obj, String* name, TValue& out) {
+    Class* hc = hook_class(obj);
+    if (hc != nullptr && (hc->hooks & Class::HookGetattribute) != 0) {
+        // a user __getattribute__, then __getattr__ when it raises an AttributeError
+        TValue* getattribute = lookup(hc, intern("__getattribute__"));
+        TValue* getattr_     = lookup(hc, names.__getattr__);
+        TValue  fallback     = getattr_ != nullptr ? *getattr_ : TValue::undef();
+        Pin     pin(*this, {obj, fallback});
+        try {
+            out = call(bind(*getattribute, obj, hc), {TValue::object(name)});
+            return true;
+        } catch (ScriptError& err) {
+            if (fallback.is_undef() || !isinstance(err.exception, b.AttributeError)) {
+                throw;
+            }
+        }
+        out = call(bind(fallback, obj, hc), {TValue::object(name)});
+        return true;
+    }
+    return generic_getattr(obj, name, out, true);
+}
+
+bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
     if (name == names.__class__) {
         out = TValue::object(class_of(obj));
         return true;
@@ -2743,6 +2857,9 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             if (attr != nullptr) {
                 out = bind(*attr, obj, inst->cls);
                 return true;
+            }
+            if (!fallback) {
+                return false;
             }
             if (TValue* getattr_ = lookup(inst->cls, names.__getattr__)) {
                 out = call(bind(*getattr_, obj, inst->cls), {TValue::object(name)});
@@ -2865,7 +2982,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = TValue::none();
                 return true;
             }
-            if (cls->subclass != nullptr) {
+            if (cls->subclass != nullptr && fallback) {
                 if (TValue* getattr_ = meta_lookup(cls->subclass, names.__getattr__)) {
                     out = call(bind(*getattr_, obj, cls->subclass), {TValue::object(name)});
                     return true;
@@ -3289,19 +3406,7 @@ TValue VM::getattr(TValue obj, String* name) {
     if (try_getattr(obj, name, out)) {
         return out;
     }
-
-    if (obj.is<Module>()) {
-        raise(b.AttributeError,
-              "module '" + obj.as<Module>()->name + "' has no attribute '" + name->data + "'");
-    }
-    if (obj.is<Class>()) {
-        raise(b.AttributeError,
-              "type object '" + obj.as<Class>()->name + "' has no attribute '" + name->data + "'");
-    }
-    // the builtin classes of a module are named with it (typing.TypeVar)
-    Class* cls = class_of(obj);
-    raise(b.AttributeError, "'" + (cls->is_builtin ? class_path(*this, cls) : cls->name) +
-                                "' object has no attribute '" + name->data + "'");
+    raise_no_attribute(obj, name);
 }
 
 bool VM::hasattr(TValue obj, String* name) {
@@ -3400,6 +3505,55 @@ bool VM::set_function_attr(Closure* fn, String* name, TValue value, bool del) {
 }
 
 void VM::setattr(TValue obj, String* name, TValue value) {
+    Class* hc = hook_class(obj);
+    if (hc != nullptr && (hc->hooks & Class::HookSetattr) != 0) {
+        call(bind(*lookup(hc, intern("__setattr__")), obj, hc), {TValue::object(name), value});
+        return;
+    }
+    generic_setattr(obj, name, value);
+}
+
+void VM::delattr(TValue obj, String* name) {
+    Class* hc = hook_class(obj);
+    if (hc != nullptr && (hc->hooks & Class::HookDelattr) != 0) {
+        call(bind(*lookup(hc, intern("__delattr__")), obj, hc), {TValue::object(name)});
+        return;
+    }
+    generic_delattr(obj, name);
+}
+
+// obj.__class__ = value (python's object_set_class): between user classes of the same layout
+void VM::set_instance_class(TValue obj, TValue value) {
+    if (!value.is<Class>()) {
+        raise(b.TypeError, "__class__ must be set to a class, not '" + type_name(value) + "' object");
+    }
+    Class* cls = value.as<Class>();
+    if (!obj.is<Instance>() || obj.as<Instance>()->cls->is_builtin || cls->is_builtin) {
+        raise(b.TypeError, "__class__ assignment only supported for mutable types or ModuleType subclasses");
+    }
+    Instance* inst = obj.as<Instance>();
+    Class*    old  = inst->cls;
+    // the same builtin base (object, an exception class) and the same slots
+    auto builtin_base = [](Class* c) {
+        for (Class* m: c->mro) {
+            if (m->is_builtin) {
+                return m;
+            }
+        }
+        return c;
+    };
+    if (builtin_base(old) != builtin_base(cls) || old->has_dict != cls->has_dict ||
+        old->slot_base != cls->slot_base) {
+        raise(b.TypeError, "__class__ assignment: '" + cls->name + "' object layout differs from '" + old->name + "'");
+    }
+    inst->cls = cls;
+}
+
+void VM::generic_setattr(TValue obj, String* name, TValue value) {
+    if (name == names.__class__) {
+        set_instance_class(obj, value);
+        return;
+    }
     if (obj.is_obj()) {
         switch (obj.o->kind) {
         case ObjType::Instance: {
@@ -3488,6 +3642,7 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                 return;
             }
             obj.as<Class>()->dict.set(TValue::object(name), value);
+            class_hook_assigned(name);
             return;
         case ObjType::Module: obj.as<Module>()->globals->table.set(TValue::object(name), value); return;
         case ObjType::Closure: set_function_attr(obj.as<Closure>(), name, value, false); return;
@@ -3542,10 +3697,10 @@ void VM::setattr(TValue obj, String* name, TValue value) {
         }
     }
     raise(b.AttributeError,
-          "'" + type_name(obj) + "' object has no attribute '" + name->data + "' (read only)");
+          "'" + type_name(obj) + "' object has no attribute '" + name->data + "'");
 }
 
-void VM::delattr(TValue obj, String* name) {
+void VM::generic_delattr(TValue obj, String* name) {
     bool removed = false;
     if (obj.is<Instance>()) {
         Instance* inst = obj.as<Instance>();
@@ -3600,6 +3755,9 @@ void VM::delattr(TValue obj, String* name) {
         removed = cls->dict.erase(TValue::object(name));
         if (removed && n == "__abstractmethods__") {
             cls->is_abstract = false;
+        }
+        if (removed) {
+            class_hook_assigned(name);
         }
     } else if (obj.is<Module>()) {
         removed = obj.as<Module>()->globals->table.erase(TValue::object(name));
