@@ -1,0 +1,13 @@
+['p', 'q', 'r']
+['f', 'x', 'y', 'z']
+['f', 'x', 'y']
+['a', 'b', 'c']
+True True True
+True True True True
+True True True
+['A', 'B', 'D', 'b', 'g', 'math']
+True True True
+True True
+TypeError: dir expected at most 1 argument, got 2
+True True
+['a', 'inner']

@@ -1907,6 +1907,81 @@ static TValue fn_vars(VM& vm, TValue, CallArgs const& args) {
     return vm.getattr(a[0], vm.names.__dict__);
 }
 
+// dir(): the sorted names of the calling scope, or the attributes of an object
+// (its __dir__, else its own namespace and the one of its class and bases)
+static TValue fn_dir(VM& vm, TValue self, CallArgs const& args) {
+    Fn a(vm, args, "dir");
+    if (a.size() > 1) {
+        vm.raise(vm.b.TypeError, "dir expected at most 1 argument, got " + std::to_string(a.size()));
+    }
+    std::vector<TValue> names;
+    auto add_keys = [&](HashTable& seen, HashTable const& table) {
+        for (auto const& e: table.entries) {
+            if (e.alive) {
+                seen.set(e.key, TValue::none());
+            }
+        }
+    };
+    auto sorted = [&](std::vector<TValue> items) {
+        sort_values(vm, items, TValue::none(), false);
+        return obj(vm.new_list(std::move(items)));
+    };
+
+    if (args.size() == 0) {
+        TValue ns = fn_locals(vm, self, args);
+        for (auto const& e: ns.as<Dict>()->table.entries) {
+            if (e.alive) {
+                names.push_back(e.key);
+            }
+        }
+        return sorted(std::move(names));
+    }
+
+    TValue v = a[0];
+    TValue method;
+    if (v.is<Instance>() && vm.special(v, vm.intern("__dir__"), method)) {
+        return sorted(vm.to_vector(vm.call(method, {})));
+    }
+    if (v.is<Module>()) {
+        HashTable& globals = v.as<Module>()->globals->table;
+        if (TValue const* fn = globals.find_str(vm.intern("__dir__"))) {
+            return sorted(vm.to_vector(vm.call(*fn, {})));
+        }
+        for (auto const& e: globals.entries) {
+            if (e.alive) {
+                names.push_back(e.key);
+            }
+        }
+        return sorted(std::move(names));
+    }
+
+    HashTable seen;
+    auto      add_class = [&](Class* cls) {
+        for (Class* base: cls->mro) {
+            add_keys(seen, base->dict);
+        }
+    };
+    if (v.is<Instance>()) {
+        add_keys(seen, v.as<Instance>()->attrs());
+    } else if (v.is<Closure>() && v.as<Closure>()->dict != nullptr) {
+        add_keys(seen, v.as<Closure>()->dict->table);
+    } else if (v.is_obj() && v.o->subclass_attrs != nullptr) {
+        add_keys(seen, v.o->subclass_attrs->table);
+    }
+    if (v.is<Class>()) {
+        add_class(v.as<Class>());
+    } else {
+        seen.set(obj(vm.intern("__class__")), TValue::none());
+        add_class(vm.class_of(v));
+    }
+    for (auto const& e: seen.entries) {
+        if (e.alive) {
+            names.push_back(e.key);
+        }
+    }
+    return sorted(std::move(names));
+}
+
 // Helpers introduced by the lowering pass
 // ---------------------------------------
 
@@ -3852,6 +3927,7 @@ void VM::init_builtins() {
     def("format", fn_format);
     def("callable", fn_callable);
     def("vars", fn_vars);
+    def("dir", fn_dir);
 
     def("__builtin_unpack", fn_unpack);
     def("__builtin_yield_from", fn_yield_from);
