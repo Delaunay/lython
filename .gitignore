@@ -80,3 +80,6 @@ ignore/
 out/
 
 ignore/
+
+# python bytecode (generating tests/rvm/*.out with python3)
+__pycache__/
