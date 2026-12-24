@@ -1,0 +1,50 @@
+list[int] dict[str, int] tuple[int, ...] tuple[()] set[bytes] frozenset[str] type[int]
+enumerate[int] list[list[int]] dict[str, list[int]] tuple[int] list[int, str]
+<class 'types.GenericAlias'> GenericAlias types <class 'types.GenericAlias'>
+<class 'list'> (<class 'int'>,) ()
+(<class 'str'>, <class 'int'>) (<class 'int'>, Ellipsis) ()
+list[int] dict[str, int] list[[int, str]]
+list[__main__.C] list[__main__.f, len, ...] list[1, 'a'] list[None] list[NoneType]
+True False False False
+True True
+1
+list list builtins <class 'types.GenericAlias'>
+True True
+AttributeError type object 'list' has no attribute 'foo'
+AttributeError 'types.GenericAlias' object has no attribute 'foo'
+AttributeError readonly attribute
+[1, 2] {'a': 1} [] ('a', 'b') set()
+True <class 'list'>
+TypeError isinstance() argument 2 cannot be a parameterized generic
+TypeError issubclass() argument 2 cannot be a parameterized generic
+TypeError isinstance() argument 2 cannot be a parameterized generic
+True
+TypeError isinstance() arg 2 must be a type, a tuple of types, or a union
+TypeError issubclass() arg 2 must be a class, a tuple of classes, or a union
+TypeError issubclass() arg 1 must be a class
+TypeError list[int] is not a generic class
+TypeError type 'int' is not subscriptable
+TypeError type 'C' is not subscriptable
+TypeError 'C' object is not subscriptable
+list[int]
+list[int, str]
+list[int]
+dict[str, int]
+(list[int],) (<class 'list'>,) (<class '__main__.L'>, <class 'list'>, <class 'object'>) __main__.L[str] [1, 2]
+(<class 'list'>,)
+False
+('Box', <class 'int'>) ('Box', (<class 'int'>, <class 'str'>)) classmethod
+('SubBox', <class 'bytes'>)
+__main__.Generic[int] True <class '__main__.Generic'>
+__main__.Generic[int]
+(<class '__main__.Explicit'>, 1)
+list[T] (T,) (T, U) (T,)
+(T,) (U, T)
+list[int] dict[int, str] dict[int, list[str]] dict[int, int]
+tuple[int, ...] list[list[U]] (U,)
+TypeError Too many arguments for list[T]; actual 2, expected 1
+TypeError Too few arguments for dict[T, U]; actual 1, expected 2
+TypeError tuple[int, ...] is not a generic class
+Alias[int, str] True (<class 'int'>, <class 'str'>)
+TypeError Only generic type aliases are subscriptable
+dict[T, U] <class 'dict'>

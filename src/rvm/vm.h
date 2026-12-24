@@ -151,6 +151,7 @@ struct Names {
     X(typevar)              \
     X(typevartuple)         \
     X(paramspec)            \
+    X(genericalias)         \
     X(slice)                \
     X(module)               \
     X(property)             \
@@ -307,6 +308,11 @@ struct VM {
     bool   isinstance(TValue v, Class* cls);
     bool   issubclass(Class* cls, Class* base);
     bool   isinstance_any(TValue v, TValue classinfo);  // class or tuple of classes
+    bool   issubclass_any(Class* cls, TValue classinfo);
+
+    // Generic aliases and unions (builtins.cpp)
+    // list[int]: a types.GenericAlias of origin and args (a tuple or a single value)
+    TValue new_generic_alias(TValue origin, TValue args);
 
     bool        truthy(TValue v);
     std::string repr(TValue v);

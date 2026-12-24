@@ -356,6 +356,8 @@ bool VM::issubclass(Class* cls, Class* base) {
 
 bool VM::isinstance(TValue v, Class* cls) { return issubclass(class_of(v), cls); }
 
+// the classes of a tuple are checked in order: isinstance(1, (int, list[int])) is True,
+// isinstance(1, (list[int], int)) an error
 bool VM::isinstance_any(TValue v, TValue classinfo) {
     if (classinfo.is<Class>()) {
         return isinstance(v, classinfo.as<Class>());
@@ -368,7 +370,28 @@ bool VM::isinstance_any(TValue v, TValue classinfo) {
         }
         return false;
     }
-    raise(b.TypeError, "isinstance() arg 2 must be a type or tuple of types");
+    if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.genericalias) {
+        raise(b.TypeError, "isinstance() argument 2 cannot be a parameterized generic");
+    }
+    raise(b.TypeError, "isinstance() arg 2 must be a type, a tuple of types, or a union");
+}
+
+bool VM::issubclass_any(Class* cls, TValue classinfo) {
+    if (classinfo.is<Class>()) {
+        return issubclass(cls, classinfo.as<Class>());
+    }
+    if (classinfo.is<Tuple>()) {
+        for (TValue const& item: classinfo.as<Tuple>()->items) {
+            if (issubclass_any(cls, item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.genericalias) {
+        raise(b.TypeError, "issubclass() argument 2 cannot be a parameterized generic");
+    }
+    raise(b.TypeError, "issubclass() arg 2 must be a class, a tuple of classes, or a union");
 }
 
 TValue* VM::lookup(Class* cls, String* name) {
@@ -2543,7 +2566,25 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         switch (obj.o->kind) {
         case ObjType::Instance: {
             Instance* inst = obj.as<Instance>();
-            TValue*   attr = lookup(inst->cls, name);
+            // list[int].x is list.x (but for the attributes of the alias)
+            if (inst->cls == b.genericalias) {
+                static const char* const own[] = {"__origin__", "__args__", "__parameters__", "__unpacked__",
+                                                  "__typing_unpacked_tuple_args__", "__mro_entries__",
+                                                  "__reduce_ex__", "__reduce__", "__copy__", "__deepcopy__"};
+                bool forward = true;
+                for (const char* n: own) {
+                    forward = forward && name->data != n;
+                }
+                if (forward) {
+                    // the error names the origin (type object 'list' has no attribute 'x')
+                    TValue origin = *inst->attrs().find_str(intern("__origin__"));
+                    if (!try_getattr(origin, name, out)) {
+                        out = getattr(origin, name);
+                    }
+                    return true;
+                }
+            }
+            TValue* attr = lookup(inst->cls, name);
 
             // data descriptors have priority
             if (attr != nullptr && attr->is<Property>()) {
@@ -3036,7 +3077,10 @@ TValue VM::getattr(TValue obj, String* name) {
         raise(b.AttributeError,
               "type object '" + obj.as<Class>()->name + "' has no attribute '" + name->data + "'");
     }
-    raise(b.AttributeError, "'" + type_name(obj) + "' object has no attribute '" + name->data + "'");
+    // the builtin classes of a module are named with it (typing.TypeVar)
+    Class* cls = class_of(obj);
+    raise(b.AttributeError, "'" + (cls->is_builtin ? class_path(*this, cls) : cls->name) +
+                                "' object has no attribute '" + name->data + "'");
 }
 
 bool VM::hasattr(TValue obj, String* name) {
@@ -3156,6 +3200,11 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                 inst->dict   = value.as<Dict>();
                 inst->attrs_ = HashTable();
                 return;
+            }
+            // the typing objects have no instance dict
+            Class* cls = inst->cls;
+            if (cls == b.genericalias || cls == b.typealias) {
+                raise(b.AttributeError, "'" + class_path(*this, cls) + "' object has no attribute '" + name->data + "'");
             }
             inst->attrs().set(TValue::object(name), value);
             return;
@@ -3505,8 +3554,19 @@ TValue VM::getitem(TValue obj, TValue key) {
             }
             break;
         }
-        // generic alias: list[int]
-        case ObjType::Class: return obj;
+        // list[int], C[int]: __class_getitem__ (an implicit classmethod), type[int]
+        case ObjType::Class: {
+            Class* cls = obj.as<Class>();
+            if (cls == b.type) {
+                return new_generic_alias(obj, key);
+            }
+            String* name = intern("__class_getitem__");
+            TValue  method;
+            if (lookup(cls, name) != nullptr && try_getattr(obj, name, method)) {
+                return call(method, {key});
+            }
+            raise(b.TypeError, "type '" + cls->name + "' is not subscriptable");
+        }
         default: break;
         }
     }

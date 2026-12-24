@@ -17,6 +17,8 @@ Lexer / Parser
 * [ ] Type parameters (PEP 695) are only parsed by the `type` statement: `def f[T]()` and
       `class C[T]` are syntax errors, the defaults of python 3.13 (`type X[T = int]`) too;
       a yield / await / := nested in the value of a type alias is not rejected (only at its top)
+* [ ] A trailing comma in a subscript is a syntax error: `d[1,]`, `list[int,]` (python: the
+      tuple `(1,)`), and the printer writes `d[(1,)]` as `d[1,]`
 
 
 Sema
@@ -114,7 +116,7 @@ Register VM (src/rvm)
       __reduce__, __subclasshook__ (so None, slices, functions, generators, properties lack them
       too, and the containers lack __str__ / __format__); int / float lack __round__, __trunc__,
       __floor__, __ceil__, __divmod__, __getnewargs__; complex lacks __complex__; str / bytes lack
-      __rmod__; list / dict / set lack __class_getitem__; functions and type lack __call__;
+      __rmod__; functions and type lack __call__;
       property lacks __get__ / __set__; the dict views lack < <= > >= (also as operators:
       `d.keys() <= {1}` is a TypeError), mappingproxy lacks `|` (also as an operator)
 * [ ] async def / await / async for / async with are not supported (compile error)
@@ -136,7 +138,8 @@ Register VM (src/rvm)
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
       `print(file=)` is accepted but ignored; frozenset methods are named `set.` in the errors
       and their reprs (`<method 'copy' of 'set' objects>`)
-* [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
+* [ ] Imports: the only native modules are `math` and a minimal `types` (GenericAlias,
+      NoneType); no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
@@ -162,11 +165,15 @@ Register VM (src/rvm)
       as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
       annotation is a compile error
 * [ ] Type aliases (`type X[T] = v`): the bounds of the type parameters are not evaluated
-      (no `__bound__`), a generic alias is not subscriptable (`X[int]`), `X.foo = 1` is allowed,
-      and in a class body the value does not see the class variables (python evaluates it in
-      an annotation scope); sema binds the name but does not check the value
-* [ ] `list[int]`, `dict[str, int]` evaluate to the class itself (no types.GenericAlias,
-      no __class_getitem__); `int | None` is a TypeError (no types.UnionType)
+      (no `__bound__`), and in a class body the value does not see the class variables
+      (python evaluates it in an annotation scope); sema binds the name but does not check
+      the value
+* [ ] `int | None` is a TypeError (no types.UnionType)
+* [ ] Generic aliases: the substitution (`dict[T, U][int, str]`) treats TypeVarTuple and
+      ParamSpec as plain type parameters, there is no unpacking (`*tuple[int]`,
+      `__unpacked__`); `list[int].__getitem__` (and the other dunders the alias defines) is
+      the alias' method (python forwards it to the origin: list's); `__mro_entries__` is
+      called after the class body ran (python: before)
 * [ ] Imports: the submodules of a package are searched in every directory of the import path
       (python only searches the package's `__path__`, extending it has no effect here); a module
       has no `__file__` (a namespace package has `__file__ = None`), `__spec__`, `__loader__`

@@ -359,12 +359,14 @@ void VM::check_keywords(const char* keywords, std::string const& owner, std::str
 }
 
 void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
-    // like python, a plain __init_subclass__ function becomes a classmethod
-    if (TValue* own = cls->dict.find_str(names.__init_subclass__)) {
-        if (own->is<Closure>()) {
-            ClassMethod* method = alloc<ClassMethod>();
-            method->fn          = *own;
-            *own                = TValue::object(method);
+    // like python, a plain __init_subclass__ or __class_getitem__ function becomes a classmethod
+    for (String* name: {names.__init_subclass__, intern("__class_getitem__")}) {
+        if (TValue* own = cls->dict.find_str(name)) {
+            if (own->is<Closure>()) {
+                ClassMethod* method = alloc<ClassMethod>();
+                method->fn          = *own;
+                *own                = TValue::object(method);
+            }
         }
     }
     // and a plain __new__ function a staticmethod
@@ -1542,12 +1544,33 @@ VM::Status VM::run(std::size_t base) {
                         }
                     }
 
+                    // the bases that are not classes are replaced by their __mro_entries__(bases)
+                    // (class L(list[int])), the original bases are kept in __orig_bases__
                     std::vector<Class*> parents;
+                    bool                resolved = false;
                     for (TValue const& base: bases.as<Tuple>()->items) {
                         if (!base.is<Class>()) {
+                            TValue entries;
+                            if (base.is<Instance>() && special(base, intern("__mro_entries__"), entries)) {
+                                entries = call(entries, {bases});
+                                if (!entries.is<Tuple>()) {
+                                    raise(b.TypeError, "__mro_entries__ must return a tuple");
+                                }
+                                resolved = true;
+                                for (TValue const& entry: entries.as<Tuple>()->items) {
+                                    if (!entry.is<Class>()) {
+                                        raise(b.TypeError, "bases must be types, not '" + type_name(entry) + "'");
+                                    }
+                                    parents.push_back(entry.as<Class>());
+                                }
+                                continue;
+                            }
                             raise(b.TypeError, "bases must be types, not '" + type_name(base) + "'");
                         }
                         parents.push_back(base.as<Class>());
+                    }
+                    if (resolved) {
+                        ns.as<Dict>()->table.set(TValue::object(intern("__orig_bases__")), bases);
                     }
 
                     Class* cls = new_class(name.as<String>()->data, std::move(parents));
