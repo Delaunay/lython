@@ -1559,11 +1559,49 @@ TValue frame_locals(VM& vm, Frame* frame) {
     if (frame == nullptr) {
         return TValue::object(vm.new_dict());
     }
-    if (frame->ns != nullptr) {
-        return TValue::object(frame->ns);
+    // the variables of the inlined comprehensions running at the current instruction (the
+    // innermost one for a name), the names of the other ones
+    std::vector<CompLocal const*> active;
+    std::set<std::string>         inactive;
+    if (frame->proto != nullptr) {
+        int pc = frame->pc - 1;
+        for (CompLocal const& c: frame->proto->comp_locals) {
+            if (pc < c.start || pc >= c.end) {
+                inactive.insert(c.name);
+                continue;
+            }
+            bool add = true;
+            for (CompLocal const*& other: active) {
+                if (other->name == c.name) {
+                    if (c.start > other->start) {
+                        other = &c;
+                    }
+                    add = false;
+                }
+            }
+            if (add) {
+                active.push_back(&c);
+            }
+        }
     }
-    if (frame->proto != nullptr && frame->proto->is_module && frame->globals != nullptr) {
-        return TValue::object(frame->globals);
+    Dict* ns = frame->ns;
+    if (ns == nullptr && frame->proto != nullptr && frame->proto->is_module) {
+        ns = frame->globals;
+    }
+    if (ns != nullptr) {
+        if (active.empty()) {
+            return TValue::object(ns);
+        }
+        // in a comprehension of a module or class body: a new dict with its variables
+        Dict* out  = vm.new_dict();
+        out->table = ns->table;
+        for (CompLocal const* c: active) {
+            TValue value = frame->regs[std::size_t(c->reg)];
+            if (!value.is_undef()) {
+                out->table.set(vm.str(c->name), value);
+            }
+        }
+        return TValue::object(out);
     }
     if (frame->locals == nullptr) {
         frame->locals = vm.new_dict();
@@ -1580,12 +1618,38 @@ TValue frame_locals(VM& vm, Frame* frame) {
 
     // name, value (undef: unbound)
     std::vector<std::pair<std::string, TValue>> varnames, cellvars, freevars;
+    std::set<std::string>                       shadowed;
+    for (CompLocal const* c: active) {
+        shadowed.insert(c->name);
+    }
+    std::size_t next_comp = 0;
+    std::stable_sort(active.begin(), active.end(), [](CompLocal const* x, CompLocal const* y) {
+        return x->slot < y->slot;
+    });
     for (std::size_t i = 0; i < names.size() && i < frame->regs.size(); i++) {
+        while (next_comp < active.size() && active[next_comp]->slot <= int(i)) {
+            CompLocal const* c = active[next_comp++];
+            varnames.emplace_back(c->name, frame->regs[std::size_t(c->reg)]);
+        }
         if (names[i].empty()) {
+            continue;
+        }
+        inactive.erase(names[i]);
+        if (shadowed.count(names[i])) {
             continue;
         }
         bool cell = cells[i] && int(i) >= nparams;
         (cell ? cellvars : varnames).emplace_back(names[i], frame->regs[i]);
+    }
+    while (next_comp < active.size()) {
+        CompLocal const* c = active[next_comp++];
+        varnames.emplace_back(c->name, frame->regs[std::size_t(c->reg)]);
+    }
+    // the variables of the comprehensions that are not running
+    for (std::string const& name: inactive) {
+        if (!shadowed.count(name)) {
+            out->table.erase(vm.str(name));
+        }
     }
     if (frame->closure != nullptr) {
         for (std::size_t i = 0; i < proto->upvals.size() && i < frame->closure->upvals.size(); i++) {

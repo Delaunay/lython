@@ -172,6 +172,17 @@ static bool has_annotations(Array<StmtNode*> const& body) {
     return false;
 }
 
+// List, set and dict comprehensions are inlined in the enclosing scope like python 3.12
+// does (PEP 709): the lowered function is not made, its call compiles its body in place
+// (generator expressions stay functions, async comprehensions are not inlined)
+static bool is_inlined_comprehension(FunctionDef* def) {
+    if (def->display_name == nullptr || def->async) {
+        return false;
+    }
+    std::string display = def->display_name;
+    return display == "<listcomp>" || display == "<setcomp>" || display == "<dictcomp>";
+}
+
 // =============================================================================
 // Scope analysis
 // =============================================================================
@@ -208,6 +219,73 @@ struct ScopeAnalysis {
     std::vector<std::pair<int, int>>  loops;
     int                               pos = 0;
 
+    // Inlined comprehensions: their definitions until their call, the variables of the
+    // comprehensions being analysed (renamed to `<function temporary>.<name>`, temporaries of
+    // the scope), see comprehension_renames
+    std::map<std::string, FunctionDef*>              inline_defs;
+    std::vector<std::map<std::string, std::string>> renames;
+    int                                              comp_depth = 0;
+
+    std::string key(std::string const& name) const {
+        for (auto it = renames.rbegin(); it != renames.rend(); ++it) {
+            auto found = it->find(name);
+            if (found != it->end()) {
+                return found->second;
+            }
+        }
+        return name;
+    }
+
+    // the variables of an inlined comprehension: its parameter and the names it assigns
+    // (not the walrus targets, which belong to the enclosing scope), mapped to their
+    // temporary in the enclosing scope
+    static std::map<std::string, std::string> comprehension_renames(FunctionDef* def, std::string const& prefix) {
+        ScopeAnalysis sub(prefix);
+        sub.body(def->body);
+        std::set<std::string> names = sub.assigned;
+        for (std::string const& p: params_of(def->args)) {
+            names.insert(p);
+        }
+        std::map<std::string, std::string> out;
+        for (std::string const& name: names) {
+            if (lython::rvm::is_temp(name, prefix) || sub.globals.count(name) || sub.nonlocals.count(name)) {
+                continue;
+            }
+            out[name] = ident(def->name) + "." + name;
+        }
+        return out;
+    }
+
+    // the call of an inlined comprehension: its body runs here
+    void inline_call(FunctionDef* def, Call* call) {
+        for (ExprNode* v: call->args) {
+            expr(v);
+        }
+        renames.push_back(comprehension_renames(def, temp_prefix));
+        comp_depth += 1;
+        for (std::string const& p: params_of(def->args)) {
+            store(p);
+        }
+        int begin = pos;
+        for (StmtNode* inner: def->body) {
+            if (inner->kind == NodeKind::Global || inner->kind == NodeKind::Nonlocal) {
+                continue;
+            }
+            stmt(inner);
+        }
+        // the variables live (locals()) until the end of the comprehension
+        for (auto const& item: renames.back()) {
+            auto occ = temps.find(item.second);
+            if (occ != temps.end()) {
+                occ->second.first = std::min(occ->second.first, begin);
+                occ->second.last  = pos;
+            }
+        }
+        pos += 1;
+        comp_depth -= 1;
+        renames.pop_back();
+    }
+
     void occurrence(std::string const& name, bool is_load) {
         if (!is_temp(name)) {
             return;
@@ -221,7 +299,13 @@ struct ScopeAnalysis {
         pos += 1;
     }
 
-    void load(std::string const& name) {
+    void load(std::string const& id) {
+        std::string name = key(id);
+        // a comprehension of a class body does not see the class variables
+        if (is_class && comp_depth > 0 && name == id && !is_temp(name)) {
+            child_free.insert(name);
+            return;
+        }
         refs.insert(name);
         // like python, a function using super has the __class__ cell of its class
         if (name == "super") {
@@ -230,7 +314,8 @@ struct ScopeAnalysis {
         occurrence(name, true);
     }
 
-    void store(std::string const& name) {
+    void store(std::string const& id) {
+        std::string name = key(id);
         refs.insert(name);
         if (assigned.insert(name).second) {
             order.push_back(name);
@@ -296,6 +381,13 @@ struct ScopeAnalysis {
         }
         case NodeKind::Call: {
             Call* call = cast<Call>(node);
+            if (Name* fn = cast<Name>(call->func)) {
+                auto def = inline_defs.find(name_id(fn->id));
+                if (def != inline_defs.end()) {
+                    inline_call(def->second, call);
+                    return;
+                }
+            }
             expr(call->func);
             for (ExprNode* v: call->args) {
                 expr(v);
@@ -550,6 +642,10 @@ struct ScopeAnalysis {
             return;
         case NodeKind::FunctionDef: {
             FunctionDef* n = cast<FunctionDef>(node);
+            if (is_inlined_comprehension(n)) {
+                inline_defs[name_id(n->name)] = n;
+                return;
+            }
             for (Decorator& deco: n->decorator_list) {
                 expr(deco.expr);
             }
@@ -564,7 +660,7 @@ struct ScopeAnalysis {
                 expr(annotation);
             }
             for (std::string const& name: free_of_function(n, &child_unbinds)) {
-                child_free.insert(name);
+                child_free.insert(key(name));
             }
             // a lowered comprehension assigning `y := ...`: y is a local of this scope
             for (StmtNode* inner: n->body) {
@@ -590,7 +686,7 @@ struct ScopeAnalysis {
                 expr(kw.value);
             }
             for (std::string const& name: free_of_class(n)) {
-                child_free.insert(name);
+                child_free.insert(key(name));
             }
             store(name_id(n->store_as ? n->store_as : n->name));
             return;
@@ -896,7 +992,7 @@ Proto* Compiler::open_function(FuncState& state, ScopeKind kind, std::string con
 
 std::string Compiler::qualify(std::string const& name) const {
     FuncState const* parent = fs;
-    while (parent != nullptr && parent->inlined) {
+    while (parent != nullptr && parent->transparent) {
         parent = parent->parent;
     }
     if (parent == nullptr || parent->kind == ScopeKind::Module) {
@@ -961,6 +1057,13 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
         }
 
         bool temp = is_temp(name, temp_prefix);
+        // a variable of an inlined comprehension
+        if (temp && name.find('.') != std::string::npos) {
+            fs->slots[name] = next;
+            if (captured.count(name)) {
+                fs->captured.insert(name);
+            }
+        }
         if (fs->kind == ScopeKind::Function && !temp) {
             reserve(name);
         }
@@ -1119,8 +1222,10 @@ int Compiler::upvalue_index(FuncState* state, std::string const& name) {
     desc.name = name;
 
     // the class scope is not visible from its methods, only forwarded
-    bool parent_binds = parent->kind != ScopeKind::Class || is_temp(name, temp_prefix);
-    auto local        = parent->locals.find(name);
+    // (the variables of its inlined comprehensions are)
+    std::string key          = parent->key(name);
+    bool        parent_binds = parent->kind != ScopeKind::Class || is_temp(key, temp_prefix);
+    auto        local        = parent->locals.find(key);
 
     if (parent->kind == ScopeKind::Class && name == "__class__" && parent->class_cell >= 0) {
         // but its __class__ cell is
@@ -1148,9 +1253,18 @@ int Compiler::upvalue_index(FuncState* state, std::string const& name) {
     return int(proto->upvals.size()) - 1;
 }
 
-Compiler::Var Compiler::resolve(std::string const& name) {
+Compiler::Var Compiler::resolve(std::string const& id) {
     Var var;
-    var.name = name;
+    // a variable of an inlined comprehension
+    std::string name = fs->key(id);
+    var.name         = name;
+    if (name != id) {
+        var.kind  = VarKind::Local;
+        var.index = fs->locals.at(name);
+        return var;
+    }
+    // a comprehension of a class body does not see the class variables
+    bool class_comp = fs->kind == ScopeKind::Class && !fs->renames.empty() && !is_temp(name, temp_prefix);
 
     if (fs->globals.count(name)) {
         var.kind = VarKind::Global;
@@ -1168,7 +1282,7 @@ Compiler::Var Compiler::resolve(std::string const& name) {
     case ScopeKind::Module: var.kind = VarKind::Global; return var;
 
     case ScopeKind::Class:
-        if (fs->assigned.count(name)) {
+        if (fs->assigned.count(name) && !class_comp) {
             var.kind = VarKind::Name;
             return var;
         }
@@ -1187,7 +1301,7 @@ Compiler::Var Compiler::resolve(std::string const& name) {
     if (fs->nonlocals.count(name)) {
         fail("no binding for nonlocal '" + name + "' found");
     }
-    var.kind = fs->kind == ScopeKind::Class ? VarKind::Name : VarKind::Global;
+    var.kind = fs->kind == ScopeKind::Class && !class_comp ? VarKind::Name : VarKind::Global;
     return var;
 }
 
@@ -2191,6 +2305,11 @@ void Compiler::compile_function(FunctionDef* n) {
         fail("'async def' is not supported");
     }
 
+    if (is_inlined_comprehension(n)) {
+        inline_defs[name_id(n->name)] = n;
+        return;
+    }
+
     int         save     = fs->freereg;
     std::string raw      = ident(n->name);  // __name__ is not mangled, the variable is
     std::string name     = n->store_as ? name_id(n->store_as) : mangle(raw);
@@ -2205,8 +2324,8 @@ void Compiler::compile_function(FunctionDef* n) {
 
     FuncState state;
     state.qualname  = qualname;
-    state.genexpr   = display == "<genexpr>";
-    state.inlined   = n->display_name != nullptr && !state.genexpr && display != "<lambda>";
+    state.genexpr     = display == "<genexpr>";
+    state.transparent = display.rfind("<generic parameters of ", 0) == 0;
     Proto*    proto = open_function(state, ScopeKind::Function, display, scope);
     proto->qualname = qualname;
     if (n->lineno > 0) {
@@ -3004,7 +3123,81 @@ bool Compiler::compile_intrinsic(Call* call, int target, bool discard) {
     return false;
 }
 
+void Compiler::compile_inlined(FunctionDef* def, Call* call, int target) {
+    LocationScope location(fs, *call);
+    int           save = fs->freereg;
+
+    std::vector<std::string> params = ScopeAnalysis::params_of(def->args);
+    if (params.size() != 1 || call->args.size() != 1 || def->body.empty() ||
+        def->body[def->body.size() - 1]->kind != NodeKind::Return) {
+        fail("unexpected lowered comprehension");
+    }
+
+    // the first iterator, evaluated by the enclosing scope
+    Var iter = resolve(params[0]);
+    if (iter.kind != VarKind::Local) {
+        fail("unexpected lowered comprehension");
+    }
+    compile_expr(call->args[0], iter.index);
+
+    auto renames = ScopeAnalysis::comprehension_renames(def, temp_prefix);
+    fs->renames.push_back(renames);
+
+    // a nested function capturing a variable of the comprehension gets a new cell each time
+    // the comprehension runs
+    std::vector<int> captured;
+    for (auto const& item: renames) {
+        if (fs->captured.count(item.second)) {
+            captured.push_back(fs->locals.at(item.second));
+        }
+    }
+    int start = here();
+    for (int reg: captured) {
+        emit_ABC(OpCode::CLOSE, reg, 0, 0);
+    }
+
+    for (std::size_t i = 0; i + 1 < def->body.size(); i++) {
+        StmtNode* stmt = def->body[i];
+        if (stmt->kind == NodeKind::Global || stmt->kind == NodeKind::Nonlocal) {
+            continue;
+        }
+        compile_stmt(stmt);
+    }
+    set_location(*call);
+    Return* ret = cast<Return>(def->body[def->body.size() - 1]);
+    if (!ret->value.has_value()) {
+        fail("unexpected lowered comprehension");
+    }
+    compile_expr(ret->value.value(), target);
+
+    for (int reg: captured) {
+        emit_ABC(OpCode::CLOSE, reg, 0, 0);
+    }
+
+    // the variables are seen by locals() while the comprehension runs
+    for (auto const& item: renames) {
+        CompLocal local;
+        local.reg   = fs->locals.at(item.second);
+        local.name  = item.first;
+        local.start = start;
+        local.end   = here();
+        auto slot   = fs->slots.find(item.second);
+        local.slot  = slot != fs->slots.end() ? slot->second : 0;
+        fs->proto->comp_locals.push_back(local);
+    }
+    fs->renames.pop_back();
+    free_to(save);
+}
+
 void Compiler::compile_call(Call* call, int target, bool discard) {
+    if (Name* fn = cast<Name>(call->func)) {
+        auto def = inline_defs.find(name_id(fn->id));
+        if (def != inline_defs.end()) {
+            compile_inlined(def->second, call, target);
+            return;
+        }
+    }
+
     LocationScope location(fs, *call);
     int           save = fs->freereg;
 

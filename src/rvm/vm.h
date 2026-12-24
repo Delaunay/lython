@@ -604,6 +604,7 @@ struct VM {
     void   push_frame(Frame* frame);
     void   pop_frame();
     void   close_upvals(Frame* frame, int level);
+    void   close_upval(Frame* frame, int reg);  // the open upvalue of one register
     UpVal* find_upval(Frame* frame, int reg);
 
     void bind_args(Frame* frame, Closure* cl, CallArgs const& args);

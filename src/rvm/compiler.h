@@ -14,6 +14,11 @@
 //   with           try/except calling __enter__/__exit__
 //   yield from     FORITER + YIELD loop
 //   class          the body is a function executed with a namespace
+//   comprehension  the lowered function of a list / set / dict comprehension is not made,
+//                  its body is compiled where it is called (python 3.12 inlines them, PEP 709):
+//                  its variables are temporaries of the enclosing scope, locals() names them
+//                  while it runs (Proto::comp_locals), in a class body it does not see the
+//                  class variables
 //
 // Scopes
 //
@@ -98,12 +103,30 @@ struct Compiler {
         Proto*     proto  = nullptr;
         ScopeKind  kind   = ScopeKind::Function;
 
-        // __qualname__ of the function / class, the scope of a lowered list, set or dict
-        // comprehension is transparent (python inlines them), a generator expression is not
-        // a function either for its children (no `.<locals>`)
+        // __qualname__ of the function / class, the annotation scope of type parameters is
+        // transparent, a generator expression is not a function for its children (no `.<locals>`)
         std::string qualname;
-        bool        inlined = false;
-        bool        genexpr = false;
+        bool        transparent = false;
+        bool        genexpr     = false;
+
+        // inlined comprehensions being compiled: their variables renamed to temporaries of
+        // this scope (innermost last), see ScopeAnalysis::comprehension_renames
+        std::vector<std::map<std::string, std::string>> renames;
+        // the variable (renamed) of an inlined comprehension captured by a nested function
+        std::set<std::string> captured;
+        // the variables of the inlined comprehensions: their position among the named
+        // locals (locals() order)
+        std::map<std::string, int> slots;
+
+        std::string key(std::string const& name) const {
+            for (auto it = renames.rbegin(); it != renames.rend(); ++it) {
+                auto found = it->find(name);
+                if (found != it->end()) {
+                    return found->second;
+                }
+            }
+            return name;
+        }
 
         std::unordered_map<std::string, int> locals;  // named variables living in registers
         std::set<std::string>                globals;
@@ -176,6 +199,9 @@ struct Compiler {
     // used when the module redefines them
     std::set<std::string> module_names;
 
+    // inlined comprehensions defined and not called yet, by function name
+    std::unordered_map<std::string, FunctionDef*> inline_defs;
+
     // Function states
     Proto* open_function(FuncState& state, ScopeKind kind, std::string const& name, ScopeAnalysis& scope);
     void   close_function(FuncState& state);
@@ -239,6 +265,8 @@ struct Compiler {
     void compile_expr(ExprNode* expr, int target);
     int  operand(ExprNode* expr);  // register holding the value of expr (may allocate)
     void compile_call(Call* call, int target, bool discard);
+    // the call of an inlined comprehension (see is_inlined_comprehension)
+    void compile_inlined(FunctionDef* def, Call* call, int target);
     // the keywords of a call (kind 2) or a class statement (kind 1) into the dict R[dict]
     void compile_keywords(Array<Keyword>& keywords, int dict, int kind);
     bool compile_intrinsic(Call* call, int target, bool discard);

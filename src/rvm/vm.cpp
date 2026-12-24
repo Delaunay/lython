@@ -522,6 +522,21 @@ UpVal* VM::find_upval(Frame* frame, int reg) {
     return uv;
 }
 
+void VM::close_upval(Frame* frame, int reg) {
+    UpVal** cursor = &frame->open_upvals;
+    while (*cursor != nullptr && (*cursor)->reg >= reg) {
+        UpVal* uv = *cursor;
+        if (uv->reg == reg) {
+            uv->closed    = *uv->v;
+            uv->v         = &uv->closed;
+            *cursor       = uv->next_open;
+            uv->next_open = nullptr;
+            return;
+        }
+        cursor = &uv->next_open;
+    }
+}
+
 void VM::close_upvals(Frame* frame, int level) {
     while (frame->open_upvals != nullptr && frame->open_upvals->reg >= level) {
         UpVal* uv          = frame->open_upvals;
@@ -1609,6 +1624,7 @@ VM::Status VM::run(std::size_t base) {
                     }
                     break;
                 case OpCode::LOADUNDEF: R[a] = TValue::undef(); break;
+                case OpCode::CLOSE: close_upval(frame, a); break;
                 case OpCode::CHECKBOUND:
                     if (R[a].is_undef()) {
                         std::vector<std::string> const& names = frame->proto->regnames;

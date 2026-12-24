@@ -283,6 +283,16 @@ struct Position {
     }
 };
 
+// a variable of an inlined list / set / dict comprehension: register `reg` holds `name` for
+// the instructions [start, end), locals() lists it before the named register `slot`
+struct CompLocal {
+    int         reg   = 0;
+    std::string name;
+    int         start = 0;
+    int         end   = 0;
+    int         slot  = 0;
+};
+
 struct Proto: public GCObject {
     RVM_OBJECT(Proto)
 
@@ -317,6 +327,8 @@ struct Proto: public GCObject {
 
     // debug information: name of each register holding a named variable
     std::vector<std::string> regnames;
+    // the variables of the inlined comprehensions, named while the comprehension runs
+    std::vector<CompLocal> comp_locals;
 };
 
 struct UpVal: public GCObject {

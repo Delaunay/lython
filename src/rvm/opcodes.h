@@ -30,6 +30,7 @@ namespace rvm {
     X(LOADNONE,    ABC)   /* R[A .. A+B] = None                                             */ \
     X(LOADUNDEF,   ABC)   /* R[A] = <unbound>  (del local)                                  */ \
     X(CHECKBOUND,  ABC)   /* if R[A] is <unbound>: raise UnboundLocalError                  */ \
+    X(CLOSE,       ABC)   /* close the open upvalue of R[A] (the next one is a new cell)    */ \
     X(GETUPVAL,    ABC)   /* R[A] = U[B]                                                    */ \
     X(SETUPVAL,    ABC)   /* U[B] = R[A]                                                    */ \
     X(GETGLOBAL,   ABx)   /* R[A] = G[K[Bx]]                                                */ \

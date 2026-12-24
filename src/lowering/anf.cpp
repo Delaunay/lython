@@ -910,6 +910,8 @@ static bool contains_await(ExprNode* e) {
 //  LY_0(iter(iter))
 //
 // The first iterator is evaluated in the enclosing scope like python does
+// (the register VM compiles the body of a list, set or dict comprehension in place of its
+// call, python 3.12 inlines them)
 ExprNode* ANF::lower_comprehension(
     NodeKind kind, ExprNode* elt, ExprNode* value, Array<Comprehension>& generators, int depth) {
 
@@ -1765,7 +1767,7 @@ FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& para
 StmtRet ANF::typealias(TypeAlias_t* n, int depth) {
     FunctionDef* def  = new_object<FunctionDef>();
     def->name         = new_temp();
-    def->display_name = "<lambda>";  // a named display_name would be an inlined comprehension
+    def->display_name = "<lambda>";
 
     Return* ret = new_object<Return>();
     ret->value  = n->value;

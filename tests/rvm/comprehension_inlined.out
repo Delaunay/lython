@@ -1,0 +1,50 @@
+[0, 1, 2] outer
+{0, 1, 2} outer
+{0: 0, 1: 1, 2: 2} outer
+['a', 'b', 'a', 'b'] outer
+after exception: outer
+UnboundLocalError
+[0, 1]
+UnboundLocalError cannot access local variable 'y' where it is not associated with a value
+[0, 1, 2] module
+after exception: module
+[0, 1] False
+UnboundLocalError cannot access local variable 'z' where it is not associated with a value
+[2, 2, 2]
+[1, 1, 2, 2]
+[(1, 11), (1, 11)]
+['b', 'b'] [1, 1]
+[11, 11]
+closures.<locals>.<lambda>
+<lambda>
+[[0, 0, 0], [0, 1, 2], [0, 2, 4]]
+[[], [0], [0, 1]]
+[0, 3, 6]
+[[], [0], [0, 1]]
+[1, 3]
+[(1, 0), (2, 0), (2, 1)]
+[0, 2, 4]
+[0, 1, 2] 2
+[[], [0], [0, 1]] 1
+[0, 2, 4] 4
+['a', 'b', 'c', 'd', 'e', 'f']
+[0, 10, 20] {'a': 10, 'b': 10} name 'a' is not defined [10, 11] [[], [0], [0, 1]] False
+['global a'] {'GLOBAL A'} [0, 1] class a
+['base0', 'base1']
+[[('a', 1), ('n', 0), ('x', 0)]]
+[['a', 'b', 'n', 'y', 'z']]
+{0: [('a', 1), ('b', 2), ('k', 0), ('n', 0), ('x', 'outer')]}
+[[[('a', 1), ('b', 2), ('n', 0), ('x', 'i')]]]
+[('a', 1), ('b', 2), ('n', 0), ('x', 'outer')]
+['a', 'b', 'n', 'x']
+['q'] False
+[False] [0, 1]
+True module
+[['v', 'x']]
+[False]
+[('<module>', 199), ('failing', 193)]
+[('<module>', 204)]
+[('<module>', 214), ('failing_set', 210)]
+[('<module>', 219), ('<genexpr>', 219)]
+[('<module>', 226), ('<lambda>', 224)]
+[[0, 1], {0, 1}]

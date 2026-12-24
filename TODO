@@ -5,6 +5,9 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
+* [ ] The printer drops the parentheses of a tuple of lambdas that is the element of a
+      comprehension: `[(lambda: x, lambda v: v) for x in y]` is printed
+      `[lambda: x, lambda v: v for x in y]` (not valid)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
@@ -175,9 +178,6 @@ Register VM (src/rvm)
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
       `(1).__doc__` raises AttributeError
-* [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
-      them: the line is reported in the enclosing function); locals() in a comprehension
-      lacks the variables of the enclosing function
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
       does, and evaluates `n` / `d`, `k` without a value); annotations are compiled
       as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
