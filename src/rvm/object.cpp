@@ -270,6 +270,7 @@ Class* VM::class_of(TValue v) {
         int mode = v.as<DictView>()->mode;
         return mode == 0 ? b.dict_keys : (mode == 1 ? b.dict_values : b.dict_items);
     }
+    case ObjType::MappingProxy: return b.mappingproxy;
     case ObjType::Module: return b.module;
     case ObjType::Property: return b.property;
     case ObjType::StaticMethod: return b.staticmethod;
@@ -641,6 +642,7 @@ bool VM::truthy(TValue v) {
     case ObjType::Set: return v.as<Set>()->table.size() > 0;
     case ObjType::Range: return v.as<Range>()->length() > 0;
     case ObjType::DictView: return v.as<DictView>()->dict->table.size() > 0;
+    case ObjType::MappingProxy: return v.as<MappingProxy>()->cls->dict.size() > 0;
     case ObjType::Complex: return v.as<Complex>()->real != 0 || v.as<Complex>()->imag != 0;
     case ObjType::Bytes: return !v.as<Bytes>()->data.empty();
     case ObjType::Instance: {
@@ -807,7 +809,7 @@ std::string VM::repr(TValue v) {
             return r.as<String>()->data;
         }
         if (is_exception(*this, v)) {
-            TValue* args = v.as<Instance>()->attrs.find_str(names.args);
+            TValue* args = v.as<Instance>()->attrs().find_str(names.args);
             std::string inner;
             if (args != nullptr && args->is<Tuple>()) {
                 inner = join_repr(*this, args->as<Tuple>()->items);
@@ -838,6 +840,11 @@ std::string VM::repr(TValue v) {
         static const char* names[] = {"dict_keys", "dict_values", "dict_items"};
         std::vector<TValue> items = to_vector(v);
         return std::string(names[v.as<DictView>()->mode]) + "(" + repr(TValue::object(new_list(std::move(items)))) + ")";
+    }
+    case ObjType::MappingProxy: {
+        Dict* copy = new_dict();
+        copy->table = v.as<MappingProxy>()->cls->dict;
+        return "mappingproxy(" + repr(TValue::object(copy)) + ")";
     }
     case ObjType::Module: return "<module '" + v.as<Module>()->name + "'>";
     case ObjType::Property: return "<property object at " + address(v.o) + ">";
@@ -870,7 +877,7 @@ std::string VM::to_str(TValue v) {
             return r.as<String>()->data;
         }
         if (is_exception(*this, v) && lookup(v.as<Instance>()->cls, names.__repr__) == nullptr) {
-            TValue* args = v.as<Instance>()->attrs.find_str(names.args);
+            TValue* args = v.as<Instance>()->attrs().find_str(names.args);
             if (args == nullptr || !args->is<Tuple>()) {
                 return "";
             }
@@ -1045,6 +1052,21 @@ bool VM::equal(TValue a, TValue b_) {
         TValue sa = TValue::object(to_set(a));
         TValue sb = TValue::object(to_set(b_));
         return equal(sa, sb);
+    }
+
+    // a mappingproxy compares like the namespace dict (with dicts and other proxies)
+    if (a.is<MappingProxy>() || b_.is<MappingProxy>()) {
+        auto as_dict = [this](TValue v) {
+            if (v.is<MappingProxy>()) {
+                Dict* copy  = new_dict();
+                copy->table = v.as<MappingProxy>()->cls->dict;
+                return TValue::object(copy);
+            }
+            return v;
+        };
+        TValue da = as_dict(a);
+        TValue db = as_dict(b_);
+        return da.is<Dict>() && db.is<Dict>() && equal(da, db);
     }
 
     if (a.o->kind != b_.o->kind) {
@@ -1382,6 +1404,7 @@ bool VM::contains(TValue container, TValue item) {
             }
             return false;
         case ObjType::Dict: return container.as<Dict>()->table.find(item) != nullptr;
+        case ObjType::MappingProxy: return container.as<MappingProxy>()->cls->dict.find(item) != nullptr;
         case ObjType::Set: return container.as<Set>()->table.find(item) != nullptr;
         case ObjType::DictView: {
             DictView* view = container.as<DictView>();
@@ -2074,7 +2097,17 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = call(get, {obj, TValue::object(inst->cls)});
                 return true;
             }
-            if (TValue* v = inst->attrs.find_str(name)) {
+            if (name == names.__dict__ && attr == nullptr) {
+                // a live dict: the attributes move into it
+                if (inst->dict == nullptr) {
+                    inst->dict        = new_dict();
+                    inst->dict->table = std::move(inst->attrs_);
+                    inst->attrs_      = HashTable();
+                }
+                out = TValue::object(inst->dict);
+                return true;
+            }
+            if (TValue* v = inst->attrs().find_str(name)) {
                 out = *v;
                 return true;
             }
@@ -2086,16 +2119,6 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = bind(*attr, obj, inst->cls);
                 return true;
             }
-            if (name == names.__dict__) {
-                Dict* d = new_dict();
-                for (auto& e: inst->attrs.entries) {
-                    if (e.alive) {
-                        d->table.set(e.key, e.value);
-                    }
-                }
-                out = TValue::object(d);
-                return true;
-            }
             if (TValue* getattr_ = lookup(inst->cls, names.__getattr__)) {
                 out = call(bind(*getattr_, obj, inst->cls), {TValue::object(name)});
                 return true;
@@ -2105,6 +2128,12 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
 
         case ObjType::Class: {
             Class* cls = obj.as<Class>();
+            if (name == names.__dict__) {
+                MappingProxy* proxy = alloc<MappingProxy>();
+                proxy->cls          = cls;
+                out                 = TValue::object(proxy);
+                return true;
+            }
             if (TValue* attr = lookup(cls, name)) {
                 TValue get;
                 if (descriptor_method(*this, *attr, names.__get__, get)) {
@@ -2481,10 +2510,23 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                     return;
                 }
             }
-            inst->attrs.set(TValue::object(name), value);
+            if (name == names.__dict__) {
+                if (!value.is<Dict>()) {
+                    raise(b.TypeError, "__dict__ must be set to a dictionary, not a '" + type_name(value) + "'");
+                }
+                inst->dict   = value.as<Dict>();
+                inst->attrs_ = HashTable();
+                return;
+            }
+            inst->attrs().set(TValue::object(name), value);
             return;
         }
-        case ObjType::Class: obj.as<Class>()->dict.set(TValue::object(name), value); return;
+        case ObjType::Class:
+            if (name == names.__dict__) {
+                raise(b.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
+            }
+            obj.as<Class>()->dict.set(TValue::object(name), value);
+            return;
         case ObjType::Module: obj.as<Module>()->globals->table.set(TValue::object(name), value); return;
         case ObjType::Closure: set_function_attr(obj.as<Closure>(), name, value, false); return;
         default: break;
@@ -2517,8 +2559,11 @@ void VM::delattr(TValue obj, String* name) {
                 return;
             }
         }
-        removed = inst->attrs.erase(TValue::object(name));
+        removed = inst->attrs().erase(TValue::object(name));
     } else if (obj.is<Class>()) {
+        if (name == names.__dict__) {
+            raise(b.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
+        }
         removed = obj.as<Class>()->dict.erase(TValue::object(name));
     } else if (obj.is<Module>()) {
         removed = obj.as<Module>()->globals->table.erase(TValue::object(name));
@@ -2683,12 +2728,14 @@ TValue VM::getitem(TValue obj, TValue key) {
             }
             return TValue::integer((unsigned char)(data[std::size_t(i)]));
         }
+        case ObjType::MappingProxy:
         case ObjType::Dict: {
-            if (TValue* v = obj.as<Dict>()->table.find(key)) {
+            HashTable& table = obj.is<Dict>() ? obj.as<Dict>()->table : obj.as<MappingProxy>()->cls->dict;
+            if (TValue* v = table.find(key)) {
                 return *v;
             }
             TValue exc = make_exception(b.KeyError, "");
-            exc.as<Instance>()->attrs.set(TValue::object(names.args), TValue::object(new_tuple({key})));
+            exc.as<Instance>()->attrs().set(TValue::object(names.args), TValue::object(new_tuple({key})));
             raise_value(exc);
         }
         case ObjType::Range: {
@@ -2799,7 +2846,7 @@ void VM::delitem(TValue obj, TValue key) {
         case ObjType::Dict:
             if (!obj.as<Dict>()->table.erase(key)) {
                 TValue exc = make_exception(b.KeyError, "");
-                exc.as<Instance>()->attrs.set(TValue::object(names.args), TValue::object(new_tuple({key})));
+                exc.as<Instance>()->attrs().set(TValue::object(names.args), TValue::object(new_tuple({key})));
                 raise_value(exc);
             }
             return;
@@ -2831,6 +2878,7 @@ int64_t VM::len(TValue v) {
         case ObjType::Dict: return int64_t(v.as<Dict>()->table.size());
         case ObjType::Set: return int64_t(v.as<Set>()->table.size());
         case ObjType::DictView: return int64_t(v.as<DictView>()->dict->table.size());
+        case ObjType::MappingProxy: return int64_t(v.as<MappingProxy>()->cls->dict.size());
         case ObjType::Range: return v.as<Range>()->length();
         case ObjType::Instance: {
             TValue method;
@@ -2880,6 +2928,14 @@ TValue VM::iter(TValue v) {
             it->iter_kind = IterKind::Table;
             it->stop      = -1;
             it->source    = v;
+            it->step      = 0;  // keys
+            return TValue::object(it);
+        }
+        case ObjType::MappingProxy: {
+            Iterator* it  = alloc<Iterator>();
+            it->iter_kind = IterKind::Table;
+            it->stop      = -1;
+            it->source    = TValue::object(v.as<MappingProxy>()->cls);
             it->step      = 0;  // keys
             return TValue::object(it);
         }
@@ -2977,13 +3033,15 @@ bool VM::next(TValue itv, TValue& out) {
             return true;
         }
         case IterKind::Table: {
-            HashTable& table = it->source.is<Dict>() ? it->source.as<Dict>()->table : it->source.as<Set>()->table;
+            HashTable& table = it->source.is<Dict>()    ? it->source.as<Dict>()->table
+                               : it->source.is<Class>() ? it->source.as<Class>()->dict
+                                                        : it->source.as<Set>()->table;
             // the size when the iteration started (stop = -1 before the first step)
             if (it->stop < 0) {
                 it->stop = int64_t(table.size());
             } else if (it->stop != int64_t(table.size())) {
                 it->stop = int64_t(table.size());  // raised once, like CPython
-                raise(b.RuntimeError, it->source.is<Dict>() ? "dictionary changed size during iteration"
+                raise(b.RuntimeError, !it->source.is<Set>() ? "dictionary changed size during iteration"
                                                             : "Set changed size during iteration");
             }
             while (it->index < int64_t(table.entries.size()) && !table.entries[std::size_t(it->index)].alive) {
@@ -3126,7 +3184,7 @@ TValue VM::make_exception(Class* cls, std::string const& message) {
     if (!message.empty()) {
         args.push_back(str(message));
     }
-    exc->attrs.set(TValue::object(names.args), TValue::object(new_tuple(std::move(args))));
+    exc->attrs().set(TValue::object(names.args), TValue::object(new_tuple(std::move(args))));
     return TValue::object(exc);
 }
 

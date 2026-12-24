@@ -117,6 +117,7 @@ struct Builtins {
     Class* dict_keys   = nullptr;
     Class* dict_values = nullptr;
     Class* dict_items  = nullptr;
+    Class* mappingproxy = nullptr;
     Class* slice       = nullptr;
     Class* module      = nullptr;
     Class* property    = nullptr;

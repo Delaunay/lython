@@ -1125,11 +1125,12 @@ VM::Status VM::run(std::size_t base) {
                 }
                 case OpCode::DICTUPDATE: {
                     TValue src = R[get_B(i)];
-                    if (!src.is<Dict>()) {
+                    if (!src.is<Dict>() && !src.is<MappingProxy>()) {
                         raise(b.TypeError, "'" + type_name(src) + "' object is not a mapping");
                     }
-                    HashTable& dest = R[a].as<Dict>()->table;
-                    for (auto& e: src.as<Dict>()->table.entries) {
+                    HashTable& dest  = R[a].as<Dict>()->table;
+                    HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->cls->dict;
+                    for (auto& e: table.entries) {
                         if (e.alive) {
                             dest.set(e.key, e.value);
                         }
@@ -1172,7 +1173,7 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::RAISE: {
                     TValue exc = exception_value(*this, R[a]);
                     if (get_B(i)) {
-                        exc.as<Instance>()->attrs.set(str("__cause__"), R[get_C(i)]);
+                        exc.as<Instance>()->attrs().set(str("__cause__"), R[get_C(i)]);
                     }
                     last_exception = TValue::undef();
                     throw ScriptError{exc};
@@ -1691,6 +1692,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         break;
     case ObjType::Dict: mark_table(static_cast<Dict*>(obj)->table, gray); break;
     case ObjType::DictView: mark_object(static_cast<DictView*>(obj)->dict, gray); break;
+    case ObjType::MappingProxy: mark_object(static_cast<MappingProxy*>(obj)->cls, gray); break;
     case ObjType::Set: mark_table(static_cast<Set*>(obj)->table, gray); break;
     case ObjType::Proto: {
         Proto* p = static_cast<Proto*>(obj);
@@ -1746,7 +1748,8 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
     case ObjType::Instance: {
         Instance* inst = static_cast<Instance*>(obj);
         mark_object(inst->cls, gray);
-        mark_table(inst->attrs, gray);
+        mark_table(inst->attrs_, gray);
+        mark_object(inst->dict, gray);
         break;
     }
     case ObjType::Generator: {

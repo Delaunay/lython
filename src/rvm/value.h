@@ -133,6 +133,7 @@ enum class ObjType : uint8_t
     Long,
     Ellipsis,
     DictView,
+    MappingProxy,
 };
 
 struct GCObject {
@@ -360,7 +361,10 @@ struct Instance: public GCObject {
     RVM_OBJECT(Instance)
 
     Class*    cls = nullptr;
-    HashTable attrs;
+    HashTable attrs_;           // the attributes, until __dict__ is used
+    Dict*     dict = nullptr;  // obj.__dict__ (the attributes from then on)
+
+    HashTable& attrs();
 };
 
 struct Handler {
@@ -435,6 +439,13 @@ struct DictView: public GCObject {
 
     struct Dict* dict = nullptr;
     int          mode = 0;  // 0: keys, 1: values, 2: items (the IterKind::Table step)
+};
+
+// C.__dict__: a read only live view of the namespace of a class
+struct MappingProxy: public GCObject {
+    RVM_OBJECT(MappingProxy)
+
+    struct Class* cls = nullptr;
 };
 
 struct Range: public GCObject {
@@ -516,6 +527,8 @@ struct Long: public GCObject {
 struct Ellipsis: public GCObject {
     RVM_OBJECT(Ellipsis)
 };
+
+inline HashTable& Instance::attrs() { return dict != nullptr ? dict->table : attrs_; }
 
 #undef RVM_OBJECT
 

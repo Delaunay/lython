@@ -154,7 +154,7 @@ String* str_arg(VM& vm, TValue v, const char* what) {
 
 TValue key_error(VM& vm, TValue key) {
     TValue exc = vm.make_exception(vm.b.KeyError, "");
-    exc.as<Instance>()->attrs.set(obj(vm.names.args), obj(vm.new_tuple({key})));
+    exc.as<Instance>()->attrs().set(obj(vm.names.args), obj(vm.new_tuple({key})));
     return exc;
 }
 
@@ -1098,8 +1098,9 @@ static TValue ctor_tuple(VM& vm, TValue cls, CallArgs const& args) {
 }
 
 static void dict_update(VM& vm, Dict* dict, TValue src) {
-    if (src.is<Dict>()) {
-        for (auto& e: src.as<Dict>()->table.entries) {
+    if (src.is<Dict>() || src.is<MappingProxy>()) {
+        HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->cls->dict;
+        for (auto& e: table.entries) {
             if (e.alive) {
                 dict->table.set(e.key, e.value);
             }
@@ -1482,10 +1483,10 @@ static TValue fn_next(VM& vm, TValue, CallArgs const& args) {
     TValue exc = vm.make_exception(vm.b.StopIteration, "");
     if (a[0].is<Generator>() && !a[0].as<Generator>()->retval.is_none()) {
         TValue value = a[0].as<Generator>()->retval;
-        exc.as<Instance>()->attrs.set(obj(vm.names.args), obj(vm.new_tuple({value})));
-        exc.as<Instance>()->attrs.set(obj(vm.names.value), value);
+        exc.as<Instance>()->attrs().set(obj(vm.names.args), obj(vm.new_tuple({value})));
+        exc.as<Instance>()->attrs().set(obj(vm.names.value), value);
     } else {
-        exc.as<Instance>()->attrs.set(obj(vm.names.value), TValue::none());
+        exc.as<Instance>()->attrs().set(obj(vm.names.value), TValue::none());
     }
     vm.raise_value(exc);
 }
@@ -1984,9 +1985,9 @@ METHOD(exception_init) {
         return TValue::none();
     }
     std::vector<TValue> values(p.pos, p.pos + p.n);
-    p.self.as<Instance>()->attrs.set(obj(vm.names.args), obj(vm.new_tuple(values)));
+    p.self.as<Instance>()->attrs().set(obj(vm.names.args), obj(vm.new_tuple(values)));
     if (vm.isinstance(p.self, vm.b.StopIteration)) {
-        p.self.as<Instance>()->attrs.set(obj(vm.names.value), values.empty() ? TValue::none() : values[0]);
+        p.self.as<Instance>()->attrs().set(obj(vm.names.value), values.empty() ? TValue::none() : values[0]);
     }
     return TValue::none();
 }
@@ -3016,6 +3017,42 @@ static TValue dict_view(VM& vm, TValue bound, CallArgs const& args, int mode, co
     return obj(view);
 }
 
+// mappingproxy (C.__dict__): read only methods, the views are over a copy of the namespace
+static HashTable& proxy_self(VM& vm, Params& p) {
+    if (!p.self.is<MappingProxy>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + p.name + "' requires a 'mappingproxy' object");
+    }
+    return p.self.as<MappingProxy>()->cls->dict;
+}
+
+METHOD(proxy_get) {
+    Params p(vm, bound, args, "get");
+    p.count(1, 2);
+    if (TValue* v = proxy_self(vm, p).find(p[0])) {
+        return *v;
+    }
+    return p.get(1);
+}
+
+static TValue proxy_view(VM& vm, TValue bound, CallArgs const& args, int mode, const char* name) {
+    Params p(vm, bound, args, name);
+    p.count(0, 0);
+    Dict* copy  = vm.new_dict();
+    copy->table = proxy_self(vm, p);
+    if (mode < 0) {
+        return obj(copy);
+    }
+    DictView* view = vm.alloc<DictView>();
+    view->dict     = copy;
+    view->mode     = mode;
+    return obj(view);
+}
+
+METHOD(proxy_keys) { return proxy_view(vm, bound, args, 0, "keys"); }
+METHOD(proxy_values) { return proxy_view(vm, bound, args, 1, "values"); }
+METHOD(proxy_items) { return proxy_view(vm, bound, args, 2, "items"); }
+METHOD(proxy_copy) { return proxy_view(vm, bound, args, -1, "copy"); }
+
 METHOD(dict_keys) { return dict_view(vm, bound, args, 0, "keys"); }
 METHOD(dict_values) { return dict_view(vm, bound, args, 1, "values"); }
 METHOD(dict_items) { return dict_view(vm, bound, args, 2, "items"); }
@@ -3340,7 +3377,7 @@ METHOD(generator_send) {
     TValue     out;
     if (!vm.resume(gen, p[0], out)) {
         TValue exc = vm.make_exception(vm.b.StopIteration, "");
-        exc.as<Instance>()->attrs.set(obj(vm.names.value), gen->retval);
+        exc.as<Instance>()->attrs().set(obj(vm.names.value), gen->retval);
         vm.raise_value(exc);
     }
     return out;
@@ -3349,7 +3386,7 @@ METHOD(generator_send) {
 // StopIteration carrying the return value of a finished generator
 [[noreturn]] static void stop_iteration(VM& vm, Generator* gen) {
     TValue exc = vm.make_exception(vm.b.StopIteration, "");
-    exc.as<Instance>()->attrs.set(obj(vm.names.value), gen->retval);
+    exc.as<Instance>()->attrs().set(obj(vm.names.value), gen->retval);
     vm.raise_value(exc);
 }
 
@@ -3682,6 +3719,7 @@ void VM::init_builtins() {
     b.dict_keys   = internal("dict_keys");
     b.dict_values = internal("dict_values");
     b.dict_items  = internal("dict_items");
+    b.mappingproxy = internal("mappingproxy");
 
     ellipsis = obj(alloc<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
@@ -3837,6 +3875,12 @@ void VM::init_builtins() {
     def(b.tuple, "count", tuple_count);
 
     def(b.dict, "get", dict_get);
+
+    def(b.mappingproxy, "get", proxy_get);
+    def(b.mappingproxy, "keys", proxy_keys);
+    def(b.mappingproxy, "values", proxy_values);
+    def(b.mappingproxy, "items", proxy_items);
+    def(b.mappingproxy, "copy", proxy_copy);
     def(b.dict, "keys", dict_keys);
     def(b.dict, "values", dict_values);
     def(b.dict, "items", dict_items);
