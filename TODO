@@ -106,8 +106,6 @@ Register VM (src/rvm)
       a StopIteration value raised by a user iterator class is lost by next()
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
-* [ ] iter(dict / set) records the size at the first next(), not at iter(): a dict grown between
-      iter(d) and the first next(it) iterates without the RuntimeError python raises
 * [ ] Builtin iterators all have the type `iterator` (python: list_iterator, dict_keyiterator,
       dict_reversekeyiterator, ...)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions

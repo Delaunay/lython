@@ -3024,15 +3024,15 @@ TValue VM::iter(TValue v) {
         case ObjType::Set: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Table;
-            it->stop      = -1;
             it->source    = v;
+            it->stop      = int64_t(v.is<Dict>() ? v.as<Dict>()->table.size() : v.as<Set>()->table.size());
             it->step      = 0;  // keys
             return TValue::object(it);
         }
         case ObjType::MappingProxy: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Table;
-            it->stop      = -1;
+            it->stop      = int64_t(v.as<MappingProxy>()->table().size());
             it->source    = v.as<MappingProxy>()->source();
             it->step      = 0;  // keys
             return TValue::object(it);
@@ -3040,7 +3040,7 @@ TValue VM::iter(TValue v) {
         case ObjType::DictView: {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Table;
-            it->stop      = -1;
+            it->stop      = int64_t(v.as<DictView>()->dict->table.size());
             it->source    = TValue::object(v.as<DictView>()->dict);
             it->step      = v.as<DictView>()->mode;
             return TValue::object(it);
@@ -3136,10 +3136,8 @@ bool VM::next(TValue itv, TValue& out) {
                                : it->source.is<Class>() ? it->source.as<Class>()->dict
                                                         : it->source.as<Set>()->table;
             bool reversed = it->iter_kind == IterKind::TableReversed;
-            // the size when the iteration started (stop = -1 before the first step)
-            if (it->stop < 0) {
-                it->stop = int64_t(table.size());
-            } else if (it->stop != int64_t(table.size())) {
+            // the size when the iterator was created
+            if (it->stop != int64_t(table.size())) {
                 it->stop = int64_t(table.size());  // raised once, like CPython
                 raise(b.RuntimeError, !it->source.is<Set>() ? "dictionary changed size during iteration"
                                                             : "Set changed size during iteration");
