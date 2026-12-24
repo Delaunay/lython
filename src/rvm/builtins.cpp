@@ -3850,6 +3850,7 @@ void VM::init_builtins() {
     // Exceptions
     auto exception = [&](const char* name, Class* base) {
         Class* cls = new_class(name, base ? std::vector<Class*>{base} : std::vector<Class*>{});
+        cls->is_builtin = true;
         builtins->table.set(str(name), obj(cls));
         return cls;
     };

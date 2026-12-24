@@ -104,3 +104,41 @@ class G(int):
 G.foo = 1
 G.__module__ = "g"
 print(G.foo, G.__module__)
+
+# builtin exception classes are immutable types too, their user subclasses are not
+for t in [BaseException, Exception, ValueError, KeyError, UnicodeDecodeError]:
+    for attr in ["foo", "__module__", "__name__", "__doc__"]:
+        try:
+            setattr(t, attr, "x")
+            print("set", attr)
+        except TypeError as e:
+            print("TypeError:", e)
+        try:
+            delattr(t, attr)
+            print("del", attr)
+        except TypeError as e:
+            print("TypeError:", e)
+try:
+    ValueError.foo = 1
+except TypeError as e:
+    print("TypeError:", e)
+try:
+    del Exception.__init__
+except TypeError as e:
+    print("TypeError:", e)
+print(hasattr(ValueError, "foo"), ValueError.__module__, ValueError.__name__)
+
+
+class MyError(ValueError):
+    pass
+
+
+MyError.foo = 1
+MyError.__module__ = "m"
+print(MyError.foo, MyError.__module__)
+del MyError.foo
+print(hasattr(MyError, "foo"))
+try:
+    raise MyError("boom")
+except ValueError as e:
+    print(type(e).__name__, e, e.args)

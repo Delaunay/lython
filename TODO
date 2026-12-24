@@ -128,8 +128,6 @@ Register VM (src/rvm)
       `(1).__doc__` raises AttributeError
 * [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
       them: the line is reported in the enclosing function)
-* [ ] Builtin exception classes accept attribute assignment and deletion: `ValueError.foo = 1`
-      succeeds (python: TypeError "cannot set 'foo' attribute of immutable type 'ValueError'")
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
