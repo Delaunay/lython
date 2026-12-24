@@ -20,6 +20,26 @@ static String text(StringRef ref) {
     return String(view.data(), view.size());
 }
 
+std::string mangle_private_name(std::string const& private_name, std::string const& name) {
+    if (private_name.empty() || name.size() < 3 || name.compare(0, 2, "__") != 0) {
+        return name;
+    }
+    if (name.compare(name.size() - 2, 2, "__") == 0 || name.find('.') != std::string::npos) {
+        return name;
+    }
+    std::size_t start = private_name.find_first_not_of('_');
+    if (start == std::string::npos) {
+        return name;
+    }
+    return "_" + private_name.substr(start) + name;
+}
+
+String ANF::mangle(StringRef attr) const {
+    StringView  view = attr;
+    std::string name = mangle_private_name(private_name, std::string(view.data(), view.size()));
+    return String(name.data(), name.size());
+}
+
 // Copy the tree as is, used for type level expressions (annotations, bases, ...)
 struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {};
 
@@ -1131,7 +1151,7 @@ ExprRet ANF::call(Call_t* n, int depth) {
 // Store and Del contexts are handled by assign_to and delete_target
 ExprRet ANF::attribute(Attribute_t* n, int depth) {
     ExprNode* obj = atom(n->value, depth);
-    return make_call("getattr", {obj, const_str(text(n->attr))});
+    return make_call("getattr", {obj, const_str(mangle(n->attr))});
 }
 
 // a[i]  =>  getitem(a, i)
@@ -1329,7 +1349,7 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         Attribute* attr  = cast<Attribute>(target);
         ExprNode*  value = atomize(lowered);
         ExprNode*  obj   = atom(attr->value, depth);
-        emit(make_expr(make_call("setattr", {obj, const_str(text(attr->attr)), value})));
+        emit(make_expr(make_call("setattr", {obj, const_str(mangle(attr->attr)), value})));
         return;
     }
 
@@ -1487,7 +1507,7 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
         Attribute* attr    = cast<Attribute>(n->target);
         ExprNode*  obj     = atom(attr->value, depth);
         Pin        mark    = pin();
-        String     name    = text(attr->attr);
+        String     name    = mangle(attr->attr);
         StringRef  current = assign_temp_id(make_call("getattr", {dup(obj), const_str(name)}));
         ExprNode*  value   = atom(n->value, depth);
 
@@ -1572,7 +1592,7 @@ void ANF::delete_target(ExprNode* target, int depth) {
     case NodeKind::Attribute: {
         Attribute* attr = cast<Attribute>(target);
         ExprNode*  obj  = atom(attr->value, depth);
-        emit(make_expr(make_call("delattr", {obj, const_str(text(attr->attr))})));
+        emit(make_expr(make_call("delattr", {obj, const_str(mangle(attr->attr))})));
         return;
     }
     case NodeKind::Subscript: {
@@ -2039,7 +2059,11 @@ StmtRet ANF::classdef(ClassDef_t* n, int depth) {
         cls->keywords.push_back(lowered);
     }
 
+    // the body (and its methods) mangle the private names with this class name
+    std::string saved = private_name;
+    private_name      = std::string(text(n->name).c_str());
     lower_body(cls->body, n->body, depth);
+    private_name = saved;
     return cls;
 }
 

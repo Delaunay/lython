@@ -1,0 +1,29 @@
+['_A__Inner', '_A__alias', '_A__ann', '_A__f', '_A__g', '_A__static', '_A__w_', '_A__x', '__y__', '_z', 'call', 'callkw', 'drop', 'glob', 'inner', 'kw', 'lambdas', 'local', 'matching', 'nested', 'same', 'store', 'strings', 'unpack']
+{'_A__ann': <class 'int'>, '_A__bare': <class 'str'>}
+{'_A__a': <class 'int'>, '_A__k': <class 'str'>, 'return': None} {'_A__k': 'k'}
+__f A.__f __Inner A.__Inner
+7 (7, [7], 7, '7') False
+[3, 4, 6, "A.__f() got an unexpected keyword argument '__a'"]
+(7, ['_Inner__v'])
+{'__z': 1}
+8 True False
+('none', False, 1)
+(2, ['_A__n', 'inner'])
+(1, {'z': 2}, ['_A__a', '_A__rest', 'self', 'v']) (1, [2, 3], ['_A__first', '_A__others', 'self', 'v'])
+['_A__a', '_A__b', '_A__i', 'r', 'self']
+(1, None)
+(True, 'static')
+AttributeError: type object 'A' has no attribute '__x'
+AttributeError: 'A' object has no attribute '__f'
+['_B__x'] ['__x']
+['_C____x']
+['_E__c', '_E__fh', '_E__gen', '_E__i', '_E__s', '_E__t', 'r']
+base derived
+AttributeError: 'Derived' object has no attribute '_Derived__hidden'
+name '_F__v' is not defined
+ok
+AttributeError: 'H' object has no attribute '_G__secret'
+Q {'__k': 1}
+ModuleNotFoundError No module named '_Imp__nomodule'
+ModuleNotFoundError __nomodule
+('secret', 'secret') ['_Imp__alias', '_Imp__secret']

@@ -5,6 +5,7 @@
 #include "ast/ops/treewalk.h"
 
 #include <functional>
+#include <string>
 
 namespace lython {
 
@@ -80,6 +81,14 @@ struct ANFVisitorTrait {
  *      __builtin_mapping_rest(v, keys)         -> dict without keys
  *
  */
+// Private name mangling: inside the class `private_name` (its body and the functions nested
+// in it) the name `__x` becomes `_Class__x` (the leading underscores of the class name are
+// stripped). Names ending with `__`, dotted names and names in a class made of underscores
+// only are kept (python's _Py_Mangle).
+// The lowering mangles the attribute names (`a.__x` becomes getattr(a, "_Class__x")),
+// the compiler the variable names.
+std::string mangle_private_name(std::string const& private_name, std::string const& name);
+
 struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     using Super = TreeWalk<ANormalForm, false, ANFVisitorTrait>;
 
@@ -103,6 +112,10 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     Array<LoweredScope> scopes;
     FunctionDef*        pending_comprehension = nullptr;
     StringRef           pending_super_temp;
+
+    // name of the class whose body is being lowered (private name mangling)
+    std::string private_name;
+    String      mangle(StringRef attr) const;
 
     // names declared global or nonlocal somewhere in the module: a call can rebind them
     Array<StringRef> rebindable;

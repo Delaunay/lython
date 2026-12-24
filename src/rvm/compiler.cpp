@@ -17,6 +17,30 @@ static std::string ident(StringRef ref) {
 
 static std::string to_std(lython::String const& s) { return std::string(s.data(), s.size()); }
 
+// Private name mangling (see mangle_private_name): the lowering mangled the attribute
+// names, the compiler mangles the variables, parameters, global/nonlocal declarations and
+// imports. Keyword argument names in calls are never mangled.
+// The class being compiled (or analysed) sets the current private name.
+static thread_local std::string private_name;
+
+struct PrivateScope {
+    PrivateScope(std::string const& cls): saved(private_name) { private_name = cls; }
+    ~PrivateScope() { private_name = saved; }
+
+    std::string saved;
+};
+
+static std::string mangle(std::string const& name) {
+    // helpers called by the lowered code (__builtin_unpack, ...) are not user names
+    if (name.rfind("__builtin_", 0) == 0) {
+        return name;
+    }
+    return mangle_private_name(private_name, name);
+}
+
+// a variable or parameter name of the source
+static std::string name_id(StringRef ref) { return mangle(ident(ref)); }
+
 // The docstring of a module is its first statement when it is a string literal
 // (the parser leaves it in the body)
 static Optional<std::string> module_docstring(lython::Module* mod) {
@@ -51,7 +75,7 @@ static void deleted_names(StmtNode* node, std::set<std::string>& out) {
     case NodeKind::Delete:
         for (ExprNode* target: cast<Delete>(node)->targets) {
             if (Name* name = cast<Name>(target)) {
-                out.insert(ident(name->id));
+                out.insert(name_id(name->id));
             }
         }
         return;
@@ -221,7 +245,7 @@ struct ScopeAnalysis {
             return;
         }
         switch (node->kind) {
-        case NodeKind::Name: store(ident(cast<Name>(node)->id)); return;
+        case NodeKind::Name: store(name_id(cast<Name>(node)->id)); return;
         case NodeKind::Attribute: expr(cast<Attribute>(node)->value); return;
         case NodeKind::Subscript:
             expr(cast<Subscript>(node)->value);
@@ -247,7 +271,7 @@ struct ScopeAnalysis {
             return;
         }
         switch (node->kind) {
-        case NodeKind::Name: load(ident(cast<Name>(node)->id)); return;
+        case NodeKind::Name: load(name_id(cast<Name>(node)->id)); return;
         case NodeKind::BinOp:
             expr(cast<BinOp>(node)->left);
             expr(cast<BinOp>(node)->right);
@@ -380,7 +404,7 @@ struct ScopeAnalysis {
             AugAssign* n = cast<AugAssign>(node);
             expr(n->value);
             if (Name* name = cast<Name>(n->target)) {
-                std::string id = ident(name->id);
+                std::string id = name_id(name->id);
                 refs.insert(id);
                 if (assigned.insert(id).second) {
                     order.push_back(id);
@@ -408,7 +432,7 @@ struct ScopeAnalysis {
                 target(n->target);
             } else if (Name* name = cast<Name>(n->target)) {
                 // `x: int` makes x local without assigning it
-                std::string id = ident(name->id);
+                std::string id = name_id(name->id);
                 if (assigned.insert(id).second) {
                     order.push_back(id);
                 }
@@ -488,7 +512,7 @@ struct ScopeAnalysis {
                     expr(handler.type.value());
                 }
                 if (handler.name.has_value()) {
-                    store(ident(handler.name.value()));
+                    store(name_id(handler.name.value()));
                 }
                 body(handler.body);
             }
@@ -497,27 +521,27 @@ struct ScopeAnalysis {
         }
         case NodeKind::Global:
             for (Identifier const& name: cast<Global>(node)->names) {
-                globals.insert(ident(name));
+                globals.insert(name_id(name));
             }
             return;
         case NodeKind::Nonlocal:
             for (Identifier const& name: cast<Nonlocal>(node)->names) {
-                nonlocals.insert(ident(name));
+                nonlocals.insert(name_id(name));
             }
             return;
         case NodeKind::Import:
             for (Alias& alias: cast<Import>(node)->names) {
                 if (alias.asname.has_value()) {
-                    store(ident(alias.asname.value()));
+                    store(name_id(alias.asname.value()));
                 } else {
                     std::string name = ident(alias.name);
-                    store(name.substr(0, name.find('.')));
+                    store(mangle(name.substr(0, name.find('.'))));
                 }
             }
             return;
         case NodeKind::ImportFrom:
             for (Alias& alias: cast<ImportFrom>(node)->names) {
-                store(ident(alias.asname.has_value() ? alias.asname.value() : alias.name));
+                store(name_id(alias.asname.has_value() ? alias.asname.value() : alias.name));
             }
             return;
         case NodeKind::FunctionDef: {
@@ -543,11 +567,11 @@ struct ScopeAnalysis {
                 Nonlocal* decl = cast<Nonlocal>(inner);
                 if (decl != nullptr && decl->binds_enclosing) {
                     for (Identifier const& name: decl->names) {
-                        store(ident(name));
+                        store(name_id(name));
                     }
                 }
             }
-            store(ident(n->name));
+            store(name_id(n->name));
             return;
         }
         case NodeKind::ClassDef: {
@@ -564,7 +588,7 @@ struct ScopeAnalysis {
             for (std::string const& name: free_of_class(n)) {
                 child_free.insert(name);
             }
-            store(ident(n->name));
+            store(name_id(n->name));
             return;
         }
         case NodeKind::Inline: body(cast<Inline>(node)->body); return;
@@ -580,7 +604,7 @@ struct ScopeAnalysis {
 
         auto add = [&](Arg const& arg) {
             if (arg.annotation.has_value()) {
-                out.emplace_back(ident(arg.arg), arg.annotation.value());
+                out.emplace_back(name_id(arg.arg), arg.annotation.value());
             }
         };
         for (Arg const& arg: args.args) {
@@ -615,19 +639,19 @@ struct ScopeAnalysis {
     static std::vector<std::string> params_of(Arguments const& args) {
         std::vector<std::string> params;
         for (Arg const& arg: args.posonlyargs) {
-            params.push_back(ident(arg.arg));
+            params.push_back(name_id(arg.arg));
         }
         for (Arg const& arg: args.args) {
-            params.push_back(ident(arg.arg));
+            params.push_back(name_id(arg.arg));
         }
         for (Arg const& arg: args.kwonlyargs) {
-            params.push_back(ident(arg.arg));
+            params.push_back(name_id(arg.arg));
         }
         if (args.vararg.has_value()) {
-            params.push_back(ident(args.vararg.value().arg));
+            params.push_back(name_id(args.vararg.value().arg));
         }
         if (args.kwarg.has_value()) {
-            params.push_back(ident(args.kwarg.value().arg));
+            params.push_back(name_id(args.kwarg.value().arg));
         }
         return params;
     }
@@ -679,6 +703,7 @@ struct ScopeAnalysis {
     }
 
     std::set<std::string> free_of_class(ClassDef* def) const {
+        PrivateScope  private_scope(ident(def->name));
         ScopeAnalysis scope(temp_prefix);
         scope.is_class = true;
         scope.body(def->body);
@@ -798,6 +823,7 @@ void Compiler::fail(std::string const& message) {
 }
 
 Proto* Compiler::compile_module(lython::Module* mod) {
+    PrivateScope private_scope("");
     NoGC guard(vm);
 
     try {
@@ -1230,12 +1256,12 @@ void Compiler::compile_body(Array<StmtNode*>& body) {
 
 void Compiler::store_target(ExprNode* target, int src) {
     switch (target->kind) {
-    case NodeKind::Name: store_name(ident(cast<Name>(target)->id), src); return;
+    case NodeKind::Name: store_name(name_id(cast<Name>(target)->id), src); return;
     case NodeKind::Attribute: {
         Attribute* attr = cast<Attribute>(target);
         int        save = fs->freereg;
         int        obj  = operand(attr->value);
-        int        k    = constant_str(ident(attr->attr));
+        int        k    = constant_str(name_id(attr->attr));
         if (k <= MAXARG_B) {
             emit_ABC(OpCode::SETATTR, obj, k, src);
         } else {
@@ -1269,7 +1295,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
     case NodeKind::Assign: {
         Assign* n = cast<Assign>(stmt);
         if (n->targets.size() == 1 && n->targets[0]->kind == NodeKind::Name) {
-            Var var = resolve(ident(cast<Name>(n->targets[0])->id));
+            Var var = resolve(name_id(cast<Name>(n->targets[0])->id));
             if (var.kind == VarKind::Local) {
                 compile_expr(n->value, var.index);
                 mark_bound(var);
@@ -1307,7 +1333,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         if (name == nullptr) {
             fail("augmented assignment target should be lowered to a name");
         }
-        std::string id    = ident(name->id);
+        std::string id    = name_id(name->id);
         int         value = operand(n->value);
         Var         var   = resolve(id);
         if (var.kind == VarKind::Local) {
@@ -1326,7 +1352,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         AnnAssign* n = cast<AnnAssign>(stmt);
         if (n->value.has_value()) {
             Name* name = cast<Name>(n->target);
-            Var   var  = name != nullptr ? resolve(ident(name->id)) : Var{VarKind::Global};
+            Var   var  = name != nullptr ? resolve(name_id(name->id)) : Var{VarKind::Global};
             if (var.kind == VarKind::Local) {
                 compile_expr(n->value.value(), var.index);
                 mark_bound(var);
@@ -1351,7 +1377,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
             int key  = alloc_reg();
             OpCode get = fs->kind == ScopeKind::Class ? OpCode::GETNAME : OpCode::GETGLOBAL;
             emit_ABx(get, dict, constant_str("__annotations__"));
-            emit_ABx(OpCode::LOADK, key, constant_str(ident(name->id)));
+            emit_ABx(OpCode::LOADK, key, constant_str(name_id(name->id)));
             emit_ABC(OpCode::SETITEM, dict, key, ann);
             free_to(save);
         }
@@ -1375,7 +1401,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         for (ExprNode* target: cast<Delete>(stmt)->targets) {
             switch (target->kind) {
             case NodeKind::Name: {
-                std::string id  = ident(cast<Name>(target)->id);
+                std::string id  = name_id(cast<Name>(target)->id);
                 Var         var = resolve(id);
                 switch (var.kind) {
                 case VarKind::Local:
@@ -1398,7 +1424,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                 Attribute* attr = cast<Attribute>(target);
                 int        obj  = operand(attr->value);
                 int        name = alloc_reg();
-                emit_ABx(OpCode::LOADK, name, constant_str(ident(attr->attr)));
+                emit_ABx(OpCode::LOADK, name, constant_str(name_id(attr->attr)));
                 emit_ABC(OpCode::DELATTR, obj, name, 0);
                 break;
             }
@@ -1472,17 +1498,17 @@ void Compiler::compile_stmt(StmtNode* stmt) {
 
     case NodeKind::Import:
         for (Alias& alias: cast<Import>(stmt)->names) {
-            std::string name = ident(alias.name);
+            std::string name = mangle(ident(alias.name));
             int         r    = alloc_reg();
             emit_ABx(OpCode::IMPORT, r, constant_str(name));
             if (alias.asname.has_value()) {
-                store_name(ident(alias.asname.value()), r);
+                store_name(name_id(alias.asname.value()), r);
             } else {
                 std::string top = name.substr(0, name.find('.'));
                 if (top != name) {
                     emit_ABx(OpCode::IMPORT, r, constant_str(top));
                 }
-                store_name(top, r);
+                store_name(mangle(top), r);
             }
             free_to(save);
         }
@@ -1497,7 +1523,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         int         mod    = alloc_reg();
         emit_ABx(OpCode::IMPORT, mod, constant_str(module));
         for (Alias& alias: n->names) {
-            std::string name = ident(alias.name);
+            std::string name = name_id(alias.name);
             if (name == "*") {
                 if (fs->kind != ScopeKind::Module) {
                     fail("import * only allowed at module level");
@@ -1513,7 +1539,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                 emit_ABx(OpCode::LOADK, value, k);
                 emit_ABC(OpCode::GETATTRR, value, mod, value);
             }
-            store_name(ident(alias.asname.has_value() ? alias.asname.value() : alias.name), value);
+            store_name(name_id(alias.asname.has_value() ? alias.asname.value() : alias.name), value);
             free_to(value);
         }
         break;
@@ -1667,7 +1693,7 @@ void Compiler::compile_for(For* n) {
     int  value  = -1;
     bool direct = false;
     if (Name* name = cast<Name>(n->target)) {
-        Var var = resolve(ident(name->id));
+        Var var = resolve(name_id(name->id));
         if (var.kind == VarKind::Local) {
             value  = var.index;
             direct = true;
@@ -1852,7 +1878,7 @@ void Compiler::compile_try(Try* n) {
             }
 
             if (handler.name.has_value()) {
-                store_name(ident(handler.name.value()), exc);
+                store_name(name_id(handler.name.value()), exc);
             }
 
             Block hblock;
@@ -1973,8 +1999,9 @@ void Compiler::compile_function(FunctionDef* n) {
     }
 
     int         save     = fs->freereg;
-    std::string name     = ident(n->name);
-    std::string display  = n->display_name != nullptr ? n->display_name : name;
+    std::string raw      = ident(n->name);  // __name__ is not mangled, the variable is
+    std::string name     = mangle(raw);
+    std::string display  = n->display_name != nullptr ? n->display_name : raw;
     std::string qualname = qualify(display);
 
     // Body
@@ -2066,7 +2093,7 @@ void Compiler::compile_function(FunctionDef* n) {
                 if (kw_defaults[i] == nullptr) {
                     continue;
                 }
-                emit_ABx(OpCode::LOADK, pairs + 2 * k, constant_str(ident(kwonly[offset + i].arg)));
+                emit_ABx(OpCode::LOADK, pairs + 2 * k, constant_str(name_id(kwonly[offset + i].arg)));
                 compile_expr(kw_defaults[i], pairs + 2 * k + 1);
                 k += 1;
             }
@@ -2108,7 +2135,11 @@ void Compiler::compile_function(FunctionDef* n) {
 
 void Compiler::compile_class(ClassDef* n) {
     int         save = fs->freereg;
-    std::string name = ident(n->name);
+    std::string name = ident(n->name);  // __name__ / __qualname__ are not mangled
+    std::string var  = mangle(name);     // the variable is, in the enclosing class
+
+    // the body (and its methods) mangle the private names with this class name
+    auto private_scope = std::make_unique<PrivateScope>(name);
 
     // Body: a function executed with a namespace, it returns the namespace
     ScopeAnalysis scope(temp_prefix);
@@ -2154,6 +2185,7 @@ void Compiler::compile_class(ClassDef* n) {
     emit_ABC(OpCode::LOADLOCALS, ns, 0, 0);
     emit_ABC(OpCode::RETURN, ns, 1, 0);
     close_function(state);
+    private_scope.reset();
 
     Proto* parent = fs->proto;
     int    index  = int(parent->protos.size());
@@ -2215,7 +2247,7 @@ void Compiler::compile_class(ClassDef* n) {
         free_to(w);
     }
 
-    store_name(name, cls);
+    store_name(var, cls);
     free_to(save);
 }
 
@@ -2250,7 +2282,7 @@ void Compiler::compile_keywords(Array<Keyword>& keywords, int dict, int kind) {
 
 int Compiler::operand(ExprNode* expr) {
     if (Name* name = cast<Name>(expr)) {
-        Var var = resolve(ident(name->id));
+        Var var = resolve(name_id(name->id));
         if (var.kind == VarKind::Local) {
             check_bound(var);
             return var.index;
@@ -2372,7 +2404,7 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
         break;
     }
 
-    case NodeKind::Name: load_name(ident(cast<Name>(expr)->id), target); break;
+    case NodeKind::Name: load_name(name_id(cast<Name>(expr)->id), target); break;
 
     case NodeKind::BinOp: {
         BinOp* n  = cast<BinOp>(expr);
@@ -2424,7 +2456,7 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
     case NodeKind::Attribute: {
         Attribute* n   = cast<Attribute>(expr);
         int        obj = operand(n->value);
-        int        k   = constant_str(ident(n->attr));
+        int        k   = constant_str(name_id(n->attr));
         if (k <= MAXARG_C) {
             emit_ABC(OpCode::GETATTR, target, obj, k);
         } else {
@@ -2666,7 +2698,7 @@ bool Compiler::compile_intrinsic(Call* call, int target, bool discard) {
         }
     }
 
-    std::string name  = ident(fname->id);
+    std::string name  = name_id(fname->id);
     std::size_t nargs = call->args.size();
 
     auto constant_name = [&](ExprNode* expr) -> int {
