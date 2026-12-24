@@ -196,6 +196,14 @@ class Token {
         if (_identifier.empty() && _type > 0) {
             return 1;
         }
+        // neither do the keywords (if, pass, None, ...)
+        if (_identifier.empty()) {
+            KeywordToString const& names = keyword_as_string();
+            auto                   it    = names.find(int(_type));
+            if (it != names.end()) {
+                return it->second.size();
+            }
+        }
         return _identifier.size();
     }
 

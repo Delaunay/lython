@@ -1,5 +1,6 @@
 
 #include <catch2/catch_all.hpp>
+#include <tuple>
 
 #include <filesystem>
 #include <fstream>
@@ -259,6 +260,36 @@ TEST_CASE("Lexer_Indentation_Errors") {
 
     // the unlexer prints 4 spaces per block
     REQUIRE(lex_it("if x:\n  if y:\n     a\n  b\n") == "if x:\n    if y:\n        a\n    b\n");
+}
+
+// The tokens span their text: the keywords too, `is not` / `not in` end with their last word
+// and `is` / `not` do not end after the token read ahead
+TEST_CASE("Lexer_Token_Columns") {
+    // (type, begin, end) of the tokens of the first line, the newline excluded
+    auto columns = [](String code) {
+        Array<std::tuple<int, int, int>> out;
+        for (Token const& tok: tokens_of(code)) {
+            if (tok.type() == tok_newline || tok.type() == tok_eof) {
+                break;
+            }
+            out.push_back(std::make_tuple(int(tok.type()), tok.begin_col(), tok.end_col()));
+        }
+        return out;
+    };
+    using T = std::tuple<int, int, int>;
+    auto ops = tokens_of("a is not b\n");
+    int  op  = ops[1].type();
+
+    REQUIRE(columns("if x:\n    pass\n") == Array<T>{T{tok_if, 0, 2}, T{tok_identifier, 3, 4}, T{':', 4, 5}});
+    REQUIRE(columns("return None\n") == Array<T>{T{tok_return, 0, 6}, T{tok_none, 7, 11}});
+    REQUIRE(columns("x = a is not None\n") == Array<T>{T{tok_identifier, 0, 1}, T{tok_assign, 2, 3},
+                                                      T{tok_identifier, 4, 5}, T{op, 6, 12},
+                                                      T{tok_none, 13, 17}});
+    REQUIRE(columns("x = not a\n") ==
+            Array<T>{T{tok_identifier, 0, 1}, T{tok_assign, 2, 3}, T{op, 4, 7}, T{tok_identifier, 8, 9}});
+    REQUIRE(columns("a not in b\n") == Array<T>{T{tok_identifier, 0, 1}, T{op, 2, 8}, T{tok_identifier, 9, 10}});
+    REQUIRE(columns("a is b\n") == Array<T>{T{tok_identifier, 0, 1}, T{op, 2, 4}, T{tok_identifier, 5, 6}});
+    REQUIRE(columns("lambda: True\n") == Array<T>{T{tok_lambda, 0, 6}, T{':', 6, 7}, T{tok_true, 8, 12}});
 }
 
 // Explicit line joining: a backslash followed by a newline joins the two lines

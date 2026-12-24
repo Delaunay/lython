@@ -458,6 +458,10 @@ Token const& Lexer::next_token() {
             }
         }
 
+        // where the identifier ends (before a token is read ahead)
+        int32 end_line = line();
+        int32 end_col  = col();
+
         // is it a string operator (is, not, in, and, or) ?
         {
             auto result = default_precedence().find(identifier);
@@ -472,16 +476,18 @@ Token const& Lexer::next_token() {
                     return make_token(conf.type, identifier);
                 }
 
-                if (identifier == "is" && tok.operator_name() == "not") {
-                    return make_token(conf.type, "is not");
-                }
-
-                if (identifier == "not" && tok.operator_name() == "in") {
-                    return make_token(conf.type, "not in");
+                // the token ends where its last word ends, not after the token read ahead
+                if ((identifier == "is" && tok.operator_name() == "not") ||
+                    (identifier == "not" && tok.operator_name() == "in")) {
+                    _token              = Token(conf.type, tok.line(), tok.end_col());
+                    _token.identifier() = identifier + " " + tok.operator_name();
+                    return _token;
                 }
 
                 _buffer.push_back(tok);
-                return make_token(conf.type, identifier);
+                _token              = Token(conf.type, end_line, end_col);
+                _token.identifier() = identifier;
+                return _token;
             }
         }
 

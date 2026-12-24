@@ -1,9 +1,12 @@
 
 Lexer / Parser
 --------------
-* [ ] Keyword tokens have no text size, their begin_col is their end: the `^` of an error
-      on a keyword is after it (`if x:\npass` underlines after `pass`, python is under `p`)
-      and the col_offset of the statements starting with a keyword is off
+* [ ] AST locations differ from python's: a BinOp has none (so does an expression statement
+      made of one), the col_offset of a Call / Subscript is its `(` / `[` (python: the start of
+      the called / subscripted value), the col_offset of an IfExp is its `if` (python: the start
+      of its body), the end_col_offset of a statement or an expression ending a line is 0 (the
+      column of the newline token); an IndentationError underlines the whole token (python: `^`
+      under its first character)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it

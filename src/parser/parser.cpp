@@ -2970,7 +2970,11 @@ void Parser::error_recovery(ParsingError* error) {
         // then we got a new line
         // (the received token can be the first or the last token of the line: `€ = 1`)
         Token& received = error->received_token;
-        if (received.isbefore(start) || received.isafter(end)) {
+        bool   at_end   = in(received.type(), tok_newline, tok_eof, tok_desindent);
+        if (at_end && received.isafter(end)) {
+            // the statement ended too early: right after its last token (python's `^`)
+            error->received_token = Token(tok_eof, end.line(), end.end_col());
+        } else if (received.isbefore(start) || received.isafter(end)) {
             error->received_token = end;
         }
     } else {
@@ -3107,8 +3111,12 @@ StmtNode* Parser::parse_statement(Node* parent, int depth) {
 StmtNode* Parser::parse_yield_stmt(Node* parent, int depth) {
     // yield is an expression in the AST but it can be parsed
     // as simple_statement or an expression
-    auto stmt   = parent->new_object<Expr>();
-    stmt->value = parse_yield(stmt, depth);
+    auto stmt            = parent->new_object<Expr>();
+    stmt->value          = parse_yield(stmt, depth);
+    stmt->lineno         = stmt->value->lineno;
+    stmt->col_offset     = stmt->value->col_offset;
+    stmt->end_lineno     = stmt->value->end_lineno;
+    stmt->end_col_offset = stmt->value->end_col_offset;
     return stmt;
 }
 
@@ -3265,9 +3273,14 @@ StmtNode* Parser::parse_statement_primary(Node* parent, int depth) {
     }
     }
 
-    // fallback to standard expression
-    auto stmt_expr   = parent->new_object<Expr>();
-    stmt_expr->value = expr;
+    // fallback to standard expression, it spans its value
+    // TODO: a parenthesized value starts at its `(` (python), not at the value
+    auto stmt_expr            = parent->new_object<Expr>();
+    stmt_expr->value          = expr;
+    stmt_expr->lineno         = expr->lineno;
+    stmt_expr->col_offset     = expr->col_offset;
+    stmt_expr->end_lineno     = expr->end_lineno;
+    stmt_expr->end_col_offset = expr->end_col_offset;
     TRACE_END();
     return stmt_expr;
 }

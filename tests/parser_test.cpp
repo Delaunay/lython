@@ -650,6 +650,73 @@ TEST_CASE("Parser_Locations") {
     REQUIRE(get_parent_stmt(assign->targets[0]) == assign);
 }
 
+// the statements and expressions starting with a keyword start at the keyword (python's col_offset)
+TEST_CASE("Parser_Keyword_Locations") {
+    // the first statement of the body of `def f(a):`
+    std::vector<std::unique_ptr<Module>> modules;
+    auto stmt = [&modules](String const& line, int col) {
+        String       code = "def f(a):\n    " + line + "\n";
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        modules.push_back(std::make_unique<Module>());
+        Module* mod = modules.back().get();
+        parser.parse_to_module(mod);
+        INFO(code);
+        REQUIRE(!parser.has_errors());
+        StmtNode* first = cast<FunctionDef>(mod->body[0])->body[0];
+        CHECK(first->lineno == 2);
+        CHECK(first->col_offset == col);
+        return first;
+    };
+    auto value = [](StmtNode* stmt) -> ExprNode* {
+        if (Assign* assign = cast<Assign>(stmt)) {
+            return assign->value;
+        }
+        if (Return* ret = cast<Return>(stmt)) {
+            return ret->value.value();
+        }
+        return cast<Expr>(stmt)->value;
+    };
+    // TODO: check the end_col_offset of the expressions ending the line (see TODO)
+    auto at = [](ExprNode* e, int col, int end) {
+        INFO(str(e));
+        CHECK(e->col_offset == col);
+        if (end >= 0) {
+            CHECK((e->end_col_offset.has_value() ? e->end_col_offset.value() : -1) == end);
+        }
+    };
+
+    // python3.12 ast.parse
+    stmt("pass", 4);
+    stmt("break", 4);
+    stmt("continue", 4);
+    stmt("del a", 4);
+    stmt("global g", 4);
+    stmt("import os", 4);
+    stmt("from os import path", 4);
+    stmt("raise ValueError", 4);
+    stmt("assert a, b", 4);
+    stmt("if a: pass", 4);
+    stmt("while a: pass", 4);
+    stmt("for i in a: pass", 4);
+    stmt("with a: pass", 4);
+    stmt("def g(): pass", 4);
+    stmt("class C: pass", 4);
+    stmt("try: pass\n    finally: pass", 4);
+    stmt("match a:\n        case 1: pass", 4);
+    at(value(stmt("return None", 4)), 11, 15);
+    at(value(stmt("x = True", 4)), 8, 12);
+    at(value(stmt("x = not a", 4)), 8, -1);
+    at(value(stmt("x = lambda: a", 4)), 8, -1);
+    at(value(stmt("x = yield a", 4)), 8, -1);
+    at(value(stmt("x = (None, False)", 4)), 8, -1);
+    at(cast<TupleExpr>(value(stmt("x = (None, False)", 4)))->elts[1], 15, 20);
+    stmt("None", 4);
+    stmt("a", 4);
+    stmt("yield a", 4);
+}
+
 // from imports: several names, *, relative paths, parentheses
 TEST_CASE("Parser_ImportFrom") {
     REQUIRE(strip(parse_it("from m import a, b as c")) == "from m import a, b as c");
