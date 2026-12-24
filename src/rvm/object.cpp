@@ -6,6 +6,7 @@
 #include "rvm/vm.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -91,18 +92,11 @@ std::string float_repr(double d) {
         return std::signbit(d) ? "-0.0" : "0.0";
     }
 
-    // shortest representation that round trips
+    // shortest representation that round trips (and the closest to d among the
+    // shortest ones, like python's repr): to_chars gives [-]d.ddddde[+-]xx
     char buf[64];
-    int  prec = 0;
-    for (prec = 0; prec < 17; prec++) {
-        snprintf(buf, sizeof(buf), "%.*e", prec, d);
-        if (strtod(buf, nullptr) == d) {
-            break;
-        }
-    }
-
-    // buf: [-]d.ddddde[+-]xx
-    std::string text(buf);
+    auto result = std::to_chars(buf, buf + sizeof(buf), d, std::chars_format::scientific);
+    std::string text(buf, result.ptr);
     bool        negative = text[0] == '-';
     if (negative) {
         text = text.substr(1);

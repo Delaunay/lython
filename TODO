@@ -131,8 +131,6 @@ Register VM (src/rvm)
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
 * [ ] `'a' * 'b'`, `[1] * 2.0`, `(1,) * [1]` raise TypeError: unsupported operand type(s) for *
       (python: can't multiply sequence by non-int of type 'str')
-* [ ] float repr is not always the shortest round trip: `repr(2.0 ** -24)` is
-      5.9604644775390625e-08 (python: 5.960464477539063e-08), `repr(2.0 ** 89)` too
 * [ ] GC while native code is on the stack: only the GC safe natives (GCSafe, call_rooted,
       DunderGC in vm.h) collect in their callbacks: sorted / list.sort (keys and user __lt__),
       min / max, sum / any / all, the list / tuple / set / frozenset / dict constructors, str.join,
