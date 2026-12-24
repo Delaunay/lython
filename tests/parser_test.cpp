@@ -507,6 +507,33 @@ TEST_CASE("Parser_InlineBody") {
         REQUIRE(fun->body.size() == 2);
     }
 
+    // `;` separated statements in an indented block are a list of statements too
+    check("def f():\n    \"doc\"; return 1\n", "def f():\n    \"doc\"\n    return 1\n");
+    check("def f():\n    x = 1; return x  # c\n", "def f():\n    x = 1\n    return x  # c\n");
+    check("a = 1; b = 2\nc = 3\n", "a = 1\nb = 2\nc = 3\n");
+    {
+        StringBuffer reader(String("def f():\n    \"doc\"; x = 1; return x\n"
+                                   "class A:\n    'cdoc'; y = 1\n"
+                                   "a = 1; b = 2\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        REQUIRE(mod.body.size() == 4);
+        FunctionDef* fun = cast<FunctionDef>(mod.body[0]);
+        REQUIRE(fun != nullptr);
+        REQUIRE(fun->docstring.has_value());
+        REQUIRE(fun->docstring.value().docstring == "doc");
+        REQUIRE(fun->body.size() == 2);
+        ClassDef* cls = cast<ClassDef>(mod.body[1]);
+        REQUIRE(cls != nullptr);
+        REQUIRE(cls->docstring.has_value());
+        REQUIRE(cls->body.size() == 1);
+        REQUIRE(mod.body[2]->kind == NodeKind::Assign);
+        REQUIRE(mod.body[3]->kind == NodeKind::Assign);
+    }
+
     // compound statements cannot be on the same line
     REQUIRE(parse_fails("if a: if b: pass\n"));
     REQUIRE(parse_fails("class A: def f(self): pass\n"));
@@ -727,7 +754,22 @@ String classdef_format = "# c0 another tok\n"
                          "    def __init__(self):  # c6 another tok\n"
                          "        self.x = 2  # c7 another tok\n";
 
-Array<FormatException> fmt_exceptions = {{"ClassDef", 1, classdef_format}};
+// `;` separated statements are a list of statements in their block, printed one per line
+Array<FormatException> success_exceptions = {
+    {"Inline", 0, "a = 2\nb = c\nd = e\n"},
+    {"Inline", 1, "def fun(a: i32) -> i32:\n    a += 1\n    return a\n"},
+};
+
+Array<FormatException> fmt_exceptions = {
+    {"ClassDef", 1, classdef_format},
+    {"Inline", 0, "# c0 another tok\na = 2\nb = c\nd = e  # c1 another tok\n"},
+    {"Inline",
+     1,
+     "# c0 another tok\n"
+     "def fun(a: i32) -> i32:  # c1 another tok\n"
+     "    a += 1\n"
+     "    return a  # c2 another tok\n"},
+};
 
 String const* get_exception(Array<FormatException> const& exceptions, FormatException const& v) {
     for (auto& entry: exceptions) {
@@ -777,7 +819,7 @@ void run_testcase(String const&                 name,
 #define GENTEST(name)                                                                      \
     TEMPLATE_TEST_CASE("Parser_Success_" #name, #name, name) {                             \
         auto cases = get_test_cases("cases", #name);\
-        run_testcase(str(nodekind<TestType>()), cases);                        \
+        run_testcase(str(nodekind<TestType>()), cases, identity, success_exceptions);     \
     }                                                                                      \
     TEMPLATE_TEST_CASE("Parser_Comment_" #name, #name, name) {                             \
        auto cases = get_test_cases("cases", #name);\

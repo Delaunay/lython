@@ -409,6 +409,18 @@ Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
         }
 
         if (StmtNode* stmt = parse_one(parent, depth)) {
+            // `a; b` is a list of statements in the block (like python's AST),
+            // so `def f():\n    "doc"; return 1` has a docstring
+            if (Inline* inlinestmt = cast<Inline>(stmt)) {
+                for (StmtNode* child: inlinestmt->body) {
+                    out.push_back(child);
+                }
+                StmtNode* last = inlinestmt->body.empty() ? nullptr : inlinestmt->body.back();
+                if (last != nullptr && inlinestmt->comment != nullptr && last->comment == nullptr) {
+                    last->comment = inlinestmt->comment;
+                }
+                continue;
+            }
             out.push_back(stmt);
             continue;
         }
