@@ -617,7 +617,7 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         case 's':
         case 'r':
         case 'a': {
-            std::string text = type == 's' ? vm.to_str(value) : vm.repr(value);
+            std::string text = type == 's' ? vm.to_str(value) : type == 'r' ? vm.repr(value) : ascii_escape(vm.repr(value));
             if (spec.precision >= 0 && int(text.size()) > spec.precision) {
                 text = text.substr(0, std::size_t(spec.precision));
             }
@@ -768,8 +768,10 @@ std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int
             }
         }
 
-        if (conversion == 'r' || conversion == 'a') {
+        if (conversion == 'r') {
             value = vm.str(vm.repr(value));
+        } else if (conversion == 'a') {
+            value = vm.str(ascii_escape(vm.repr(value)));
         } else if (conversion == 's') {
             value = vm.str(vm.to_str(value));
         }
@@ -1432,18 +1434,7 @@ static TValue fn_repr(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_ascii(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "ascii");
     a.count(1, 1);
-    std::string out;
-    for (auto c: utf8_chars(vm.repr(a[0]))) {
-        uint32_t cp = utf8_decode(c);
-        if (cp < 0x80) {
-            out += char(cp);
-        } else {
-            char buf[16];
-            snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : cp < 0x10000 ? "\\u%04x" : "\\U%08x", cp);
-            out += buf;
-        }
-    }
-    return vm.str(out);
+    return vm.str(ascii_escape(vm.repr(a[0])));
 }
 
 static TValue fn_isinstance(VM& vm, TValue, CallArgs const& args) {
@@ -2858,6 +2849,8 @@ std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
             }
             if (j < text.size() && text[j] == 'b') {
                 text[j] = 's';
+            } else if (j < text.size() && text[j] == 'r') {
+                text[j] = 'a';
             }
             i = j;
         }

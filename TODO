@@ -106,11 +106,11 @@ Tests / CI
 
 Register VM (src/rvm)
 ---------------------
-* [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs; %r uses repr, not ascii
+* [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs
+* [ ] bytes % dict looks the keys up as str: `b"%(k)s" % {b"k": b"v"}` raises KeyError: 'k'
+      (python looks up b'k')
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
-* [ ] ascii() reads a destroyed temporary (`utf8_chars(vm.repr(x))` in a range for): the result
-      is garbage for the reprs longer than the small string buffer (`ascii("\\xed\\xa0\\x80")`)
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators: `yield from` does not forward throw() / close() to the sub generator;

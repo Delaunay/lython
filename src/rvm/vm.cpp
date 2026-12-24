@@ -1530,21 +1530,7 @@ VM::Status VM::run(std::size_t base) {
                     switch (get_C(i)) {
                     case 's': R[a] = str(to_str(v)); break;
                     case 'r': R[a] = str(repr(v)); break;
-                    default: {
-                        std::string text = repr(v);
-                        std::string ascii;
-                        for (auto c: utf8_chars(text)) {
-                            uint32_t cp = utf8_decode(c);
-                            if (cp < 0x80) {
-                                ascii += char(cp);
-                            } else {
-                                char buf[16];
-                                snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : cp < 0x10000 ? "\\u%04x" : "\\U%08x", cp);
-                                ascii += buf;
-                            }
-                        }
-                        R[a] = str(ascii);
-                    }
+                    default: R[a] = str(ascii_escape(repr(v))); break;
                     }
                     break;
                 }

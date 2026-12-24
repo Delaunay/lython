@@ -146,6 +146,21 @@ std::string float_repr(double d) {
     return negative ? "-" + out : out;
 }
 
+std::string ascii_escape(std::string_view text) {
+    std::string out;
+    for (std::string_view c: utf8_chars(text)) {
+        uint32_t cp = utf8_decode(c);
+        if (cp < 0x80) {
+            out += char(cp);
+        } else {
+            char buf[16];
+            snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : cp < 0x10000 ? "\\u%04x" : "\\U%08x", cp);
+            out += buf;
+        }
+    }
+    return out;
+}
+
 std::string string_repr(std::string_view s) {
     bool has_single = s.find('\'') != std::string_view::npos;
     bool has_double = s.find('"') != std::string_view::npos;

@@ -23,6 +23,8 @@ std::string                   utf8_encode(uint32_t cp);
 std::string float_repr(double d);
 std::string string_repr(std::string_view s);
 std::string bytes_repr(std::string_view s);
+// escapes the non ascii characters of a repr like python's ascii(): \xhh, \uhhhh, \Uhhhhhhhh
+std::string ascii_escape(std::string_view text);
 std::string complex_repr(double real, double imag);
 
 // float value of an int, bool, float or arbitrary precision int (OverflowError if too large)
