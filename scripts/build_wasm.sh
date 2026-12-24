@@ -7,6 +7,7 @@
 #                          (git clone https://github.com/emscripten-core/emsdk &&
 #                           ./emsdk install 3.1.74 && ./emsdk activate 3.1.74)
 #   LY_WASM_TEST=1         runs the wasm tests (ctest, needs node: the emsdk has one)
+#   LY_CCACHE=0            does not use ccache (used when it is on the PATH)
 #
 # Outputs, in <build-dir>/bin:
 #   lython.js + lython.wasm          the ES module of the playground (web/playground)
@@ -42,10 +43,16 @@ if ! "$python" -c "import clang.cindex, argklass" >/dev/null 2>&1; then
     python="$build/venv/bin/python"
 fi
 
+launcher=()
+if [ "${LY_CCACHE:-1}" = "1" ] && command -v ccache >/dev/null 2>&1; then
+    launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+fi
+
 emcmake cmake -S "$root" -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DNO_LLVM=1 \
-    -DPython_EXECUTABLE="$python"
+    -DPython_EXECUTABLE="$python" \
+    "${launcher[@]}"
 
 cmake --build "$build" -j "$(nproc)"
 

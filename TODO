@@ -110,6 +110,8 @@ Tests / CI
 ----------
 * [ ] garbage_test relies on clearing the stack before collecting (conservative scan),
       it is sensitive to stack layout / compiler flags
+* [ ] The nightly pre-release is moved on every push to master (publish-nightly): there is no
+      dated archive of the previous nightlies
 * [ ] Coverage publishing is serialized: while one publish runs, a newer one replaces the one
       waiting, so a burst of pushes skips points of the history
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
@@ -141,8 +143,6 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
 * [ ] Playground (web/playground): a textarea (no highlighting, no line numbers), one file (the
       API takes more: no UI to add modules), no share link, no deployment (GitHub pages);
       Stop kills the worker (the VM has no interrupt)
-* [ ] CI: no workflow builds the wasm bundle nor runs its tests (scripts/build_wasm.sh with
-      LY_WASM_TEST=1 does, given an emsdk)
 * [ ] The conan emscripten profile (conan/emscripten) is not used by the wasm build (fmt comes
       from the submodule, cmake/ConfigureWasm.cmake); the old embind DOM bindings
       (src/wasm/interface.cpp, ext.cpp) are not built and do not compile anymore: port or delete

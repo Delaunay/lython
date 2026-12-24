@@ -6,11 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: write   # publish the coverage report to gh-pages
+# Every push / PR: the tests (Debug, coverage) and the shipped builds (release-build.yml: linux
+# Release without LLVM, the wasm bundle) in parallel. On master the builds become the rolling
+# `nightly` pre-release (publish-nightly) and the coverage report is published (publish-coverage).
 
-# No concurrency group: every pushed commit is tested, a new push does not cancel the
-# running ones (a group would also drop the pending runs)
+permissions:
+  contents: read
+
+# No workflow-level concurrency group: every pushed commit is tested, a new push does not cancel
+# the running ones (a group would also drop the pending runs); publish-nightly has its own
 
 env:
   LLVM_VERSION: 16
@@ -64,8 +68,8 @@ jobs:
           cmake -S . -B build/build/Debug -G Ninja                                        \
               -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
               -DCMAKE_BUILD_TYPE=Debug                                                    \
-              -DLLVM_DIR=/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm                     \
-              -DClang_DIR=/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/clang                   \
+              -DLLVM_DIR="/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm"                   \
+              -DClang_DIR="/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/clang"                 \
               -DBUILD_TESTING=ON                                                          \
               -DBUILD_BENCHMARKS=OFF                                                      \
               -DWITH_COVERAGE=ON
@@ -131,6 +135,62 @@ jobs:
           path: coverage
           retention-days: 2
 
+  # linux x86_64 Release (NO_LLVM) + the wasm bundle, as `nightly`
+  build:
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: nightly
+
+  # Moves the rolling `nightly` pre-release to this commit:
+  # https://github.com/Delaunay/lython/releases/tag/nightly
+  # A newer master push cancels a publish in progress (only the latest nightly matters).
+  publish-nightly:
+    needs: [tests, build]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: nightly-publish
+      cancel-in-progress: true
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lython-nightly-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ls -l dist
+          short=$(echo "$SHA" | cut -c1-7)
+          notes="Automated nightly build of \`${short}\` ($(date -u +%Y-%m-%d)).
+
+          These binaries are built from the latest master and are **not** a stable release.
+          The linux binary has no LLVM backend.
+
+          \`\`\`
+          tar xzf lython-nightly-linux-x86_64.tar.gz
+          ./lython-nightly-linux-x86_64/lython --help
+          \`\`\`
+
+          lython-nightly-wasm.tar.gz: the WebAssembly bundle (lython.js / lython.wasm, the
+          register VM for node lython-rvm.js / lython-rvm.wasm, the playground site).
+          Playground: https://delaunay.github.io/lython/playground/"
+
+          # Move the rolling `nightly` tag to this commit and recreate the release
+          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
+          gh release create nightly dist/* \
+              --target "$SHA" \
+              --title "Nightly ${short} ($(date -u +%Y-%m-%d))" \
+              --notes "$notes" \
+              --prerelease
+
   # Publishing is serialized: two master runs finishing together would race on gh-pages
   # (one push fails, a point of the history is lost). The group does not cancel the tests;
   # a publish waiting while a newer one queues is replaced by it.
@@ -138,6 +198,8 @@ jobs:
     needs: tests
     if: ${{ !cancelled() && needs.tests.outputs.coverage == 'true' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     concurrency:
       group: publish-coverage
       cancel-in-progress: false
