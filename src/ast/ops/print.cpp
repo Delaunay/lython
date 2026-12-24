@@ -229,8 +229,9 @@ ReturnType Printer::module(Module const* self, int depth, std::ostream& out, int
 }
 
 ReturnType Printer::raise(Raise const* self, int depth, std::ostream& out, int level) {
-    out << "raise ";
+    out << "raise";
     if (self->exc.has_value()) {
+        out << " ";
         exec(self->exc.value(), depth, out, level);
     }
 

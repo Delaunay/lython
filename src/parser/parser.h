@@ -327,6 +327,9 @@ class Parser {
     }
 
     bool is_tok_statement_ender() const;
+    // the end of a simple statement: a statement ender or the `;` before the next statement
+    bool is_tok_simple_statement_ender() const;
+    void expect_simple_statement_end(Node* stmt, CodeLocation const& loc);
 
     bool allow_slice() const { return parsing_ctx() == ParsingContext::Slice; }
 

@@ -10,9 +10,13 @@ Lexer / Parser
       is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,
       the token based reformat (`tok_reformat_file`) is unreachable
-* [ ] A `;` after an import is a syntax error: `import math; print(1)`,
-      `from math import pi; print(2)`, `import math as m; print(3)`
-* [ ] The lisp printer (ast/ops/lisp.cpp) prints a `class C(**kw)` keyword as `=kw`
+* [ ] The lisp printer (src/ast/ops/lisp.cpp) is not built: it is not in src/CMakeLists.txt, it is
+      half-converted to Sexp return types (106 compile errors) and its `out` member is never
+      initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
+      or delete it
+* [ ] The `type` statement (`type X = int`, python 3.12) is a syntax error
+* [ ] The printer drops the parentheses of a yield in a call argument: `f((yield))` is printed
+      `f(yield)` (a syntax error)
 
 
 Sema

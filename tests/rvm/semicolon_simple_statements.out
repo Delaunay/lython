@@ -1,0 +1,22 @@
+import 1
+import as 2
+from import True
+from import parens 1 2
+from import as 3
+after 1
+del False
+del tuple [3]
+global 5
+nonlocal 2
+return None
+yield None None
+sent 7
+send None
+[8]
+reraise v
+assert
+loop 1
+augassign 3
+annassign 4
+inline body 9
+False

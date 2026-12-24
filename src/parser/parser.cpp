@@ -456,6 +456,18 @@ bool Parser::is_tok_statement_ender() const {
     return in(token().type(), tok_newline, tok_eof, tok_comment);
 }
 
+bool Parser::is_tok_simple_statement_ender() const {
+    return is_tok_statement_ender() || token().type() == ';';
+}
+
+void Parser::expect_simple_statement_end(Node* stmt, CodeLocation const& loc) {
+    // `import math; print(1)`: the `;` is left for parse_statement
+    if (token().type() == ';') {
+        return;
+    }
+    expect_tokens({tok_newline, tok_eof}, true, stmt, loc);
+}
+
 void Parser::expect_newline(Node* stmt, CodeLocation const& loc) {
     expect_token(tok_newline, true, stmt, loc);
 
@@ -1489,7 +1501,7 @@ StmtNode* Parser::parse_raise(Node* parent, int depth) {
     start_code_loc(stmt, token());
     next_token();
 
-    if (!is_tok_statement_ender()) {
+    if (!is_tok_simple_statement_ender()) {
         stmt->exc = parse_expression(stmt, depth + 1);
 
         if (token().type() == tok_from) {
@@ -1501,7 +1513,7 @@ StmtNode* Parser::parse_raise(Node* parent, int depth) {
     } else {
         end_code_loc(stmt, token());
 
-        if (token().type() != tok_comment) {
+        if (!in(token().type(), tok_comment, ';')) {
             next_token();
         }
     }
@@ -1663,7 +1675,7 @@ String Parser::parse_module_path(Node* parent, int& level, int depth) {
 
         // we have reached the end of the path (`a, b` and `(a, b)` in from imports)
         if (in(token().type(), tok_import, tok_as, tok_newline, tok_eof) || token().type() == ',' ||
-            token().type() == ')' || token().type() == tok_comment) {
+            token().type() == ')' || token().type() == ';' || token().type() == tok_comment) {
             break;
         }
 
@@ -1677,7 +1689,7 @@ String Parser::parse_module_path(Node* parent, int& level, int depth) {
 void Parser::parse_alias(Node* parent, Array<Alias>& out, int depth) {
     TRACE_START();
 
-    while (!is_tok_statement_ender()) {
+    while (!is_tok_simple_statement_ender()) {
         Alias alias;
 
         int level  = 0;
@@ -1733,7 +1745,7 @@ StmtNode* Parser::parse_import(Node* parent, int depth) {
 
     end_code_loc(stmt, token());
     add_inline_comment(stmt, depth);
-    expect_tokens({tok_newline, tok_eof}, true, stmt, LOC);
+    expect_simple_statement_end(stmt, LOC);
     return stmt;
 }
 
@@ -1769,7 +1781,7 @@ StmtNode* Parser::parse_import_from(Node* parent, int depth) {
 
     end_code_loc(stmt, token());
     add_inline_comment(stmt, depth);
-    expect_tokens({tok_newline, tok_eof}, true, stmt, LOC);
+    expect_simple_statement_end(stmt, LOC);
     return stmt;
 }
 
@@ -1824,13 +1836,13 @@ StmtNode* Parser::parse_return(Node* parent, int depth) {
     start_code_loc(stmt, token());
     next_token();
 
-    if (!is_tok_statement_ender()) {
+    if (!is_tok_simple_statement_ender()) {
         stmt->value = parse_expression(stmt, depth + 1, true);
         end_code_loc(stmt, token());
     } else {
         end_code_loc(stmt, token());
 
-        if (token().type() != tok_comment) {
+        if (!in(token().type(), tok_comment, ';')) {
             next_token();
         }
     }
@@ -1845,14 +1857,21 @@ StmtNode* Parser::parse_del(Node* parent, int depth) {
     auto stmt = parent->new_object<Delete>();
     start_code_loc(stmt, token());
 
-    while (!is_tok_statement_ender()) {
-        next_token();
+    next_token();  // eat del
 
+    // `del a, b; print(1)` the `;` ends the targets
+    while (true) {
         auto expr = parse_expression(stmt, depth + 1);
         stmt->targets.push_back(expr);
 
-        if (token().type() == ',') {
-            continue;
+        if (token().type() != ',') {
+            break;
+        }
+        next_token();
+
+        // trailing comma: `del a,`
+        if (is_tok_simple_statement_ender()) {
+            break;
         }
     }
 
@@ -2138,13 +2157,14 @@ ExprNode* Parser::parse_yield(Node* parent, int depth) {
     start_code_loc(expr, token());
     next_token();
 
-    if (!is_tok_statement_ender()) {
+    // a bare `yield` ends with its statement or its parentheses: `x = yield; f((yield))`
+    if (!is_tok_simple_statement_ender() && !in(token().type(), ')', ']', '}')) {
         expr->value = parse_expression(expr, depth + 1, true);
         end_code_loc(expr, token());
     } else {
         end_code_loc(expr, token());
 
-        if (token().type() != tok_comment) {
+        if (!in(token().type(), tok_comment, ';', ')', ']', '}')) {
             next_token();
         }
     }
@@ -2937,6 +2957,14 @@ StmtNode* Parser::parse_statement(Node* parent, int depth) {
 
         if (is_tok_statement_ender()) {
             break;
+        }
+
+        // compound statements cannot follow a `;`: `x = 1; if x: pass`
+        if (in(token().type(), tok_def, tok_class, tok_if, tok_for, tok_while, tok_with, tok_try,
+               tok_match, tok_async, tok_decorator)) {
+            ParsingError& error = parser_kwerror(LOC, "SyntaxError", "invalid syntax");
+            add_wip_expr(error, parent);
+            PARSER_THROW(SyntaxError, error);
         }
 
         stmt = parse_statement_primary(parent, depth + 1);

@@ -572,6 +572,42 @@ TEST_CASE("Parser_InlineBody") {
         REQUIRE(mod.body[3]->kind == NodeKind::Assign);
     }
 
+    // every simple statement can be followed by a `;`
+    check("import math; x = 1\n", "import math\nx = 1\n");
+    check("import math as m, os; x = 1\n", "import math as m, os\nx = 1\n");
+    check("from math import pi; x = 1\n", "from math import pi\nx = 1\n");
+    check("from math import (pi, e); x = 1\n", "from math import pi, e\nx = 1\n");
+    check("from .a import b as c; x = 1\n", "from .a import b as c\nx = 1\n");
+    check("import math;\n", "import math\n");
+    check("x = 1; import math\n", "x = 1\nimport math\n");
+    check("del a; x = 1\n", "del a\nx = 1\n");
+    check("del a, b[0],; x = 1\n", "del a, b[0]\nx = 1\n");
+    check("def f():\n    return; x = 1\n", "def f():\n    return\n    x = 1\n");
+    check("def f():\n    yield; x = 1\n", "def f():\n    yield\n    x = 1\n");
+    check("def f():\n    x = yield; y = 1\n", "def f():\n    x = yield\n    y = 1\n");
+    REQUIRE(!parse_fails("def f():\n    f((yield)); x = [(yield)]\n"));
+    check("raise; x = 1\n", "raise\nx = 1\n");
+    check("if a: import math; del b; raise\n",
+          "if a:\n    import math\n    del b\n    raise\n");
+    {
+        // `del a; f()` the call is not a target of the del
+        StringBuffer reader(String("del a; f()\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        REQUIRE(mod.body.size() == 2);
+        Delete* del = cast<Delete>(mod.body[0]);
+        REQUIRE(del != nullptr);
+        REQUIRE(del->targets.size() == 1);
+        REQUIRE(mod.body[1]->kind == NodeKind::Expr);
+    }
+    REQUIRE(parse_fails("import; x = 1\n"));
+    REQUIRE(parse_fails("import math;; x = 1\n"));
+    REQUIRE(parse_fails("x = 1; if x: pass\n"));
+    REQUIRE(parse_fails("x = 1; def f(): pass\n"));
+
     // compound statements cannot be on the same line
     REQUIRE(parse_fails("if a: if b: pass\n"));
     REQUIRE(parse_fails("class A: def f(self): pass\n"));
