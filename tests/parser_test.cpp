@@ -337,6 +337,23 @@ TEST_CASE("Parser_Error_SourceLine") {
     INFO(out);
     REQUIRE(out.find("SyntaxError: invalid utf-8 byte 0xFF") != String::npos);
 
+    // the whole file must be valid utf-8, string literals and comments included
+    out = diagnostics("x = \"a\x80\"\nprint(x)\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid utf-8 byte 0x80") != String::npos);
+
+    out = diagnostics("x = f\"a\x80{1}\"\nprint(x)\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid utf-8 byte 0x80") != String::npos);
+
+    out = diagnostics("x = 1  # \xff\nprint(x)\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid utf-8 byte 0xFF") != String::npos);
+
+    out = diagnostics("def f():\n    # \xc3\n    return 1\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid utf-8 byte 0xC3") != String::npos);
+
     out = diagnostics("x = [1,\n     2 3]\n");
     INFO(out);
     REQUIRE(out.find("|     2 3]") != String::npos);

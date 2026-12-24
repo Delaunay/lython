@@ -3,8 +3,6 @@ Lexer / Parser
 --------------
 * [ ] An unexpected indent (`x = 1\n  y = 1`) is reported as `SyntaxError: Expected an
       expression`; python says `IndentationError: unexpected indent`
-* [ ] Invalid utf-8 inside string literals and comments is accepted (`x = "a\x80"` prints
-      the raw byte, `# \xff` is ignored); python rejects the whole file
 
 
 Sema

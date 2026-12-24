@@ -140,6 +140,42 @@ TEST_CASE("Lexer_Unicode_Identifiers") {
     REQUIRE(strip(lex_it("x = a\xe2\x82\xac")) == "x = a\xe2\x82\xac");
 }
 
+// Like python, the whole file must be valid utf-8, string literals and comments included
+TEST_CASE("Lexer_Invalid_Utf8_Literals_Comments") {
+    auto error_of = [](String const& code, std::size_t i) -> String {
+        Array<Token> t = tokens_of(code);
+        REQUIRE(t.size() > i);
+        REQUIRE(t[i].type() == tok_incorrect);
+        return t[i].identifier();
+    };
+
+    REQUIRE(error_of("x = \"a\x80\"", 2) == "invalid utf-8 byte 0x80");
+    REQUIRE(error_of("x = 'a\xff'", 2) == "invalid utf-8 byte 0xFF");
+    REQUIRE(error_of("x = \"\"\"a\n\x80\"\"\"", 2) == "invalid utf-8 byte 0x80");
+    // truncated sequence, overlong encoding, surrogate
+    REQUIRE(error_of("x = \"\xe2\x82\"", 2) == "invalid utf-8 byte 0xE2");
+    REQUIRE(error_of("x = \"\xc0\xaf\"", 2) == "invalid utf-8 byte 0xC0");
+    REQUIRE(error_of("x = \"\xed\xa0\x80\"", 2) == "invalid utf-8 byte 0xED");
+    // prefixed strings: the prefix is a token
+    REQUIRE(error_of("x = r\"a\x80\"", 3) == "invalid utf-8 byte 0x80");
+    REQUIRE(error_of("x = f\"a\x80{1}\"", 3) == "invalid utf-8 byte 0x80");
+    REQUIRE(error_of("x = b'a\x80'", 3) == "invalid utf-8 byte 0x80");
+    // valid utf-8 in a bytes literal is still not ASCII
+    REQUIRE(error_of("x = b'a\xc3\xa9'", 3) == "bytes can only contain ASCII literal characters");
+
+    REQUIRE(error_of("# \xff\nx = 1", 0) == "invalid utf-8 byte 0xFF");
+    REQUIRE(error_of("x = 1  # ab\xc3\n", 3) == "invalid utf-8 byte 0xC3");
+
+    // the invalid comment is printed back as written
+    REQUIRE(tokens_of("# \xff\n")[0].source() == "# \xff");
+
+    // valid utf-8 is accepted
+    Array<Token> toks = tokens_of("x = \"\xc3\xa9\"  # \xe2\x82\xac\n");
+    REQUIRE(toks[2].type() == tok_string);
+    REQUIRE(toks[2].identifier() == "\xc3\xa9");
+    REQUIRE(toks[3].type() == tok_comment);
+}
+
 // A 0xFF byte is not the end of the input (it reads as char(EOF))
 TEST_CASE("Lexer_FF_Byte_Is_Not_EOF") {
     String code = "x = 1\xff\nprint(x)\n";

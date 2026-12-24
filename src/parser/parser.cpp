@@ -1,5 +1,6 @@
 #include "parser/parser.h"
 #include "lexer/literals.h"
+#include "utilities/unicode.h"
 #include "utilities/printing.h"
 #include "utilities/guard.h"
 #include "utilities/strings.h"
@@ -3536,7 +3537,10 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
         auto pushbuffer = [&]() {
             if (!buffer.empty()) {
                 String value = buffer;
-                String error;
+                String error = utf8_error(buffer);
+                if (!error.empty()) {
+                    fstring_error(error);
+                }
                 if (!raw && !unescape_string(buffer, value, error)) {
                     fstring_error(error);
                 }

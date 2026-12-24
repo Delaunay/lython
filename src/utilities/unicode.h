@@ -20,6 +20,10 @@ bool utf8_next(String const& text, std::size_t& i, uint32_t& cp);
 
 void utf8_push(String& out, uint32_t cp);
 
+// Check that `text` is valid utf-8, returns an empty string if it is or the error message:
+//      invalid utf-8 byte 0x80
+String utf8_error(String const& text);
+
 // NFKC normalization of an identifier (every character must be XID_Continue,
 // the decomposition table only holds the identifier characters)
 String nfkc_identifier(String const& text);

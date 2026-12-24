@@ -251,15 +251,29 @@ String nfkc_identifier(String const& text) {
     return out;
 }
 
+static String invalid_byte(uint32_t byte) {
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "invalid utf-8 byte 0x%02X", byte);
+    return String(buffer);
+}
+
+String utf8_error(String const& text) {
+    for (std::size_t i = 0; i < text.size();) {
+        uint32_t cp = 0;
+        if (!utf8_next(text, i, cp)) {
+            return invalid_byte(cp);
+        }
+    }
+    return String();
+}
+
 String identifier_error(String const& text) {
     bool first = true;
     for (std::size_t i = 0; i < text.size();) {
         std::size_t start = i;
         uint32_t    cp    = 0;
         if (!utf8_next(text, i, cp)) {
-            char buffer[64];
-            snprintf(buffer, sizeof(buffer), "invalid utf-8 byte 0x%02X", cp);
-            return String(buffer);
+            return invalid_byte(cp);
         }
         bool valid = first ? (cp == '_' || is_xid_start(cp)) : is_xid_continue(cp);
         first      = false;

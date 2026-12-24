@@ -622,7 +622,12 @@ Token const& Lexer::next_token() {
 
         String source = open + body + open;
         String value;
-        String error;
+
+        // like python, the whole file must be valid utf-8, string literals included
+        String error = utf8_error(body);
+        if (!error.empty()) {
+            return literal(tok_incorrect, error, source);
+        }
 
         if (bytes) {
             if (raw) {
@@ -664,6 +669,14 @@ Token const& Lexer::next_token() {
             comment.push_back(c);
             c = nextc();
         };
+
+        // like python, the whole file must be valid utf-8, comments included
+        String error = utf8_error(comment);
+        if (!error.empty()) {
+            make_token(tok_incorrect, error);
+            _token.source() = "#" + comment;
+            return _token;
+        }
 
         return make_token(tok_comment, comment);
     }
