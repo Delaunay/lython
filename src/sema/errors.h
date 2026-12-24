@@ -121,6 +121,13 @@ struct SemaSyntaxError: public SemaException {
     std::string message() const override { return cached_message; }
 };
 
+// the module is nested too deeply to be analysed (python fails to compile it)
+struct RecursionError: public SemaException {
+    RecursionError(std::string const& msg): SemaException("RecursionError: " + msg) {}
+
+    std::string message() const override { return cached_message; }
+};
+
 /*
  * Examples
  * --------

@@ -5,9 +5,12 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] A deeply nested expression (a sum of 300 terms is 300 nested BinOp) aborts `lython rvm`:
-      the AST visitors (the printer used by the lowering) limit the depth to 256 and throw a
-      std::runtime_error nobody catches (python compiles a sum of thousands of terms)
+* [ ] A chain of thousands of comparisons (`a < b < ...`) is parsed in quadratic time (30000
+      terms: 4s, 100000: 45s)
+* [ ] `1 is not not 2` is accepted (python: invalid syntax)
+* [ ] Deep nesting: the limit of the AST passes is the C stack (utilities/recursion.h), a debug
+      build compiles a sum of ~5000 terms (python ~10000); left-associative chains still
+      recurse in every pass (no iterative handling)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
@@ -75,6 +78,9 @@ Lowering (src/lowering/anf.*)
 -----------------------------
 * [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
       (the register VM keeps them in registers, other backends would not)
+* [ ] `and` / `or` chains, chained comparisons and conditional expressions are lowered to
+      nested ifs: the printed lowered code of a chain of 100 terms is more than python's 100
+      levels of indentation (it does not parse again), a chain of ~20000 terms is a RecursionError
 * [ ] The pass has no error channel: errors it could detect are left to the parser or raised at runtime.
       Parser/SEMA should report the error in that case.
     

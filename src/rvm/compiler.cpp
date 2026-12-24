@@ -3,6 +3,7 @@
 
 #include "lowering/anf.h"
 #include "lexer/literals.h"
+#include "utilities/recursion.h"
 
 #include <algorithm>
 #include <cstring>
@@ -71,6 +72,7 @@ static bool is_temp(std::string const& name, std::string const& prefix) {
 static void deleted_names(Array<StmtNode*> const& body, std::set<std::string>& out);
 
 static void deleted_names(StmtNode* node, std::set<std::string>& out) {
+    check_recursion();
     switch (node->kind) {
     case NodeKind::Delete:
         for (ExprNode* target: cast<Delete>(node)->targets) {
@@ -122,6 +124,7 @@ static void deleted_names(Array<StmtNode*> const& body, std::set<std::string>& o
 static bool has_annotations(Array<StmtNode*> const& body);
 
 static bool has_annotations(StmtNode* node) {
+    check_recursion();
     switch (node->kind) {
     case NodeKind::AnnAssign: return true;
     case NodeKind::If: {
@@ -359,6 +362,7 @@ struct ScopeAnalysis {
         if (node == nullptr) {
             return;
         }
+        check_recursion();
         switch (node->kind) {
         case NodeKind::Name: load(name_id(cast<Name>(node)->id)); return;
         case NodeKind::BinOp:
@@ -487,6 +491,7 @@ struct ScopeAnalysis {
     }
 
     void stmt(StmtNode* node) {
+    check_recursion();
         switch (node->kind) {
         case NodeKind::Assign: {
             Assign* n = cast<Assign>(node);
@@ -966,6 +971,11 @@ Proto* Compiler::compile_module(lython::Module* mod) {
         }
         fs = nullptr;
         return nullptr;
+    } catch (RecursionDepthError& err) {
+        error    = err.what();
+        too_deep = true;
+        fs       = nullptr;
+        return nullptr;
     }
 }
 
@@ -1442,6 +1452,7 @@ Compiler::LocationScope::~LocationScope() {
 }
 
 void Compiler::compile_stmt(StmtNode* stmt) {
+    check_recursion();
     set_location(*stmt);
     int save = fs->freereg;
 
@@ -2726,6 +2737,7 @@ static OpCode compare_opcode(CmpOperator op) {
 // Compile `expr` into `target`. Multi instruction expressions only write
 // `target` with their last instruction so `target` can be one of the operands.
 void Compiler::compile_expr(ExprNode* expr, int target) {
+    check_recursion();
     LocationScope location(fs, *expr);
     int save = fs->freereg;
 

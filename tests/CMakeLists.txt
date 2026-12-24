@@ -225,6 +225,43 @@ SET_TESTS_PROPERTIES(lython_repl_syntax_error PROPERTIES
   PASS_REGULAR_EXPRESSION "SyntaxError[^\n]*\n  File \"<stdin>\", line 1"
   FAIL_REGULAR_EXPRESSION "c\\+\\+ string")
 
+# Deeply nested inputs fail with python's errors in every stage (parser, sema, lowering,
+# compiler, printer), never crash: DEEP_INPUT_TEST(name kind n regex lython arguments...)
+MACRO(DEEP_INPUT_TEST NAME KIND N REGEX)
+  ADD_TEST(
+    NAME lython_deep_${NAME}
+    WORKING_DIRECTORY .
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/cli/deep_input.sh
+      ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${KIND} ${N} ${ARGN}
+  )
+  SET_TESTS_PROPERTIES(lython_deep_${NAME} PROPERTIES
+    PASS_REGULAR_EXPRESSION "${REGEX}"
+    FAIL_REGULAR_EXPRESSION "terminate called|status=1[3-9][0-9]|status=2[0-4][0-9]")
+ENDMACRO()
+SET(TOO_DEEP "RecursionError: maximum recursion depth exceeded during compilation")
+SET(PARSER_STACK "MemoryError: Parser stack overflowed - Python source too complex to parse")
+# a sum of thousands of terms (python compiles up to ~10000)
+DEEP_INPUT_TEST(rvm_sum sum 3000 "^3000\nstatus=0" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_sum_too_deep sum 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
+# `and` chains are lowered to nested ifs
+DEEP_INPUT_TEST(rvm_and and 1000 "^1\\nstatus=0" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_and_too_deep and 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_attr_too_deep attr 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
+DEEP_INPUT_TEST(fmt_sum_too_deep sum 100000 "${TOO_DEEP}" fmt FILE)
+DEEP_INPUT_TEST(lint_sum_too_deep sum 100000 "${TOO_DEEP}" lint FILE)
+DEEP_INPUT_TEST(vm_sum_too_deep sum 100000 "${TOO_DEEP}" vm --file FILE)
+DEEP_INPUT_TEST(internal_sum_too_deep sum 20000 "${TOO_DEEP}" internal --file FILE)
+# the limits of python's tokenizer and parser
+DEEP_INPUT_TEST(rvm_parens parens 200 "^1\nstatus=0" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_parens_too_deep parens 201 "SyntaxError: too many nested parentheses" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_lists_too_deep lists 201 "SyntaxError: too many nested parentheses" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_fstr_too_deep fstr 150 "SyntaxError: too many nested f-strings" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_if if 99 "^1\nstatus=0" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_if_too_deep if 100 "IndentationError: too many levels of indentation" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_neg_too_deep neg 100000 "${PARSER_STACK}" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_not_too_deep not 100000 "${PARSER_STACK}" rvm --file FILE)
+DEEP_INPUT_TEST(fmt_neg_too_deep neg 100000 "${PARSER_STACK}" fmt FILE)
+
 ADD_TEST(
   NAME lython_codegen
   WORKING_DIRECTORY .

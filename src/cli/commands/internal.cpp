@@ -188,6 +188,8 @@ int InternalCmd::main(argparse::ArgumentParser const& args) {
     } catch (lython::Exception e) {
         std::cout << "Error Occured:" << std::endl;
         std::cout << "\t" << e.what() << std::endl;
+    } catch (RecursionDepthError const& e) {
+        std::cout << "RecursionError: " << e.what() << std::endl;
     }
 
     delete mod;

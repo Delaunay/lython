@@ -6,8 +6,11 @@
 #include "dependencies/coz_wrap.h"
 #include "logging/logging.h"
 
+#include "utilities/recursion.h"
+
+// the C stack is the actual limit (see utilities/recursion.h)
 #ifndef LY_MAX_VISITOR_RECURSION_DEPTH
-#    define LY_MAX_VISITOR_RECURSION_DEPTH 256
+#    define LY_MAX_VISITOR_RECURSION_DEPTH 200000
 #endif
 
 namespace lython {
@@ -173,9 +176,14 @@ struct BaseVisitor {
     }
 
 public:
+    // a nesting deeper than the limit or than the C stack allows is a RecursionDepthError
+    // (python's `RecursionError: maximum recursion depth exceeded during compilation`)
     void check_depth(int depth) {
         if (VisitorTrait::MaxRecursionDepth > 0 && depth > VisitorTrait::MaxRecursionDepth) {
-            throw std::runtime_error("");
+            throw RecursionDepthError();
+        }
+        if (stack_exhausted()) {
+            throw RecursionDepthError();
         }
     }
 

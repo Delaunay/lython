@@ -8,6 +8,7 @@ namespace lython {
 
 static const char* indentation_mismatch = "unindent does not match any outer indentation level";
 static const char* inconsistent_tabs    = "inconsistent use of tabs and spaces in indentation";
+static const char* too_deep_indentation = "too many levels of indentation";
 static const char* line_continuation_char = "unexpected character after line continuation character";
 static const char* line_continuation_eof  = "unexpected EOF while parsing";
 
@@ -225,6 +226,9 @@ String lexer_error_kind(String const& message) {
     if (message == inconsistent_tabs) {
         return "TabError";
     }
+    if (message == too_deep_indentation) {
+        return "IndentationError";
+    }
     return "SyntaxError";
 }
 
@@ -332,6 +336,10 @@ Token const* Lexer::lex_indentation() {
     if (column > top) {
         if (altcolumn <= alttop) {
             return error(inconsistent_tabs);
+        }
+        // python's MAXINDENT: 100 levels (the first one is the column 0)
+        if (_indents.size() >= max_indentation_levels) {
+            return error(too_deep_indentation);
         }
         _indents.push_back(column);
         _altindents.push_back(altcolumn);
@@ -469,9 +477,13 @@ Token const& Lexer::next_token() {
                 OpConfig const& conf = result->second;
                 Token           tok  = dummy();
 
-                // combine is not & not in right now
-                if (identifier == "is" || identifier == "not") {
-                    tok = next_token();
+                // combine is not & not in right now; the word read ahead is not combined
+                // itself (`not not not x` would recurse once per word, `is not in` and
+                // `not not in` are invalid anyway)
+                if ((identifier == "is" || identifier == "not") && !_reading_ahead) {
+                    _reading_ahead = true;
+                    tok            = next_token();
+                    _reading_ahead = false;
                 } else {
                     return make_token(conf.type, identifier);
                 }

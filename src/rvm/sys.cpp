@@ -583,6 +583,11 @@ TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
     std::string error;
     Proto*      proto = compile_source(vm, buffer.str(), path, error);
     if (proto == nullptr) {
+        // a module nested too deeply: python raises the RecursionError of its compiler
+        std::string const too_deep = "RecursionError: ";
+        if (error.rfind(too_deep, 0) == 0) {
+            vm.raise(vm.b.RecursionError, error.substr(too_deep.size()));
+        }
         vm.raise(vm.b.ImportError, "cannot compile module '" + mod->name + "': " + error);
     }
     vm.protos.push_back(proto);

@@ -174,6 +174,10 @@ enum class LexerMode {
 
 class Lexer: public AbstractLexer {
     public:
+    // python's limits: nested brackets (MAXLEVEL), indentation levels (MAXINDENT)
+    static constexpr int32       max_nesting            = 200;
+    static constexpr std::size_t max_indentation_levels = 100;
+
     Lexer(AbstractBuffer& reader):
         AbstractLexer(), _reader(reader) {}
 
@@ -245,6 +249,14 @@ class Lexer: public AbstractLexer {
         // track brackets for implicit line joining, f-string braces do not count
         if (!_fmtstr) {
             if (t == '(' || t == '[' || t == '{') {
+                // python's MAXLEVEL: 200 nested brackets (the replacement fields of the
+                // f-strings count), the parser reports the error of the tok_incorrect
+                if (_nesting >= max_nesting) {
+                    _token              = Token(tok_incorrect, line(), col());
+                    _token.identifier() = "too many nested parentheses";
+                    _token.source()     = String(1, char(t));
+                    return _token;
+                }
                 _nesting += 1;
             } else if ((t == ')' || t == ']' || t == '}') && _nesting > 0) {
                 _nesting -= 1;
@@ -287,6 +299,7 @@ class Lexer: public AbstractLexer {
     Array<Token>    _buffer;
     bool            _fmtstr = false;
     int32           _nesting = 0;  // number of open ( [ {
+    bool            _reading_ahead = false;  // lexing the word after `is` / `not`
     char            _quote;
     int             _quotes = 0;
     String          _string_prefix;  // prefix of the next string literal (lower case): r, b, rb, u

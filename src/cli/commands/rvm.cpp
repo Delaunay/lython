@@ -64,9 +64,13 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         Module*      mod = parser.parse_module();
 
         ANormalForm anf;
-        Module*                lowered = cast<Module>(anf.module(mod, 0));
-        std::cout << str(lowered) << "\n";
-        delete lowered;
+        try {
+            Module* lowered = cast<Module>(anf.module(mod, 0));
+            std::cout << str(lowered) << "\n";
+            delete lowered;
+        } catch (RecursionDepthError const& err) {
+            std::cerr << "RecursionError: " << err.what() << "\n";
+        }
         delete mod;
     }
 

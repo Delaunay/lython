@@ -1671,32 +1671,36 @@ int get_precedence(Node const* node) {
     // clang-format on
 }
 
-std::ostream& operator<<(std::ostream& out, VMNode const& obj) {
-    Printer p;
-    p.exec(&obj, 0, out, 0); 
-    return out;
+// operator<< is used by the diagnostics and the logs: a node nested too deeply to be printed
+// is shown as `...` (print() throws RecursionDepthError)
+template <typename T>
+static std::ostream& print_or_ellipsis(std::ostream& out, T const& obj) {
+    StringStream ss;
+    try {
+        Printer p;
+        p.exec(&obj, 0, ss, 0);
+    } catch (RecursionDepthError const&) {
+        return out << "...";
+    }
+    return out << ss.str();
 }
 
-std::ostream& operator<<(std::ostream& out, Node const& obj) { 
-    Printer p;
-    p.exec<bool>(&obj, 0, out, 0); 
-    return out;}
-std::ostream& operator<<(std::ostream& out, ExprNode const& obj){ 
+std::ostream& operator<<(std::ostream& out, VMNode const& obj) { return print_or_ellipsis(out, obj); }
+std::ostream& operator<<(std::ostream& out, ExprNode const& obj) { return print_or_ellipsis(out, obj); }
+std::ostream& operator<<(std::ostream& out, Pattern const& obj) { return print_or_ellipsis(out, obj); }
+std::ostream& operator<<(std::ostream& out, StmtNode const& obj) { return print_or_ellipsis(out, obj); }
+std::ostream& operator<<(std::ostream& out, ModNode const& obj) { return print_or_ellipsis(out, obj); }
+
+std::ostream& operator<<(std::ostream& out, Node const& obj) {
+    StringStream ss;
+    try {
         Printer p;
-    p.exec(&obj, 0, out, 0);
-    return out;}
-std::ostream& operator<<(std::ostream& out, Pattern const& obj){ 
-    Printer p;
-    p.exec(&obj, 0, out, 0);
-    return out;}
-std::ostream& operator<<(std::ostream& out, StmtNode const& obj){ 
-        Printer p;
-    p.exec(&obj, 0, out, 0);
-    return out;}
-std::ostream& operator<<(std::ostream& out, ModNode const& obj){
-        Printer p;
-    p.exec(&obj, 0, out, 0);
-     return out;}
+        p.exec<bool>(&obj, 0, ss, 0);
+    } catch (RecursionDepthError const&) {
+        return out << "...";
+    }
+    return out << ss.str();
+}
 
 void print(Node const* obj, std::ostream& out) {
     Printer p;
@@ -1719,16 +1723,26 @@ void print(ModNode const* obj, std::ostream& out) {
     p.exec(obj, 0, out, 0);
 }
 
+// str() is used by the diagnostics: a node nested too deeply to be printed is shown as `...`
+// (print() throws RecursionDepthError)
 String str(ExprNode const* obj) {
     StringStream ss;
-    print(obj, ss);
+    try {
+        print(obj, ss);
+    } catch (RecursionDepthError const&) {
+        return String("...");
+    }
     return ss.str();
 }
 
 String str(Node const* obj) {
     if (obj != nullptr) {
         StringStream ss;
-        print(obj, ss);
+        try {
+            print(obj, ss);
+        } catch (RecursionDepthError const&) {
+            return String("...");
+        }
         return ss.str();
     }
     return String("None");

@@ -66,6 +66,8 @@ struct Compiler {
     std::string temp_prefix = "LY_";
 
     std::string error;
+    // the error is a RecursionDepthError: the module is nested too deeply
+    bool too_deep = false;
 
     enum class ScopeKind
     {

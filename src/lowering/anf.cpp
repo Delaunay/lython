@@ -55,6 +55,8 @@ struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {};
 static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* parent);
 
 static void fill_children_locations(StmtNode* stmt) {
+    // `a and b and ...` is lowered to nested ifs
+    check_recursion();
     switch (stmt->kind) {
     case NodeKind::If: {
         If* n = cast<If>(stmt);
@@ -111,7 +113,8 @@ static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* paren
 // makes us pick another prefix, which is harmless
 ANF::ModRet ANF::module(Module_t* n, int depth) {
     StringStream printed;
-    printed << *static_cast<ModNode*>(n);
+    // print() (not <<) throws RecursionDepthError when the module is too deep to print
+    print(static_cast<ModNode const*>(n), printed);
     String code = printed.str();
 
     temp_prefix = "LY_";

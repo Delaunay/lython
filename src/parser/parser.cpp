@@ -1,4 +1,5 @@
 #include "parser/parser.h"
+#include "utilities/recursion.h"
 #include "lexer/literals.h"
 #include "utilities/unicode.h"
 #include "utilities/printing.h"
@@ -344,6 +345,14 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
         }
 
         // out.push_back(stmt);
+        return stmt;
+    } catch (RecursionDepthError const& err) {
+        // a pass over the nodes being parsed (printing them) went too deep
+        ParsingError* error = &parser_kwerror(LOC, "RecursionError", err.what());
+        error_recovery(error);
+
+        InvalidStatement* stmt = parent->new_object<InvalidStatement>();
+        stmt->tokens           = error->line;
         return stmt;
     } catch (ParsingException const&) {
         //
@@ -3666,7 +3675,6 @@ ExprNode* Parser::parse_operand(Node* parent, int depth) {
 ExprNode* Parser::parse_expression(Node* parent, int depth, bool comma) {
     TRACE_START();
 
-    expression_depth += 1;
     // parse primary
     auto primary = parse_expression_primary(parent, depth);
 
@@ -3676,12 +3684,25 @@ ExprNode* Parser::parse_expression(Node* parent, int depth, bool comma) {
         expr    = parse_expression_1(parent, primary, 0, depth, comma);
     }
 
-    expression_depth -= 1;
     return primary;
 }
 
 // Expression we can guess rightaway from the current token we are seeing
 ExprNode* Parser::parse_expression_primary(Node* parent, int depth) {
+    // the nested expressions (-(-(-x)), a if b else c if ...) recurse: like python, a
+    // nesting deeper than the parser stack is an error (python's MAXSTACK), the C stack
+    // must not overflow
+    struct DepthGuard {
+        int& depth;
+        DepthGuard(int& depth): depth(depth) { depth += 1; }
+        ~DepthGuard() { depth -= 1; }
+    } guard(expression_depth);
+
+    if (expression_depth > max_expression_depth || stack_exhausted()) {
+        ParsingError& error = parser_kwerror(
+            LOC, "MemoryError", "Parser stack overflowed - Python source too complex to parse");
+        PARSER_THROW(SyntaxError, error);
+    }
 
     switch (token().type()) {
     // await <expr>
@@ -4048,6 +4069,17 @@ ExprNode* Parser::parse_joined_string(Node* parent, int depth) {
         add_wip_expr(error, parent);
         PARSER_THROW(SyntaxError, error);
     };
+
+    // f"{f"{f"{...}"}"}": python's MAXFSTRINGLEVEL, 150 nested f-strings
+    struct DepthGuard {
+        int& depth;
+        DepthGuard(int& depth): depth(depth) { depth += 1; }
+        ~DepthGuard() { depth -= 1; }
+    } guard(fstring_depth);
+
+    if (fstring_depth >= max_fstring_depth) {
+        fstring_error("too many nested f-strings");
+    }
 
     {
         SetLexerMode _(_lex, LexerMode::Character);

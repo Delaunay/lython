@@ -24,6 +24,8 @@ argparse::ArgumentParser* VMCmd::parser() {
     return p;
 }
 
+static int run_program(Module* mod);
+
 int VMCmd::main(argparse::ArgumentParser const& args)
 {    
     std::string file = "";
@@ -54,6 +56,16 @@ int VMCmd::main(argparse::ArgumentParser const& args)
     sema.show_diagnostic(std::cout, &lex);
 
 
+    // too deeply nested for the code generation (python fails to compile it)
+    try {
+        return run_program(mod);
+    } catch (RecursionDepthError const& e) {
+        std::cout << "RecursionError: " << e.what() << "\n";
+        return 1;
+    }
+}
+
+static int run_program(Module* mod) {
     Program p = compile(mod);
 
     std::cout << "\nVM\n";

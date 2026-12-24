@@ -3,6 +3,8 @@
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
+#include "ast/ops.h"
+#include "utilities/recursion.h"
 
 #include <filesystem>
 #include <memory>
@@ -165,7 +167,12 @@ int ast_reformat_file(fs::path const& file, bool dump) {
 
     if ((parser.has_errors() && dump) || !parser.has_errors()) {
         StringStream ss;
-        print(str(mod), ss);
+        try {
+            print(static_cast<Node const*>(mod), ss);
+        } catch (RecursionDepthError const& err) {
+            std::cout << "RecursionError: " << err.what() << "\n";
+            return -1;
+        }
 
         // We should compute a hash of the original file
         // and a hash of the formated string

@@ -3843,17 +3843,24 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     bool old_defer = defer_bodies;
     defer_bodies   = true;
 
-    for (auto* stmt: stmt->body) {
-        if (in(stmt->kind, NodeKind::ClassDef, NodeKind::FunctionDef)) {
-            // Sema only for definition, as they do not need to be evaluated
-            exec(stmt, depth);
-        } else {
-            // Sema statement
-            exec(stmt, depth);
+    // a module nested too deeply (a sum of thousands of terms) is not analysed further
+    StmtNode* current = nullptr;
+    try {
+        for (auto* stmt: stmt->body) {
+            current = stmt;
+            if (in(stmt->kind, NodeKind::ClassDef, NodeKind::FunctionDef)) {
+                // Sema only for definition, as they do not need to be evaluated
+                exec(stmt, depth);
+            } else {
+                // Sema statement
+                exec(stmt, depth);
 
-            // This needs to be executed by the VM
-            entry->body.push_back(stmt);
+                // This needs to be executed by the VM
+                entry->body.push_back(stmt);
+            }
         }
+    } catch (RecursionDepthError const& err) {
+        SEMA_ERROR(current, RecursionError, err.what());
     }
     stmt->__init__ = entry;
 
@@ -3861,7 +3868,11 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
 
     // every module level name is known now
     std::size_t error_count = errors.size();
-    deferred_functiondefs(depth);
+    try {
+        deferred_functiondefs(depth);
+    } catch (RecursionDepthError const& err) {
+        SEMA_ERROR(nullptr, RecursionError, err.what());
+    }
     defer_bodies = old_defer;
 
     // report the errors of the deferred bodies in source order

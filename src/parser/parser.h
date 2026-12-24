@@ -364,7 +364,13 @@ class Parser {
     TokenBuffer currentline;
 
     public:
-    int expression_depth = 0;
+    int expression_depth = 0;  // nested parse_expression_primary
+    int fstring_depth    = 0;  // nested f-strings
+
+    // python's limits: the depth of its parser stack (MAXSTACK), the nesting of the
+    // f-strings (MAXFSTRINGLEVEL)
+    static constexpr int max_expression_depth = 6000;
+    static constexpr int max_fstring_depth    = 150;
 
     // lexer nesting inside the replacement fields of the f-strings being parsed:
     // a `:=` at that level starts the format spec f"{x:=^10}", it is not a walrus

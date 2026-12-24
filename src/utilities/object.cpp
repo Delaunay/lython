@@ -1,6 +1,7 @@
 #include "object.h"
 #include "logging/logging.h"
 #include "ast/nodes.h"
+#include "utilities/recursion.h"
 
 namespace lython {
 
@@ -63,6 +64,12 @@ int in(GCObject* obj, Array<GCObject*>& visited) {
 }
 
 void GCObject::dump_recursive(std::ostream& out, Array<GCObject*>& visited, int prev, int depth) {
+    // a tree nested too deeply is cut
+    if (stack_exhausted()) {
+        out << String(depth * 2, ' ') << "..." << std::endl;
+        return;
+    }
+
     // Cycles should be impossible here
     int    index   = prev < 0 ? int(visited.size()) : prev;
     String warning = prev >= 0 ? "DUPLICATE" : "";
@@ -119,15 +126,21 @@ void GCObject::free(GCObject* child) {
 GCObject::~GCObject() {
     COZ_BEGIN("T::GCObject::delete");
 
-    // free children
-    int n = int(children.size());
+    // free children, without recursion: a deeply nested tree (a sum of thousands of terms
+    // is as many nested BinOp) would overflow the stack. The children of a child are taken
+    // before it is freed, its own destructor has nothing left to free
+    Array<GCObject*> pending;
+    pending.swap(children);
 
-    while (n > 0) {
-        n -= 1;
+    while (!pending.empty()) {
+        GCObject* obj = pending.back();
+        pending.pop_back();
+        obj->parent = nullptr;
 
-        GCObject* obj = children[n];
-        obj->parent   = nullptr;
-        children.pop_back();
+        for (GCObject* child: obj->children) {
+            pending.push_back(child);
+        }
+        obj->children.clear();
 
         private_free(obj);
     }

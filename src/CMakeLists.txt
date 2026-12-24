@@ -156,6 +156,7 @@ SET(ADD_SOURCE
     utilities/bigint.cpp
     utilities/names.cpp
     utilities/unicode.cpp
+    utilities/recursion.cpp
 )
 
 # Configure Platforms

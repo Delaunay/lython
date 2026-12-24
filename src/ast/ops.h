@@ -23,6 +23,14 @@ std::ostream& operator<<(std::ostream& out, StmtNode const& obj);
 std::ostream& operator<<(std::ostream& out, ModNode const& obj);
 std::ostream& operator<<(std::ostream& out, VMNode const& obj);
 
+// print the code of a node; unlike operator<< (`...`) a node nested too deeply throws
+// RecursionDepthError
+void print(Node const* obj, std::ostream& out);
+void print(ExprNode const* obj, std::ostream& out);
+void print(Pattern const* obj, std::ostream& out);
+void print(StmtNode const* obj, std::ostream& out);
+void print(ModNode const* obj, std::ostream& out);
+
 
 // should not need those
 // String str(ExprNode const* obj);

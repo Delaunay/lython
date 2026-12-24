@@ -2713,14 +2713,30 @@ Proto* compile_source(VM& vm, std::string const& code, std::string const& filena
         return nullptr;
     }
 
-    ANormalForm anf;
-    lython::Module*        lowered = cast<lython::Module>(anf.module(mod, 0));
+    // too deeply nested for the lowering or the compiler (python fails in its compiler too)
+    auto too_deep = [&]() {
+        error = "RecursionError: maximum recursion depth exceeded during compilation";
+    };
+
+    ANormalForm     anf;
+    lython::Module* lowered = nullptr;
+    try {
+        lowered = cast<lython::Module>(anf.module(mod, 0));
+    } catch (RecursionDepthError const&) {
+        too_deep();
+        delete mod;
+        return nullptr;
+    }
 
     Compiler compiler(vm, filename);
     compiler.temp_prefix = anf.temp_prefix.c_str();
-    Proto*   proto       = compiler.compile_module(lowered);
+    Proto* proto         = compiler.compile_module(lowered);
     if (proto == nullptr) {
-        error = "SyntaxError: " + compiler.error;
+        if (compiler.too_deep) {
+            too_deep();
+        } else {
+            error = "SyntaxError: " + compiler.error;
+        }
     }
 
     delete lowered;
