@@ -4,6 +4,7 @@
 
 #include "rvm/object.h"
 #include "rvm/vm.h"
+#include "utilities/recursion.h"
 #include "buffer/bytes_ops.h"
 
 #include <algorithm>
@@ -925,6 +926,13 @@ bool VM::truthy(TValue v) {
     }
 }
 
+NativeRecursion::NativeRecursion(VM& vm, char const* where): vm(vm) {
+    if (vm.native_depth >= max_native_depth || stack_exhausted()) {
+        vm.raise(vm.b.RecursionError, std::string("maximum recursion depth exceeded") + where);
+    }
+    vm.native_depth += 1;
+}
+
 namespace {
 // guard against infinite recursion when printing recursive containers (VM::repr_stack)
 struct ReprGuard {
@@ -999,8 +1007,11 @@ std::string VM::repr(TValue v) {
     case VType::Obj: break;
     }
 
+    if (v.o->kind == ObjType::String) {
+        return string_repr(v.as<String>()->data);
+    }
+    NativeRecursion depth(*this, " while getting the repr of an object");
     switch (v.o->kind) {
-    case ObjType::String: return string_repr(v.as<String>()->data);
     case ObjType::List: {
         ReprGuard guard(*this, v.o);
         if (guard.recursive) {
@@ -1367,6 +1378,7 @@ uint64_t VM::hash(TValue v) {
     switch (v.o->kind) {
     case ObjType::String: return v.as<String>()->hash;
     case ObjType::Tuple: {
+        NativeRecursion depth(*this, " while hashing");
         uint64_t h = 0x345678;
         for (TValue const& item: v.as<Tuple>()->items) {
             h = hash_combine(h, hash(item));
@@ -1378,6 +1390,7 @@ uint64_t VM::hash(TValue v) {
             raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
         }
         // independent of the order of the elements
+        NativeRecursion depth(*this, " while hashing");
         uint64_t h = 0x1f3d5b79;
         for (auto& e: v.as<Set>()->table.entries) {
             if (e.alive) {
@@ -1430,6 +1443,7 @@ static bool sequence_equal(VM& vm, std::vector<TValue> const& a, std::vector<TVa
     if (a.size() != b.size()) {
         return false;
     }
+    NativeRecursion depth(vm, " in comparison");
     for (std::size_t i = 0; i < a.size(); i++) {
         if (!a[i].same(b[i]) && !vm.equal(a[i], b[i])) {
             return false;
@@ -1561,6 +1575,7 @@ bool VM::builtin_equal(TValue a, TValue b_) {
         if (ta.size() != tb.size()) {
             return false;
         }
+        NativeRecursion depth(*this, " in comparison");
         for (auto& e: ta.entries) {
             if (!e.alive) {
                 continue;
@@ -1731,6 +1746,7 @@ static bool ordered(OpCode op, T const& a, T const& b) {
 }
 
 static bool sequence_compare(VM& vm, OpCode op, std::vector<TValue> const& a, std::vector<TValue> const& b) {
+    NativeRecursion depth(vm, " in comparison");
     std::size_t n = std::min(a.size(), b.size());
     for (std::size_t i = 0; i < n; i++) {
         if (!vm.equal(a[i], b[i])) {

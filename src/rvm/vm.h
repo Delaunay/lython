@@ -309,6 +309,8 @@ struct VM {
     // sys.argv, run_source makes it [filename] when it is empty
     std::vector<std::string> argv;
     int                      max_depth = 1000;
+    // the nesting of the recursive natives (NativeRecursion)
+    int                      native_depth = 0;
     bool                     trace     = false;  // print executed instructions
     // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as
     // possible), to find the objects that are not rooted. Set from the LYTHON_GC_STRESS
@@ -742,6 +744,25 @@ struct DunderGC {
     ~DunderGC() { vm.dunder_gc_depth = saved; }
     VM&         vm;
     std::size_t saved;
+};
+
+// The recursive natives (repr / str, ==, <, hash of nested containers) hold one per level: a
+// container nested too deeply raises python's RecursionError ("maximum recursion depth exceeded
+// `where`") instead of overflowing the C stack (the stack left is checked, and the nesting is
+// limited like CPython's C recursion limit: wasm cannot measure the JS stack its frames use)
+#if defined(__EMSCRIPTEN__)
+constexpr int max_native_depth = 1000;
+#else
+constexpr int max_native_depth = 8000;
+#endif
+struct NativeRecursion {
+    NativeRecursion(VM& vm, char const* where);
+    ~NativeRecursion() { vm.native_depth -= 1; }
+
+    NativeRecursion(NativeRecursion const&)            = delete;
+    NativeRecursion& operator=(NativeRecursion const&) = delete;
+
+    VM& vm;
 };
 
 // Values kept reachable until the end of the scope

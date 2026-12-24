@@ -58,4 +58,19 @@ except RecursionError as e:
 PY
 check calls "RecursionError maximum recursion depth exceeded"
 
+# the recursive natives (repr, ==) of a container nested too deeply (rvm NativeRecursion)
+cat > "$dir/containers.py" <<'PY'
+x = []
+y = []
+for _ in range(100000):
+    x = [x]
+    y = [y]
+for f in (repr, lambda a: a == y):
+    try:
+        f(x)
+    except RecursionError as e:
+        print("RecursionError", e)
+PY
+check containers "RecursionError maximum recursion depth exceeded in comparison"
+
 exit $fail

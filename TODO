@@ -125,9 +125,6 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
       wasm frames are on the JS engine's stack (~1MB, cannot be measured from C++), a sum of
       ~2100 terms overflows it; tests/rvm/deep_expressions is skipped (tests/wasm/skip.txt).
       Iterative passes for the left-associative chains would lift it
-* [ ] The repr of a deeply nested container (`x = [x]` 100000 times, then `repr(x)`) overflows
-      the C stack natively (segfault) and the JS stack in wasm: VM::repr / join_repr check no
-      depth (python: RecursionError); the other recursive natives (equality, hash) likely too
 * [ ] The hashes of str / bytes / objects are std::hash (size_t): 32 bits in wasm32, the
       numeric hashes are 64 bits everywhere (python: Py_hash_t)
 * [ ] The JS API (src/wasm/api.cpp): every run makes a new VM (no REPL-like session keeping
@@ -217,6 +214,10 @@ Register VM (src/rvm)
       are kept in its attribute dict (keyed by the member descriptor: a subclass with a
       __dict__ shows them in vars()); `__weakref__` / `__dict__` slots add no descriptor to the
       class namespace (there are no weak references)
+* [ ] The hash of a frozenset is not cached (python caches it): nesting frozensets hashes the
+      inner ones again (quadratic) and a chain deeper than max_native_depth (8000, vm.h) is a
+      RecursionError; the hash of a tuple nested deeper than that is a RecursionError too (python
+      does not check its depth)
 * [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
       accepts any mapping, a NotImplementedError here)
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,

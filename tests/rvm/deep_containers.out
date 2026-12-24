@@ -1,0 +1,33 @@
+list repr RecursionError maximum recursion depth exceeded while getting the repr of an object
+list str RecursionError maximum recursion depth exceeded while getting the repr of an object
+list print RecursionError maximum recursion depth exceeded while getting the repr of an object
+list f-string RecursionError maximum recursion depth exceeded while getting the repr of an object
+list eq RecursionError maximum recursion depth exceeded in comparison
+list ne RecursionError maximum recursion depth exceeded in comparison
+list lt RecursionError maximum recursion depth exceeded in comparison
+list in RecursionError maximum recursion depth exceeded in comparison
+list deepcopy RecursionError maximum recursion depth exceeded
+list hash TypeError unhashable type: 'list'
+tuple repr RecursionError maximum recursion depth exceeded while getting the repr of an object
+tuple str RecursionError maximum recursion depth exceeded while getting the repr of an object
+tuple print RecursionError maximum recursion depth exceeded while getting the repr of an object
+tuple f-string RecursionError maximum recursion depth exceeded while getting the repr of an object
+tuple eq RecursionError maximum recursion depth exceeded in comparison
+tuple ne RecursionError maximum recursion depth exceeded in comparison
+tuple lt RecursionError maximum recursion depth exceeded in comparison
+tuple in RecursionError maximum recursion depth exceeded in comparison
+tuple deepcopy RecursionError maximum recursion depth exceeded
+dict repr RecursionError maximum recursion depth exceeded while getting the repr of an object
+dict str RecursionError maximum recursion depth exceeded while getting the repr of an object
+dict print RecursionError maximum recursion depth exceeded while getting the repr of an object
+dict f-string RecursionError maximum recursion depth exceeded while getting the repr of an object
+dict eq RecursionError maximum recursion depth exceeded in comparison
+dict ne RecursionError maximum recursion depth exceeded in comparison
+dict lt TypeError '<' not supported between instances of 'dict' and 'dict'
+dict in RecursionError maximum recursion depth exceeded in comparison
+dict deepcopy RecursionError maximum recursion depth exceeded
+dict hash TypeError unhashable type: 'dict'
+3917 True
+1006 True True
+True
+3511 True
