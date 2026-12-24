@@ -1074,14 +1074,51 @@ static TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
     return vm.new_bytes(std::move(out));
 }
 
+static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding);
+static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors);
+
+// str(object='', encoding='utf-8', errors='strict'): the encoding or errors decode a bytes object
 static TValue ctor_str(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "str");
-    a.count(0, 1);
-    TValue value = a.arg(0, "object", TValue::undef());
+    if (a.size() > 3) {
+        vm.raise(vm.b.TypeError, "str() takes at most 3 arguments (" + std::to_string(a.size()) + " given)");
+    }
+    const char* names[] = {"object", "encoding", "errors"};
+    for (int k = 0; k < a.size(); k++) {
+        if (a.kw(names[k]) != nullptr) {
+            vm.raise(vm.b.TypeError, std::string("argument for str() given by name ('") + names[k] +
+                                         "') and position (" + std::to_string(k + 1) + ")");
+        }
+    }
+    TValue value    = a.arg(0, "object", TValue::undef());
+    TValue encoding = a.arg(1, "encoding", TValue::undef());
+    TValue errors   = a.arg(2, "errors", TValue::undef());
+    if (encoding.is_undef() && errors.is_undef()) {
+        return value.is_undef() ? vm.str("") : vm.str(vm.to_str(value));
+    }
+    auto text_arg = [&](TValue v, const char* name, const char* def) -> std::string {
+        if (v.is_undef()) {
+            return def;
+        }
+        v = vm.plain(v);
+        if (!v.is<String>()) {
+            vm.raise(vm.b.TypeError, std::string("str() argument '") + name + "' must be str, not " + vm.type_name(v));
+        }
+        return v.as<String>()->data;
+    };
+    std::string enc = text_arg(encoding, "encoding", "utf-8");
+    std::string err = text_arg(errors, "errors", "strict");
     if (value.is_undef()) {
         return vm.str("");
     }
-    return vm.str(vm.to_str(value));
+    value = vm.plain(value);
+    if (value.is<String>()) {
+        vm.raise(vm.b.TypeError, "decoding str is not supported");
+    }
+    if (!value.is<Bytes>()) {
+        vm.raise(vm.b.TypeError, "decoding to str: need a bytes-like object, " + vm.type_name(value) + " found");
+    }
+    return vm.str(decode_bytes(vm, value.as<Bytes>()->data, enc, err));
 }
 
 static TValue ctor_bool(VM& vm, TValue cls, CallArgs const& args) {
@@ -2745,7 +2782,6 @@ METHOD(str_zfill) {
 }
 
 static std::string encode_text(VM& vm, std::string const& text, std::string encoding);
-static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding);
 
 // bytes % args: formatted like str % args on the latin-1 text, %s / %b take bytes
 std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
@@ -2889,7 +2925,8 @@ static std::string encode_text(VM& vm, std::string const& text, std::string enco
     vm.raise(vm.b.LookupError, "unknown encoding: " + encoding);
 }
 
-static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding) {
+// bytes -> utf-8 text; errors is the python error handler (strict, ignore, replace, backslashreplace)
+static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
     std::replace(encoding.begin(), encoding.end(), '_', '-');
     if (encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
@@ -2903,25 +2940,76 @@ static std::string decode_bytes(VM& vm, std::string const& data, std::string enc
     if (!ascii && encoding != "utf-8" && encoding != "utf8") {
         vm.raise(vm.b.LookupError, "unknown encoding: " + encoding);
     }
-    // validate
+    std::string out;
     std::size_t i = 0;
-    while (i < data.size()) {
-        unsigned char c    = (unsigned char)(data[i]);
-        int           size = utf8_char_size(c);
-        bool          ok   = !(ascii && c >= 0x80) && size >= 1 && i + std::size_t(size) <= data.size() &&
-                    (c < 0x80 || (c >= 0xC2 && c <= 0xF4));
-        for (int k = 1; ok && k < size; k++) {
-            ok = ((unsigned char)(data[i + std::size_t(k)]) & 0xC0) == 0x80;
+    std::size_t n = data.size();
+    while (i < n) {
+        unsigned char c = (unsigned char)(data[i]);
+        if (c < 0x80) {
+            out += char(c);
+            i++;
+            continue;
         }
-        if (!ok) {
-            char buf[160];
-            snprintf(buf, sizeof(buf), "'%s' codec can't decode byte 0x%02x in position %zu: %s",
-                     ascii ? "ascii" : "utf-8", c, i, ascii ? "ordinal not in range(128)" : "invalid start byte");
+        // the invalid bytes: [i, i + len), python's utf-8 decoder reports the maximal valid prefix
+        std::size_t len    = 1;
+        const char* reason = "ordinal not in range(128)";
+        if (!ascii) {
+            int           need = c >= 0xC2 && c <= 0xDF ? 1 : (c >= 0xE0 && c <= 0xEF ? 2 : (c >= 0xF0 && c <= 0xF4 ? 3 : 0));
+            unsigned char lo   = c == 0xE0 ? 0xA0 : (c == 0xF0 ? 0x90 : 0x80);
+            unsigned char hi   = c == 0xED ? 0x9F : (c == 0xF4 ? 0x8F : 0xBF);
+            reason             = "invalid start byte";
+            if (need > 0) {
+                std::size_t k = 1;
+                reason        = nullptr;
+                for (; k <= std::size_t(need); k++) {
+                    if (i + k >= n) {
+                        reason = "unexpected end of data";
+                        break;
+                    }
+                    unsigned char d = (unsigned char)(data[i + k]);
+                    if (k == 1 ? (d < lo || d > hi) : (d & 0xC0) != 0x80) {
+                        reason = "invalid continuation byte";
+                        break;
+                    }
+                }
+                if (reason == nullptr) {
+                    out.append(data, i, std::size_t(need) + 1);
+                    i += std::size_t(need) + 1;
+                    continue;
+                }
+                len = k;
+            }
+        }
+        if (errors == "strict") {
+            char buf[200];
+            if (len == 1) {
+                snprintf(buf, sizeof(buf), "'%s' codec can't decode byte 0x%02x in position %zu: %s",
+                         ascii ? "ascii" : "utf-8", c, i, reason);
+            } else {
+                snprintf(buf, sizeof(buf), "'%s' codec can't decode bytes in position %zu-%zu: %s",
+                         ascii ? "ascii" : "utf-8", i, i + len - 1, reason);
+            }
             vm.raise(vm.b.UnicodeDecodeError, buf);
+        } else if (errors == "replace") {
+            out += "\xEF\xBF\xBD";  // U+FFFD
+        } else if (errors == "backslashreplace") {
+            for (std::size_t k = 0; k < len; k++) {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\x%02x", (unsigned char)(data[i + k]));
+                out += buf;
+            }
+        } else if (errors == "surrogateescape" || errors == "surrogatepass") {
+            vm.raise(vm.b.NotImplementedError, "the '" + errors + "' error handler is not supported");
+        } else if (errors != "ignore") {
+            vm.raise(vm.b.LookupError, "unknown error handler name '" + errors + "'");
         }
-        i += std::size_t(size);
+        i += len;
     }
-    return data;
+    return out;
+}
+
+static std::string decode_bytes(VM& vm, std::string const& data, std::string encoding) {
+    return decode_bytes(vm, data, std::move(encoding), "strict");
 }
 
 METHOD(str_encode) {
@@ -2957,8 +3045,16 @@ static std::string bytes_sub(VM& vm, TValue v, const char* what) {
 METHOD(bytes_decode) {
     Params p(vm, bound, args, "decode");
     p.count(0, 2);
-    TValue enc = p.arg(0, "encoding", vm.str("utf-8"));
-    return vm.str(decode_bytes(vm, bytes_arg(vm, p.self, "decode"), str_arg(vm, enc, "decode")->data));
+    TValue enc    = vm.plain(p.arg(0, "encoding", vm.str("utf-8")));
+    TValue errors = vm.plain(p.arg(1, "errors", vm.str("strict")));
+    for (auto [value, name]: {std::pair{enc, "encoding"}, std::pair{errors, "errors"}}) {
+        if (!value.is<String>()) {
+            vm.raise(vm.b.TypeError,
+                     std::string("decode() argument '") + name + "' must be str, not " + vm.type_name(value));
+        }
+    }
+    return vm.str(decode_bytes(vm, bytes_arg(vm, p.self, "decode"), enc.as<String>()->data,
+                               errors.as<String>()->data));
 }
 
 METHOD(bytes_hex) {
@@ -4444,7 +4540,7 @@ void VM::init_builtins() {
     // the keyword arguments of the constructors (none by default)
     b.type->ctor_keywords     = "*";  // type(name, bases, ns, **kwargs) for __init_subclass__
     b.integer->ctor_keywords  = "base";
-    b.str->ctor_keywords      = "object";
+    b.str->ctor_keywords      = "object encoding errors";
     b.dict->ctor_keywords     = "*";
     b.property->ctor_keywords = "fget fset fdel";
     b.complex->ctor_keywords  = "real imag";
@@ -4804,7 +4900,7 @@ void VM::init_builtins() {
 
     def(b.complex, "conjugate", complex_conjugate);
 
-    def(b.bytes, "decode", bytes_decode, "encoding");
+    def(b.bytes, "decode", bytes_decode, "encoding errors");
     def(b.bytes, "hex", bytes_hex);
     def(b.bytes, "startswith", bytes_startswith);
     def(b.bytes, "endswith", bytes_endswith);

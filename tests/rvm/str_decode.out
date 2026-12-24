@@ -1,0 +1,126 @@
+'x'
+'x'
+'�'
+''
+'é'
+'x'
+'é'
+'ab'
+'ab'
+''
+''
+"b'abc'"
+'5'
+''
+('S', 'hi')
+TypeError decoding str is not supported
+TypeError decoding str is not supported
+TypeError decoding to str: need a bytes-like object, int found
+TypeError decoding to str: need a bytes-like object, list found
+TypeError str() argument 'encoding' must be str, not int
+TypeError str() argument 'errors' must be str, not int
+LookupError unknown encoding: nope
+'x'
+LookupError unknown error handler name 'nope'
+TypeError str() takes at most 3 arguments (4 given)
+TypeError argument for str() given by name ('object') and position (1)
+TypeError argument for str() given by name ('encoding') and position (2)
+TypeError 'foo' is an invalid keyword argument for str()
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte
+'ab'
+'a�b'
+'a\\xffb'
+'a�b'
+'a\\xffb'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xff in position 1: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
+''
+'�'
+'\\xe2\\x82'
+'��'
+'\\xe2\\x82'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte
+'a'
+'�a'
+'\\xe2\\x82a'
+'��a'
+'\\xe2\\x82a'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
+'a'
+'�a'
+'\\xe2a'
+'�a'
+'\\xe2a'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xed in position 0: invalid continuation byte
+''
+'���'
+'\\xed\\xa0\\x80'
+'���'
+'\\xed\\xa0\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xed in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
+''
+'���'
+'\\xe0\\x80\\x80'
+'���'
+'\\xe0\\x80\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe0 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
+''
+'�'
+'\\xf0\\x90\\x80'
+'���'
+'\\xf0\\x90\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xf4 in position 0: invalid continuation byte
+''
+'����'
+'\\xf4\\x90\\x80\\x80'
+'����'
+'\\xf4\\x90\\x80\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf4 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xc0 in position 0: invalid start byte
+''
+'��'
+'\\xc0\\xaf'
+'��'
+'\\xc0\\xaf'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xc0 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte
+''
+'�'
+'\\x80'
+'�'
+'\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0x80 in position 0: ordinal not in range(128)
+'ok😀'
+'ok😀'
+'ok😀'
+'ok😀'
+'ok����'
+'ok\\xf0\\x9f\\x98\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 2: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
+''
+'��'
+'\\xe0\\x80'
+'��'
+'\\xe0\\x80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe0 in position 0: ordinal not in range(128)
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
+''
+'�'
+'\\xf0\\x9f\\x98'
+'���'
+'\\xf0\\x9f\\x98'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 0: ordinal not in range(128)
+'abc'
+LookupError unknown error handler name 'bogus'
+'\\xffa'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+TypeError decode() argument 'errors' must be str, not int
+TypeError decode() argument 'encoding' must be str, not int

@@ -107,6 +107,10 @@ Tests / CI
 Register VM (src/rvm)
 ---------------------
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs; %r uses repr, not ascii
+* [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
+      (the strings are utf-8, without lone surrogates)
+* [ ] ascii() reads a destroyed temporary (`utf8_chars(vm.repr(x))` in a range for): the result
+      is garbage for the reprs longer than the small string buffer (`ascii("\\xed\\xa0\\x80")`)
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators: `yield from` does not forward throw() / close() to the sub generator;
@@ -118,11 +122,10 @@ Register VM (src/rvm)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] The builtin methods print as `<built-in function __init__>` (python: `<slot wrapper '__init__'
       of 'object' objects>`, `<method 'upper' of 'str' objects>`)
-* [ ] `str(b"x", "ascii")` (the positional encoding / errors of str()) raises TypeError
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
-      `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`, `str(encoding=, errors=)`,
-      `bytes(errors=)`, `property(doc=)`, `encode/decode(errors=)` are rejected (python accepts them);
+      `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
+      `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
       `print(file=)` is accepted but ignored; frozenset methods are named `set.` in the errors
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
