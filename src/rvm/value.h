@@ -377,6 +377,7 @@ struct Class: public GCObject {
     // __slots__: the instances have no __dict__ when the class and its bases define __slots__
     // without '__dict__'; the slots of the instances (Instance::slots) are numbered from the
     // base classes, slot_base is the class of the mro adding the last slots (the layout)
+    bool   is_abstract = false;  // __abstractmethods__ is not empty (abc), it has no instances
     bool   has_dict    = true;
     bool   has_weakref = true;
     int    nslots      = 0;

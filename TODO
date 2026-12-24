@@ -149,8 +149,9 @@ Register VM (src/rvm)
       frozenset methods are named `set.` in the errors
       and their reprs (`<method 'copy' of 'set' objects>`)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (GenericAlias,
-      UnionType, NoneType, SimpleNamespace) and a minimal `importlib` (import_module, reload,
-      invalidate_caches); there are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
+      UnionType, NoneType, SimpleNamespace), a minimal `importlib` (import_module, reload,
+      invalidate_caches) and `abc` (python code like _py_abc, without weak references nor the
+      deprecated abstractclassmethod / abstractstaticmethod / abstractproperty); there are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when

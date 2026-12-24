@@ -1,0 +1,17 @@
+True ['area', 'perimeter'] frozenset
+TypeError Can't instantiate abstract class Shape without an implementation for abstract methods 'area', 'perimeter'
+TypeError Can't instantiate abstract class Half without an implementation for abstract method 'perimeter'
+Square of area 9 12 frozenset()
+True True False
+['helper', 'make', 'name']
+impl help
+False False
+True True
+Text True True
+TypeError Can only register classes
+True True
+True False True False
+['f']
+TypeError Can't instantiate abstract class Late without an implementation for abstract method 'f'
+Late
+True () abc <class 'abc.ABCMeta'>

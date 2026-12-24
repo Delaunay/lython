@@ -317,6 +317,8 @@ struct VM {
     // (undef: delete it)
     TValue  member_get(Member* m, TValue obj);
     void    member_set(Member* m, TValue obj, TValue value);
+    // the TypeError of an abstract class (abc): "Can't instantiate abstract class C ..."
+    void    check_abstract(Class* cls);
     // fn(*pos, **kwargs) (kwargs may be null)
     TValue  call_kwargs(TValue fn, std::vector<TValue> pos, Dict* kwargs);
     // a new class is complete: __set_name__ of its descriptors, then

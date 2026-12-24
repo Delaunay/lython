@@ -880,6 +880,9 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
                     return nullptr;
                 }
             } else {
+                if (cls->is_abstract) {
+                    check_abstract(cls);
+                }
                 instance = new_instance(cls, args);
             }
 
@@ -1206,6 +1209,25 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
     }
     class_created(cls, ns.as<Dict>(), kwargs);
     return TValue::object(cls);
+}
+
+void VM::check_abstract(Class* cls) {
+    if (!cls->is_abstract) {
+        return;
+    }
+    std::vector<std::string> methods;
+    if (TValue* abstracts = cls->dict.find_str(intern("__abstractmethods__"))) {
+        for (TValue const& name: to_vector(*abstracts)) {
+            methods.push_back(name.is<String>() ? "'" + name.as<String>()->data + "'" : repr(name));
+        }
+    }
+    std::sort(methods.begin(), methods.end());
+    std::string listed;
+    for (std::string const& m: methods) {
+        listed += (listed.empty() ? "" : ", ") + m;
+    }
+    raise(b.TypeError, "Can't instantiate abstract class " + cls->name + " without an implementation for abstract method" +
+                           (methods.size() == 1 ? " " : "s ") + listed);
 }
 
 TValue VM::construct(TValue cls, CallArgs const& args) {

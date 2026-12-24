@@ -2809,6 +2809,16 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = str(class_qualname(cls));
                 return true;
             }
+            // not inherited: the abstract methods of an abc (python: AttributeError when a class
+            // has none)
+            if (name->data == "__abstractmethods__" && !cls->is_builtin) {
+                TValue* own = cls->dict.find_str(name);
+                if (own == nullptr) {
+                    return false;
+                }
+                out = *own;
+                return true;
+            }
             // not inherited: the type parameters of class C[T] are in its namespace
             if (name->data == "__type_params__") {
                 TValue* own = cls->dict.find_str(name);
@@ -3109,8 +3119,27 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             break;
         }
 
+        case ObjType::StaticMethod:
+        case ObjType::ClassMethod:
+            if (name->data == "__isabstractmethod__") {
+                TValue fn = obj.is<StaticMethod>() ? obj.as<StaticMethod>()->fn : obj.as<ClassMethod>()->fn;
+                TValue v;
+                out = TValue::boolean(try_getattr(fn, name, v) && truthy(v));
+                return true;
+            }
+            break;
+
         case ObjType::Property: {
             Property* p = obj.as<Property>();
+            if (name->data == "__isabstractmethod__") {
+                bool abstract = false;
+                for (TValue fn: {p->fget, p->fset, p->fdel}) {
+                    TValue v;
+                    abstract = abstract || (!fn.is_none() && try_getattr(fn, name, v) && truthy(v));
+                }
+                out = TValue::boolean(abstract);
+                return true;
+            }
             if (name->data == "fget") {
                 out = p->fget;
                 return true;
@@ -3443,6 +3472,9 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                     }
                 }
             }
+            if (name->data == "__abstractmethods__") {
+                obj.as<Class>()->is_abstract = truthy(value);
+            }
             if (name == names.__name__ || name->data == "__qualname__") {
                 Class* cls = obj.as<Class>();
                 if (!value.is<String>()) {
@@ -3566,6 +3598,9 @@ void VM::delattr(TValue obj, String* name) {
             raise(b.TypeError, "cannot delete '" + n + "' attribute of immutable type '" + cls->name + "'");
         }
         removed = cls->dict.erase(TValue::object(name));
+        if (removed && n == "__abstractmethods__") {
+            cls->is_abstract = false;
+        }
     } else if (obj.is<Module>()) {
         removed = obj.as<Module>()->globals->table.erase(TValue::object(name));
     } else if (obj.is<Closure>()) {
