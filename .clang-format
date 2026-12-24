@@ -83,9 +83,6 @@ SpacesBeforeTrailingComments: 2
 # }
 BreakBeforeBraces: Attach
 
-# while (true) { continue; }
-AllowShortBlocksOnASingleLine: true
-
 # case 2: whatever return;
 AllowShortCaseLabelsOnASingleLine: true
 
