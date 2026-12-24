@@ -1,8 +1,9 @@
 //
 // The libuv backend of the event loop of a VM (loop.h)
 //
-// A timer is a uv_timer_t carrying its id; a uv_async_t (unreferenced: it does not keep the
-// loop alive) wakes a blocked run_once up from another thread.
+// A timer is a uv_timer_t carrying its id; a uv_async_t wakes a blocked run_once up from another
+// thread (a wakeup or a post to the inbox): it is referenced only while run_once blocks, so a
+// blocking iteration without timers waits for it.
 //
 
 #include "rvm/loop.h"
@@ -38,6 +39,7 @@ struct UVLoop: LoopBackend {
     uv_async_t                                wake;
     std::unordered_map<int64_t, UVTimer*>     timers;
     std::vector<int64_t>*                     fired = nullptr;  // the output of run_once
+    bool                                      woken = false;    // under the inbox mutex
 
     UVLoop() {
         if (uv_loop_init(&loop) != 0) {
@@ -45,9 +47,16 @@ struct UVLoop: LoopBackend {
         }
         uv_async_init(&loop, &wake, [](uv_async_t*) {});
         uv_unref(reinterpret_cast<uv_handle_t*>(&wake));
+        std::lock_guard<std::mutex> lock(inbox_->mutex);
+        inbox_->wake = [this]() { uv_async_send(&wake); };
     }
 
     ~UVLoop() override {
+        {
+            // no post reaches the async handle once it is closed
+            std::lock_guard<std::mutex> lock(inbox_->mutex);
+            inbox_->wake = nullptr;
+        }
         for (auto& entry: timers) {
             uv_timer_stop(&entry.second->handle);
             uv_close(reinterpret_cast<uv_handle_t*>(&entry.second->handle), close_timer);
@@ -114,12 +123,39 @@ struct UVLoop: LoopBackend {
     std::size_t pending() const override { return timers.size(); }
 
     void run_once(bool block, std::vector<int64_t>& out) override {
+        if (block) {
+            // a post made before this check is returned at once; one made after it sends the
+            // async handle, which ends the wait of uv_run
+            std::lock_guard<std::mutex> lock(inbox_->mutex);
+            block = inbox_->posted.empty();
+        }
         fired = &out;
-        uv_run(&loop, block && !timers.empty() ? UV_RUN_ONCE : UV_RUN_NOWAIT);
+        if (block) {
+            // UV_RUN_ONCE also returns without any event (to run the close callbacks of the
+            // stopped timers...): it runs again until a timer fires, a post or a wakeup
+            std::size_t before = out.size();
+            uv_ref(reinterpret_cast<uv_handle_t*>(&wake));
+            while (true) {
+                uv_run(&loop, UV_RUN_ONCE);
+                std::lock_guard<std::mutex> lock(inbox_->mutex);
+                if (out.size() != before || !inbox_->posted.empty() || woken) {
+                    break;
+                }
+            }
+            woken = false;
+            uv_unref(reinterpret_cast<uv_handle_t*>(&wake));
+        } else {
+            uv_run(&loop, UV_RUN_NOWAIT);
+        }
         fired = nullptr;
+        drain(out);
     }
 
-    void wakeup() override { uv_async_send(&wake); }
+    void wakeup() override {
+        std::lock_guard<std::mutex> lock(inbox_->mutex);
+        woken = true;
+        uv_async_send(&wake);
+    }
 };
 
 }  // namespace

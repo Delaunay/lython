@@ -1,0 +1,13 @@
+closed by the worker
+[0, 2, 4, 6, 8] 5
+False True
+15 False
+19900 200
+[285, 328350, 332833500]
+[100, 100, 100, 100]
+True
+ValueError ('bad', 7)
+RuntimeError cannot join thread before it is started
+join timed out True
+2
+True

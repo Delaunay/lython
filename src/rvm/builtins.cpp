@@ -3353,6 +3353,26 @@ METHOD(code_filename) {
     Params p(vm, bound, args, "co_filename");
     return vm.str(code_self(vm, p)->source);
 }
+// the flags of python's code objects lython knows: CO_OPTIMIZED | CO_NEWLOCALS (functions),
+// CO_VARARGS, CO_VARKEYWORDS, CO_GENERATOR, CO_COROUTINE, CO_ASYNC_GENERATOR
+METHOD(code_flags) {
+    Params  p(vm, bound, args, "co_flags");
+    Proto*  code  = code_self(vm, p);
+    int64_t flags = 0;
+    if (!code->is_module && !code->is_class_body) {
+        flags |= 0x1 | 0x2;
+    }
+    if (code->has_vararg) {
+        flags |= 0x4;
+    }
+    if (code->has_kwarg) {
+        flags |= 0x8;
+    }
+    if (code->is_generator) {
+        flags |= code->gen_kind == 1 ? 0x80 : code->gen_kind == 2 ? 0x200 : 0x20;
+    }
+    return TValue::integer(flags);
+}
 METHOD(code_firstlineno) {
     Params p(vm, bound, args, "co_firstlineno");
     return TValue::integer(code_self(vm, p)->firstlineno);
@@ -9342,6 +9362,7 @@ void VM::init_builtins() {
     def_getter(b.code, "co_qualname", code_qualname);
     def_getter(b.code, "co_filename", code_filename);
     def_getter(b.code, "co_firstlineno", code_firstlineno);
+    def_getter(b.code, "co_flags", code_flags);
     auto def_readonly = [&](Class* cls, const char* name, NativeFn fn) {
         def_getter(cls, name, fn);
         std::string message = std::string(name) == "__name__"

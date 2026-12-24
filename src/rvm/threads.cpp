@@ -13,6 +13,9 @@
 //                           target, or raises a copy of its exception (TimeoutError when the
 //                           timeout expires first)
 //      is_alive(), ident, name, traceback (the text of the uncaught exception of the thread)
+//      await join_async()   join() in an asyncio task: the event loop runs the other tasks
+//                           while the thread runs (the end of the thread posts to the inbox of
+//                           the loop, loop.h)
 //  spawn(target, *args, **kwargs)   Thread(target, args, kwargs).start()
 //
 //      The target crosses to the new VM by name: a function (or class) defined at the top level
@@ -33,6 +36,14 @@
 //                           ChannelClosed when the channel is closed (recv returns the values
 //                           sent before close() first)
 //      close(), closed, maxsize, len(ch), iteration (recv until closed)
+//      await recv_async(), await send_async(value): recv / send in an asyncio task, without
+//                           blocking the event loop: the task waits for the channel to be ready
+//                           (another thread, or another task of the same loop, sends / receives /
+//                           closes it: the channel posts to the inbox of the loop, loop.h). A
+//                           timeout is asyncio's: asyncio.wait_for(ch.recv_async(), 1). The
+//                           blocking recv / send of a task block the whole loop.
+//      _try_recv(), _try_send(v), _watch(id, writing), _unwatch(id): what recv_async /
+//                           send_async are made of (asyncio._channel_recv / _channel_send)
 //
 //  shared_buffer(size)      a memoryview (format 'B') of new zeroed shared memory: sent to
 //                           another VM it views the same memory (cast it: view.cast('q'))
@@ -52,6 +63,7 @@
 //  without pthreads, where start() is a RuntimeError)
 //
 
+#include "rvm/loop.h"
 #include "rvm/object.h"
 #include "rvm/portable.h"
 #include "rvm/vm.h"
@@ -247,6 +259,58 @@ uint64_t& current_ident() {
 }
 
 // =============================================================================
+// Watchers: the asyncio tasks waiting on a channel or a thread (loop.h, LoopInbox)
+// =============================================================================
+
+// Used under the mutex of the object watched: a watch is the inbox of the loop of the waiting VM
+// and the id its python loop maps to a future. Every watch is posted (then forgotten) when the
+// object may be ready: the tasks try again and watch again when another task was first
+struct Watchers {
+    struct Watch {
+        std::shared_ptr<LoopInbox> inbox;
+        int64_t                    id;
+    };
+    std::vector<Watch> watches;
+
+    void add(std::shared_ptr<LoopInbox> inbox, int64_t id) { watches.push_back({std::move(inbox), id}); }
+
+    void remove(LoopInbox const* inbox, int64_t id) {
+        for (std::size_t i = 0; i < watches.size(); i++) {
+            if (watches[i].inbox.get() == inbox && watches[i].id == id) {
+                watches.erase(watches.begin() + std::ptrdiff_t(i));
+                return;
+            }
+        }
+    }
+
+    void post_all() {
+        for (Watch& w: watches) {
+            w.inbox->post(w.id);
+        }
+        watches.clear();
+    }
+};
+
+// the inbox of the loop of vm (the python loop of asyncio is running: _loop is imported)
+std::shared_ptr<LoopInbox> inbox_of(VM& vm) { return loop_of(vm).inbox(); }
+
+// the id of a watch
+int64_t watch_id(VM& vm, Method const& m) { return int_arg(vm, m.get(0, "id"), "id"); }
+
+// the coroutine asyncio.<helper>(*args): the awaitable methods are written in python
+TValue asyncio_helper(VM& vm, const char* helper, std::initializer_list<TValue> args) {
+    TValue mod = vm.import("asyncio", nullptr);
+    if (!mod.is<Module>()) {
+        vm.raise(vm.b.ImportError, "cannot import asyncio");
+    }
+    TValue* fn = mod.as<Module>()->globals->table.find(vm.str(helper));
+    if (fn == nullptr) {
+        vm.raise(vm.b.AttributeError, std::string("module 'asyncio' has no attribute '") + helper + "'");
+    }
+    return vm.call(*fn, args);
+}
+
+// =============================================================================
 // Channel
 // =============================================================================
 
@@ -257,6 +321,11 @@ struct ChannelState: NativeState {
     std::deque<Portable>    items;
     std::size_t             maxsize = 0;
     bool                    closed  = false;
+    Watchers                readers;  // asyncio tasks waiting for an item (or close)
+    Watchers                writers;  // asyncio tasks waiting for room (or close)
+
+    bool can_recv() const { return closed || !items.empty(); }
+    bool can_send() const { return closed || maxsize == 0 || items.size() < maxsize; }
 
     TValue wrap(VM& vm, std::shared_ptr<NativeState> const& self) override {
         return new_handle(vm, "Channel", self);
@@ -289,8 +358,7 @@ TValue channel_send(VM& vm, TValue bound, CallArgs const& args) {
 
     std::unique_lock<std::mutex> lock(ch->mutex);
     bool ok = wait_until(
-        vm, ch->writable, lock, timeout,
-        [&]() { return ch->closed || ch->maxsize == 0 || ch->items.size() < ch->maxsize; }, "send on a full channel");
+        vm, ch->writable, lock, timeout, [&]() { return ch->can_send(); }, "send on a full channel");
     if (ch->closed) {
         lock.unlock();
         raise_closed(vm, "send on a closed channel");
@@ -300,6 +368,7 @@ TValue channel_send(VM& vm, TValue bound, CallArgs const& args) {
         raise_timeout(vm, "send timed out: the channel is full");
     }
     ch->items.push_back(std::move(value));
+    ch->readers.post_all();
     lock.unlock();
     ch->readable.notify_one();
     return TValue::none();
@@ -309,7 +378,7 @@ TValue channel_send(VM& vm, TValue bound, CallArgs const& args) {
 bool channel_take(VM& vm, ChannelState& ch, double timeout, Portable& out) {
     std::unique_lock<std::mutex> lock(ch.mutex);
     bool ok = wait_until(
-        vm, ch.readable, lock, timeout, [&]() { return ch.closed || !ch.items.empty(); }, "recv on an empty channel");
+        vm, ch.readable, lock, timeout, [&]() { return ch.can_recv(); }, "recv on an empty channel");
     if (!ok) {
         lock.unlock();
         raise_timeout(vm, "recv timed out: the channel is empty");
@@ -319,6 +388,7 @@ bool channel_take(VM& vm, ChannelState& ch, double timeout, Portable& out) {
     }
     out = std::move(ch.items.front());
     ch.items.pop_front();
+    ch.writers.post_all();
     lock.unlock();
     ch.writable.notify_one();
     return true;
@@ -361,10 +431,108 @@ TValue channel_close(VM& vm, TValue bound, CallArgs const& args) {
     {
         std::lock_guard<std::mutex> lock(ch->mutex);
         ch->closed = true;
+        ch->readers.post_all();
+        ch->writers.post_all();
     }
     ch->readable.notify_all();
     ch->writable.notify_all();
     return TValue::none();
+}
+
+// _try_recv(): (True, value), or (False, None) when the channel is empty; ChannelClosed when it
+// is closed and empty
+TValue channel_try_recv(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "_try_recv");
+    m.count(vm, 0, 0);
+    auto     ch = state_of<ChannelState>(vm, m.self, "Channel", "_try_recv");
+    Portable value;
+    {
+        std::unique_lock<std::mutex> lock(ch->mutex);
+        if (ch->items.empty()) {
+            bool closed = ch->closed;
+            lock.unlock();
+            if (closed) {
+                raise_closed(vm, "recv on a closed channel");
+            }
+            return obj(vm.new_tuple({TValue::boolean(false), TValue::none()}));
+        }
+        value = std::move(ch->items.front());
+        ch->items.pop_front();
+        ch->writers.post_all();
+    }
+    ch->writable.notify_one();
+    Pin    pin(vm, {});
+    TValue v = from_portable(vm, value);
+    pin.add(v);
+    return obj(vm.new_tuple({TValue::boolean(true), v}));
+}
+
+// _try_send(value): True when sent, False when the channel is full; ChannelClosed when closed
+TValue channel_try_send(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "_try_send");
+    m.count(vm, 1, 1);
+    auto     ch    = state_of<ChannelState>(vm, m.self, "Channel", "_try_send");
+    Portable value = to_portable(vm, m.get(0));
+    {
+        std::unique_lock<std::mutex> lock(ch->mutex);
+        if (ch->closed) {
+            lock.unlock();
+            raise_closed(vm, "send on a closed channel");
+        }
+        if (!ch->can_send()) {
+            return TValue::boolean(false);
+        }
+        ch->items.push_back(std::move(value));
+        ch->readers.post_all();
+    }
+    ch->readable.notify_one();
+    return TValue::boolean(true);
+}
+
+// _watch(id, writing=False): posts `id` to the loop of this VM when the channel may be ready to
+// recv (send when writing); False (nothing watched) when it is ready now
+TValue channel_watch(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "_watch");
+    m.count(vm, 1, 2);
+    auto    ch      = state_of<ChannelState>(vm, m.self, "Channel", "_watch");
+    int64_t id      = watch_id(vm, m);
+    TValue  w       = m.get(1, "writing");
+    bool    writing = !w.is_undef() && vm.truthy(w);
+    auto    inbox   = inbox_of(vm);
+
+    std::lock_guard<std::mutex> lock(ch->mutex);
+    if (writing ? ch->can_send() : ch->can_recv()) {
+        return TValue::boolean(false);
+    }
+    (writing ? ch->writers : ch->readers).add(std::move(inbox), id);
+    return TValue::boolean(true);
+}
+
+TValue channel_unwatch(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "_unwatch");
+    m.count(vm, 1, 1);
+    auto    ch    = state_of<ChannelState>(vm, m.self, "Channel", "_unwatch");
+    int64_t id    = watch_id(vm, m);
+    auto    inbox = inbox_of(vm);
+
+    std::lock_guard<std::mutex> lock(ch->mutex);
+    ch->readers.remove(inbox.get(), id);
+    ch->writers.remove(inbox.get(), id);
+    return TValue::none();
+}
+
+TValue channel_recv_async(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "recv_async");
+    m.count(vm, 0, 0);
+    state_of<ChannelState>(vm, m.self, "Channel", "recv_async");
+    return asyncio_helper(vm, "_channel_recv", {m.self});
+}
+
+TValue channel_send_async(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "send_async");
+    m.count(vm, 1, 1);
+    state_of<ChannelState>(vm, m.self, "Channel", "send_async");
+    return asyncio_helper(vm, "_channel_send", {m.self, m.get(0)});
 }
 
 TValue channel_closed(VM& vm, TValue bound, CallArgs const& args) {
@@ -465,6 +633,7 @@ struct ThreadState: NativeState {
     std::string captured_out;
     std::string captured_err;
     bool        output_written = false;
+    Watchers    joiners;  // asyncio tasks waiting for the end of the thread
 
     std::mutex  join_mutex;
     std::thread thread;
@@ -540,6 +709,7 @@ void thread_main(std::shared_ptr<ThreadState> state) {
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->status = ThreadState::Status::Done;
+        state->joiners.post_all();
     }
     state->finished.notify_all();
 }
@@ -753,6 +923,45 @@ TValue thread_join(VM& vm, TValue bound, CallArgs const& args) {
         return from_portable(vm, st->result);
     }
     vm.raise_value(from_portable_exception(vm, st->error));
+}
+
+// _watch(id): posts `id` to the loop of this VM when the thread ends; False when it has ended
+TValue thread_watch(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "_watch");
+    m.count(vm, 1, 2);  // (id, writing): the signature of Channel._watch
+    auto    st    = state_of<ThreadState>(vm, m.self, "Thread", "_watch");
+    int64_t id    = watch_id(vm, m);
+    auto    inbox = inbox_of(vm);
+
+    std::unique_lock<std::mutex> lock(st->mutex);
+    if (st->status == ThreadState::Status::New) {
+        lock.unlock();
+        vm.raise(vm.b.RuntimeError, "cannot join thread before it is started");
+    }
+    if (st->status == ThreadState::Status::Done) {
+        return TValue::boolean(false);
+    }
+    st->joiners.add(std::move(inbox), id);
+    return TValue::boolean(true);
+}
+
+TValue thread_unwatch(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "_unwatch");
+    m.count(vm, 1, 1);
+    auto    st    = state_of<ThreadState>(vm, m.self, "Thread", "_unwatch");
+    int64_t id    = watch_id(vm, m);
+    auto    inbox = inbox_of(vm);
+
+    std::lock_guard<std::mutex> lock(st->mutex);
+    st->joiners.remove(inbox.get(), id);
+    return TValue::none();
+}
+
+TValue thread_join_async(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "join_async");
+    m.count(vm, 0, 0);
+    state_of<ThreadState>(vm, m.self, "Thread", "join_async");
+    return asyncio_helper(vm, "_thread_join", {m.self});
 }
 
 TValue thread_is_alive(VM& vm, TValue bound, CallArgs const& args) {
@@ -1178,6 +1387,12 @@ TValue module_threads(VM& vm, TValue, CallArgs const&) {
     vm.def(channel, "send", channel_send, "timeout");
     vm.def(channel, "recv", channel_recv, "timeout");
     vm.def(channel, "close", channel_close);
+    vm.def(channel, "recv_async", channel_recv_async);
+    vm.def(channel, "send_async", channel_send_async);
+    vm.def(channel, "_try_recv", channel_try_recv);
+    vm.def(channel, "_try_send", channel_try_send);
+    vm.def(channel, "_watch", channel_watch, "writing");
+    vm.def(channel, "_unwatch", channel_unwatch);
     vm.def(channel, "__iter__", channel_iter);
     vm.def(channel, "__next__", channel_next);
     vm.def(channel, "__len__", channel_len);
@@ -1195,6 +1410,9 @@ TValue module_threads(VM& vm, TValue, CallArgs const&) {
     vm.def(thread, "start", thread_start);
     vm.def(thread, "join", thread_join, "timeout");
     vm.def(thread, "is_alive", thread_is_alive);
+    vm.def(thread, "join_async", thread_join_async);
+    vm.def(thread, "_watch", thread_watch);
+    vm.def(thread, "_unwatch", thread_unwatch);
     vm.def(thread, "__repr__", thread_repr);
     def_getter(vm, thread, "ident", thread_ident);
     def_getter(vm, thread, "name", thread_name);

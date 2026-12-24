@@ -13,27 +13,62 @@
 //  _loop.time()                  monotonic clock (seconds)
 //  _loop.timer_start(delay, id)  the timer `id` fires in `delay` seconds
 //  _loop.timer_stop(id)
-//  _loop.run(block)              runs the loop once (waiting for the next timer when block is
-//                                true and a timer is pending), returns the ids of the fired
-//                                timers in firing order
+//  _loop.run(block)              runs the loop once (when block is true: waiting for the next
+//                                timer or posted id), returns the ids of the fired timers in
+//                                firing order, then the ids posted to the inbox in posting order
 //  _loop.pending()               the number of pending timers
 //  _loop.backend                 the name of the backend ("libuv", "portable")
+//  _loop.format_exception(exc)   the text python prints for an uncaught exception
+//  _loop.threads                 False when no other thread can post (a build without threads:
+//                                a blocking run waiting only for posts would wait forever)
+//
+// The inbox (LoopInbox) is how other threads wake a loop up: a native object an asyncio task
+// waits on (a threads.Channel, a threads.Thread) keeps the inbox of the waiting VM and the id
+// the python loop maps to a future, posts the id when it is ready (from any thread, or from the
+// loop's own thread: a channel used by two tasks of one VM), the loop returns it from run().
+// The inbox outlives its loop (shared): a post to a destroyed loop is dropped.
 //
 // Backends (VM::loop_backend selects one, the default is libuv when lython is built with it):
 //
 //  libuv      uvloop.cpp, the libuv loop (I/O will be added there)
-//  portable   std::chrono and a condition variable: timers only
+//  portable   std::chrono and a condition variable (the inbox's): timers and posts only
 
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace lython {
 namespace rvm {
 
+// The ids posted to a loop by any thread
+struct LoopInbox {
+    // appends `id` and wakes the loop up (any thread); false when the loop is destroyed
+    bool post(int64_t id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!wake) {
+            return false;
+        }
+        posted.push_back(id);
+        wake();
+        return true;
+    }
+
+    // the backend side: `wake` is called with the mutex held (null once the loop is destroyed)
+    std::mutex              mutex;
+    std::condition_variable cond;  // the portable backend waits on it
+    std::vector<int64_t>    posted;
+    std::function<void()>   wake;
+};
+
 struct LoopBackend {
     virtual ~LoopBackend() = default;
+
+    // shared with the threads that post to the loop
+    std::shared_ptr<LoopInbox> const& inbox() const { return inbox_; }
 
     virtual const char* name() const = 0;
 
@@ -45,14 +80,34 @@ struct LoopBackend {
     virtual void        timer_stop(int64_t id)                = 0;
     virtual std::size_t pending() const                       = 0;
 
-    // one iteration: fires the timers that are due (waiting for the first one when `block` is
-    // true and a timer is pending), appends their ids to `fired` in firing order (deadline, then
-    // start order)
+    // one iteration: fires the timers that are due, appends their ids to `fired` in firing
+    // order (deadline, then start order), then the ids posted to the inbox. When `block` is
+    // true and nothing was posted, it first waits for the first timer, a post or a wakeup (a
+    // blocking iteration without any timer waits for a post: without threads it returns)
     virtual void run_once(bool block, std::vector<int64_t>& fired) = 0;
 
     // interrupts a blocked run_once, from any thread
     virtual void wakeup() = 0;
+
+  protected:
+    std::shared_ptr<LoopInbox> inbox_ = std::make_shared<LoopInbox>();
+
+    // moves the posted ids to `out`
+    void drain(std::vector<int64_t>& out) {
+        std::lock_guard<std::mutex> lock(inbox_->mutex);
+        out.insert(out.end(), inbox_->posted.begin(), inbox_->posted.end());
+        inbox_->posted.clear();
+    }
 };
+
+struct VM;
+
+// the loop of `vm`, made with its backend (VM::loop_backend) when it has none (ImportError when
+// the backend is unknown)
+LoopBackend& loop_of(VM& vm);
+
+// false in a build without threads (WebAssembly without pthreads)
+bool loop_has_threads();
 
 // the backends lython was built with ("libuv" first when it is available)
 std::vector<std::string> loop_backends();

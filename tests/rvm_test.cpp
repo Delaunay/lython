@@ -853,32 +853,37 @@ TEST_CASE("RVM_disassemble") {
 // asyncio runs on every event loop backend lython was built with (rvm/loop.h): libuv and the
 // portable one (std::chrono, used without libuv: WebAssembly)
 TEST_CASE("RVM_asyncio_loop_backends") {
-    std::filesystem::path program = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / "asyncio_module.py";
-    std::filesystem::path expected = program;
-    expected.replace_extension(".out");
-
     std::vector<std::string> backends = rvm::loop_backends();
     REQUIRE(std::find(backends.begin(), backends.end(), "portable") != backends.end());
 #if WITH_LIBUV
     REQUIRE(backends.front() == "libuv");
 #endif
 
-    for (std::string const& backend: backends) {
-        INFO(backend);
-        outlog().disable_all();
-        std::stringstream out;
-        rvm::VM           vm;
-        vm.out          = &out;
-        vm.loop_backend = backend;
-        rvm::RunResult result = vm.run_source(read(program.string()), program.string());
-        INFO(result.error);
-        REQUIRE(result.ok);
-        REQUIRE(out.str() == read(expected.string()));
+    // the asyncio programs, and the tasks awaiting channels and threads (the inbox of the loop)
+    for (const char* name: {"asyncio_module", "asyncio_wait_timeout", "asyncio_channels", "threads_asyncio"}) {
+        std::filesystem::path program  = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
+        program.replace_extension(".py");
+        std::filesystem::path expected = program;
+        expected.replace_extension(".out");
 
-        std::stringstream name;
-        vm.out = &name;
-        REQUIRE(vm.run_source("import _loop\nprint(_loop.backend)\n").ok);
-        REQUIRE(name.str() == backend + "\n");
+        for (std::string const& backend: backends) {
+            INFO(name << " " << backend);
+            outlog().disable_all();
+            std::stringstream out, err;
+            rvm::VM           vm;
+            vm.out          = &out;
+            vm.err          = &err;
+            vm.loop_backend = backend;
+            rvm::RunResult result = vm.run_source(read(program.string()), program.string());
+            INFO(result.error);
+            REQUIRE(result.ok);
+            REQUIRE(out.str() == read(expected.string()));
+
+            std::stringstream loop_name;
+            vm.out = &loop_name;
+            REQUIRE(vm.run_source("import _loop\nprint(_loop.backend)\n").ok);
+            REQUIRE(loop_name.str() == backend + "\n");
+        }
     }
 
     // an unknown backend
@@ -918,9 +923,9 @@ TEST_CASE("RVM_loop_backend_timers") {
         // cached loop time: the backend rounds the timeout up from it)
         REQUIRE(loop->time() - start >= 0.03 - 1e-6);
 
-        // nothing pending: a blocking iteration returns at once
+        // nothing pending: a non blocking iteration returns at once
         fired.clear();
-        loop->run_once(true, fired);
+        loop->run_once(false, fired);
         REQUIRE(fired.empty());
 
         // a wakeup interrupts the wait for a far timer
@@ -937,5 +942,65 @@ TEST_CASE("RVM_loop_backend_timers") {
         REQUIRE(loop->pending() == 1);
         loop->timer_stop(5);
         REQUIRE(loop->pending() == 0);
+    }
+}
+
+// the inbox of a loop (LoopInbox): the ids posted from any thread are returned by run_once (after
+// the fired timers) in posting order; a post wakes up a blocked iteration (with or without
+// timers); a post to a destroyed loop is dropped
+TEST_CASE("RVM_loop_backend_inbox") {
+    for (std::string const& backend: rvm::loop_backends()) {
+        INFO(backend);
+        std::unique_ptr<rvm::LoopBackend> loop  = rvm::make_loop_backend(backend);
+        std::shared_ptr<rvm::LoopInbox>   inbox = loop->inbox();
+
+        // posted from the loop's thread: returned by the next iteration, even a blocking one
+        std::vector<int64_t> fired;
+        REQUIRE(inbox->post(7));
+        REQUIRE(inbox->post(3));
+        loop->run_once(true, fired);
+        REQUIRE(fired == std::vector<int64_t>{7, 3});
+
+        // a blocked iteration without timers waits for a post from another thread
+        fired.clear();
+        double      before = loop->time();
+        std::thread poster([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            inbox->post(42);
+        });
+        loop->run_once(true, fired);
+        poster.join();
+        REQUIRE(fired == std::vector<int64_t>{42});
+        REQUIRE(loop->time() - before >= 0.01);
+
+        // with a far timer, and many posting threads
+        loop->timer_start(5, 30.0);
+        std::vector<std::thread> posters;
+        for (int64_t i = 0; i < 8; i++) {
+            posters.emplace_back([&inbox, i]() {
+                for (int64_t j = 0; j < 100; j++) {
+                    inbox->post(i * 1000 + j);
+                }
+            });
+        }
+        fired.clear();
+        while (fired.size() < 800) {
+            loop->run_once(true, fired);
+        }
+        for (std::thread& t: posters) {
+            t.join();
+        }
+        REQUIRE(fired.size() == 800);
+        // each thread's posts in its order
+        std::vector<int64_t> next(8, 0);
+        for (int64_t id: fired) {
+            REQUIRE(id % 1000 == next[std::size_t(id / 1000)]++);
+        }
+        REQUIRE(loop->pending() == 1);
+
+        // the inbox outlives the loop: its posts are dropped
+        loop.reset();
+        REQUIRE(!inbox->post(1));
+        REQUIRE(inbox->posted.empty());
     }
 }

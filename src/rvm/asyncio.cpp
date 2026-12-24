@@ -4,7 +4,9 @@
 // The coroutines are driven by tasks (Task._step sends to the coroutine, a Future it awaits
 // wakes the task up) scheduled by an event loop whose timers are the ones of the loop of the VM
 // (the _loop module, src/rvm/loop.h: libuv or the portable backend): asyncio.sleep(t) is a timer
-// of the loop.
+// of the loop. The tasks awaiting a threads.Channel / threads.Thread (recv_async, send_async,
+// join_async, to_thread) wait for a future the channel / thread wakes up by posting its id to the
+// inbox of the loop (LoopInbox), from any thread (_wait_native, _channel_recv...).
 //
 
 #include "rvm/compiler.h"
@@ -17,14 +19,17 @@ namespace rvm {
 static const char* const asyncio_source = R"PY("""asyncio: coroutines driven by the event loop of the VM (the _loop module)."""
 
 import _loop
+import sys as _sys
 
 __all__ = [
     "run", "sleep", "gather", "create_task", "ensure_future", "wait_for", "shield",
+    "wait", "as_completed", "timeout", "timeout_at", "Timeout", "to_thread",
+    "FIRST_COMPLETED", "FIRST_EXCEPTION", "ALL_COMPLETED",
     "get_event_loop", "get_running_loop", "new_event_loop", "set_event_loop",
-    "current_task", "all_tasks", "iscoroutine", "isfuture",
+    "current_task", "all_tasks", "iscoroutine", "iscoroutinefunction", "isfuture",
     "Future", "Task", "TaskGroup", "Event", "Lock", "Semaphore", "BoundedSemaphore",
     "Queue", "QueueEmpty", "QueueFull", "CancelledError", "InvalidStateError",
-    "TimeoutError", "AbstractEventLoop",
+    "TimeoutError", "AbstractEventLoop", "Handle", "TimerHandle",
 ]
 
 TimeoutError = TimeoutError
@@ -64,6 +69,27 @@ def isfuture(obj):
     return getattr(obj, "_asyncio_future_blocking", None) is not None
 
 
+_CO_COROUTINE = 0x80
+
+
+def iscoroutinefunction(func):
+    # a function defined with async def (through bound methods and functools.partial)
+    while True:
+        if hasattr(func, "__func__"):
+            func = func.__func__
+        elif type(func).__name__ == "partial" and hasattr(func, "func"):
+            func = func.func
+        else:
+            break
+    if getattr(func, "_is_coroutine", None) is _is_coroutine:
+        return True
+    code = getattr(func, "__code__", None)
+    return code is not None and bool(code.co_flags & _CO_COROUTINE)
+
+
+_is_coroutine = object()
+
+
 _PENDING = "PENDING"
 _CANCELLED = "CANCELLED"
 _FINISHED = "FINISHED"
@@ -72,6 +98,13 @@ _FINISHED = "FINISHED"
 # Event loop
 # ----------
 
+def _format_callback(callback, args):
+    name = getattr(callback, "__qualname__", None) or getattr(callback, "__name__", None)
+    if name is None:
+        name = repr(callback)
+    return name + "(" + ", ".join(repr(arg) for arg in args) + ")"
+
+
 class Handle:
     def __init__(self, callback, args, loop):
         self._callback = callback
@@ -79,14 +112,30 @@ class Handle:
         self._loop = loop
         self._cancelled = False
 
+    def __repr__(self):
+        state = " cancelled" if self._cancelled else ""
+        return f"<{type(self).__name__}{state} {_format_callback(self._callback, self._args)}>"
+
     def cancel(self):
         self._cancelled = True
 
     def cancelled(self):
         return self._cancelled
 
+    def get_context(self):
+        return None
+
     def _run(self):
-        self._callback(*self._args)
+        try:
+            self._callback(*self._args)
+        except (SystemExit, KeyboardInterrupt):
+            raise
+        except BaseException as exc:
+            self._loop.call_exception_handler({
+                "message": f"Exception in callback {_format_callback(self._callback, self._args)}",
+                "exception": exc,
+                "handle": self,
+            })
 
 
 class TimerHandle(Handle):
@@ -114,12 +163,25 @@ class _EventLoop(AbstractEventLoop):
     def __init__(self):
         self._ready = []
         self._timers = {}
+        self._watches = {}  # id -> the future a native object (threads) wakes up through _loop
         self._timer_id = 0
         self._stopping = False
         self._running = False
         self._closed = False
         self._tasks = []
         self._current_task = None
+        self._exception_handler = None
+        self._debug = False
+
+    def __repr__(self):
+        return (f"<{type(self).__name__} running={self._running} closed={self._closed} "
+                f"debug={self._debug}>")
+
+    def get_debug(self):
+        return self._debug
+
+    def set_debug(self, enabled):
+        self._debug = bool(enabled)
 
     def time(self):
         return _loop.time()
@@ -141,6 +203,15 @@ class _EventLoop(AbstractEventLoop):
     def call_at(self, when, callback, *args, context=None):
         return self.call_later(when - self.time(), callback, *args)
 
+    def _watch(self, future):
+        # an id a native object posts to the inbox of _loop: it sets the future's result
+        self._timer_id += 1
+        self._watches[self._timer_id] = future
+        return self._timer_id
+
+    def _unwatch(self, watch_id):
+        self._watches.pop(watch_id, None)
+
     def _cancel_timer(self, handle):
         if self._timers.pop(handle._id, None) is not None:
             _loop.timer_stop(handle._id)
@@ -154,6 +225,61 @@ class _EventLoop(AbstractEventLoop):
 
     def is_running(self):
         return self._running
+
+    def run_in_executor(self, executor, func, *args):
+        # the default executor is a VM thread per call (asyncio.to_thread)
+        self._check_closed()
+        if executor is not None:
+            raise NotImplementedError("run_in_executor: only the default executor (None) is supported")
+        return self.create_task(to_thread(func, *args))
+
+    def get_exception_handler(self):
+        return self._exception_handler
+
+    def set_exception_handler(self, handler):
+        if handler is not None and not callable(handler):
+            raise TypeError(f"A callable object or None is expected, got {handler!r}")
+        self._exception_handler = handler
+
+    def default_exception_handler(self, context):
+        message = context.get("message")
+        if not message:
+            message = "Unhandled exception in event loop"
+        exception = context.get("exception")
+        lines = [message]
+        for key in sorted(context):
+            if key in ("message", "exception"):
+                continue
+            lines.append(f"{key}: {context[key]!r}")
+        text = "\n".join(lines)
+        if exception is not None:
+            text += "\n" + _loop.format_exception(exception).rstrip("\n")
+        print(text, file=_sys.stderr)
+
+    def call_exception_handler(self, context):
+        if self._exception_handler is None:
+            try:
+                self.default_exception_handler(context)
+            except (SystemExit, KeyboardInterrupt):
+                raise
+            except BaseException:
+                pass
+            return
+        try:
+            self._exception_handler(self, context)
+        except (SystemExit, KeyboardInterrupt):
+            raise
+        except BaseException as exc:
+            try:
+                self.default_exception_handler({
+                    "message": "Unhandled error in exception handler",
+                    "exception": exc,
+                    "context": context,
+                })
+            except (SystemExit, KeyboardInterrupt):
+                raise
+            except BaseException:
+                pass
 
     def is_closed(self):
         return self._closed
@@ -171,16 +297,25 @@ class _EventLoop(AbstractEventLoop):
         for timer_id in list(self._timers):
             _loop.timer_stop(timer_id)
         self._timers.clear()
+        self._watches.clear()
         self._ready.clear()
         self._closed = True
 
     def _run_once(self):
-        # wait in the loop for the next timer when nothing is ready
+        # wait in the loop for the next timer or post when nothing is ready
         block = not self._ready and not self._stopping
         for timer_id in _loop.run(block):
             handle = self._timers.pop(timer_id, None)
-            if handle is not None and not handle._cancelled:
-                self._ready.append(handle)
+            if handle is not None:
+                if not handle._cancelled:
+                    self._ready.append(handle)
+                continue
+            future = self._watches.pop(timer_id, None)
+            if future is not None and not future.done():
+                future.set_result(None)
+        if block and not self._ready and not self._timers and not _loop.threads:
+            raise RuntimeError("the event loop would wait forever: the tasks wait for channels "
+                               "or threads, and this build has no threads")
         ready = self._ready
         self._ready = []
         for handle in ready:
@@ -198,7 +333,7 @@ class _EventLoop(AbstractEventLoop):
         _running_loop = self
         try:
             while not self._stopping:
-                if not self._ready and not self._timers:
+                if not self._ready and not self._timers and not self._watches:
                     # nothing can wake the loop up
                     break
                 self._run_once()
@@ -676,6 +811,195 @@ async def wait_for(fut, timeout):
         handle.cancel()
 
 
+FIRST_COMPLETED = "FIRST_COMPLETED"
+FIRST_EXCEPTION = "FIRST_EXCEPTION"
+ALL_COMPLETED = "ALL_COMPLETED"
+
+
+def _release_waiter(waiter, *args):
+    if not waiter.done():
+        waiter.set_result(None)
+
+
+async def wait(fs, *, timeout=None, return_when=ALL_COMPLETED):
+    if isfuture(fs) or iscoroutine(fs):
+        raise TypeError(f"expect a list of futures, not {type(fs).__name__}")
+    if not fs:
+        raise ValueError("Set of Tasks/Futures is empty.")
+    if return_when not in (FIRST_COMPLETED, FIRST_EXCEPTION, ALL_COMPLETED):
+        raise ValueError(f"Invalid return_when value: {return_when}")
+    fs = set(fs)
+    if any(iscoroutine(f) for f in fs):
+        raise TypeError("Passing coroutines is forbidden, use tasks explicitly.")
+    loop = get_running_loop()
+    waiter = loop.create_future()
+    timeout_handle = None
+    if timeout is not None:
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+    counter = len(fs)
+
+    def on_completion(f):
+        nonlocal counter
+        counter -= 1
+        if (counter <= 0 or return_when == FIRST_COMPLETED or
+                return_when == FIRST_EXCEPTION and (not f.cancelled() and f.exception() is not None)):
+            if timeout_handle is not None:
+                timeout_handle.cancel()
+            if not waiter.done():
+                waiter.set_result(None)
+
+    for f in fs:
+        f.add_done_callback(on_completion)
+    try:
+        await waiter
+    finally:
+        if timeout_handle is not None:
+            timeout_handle.cancel()
+        for f in fs:
+            f.remove_done_callback(on_completion)
+
+    done, pending = set(), set()
+    for f in fs:
+        if f.done():
+            done.add(f)
+        else:
+            pending.add(f)
+    return done, pending
+
+
+def as_completed(fs, *, timeout=None):
+    if isfuture(fs) or iscoroutine(fs):
+        raise TypeError(f"expect an iterable of futures, not {type(fs).__name__}")
+    done = Queue()
+    loop = get_event_loop()
+    todo = {ensure_future(f, loop=loop) for f in set(fs)}
+    timeout_handle = None
+
+    def on_timeout():
+        for f in todo:
+            f.remove_done_callback(on_completion)
+            done.put_nowait(None)
+        todo.clear()
+
+    def on_completion(f):
+        if not todo:
+            return
+        todo.remove(f)
+        done.put_nowait(f)
+        if not todo and timeout_handle is not None:
+            timeout_handle.cancel()
+
+    async def wait_for_one():
+        f = await done.get()
+        if f is None:
+            raise TimeoutError
+        return f.result()
+
+    for f in todo:
+        f.add_done_callback(on_completion)
+    if todo and timeout is not None:
+        timeout_handle = loop.call_later(timeout, on_timeout)
+    for _ in range(len(todo)):
+        yield wait_for_one()
+
+
+_TIMEOUT_CREATED = "created"
+_TIMEOUT_ENTERED = "active"
+_TIMEOUT_EXPIRING = "expiring"
+_TIMEOUT_EXPIRED = "expired"
+_TIMEOUT_EXITED = "finished"
+
+
+class Timeout:
+    """async with asyncio.timeout(delay): cancels the task at the deadline, the CancelledError
+    becomes a TimeoutError when it leaves the block."""
+
+    def __init__(self, when):
+        self._state = _TIMEOUT_CREATED
+        self._timeout_handler = None
+        self._task = None
+        self._when = when
+        self._cancelling = 0
+
+    def when(self):
+        return self._when
+
+    def reschedule(self, when):
+        if self._state != _TIMEOUT_ENTERED:
+            if self._state == _TIMEOUT_CREATED:
+                raise RuntimeError("Timeout has not been entered")
+            raise RuntimeError(f"Cannot change state of {self._state} Timeout")
+        self._when = when
+        if self._timeout_handler is not None:
+            self._timeout_handler.cancel()
+        if when is None:
+            self._timeout_handler = None
+        else:
+            loop = get_running_loop()
+            if when <= loop.time():
+                self._timeout_handler = loop.call_soon(self._on_timeout)
+            else:
+                self._timeout_handler = loop.call_at(when, self._on_timeout)
+
+    def expired(self):
+        return self._state in (_TIMEOUT_EXPIRING, _TIMEOUT_EXPIRED)
+
+    def __repr__(self):
+        info = ""
+        if self._state == _TIMEOUT_ENTERED:
+            when = round(self._when, 3) if self._when is not None else None
+            info = f" when={when}"
+        return f"<Timeout [{self._state}]{info}>"
+
+    async def __aenter__(self):
+        if self._state != _TIMEOUT_CREATED:
+            raise RuntimeError("Timeout has already been entered")
+        task = current_task()
+        if task is None:
+            raise RuntimeError("Timeout should be used inside a task")
+        self._state = _TIMEOUT_ENTERED
+        self._task = task
+        self._cancelling = task.cancelling()
+        self.reschedule(self._when)
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self._timeout_handler is not None:
+            self._timeout_handler.cancel()
+            self._timeout_handler = None
+        if self._state == _TIMEOUT_EXPIRING:
+            self._state = _TIMEOUT_EXPIRED
+            if self._task.uncancel() <= self._cancelling and exc_type is CancelledError:
+                raise TimeoutError from exc_val
+        elif self._state == _TIMEOUT_ENTERED:
+            self._state = _TIMEOUT_EXITED
+        return None
+
+    def _on_timeout(self):
+        self._task.cancel()
+        self._state = _TIMEOUT_EXPIRING
+        self._timeout_handler = None
+
+
+def timeout(delay):
+    loop = get_running_loop()
+    return Timeout(loop.time() + delay if delay is not None else None)
+
+
+def timeout_at(when):
+    return Timeout(when)
+
+
+async def to_thread(func, /, *args, **kwargs):
+    """func(*args, **kwargs) in a new VM on another thread (threads.spawn): func crosses by
+    name (a function defined at the top level of a module), the arguments and the result are
+    copied. In a build without threads it runs in the loop's thread (blocking the loop)."""
+    import threads
+    if not threads.available:
+        return func(*args, **kwargs)
+    return await threads.spawn(func, *args, **kwargs).join_async()
+
+
 class TaskGroup:
     """async with TaskGroup() as tg: tg.create_task(...) waits for the tasks; the first error
     cancels the others, the errors are raised as an exception group."""
@@ -960,6 +1284,41 @@ class Queue:
     async def join(self):
         if self._unfinished_tasks > 0:
             await self._finished.wait()
+
+
+# threads: awaiting channels and threads (src/rvm/threads.cpp)
+# ------------------------------------------------------------
+
+async def _wait_native(obj, writing=False):
+    # until obj (a threads.Channel or Thread) may be ready, without blocking the loop: obj
+    # posts the watch id to the inbox of _loop (from the thread that makes it ready)
+    loop = get_running_loop()
+    future = loop.create_future()
+    watch_id = loop._watch(future)
+    try:
+        if obj._watch(watch_id, writing):
+            await future
+    finally:
+        loop._unwatch(watch_id)
+        obj._unwatch(watch_id)
+
+
+async def _channel_recv(channel):
+    while True:
+        ok, value = channel._try_recv()
+        if ok:
+            return value
+        await _wait_native(channel)
+
+
+async def _channel_send(channel, value):
+    while not channel._try_send(value):
+        await _wait_native(channel, True)
+
+
+async def _thread_join(thread):
+    await _wait_native(thread)
+    return thread.join()
 
 
 # asyncio.run

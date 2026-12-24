@@ -1,0 +1,37 @@
+all [0.1, 0.2, 0.3] 0
+first [1.0] 2
+timeout 0 2
+rest [10.0, 20.0] 0
+exception ["ValueError('boom')"] 1
+[True, False]
+ValueError Set of Tasks/Futures is empty.
+TypeError Passing coroutines is forbidden, use tasks explicitly.
+ValueError Invalid return_when value: SOMETIMES
+TypeError expect a list of futures, not Task
+as_completed [0.01, 0.05, 0.09]
+as_completed timed out ['fast']
+TypeError expect an iterable of futures, not coroutine
+not expired False <Timeout [finished]>
+expired True <Timeout [expired]> CancelledError
+timeout_at expired True
+when None
+rescheduled True
+no deadline False
+rescheduled to now True
+inner expired
+outer fine
+cancelled, not timed out
+RuntimeError Timeout has not been entered
+RuntimeError Timeout has already been entered
+RuntimeError Cannot change state of finished Timeout
+to_thread 144
+to_thread kwargs 16
+gathered [0, 1, 4, 9, 16]
+executor 49
+True False False True True False True False False False
+None
+True
+[(True, "KeyError('a')", 'Handle', True), (True, "KeyError('b')", 'TimerHandle', True)]
+(True, "RuntimeError('x')", 'NoneType', False)
+TypeError A callable object or None is expected, got 42
+still running

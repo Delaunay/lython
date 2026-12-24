@@ -1,0 +1,15 @@
+p
+[('p', 0), ('p', 1), ('p', 2), ('p', 3)]
+['p sent 0', "got ('p', 0)", 'p sent 1', "got ('p', 1)", 'p sent 2', "got ('p', 2)", 'p sent 3', "got ('p', 3)"]
+['a', 'b', 'c']
+15 True
+True
+recv timed out 0
+send timed out 1 first
+{'a': [1, 2]}
+kept True
+ChannelClosed recv on a closed channel
+ChannelClosed recv on a closed channel
+ChannelClosed send on a closed channel
+True False
+TypeError

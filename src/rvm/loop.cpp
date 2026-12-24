@@ -33,9 +33,17 @@ struct PortableLoop: LoopBackend {
     std::unordered_map<int64_t, Key> timers;  // id -> its key in the queue
     uint64_t                         order = 0;
 
-    std::mutex              mutex;  // wakeup comes from other threads
-    std::condition_variable cond;
-    bool                    woken = false;
+    bool woken = false;  // under the inbox mutex
+
+    PortableLoop() {
+        std::lock_guard<std::mutex> lock(inbox_->mutex);
+        inbox_->wake = [this]() { inbox_->cond.notify_all(); };
+    }
+
+    ~PortableLoop() override {
+        std::lock_guard<std::mutex> lock(inbox_->mutex);
+        inbox_->wake = nullptr;
+    }
 
     const char* name() const override { return "portable"; }
 
@@ -66,9 +74,17 @@ struct PortableLoop: LoopBackend {
     std::size_t pending() const override { return timers.size(); }
 
     void run_once(bool block, std::vector<int64_t>& fired) override {
-        if (block && !queue.empty()) {
-            std::unique_lock<std::mutex> lock(mutex);
-            cond.wait_until(lock, queue.begin()->first.first, [&]() { return woken; });
+        {
+            std::unique_lock<std::mutex> lock(inbox_->mutex);
+            auto ready = [&]() { return woken || !inbox_->posted.empty(); };
+            if (block && !ready()) {
+                if (!queue.empty()) {
+                    inbox_->cond.wait_until(lock, queue.begin()->first.first, ready);
+                } else if (loop_has_threads()) {
+                    // only a post or a wakeup (from another thread) ends this wait
+                    inbox_->cond.wait(lock, ready);
+                }
+            }
             woken = false;
         }
         Clock::time_point now = Clock::now();
@@ -78,20 +94,29 @@ struct PortableLoop: LoopBackend {
             timers.erase(id);
             fired.push_back(id);
         }
+        drain(fired);
     }
 
     void wakeup() override {
         {
-            std::lock_guard<std::mutex> lock(mutex);
+            std::lock_guard<std::mutex> lock(inbox_->mutex);
             woken = true;
         }
-        cond.notify_all();
+        inbox_->cond.notify_all();
     }
 };
 
 }  // namespace
 
 std::unique_ptr<LoopBackend> make_portable_loop() { return std::make_unique<PortableLoop>(); }
+
+bool loop_has_threads() {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return false;
+#else
+    return true;
+#endif
+}
 
 std::vector<std::string> loop_backends() {
     std::vector<std::string> names;
@@ -116,7 +141,7 @@ std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name) {
 // The python module _loop
 // -----------------------
 
-static LoopBackend& loop_of(VM& vm) {
+LoopBackend& loop_of(VM& vm) {
     if (vm.loop == nullptr) {
         std::unique_ptr<LoopBackend> loop;
         try {
@@ -176,6 +201,14 @@ static TValue loop_pending(VM& vm, TValue, CallArgs const&) {
     return TValue::integer(int64_t(loop_of(vm).pending()));
 }
 
+// the text python prints for an uncaught exception (asyncio's default exception handler)
+static TValue loop_format_exception(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos != 1) {
+        vm.raise(vm.b.TypeError, "format_exception(exc)");
+    }
+    return vm.str(vm.format_uncaught(args[0]));
+}
+
 TValue module_loop(VM& vm, TValue, CallArgs const&) {
     LoopBackend& loop = loop_of(vm);
     Module*      mod  = vm.new_module("_loop");
@@ -186,7 +219,9 @@ TValue module_loop(VM& vm, TValue, CallArgs const&) {
     def("timer_stop", loop_timer_stop);
     def("run", loop_run);
     def("pending", loop_pending);
+    def("format_exception", loop_format_exception);
     mod->globals->table.set(vm.str("backend"), vm.str(loop.name()));
+    mod->globals->table.set(vm.str("threads"), TValue::boolean(loop_has_threads()));
     return TValue::object(mod);
 }
 
