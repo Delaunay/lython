@@ -6,6 +6,9 @@
 
 namespace lython {
 
+static const char* indentation_mismatch = "unindent does not match any outer indentation level";
+static const char* inconsistent_tabs    = "inconsistent use of tabs and spaces in indentation";
+
 Array<OpConfig> const& all_operators() {
     // clang-format off
     static Array<OpConfig> ops = {
@@ -213,6 +216,92 @@ Token const& Lexer::lex_number(String num) {
     return make_token(ntype, num);
 }
 
+String lexer_error_kind(String const& message) {
+    if (message == indentation_mismatch) {
+        return "IndentationError";
+    }
+    if (message == inconsistent_tabs) {
+        return "TabError";
+    }
+    return "SyntaxError";
+}
+
+// Indentation like python: spaces count for 1 column, a tab moves to the next multiple of 8
+// and a form feed resets the column. A line indented deeper than its block opens a new one
+// (indent), a line indented less closes blocks (one desindent each) until a block at the same
+// column, there must be one: `if x:\n    a\n  b` is an IndentationError.
+// The indentation is also measured with tabs of 1 column, the comparisons must give the same
+// result with both sizes: `if x:\n\ta\n        b` is a TabError.
+// Blank lines and lines with only a comment do not change the indentation.
+Token const* Lexer::lex_indentation() {
+    int32 column    = 0;
+    int32 altcolumn = 0;
+    char  c         = peek();
+
+    while (!eof()) {
+        if (c == ' ') {
+            column += 1;
+            altcolumn += 1;
+        } else if (c == '\t') {
+            column = (column / 8 + 1) * 8;
+            altcolumn += 1;
+        } else if (c == '\f') {
+            column    = 0;
+            altcolumn = 0;
+        } else if (c != '\r') {
+            break;
+        }
+        c = nextc();
+    }
+
+    if (eof() || c == '\n' || c == tok_comment) {
+        return nullptr;
+    }
+
+    auto error = [&](const char* message) -> Token const* {
+        // the error is on the first token of the line, the parser skips the line
+        make_token(tok_incorrect, message);
+        return &_token;
+    };
+
+    int32 top    = _indents.back();
+    int32 alttop = _altindents.back();
+
+    if (column == top) {
+        if (altcolumn != alttop) {
+            return error(inconsistent_tabs);
+        }
+        return nullptr;
+    }
+
+    if (column > top) {
+        if (altcolumn <= alttop) {
+            return error(inconsistent_tabs);
+        }
+        _indents.push_back(column);
+        _altindents.push_back(altcolumn);
+        return &make_token(tok_indent);
+    }
+
+    // dedent: find the block at the same column
+    std::size_t level = _indents.size() - 1;
+    while (level > 0 && column < _indents[level]) {
+        level -= 1;
+    }
+    if (column != _indents[level]) {
+        return error(indentation_mismatch);
+    }
+    if (altcolumn != _altindents[level]) {
+        return error(inconsistent_tabs);
+    }
+
+    int32 closed = int32(_indents.size() - 1 - level);
+    _indents.resize(level + 1);
+    _altindents.resize(level + 1);
+    _pending_desindents = closed - 1;
+    return &make_token(tok_desindent);
+}
+
 Token const& Lexer::next_token() {
     _count += 1;
 
@@ -225,6 +314,12 @@ Token const& Lexer::next_token() {
 
     if (_fmtstr) {
         return format_tokenizer();
+    }
+
+    // a dedent closing several blocks
+    if (_pending_desindents > 0) {
+        _pending_desindents -= 1;
+        return make_token(tok_desindent);
     }
 
     char c = peek();
@@ -240,98 +335,24 @@ Token const& Lexer::next_token() {
 
     // newline
     if (c == '\n') {
-        // Only reset current indentation once in case of double new_lines
-        if (_cindent != 0) {
-            _oindent = _cindent;
-            _cindent = 0;
-        }
+        // the next line starts a new logical line: its indentation is read
+        _line_start = true;
         consume();
         return make_token(tok_newline);
     }
 
-    if (eof())
-        return make_token(tok_eof);
-
     // Indentation
     // --------------------------------
-    if (c == ' ' && empty_line()) {
-        int k = 1;
-        do {
-            c = nextc();
-            k++;
-
-            if (k == LYTHON_INDENT && c == ' ') {
-                consume();
-                break;
-            }
-        } while (c == ' ');
-
-        _cindent += LYTHON_INDENT;
-
-        // if current indent is the same do nothing
-        if (_cindent <= _oindent)
-            return next_token();
-
-        // else increase indent
-        return make_token(tok_indent);
-    }
-
-// only broadcast desindent on actual code
-// comments have no impacts on our indentation level
-//
-// Doing it here brings another problem:
-//  - now comment indentation is going to change
-//    this could be a good thing as it forces comment
-//    to be at the "right" indentation
-//
-// but if you write a comment after a class its indentation is going to be wrong
-//
-//  class X:
-//  # comment
-//      def __init__(self):
-//          ...
-//
-// becomes
-//
-//  class X:
-//      # comment
-//      def __init__(self):
-//          ...
-//
-//  and
-//
-//  for i in range(10):
-//      ...
-//  # comment
-//
-// becomes
-//
-//  for i in range(10):
-//      ...
-//      # comment
-//
-//  1) is ok, the comment was written inside a statement block
-//  2) is problematic, the comment was written outside the block
-//  but we cannot tell until we reached a desindent block
-//  which happens AFTER the comment
-//
-// SOLUTION: make the parser associate comment with the comming statement
-#define FORCE_COMMENT_INDENT(X) X
-
-    bool desindent_comment = _cindent < _oindent && c == tok_comment;
-
-    if (_cindent < _oindent) {
-        // TODO: this behaviour is not good for the Unlexer
-        // but it is fine for the parser
-        if (FORCE_COMMENT_INDENT(c != tok_comment)) {
-            _oindent -= LYTHON_INDENT;
-            return make_token(tok_desindent);
-        } else {
-            // reset current indent to match previous indentation level
-            // because comment indentation do not matter
-            _cindent = _oindent;
+    if (_line_start) {
+        _line_start = false;
+        if (Token const* tok = lex_indentation()) {
+            return *tok;
         }
+        c = peek();
     }
+
+    if (eof())
+        return make_token(tok_eof);
 
     // remove white space
     while (c == ' ' || c == '\t' || c == '\r') {

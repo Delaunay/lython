@@ -115,6 +115,10 @@ class AbstractLexer {
     }
 };
 
+// the kind of the error of a tok_incorrect produced by the lexer: SyntaxError,
+// IndentationError or TabError
+String lexer_error_kind(String const& message);
+
 class ReplayLexer: public AbstractLexer {
     public:
     ReplayLexer(Array<Token>& tokens): tokens(tokens) {
@@ -162,7 +166,7 @@ enum class LexerMode {
 class Lexer: public AbstractLexer {
     public:
     Lexer(AbstractBuffer& reader):
-        AbstractLexer(), _reader(reader), _cindent(indent()), _oindent(indent()) {}
+        AbstractLexer(), _reader(reader) {}
 
     ~Lexer() {}
 
@@ -229,8 +233,13 @@ class Lexer: public AbstractLexer {
     int             _count = 0;
     AbstractBuffer& _reader;
     Token           _token{dummy()};
-    int32           _cindent;
-    int32           _oindent;
+    // python's indentation stack: the column of each open block, a tab moves to the next
+    // multiple of 8. `_altindents` counts a tab as 1 column, both stacks must agree or the
+    // meaning of the indentation depends on the tab size (TabError)
+    Array<int32>    _indents{0};
+    Array<int32>    _altindents{0};
+    int32           _pending_desindents = 0;
+    bool            _line_start         = true;  // the next token starts a logical line
     LexerOperators  _operators;
     Array<Token>    _buffer;
     bool            _fmtstr = false;
@@ -243,14 +252,22 @@ class Lexer: public AbstractLexer {
 
     int32 line() { return _reader.line(); }
     int32 col() { return _reader.col(); }
-    int32 indent() { return _reader.indent(); }
     void  consume() { return _reader.consume(); }
     char  peek() { return _reader.peek(); }
     bool  eof() { return _reader.eof(); }  // peek() is char(EOF) for a 0xFF byte too
     bool  empty_line() { return _reader.empty_line(); }
 
-    // state
-    bool desindent_for_comment = false;
+    // reads the indentation of a logical line, returns an indent, desindent or error token,
+    // nullptr if the indentation level does not change
+    Token const* lex_indentation();
+
+    // close the innermost block without a desindent in the source (interactive console)
+    void close_block() {
+        if (_indents.size() > 1) {
+            _indents.pop_back();
+            _altindents.pop_back();
+        }
+    }
 
     char nextc() {
         _reader.consume();

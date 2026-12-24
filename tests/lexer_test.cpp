@@ -194,6 +194,71 @@ TEST_CASE("Lexer_Indentation_Errors") {
     // a block without indentation: no indent token after the `:`
     REQUIRE(types("if x:\npass\n") ==
             Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_pass, tok_newline, tok_eof});
+
+    // python's indentation stack: any width per block, a dedent closes blocks until one at
+    // the same column
+    REQUIRE(types("if x:\n  if y:\n     a\n  b\nc\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline,                  //
+                       tok_indent, tok_if, tok_identifier, ':', tok_newline,      //
+                       tok_indent, tok_identifier, tok_newline,                   //
+                       tok_desindent, tok_identifier, tok_newline,                //
+                       tok_desindent, tok_identifier, tok_newline, tok_eof});
+    REQUIRE(types("if x:\n  if y:\n     a\nc\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline,                  //
+                       tok_indent, tok_if, tok_identifier, ':', tok_newline,      //
+                       tok_indent, tok_identifier, tok_newline,                   //
+                       tok_desindent, tok_desindent, tok_identifier, tok_newline, tok_eof});
+    // a block indented by 8 is one indent
+    REQUIRE(types("if x:\n        a\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_newline, tok_eof});
+
+    // blank lines, comment lines and continuation lines do not change the indentation
+    REQUIRE(types("if x:\n  a\n\n      \n    # c\n # d\n  b = (1,\n2)\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline,                  //
+                       tok_indent, tok_identifier, tok_newline,                   //
+                       tok_newline, tok_newline,                                  //
+                       tok_comment, tok_newline, tok_comment, tok_newline,        //
+                       tok_identifier, tok_assign, '(', tok_int, ',', tok_int, ')',
+                       tok_newline, tok_eof});
+
+    // tabs move to the next multiple of 8: a tab and 8 spaces are the same column, but not
+    // with tabs of 1 column (TabError)
+    REQUIRE(types("if x:\n\ta\n\tb\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_newline, tok_identifier, tok_newline, tok_eof});
+    REQUIRE(types("if x:\n\ta\n\t    b\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_newline, tok_indent, tok_identifier, tok_newline, tok_eof});
+
+    auto error = [](String code) {
+        for (Token const& tok: tokens_of(code)) {
+            if (tok.type() == tok_incorrect) {
+                return tok.identifier();
+            }
+        }
+        return String();
+    };
+    String mismatch     = "unindent does not match any outer indentation level";
+    String inconsistent = "inconsistent use of tabs and spaces in indentation";
+    REQUIRE(error("if x:\n    a\n  b\n") == mismatch);
+    REQUIRE(error("if x:\n  if y:\n     a\n   b\n") == mismatch);
+    REQUIRE(error("if x:\n\ta\n        b\n") == inconsistent);
+    REQUIRE(error("if x:\n        a\n\tb\n") == inconsistent);
+    REQUIRE(error("if x:\n    a\n\tb\n") == inconsistent);
+    REQUIRE(error("if x:\n    a\n    if y:\n\tb\n") == inconsistent);
+    REQUIRE(error("if x:\n\tif y:\n\t\ta\n\t        b\n") == inconsistent);
+    REQUIRE(lexer_error_kind(mismatch) == "IndentationError");
+    REQUIRE(lexer_error_kind(inconsistent) == "TabError");
+
+    // the line with the error does not change the indentation
+    REQUIRE(types("if x:\n    a\n  b\n    c\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_newline, tok_incorrect, tok_identifier, tok_newline,
+                       tok_identifier, tok_newline, tok_eof});
+
+    // the unlexer prints 4 spaces per block
+    REQUIRE(lex_it("if x:\n  if y:\n     a\n  b\n") == "if x:\n    if y:\n        a\n    b\n");
 }
 
 TEST_CASE("Lexer_FF_Byte_Is_Not_EOF") {

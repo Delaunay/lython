@@ -373,6 +373,38 @@ TEST_CASE("Parser_Error_SourceLine") {
     REQUIRE(out.find("|            ^\n") != String::npos);
     REQUIRE(out.find("|z = 1 +\n") != String::npos);
 
+    // a dedent must go back to the column of an outer block
+    out = diagnostics("if x:\n    a = 1\n  b = 2\nc = 1 +\n");
+    INFO(out);
+    REQUIRE(out.find("IndentationError: unindent does not match any outer indentation level") !=
+            String::npos);
+    REQUIRE(out.find("|  b = 2\n") != String::npos);
+    REQUIRE(out.find("|  ^\n") != String::npos);
+    // the line is skipped, parsing goes on
+    REQUIRE(out.find("Parsing error messages (2)") != String::npos);
+    REQUIRE(out.find("|c = 1 +\n") != String::npos);
+
+    // tabs and spaces that compare differently with tabs of 8 and 1 columns
+    for (const char* code: {
+             "if x:\n\ta = 1\n        b = 2\n",
+             "if x:\n        a = 1\n\tb = 2\n",
+             "if x:\n    a = 1\n\tb = 2\n",
+             "if x:\n    a = 1\n    if x:\n\tb = 2\n",
+         }) {
+        out = diagnostics(code);
+        INFO(code);
+        INFO(out);
+        REQUIRE(out.find("TabError: inconsistent use of tabs and spaces in indentation") !=
+                String::npos);
+        REQUIRE(out.find("Parsing error messages (1)") != String::npos);
+    }
+
+    // a comment line before the first statement of a block
+    out = diagnostics("def f():\n  # c\n        # d\n\n  return 1\nx = 1 +\n");
+    INFO(out);
+    REQUIRE(out.find("Parsing error messages (1)") != String::npos);
+    REQUIRE(out.find("|x = 1 +\n") != String::npos);
+
     struct Block {
         const char* code;
         const char* message;

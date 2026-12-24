@@ -68,8 +68,7 @@ class InteractiveLexer: public Lexer {
         // Convert 2 newlines to desindent
         if (newline >= 2) {
             newline = 0;
-            _oindent -= 1;
-            _cindent -= 1;
+            close_block();
             indent -= 1;
             return make_token(tok_desindent);
         }

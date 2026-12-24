@@ -88,9 +88,37 @@ void Parser::expect_block(String const&       what,
                           int                 line,
                           Node*               wip_expression,
                           CodeLocation const& loc) {
+    // comment lines do not change the indentation, the lexer emits them before the indent:
+    // they are attached to the first statement of the block
+    while (true) {
+        if (token().type() == tok_newline) {
+            next_token();
+        } else if (token().type() == tok_comment) {
+            _pending_comments.push_back(parse_comment_stmt(wip_expression, 0));
+        } else if (token().type() == tok_incorrect && !token().identifier().empty() &&
+                   lexer_error_kind(token().identifier()) == "SyntaxError") {
+            // invalid comment (invalid utf-8)
+            ParsingError& error = parser_kwerror(loc, "SyntaxError", token().identifier());
+            add_wip_expr(error, wip_expression);
+            error_recovery(&error);
+        } else {
+            break;
+        }
+    }
+
     if (token().type() == tok_indent) {
         next_token();
         return;
+    }
+
+    // the indentation of the block is wrong (TabError)
+    if (token().type() == tok_incorrect && !token().identifier().empty()) {
+        ParsingError& error =
+            parser_kwerror(loc, lexer_error_kind(token().identifier()), token().identifier());
+        add_wip_expr(error, wip_expression);
+        next_token();
+        error.received_token = token();
+        PARSER_THROW(SyntaxError, error);
     }
 
     ParsingError& error = parser_kwerror(                                       //
@@ -192,11 +220,17 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
     // eat the full line to try to recover and emit an error
     if (token().type() == tok_incorrect) {
         // the lexer explains what is wrong (invalid character, unterminated string)
+        // IndentationError, TabError for the indentation of the line
         ParsingError& error = parser_kwerror(  //
             LOC,                               //
-            "SyntaxError",                     //
+            lexer_error_kind(token().identifier()),
             token().identifier().empty() ? String("Unexpected token") : token().identifier());
         add_wip_expr(error, parent);
+        if (error.error_kind != "SyntaxError") {
+            // the `^` is under the first character of the statement
+            next_token();
+            error.received_token = token();
+        }
         error_recovery(&error);
 
         InvalidStatement* stmt = parent->new_object<InvalidStatement>();
