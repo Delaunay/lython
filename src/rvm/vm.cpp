@@ -1358,6 +1358,137 @@ Traceback* VM::new_traceback(Frame* frame, TValue next) {
     return tb;
 }
 
+// the number of characters of the first `bytes` bytes of a utf-8 line (python's
+// _PyPegen_byte_offset_to_character_offset)
+static int char_offset(std::string const& line, int bytes) {
+    int n = 0;
+    for (int i = 0; i < bytes && i < int(line.size()); i++) {
+        n += (static_cast<unsigned char>(line[std::size_t(i)]) & 0xc0) != 0x80;
+    }
+    return n;
+}
+
+static bool is_blank(char c) { return c == ' ' || c == '\t' || c == '\f'; }
+
+// The secondary range of the carets of an expression (python 3.12's extract_anchors_from_line):
+// the operator of a binary operation, the subscript of `a[i]` (byte offsets in the segment)
+static bool caret_anchors(std::string const& segment, int& left, int& right) {
+    StringBuffer reader(lython::String((segment + "\n").c_str()), lython::String("<segment>"));
+    Lexer        lex(reader);
+    Parser       parser(lex);
+
+    std::unique_ptr<lython::Module> mod(parser.parse_module());
+    if (mod == nullptr || parser.has_errors() || mod->body.size() != 1) {
+        return false;
+    }
+    lython::Expr* stmt = cast<lython::Expr>(mod->body[0]);
+    if (stmt == nullptr || stmt->value == nullptr) {
+        return false;
+    }
+    int size = int(segment.size());
+    if (BinOp* binop = cast<BinOp>(stmt->value)) {
+        ExprNode* l = binop->left;
+        ExprNode* r = binop->right;
+        if (!l->end_col_offset.has_value()) {
+            return false;
+        }
+        bool found = false;
+        for (int i = l->end_col_offset.value(); i < r->col_offset && i < size; i++) {
+            if (is_blank(segment[std::size_t(i)])) {
+                continue;
+            }
+            left  = i;
+            right = i + 1;
+            found = true;
+            // a two-character operator (//)
+            if (i + 1 < r->col_offset && !is_blank(segment[std::size_t(i + 1)])) {
+                right += 1;
+            }
+            // keep going after the `)` of the left operand
+            if (i + 1 < r->col_offset && segment[std::size_t(i)] == ')') {
+                continue;
+            }
+            break;
+        }
+        return found;
+    }
+    if (Subscript* sub = cast<Subscript>(stmt->value)) {
+        if (!sub->value->end_col_offset.has_value() || !sub->slice->end_col_offset.has_value()) {
+            return false;
+        }
+        left  = sub->value->end_col_offset.value();
+        right = sub->slice->end_col_offset.value() + 1;
+        while (left < size && segment[std::size_t(left)] != '[') {
+            left += 1;
+        }
+        while (right < size && segment[std::size_t(right)] != ']') {
+            right += 1;
+        }
+        if (right < size) {
+            right += 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+// The line of carets under the source line of a traceback entry (python 3.12's tb_displayline):
+// `^^^` under the expression of the instruction, `~~~^^^~~~` with a secondary range; nothing
+// when the expression spans the whole line without secondary range
+static bool caret_line(std::string const& line, int lineno, Position const& pos, std::string& out) {
+    constexpr int indent = 4;
+    int           length = char_offset(line, int(line.size()));
+    int           blanks = 0;
+    while (blanks < int(line.size()) && is_blank(line[std::size_t(blanks)])) {
+        blanks += 1;
+    }
+    int truncation = blanks - indent;
+    int start      = char_offset(line, pos.col);
+    int end        = char_offset(line, pos.end_col);
+    int left       = -1;
+    int right      = -1;
+
+    const char* primary   = "^";
+    const char* secondary = "^";
+    if (pos.end_line == lineno) {
+        int bleft = 0, bright = 0;
+        if (pos.col < pos.end_col && pos.end_col <= int(line.size())) {
+            std::string segment = line.substr(std::size_t(pos.col), std::size_t(pos.end_col - pos.col));
+            if (caret_anchors(segment, bleft, bright)) {
+                left      = char_offset(segment, bleft) + start;
+                right     = char_offset(segment, bright) + start;
+                primary   = "~";
+                secondary = "^";
+            }
+        }
+    } else {
+        // a multi-line expression: up to the last character of the line
+        int i = int(line.size());
+        while (--i >= 0) {
+            if (!std::isspace(static_cast<unsigned char>(line[std::size_t(i)]))) {
+                break;
+            }
+        }
+        end = char_offset(line, i + 1);
+    }
+
+    bool secondary_range = left != -1 || right != -1;
+    if (end - start == length - truncation - indent && !secondary_range) {
+        return false;
+    }
+    out.clear();
+    for (int offset = truncation + 1; offset <= end; offset++) {
+        if (offset <= start) {
+            out += " ";
+        } else if (secondary_range && left < offset && offset <= right) {
+            out += secondary;
+        } else {
+            out += primary;
+        }
+    }
+    return true;
+}
+
 std::vector<std::string> VM::format_traceback(TValue tb) {
     std::vector<std::string> entries;
     while (tb.is<Traceback>()) {
@@ -1367,14 +1498,24 @@ std::vector<std::string> VM::format_traceback(TValue tb) {
             entry += ", line " + std::to_string(t->lineno);
         }
         entries.push_back(entry + ", in " + t->proto->name);
-        // the source line, stripped (python 3.12 also underlines the failing expression
-        // with ~~~^^^ when it does not span the whole line)
+        // the source line without its indentation (python keeps the trailing spaces), and the
+        // carets under the failing expression
         std::string line;
         if (t->lineno > 0 && source_line(t->proto->source, t->lineno, line)) {
-            std::size_t start = line.find_first_not_of(" \t\f\v\r");
-            std::size_t end   = line.find_last_not_of(" \t\f\v\r");
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            std::size_t start = line.find_first_not_of(" \t\f");
             if (start != std::string::npos) {
-                entries.push_back("    " + line.substr(start, end - start + 1));
+                entries.push_back("    " + line.substr(start));
+                Position    pos;
+                std::string carets;
+                std::size_t pc = std::size_t(t->lasti);
+                if (pc < t->proto->positions.size() &&
+                    Position::unpack(t->proto->positions[pc], t->lineno, pos) &&
+                    caret_line(line, t->lineno, pos, carets)) {
+                    entries.push_back(carets);
+                }
             }
         }
         tb = t->next;

@@ -164,7 +164,7 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython rvm --file ${CMAKE_SOURCE_DIR}/tests/cli/uncaught.ly
 )
 SET_TESTS_PROPERTIES(lython_rvm_uncaught PROPERTIES
-  PASS_REGULAR_EXPRESSION "Traceback \\(most recent call last\\):\n  File \"[^\"]*tests/cli/uncaught.ly\", line 5, in <module>\n    f\\(\\[\\]\\)\n  File \"[^\"]*tests/cli/uncaught.ly\", line 2, in f\n    return x\\[3\\]\nIndexError: list index out of range")
+  PASS_REGULAR_EXPRESSION "Traceback \\(most recent call last\\):\n  File \"[^\"]*tests/cli/uncaught.ly\", line 5, in <module>\n    f\\(\\[\\]\\)\n  File \"[^\"]*tests/cli/uncaught.ly\", line 2, in f\n    return x\\[3\\]\n           ~\\^\\^\\^\nIndexError: list index out of range")
 # sys.argv holds the arguments after the file, SystemExit is the exit status (no traceback)
 ADD_TEST(
   NAME lython_rvm_sys_exit

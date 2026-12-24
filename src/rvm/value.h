@@ -251,6 +251,38 @@ struct UpvalDesc {
 };
 
 // Function prototype, the result of the compilation of a function
+// The source range of an instruction beyond its line (Proto::lines): the utf-8 byte columns
+// of its start and end, the line of its end. Packed in 32 bits: 12 bits per column and 8 bits
+// for the number of lines it spans; a column or span too large is unknown (no position)
+struct Position {
+    int col      = -1;
+    int end_col  = -1;
+    int end_line = -1;
+
+    static constexpr uint32_t no_position = 0xffffffffu;
+    static constexpr int      max_col     = 0xffe;
+    static constexpr int      max_span    = 0xfe;
+
+    static uint32_t pack(int line, int col, int end_line, int end_col) {
+        int span = end_line - line;
+        if (line <= 0 || col < 0 || end_col < 0 || col > max_col || end_col > max_col || span < 0 ||
+            span > max_span) {
+            return no_position;
+        }
+        return uint32_t(col) | (uint32_t(end_col) << 12) | (uint32_t(span) << 24);
+    }
+    // false when unknown
+    static bool unpack(uint32_t packed, int line, Position& out) {
+        if (packed == no_position) {
+            return false;
+        }
+        out.col      = int(packed & 0xfff);
+        out.end_col  = int((packed >> 12) & 0xfff);
+        out.end_line = line + int(packed >> 24);
+        return true;
+    }
+};
+
 struct Proto: public GCObject {
     RVM_OBJECT(Proto)
 
@@ -259,6 +291,9 @@ struct Proto: public GCObject {
     std::string           source;
     std::vector<uint32_t> code;
     std::vector<int>      lines;
+    // the columns of the expression of each instruction (python's co_positions), packed by
+    // Position::pack (no_position when unknown)
+    std::vector<uint32_t> positions;
     std::vector<TValue>   k;
     std::vector<Proto*>   protos;
     std::vector<UpvalDesc> upvals;

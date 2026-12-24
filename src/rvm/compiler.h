@@ -136,8 +136,22 @@ struct Compiler {
         int                        ktrue  = -1;
         int                        kfalse = -1;
 
-        int line = -1;
+        // the location of the instructions being emitted: the expression or statement being
+        // compiled (Proto::lines, Proto::positions)
+        int line     = -1;
+        int col      = -1;
+        int end_line = -1;
+        int end_col  = -1;
     };
+
+    // fs's location is the one of `node` (when it has one) until the end of the scope
+    struct LocationScope {
+        LocationScope(FuncState* fs, CommonAttributes const& node);
+        ~LocationScope();
+        FuncState* fs;
+        int        line, col, end_line, end_col;
+    };
+    void set_location(CommonAttributes const& node);
 
     enum class VarKind
     {

@@ -212,10 +212,11 @@ Register VM (src/rvm)
       re-raise (python: same traceback, notes, cause and context as the original group) from a
       new raise by identity and the bare `raise` (a `raise e` of the whole group is a new raise
       here)
-* [ ] Exceptions: the traceback printed does not underline the failing expression under the
-      source line (python 3.12: `~~^^^^^` when it does not span the whole line); the line table
-      of the RVM (Proto::lines) has no columns, the compiler would have to record the position
-      of the expression of each instruction (python's co_positions)
+* [ ] Exceptions: the traceback carets (`~~^^^^`) are omitted when a column of the expression is
+      beyond 4094 bytes or it spans more than 254 lines (Position packs them in 32 bits); there are
+      no code.co_positions(); `a, b = 1` says 'int' object is not iterable (python: cannot unpack
+      non-iterable int object), `f(*None)` says 'NoneType' object is not iterable (python:
+      f() argument after * must be an iterable, not NoneType)
 * [ ] Exceptions: the attributes of the builtin exceptions other than BaseException's
       (StopIteration.value, AttributeError.name / obj, ...) are plain attributes in `__dict__`
       (python: member descriptors); `tb_frame` is a minimal frame object (a plain instance with

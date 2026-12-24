@@ -241,7 +241,7 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
 
     // Assignment helpers
     void assign_to(ExprNode* target, ExprNode* lowered, int depth);
-    void destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth);
+    void destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth, ExprNode* where = nullptr);
     void delete_target(ExprNode* target, int depth);
 
     // Control flow helpers

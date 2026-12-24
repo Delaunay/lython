@@ -302,6 +302,7 @@ TEST_CASE("RVM_exception_chain_traceback") {
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 3, in f\n"
           "    {}['k']\n"
+          "    ~~^^^^^\n"
           "KeyError: 'k'\n"
           "\n"
           "The above exception was the direct cause of the following exception:\n"
@@ -357,6 +358,7 @@ TEST_CASE("RVM_exception_chain_traceback") {
           "    f()\n"
           "  File \"t.py\", line 3, in f\n"
           "    1 / 0\n"
+          "    ~~^~~\n"
           "ZeroDivisionError: division by zero\n"
           "\n"
           "During handling of the above exception, another exception occurred:\n"
@@ -440,7 +442,8 @@ TEST_CASE("RVM_traceback_source_lines") {
           "  File \"t.py\", line 4, in <module>\n"
           "    f({})\n"
           "  File \"t.py\", line 2, in f\n"
-          "    return d['k']\n"
+          "    return d['k']   \n"
+          "           ~^^^^^\n"
           "KeyError: 'k'\n");
     CHECK(execute(code).result.error ==
           "Traceback (most recent call last):\n"
@@ -452,7 +455,188 @@ TEST_CASE("RVM_traceback_source_lines") {
           "Traceback (most recent call last):\n"
           "  File \"missing/t.py\", line 1, in <module>\n"
           "    1 / 0\n"
+          "    ~~^~~\n"
           "ZeroDivisionError: division by zero\n");
+}
+
+// python 3.12's carets under the failing expression of each traceback entry (the outputs
+// are python's)
+TEST_CASE("RVM_traceback_carets") {
+    auto run = [](std::string const& code) { return execute(code, "t.py").result.error; };
+
+    // a binary operation inside an expression
+    CHECK(run("x = 1\n"
+              "y = 2 + (x / 0)\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    y = 2 + (x / 0)\n"
+          "             ~~^~~\n"
+          "ZeroDivisionError: division by zero\n");
+    // an attribute of an attribute
+    CHECK(run("class A: pass\n"
+              "a = A()\n"
+              "a.b = A()\n"
+              "print(a.b.c)\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 4, in <module>\n"
+          "    print(a.b.c)\n"
+          "          ^^^^^\n"
+          "AttributeError: 'A' object has no attribute 'c'\n");
+    // a call in an operation, a subscript
+    CHECK(run("def f(x):\n"
+              "    return x[\"k\"]\n"
+              "def g():\n"
+              "    v = f({}) + 1\n"
+              "g()\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 5, in <module>\n"
+          "    g()\n"
+          "  File \"t.py\", line 4, in g\n"
+          "    v = f({}) + 1\n"
+          "        ^^^^^\n"
+          "  File \"t.py\", line 2, in f\n"
+          "    return x[\"k\"]\n"
+          "           ~^^^^^\n"
+          "KeyError: 'k'\n");
+    // the operands of a TypeError
+    CHECK(run("a = 1\n"
+              "b = \"s\"\n"
+              "c = a + b\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 3, in <module>\n"
+          "    c = a + b\n"
+          "        ~~^~~\n"
+          "TypeError: unsupported operand type(s) for +: 'int' and 'str'\n");
+    // the whole line: the operator is still marked
+    CHECK(run("1/0\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 1, in <module>\n"
+          "    1/0\n"
+          "    ~^~\n"
+          "ZeroDivisionError: division by zero\n");
+    // a call spanning the whole line: no carets
+    CHECK(run("def f():\n"
+              "    raise ValueError(\"x\")\n"
+              "f()\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 3, in <module>\n"
+          "    f()\n"
+          "  File \"t.py\", line 2, in f\n"
+          "    raise ValueError(\"x\")\n"
+          "ValueError: x\n");
+    // an expression spanning lines: up to the end of the first line
+    CHECK(run("x = [1, 2]\n"
+              "y = (x\n"
+              "     + \"a\")\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    y = (x\n"
+          "         ^\n"
+          "TypeError: can only concatenate list (not \"str\") to list\n");
+    // utf-8 columns, the trailing spaces of the line are kept
+    CHECK(run("def \u00e9(a): return a // 0\n"
+              "v = \u00e9( 3 )   \n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    v = \u00e9( 3 )   \n"
+          "        ^^^^^^\n"
+          "  File \"t.py\", line 1, in \u00e9\n"
+          "    def \u00e9(a): return a // 0\n"
+          "                     ~~^^~~\n"
+          "ZeroDivisionError: integer division or modulo by zero\n");
+    // the target of an assignment
+    CHECK(run("class A:\n"
+              "    __slots__ = ()\n"
+              "a = A()\n"
+              "a.x = 1\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 4, in <module>\n"
+          "    a.x = 1\n"
+          "    ^^^\n"
+          "AttributeError: 'A' object has no attribute 'x'\n");
+    // a subscript of a slice
+    CHECK(run("l = []\n"
+              "r = l[1:2][5]\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    r = l[1:2][5]\n"
+          "        ~~~~~~^^^\n"
+          "IndexError: list index out of range\n");
+    // assert: the test
+    CHECK(run("x = 5\n"
+              "assert x < 3, \"bad\"\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    assert x < 3, \"bad\"\n"
+          "           ^^^^^\n"
+          "AssertionError: bad\n");
+    // a decorator
+    CHECK(run("def deco(f):\n"
+              "    raise ValueError(\"d\")\n"
+              "@deco\n"
+              "def h(): pass\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 3, in <module>\n"
+          "    @deco\n"
+          "     ^^^^\n"
+          "  File \"t.py\", line 2, in deco\n"
+          "    raise ValueError(\"d\")\n"
+          "ValueError: d\n");
+    // a two character operator after a parenthesized operand
+    CHECK(run("x = 2\n"
+              "y = x ** 2 // (x - 2)\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    y = x ** 2 // (x - 2)\n"
+          "        ~~~~~~~^^~~~~~~~~\n"
+          "ZeroDivisionError: integer division or modulo by zero\n");
+    // an augmented assignment
+    CHECK(run("d = {}\n"
+              "d['a'] += 1\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    d['a'] += 1\n"
+          "    ~^^^^^\n"
+          "KeyError: 'a'\n");
+    // spaces in a subscript
+    CHECK(run("xs = [1, 2]\n"
+              "print(xs [ 5 ])\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    print(xs [ 5 ])\n"
+          "          ~~~^^^^^\n"
+          "IndexError: list index out of range\n");
+    // a chained comparison
+    CHECK(run("x = 3\n"
+              "if 1 < x < \"a\":\n"
+              "    pass\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "    if 1 < x < \"a\":\n"
+          "       ^^^^^^^^^^^\n"
+          "TypeError: '<' not supported between instances of 'int' and 'str'\n");
+    // a method call spanning lines starts at the method
+    CHECK(run("class A:\n"
+              "    def b(self):\n"
+              "        return 1 / 0\n"
+              "a = A()\n"
+              "r = (a\n"
+              "     .b())\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 6, in <module>\n"
+          "    .b())\n"
+          "     ^^^\n"
+          "  File \"t.py\", line 3, in b\n"
+          "    return 1 / 0\n"
+          "           ~~^~~\n"
+          "ZeroDivisionError: division by zero\n");
+    // a target tuple
+    CHECK(run("a, b = 1\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 1, in <module>\n"
+          "    a, b = 1\n"
+          "    ^^^^\n"
+          "TypeError: 'int' object is not iterable\n");
 }
 
 // Statements created by the lowering keep the line of the statement they come from

@@ -281,7 +281,24 @@ bool ANF::is_temp(ExprNode* expr) const {
     return id.rfind(temp_prefix, 0) == 0;
 }
 
-ExprNode* ANF::simple(ExprNode* expr, int depth) { return exec(expr, depth); }
+// the node replacing an expression keeps its location (the columns of the tracebacks)
+ExprNode* ANF::simple(ExprNode* expr, int depth) {
+    ExprNode* lowered = exec(expr, depth);
+    if (lowered != nullptr && lowered != expr && lowered->lineno <= 0 && expr->lineno > 0 &&
+        lowered->kind != NodeKind::Name && lowered->kind != NodeKind::Constant) {
+        static_cast<CommonAttributes&>(*lowered) = static_cast<CommonAttributes const&>(*expr);
+    }
+    return lowered;
+}
+
+// `node` gets the location of `from` (the target of a setattr made by the pass, ...)
+template <typename T>
+static T* located(T* node, CommonAttributes const* from) {
+    if (node != nullptr && from != nullptr && from->lineno > 0) {
+        static_cast<CommonAttributes&>(*node) = *from;
+    }
+    return node;
+}
 
 ExprNode* ANF::atomize(ExprNode* lowered) {
     if (is_atom(lowered)) {
@@ -689,7 +706,8 @@ ExprRet ANF::compare(Compare_t* n, int depth) {
     // the middle operand is used twice but must be evaluated once
     ExprNode* previous     = ops[1];
     Pin       previous_pin = pin();
-    emit_assign(result, make_compare(ops[0], n->ops[0], dup(previous)));
+    // every comparison of the chain has its location (tracebacks)
+    emit_assign(result, located(make_compare(ops[0], n->ops[0], dup(previous)), n));
 
     int pushed = 0;
     for (int i = 1; i < n->ops.size(); i++) {
@@ -702,7 +720,7 @@ ExprRet ANF::compare(Compare_t* n, int depth) {
         Pin       right_pin = pin();
 
         previous = protect(previous, previous_pin);
-        emit_assign(result, make_compare(previous, n->ops[i], dup(right)));
+        emit_assign(result, located(make_compare(previous, n->ops[i], dup(right)), n));
 
         previous     = right;
         previous_pin = right_pin;
@@ -1132,6 +1150,15 @@ ExprRet ANF::call(Call_t* n, int depth) {
 
     Call* new_call = new_object<Call>();
     new_call->func = ops[0];
+    // a method call spanning lines starts at the name of the method (python's
+    // update_start_location_to_match_attr)
+    Attribute* method = cast<Attribute>(n->func);
+    if (method != nullptr && n->lineno > 0 && method->end_lineno.has_value() &&
+        method->end_col_offset.has_value() && method->end_lineno.value() != n->lineno) {
+        static_cast<CommonAttributes&>(*new_call) = *n;
+        new_call->lineno     = method->end_lineno.value();
+        new_call->col_offset = method->end_col_offset.value() - int(text(method->attr).size());
+    }
 
     int k = 1;
     for (int i = 0; i < n->args.size(); i++, k++) {
@@ -1352,7 +1379,7 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         Attribute* attr  = cast<Attribute>(target);
         ExprNode*  value = atomize(lowered);
         ExprNode*  obj   = atom(attr->value, depth);
-        emit(make_expr(make_call("setattr", {obj, const_str(mangle(attr->attr)), value})));
+        emit(make_expr(located(make_call("setattr", {obj, const_str(mangle(attr->attr)), value}), attr)));
         return;
     }
 
@@ -1361,17 +1388,17 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         Subscript*       sub   = cast<Subscript>(target);
         ExprNode*        value = atomize(lowered);
         Array<ExprNode*> ops   = operands({sub->value, sub->slice}, depth);
-        emit(make_expr(make_call("setitem", {ops[0], ops[1], value})));
+        emit(make_expr(located(make_call("setitem", {ops[0], ops[1], value}), sub)));
         return;
     }
 
     case NodeKind::TupleExpr: {
-        destructure(cast<TupleExpr>(target)->elts, lowered, depth);
+        destructure(cast<TupleExpr>(target)->elts, lowered, depth, target);
         return;
     }
 
     case NodeKind::ListExpr: {
-        destructure(cast<ListExpr>(target)->elts, lowered, depth);
+        destructure(cast<ListExpr>(target)->elts, lowered, depth, target);
         return;
     }
 
@@ -1388,7 +1415,7 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
 //  b = getitem(LY_0, 1)
 //  c = getitem(LY_0, 2)
 //
-void ANF::destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth) {
+void ANF::destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth, ExprNode* where) {
     int size = int(targets.size());
     int star = -1;
 
@@ -1407,7 +1434,8 @@ void ANF::destructure(Array<ExprNode*>& targets, ExprNode* lowered, int depth) {
         unpack = make_call("__builtin_unpack_ex", {value, const_int(star), const_int(size - star - 1)});
     }
 
-    StringRef tuple = assign_temp_id(unpack);
+    // the unpacking fails at the target (tracebacks)
+    StringRef tuple = assign_temp_id(located(unpack, where));
 
     for (int i = 0; i < size; i++) {
         ExprNode* target = targets[i];
@@ -1511,13 +1539,13 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
         ExprNode*  obj     = atom(attr->value, depth);
         Pin        mark    = pin();
         String     name    = mangle(attr->attr);
-        StringRef  current = assign_temp_id(make_call("getattr", {dup(obj), const_str(name)}));
+        StringRef  current = assign_temp_id(located(make_call("getattr", {dup(obj), const_str(name)}), attr));
         ExprNode*  value   = atom(n->value, depth);
 
         obj = protect(obj, mark);
 
         emit(augmented(current, value));
-        emit(make_expr(make_call("setattr", {dup(obj), const_str(name), load(current)})));
+        emit(make_expr(located(make_call("setattr", {dup(obj), const_str(name), load(current)}), attr)));
         return nullptr;
     }
 
@@ -1535,14 +1563,14 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
         ExprNode* index = ops[1];
         Pin       mark  = pin();
 
-        StringRef current = assign_temp_id(make_call("getitem", {dup(obj), dup(index)}));
+        StringRef current = assign_temp_id(located(make_call("getitem", {dup(obj), dup(index)}), sub));
         ExprNode* value   = atom(n->value, depth);
 
         obj   = protect(obj, mark);
         index = protect(index, mark);
 
         emit(augmented(current, value));
-        emit(make_expr(make_call("setitem", {dup(obj), dup(index), load(current)})));
+        emit(make_expr(located(make_call("setitem", {dup(obj), dup(index), load(current)}), sub)));
         return nullptr;
     }
 
@@ -1595,12 +1623,12 @@ void ANF::delete_target(ExprNode* target, int depth) {
     case NodeKind::Attribute: {
         Attribute* attr = cast<Attribute>(target);
         ExprNode*  obj  = atom(attr->value, depth);
-        emit(make_expr(make_call("delattr", {obj, const_str(mangle(attr->attr))})));
+        emit(make_expr(located(make_call("delattr", {obj, const_str(mangle(attr->attr))}), attr)));
         return;
     }
     case NodeKind::Subscript: {
         Subscript* sub = cast<Subscript>(target);
-        emit(make_expr(make_call("delitem", operands({sub->value, sub->slice}, depth))));
+        emit(make_expr(located(make_call("delitem", operands({sub->value, sub->slice}, depth)), sub)));
         return;
     }
     case NodeKind::TupleExpr:
@@ -1667,7 +1695,8 @@ StmtRet ANF::assertstmt(Assert_t* n, int depth) {
             args.push_back(atom(n->msg.value(), depth));
         }
 
-        Raise* raise = new_object<Raise>();
+        // python reports the test as the location of the AssertionError
+        Raise* raise = located<Raise>(new_object<Raise>(), n->test);
         raise->exc   = some<ExprNode*>(make_call("AssertionError", args));
         emit(raise);
     });
@@ -1899,7 +1928,7 @@ StmtRet ANF::generic_definition(StmtNode* n, int depth) {
     // f = deco(LY_1(defaults)), the decorators are applied from the bottom
     StringRef result = assign_temp_id(make_call(String(scope->name), call_args));
     for (int i = int(decorator_list.size()) - 1; i >= 0; i--) {
-        Call* call = new_object<Call>();
+        Call* call = located<Call>(new_object<Call>(), decorator_list[i].expr);
         call->func = ops[i];
         call->args.push_back(load(result));
         if (i == 0) {
@@ -2238,7 +2267,8 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
     int              k = 0;
     Array<Decorator> decorators;
     for (Decorator& deco: n->decorator_list) {
-        decorators.emplace_back(ops[k++], deco.comment);
+        // the decorator is called where it is written (tracebacks)
+        decorators.emplace_back(located(ops[k++], deco.expr), deco.comment);
     }
 
     Array<ExprNode*> defaults;
@@ -2295,7 +2325,8 @@ StmtRet ANF::classdef(ClassDef_t* n, int depth) {
     cls->store_as   = n->store_as;
 
     for (int i = 0; i < n->decorator_list.size(); i++) {
-        cls->decorator_list.emplace_back(ops[i], n->decorator_list[i].comment);
+        cls->decorator_list.emplace_back(located(ops[i], n->decorator_list[i].expr),
+                                         n->decorator_list[i].comment);
     }
 
     // bases are type level expressions, keep them as is

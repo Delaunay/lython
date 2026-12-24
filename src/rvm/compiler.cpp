@@ -915,6 +915,7 @@ std::string Compiler::qualify(std::string const& name) const {
 void Compiler::close_function(FuncState& state) {
     Proto* proto = state.proto;
     proto->lines.resize(proto->code.size(), -1);
+    proto->positions.resize(proto->code.size(), Position::no_position);
     if (proto->maxstack > MAX_REGISTERS) {
         fail("function '" + proto->name + "' needs too many registers (" + std::to_string(proto->maxstack) + ")");
     }
@@ -1005,6 +1006,7 @@ int Compiler::emit(Instruction i) {
     Proto* proto = fs->proto;
     proto->code.push_back(i);
     proto->lines.push_back(fs->line);
+    proto->positions.push_back(Position::pack(fs->line, fs->col, fs->end_line, fs->end_col));
     return int(proto->code.size()) - 1;
 }
 
@@ -1298,10 +1300,35 @@ void Compiler::store_target(ExprNode* target, int src) {
     }
 }
 
-void Compiler::compile_stmt(StmtNode* stmt) {
-    if (stmt->lineno > 0) {
-        fs->line = stmt->lineno;
+void Compiler::set_location(CommonAttributes const& node) {
+    if (node.lineno <= 0) {
+        return;
     }
+    fs->line     = node.lineno;
+    fs->col      = node.col_offset;
+    fs->end_line = node.end_lineno.has_value() ? node.end_lineno.value() : -1;
+    fs->end_col  = node.end_col_offset.has_value() ? node.end_col_offset.value() : -1;
+}
+
+Compiler::LocationScope::LocationScope(FuncState* fs, CommonAttributes const& node):
+    fs(fs), line(fs->line), col(fs->col), end_line(fs->end_line), end_col(fs->end_col) {
+    if (node.lineno > 0) {
+        fs->line     = node.lineno;
+        fs->col      = node.col_offset;
+        fs->end_line = node.end_lineno.has_value() ? node.end_lineno.value() : -1;
+        fs->end_col  = node.end_col_offset.has_value() ? node.end_col_offset.value() : -1;
+    }
+}
+
+Compiler::LocationScope::~LocationScope() {
+    fs->line     = line;
+    fs->col      = col;
+    fs->end_line = end_line;
+    fs->end_col  = end_col;
+}
+
+void Compiler::compile_stmt(StmtNode* stmt) {
+    set_location(*stmt);
     int save = fs->freereg;
 
     switch (stmt->kind) {
@@ -1916,6 +1943,7 @@ void Compiler::compile_try(Try* n) {
             }
             if (handler.lineno > 0) {
                 fs->line = handler.lineno;
+                fs->col  = -1;
             }
             fs->bound = before;
 
@@ -2024,6 +2052,7 @@ int Compiler::compile_star_handlers(Try* n, int orig) {
     for (ExceptHandler& handler: n->handlers) {
         if (handler.lineno > 0) {
             fs->line = handler.lineno;
+            fs->col  = -1;
         }
         fs->bound = before;
 
@@ -2285,7 +2314,8 @@ void Compiler::compile_function(FunctionDef* n) {
 
     // Decorators, applied bottom up
     for (auto it = n->decorator_list.rbegin(); it != n->decorator_list.rend(); ++it) {
-        int w = alloc_reg(2);
+        LocationScope location(fs, *it->expr);  // the line of the decorator
+        int           w = alloc_reg(2);
         compile_expr(it->expr, w);
         emit_ABC(OpCode::MOVE, w + 1, fn, 0);
         emit_ABC(OpCode::CALL, w, 1, 0);
@@ -2429,7 +2459,8 @@ void Compiler::compile_class(ClassDef* n) {
     emit_ABC(OpCode::BUILDCLASS, cls, 0, body);
 
     for (auto it = n->decorator_list.rbegin(); it != n->decorator_list.rend(); ++it) {
-        int w = alloc_reg(2);
+        LocationScope location(fs, *it->expr);  // the line of the decorator
+        int           w = alloc_reg(2);
         compile_expr(it->expr, w);
         emit_ABC(OpCode::MOVE, w + 1, cls, 0);
         emit_ABC(OpCode::CALL, w, 1, 0);
@@ -2576,9 +2607,7 @@ static OpCode compare_opcode(CmpOperator op) {
 // Compile `expr` into `target`. Multi instruction expressions only write
 // `target` with their last instruction so `target` can be one of the operands.
 void Compiler::compile_expr(ExprNode* expr, int target) {
-    if (expr->lineno > 0) {
-        fs->line = expr->lineno;
-    }
+    LocationScope location(fs, *expr);
     int save = fs->freereg;
 
     switch (expr->kind) {
@@ -2976,7 +3005,8 @@ bool Compiler::compile_intrinsic(Call* call, int target, bool discard) {
 }
 
 void Compiler::compile_call(Call* call, int target, bool discard) {
-    int save = fs->freereg;
+    LocationScope location(fs, *call);
+    int           save = fs->freereg;
 
     if (compile_intrinsic(call, target, discard)) {
         free_to(save);
