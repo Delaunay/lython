@@ -3317,6 +3317,10 @@ METHOD(code_filename) {
     Params p(vm, bound, args, "co_filename");
     return vm.str(code_self(vm, p)->source);
 }
+METHOD(code_firstlineno) {
+    Params p(vm, bound, args, "co_firstlineno");
+    return TValue::integer(code_self(vm, p)->firstlineno);
+}
 
 // exceptions
 METHOD(exception_init) {
@@ -8575,6 +8579,9 @@ void VM::init_builtins() {
     b.OSError         = exception("OSError", b.Exception);
     b.PermissionError = exception("PermissionError", b.OSError);
     b.BufferError     = exception("BufferError", b.Exception);
+    b.SyntaxError      = exception("SyntaxError", b.Exception);
+    b.IndentationError = exception("IndentationError", b.SyntaxError);
+    b.TabError         = exception("TabError", b.IndentationError);
     exception("TimeoutError", b.OSError);
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
@@ -8982,6 +8989,7 @@ void VM::init_builtins() {
     def_getter(b.code, "co_name", code_name);
     def_getter(b.code, "co_qualname", code_qualname);
     def_getter(b.code, "co_filename", code_filename);
+    def_getter(b.code, "co_firstlineno", code_firstlineno);
     auto def_readonly = [&](Class* cls, const char* name, NativeFn fn) {
         def_getter(cls, name, fn);
         std::string message = std::string(name) == "__name__"

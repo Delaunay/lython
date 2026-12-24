@@ -248,6 +248,64 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(duplicate("b'a': x, 'a': y") == "<no error>");
 }
 
+// compile() / exec() / eval(): an uncaught SyntaxError shows the file, line and caret of the
+// error like python
+TEST_CASE("RVM_exec_syntax_error") {
+    Execution exec = execute("def f():\n    exec('a = 1\\nb = (')\nf()\n");
+    REQUIRE(!exec.result.ok);
+    INFO(exec.result.error);
+    REQUIRE(exec.result.error.find("  File \"<string>\", line 2, in f\n"
+                                   "  File \"<string>\", line 2\n"
+                                   "    b = (\n"
+                                   "        ") != std::string::npos);
+    REQUIRE(exec.result.error.find("\nSyntaxError: ") != std::string::npos);
+
+    // a SyntaxError made by the program: its text and offsets
+    exec = execute("raise IndentationError('bad', ('m.py', 4, 3, '  x = 1\\n', 4, 6))\n");
+    REQUIRE(exec.result.error.find("  File \"m.py\", line 4\n    x = 1\n    ^^^\nIndentationError: bad\n") !=
+            std::string::npos);
+    exec = execute("raise SyntaxError('no location')\n");
+    REQUIRE(exec.result.error.find("\nSyntaxError: no location\n") != std::string::npos);
+}
+
+// compile_code: the entry point of the hosts (compile time VMs, macros) compiling a source
+TEST_CASE("RVM_compile_code") {
+    outlog().disable_all();
+    rvm::VM vm;
+
+    rvm::CompileOptions options;
+    options.filename = "<host>";
+    options.mode     = rvm::CompileMode::Eval;
+    rvm::SyntaxErrorInfo error;
+    rvm::Proto*          proto = rvm::compile_code(vm, "6 * 7", options, error);
+    REQUIRE(proto != nullptr);
+    vm.pins.push_back(rvm::TValue::object(proto));
+    rvm::TValue value = vm.call(rvm::TValue::object(vm.new_closure(proto, vm.new_dict())), {});
+    REQUIRE(value.is_int());
+    REQUIRE(value.as_int() == 42);
+    vm.pins.pop_back();
+
+    // the errors: kind, message and location
+    options.mode = rvm::CompileMode::Exec;
+    REQUIRE(rvm::compile_code(vm, "x = 1\nif x:\npass\n", options, error) == nullptr);
+    REQUIRE(error.kind == "IndentationError");
+    REQUIRE(error.filename == "<host>");
+    REQUIRE(error.lineno == 3);
+    REQUIRE(error.text == "pass\n");
+
+    error = rvm::SyntaxErrorInfo();
+    REQUIRE(rvm::compile_code(vm, "a = 1\nbreak\n", options, error) == nullptr);
+    REQUIRE(error.kind == "SyntaxError");
+    REQUIRE(error.msg == "'break' outside loop");
+    REQUIRE(error.lineno == 2);
+    REQUIRE(error.formatted == "SyntaxError: 'break' outside loop (line 2)");
+
+    options.mode = rvm::CompileMode::Eval;
+    error        = rvm::SyntaxErrorInfo();
+    REQUIRE(rvm::compile_code(vm, "y = 2", options, error) == nullptr);
+    REQUIRE(error.msg == "invalid syntax");
+}
+
 // An uncaught exception group shows its sub-exceptions in boxes, like python (which also
 // shows the traceback of each sub-exception)
 TEST_CASE("RVM_exception_group_traceback") {

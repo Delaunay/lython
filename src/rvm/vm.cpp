@@ -86,6 +86,7 @@ VM::VM(Capabilities caps): capabilities(caps) {
     modules  = new_dict();
     init_builtins();
     init_sys();
+    init_exec();
 
     if (char const* stress = std::getenv("LYTHON_GC_STRESS")) {
         set_gc_stress(std::strtoull(stress, nullptr, 10));
@@ -812,6 +813,12 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         if (cl->proto->is_class_body) {
             // the class statement passes the namespace PREPCLASS made (a dict or a dict subclass)
             frame->ns = args.npos == 1 && args[0].is<Dict>() ? args[0].as<Dict>() : new_dict();
+            return frame;
+        }
+        if (cl->proto->uses_ns) {
+            // exec / eval code: its namespace (the locals, a dict or a dict subclass), else
+            // its globals
+            frame->ns = args.npos == 1 && args[0].is<Dict>() ? args[0].as<Dict>() : cl->globals;
             return frame;
         }
         try {
@@ -2651,7 +2658,9 @@ void format_chain(VM& vm, TValue exc, std::unordered_set<GCObject*>& seen, std::
             out += entry + "\n";
         }
     }
-    out += vm.format_exception(exc) + "\n";
+    // a SyntaxError shows the line and the caret of the error, then its msg
+    std::string syntax = vm.format_syntax_error(exc);
+    out += syntax.empty() ? vm.format_exception(exc) + "\n" : syntax;
 }
 }  // namespace
 
@@ -2762,52 +2771,252 @@ bool VM::source_line(std::string const& file, int line, std::string& out) {
     return true;
 }
 
-Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error) {
+// the line `line` (1-based) of `text` with its newline (SyntaxError.text)
+static std::string text_line(std::string const& text, int line) {
+    std::size_t start = 0;
+    for (int i = 1; i < line; i++) {
+        start = text.find('\n', start);
+        if (start == std::string::npos) {
+            return "";
+        }
+        start += 1;
+    }
+    if (start > text.size()) {
+        return "";
+    }
+    std::size_t end = text.find('\n', start);
+    return text.substr(start, end == std::string::npos ? std::string::npos : end - start + 1);
+}
+
+// the size of a line without its newline
+static int line_size(std::string const& line) {
+    std::size_t n = line.size();
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+        n -= 1;
+    }
+    return int(n);
+}
+
+// the location of a parse error (python's SyntaxError attributes)
+static void parse_error_info(ParsingError const& perr, std::string const& code, SyntaxErrorInfo& error) {
+    error.kind = perr.error_kind.empty() ? "SyntaxError" : std::string(perr.error_kind.c_str());
+    if (error.kind != "IndentationError" && error.kind != "TabError") {
+        error.kind = "SyntaxError";
+    }
+    lython::String msg = ParsingErrorPrinter::message(perr);
+    error.msg  = std::string(msg.data(), msg.size());
+
+    // a newline / end of file token is on the line after the statement it ends (see
+    // ParsingErrorPrinter::print_tok): the error is after the last character of the statement
+    Token const& tok    = perr.received_token;
+    bool         at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+    int          line   = tok.line();
+    if (at_end && (tok.type() != tok_eof || tok.col() == 0) && line > 1) {
+        line -= 1;
+    }
+    error.lineno = line;
+    error.text   = text_line(code, line);
+    if (at_end || error.kind != "SyntaxError") {
+        error.offset = char_offset(error.text, line_size(error.text)) + 1;
+    } else {
+        error.offset = char_offset(error.text, std::max(0, int(tok.begin_col()))) + 1;
+    }
+    error.end_lineno = error.lineno;
+    error.end_offset = error.offset;
+}
+
+// replace the expression statements of the module body (outside of its functions and classes)
+// by __builtin_print_expr(value): compile(mode='single') shows their values
+static void print_expressions(lython::Module* mod, Array<StmtNode*>& body) {
+    for (StmtNode*& stmt: body) {
+        switch (stmt->kind) {
+        case NodeKind::Expr: {
+            Expr* expr = cast<Expr>(stmt);
+            if (expr->value == nullptr || expr->value->kind == NodeKind::Comment) {
+                break;
+            }
+            Name* fn = mod->new_object<Name>();
+            fn->id   = StringRef("__builtin_print_expr");
+            fn->ctx  = ExprContext::Load;
+            fn->lineno     = expr->value->lineno;
+            fn->col_offset = expr->value->col_offset;
+            Call* call = mod->new_object<Call>();
+            call->func = fn;
+            call->args.push_back(expr->value);
+            call->lineno         = expr->value->lineno;
+            call->col_offset     = expr->value->col_offset;
+            call->end_lineno     = expr->value->end_lineno;
+            call->end_col_offset = expr->value->end_col_offset;
+            expr->value = call;
+            break;
+        }
+        case NodeKind::If:
+            print_expressions(mod, cast<If>(stmt)->body);
+            for (Array<StmtNode*>& branch: cast<If>(stmt)->bodies) {
+                print_expressions(mod, branch);
+            }
+            print_expressions(mod, cast<If>(stmt)->orelse);
+            break;
+        case NodeKind::For:
+            print_expressions(mod, cast<For>(stmt)->body);
+            print_expressions(mod, cast<For>(stmt)->orelse);
+            break;
+        case NodeKind::While:
+            print_expressions(mod, cast<While>(stmt)->body);
+            print_expressions(mod, cast<While>(stmt)->orelse);
+            break;
+        case NodeKind::With: print_expressions(mod, cast<With>(stmt)->body); break;
+        case NodeKind::Try: {
+            Try* n = cast<Try>(stmt);
+            print_expressions(mod, n->body);
+            for (ExceptHandler& handler: n->handlers) {
+                print_expressions(mod, handler.body);
+            }
+            print_expressions(mod, n->orelse);
+            print_expressions(mod, n->finalbody);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase& branch: cast<Match>(stmt)->cases) {
+                print_expressions(mod, branch.body);
+            }
+            break;
+        case NodeKind::Inline: print_expressions(mod, cast<Inline>(stmt)->body); break;
+        default: break;
+        }
+    }
+}
+
+Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error) {
+    std::string const& filename = options.filename;
+    error.filename              = filename;
+
     // the source lines of the tracebacks
-    if (!filename.empty() && !(filename.front() == '<' && filename.back() == '>')) {
+    if (options.register_source && !filename.empty() && !(filename.front() == '<' && filename.back() == '>')) {
         vm.sources[filename] = code;
     }
     StringBuffer reader(lython::String(code.c_str()), lython::String(filename.c_str()));
     Lexer        lex(reader);
     Parser       parser(lex);
 
-    lython::Module* mod = parser.parse_module();
+    std::unique_ptr<lython::Module> mod(parser.parse_module());
     if (parser.has_errors()) {
         StringStream ss;
         parser.show_diagnostics(ss);
-        error = std::string("SyntaxError: ") + ss.str().c_str();
-        delete mod;
+        error.formatted = std::string("SyntaxError: ") + ss.str().c_str();
+        parse_error_info(parser.get_errors()[0], code, error);
         return nullptr;
+    }
+
+    // a source error found after parsing: at the line of `node`
+    auto invalid = [&](std::string const& msg, CommonAttributes const* node) {
+        error.kind = "SyntaxError";
+        error.msg  = msg;
+        if (node != nullptr && node->lineno > 0) {
+            error.lineno     = node->lineno;
+            error.text       = text_line(code, node->lineno);
+            error.offset     = char_offset(error.text, node->col_offset) + 1;
+            error.end_lineno = error.lineno;
+            error.end_offset = error.offset;
+        }
+        error.formatted = "SyntaxError: " + msg;
+        return nullptr;
+    };
+
+    // eval: a single expression, the module returns its value
+    if (options.mode == CompileMode::Eval) {
+        StmtNode* expr = nullptr;
+        for (StmtNode* stmt: mod->body) {
+            Expr* e = cast<Expr>(stmt);
+            if (e != nullptr && e->value != nullptr && e->value->kind == NodeKind::Comment) {
+                continue;
+            }
+            if (expr != nullptr || e == nullptr || e->value == nullptr) {
+                return invalid("invalid syntax", stmt);
+            }
+            expr = stmt;
+        }
+        if (expr == nullptr) {
+            error.lineno = 1;
+            error.offset = 1;
+            return invalid("invalid syntax", nullptr);
+        }
+        Return* ret     = mod->new_object<Return>();
+        ret->value      = cast<Expr>(expr)->value;
+        ret->lineno     = expr->lineno;
+        ret->col_offset = expr->col_offset;
+        mod->body.clear();
+        mod->body.push_back(ret);
+    } else if (options.mode == CompileMode::Single) {
+        // a single statement (simple statements on one line, or a compound statement)
+        StmtNode* first = nullptr;
+        for (StmtNode* stmt: mod->body) {
+            Expr* e = cast<Expr>(stmt);
+            if (e != nullptr && e->value != nullptr && e->value->kind == NodeKind::Comment) {
+                continue;
+            }
+            if (first != nullptr) {
+                return invalid("multiple statements found while compiling a single statement", first);
+            }
+            first = stmt;
+        }
+        print_expressions(mod.get(), mod->body);
     }
 
     // too deeply nested for the lowering or the compiler (python fails in its compiler too)
     auto too_deep = [&]() {
-        error = "RecursionError: maximum recursion depth exceeded during compilation";
+        error.kind      = "RecursionError";
+        error.msg       = "maximum recursion depth exceeded during compilation";
+        error.formatted = "RecursionError: " + error.msg;
     };
 
-    ANormalForm     anf;
-    lython::Module* lowered = nullptr;
+    ANormalForm                     anf;
+    std::unique_ptr<lython::Module> lowered;
     try {
-        lowered = cast<lython::Module>(anf.module(mod, 0));
+        lowered.reset(cast<lython::Module>(anf.module(mod.get(), 0)));
     } catch (RecursionDepthError const&) {
         too_deep();
-        delete mod;
         return nullptr;
     }
 
     Compiler compiler(vm, filename);
-    compiler.temp_prefix = anf.temp_prefix.c_str();
-    Proto* proto         = compiler.compile_module(lowered);
+    compiler.temp_prefix     = anf.temp_prefix.c_str();
+    compiler.mode            = options.mode;
+    compiler.namespace_scope = options.namespace_scope;
+    Proto* proto             = compiler.compile_module(lowered.get());
     if (proto == nullptr) {
         if (compiler.too_deep) {
             too_deep();
         } else {
-            error = "SyntaxError: " + compiler.error;
+            error.kind      = "SyntaxError";
+            error.msg       = compiler.error_message;
+            error.formatted = "SyntaxError: " + compiler.error;
+            if (compiler.error_line > 0) {
+                // python reads the text of the errors found by its compiler from the file (none
+                // for `<string>`): the offset is the start of the statement
+                std::string line = text_line(code, compiler.error_line);
+                error.lineno     = compiler.error_line;
+                error.offset     = 1;
+                std::size_t lead = line.find_first_not_of(" \t\f");
+                if (lead != std::string::npos) {
+                    error.offset = char_offset(line, int(lead)) + 1;
+                }
+                error.end_lineno = error.lineno;
+                error.end_offset = error.offset;
+            }
         }
     }
+    return proto;
+}
 
-    delete lowered;
-    delete mod;
+Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error) {
+    CompileOptions options;
+    options.filename = filename;
+    SyntaxErrorInfo info;
+    Proto*          proto = compile_code(vm, code, options, info);
+    if (proto == nullptr) {
+        error = info.formatted;
+    }
     return proto;
 }
 
@@ -3107,10 +3316,13 @@ TValue VM::import(std::string const& requested, Dict* globals) {
     }
 
     if (found) {
-        std::string error;
-        Proto*      proto = compile_source(*this, source.code, source.file, error);
+        // the SyntaxError of the module source, like python
+        CompileOptions options;
+        options.filename = source.file;
+        SyntaxErrorInfo error;
+        Proto*          proto = compile_code(*this, source.code, options, error);
         if (proto == nullptr) {
-            raise(b.ImportError, "cannot compile module '" + name + "': " + error);
+            raise_syntax_error(error);
         }
         protos.push_back(proto);
 

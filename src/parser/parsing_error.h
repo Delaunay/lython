@@ -46,6 +46,9 @@ class ParsingErrorPrinter: public BaseErrorPrinter {
     void print_ast(ParsingError const& error, Node* node, CommonAttributes* srcloc);
     void print_tok(ParsingError const& error, CommonAttributes* srcloc);
 
+    // the message of the error (without its kind)
+    static String message(ParsingError const& error);
+
     bool with_compiler_code_loc = false;
 };
 

@@ -187,12 +187,17 @@ void ParsingErrorPrinter::print(ParsingError const& error) {
         print_tok(error, srcloc);
     }
 
-    errorline() << error.error_kind << ": ";
+    errorline() << error.error_kind << ": " << message(error);
+    end();
+}
+
+String ParsingErrorPrinter::message(ParsingError const& error) {
     if (error.expected_tokens.size() > 0 && error.received_token.type() == tok_incorrect &&
         !error.received_token.identifier().empty()) {
         // the lexer explains what is wrong (invalid character, unterminated string)
-        out << error.received_token.identifier();
-    } else if (error.expected_tokens.size() > 0) {
+        return error.received_token.identifier();
+    }
+    if (error.expected_tokens.size() > 0) {
         Array<String> toks;
         std::transform(std::begin(error.expected_tokens),
                        std::end(error.expected_tokens),
@@ -200,13 +205,9 @@ void ParsingErrorPrinter::print(ParsingError const& error) {
                        [](int tok) -> String { return to_human_name(tok); });
 
         String expected = join("|", toks);
-
-        out << "Expected: " << expected << " token but got " << to_human_name(error.received_token.type());
-    } else {
-        out << error.message;
+        return String("Expected: ") + expected + " token but got " + to_human_name(error.received_token.type());
     }
-
-    end();
+    return error.message;
 }
 
 String shortprint(Node const* node) {

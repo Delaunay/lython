@@ -944,21 +944,25 @@ Proto* Compiler::compile_module(lython::Module* mod) {
         FuncState state;
         Proto*    proto   = open_function(state, ScopeKind::Module, "<module>", scope);
         proto->is_module = true;
+        proto->uses_ns   = namespace_scope;
         allocate_variables(scope, {});
 
-        // __doc__ is None (set by new_module) unless the module has a docstring
-        Optional<std::string> doc = module_docstring(mod);
+        OpCode set = namespace_scope ? OpCode::SETNAME : OpCode::SETGLOBAL;
+
+        // __doc__ is None (set by new_module) unless the module has a docstring (not the
+        // string of an eval or interactive code)
+        Optional<std::string> doc = mode == CompileMode::Exec ? module_docstring(mod) : Optional<std::string>();
         if (doc.has_value()) {
             int reg = alloc_reg();
             emit_ABx(OpCode::LOADK, reg, constant_str(doc.value()));
-            emit_ABx(OpCode::SETGLOBAL, reg, constant_str("__doc__"));
+            emit_ABx(set, reg, constant_str("__doc__"));
             free_to(reg);
         }
 
         if (has_annotations(mod->body)) {
             int reg = alloc_reg();
             emit_ABC(OpCode::NEWDICT, reg, reg, 0);
-            emit_ABx(OpCode::SETGLOBAL, reg, constant_str("__annotations__"));
+            emit_ABx(set, reg, constant_str("__annotations__"));
             free_to(reg);
         }
 
@@ -968,7 +972,9 @@ Proto* Compiler::compile_module(lython::Module* mod) {
         close_function(state);
         return proto;
     } catch (CompileError& err) {
-        error = err.message;
+        error         = err.message;
+        error_message = err.message;
+        error_line    = err.line;
         if (err.line > 0) {
             error += " (line " + std::to_string(err.line) + ")";
         }
@@ -1292,7 +1298,7 @@ Compiler::Var Compiler::resolve(std::string const& id) {
     }
 
     switch (fs->kind) {
-    case ScopeKind::Module: var.kind = VarKind::Global; return var;
+    case ScopeKind::Module: var.kind = namespace_scope ? VarKind::Name : VarKind::Global; return var;
 
     case ScopeKind::Class:
         if (fs->assigned.count(name) && !class_comp) {
@@ -1543,7 +1549,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
             }
             int dict = alloc_reg();
             int key  = alloc_reg();
-            OpCode get = fs->kind == ScopeKind::Class ? OpCode::GETNAME : OpCode::GETGLOBAL;
+            OpCode get = fs->kind == ScopeKind::Class || namespace_scope ? OpCode::GETNAME : OpCode::GETGLOBAL;
             emit_ABx(get, dict, constant_str("__annotations__"));
             emit_ABx(OpCode::LOADK, key, constant_str(name_id(name->id)));
             emit_ABC(OpCode::SETITEM, dict, key, ann);
@@ -1554,7 +1560,10 @@ void Compiler::compile_stmt(StmtNode* stmt) {
 
     case NodeKind::Expr: {
         ExprNode* value = cast<Expr>(stmt)->value;
-        if (value == nullptr || value->kind == NodeKind::Comment || value->kind == NodeKind::Constant) {
+        if (value == nullptr || value->kind == NodeKind::Comment) {
+            break;
+        }
+        if (value->kind == NodeKind::Constant) {
             break;
         }
         if (Call* call = cast<Call>(value)) {
@@ -1992,7 +2001,9 @@ void Compiler::compile_jump_out(bool is_break) {
 }
 
 void Compiler::compile_return(StmtNode* n, ExprNode* value) {
-    if (fs->kind != ScopeKind::Function) {
+    // eval code: the module returns the value of its expression (see compile_code)
+    bool eval = mode == CompileMode::Eval && fs->kind == ScopeKind::Module;
+    if (fs->kind != ScopeKind::Function && !eval) {
         fail("'return' outside function");
     }
     if (fs->async_gen && value != nullptr) {
@@ -2525,6 +2536,7 @@ void Compiler::compile_function(FunctionDef* n) {
     if (n->lineno > 0) {
         state.line = n->lineno;
     }
+    proto->firstlineno = state.line > 0 ? state.line : 1;
 
     proto->nposonly = int(n->args.posonlyargs.size());
     proto->nargs    = int(n->args.posonlyargs.size() + n->args.args.size());
@@ -2662,6 +2674,7 @@ void Compiler::compile_class(ClassDef* n) {
     if (n->lineno > 0) {
         state.line = n->lineno;
     }
+    proto->firstlineno = state.line > 0 ? state.line : 1;
     allocate_variables(scope, {});
     // the functions of the body using super() or __class__ share a cell, set to the class
     // once it is built

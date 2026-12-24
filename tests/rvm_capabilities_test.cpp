@@ -77,6 +77,20 @@ TEST_CASE("RVM_capabilities_pure_code") {
     REQUIRE(r.out == "3628800 6\n45\n[1, 3, 6]\n[('a', 2)]\nP(x=1, y=2)\nC.A\n12586269025\n[1, 4] 1 [[1]]\nabc\n");
 }
 
+// compile / exec / eval are pure computation: no capability needed (compile time VMs)
+TEST_CASE("RVM_capabilities_exec") {
+    outlog().disable_all();
+    Run r = run(Capabilities::comptime(),
+                "ns = {}\n"
+                "exec('def square(x):\\n    return x * x', ns)\n"
+                "code = compile('square(7) + 1', '<gen>', 'eval')\n"
+                "print(eval(code, ns), ns['square'].__module__)\n"
+                "exec(compile('40 + 2', '<gen>', 'single'))\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == "50 None\n42\n");
+}
+
 TEST_CASE("RVM_capabilities_output") {
     outlog().disable_all();
     // without Output, print() and sys.stderr write to the buffers of the VM
@@ -220,6 +234,16 @@ TEST_CASE("RVM_memory_loader") {
     REQUIRE(r.out == "8 mod42 mod42 portion\n"
                      "/lib/helper.py ['/lib/pkg'] ['/lib/ns'] pkg\n"
                      "No module named 'missing'\n");
+
+    // a module that does not compile: its SyntaxError (python's)
+    fs->add("/lib/broken.py", "x = 1\ndef f(:\n    pass\n");
+    r = run(vm,
+            "try:\n"
+            "    import broken\n"
+            "except SyntaxError as e:\n"
+            "    print(type(e).__name__, e.filename, e.lineno)\n");
+    INFO(r.result.error);
+    REQUIRE(r.out.find("SyntaxError /lib/broken.py 2\n") != std::string::npos);
 
     // the tracebacks show the lines of the memory files
     r = run(vm, "import helper\nhelper.fail()\n");

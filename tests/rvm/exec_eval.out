@@ -1,0 +1,69 @@
+11
+20
+[0, 1, 4, 9]
+42
+{'a': 1, 'b': 2}
+9
+10
+13
+[3, 6]
+global y
+local y
+3
+30
+None
+True ['Point', '__name__', 'bump', 'counter']
+1 6 6
+generated generated Point
+Point(1, 2)
+True
+None builtins
+['a', 'b', 'get_base', 'items'] 101 100 [101, 102, 103]
+in globals False
+NameError: name 'hidden' is not defined
+['k'] True
+ABC
+42
+{'v': 42}
+2 False
+code <module> <expr> 1
+3 3
+True True
+file.py
+None
+2
+'shown'
+printed
+shown
+hook: [1, 2]
+hook: None
+'back'
+SyntaxError <test> 1
+IndentationError <test> 3
+IndentationError <test> 2
+SyntaxError "'return' outside function" <test> 2 'return' outside function (<test>, line 2)
+SyntaxError 'invalid syntax' 1
+SyntaxError 'multiple statements found while compiling a single statement' 1
+SyntaxError source code string cannot contain null bytes None None
+True True True
+exec: SyntaxError <string> 1
+eval: SyntaxError <string> 1
+bad thing (mod.py, line 3) bad thing /some/dir/mod.py 3 5 'text\n' 3 6
+only msg None None
+m (f.py)
+m (line 7)
+('a', 'b', 'c')
+IndentationError custom (<x>, line 1)
+TypeError exec() arg 1 must be a string, bytes or code object
+TypeError eval() arg 1 must be a string, bytes or code object
+TypeError exec() globals must be a dict, not list
+TypeError locals must be a mapping or None, not int
+ValueError compile() mode must be 'exec', 'eval' or 'single'
+TypeError compile() arg 1 must be a string, bytes or AST object
+KeyError 'k'
+NameError name 'undefined_name' is not defined
+5
+Point3(x=1, y=2, z=3) 6 (1, 2, 3) True record_Point3
+TypeError __new__() missing 1 required positional argument: 'z'
+1 7 8 __init__ __create_fn__.<locals>.__init__ dc
+2 3 5

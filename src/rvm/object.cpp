@@ -1096,7 +1096,11 @@ std::string VM::repr(TValue v) {
         }
         return out + "}";
     }
-    case ObjType::Proto: return "<code object " + v.as<Proto>()->name + ">";
+    case ObjType::Proto: {
+        Proto* code = v.as<Proto>();
+        return "<code object " + code->name + " at " + address(v.o) + ", file \"" + code->source + "\", line " +
+               std::to_string(code->firstlineno) + ">";
+    }
     case ObjType::Closure: return "<function " + function_qualname(v.as<Closure>()) + " at " + address(v.o) + ">";
     case ObjType::UpVal: return "<cell>";
     case ObjType::Native: {
@@ -3141,6 +3145,14 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
                 out = fn->type_params.is_undef() ? TValue::object(new_tuple({})) : fn->type_params;
                 return true;
             }
+            if (name->data == "__globals__") {
+                out = fn->globals != nullptr ? TValue::object(fn->globals) : TValue::object(new_dict());
+                return true;
+            }
+            if (name->data == "__code__") {
+                out = TValue::object(fn->proto);
+                return true;
+            }
             if (name->data == "__annotations__") {
                 if (fn->annotations == nullptr) {
                     fn->annotations = new_dict();
@@ -3547,6 +3559,22 @@ bool VM::set_function_attr(Closure* fn, String* name, TValue value, bool del) {
     }
     if (n == "__module__") {
         fn->module = del ? TValue::none() : value;
+        return true;
+    }
+    if (n == "__globals__") {
+        raise(b.AttributeError, "readonly attribute");
+    }
+    if (n == "__code__") {
+        if (del || !value.is<Proto>()) {
+            raise(b.TypeError, "__code__ must be set to a code object");
+        }
+        Proto* code = value.as<Proto>();
+        if (code->upvals.size() != fn->proto->upvals.size()) {
+            raise(b.ValueError, function_qualname(fn) + "() requires a code object with " +
+                                    std::to_string(fn->proto->upvals.size()) + " free vars, not " +
+                                    std::to_string(code->upvals.size()));
+        }
+        fn->proto = code;
         return true;
     }
     if (name == names.__dict__) {

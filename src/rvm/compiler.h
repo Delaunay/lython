@@ -55,6 +55,46 @@ struct CompileError {
     int         line = -1;
 };
 
+// what the source is (python's compile() modes)
+enum class CompileMode
+{
+    Exec,    // a module: statements
+    Eval,    // a single expression, the code returns its value
+    Single,  // an interactive statement: the values of the expression statements are shown
+             // (sys.displayhook)
+};
+
+struct CompileOptions {
+    // the file name of the code (co_filename, tracebacks, SyntaxError.filename)
+    std::string filename = "<string>";
+    CompileMode mode     = CompileMode::Exec;
+    // the module level variables are names of the frame namespace (GETNAME / SETNAME, python's
+    // LOAD_NAME): the code of exec() / eval() runs with locals distinct from its globals.
+    // The module prototype then takes its namespace as argument (Proto::uses_ns)
+    bool namespace_scope = false;
+    // record the source for the lines of the tracebacks (VM::sources), unless the file name
+    // is a `<...>` pseudo file
+    bool register_source = true;
+};
+
+// why the source could not be compiled
+struct SyntaxErrorInfo {
+    // the exception: SyntaxError, IndentationError, TabError, or RecursionError (the code is
+    // nested too deeply)
+    std::string kind = "SyntaxError";
+    std::string msg;
+    std::string filename;
+    // 1-based like python, -1 when unknown
+    int         lineno     = -1;
+    int         offset     = -1;
+    int         end_lineno = -1;
+    int         end_offset = -1;
+    // the source line (without its newline), empty when unknown
+    std::string text;
+    // the diagnostic printed by `lython rvm` (compile_source's error)
+    std::string formatted;
+};
+
 struct Compiler {
     Compiler(VM& vm, std::string source);
     ~Compiler();
@@ -65,7 +105,14 @@ struct Compiler {
     // prefix of the temporaries of the lowered module (see ANormalForm::temp_prefix)
     std::string temp_prefix = "LY_";
 
+    // see CompileOptions
+    CompileMode mode            = CompileMode::Exec;
+    bool        namespace_scope = false;
+
     std::string error;
+    // the error without its line, and its line (-1 when unknown)
+    std::string error_message;
+    int         error_line = -1;
     // the error is a RecursionDepthError: the module is nested too deeply
     bool too_deep = false;
 
@@ -294,7 +341,18 @@ struct Compiler {
     [[noreturn]] void fail(std::string const& message);
 };
 
-// parse, lower and compile, returns nullptr on error (see error)
+// Compile python source into a module prototype: parse, lower (A-Normal Form) and compile.
+// Returns nullptr when the source is invalid (`error`). No semantic analysis is done, the names
+// are resolved at run time: the entry point of compile() / exec() / eval(), the importer and
+// the hosts (compile time VMs). The prototype is not rooted: run or pin it before the next
+// allocation.
+//
+// The module prototype is run by calling a closure of it made with the globals
+// (VM::new_closure), with the namespace dict as only argument when options.namespace_scope.
+Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error);
+
+// parse, lower and compile a module, returns nullptr on error (see error: the formatted
+// diagnostic)
 Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error);
 
 }  // namespace rvm

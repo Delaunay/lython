@@ -149,6 +149,7 @@ SET(ADD_SOURCE
     rvm/builtins.cpp
     rvm/exception_group.cpp
     rvm/sys.cpp
+    rvm/exec.cpp
     rvm/compiler.cpp
     rvm/uvloop.cpp
     rvm/asyncio.cpp

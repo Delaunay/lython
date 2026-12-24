@@ -286,13 +286,21 @@ Register VM (src/rvm)
       `lython rvm` / repl always grant everything (no command line option to restrict them);
       a gated native module is an ImportError, the rest a PermissionError (python has no such
       sandbox errors)
-* [ ] Builtins: there is no exec / eval / compile (namedtuple and dataclasses can not generate
-      their methods from source like python)
+* [ ] compile / exec / eval (rvm/exec.cpp): the locals of exec / eval must be a dict or a dict
+      subclass (python: any mapping); the `__builtins__` of the globals is not used (the builtins
+      are the VM's: `exec(code, {'__builtins__': {}})` does not restrict them); compile() ignores
+      its flags (no ast output, no __future__ / PyCF_* flags), dont_inherit and optimize; exec's
+      closure= is not supported; the code objects only have co_name, co_qualname, co_filename and
+      co_firstlineno (no co_varnames, co_code, replace(), ...) and can not be compared by value;
+      the messages and offsets of the SyntaxErrors come from the lython parser ("Expected an
+      expression" for python's "'(' was never closed"), the errors found after parsing (by the
+      compiler) have no text and the offset of the statement; `lython rvm` / the repl do not use
+      the python format of an uncaught SyntaxError for the main script yet
 * [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,
-      sys.displayhook / excepthook, sys.float_info / int_info; sys.stdout / sys.stderr only have
-      write, flush, fileno, isatty, writable, readable (no buffer, no reconfigure); the site builtins
-      `help()` / `copyright` / `credits` / `license` are missing (exit / quit do not close sys.stdin,
-      there is none)
+      sys.excepthook, sys.float_info / int_info (the repl shows its values without
+      sys.displayhook); sys.stdout / sys.stderr only have write, flush, fileno, isatty, writable,
+      readable (no buffer, no reconfigure); the site builtins `help()` / `copyright` / `credits` /
+      `license` are missing (exit / quit do not close sys.stdin, there is none)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)

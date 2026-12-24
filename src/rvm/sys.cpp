@@ -584,15 +584,13 @@ TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
     if (!vm.read_source(path, code)) {
         vm.raise_import(vm.b.ModuleNotFoundError, "No module named '" + mod->name + "'", mod->name);
     }
-    std::string error;
-    Proto*      proto = compile_source(vm, code, path, error);
+    // the SyntaxError of the source (a RecursionError when it is nested too deeply)
+    CompileOptions options;
+    options.filename = path;
+    SyntaxErrorInfo error;
+    Proto*          proto = compile_code(vm, code, options, error);
     if (proto == nullptr) {
-        // a module nested too deeply: python raises the RecursionError of its compiler
-        std::string const too_deep = "RecursionError: ";
-        if (error.rfind(too_deep, 0) == 0) {
-            vm.raise(vm.b.RecursionError, error.substr(too_deep.size()));
-        }
-        vm.raise(vm.b.ImportError, "cannot compile module '" + mod->name + "': " + error);
+        vm.raise_syntax_error(error);
     }
     vm.protos.push_back(proto);
     Closure* cl = vm.new_closure(proto, mod->globals);

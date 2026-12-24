@@ -339,6 +339,11 @@ struct Proto: public GCObject {
     uint8_t gen_kind   = 0;
     bool is_class_body = false;
     bool is_module     = false;
+    // a module whose variables are names of the frame namespace, passed as argument (the code
+    // of exec / eval, see CompileOptions::namespace_scope)
+    bool uses_ns       = false;
+    // the line of the def / class statement, 1 for a module (co_firstlineno)
+    int  firstlineno   = 1;
     int  doc           = -1;  // index of the docstring in k, -1 if there is none (__doc__ is None)
 
     // debug information: name of each register holding a named variable

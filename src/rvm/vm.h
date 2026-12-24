@@ -39,6 +39,8 @@
 namespace lython {
 namespace rvm {
 
+struct SyntaxErrorInfo;  // compiler.h
+
 struct RunResult {
     bool        ok = true;
     std::string error;  // formatted traceback if the program raised
@@ -237,7 +239,10 @@ struct Names {
     X(ExceptionGroup)       \
     X(OSError)              \
     X(PermissionError)      \
-    X(BufferError)
+    X(BufferError)          \
+    X(SyntaxError)          \
+    X(IndentationError)     \
+    X(TabError)
 
 struct Builtins {
 #define X(name) Class* name = nullptr;
@@ -567,6 +572,13 @@ struct VM {
     TValue   sys_stderr      = TValue::none();
     bool     sys_ready       = false;  // sys.path and sys.argv were filled from path / argv
     void     init_sys();
+    // compile / exec / eval, SyntaxError, sys.displayhook (exec.cpp)
+    void     init_exec();
+    // what python prints for an uncaught SyntaxError: the file, line and caret of the error,
+    // then `SyntaxError: msg`; empty for the other exceptions
+    std::string format_syntax_error(TValue exc);
+    // raise the SyntaxError (IndentationError, ...) of a source that does not compile
+    [[noreturn]] void raise_syntax_error(SyntaxErrorInfo const& error);
     // fills sys.path and sys.argv from `path` and `argv` (once, before the first module runs)
     void     prepare_sys();
     // the current value of sys.<name> (undef when it was deleted)
