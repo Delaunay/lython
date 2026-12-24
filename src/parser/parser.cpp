@@ -107,6 +107,7 @@ void Parser::expect_block(String const&       what,
     }
 
     if (token().type() == tok_indent) {
+        _block_indent = token().col();
         next_token();
         return;
     }
@@ -396,6 +397,9 @@ bool Parser::parse_inline_body(Node* parent, Array<StmtNode*>& out, Token& last,
 
 Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
     TRACE_START();
+    // the column of the statements of this block (set by expect_block)
+    int indent    = depth > 0 ? _block_indent : -1;
+    _block_indent = -1;
 
     while (!in(token().type(), tok_desindent, tok_eof) || _unexpected_indents > 0) {
         // the desindent closing an unexpected indent keeps the statements in this block
@@ -438,6 +442,22 @@ Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
     }
 
     auto last = token();
+
+    // the comments read before the end of a block are pending (they attach to the next
+    // statement, in the enclosing block); the ones indented like the block stay in it:
+    //
+    //      def f():
+    //          x = 1
+    //          # end of f      <- in the body of f
+    //      # before g          <- before g, in the enclosing block
+    //      def g(): ...
+    if (last.type() == tok_desindent && depth > 0) {
+        while (indent >= 0 && !_pending_comments.empty() &&
+               _pending_comments.front()->col_offset >= indent) {
+            out.push_back(_pending_comments.front());
+            _pending_comments.erase(_pending_comments.begin());
+        }
+    }
 
     if (last.type() == tok_eof && depth == 0) {
         // reached eof, insert all the comments here
@@ -3121,8 +3141,19 @@ StmtNode* Parser::parse_yield_stmt(Node* parent, int depth) {
 }
 
 StmtNode* Parser::parse_comment_stmt(Node* parent, int depth) {
-    Expr*     comment_stmt = parent->new_object<Expr>();
-    ExprNode* comment      = parse_comment(comment_stmt, depth);
+    Expr* comment_stmt = parent->new_object<Expr>();
+
+    // the column of the `#` (the text of the token starts after it)
+    Token tok = token();
+    start_code_loc(comment_stmt, tok);
+    end_code_loc(comment_stmt, tok);
+    comment_stmt->col_offset = std::max(0, tok.begin_col() - 1);
+
+    ExprNode* comment = parse_comment(comment_stmt, depth);
+    comment->lineno         = comment_stmt->lineno;
+    comment->col_offset     = comment_stmt->col_offset;
+    comment->end_lineno     = comment_stmt->end_lineno;
+    comment->end_col_offset = comment_stmt->end_col_offset;
 
     comment_stmt->value = comment;
 

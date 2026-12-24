@@ -121,8 +121,10 @@ class Stmts:
 class Box[T]:
     def __init__(self, item: T):
         self.item = item
+
     def get(self) -> T:
         return self.item
+
     def other[U](self, u: U) -> U:
         return u
 # <<

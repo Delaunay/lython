@@ -100,7 +100,8 @@ TEST_CASE("Parser") {
     IMPORT_TEST(TEST_PARSING);
 }
 
-bool reparse(String const& code, String& printed);
+bool   reparse(String const& code, String& printed);
+String drop_blank_lines(String const& code);
 
 bool parse_fails(String const& code) {
     String printed;
@@ -873,6 +874,48 @@ TEST_CASE("Parser_TypeParams") {
     fails("def f[1]():\n    pass\n");
 }
 
+// a comment line at the end of a block stays in the block when it is indented like it,
+// otherwise it is printed before the next statement, at its indentation
+TEST_CASE("Parser_Comment_End_Of_Block") {
+    auto check = [](String const& code, String const& expected) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(drop_blank_lines(printed) == drop_blank_lines(expected));
+
+        // printing is stable
+        String reprinted;
+        REQUIRE(reparse(printed, reprinted));
+        CHECK(reprinted == printed);
+    };
+
+    String methods = "class C:\n"
+                     "    def a(self):\n"
+                     "        x = 1\n"
+                     "    # before b\n"
+                     "    def b(self):\n"
+                     "        pass\n";
+
+    // between two methods, at the indentation of the methods
+    check("class C:\n    def a(self):\n        x = 1\n\n    # before b\n\n    def b(self):\n        pass\n",
+          methods);
+    // at the indentation of the class: printed at the indentation of the next method
+    check("class C:\n    def a(self):\n        x = 1\n\n# before b\n\n    def b(self):\n        pass\n",
+          methods);
+    // at the indentation of the body of the method: stays in it
+    check("class C:\n    def a(self):\n        x = 1\n\n        # end of a\n\n    def b(self):\n        pass\n",
+          "class C:\n    def a(self):\n        x = 1\n        # end of a\n    def b(self):\n        pass\n");
+    // both
+    check("class C:\n    def a(self):\n        x = 1\n        # end of a\n    # before b\n    def b(self):\n        pass\n",
+          "class C:\n    def a(self):\n        x = 1\n        # end of a\n    # before b\n    def b(self):\n        pass\n");
+    // closing two blocks at once
+    check("def f():\n    if a:\n        x = 1\n        # end of if\n    # end of f\n# before g\ndef g():\n    pass\n",
+          "def f():\n    if a:\n        x = 1\n        # end of if\n    # end of f\n# before g\ndef g():\n    pass\n");
+    // before an else
+    check("if a:\n    x = 1\n    # end of if\nelse:\n    y = 2\n",
+          "if a:\n    x = 1\n    # end of if\nelse:\n    y = 2\n");
+}
+
 // the `/` and `*` separators of the positional only and keyword only arguments
 TEST_CASE("Parser_Print_Argument_Separators") {
     auto same = [](String const& code) {
@@ -1173,12 +1216,27 @@ String insert_comment(String const& code) {
     int          i = 1;
     StringStream ss;
 
+    // a comment on a blank line is indented like the next statement (the printer writes it
+    // before that statement, at its indentation)
+    auto next_indent = [&](std::size_t k) -> String {
+        for (; k < lines.size(); k++) {
+            if (!lines[k].empty()) {
+                std::size_t n = lines[k].find_first_not_of(' ');
+                return String(n == String::npos ? 0 : n, ' ');
+            }
+        }
+        return String();
+    };
+
     ss << "# c0 another tok\n";
-    for (auto& line: lines) {
+    for (std::size_t k = 0; k < lines.size(); k++) {
+        auto& line = lines[k];
         ss << line;
 
         if (line.size() > 0) {
             ss << "  ";
+        } else {
+            ss << next_indent(k + 1);
         }
 
         ss << "# c" << i << " another tok\n";
@@ -1195,17 +1253,6 @@ struct FormatException {
     bool   operator==(FormatException const& v) const { return name == v.name && i == v.i; }
 };
 
-String classdef_format = "# c0 another tok\n"
-                         "class Name:  # c1 another tok\n"
-                         "    x: i32 = 0  # c2 another tok\n"
-                         "    y: i32 = 1  # c3 another tok\n"
-                         "    z = 1.2  # c4 another tok\n"
-                         "\n"
-                         "    # c5 another tok\n"
-                         "\n"
-                         "    def __init__(self):  # c6 another tok\n"
-                         "        self.x = 2  # c7 another tok\n";
-
 // `;` separated statements are a list of statements in their block, printed one per line
 Array<FormatException> success_exceptions = {
     {"Inline", 0, "a = 2\nb = c\nd = e\n"},
@@ -1213,7 +1260,6 @@ Array<FormatException> success_exceptions = {
 };
 
 Array<FormatException> fmt_exceptions = {
-    {"ClassDef", 1, classdef_format},
     {"Inline", 0, "# c0 another tok\na = 2\nb = c\nd = e  # c1 another tok\n"},
     {"Inline",
      1,

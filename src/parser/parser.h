@@ -359,6 +359,7 @@ class Parser {
 
     private:
     Array<StmtNode*>      _pending_comments;
+    int                   _block_indent = -1;  // column of the indent read by expect_block
     // indent tokens of unexpected indents, their desindent tokens do not close the block
     int                   _unexpected_indents = 0;
     bool                  with_extension = true;
