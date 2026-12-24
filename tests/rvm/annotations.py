@@ -158,3 +158,19 @@ def no_value_in_function():
 
 
 no_value_in_function()
+
+
+# generic aliases and unions are evaluated like any annotation
+def typed(a: list[int], b: dict[str, int] | None = None, *c: tuple[int, ...]) -> int | str:
+    return 0
+
+
+print(typed.__annotations__)
+
+
+class Fields:
+    items: list[int] = []
+    mapping: dict[str, list[int]] | None
+
+
+print(Fields.__annotations__)

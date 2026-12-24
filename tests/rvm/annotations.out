@@ -31,3 +31,5 @@ deco {'p': <class 'int'>, 'return': <class 'str'>}
 {'b': <class '__main__.Nested.Inner'>, 'c': <class 'int'>, 'e': <class 'str'>} {'a': <class 'int'>}
 {'manual': 1, 'm': <class 'int'>}
 unbound
+{'a': list[int], 'b': dict[str, int] | None, 'c': tuple[int, ...], 'return': int | str}
+{'items': list[int], 'mapping': dict[str, list[int]] | None}

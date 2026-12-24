@@ -356,22 +356,33 @@ bool VM::issubclass(Class* cls, Class* base) {
 
 bool VM::isinstance(TValue v, Class* cls) { return issubclass(class_of(v), cls); }
 
-// the classes of a tuple are checked in order: isinstance(1, (int, list[int])) is True,
-// isinstance(1, (list[int], int)) an error
+// the classes of a tuple or a union are checked in order: isinstance(1, int | list[int]) is
+// True, isinstance(1, list[int] | int) an error
 bool VM::isinstance_any(TValue v, TValue classinfo) {
     if (classinfo.is<Class>()) {
         return isinstance(v, classinfo.as<Class>());
     }
-    if (classinfo.is<Tuple>()) {
-        for (TValue const& item: classinfo.as<Tuple>()->items) {
+    if (classinfo.is<Tuple>() || (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.uniontype)) {
+        TValue items = classinfo;
+        if (!classinfo.is<Tuple>()) {
+            items = *classinfo.as<Instance>()->attrs().find_str(intern("__args__"));
+        }
+        for (TValue const& item: items.as<Tuple>()->items) {
             if (isinstance_any(v, item)) {
                 return true;
             }
         }
         return false;
     }
-    if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.genericalias) {
-        raise(b.TypeError, "isinstance() argument 2 cannot be a parameterized generic");
+    if (classinfo.is<Instance>()) {
+        Class* cls = classinfo.as<Instance>()->cls;
+        if (cls == b.genericalias) {
+            raise(b.TypeError, "isinstance() argument 2 cannot be a parameterized generic");
+        }
+        // typing.Union.__instancecheck__ is issubclass(type(v), union)
+        if (cls == b.typing_union) {
+            return issubclass_any(class_of(v), classinfo);
+        }
     }
     raise(b.TypeError, "isinstance() arg 2 must be a type, a tuple of types, or a union");
 }
@@ -380,8 +391,14 @@ bool VM::issubclass_any(Class* cls, TValue classinfo) {
     if (classinfo.is<Class>()) {
         return issubclass(cls, classinfo.as<Class>());
     }
-    if (classinfo.is<Tuple>()) {
-        for (TValue const& item: classinfo.as<Tuple>()->items) {
+    bool is_union = classinfo.is<Instance>() && (classinfo.as<Instance>()->cls == b.uniontype ||
+                                                 classinfo.as<Instance>()->cls == b.typing_union);
+    if (classinfo.is<Tuple>() || is_union) {
+        TValue items = classinfo;
+        if (is_union) {
+            items = *classinfo.as<Instance>()->attrs().find_str(intern("__args__"));
+        }
+        for (TValue const& item: items.as<Tuple>()->items) {
             if (issubclass_any(cls, item)) {
                 return true;
             }
@@ -2213,6 +2230,14 @@ TValue VM::builtin_binop(OpCode op, TValue a, TValue b_, bool inplace) {
         }
     }
 
+    // int | None (type.__or__ and type.__ror__, the other operands of a union define their own)
+    if (op == OpCode::BOR && (a.is<Class>() || b_.is<Class>())) {
+        TValue r = type_or(a, b_);
+        if (!r.is_undef()) {
+            return r;
+        }
+    }
+
     if (a.is_obj()) {
         switch (a.o->kind) {
         case ObjType::String: {
@@ -3203,7 +3228,7 @@ void VM::setattr(TValue obj, String* name, TValue value) {
             }
             // the typing objects have no instance dict
             Class* cls = inst->cls;
-            if (cls == b.genericalias || cls == b.typealias) {
+            if (cls == b.genericalias || cls == b.uniontype || cls == b.typealias) {
                 raise(b.AttributeError, "'" + class_path(*this, cls) + "' object has no attribute '" + name->data + "'");
             }
             inst->attrs().set(TValue::object(name), value);

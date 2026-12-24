@@ -1,0 +1,40 @@
+int | None None | int int | str int | str | bytes __main__.C | None list[int] | None
+<class 'types.UnionType'> UnionType types <class 'types.UnionType'>
+(<class 'int'>, <class 'NoneType'>) (<class 'int'>, <class 'str'>) ()
+int | None int | str (<class 'int'>, list[int])
+<class 'int'> <class 'type'> int | str int | str | bytes <class 'NoneType'>
+list[int] list[int] | list[str] int | str | None
+TypeError unsupported operand type(s) for |: 'NoneType' and 'NoneType'
+TypeError unsupported operand type(s) for |: 'type' and 'int'
+TypeError unsupported operand type(s) for |: 'int' and 'type'
+TypeError unsupported operand type(s) for |: 'type' and 'str'
+TypeError unsupported operand type(s) for |: 'type' and 'C'
+TypeError unsupported operand type(s) for |: 'type' and 'function'
+True False False False
+True True 1
+True True False True
+True False True
+True
+TypeError isinstance() argument 2 cannot be a parameterized generic
+TypeError isinstance() argument 2 cannot be a parameterized generic
+TypeError issubclass() argument 2 cannot be a parameterized generic
+AttributeError readonly attribute
+AttributeError 'types.UnionType' object has no attribute 'foo'
+AttributeError 'types.UnionType' object has no attribute '__name__'
+TypeError cannot create 'types.UnionType' instances
+TypeError int | str is not a generic class
+('ror', <class 'int'>) ('or', <class 'int'>)
+typing.Optional[T] typing.Optional[T] typing.Union[T, int] typing.Union[int, T] typing.Union[T, int, str] typing.Union[T, list[int]] typing.Union[int, str, T] typing.Union[T, int, str]
+typing.Union[T, int, NoneType] T _UnionGenericAlias typing
+(T, <class 'int'>) (T,) True (T, U)
+(T,) list[str] | int typing.Optional[int] list[typing.Optional[int]]
+typing.Union[int, str] <class 'int'> True
+TypeError issubclass() arg 2 must be a class, a tuple of classes, or a union
+True
+int | float (<class 'int'>, <class 'float'>) Number | None None | Number UnionType
+(Number, <class 'NoneType'>)
+TypeError isinstance() arg 2 must be a type, a tuple of types, or a union
+AttributeError 'typing.TypeAliasType' object has no attribute 'foo'
+None
+{'a': int | None, 'b': list[int] | dict[str, int], 'return': tuple[int, ...] | None}
+{'x': list[int], 'y': dict[str, list[int]] | None}

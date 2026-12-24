@@ -6046,17 +6046,21 @@ static TValue typevar_repr(VM& vm, TValue bound, CallArgs const& args) {
     return typealias_attr(p, cls, "__name__");
 }
 
-// Generic aliases
-// ---------------
+// Generic aliases and unions
+// --------------------------
 // list[int] is a types.GenericAlias: __origin__, __args__ and __parameters__ (the type
 // parameters of the args) live in the instance, behind read only properties; the other
-// attributes are the ones of the origin (VM::try_getattr).
+// attributes are the ones of the origin (VM::try_getattr). int | None is a types.UnionType
+// (__args__, __parameters__). A union with a type parameter (T | None) is a typing.Union
+// (typing._UnionGenericAlias, made by the typing module in python).
 
 static bool is_a(TValue v, Class* cls) { return v.is<Instance>() && v.as<Instance>()->cls == cls; }
 
 static bool is_type_param(VM& vm, TValue v) {
     return is_a(v, vm.b.typevar) || is_a(v, vm.b.typevartuple) || is_a(v, vm.b.paramspec);
 }
+
+static bool is_any_union(VM& vm, TValue v) { return is_a(v, vm.b.uniontype) || is_a(v, vm.b.typing_union); }
 
 static TValue own_attr(VM& vm, TValue v, const char* name) {
     TValue* found = v.as<Instance>()->attrs().find_str(vm.intern(name));
@@ -6081,7 +6085,7 @@ static TValue collect_parameters(VM& vm, std::vector<TValue> const& args) {
     for (TValue const& arg: args) {
         if (is_type_param(vm, arg)) {
             add(arg);
-        } else if (is_a(arg, vm.b.genericalias)) {
+        } else if (is_a(arg, vm.b.genericalias) || is_any_union(vm, arg)) {
             for (TValue const& p: own_items(vm, arg, "__parameters__")) {
                 add(p);
             }
@@ -6101,16 +6105,19 @@ TValue VM::new_generic_alias(TValue origin, TValue args) {
     return obj(alias);
 }
 
-// an arg in the repr of a generic alias: the classes and functions by their
+// an arg in the repr of a generic alias or a union: the classes and functions by their
 // qualified name (without the builtins module), ... for Ellipsis, the repr of the rest
-static std::string alias_repr_item(VM& vm, TValue v) {
+static std::string alias_repr_item(VM& vm, TValue v, bool none_name) {
+    if (none_name && v.is<Class>() && v.as<Class>() == vm.b.none) {
+        return "None";
+    }
     if (v.is<Ellipsis>()) {
         return "...";
     }
     if (v.is<List>()) {  // Callable[[int, str], int]
         std::string out = "[";
         for (std::size_t i = 0; i < v.as<List>()->items.size(); i++) {
-            out += (i > 0 ? ", " : "") + alias_repr_item(vm, v.as<List>()->items[i]);
+            out += (i > 0 ? ", " : "") + alias_repr_item(vm, v.as<List>()->items[i], none_name);
         }
         return out + "]";
     }
@@ -6130,9 +6137,102 @@ static std::string alias_repr_item(VM& vm, TValue v) {
     return vm.repr(v);
 }
 
+// typing._type_repr (the args of typing.Union)
+static std::string typing_repr_item(VM& vm, TValue v) {
+    if (v.is<Class>()) {
+        return alias_repr_item(vm, v, false);
+    }
+    if (v.is<Ellipsis>()) {
+        return "...";
+    }
+    if (v.is<Closure>()) {
+        return vm.to_str(vm.getattr(v, vm.names.__name__));
+    }
+    if (v.is<String>()) {
+        return "ForwardRef(" + vm.repr(v) + ")";
+    }
+    return vm.repr(v);
+}
+
+// the operands of a union: None is NoneType, unions are flattened
+static void union_flatten(VM& vm, TValue v, bool typing, std::vector<TValue>& out) {
+    if (v.is_none()) {
+        out.push_back(obj(vm.b.none));
+    } else if (is_a(v, vm.b.uniontype) || (typing && is_a(v, vm.b.typing_union))) {
+        for (TValue const& arg: own_items(vm, v, "__args__")) {
+            out.push_back(arg);
+        }
+    } else {
+        out.push_back(v);
+    }
+}
+
+static TValue new_union(VM& vm, Class* cls, std::vector<TValue> args) {
+    if (args.size() == 1) {
+        return args[0];
+    }
+    Instance* u = vm.alloc<Instance>();
+    u->cls      = cls;
+    TValue result = obj(u);
+    u->attrs().set(vm.str("__parameters__"), collect_parameters(vm, args));
+    u->attrs().set(vm.str("__args__"), obj(vm.new_tuple(std::move(args))));
+    return result;
+}
+
+// the operands of types.UnionType: None, the classes, generic aliases, unions and type aliases
+static bool unionable(VM& vm, TValue v) {
+    return v.is_none() || v.is<Class>() || is_a(v, vm.b.genericalias) || is_a(v, vm.b.uniontype) ||
+           is_a(v, vm.b.typealias);
+}
+
+TValue VM::type_or(TValue a, TValue b_) {
+    if (!unionable(*this, a) || !unionable(*this, b_)) {
+        return TValue::undef();
+    }
+    std::vector<TValue> operands, args;
+    union_flatten(*this, a, false, operands);
+    union_flatten(*this, b_, false, operands);
+    // the duplicates go: the same object, or equal generic aliases
+    for (TValue const& item: operands) {
+        bool duplicate = false;
+        for (TValue const& seen: args) {
+            bool aliases = is_a(item, b.genericalias) && is_a(seen, b.genericalias);
+            duplicate    = aliases ? equal(item, seen) : item.same(seen);
+            if (duplicate) {
+                break;
+            }
+        }
+        if (!duplicate) {
+            args.push_back(item);
+        }
+    }
+    return new_union(*this, b.uniontype, std::move(args));
+}
+
+// typing.Union[a, b, ...]: flattened, without the equal duplicates
+static TValue typing_union(VM& vm, std::vector<TValue> const& values) {
+    std::vector<TValue> operands, args;
+    for (TValue const& v: values) {
+        union_flatten(vm, v, true, operands);
+    }
+    for (TValue const& item: operands) {
+        bool duplicate = false;
+        for (TValue const& seen: args) {
+            if (vm.equal(item, seen)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            args.push_back(item);
+        }
+    }
+    return new_union(vm, vm.b.typing_union, std::move(args));
+}
+
 static Instance* alias_self(Params const& p, Class* cls, const char* name) {
     if (!is_a(p.self, cls)) {
-        std::string path = "types." + cls->name;
+        std::string path = cls == p.vm.b.typing_union ? "typing._UnionGenericAlias" : "types." + cls->name;
         p.vm.raise(p.vm.b.TypeError, std::string("descriptor '") + name + "' for '" + path +
                                          "' objects doesn't apply to a '" + p.vm.type_name(p.self) + "' object");
     }
@@ -6150,23 +6250,52 @@ static TValue alias_getter(VM& vm, TValue bound, CallArgs const& args, Class* cl
 ALIAS_GETTER(genericalias_origin, genericalias, "__origin__")
 ALIAS_GETTER(genericalias_args, genericalias, "__args__")
 ALIAS_GETTER(genericalias_parameters, genericalias, "__parameters__")
+ALIAS_GETTER(uniontype_args, uniontype, "__args__")
+ALIAS_GETTER(uniontype_parameters, uniontype, "__parameters__")
+ALIAS_GETTER(typing_union_args, typing_union, "__args__")
+ALIAS_GETTER(typing_union_parameters, typing_union, "__parameters__")
 #undef ALIAS_GETTER
 
 static std::string genericalias_text(VM& vm, TValue alias) {
-    std::string                out  = alias_repr_item(vm, own_attr(vm, alias, "__origin__")) + "[";
+    std::string                out  = alias_repr_item(vm, own_attr(vm, alias, "__origin__"), false) + "[";
     std::vector<TValue> const& args = own_items(vm, alias, "__args__");
     if (args.empty()) {
         out += "()";
     }
     for (std::size_t i = 0; i < args.size(); i++) {
-        out += (i > 0 ? ", " : "") + alias_repr_item(vm, args[i]);
+        out += (i > 0 ? ", " : "") + alias_repr_item(vm, args[i], false);
     }
     return out + "]";
+}
+
+static std::string union_text(VM& vm, TValue u) {
+    std::vector<TValue> const& args = own_items(vm, u, "__args__");
+    std::string                out;
+    if (is_a(u, vm.b.uniontype)) {
+        for (std::size_t i = 0; i < args.size(); i++) {
+            out += (i > 0 ? " | " : "") + alias_repr_item(vm, args[i], true);
+        }
+        return out;
+    }
+    TValue none = obj(vm.b.none);
+    if (args.size() == 2 && (args[0].same(none) || args[1].same(none))) {
+        return "typing.Optional[" + typing_repr_item(vm, args[0].same(none) ? args[1] : args[0]) + "]";
+    }
+    for (std::size_t i = 0; i < args.size(); i++) {
+        out += (i > 0 ? ", " : "") + typing_repr_item(vm, args[i]);
+    }
+    return "typing.Union[" + out + "]";
 }
 
 static TValue genericalias_repr(VM& vm, TValue bound, CallArgs const& args) {
     Params p(vm, bound, args, "__repr__");
     return vm.str(genericalias_text(vm, obj(alias_self(p, vm.b.genericalias, "__repr__"))));
+}
+
+static TValue union_repr(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__repr__");
+    Class* cls = is_a(p.self, vm.b.typing_union) ? vm.b.typing_union : vm.b.uniontype;
+    return vm.str(union_text(vm, obj(alias_self(p, cls, "__repr__"))));
 }
 
 static TValue genericalias_eq(VM& vm, TValue bound, CallArgs const& args) {
@@ -6185,6 +6314,47 @@ static TValue genericalias_hash(VM& vm, TValue bound, CallArgs const& args) {
     alias_self(p, vm.b.genericalias, "__hash__");
     std::size_t h = vm.hash(own_attr(vm, p.self, "__origin__")) ^ vm.hash(own_attr(vm, p.self, "__args__"));
     return TValue::integer(int64_t(h));
+}
+
+// unions compare like the sets of their args (int | str == str | int)
+static TValue union_eq(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__eq__");
+    p.count(1, 1);
+    bool typing = is_a(p.self, vm.b.typing_union);
+    alias_self(p, typing ? vm.b.typing_union : vm.b.uniontype, "__eq__");
+    if (!(typing ? is_any_union(vm, p[0]) : is_a(p[0], vm.b.uniontype))) {
+        return vm.not_implemented;
+    }
+    auto subset = [&](std::vector<TValue> const& a, std::vector<TValue> const& b) {
+        for (TValue const& x: a) {
+            bool found = false;
+            for (TValue const& y: b) {
+                if (vm.equal(x, y)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::vector<TValue> const& a = own_items(vm, p.self, "__args__");
+    std::vector<TValue> const& b = own_items(vm, p[0], "__args__");
+    return TValue::boolean(subset(a, b) && subset(b, a));
+}
+
+// hash(frozenset(args))
+static TValue union_hash(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__hash__");
+    alias_self(p, is_a(p.self, vm.b.typing_union) ? vm.b.typing_union : vm.b.uniontype, "__hash__");
+    Set* set    = vm.new_set();
+    set->frozen = true;
+    for (TValue const& arg: own_items(vm, p.self, "__args__")) {
+        set->table.set(arg, TValue());
+    }
+    return TValue::integer(int64_t(vm.hash(obj(set))));
 }
 
 // list[int](...) is list(...), the instance learns its __orig_class__ when it can
@@ -6233,7 +6403,7 @@ static std::vector<TValue> substitute(VM& vm, TValue alias, TValue key) {
             }
             return arg;
         }
-        if (is_a(arg, vm.b.genericalias) && !own_items(vm, arg, "__parameters__").empty()) {
+        if ((is_a(arg, vm.b.genericalias) || is_any_union(vm, arg)) && !own_items(vm, arg, "__parameters__").empty()) {
             std::vector<TValue> inner;
             for (TValue const& p: own_items(vm, arg, "__parameters__")) {
                 inner.push_back(subst(p));
@@ -6256,6 +6426,40 @@ static TValue genericalias_getitem(VM& vm, TValue bound, CallArgs const& args) {
     std::vector<TValue> out = substitute(vm, p.self, p[0]);
     return vm.new_generic_alias(own_attr(vm, p.self, "__origin__"), obj(vm.new_tuple(std::move(out))));
 }
+
+// (list[T] | int)[str] is list[str] | int
+static TValue union_getitem(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__getitem__");
+    p.count(1, 1);
+    bool typing = is_a(p.self, vm.b.typing_union);
+    alias_self(p, typing ? vm.b.typing_union : vm.b.uniontype, "__getitem__");
+    std::vector<TValue> out = substitute(vm, p.self, p[0]);
+    if (typing) {
+        return typing_union(vm, out);
+    }
+    TValue result = out[0];
+    for (std::size_t i = 1; i < out.size(); i++) {
+        result = vm.binop(OpCode::BOR, result, out[i]);
+    }
+    return result;
+}
+
+// __or__ / __ror__ of the generic aliases, unions and type aliases (types.UnionType), of the
+// type parameters and typing.Union (typing.Union)
+static TValue alias_or(VM& vm, TValue bound, CallArgs const& args, bool reflected) {
+    Params p(vm, bound, args, reflected ? "__ror__" : "__or__");
+    p.count(1, 1);
+    TValue a = reflected ? p[0] : p.self;
+    TValue b = reflected ? p.self : p[0];
+    if (is_type_param(vm, p.self) || is_a(p.self, vm.b.typing_union)) {
+        return typing_union(vm, {a, b});
+    }
+    TValue r = vm.type_or(a, b);
+    return r.is_undef() ? vm.not_implemented : r;
+}
+
+static TValue alias_or_left(VM& vm, TValue bound, CallArgs const& args) { return alias_or(vm, bound, args, false); }
+static TValue alias_or_right(VM& vm, TValue bound, CallArgs const& args) { return alias_or(vm, bound, args, true); }
 
 // list.__class_getitem__(int) (a classmethod)
 static TValue class_getitem(VM& vm, TValue, CallArgs const& args) {
@@ -6287,6 +6491,7 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
     Module* mod = vm.new_module("types");
     Dict*   g   = mod->globals;
     g->table.set(vm.str("GenericAlias"), obj(vm.b.genericalias));
+    g->table.set(vm.str("UnionType"), obj(vm.b.uniontype));
     g->table.set(vm.str("NoneType"), obj(vm.b.none));
     return obj(mod);
 }
@@ -6410,10 +6615,18 @@ void VM::init_builtins() {
         *cls = internal(name);
         (*cls)->dict.set(str("__module__"), str("typing"));
     }
-    // types.GenericAlias (list[int])
+    // types.GenericAlias (list[int]), types.UnionType (int | None), typing.Union (T | None)
     b.genericalias = internal("GenericAlias");
     b.genericalias->dict.set(str("__module__"), str("types"));
     b.genericalias->ctor = ctor_genericalias;
+    b.uniontype = internal("UnionType");
+    b.uniontype->dict.set(str("__module__"), str("types"));
+    b.uniontype->ctor = [](VM& vm, TValue, CallArgs const&) -> TValue {
+        vm.raise(vm.b.TypeError, "cannot create 'types.UnionType' instances");
+    };
+    b.typing_union = internal("_UnionGenericAlias");
+    b.typing_union->dict.set(str("__module__"), str("typing"));
+    b.typing_union->ctor = ctor_no_instances;
 
     ellipsis = obj(alloc_permanent<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
@@ -6795,7 +7008,7 @@ void VM::init_builtins() {
         def_readonly(cls, "__name__", typevar_name);
         def(cls, "__repr__", typevar_repr);
     }
-    // generic aliases
+    // generic aliases and unions
     auto def_alias_attr = [&](Class* cls, const char* name, NativeFn fn) {
         def_getter(cls, name, fn);
         Property* prop = cls->dict.find_str(intern(name))->as<Property>();
@@ -6811,6 +7024,20 @@ void VM::init_builtins() {
     def(b.genericalias, "__call__", genericalias_call, "*");
     def(b.genericalias, "__getitem__", genericalias_getitem);
     def(b.genericalias, "__mro_entries__", genericalias_mro_entries);
+    def_alias_attr(b.uniontype, "__args__", uniontype_args);
+    def_alias_attr(b.uniontype, "__parameters__", uniontype_parameters);
+    def_alias_attr(b.typing_union, "__args__", typing_union_args);
+    def_alias_attr(b.typing_union, "__parameters__", typing_union_parameters);
+    for (Class* cls: {b.uniontype, b.typing_union}) {
+        def(cls, "__repr__", union_repr);
+        def(cls, "__eq__", union_eq);
+        def(cls, "__hash__", union_hash);
+        def(cls, "__getitem__", union_getitem);
+    }
+    for (Class* cls: {b.genericalias, b.uniontype, b.typing_union, b.typealias, b.typevar, b.paramspec}) {
+        def(cls, "__or__", alias_or_left);
+        def(cls, "__ror__", alias_or_right);
+    }
     def(b.typealias, "__getitem__", typealias_getitem);
     auto def_classmethod = [&](Class* cls, const char* name, NativeFn fn, const char* keywords) {
         Native* native   = new_native(name, fn);

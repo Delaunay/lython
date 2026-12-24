@@ -139,7 +139,7 @@ Register VM (src/rvm)
       `print(file=)` is accepted but ignored; frozenset methods are named `set.` in the errors
       and their reprs (`<method 'copy' of 'set' objects>`)
 * [ ] Imports: the only native modules are `math` and a minimal `types` (GenericAlias,
-      NoneType); no importlib / sys.modules / __import__
+      UnionType, NoneType); no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
@@ -168,12 +168,13 @@ Register VM (src/rvm)
       (no `__bound__`), and in a class body the value does not see the class variables
       (python evaluates it in an annotation scope); sema binds the name but does not check
       the value
-* [ ] `int | None` is a TypeError (no types.UnionType)
-* [ ] Generic aliases: the substitution (`dict[T, U][int, str]`) treats TypeVarTuple and
-      ParamSpec as plain type parameters, there is no unpacking (`*tuple[int]`,
-      `__unpacked__`); `list[int].__getitem__` (and the other dunders the alias defines) is
-      the alias' method (python forwards it to the origin: list's); `__mro_entries__` is
-      called after the class body ran (python: before)
+* [ ] Generic aliases and unions: a union with a type parameter (`T | None`) is a
+      typing.Union without `__origin__` (there is no typing module, no `typing.Union[...]`,
+      `Optional`), a str in it is kept as is (python: ForwardRef); the substitution
+      (`dict[T, U][int, str]`) treats TypeVarTuple and ParamSpec as plain type parameters,
+      there is no unpacking (`*tuple[int]`, `__unpacked__`); `list[int].__getitem__` (and the
+      other dunders the alias defines) is the alias' method (python forwards it to the origin:
+      list's); `__mro_entries__` is called after the class body ran (python: before)
 * [ ] Imports: the submodules of a package are searched in every directory of the import path
       (python only searches the package's `__path__`, extending it has no effect here); a module
       has no `__file__` (a namespace package has `__file__ = None`), `__spec__`, `__loader__`
