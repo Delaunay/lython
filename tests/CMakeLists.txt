@@ -115,11 +115,27 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython internal --file ${CMAKE_SOURCE_DIR}/code/python_test.ly
 )
 
-# ADD_TEST(
-# NAME lython_fmt
-# WORKING_DIRECTORY .
-# COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython fmt --ast ../code/comment.ly
-# )
+# fmt reformats the file it is given, not stdin (stdin holds other code)
+ADD_TEST(
+  NAME lython_fmt
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf 'y=2\\n' | \"$0\" fmt \"$1\""
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/fmt_input.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt PROPERTIES
+  PASS_REGULAR_EXPRESSION "x = 1\nprint\\(x\\)"
+  FAIL_REGULAR_EXPRESSION "y = 2")
+
+# fmt --fuzz reformats stdin
+ADD_TEST(
+  NAME lython_fmt_fuzz
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf 'y=2\\n' | \"$0\" fmt --fuzz \"$1\""
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/fmt_input.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_fuzz PROPERTIES
+  PASS_REGULAR_EXPRESSION "y = 2"
+  FAIL_REGULAR_EXPRESSION "x = 1")
 ADD_TEST(
   NAME lython_codegen
   WORKING_DIRECTORY .

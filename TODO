@@ -8,8 +8,8 @@ Lexer / Parser
       assertion (logger.h assert_true)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
       is not under the token (python expands the tabs or prints no `^`)
-* [ ] `lython fmt <file>` reformats stdin: FormatCmd reads `args.get<bool>("fuzz")` (no
-      dashes) which is true, the `--fuzz` path is always taken
+* [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,
+      the token based reformat (`tok_reformat_file`) is unreachable
 
 
 Sema

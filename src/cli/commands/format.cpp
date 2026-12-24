@@ -28,7 +28,7 @@ argparse::ArgumentParser* FormatCmd::parser() {
         .help("Use the AST to reformat the code");
 
     p->add_argument("--fuzz")  //
-        .default_value(true)   //
+        .default_value(false)  //
         .implicit_value(true)  //
         .help("Reads from stdin for fuzzing");
 
@@ -73,9 +73,9 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
     kwinfo(outlog(), "Found {} files", regular_files.size());
 
     bool ast = args.get<bool>("--ast");
-    if (args.get<bool>("fuzz")) {
+    if (args.get<bool>("--fuzz")) {
         if (ast) {
-            return ast_reformat_file("/dev/stdin", args.get<bool>("dump"));
+            return ast_reformat_file("/dev/stdin", args.get<bool>("--dump"));
         } else {
             return tok_reformat_file("/dev/stdin");
         }
@@ -85,7 +85,7 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
 
     for (auto const& path: regular_files) {
         if (ast) {
-            result += ast_reformat_file(path, args.get<bool>("dump"));
+            result += ast_reformat_file(path, args.get<bool>("--dump"));
         } else {
             result += tok_reformat_file(path);
         }
