@@ -1020,6 +1020,16 @@ std::vector<std::string> VM::format_traceback(TValue tb) {
             entry += ", line " + std::to_string(t->lineno);
         }
         entries.push_back(entry + ", in " + t->proto->name);
+        // the source line, stripped (python 3.12 also underlines the failing expression
+        // with ~~~^^^ when it does not span the whole line)
+        std::string line;
+        if (t->lineno > 0 && source_line(t->proto->source, t->lineno, line)) {
+            std::size_t start = line.find_first_not_of(" \t\f\v\r");
+            std::size_t end   = line.find_last_not_of(" \t\f\v\r");
+            if (start != std::string::npos) {
+                entries.push_back("    " + line.substr(start, end - start + 1));
+            }
+        }
         tb = t->next;
     }
     return entries;
@@ -2001,7 +2011,38 @@ static std::string dirname(std::string const& path) {
     return path.substr(0, pos);
 }
 
+bool VM::source_line(std::string const& file, int line, std::string& out) {
+    if (file.empty() || (file.front() == '<' && file.back() == '>') || line < 1) {
+        return false;
+    }
+    auto found = sources.find(file);
+    if (found == sources.end()) {
+        bool        ok;
+        std::string content = read_file(file, ok);
+        found               = sources.emplace(file, ok ? content : std::string()).first;
+    }
+    std::string const& text  = found->second;
+    std::size_t        start = 0;
+    for (int i = 1; i < line; i++) {
+        start = text.find('\n', start);
+        if (start == std::string::npos) {
+            return false;
+        }
+        start += 1;
+    }
+    if (start >= text.size()) {
+        return false;
+    }
+    std::size_t end = text.find('\n', start);
+    out             = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    return true;
+}
+
 Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error) {
+    // the source lines of the tracebacks
+    if (!filename.empty() && !(filename.front() == '<' && filename.back() == '>')) {
+        vm.sources[filename] = code;
+    }
     StringBuffer reader(lython::String(code.c_str()), lython::String(filename.c_str()));
     Lexer        lex(reader);
     Parser       parser(lex);

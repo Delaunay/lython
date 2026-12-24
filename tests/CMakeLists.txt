@@ -157,6 +157,14 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_rvm_syntax_error PROPERTIES
   PASS_REGULAR_EXPRESSION "SyntaxError[^\n]*\n  File \"[^\"]*tests/cli/syntax_error.ly\", line 2"
   FAIL_REGULAR_EXPRESSION "c\\+\\+ string")
+# the traceback of an uncaught exception shows the source lines of the file
+ADD_TEST(
+  NAME lython_rvm_uncaught
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython rvm --file ${CMAKE_SOURCE_DIR}/tests/cli/uncaught.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_uncaught PROPERTIES
+  PASS_REGULAR_EXPRESSION "Traceback \\(most recent call last\\):\n  File \"[^\"]*tests/cli/uncaught.ly\", line 5, in <module>\n    f\\(\\[\\]\\)\n  File \"[^\"]*tests/cli/uncaught.ly\", line 2, in f\n    return x\\[3\\]\nIndexError: list index out of range")
 ADD_TEST(
   NAME lython_repl_syntax_error
   WORKING_DIRECTORY .

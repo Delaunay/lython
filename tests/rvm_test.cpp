@@ -219,7 +219,9 @@ TEST_CASE("RVM_exception_group_traceback") {
     CHECK(error ==
           "  + Exception Group Traceback (most recent call last):\n"
           "  |   File \"t.py\", line 3, in <module>\n"
+          "  |     f()\n"
           "  |   File \"t.py\", line 2, in f\n"
+          "  |     raise ExceptionGroup('eg', [ValueError(1), ExceptionGroup('inner', [TypeError(2)])])\n"
           "  | ExceptionGroup: eg (2 sub-exceptions)\n"
           "  +-+---------------- 1 ----------------\n"
           "    | ValueError: 1\n"
@@ -250,7 +252,8 @@ TEST_CASE("RVM_exception_group_traceback") {
 }
 
 // An uncaught exception shows its context ("During handling ...") or its cause first, each
-// with the traceback it had when it was caught (the outputs of python without the source lines)
+// with the traceback it had when it was caught (the outputs of python 3.12 without the ~~^^
+// markers under the source lines)
 TEST_CASE("RVM_exception_chain_traceback") {
     auto run = [](std::string const& code) { return execute(code, "t.py").result.error; };
 
@@ -264,14 +267,18 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "g()\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 5, in g\n"
+          "    f()\n"
           "  File \"t.py\", line 2, in f\n"
+          "    raise KeyError('a')\n"
           "KeyError: 'a'\n"
           "\n"
           "During handling of the above exception, another exception occurred:\n"
           "\n"
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 8, in <module>\n"
+          "    g()\n"
           "  File \"t.py\", line 7, in g\n"
+          "    raise ValueError('b')\n"
           "ValueError: b\n");
 
     // a cause, then a context
@@ -286,19 +293,23 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "    raise RuntimeError('r')\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 3, in f\n"
+          "    {}['k']\n"
           "KeyError: 'k'\n"
           "\n"
           "The above exception was the direct cause of the following exception:\n"
           "\n"
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 7, in <module>\n"
+          "    f()\n"
           "  File \"t.py\", line 5, in f\n"
+          "    raise ValueError('v') from e\n"
           "ValueError: v\n"
           "\n"
           "During handling of the above exception, another exception occurred:\n"
           "\n"
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 9, in <module>\n"
+          "    raise RuntimeError('r')\n"
           "RuntimeError: r\n");
 
     // `from None` hides the context
@@ -308,6 +319,7 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "    raise ValueError('v') from None\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 4, in <module>\n"
+          "    raise ValueError('v') from None\n"
           "ValueError: v\n");
 
     // a cause that was never raised has no traceback
@@ -318,6 +330,7 @@ TEST_CASE("RVM_exception_chain_traceback") {
           "\n"
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 1, in <module>\n"
+          "    raise ValueError('v') from OSError('never raised')\n"
           "ValueError: v\n");
 
     // in a finally clause, the re-raised exception keeps the line where it was raised
@@ -333,13 +346,16 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "    raise ValueError('x')\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 8, in <module>\n"
+          "    f()\n"
           "  File \"t.py\", line 3, in f\n"
+          "    1 / 0\n"
           "ZeroDivisionError: division by zero\n"
           "\n"
           "During handling of the above exception, another exception occurred:\n"
           "\n"
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 10, in <module>\n"
+          "    raise ValueError('x')\n"
           "ValueError: x\n");
 
     // a bare raise after another exception was handled
@@ -355,7 +371,9 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "f()\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 10, in <module>\n"
+          "    f()\n"
           "  File \"t.py\", line 3, in f\n"
+          "    raise KeyError('k')\n"
           "KeyError: 'k'\n");
 
     // the cycle is broken: b is the context of a, not the other way around. `raise a` adds
@@ -369,13 +387,16 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "        raise a\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 5, in <module>\n"
+          "    raise KeyError('b')\n"
           "KeyError: 'b'\n"
           "\n"
           "During handling of the above exception, another exception occurred:\n"
           "\n"
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 7, in <module>\n"
+          "    raise a\n"
           "  File \"t.py\", line 2, in <module>\n"
+          "    raise ValueError('a')\n"
           "ValueError: a\n");
 
     // the context of a group
@@ -385,16 +406,45 @@ TEST_CASE("RVM_exception_chain_traceback") {
               "    raise ExceptionGroup('eg', [ValueError(1)])\n") ==
           "Traceback (most recent call last):\n"
           "  File \"t.py\", line 2, in <module>\n"
+          "    raise KeyError('k')\n"
           "KeyError: 'k'\n"
           "\n"
           "During handling of the above exception, another exception occurred:\n"
           "\n"
           "  + Exception Group Traceback (most recent call last):\n"
           "  |   File \"t.py\", line 4, in <module>\n"
+          "  |     raise ExceptionGroup('eg', [ValueError(1)])\n"
           "  | ExceptionGroup: eg (1 sub-exception)\n"
           "  +-+---------------- 1 ----------------\n"
           "    | ValueError: 1\n"
           "    +------------------------------------\n");
+}
+
+// The source line is shown under each entry, stripped, when the source is known (python's
+// linecache: none for <string>, <stdin>)
+TEST_CASE("RVM_traceback_source_lines") {
+    std::string code = "def f(d):\n"
+                       "\treturn d['k']   \n"
+                       "if True:\n"
+                       "    f({})\n";
+    CHECK(execute(code, "t.py").result.error ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 4, in <module>\n"
+          "    f({})\n"
+          "  File \"t.py\", line 2, in f\n"
+          "    return d['k']\n"
+          "KeyError: 'k'\n");
+    CHECK(execute(code).result.error ==
+          "Traceback (most recent call last):\n"
+          "  File \"<string>\", line 4, in <module>\n"
+          "  File \"<string>\", line 2, in f\n"
+          "KeyError: 'k'\n");
+    // the code compiled is used, the file does not need to exist
+    CHECK(execute("1 / 0\n", "missing/t.py").result.error ==
+          "Traceback (most recent call last):\n"
+          "  File \"missing/t.py\", line 1, in <module>\n"
+          "    1 / 0\n"
+          "ZeroDivisionError: division by zero\n");
 }
 
 // Statements created by the lowering keep the line of the statement they come from

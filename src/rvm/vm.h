@@ -394,8 +394,13 @@ struct VM {
     // the text printed for an uncaught exception: the chain of its causes / contexts, then
     // its traceback and the exception
     std::string         format_uncaught(TValue exc);
-    // the entries of a traceback (`  File "f.py", line 1, in f`), the outermost first
+    // the lines of a traceback, the outermost entry first: `  File "f.py", line 1, in f`
+    // followed by the source line when it is known (`    f()`)
     std::vector<std::string> format_traceback(TValue tb);
+    // the text of a line of a source file (python's linecache): the code compiled by
+    // compile_source, else the file read from the disk; none for `<stdin>`, `<string>`...
+    bool source_line(std::string const& file, int line, std::string& out);
+    std::unordered_map<std::string, std::string> sources;
     // the attributes of an exception that are not in its __dict__ (made when first used)
     ExcState&           exc_state(Instance* exc);
     // exc.args (a tuple) of an exception instance
