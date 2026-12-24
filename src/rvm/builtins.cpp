@@ -1202,6 +1202,15 @@ static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
             result->dict.set(module_key, *mod);
         }
     }
+    // type(name, bases, ns, **kwargs): the keywords go to __init_subclass__
+    Dict* kwargs = nullptr;
+    if (args.nkw > 0) {
+        kwargs = vm.new_dict();
+        for (int i = 0; i < args.nkw; i++) {
+            kwargs->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        }
+    }
+    vm.class_created(result, a[2].as<Dict>(), kwargs);
     return obj(result);
 }
 
@@ -2092,6 +2101,19 @@ static TValue fn_mapping_rest(VM& vm, TValue, CallArgs const& args) {
 
 // object
 METHOD(object_init) { return TValue::none(); }
+
+// object.__init_subclass__ (a classmethod): the default hook accepts no argument
+METHOD(object_init_subclass) {
+    std::string name = args.npos > 0 && args[0].is<Class>() ? args[0].as<Class>()->name : "object";
+    if (args.nkw > 0) {
+        vm.raise(vm.b.TypeError, name + ".__init_subclass__() takes no keyword arguments");
+    }
+    if (args.npos > 1) {
+        vm.raise(vm.b.TypeError,
+                 name + ".__init_subclass__() takes no arguments (" + std::to_string(args.npos - 1) + " given)");
+    }
+    return TValue::none();
+}
 
 // exceptions
 METHOD(exception_init) {
@@ -3798,6 +3820,11 @@ void VM::init_builtins() {
     b.object = type("object", nullptr);
     b.object->mro = {b.object};
     def(b.object, "__init__", object_init);
+    {
+        ClassMethod* init_subclass = alloc<ClassMethod>();
+        b.object->dict.set(str("__init_subclass__"), obj(init_subclass));
+        init_subclass->fn = obj(new_native("__init_subclass__", object_init_subclass));
+    }
 
     b.type         = type("type", ctor_type);
     b.integer      = type("int", ctor_int);

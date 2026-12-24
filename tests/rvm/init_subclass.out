@@ -1,0 +1,30 @@
+Plugin.__init_subclass__ Csv csv {}
+Plugin.__init_subclass__ Json json {}
+Plugin.__init_subclass__ NoName None {}
+['csv', 'json', None]
+Plugin.__init_subclass__ Bad bad {'unknown': 1}
+TypeError Bad.__init_subclass__() takes no keyword arguments
+TypeError Plain.__init_subclass__() takes no keyword arguments
+TypeError Child.__init_subclass__() takes no keyword arguments
+Plugin.__init_subclass__ Extra extra {}
+extra
+eval base
+eval keyword
+body
+Plugin.__init_subclass__ Ordered ordered {}
+Counted Middle 2
+Counted Leaf 3
+5
+Plugin.__init_subclass__ Chained None {}
+Chained Deep 1
+Plugin.__init_subclass__ Deep deep {}
+deep
+TypeError Base.__init_subclass__() takes no arguments (1 given)
+TypeError Base.__init_subclass__() takes no keyword arguments
+Plugin.__init_subclass__ T typed {}
+typed
+TypeError U.__init_subclass__() takes no keyword arguments
+(<class '__main__.Starred'>, <class '__main__.Base'>, <class 'object'>)
+Plugin.__init_subclass__ WithType typed2 {}
+typed2
+classmethod

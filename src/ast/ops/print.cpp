@@ -766,7 +766,12 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
     kwd.reserve(self->keywords.size());
 
     for (auto const& kw: self->keywords) {
-        kwd.push_back(fmtstr("{}={}", str(kw.arg), str(kw.value)));
+        // class C(**kwargs) has no name
+        if (kw.arg) {
+            kwd.push_back(fmtstr("{}={}", str(kw.arg), str(kw.value)));
+        } else {
+            kwd.push_back(fmtstr("**{}", str(kw.value)));
+        }
     }
 
     out << join(", ", kwd);

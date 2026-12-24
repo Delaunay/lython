@@ -258,6 +258,69 @@ void VM::def(Dict* dict, const char* name, NativeFn fn) {
     dict->table.set(str(name), TValue::object(new_native(name, fn)));
 }
 
+void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
+    // like python, a plain __init_subclass__ function becomes a classmethod
+    if (TValue* own = cls->dict.find_str(names.__init_subclass__)) {
+        if (own->is<Closure>()) {
+            ClassMethod* method = alloc<ClassMethod>();
+            method->fn          = *own;
+            *own                = TValue::object(method);
+        }
+    }
+
+    // descriptors learn their name: value.__set_name__(cls, name)
+    std::vector<std::pair<TValue, TValue>> named;
+    for (auto& e: ns->table.entries) {
+        if (e.alive && e.value.is<Instance>()) {
+            named.push_back({e.key, e.value});
+        }
+    }
+    for (auto const& [key, value]: named) {
+        if (TValue* set_name = lookup(value.as<Instance>()->cls, names.__set_name__)) {
+            call(bind(*set_name, value, value.as<Instance>()->cls), {TValue::object(cls), key});
+        }
+    }
+
+    // the parents hear about the new class: super(cls, cls).__init_subclass__(**kwargs),
+    // __init_subclass__ is an implicit classmethod (object's rejects any argument)
+    std::vector<TValue> keys;
+    std::vector<TValue> values;
+    if (kwargs != nullptr) {
+        for (auto& e: kwargs->table.entries) {
+            if (!e.alive) {
+                continue;
+            }
+            if (!e.key.is<String>()) {
+                raise(b.TypeError, "keywords must be strings");
+            }
+            keys.push_back(e.key);
+            values.push_back(e.value);
+        }
+    }
+    for (std::size_t k = 1; k < cls->mro.size(); k++) {
+        TValue* hook = cls->mro[k]->dict.find_str(names.__init_subclass__);
+        if (hook == nullptr) {
+            continue;
+        }
+        TValue              self = TValue::object(cls);
+        TValue              fn   = hook->is<ClassMethod>() ? hook->as<ClassMethod>()->fn : *hook;
+        std::vector<TValue> pos  = {self};
+        if (!hook->is<ClassMethod>() && !hook->is<Closure>()) {
+            fn = bind(*hook, self, cls);
+            pos.clear();
+        }
+        Tuple*   kwnames = new_tuple(std::move(keys));
+        CallArgs args;
+        args.pos     = pos.data();
+        args.npos    = int(pos.size());
+        args.kwnames = kwnames;
+        args.kw      = values.data();
+        args.nkw     = int(values.size());
+        call(fn, args);
+        return;
+    }
+}
+
 // =============================================================================
 // Frames
 // =============================================================================
@@ -1203,6 +1266,20 @@ VM::Status VM::run(std::size_t base) {
                     TValue name  = R[a];
                     TValue bases = R[get_B(i)];
                     TValue ns    = R[get_C(i)];
+                    Dict*  kwargs = R[get_B(i) + 1].is<Dict>() ? R[get_B(i) + 1].as<Dict>() : nullptr;
+
+                    // metaclasses are not supported: `metaclass=type` is the default, anything
+                    // else is an error (it must not reach __init_subclass__)
+                    if (kwargs != nullptr) {
+                        TValue key = TValue::object(intern("metaclass"));
+                        if (TValue* meta = kwargs->table.find(key)) {
+                            if (!(meta->is<Class>() && meta->as<Class>() == b.type)) {
+                                raise(b.NotImplementedError,
+                                      "metaclasses are not supported (metaclass=" + repr(*meta) + ")");
+                            }
+                            kwargs->table.erase(key);
+                        }
+                    }
 
                     std::vector<Class*> parents;
                     for (TValue const& base: bases.as<Tuple>()->items) {
@@ -1239,33 +1316,7 @@ VM::Status VM::run(std::size_t base) {
                         }
                     }
                     R[a] = TValue::object(cls);
-
-                    // descriptors learn their name: value.__set_name__(cls, name)
-                    std::vector<std::pair<TValue, TValue>> named;
-                    for (auto& e: ns.as<Dict>()->table.entries) {
-                        if (e.alive && e.value.is<Instance>()) {
-                            named.push_back({e.key, e.value});
-                        }
-                    }
-                    for (auto const& [key, value]: named) {
-                        if (TValue* set_name = lookup(value.as<Instance>()->cls, names.__set_name__)) {
-                            call(bind(*set_name, value, value.as<Instance>()->cls), {TValue::object(cls), key});
-                        }
-                    }
-
-                    // the parents hear about the new class: __init_subclass__ is an implicit
-                    // classmethod, looked up after the class itself
-                    for (std::size_t k = 1; k < cls->mro.size(); k++) {
-                        TValue* hook = cls->mro[k]->dict.find_str(names.__init_subclass__);
-                        if (hook == nullptr) {
-                            continue;
-                        }
-                        TValue fn = hook->is<ClassMethod>() ? hook->as<ClassMethod>()->fn : *hook;
-                        if (fn.is<Closure>()) {
-                            call(fn, {TValue::object(cls)});
-                        }
-                        break;
-                    }
+                    class_created(cls, ns.as<Dict>(), kwargs);
                     break;
                 }
 

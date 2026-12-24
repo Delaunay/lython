@@ -100,7 +100,7 @@ namespace rvm {
     X(RERAISE,     ABC)   /* raise R[A] without touching its traceback                      */ \
     X(EXCMATCH,    ABC)   /* R[A] = isinstance(R[B], R[C])  (class or tuple of classes)     */ \
     X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value                                  */ \
-    X(BUILDCLASS,  ABC)   /* R[A] = class(name=R[A], bases=R[B], namespace=R[C])            */ \
+    X(BUILDCLASS,  ABC)   /* R[A] = class(R[A] name, R[B] bases, R[C] ns, **R[B+1])         */ \
     X(LOADLOCALS,  ABC)   /* R[A] = class body namespace                                    */ \
     X(SUPER,       ABC)   /* R[A] = super(<defining class>, R[B])                           */ \
     X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \

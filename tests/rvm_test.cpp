@@ -77,6 +77,13 @@ TEST_CASE("RVM_uncaught_exception") {
     REQUIRE(exec.result.error.find("IndexError: list index out of range") != std::string::npos);
 }
 
+// metaclasses are not supported: `metaclass=` must not reach __init_subclass__ silently
+TEST_CASE("RVM_metaclass_unsupported") {
+    Execution exec = execute("class Meta(type):\n    pass\n\nclass A(metaclass=Meta):\n    pass\n");
+    REQUIRE(!exec.result.ok);
+    REQUIRE(exec.result.error.find("NotImplementedError: metaclasses are not supported") != std::string::npos);
+}
+
 TEST_CASE("RVM_compile_errors") {
     REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop (line 1)\n");
     REQUIRE(execute("x = 1\nreturn 1\n").result.error == "SyntaxError: 'return' outside function (line 2)\n");

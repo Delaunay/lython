@@ -213,6 +213,9 @@ struct VM {
     Class*   new_class(std::string const& name, std::vector<Class*> bases);
     // class statement / type(name, bases, ns): __qualname__ is taken out of the namespace
     void     set_class_qualname(Class* cls, Dict* ns);
+    // a new class is complete: __set_name__ of its descriptors, then
+    // super(cls, cls).__init_subclass__(**kwargs) (kwargs may be null)
+    void     class_created(Class* cls, Dict* ns, Dict* kwargs);
     Module*  new_module(std::string const& name);
     Closure* new_closure(Proto* proto, Dict* globals);
     TValue   new_complex(double real, double imag);

@@ -10,6 +10,7 @@ Lexer / Parser
       is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,
       the token based reformat (`tok_reformat_file`) is unreachable
+* [ ] The lisp printer (ast/ops/lisp.cpp) prints a `class C(**kw)` keyword as `=kw`
 
 
 Sema
@@ -112,7 +113,9 @@ Register VM (src/rvm)
 * [ ] Subclassing builtin types: list, dict, set, tuple and int work (the builtin value carries the
       user class); str, bytes, float and complex subclasses still return plain builtin values
       (strings are interned and compared by identity); comparison dunders are not overridable
-* [ ] No metaclasses, no __slots__; __init_subclass__ does not receive the class keywords
+* [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
+* [ ] `f(x=1, **{'x': 2})` and `class C(B, x=1, **{'x': 2})` silently keep the last value
+      (python: TypeError "got multiple values for keyword argument 'x'")
 * [ ] Zero argument super() in a function nested in a method (CPython gives it a __class__ cell)
 * [ ] Imports: the only native module is `math`; no importlib / sys.modules / __import__
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,

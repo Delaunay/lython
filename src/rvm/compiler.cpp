@@ -558,6 +558,9 @@ struct ScopeAnalysis {
             for (ExprNode* base: n->bases) {
                 expr(base);
             }
+            for (Keyword& kw: n->keywords) {
+                expr(kw.value);
+            }
             for (std::string const& name: free_of_class(n)) {
                 child_free.insert(name);
             }
@@ -2156,21 +2159,61 @@ void Compiler::compile_class(ClassDef* n) {
     int    index  = int(parent->protos.size());
     parent->protos.push_back(proto);
 
-    // ns = body(); cls = BUILDCLASS(name, bases, ns)
+    // like python, the bases and the keywords are evaluated before the body runs:
+    // ns = body(); cls = BUILDCLASS(name, bases, ns, keywords)
     int body = alloc_reg();
     int cls  = alloc_reg();
     int base = alloc_reg();
+    int kw   = alloc_reg();  // keywords dict or None, BUILDCLASS reads it after the bases
+
+    bool starred = false;
+    for (ExprNode* b: n->bases) {
+        starred |= b->kind == NodeKind::Starred;
+    }
+    if (starred) {
+        // class C(*bases): list, then tuple
+        emit_ABC(OpCode::NEWLIST, base, base, 0);
+        for (ExprNode* b: n->bases) {
+            int s = fs->freereg;
+            if (Starred* star = cast<Starred>(b)) {
+                emit_ABC(OpCode::LISTEXTEND, base, operand(star->value), 0);
+            } else {
+                emit_ABC(OpCode::LISTAPPEND, base, operand(b), 0);
+            }
+            free_to(s);
+        }
+        emit_ABC(OpCode::LISTCONVERT, base, base, 0);
+    } else {
+        int window = alloc_reg(int(n->bases.size()));
+        for (std::size_t i = 0; i < n->bases.size(); i++) {
+            compile_expr(n->bases[i], window + int(i));
+        }
+        emit_ABC(OpCode::NEWTUPLE, base, window, int(n->bases.size()));
+        free_to(window);
+    }
+
+    if (n->keywords.empty()) {
+        emit_ABC(OpCode::LOADNONE, kw, 0, 0);
+    } else {
+        // class C(Base, flag=True, **extra)
+        emit_ABC(OpCode::NEWDICT, kw, kw, 0);
+        for (Keyword& keyword: n->keywords) {
+            int        s    = fs->freereg;
+            StringView kname = keyword.arg;
+            if (kname.size() == 0) {
+                emit_ABC(OpCode::DICTUPDATE, kw, operand(keyword.value), 0);
+            } else {
+                int k = alloc_reg();
+                emit_ABx(OpCode::LOADK, k, constant_str(ident(keyword.arg)));
+                emit_ABC(OpCode::SETITEM, kw, k, operand(keyword.value));
+            }
+            free_to(s);
+        }
+    }
 
     emit_ABx(OpCode::CLOSURE, body, index);
     emit_ABC(OpCode::CALL, body, 0, 0);
     emit_ABx(OpCode::LOADK, cls, constant_str(name));
-
-    int window = alloc_reg(int(n->bases.size()));
-    for (std::size_t i = 0; i < n->bases.size(); i++) {
-        compile_expr(n->bases[i], window + int(i));
-    }
-    emit_ABC(OpCode::NEWTUPLE, base, window, int(n->bases.size()));
-    free_to(window);
 
     emit_ABC(OpCode::BUILDCLASS, cls, base, body);
 
