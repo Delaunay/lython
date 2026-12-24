@@ -114,8 +114,8 @@ Register VM (src/rvm)
 * [ ] Builtin iterators all have the type `iterator` (python: list_iterator, dict_keyiterator,
       dict_reversekeyiterator, ...)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
-* [ ] A class defining `__eq__` without `__hash__` keeps hashable instances (python sets its
-      `__hash__` to None: unhashable type), and `A.__hash__` raises AttributeError
+* [ ] The builtin methods print as `<built-in function __init__>` (python: `<slot wrapper '__init__'
+      of 'object' objects>`, `<method 'upper' of 'str' objects>`)
 * [ ] int and float have no `.real` / `.imag` / `.conjugate()`, float has no `.hex()` / `float.fromhex`
 * [ ] `str(b"x", "ascii")` (the positional encoding / errors of str()) raises TypeError
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__

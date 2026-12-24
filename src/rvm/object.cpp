@@ -985,6 +985,15 @@ static std::size_t hash_combine(std::size_t seed, std::size_t value) {
     return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
 }
 
+// the result of a python __hash__ method
+std::size_t VM::user_hash(TValue method) {
+    TValue r = call(method, {});
+    if (!is_int_like(r)) {
+        raise(b.TypeError, "__hash__ method should return an integer");
+    }
+    return r.is<Long>() ? r.as<Long>()->value.hash() : std::hash<int64_t>()(r.as_int());
+}
+
 std::size_t VM::hash(TValue v) {
     switch (v.type) {
     case VType::Undef:
@@ -1008,15 +1017,11 @@ std::size_t VM::hash(TValue v) {
                 break;
             }
             TValue* method = c->dict.find_str(names.__hash__);
-            if ((method != nullptr && method->is_none()) || (method == nullptr && c->dict.find_str(names.__eq__))) {
+            if (method != nullptr && method->is_none()) {
                 raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
             }
             if (method != nullptr) {
-                TValue r = call(bind(*method, v, v.o->subclass), {});
-                if (!is_int_like(r)) {
-                    raise(b.TypeError, "__hash__ method should return an integer");
-                }
-                return r.is<Long>() ? r.as<Long>()->value.hash() : std::hash<int64_t>()(r.as_int());
+                return user_hash(bind(*method, v, v.o->subclass));
             }
         }
         if (!v.is<String>()) {
@@ -1053,12 +1058,13 @@ std::size_t VM::hash(TValue v) {
     case ObjType::List:
     case ObjType::Dict: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
     case ObjType::Instance: {
-        TValue method;
-        if (special(v, names.__hash__, method)) {
-            if (method.is_none()) {
-                raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
-            }
-            return std::size_t(call(method, {}).as_int());
+        Class*  cls    = v.as<Instance>()->cls;
+        TValue* method = lookup(cls, names.__hash__);
+        if (method != nullptr && method->is_none()) {
+            raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
+        }
+        if (method != nullptr && method != b.object->dict.find_str(names.__hash__)) {
+            return user_hash(bind(*method, v, cls));
         }
         return std::hash<void*>()(v.o);
     }

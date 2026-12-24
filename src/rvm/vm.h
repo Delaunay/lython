@@ -256,6 +256,7 @@ struct VM {
     std::string type_name(TValue v);
 
     std::size_t hash(TValue v);
+    std::size_t user_hash(TValue method);  // calls a python __hash__, checks its result
     bool        equal(TValue a, TValue b);
     bool        less(TValue a, TValue b);
 

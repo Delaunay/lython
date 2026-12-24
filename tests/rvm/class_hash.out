@@ -1,0 +1,21 @@
+None None True False
+True False
+None None None True
+unhashable type: 'A'
+unhashable type: 'B'
+unhashable type: 'E'
+unhashable type: 'F'
+7 <class 'int'>
+True True
+True
+3 1
+unhashable type: 'A'
+unhashable type: 'B'
+__hash__ method should return an integer
+True
+None
+True True
+descriptor '__hash__' of 'object' object needs an argument
+expected 0 arguments, got 1
+None
+True

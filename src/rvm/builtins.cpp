@@ -2140,6 +2140,22 @@ METHOD(object_init) {
     return TValue::none();
 }
 
+// object.__hash__(self): the identity hash of the objects
+METHOD(object_hash) {
+    if (bound.is_undef() && args.npos == 0) {
+        vm.raise(vm.b.TypeError, "descriptor '__hash__' of 'object' object needs an argument");
+    }
+    TValue self  = bound.is_undef() ? args[0] : bound;
+    int    extra = args.npos - (bound.is_undef() ? 1 : 0);
+    if (extra != 0) {
+        vm.raise(vm.b.TypeError, "expected 0 arguments, got " + std::to_string(extra));
+    }
+    if (self.type == VType::Obj) {
+        return TValue::integer(int64_t(std::hash<void*>()(self.o)));
+    }
+    return TValue::integer(int64_t(vm.hash(self)));
+}
+
 // type.__new__(cls) builds the values of `type` only: object.__new__(int) is not safe, the
 // first class of cls without a python __new__ must use type's (python's tp_new_wrapper)
 static void check_new_safe(VM& vm, Class* type, Class* cls) {
@@ -4061,6 +4077,7 @@ void VM::init_builtins() {
         cls->dict.set(str("__new__"), obj(method));
     };
     def_new(b.object, object_new);
+    def(b.object, "__hash__", object_hash);
     {
         ClassMethod* init_subclass = alloc<ClassMethod>();
         b.object->dict.set(str("__init_subclass__"), obj(init_subclass));
@@ -4332,6 +4349,9 @@ void VM::init_builtins() {
     }
     for (Class* cls: {b.str, b.bytes, b.integer, b.floating, b.complex, b.tuple, b.frozenset}) {
         def(cls, "__hash__", builtin_hash);
+    }
+    for (Class* cls: {b.list, b.dict, b.set}) {
+        cls->dict.set(str("__hash__"), TValue::none());
     }
     for (Class* cls: {b.integer, b.floating, b.complex}) {
         def(cls, "__repr__", builtin_repr);

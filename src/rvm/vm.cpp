@@ -340,6 +340,11 @@ void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
         }
     }
 
+    // a class defining __eq__ without __hash__ has unhashable instances
+    if (cls->dict.find_str(names.__eq__) != nullptr && cls->dict.find_str(names.__hash__) == nullptr) {
+        cls->dict.set(TValue::object(names.__hash__), TValue::none());
+    }
+
     // descriptors learn their name: value.__set_name__(cls, name)
     std::vector<std::pair<TValue, TValue>> named;
     for (auto& e: ns->table.entries) {
