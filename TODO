@@ -126,8 +126,9 @@ Register VM (src/rvm)
 * [ ] Generator objects have no `__name__` / `__qualname__` (AttributeError)
 * [ ] Tracebacks show a `<listcomp>` / `<setcomp>` / `<dictcomp>` frame (python 3.12 inlines
       them: the line is reported in the enclosing function)
-* [ ] Classes have no `__module__` (`C.__module__` raises AttributeError)
-* [ ] `C.__dict__`: the namespace lacks `__module__`, `__dict__`, `__weakref__`; builtin classes
+* [ ] `del C.__module__` removes it (python: TypeError "cannot delete '__module__' attribute
+      of immutable type"), then `C.__module__` is 'builtins' instead of the deleted value
+* [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__`; builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
       are views of a copy, not of the live namespace
 

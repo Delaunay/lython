@@ -6,3 +6,16 @@ from ..base import (
 )
 
 DEEP = public + "-" + str(helpers.double(2)) + "-" + str(v) + p
+
+
+# classes of a submodule (tests/rvm/class_module.py)
+class Deep:
+    class Nested:
+        pass
+
+
+class DeepError(Exception):
+    pass
+
+
+Made = type("Made", (), {})

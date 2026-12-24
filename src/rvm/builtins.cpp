@@ -1195,6 +1195,13 @@ static TValue ctor_type(VM& vm, TValue cls, CallArgs const& args) {
         result->qualname = qualname->as<String>()->data;
         result->dict.erase(qualname_key);
     }
+    // __module__: the module calling type()
+    TValue module_key = obj(vm.intern("__module__"));
+    if (result->dict.find(module_key) == nullptr && !vm.frames.empty() && vm.frames.back()->globals != nullptr) {
+        if (TValue* mod = vm.frames.back()->globals->table.find_str(vm.names.__name__)) {
+            result->dict.set(module_key, *mod);
+        }
+    }
     return obj(result);
 }
 

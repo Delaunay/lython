@@ -1971,13 +1971,16 @@ void Compiler::compile_class(ClassDef* n) {
         state.line = n->lineno;
     }
     allocate_variables(scope, {});
+    state.assigned.insert("__module__");
     state.assigned.insert("__qualname__");
 
-    // like python, the namespace starts with __qualname__ (BUILDCLASS takes it out of
-    // the namespace), then __doc__ (None without docstring, so the
+    // like python, the namespace starts with __module__ (the name of the module) and
+    // __qualname__ (BUILDCLASS takes it out of the namespace), then __doc__ (None without docstring, so the
     // docstring of a base class is not inherited)
     {
         int reg = alloc_reg();
+        emit_ABx(OpCode::GETGLOBAL, reg, constant_str("__name__"));
+        emit_ABx(OpCode::SETNAME, reg, constant_str("__module__"));
         emit_ABx(OpCode::LOADK, reg, constant_str(state.qualname));
         emit_ABx(OpCode::SETNAME, reg, constant_str("__qualname__"));
         if (n->docstring.has_value()) {

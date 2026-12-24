@@ -2190,6 +2190,11 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = str(class_qualname(cls));
                 return true;
             }
+            // classes made by a class statement or type() have __module__ in their namespace
+            if (n == "__module__") {
+                out = str("builtins");
+                return true;
+            }
             // builtin classes have no docstring (user classes have __doc__ in their namespace)
             if (name == names.__doc__) {
                 out = TValue::none();
@@ -3222,7 +3227,17 @@ void VM::raise(Class* cls, std::string const& message) { raise_value(make_except
 void VM::raise_value(TValue exception) { throw ScriptError{exception}; }
 
 std::string VM::format_exception(TValue exc) {
-    std::string name = exc.is<Instance>() ? exc.as<Instance>()->cls->name : type_name(exc);
+    // like python: module.qualname, unless the class comes from __main__ or builtins
+    std::string name = type_name(exc);
+    if (exc.is<Instance>()) {
+        Class* cls = exc.as<Instance>()->cls;
+        name       = class_qualname(cls);
+        TValue* mod = cls->dict.find_str(intern("__module__"));
+        if (mod != nullptr && mod->is<String>() && mod->as<String>()->data != "__main__" &&
+            mod->as<String>()->data != "builtins") {
+            name = mod->as<String>()->data + "." + name;
+        }
+    }
     std::string msg;
     try {
         msg = to_str(exc);

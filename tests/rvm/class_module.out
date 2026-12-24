@@ -1,0 +1,14 @@
+__main__ __main__ __main__ __main__
+['__module__', '__doc__'] ['__module__']
+builtins builtins builtins builtins
+<class '__main__.C'> <class '__main__.D'> <class 'int'> <class 'ValueError'>
+<__main__.C object
+<class '__main__.factory.<locals>.Local'> __main__
+<class '__main__.Outer.Inner'> __main__
+importpkg.sub.deep importpkg.sub.deep importpkg.sub.deep importpkg.sub.deep
+<class 'importpkg.sub.deep.Deep'> <class 'importpkg.sub.deep.Deep.Nested'> <class 'importpkg.sub.deep.Made'>
+<importpkg.sub.deep.Deep object
+DeepError('x') x
+__main__ <class '__main__.X'> given <class 'given.Y'>
+custom <class 'custom.E'>
+elsewhere elsewhere <class 'elsewhere.C'> __main__
