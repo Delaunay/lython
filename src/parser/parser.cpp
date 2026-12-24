@@ -2857,6 +2857,10 @@ ExprNode* Parser::parse_subscript(Node* parent, ExprNode* primary, int depth) {
 
     // We do not allocate the TupleExpr unless required
     Array<ExprNode*> elts;
+    // a[1,] is the tuple (1,)
+    bool trailing_comma = false;
+    // a[*b] is the tuple (*b,)
+    bool starred = false;
 
     // a[2:3]       => Slice(2, 3)
     // a[1:2, 2:3]  => Tuple(Slice(1, 2), Slice(2, 3))
@@ -2873,13 +2877,20 @@ ExprNode* Parser::parse_subscript(Node* parent, ExprNode* primary, int depth) {
             } else {
                 elts.push_back(parse_expression(expr, depth + 1));
             }
+            starred = starred || elts[int(elts.size()) - 1]->kind == NodeKind::Starred;
 
             if (token().type() == ',') {
+                trailing_comma = true;
                 next_token();
             } else {
+                trailing_comma = false;
                 expect_token(']', true, expr, LOC);
                 break;
             }
+        }
+        // the loop stopped on the `]` that follows a trailing comma
+        if (trailing_comma) {
+            expect_token(']', true, expr, LOC);
         }
     }
 
@@ -2893,14 +2904,20 @@ ExprNode* Parser::parse_subscript(Node* parent, ExprNode* primary, int depth) {
         PARSER_THROW(SyntaxError, error);
     }
 
-    if (elts.size() == 1) {
+    if (elts.size() == 1 && !trailing_comma && !starred) {
         expr->slice = elts[0];
-    }
-
-    if (elts.size() > 1) {
+    } else if (elts.size() > 0) {
         auto tuple  = expr->new_object<TupleExpr>();
         tuple->elts = elts;
-        expr->slice = tuple;
+        for (ExprNode* elt: elts) {
+            elt->move(tuple);
+        }
+        // the tuple spans its elements: a[1, 2] => `1, 2`
+        tuple->lineno         = elts[0]->lineno;
+        tuple->col_offset     = elts[0]->col_offset;
+        tuple->end_lineno     = elts[int(elts.size()) - 1]->end_lineno;
+        tuple->end_col_offset = elts[int(elts.size()) - 1]->end_col_offset;
+        expr->slice           = tuple;
     }
 
     end_code_loc(expr, token());

@@ -13,6 +13,8 @@ print(list[int], dict[str, int], tuple[int, ...], tuple[()], set[bytes], frozens
 print(enumerate[int], list[list[int]], dict[str, list[int]], tuple[int], list[int, str])
 print(type(list[int]), type(list[int]).__name__, type(list[int]).__module__, types.GenericAlias)
 print(list[int].__origin__, list[int].__args__, list[int].__parameters__)
+# a trailing comma or a tuple: the arguments are the elements of the tuple
+print(list[int,], list[(int,)], dict[str, int,], list[(int,)].__args__, list[int,] == list[int])
 print(dict[str, int].__args__, tuple[int, ...].__args__, tuple[()].__args__)
 print(str(list[int]), f"{dict[str, int]}", repr(list[[int, str]]))
 

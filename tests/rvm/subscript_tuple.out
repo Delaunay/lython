@@ -1,0 +1,13 @@
+one one pair pair nested empty
+pair pair pair one
+1 (1,) (1, 2) (1, 2) (0, 1, 2) (1, 2, 3) (1, 2, 1, 2)
+slice(1, 2, None) (slice(1, 2, None),) (slice(1, 2, None), 3) (slice(None, None, None), slice(None, None, 2)) (slice(1, 2, 3), 1, 2, 4) (Ellipsis, slice(1, None, None))
+tuple 0 ()
+set (1,) a
+set (1, 2) b
+set (slice(1, 2, None), 3) c
+del (1,)
+del (1, 2, slice(1, None, None))
+{(1,): 11, (1, 2): 2}
+{(1,): 11}
+[1] list[int] tuple[int, str]

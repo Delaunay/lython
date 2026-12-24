@@ -17,8 +17,6 @@ Lexer / Parser
 * [ ] Type parameters (PEP 695) are only parsed by the `type` statement: `def f[T]()` and
       `class C[T]` are syntax errors, the defaults of python 3.13 (`type X[T = int]`) too;
       a yield / await / := nested in the value of a type alias is not rejected (only at its top)
-* [ ] A trailing comma in a subscript is a syntax error: `d[1,]`, `list[int,]` (python: the
-      tuple `(1,)`), and the printer writes `d[(1,)]` as `d[1,]`
 
 
 Sema

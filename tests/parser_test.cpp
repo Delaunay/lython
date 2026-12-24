@@ -745,6 +745,86 @@ TEST_CASE("Parser_Print_Parentheses") {
     same("x = (-5).real\n");
 }
 
+// a[1,], a[*b], a[1:2, 3]: the subscript is a tuple, printing it parses back to the same AST
+TEST_CASE("Parser_Subscript_Tuple") {
+    // the kind of the slice and the number of elements of the tuple (-1: not a tuple)
+    auto check = [](String const& code, String const& expected, NodeKind kind, int elts) {
+        INFO(code);
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        REQUIRE(mod.body.size() == 1);
+
+        Expr*      expr = cast<Expr>(mod.body[0]);
+        REQUIRE(expr != nullptr);
+        Subscript* sub = cast<Subscript>(expr->value);
+        REQUIRE(sub != nullptr);
+        CHECK(sub->slice->kind == kind);
+        if (TupleExpr* tuple = cast<TupleExpr>(sub->slice)) {
+            CHECK(int(tuple->elts.size()) == elts);
+        }
+
+        String printed = str(&mod);
+        CHECK(strip(printed) == expected);
+
+        // the printed code is the same AST
+        StringBuffer reader2(printed);
+        Lexer        lex2(reader2);
+        Parser       parser2(lex2);
+        Module       mod2;
+        parser2.parse_to_module(&mod2);
+        REQUIRE(!parser2.has_errors());
+        CHECK(equal(&mod, &mod2));
+    };
+
+    check("d[1]\n", "d[1]", NodeKind::Constant, -1);
+    check("d[1,]\n", "d[1,]", NodeKind::TupleExpr, 1);
+    check("d[(1,)]\n", "d[1,]", NodeKind::TupleExpr, 1);
+    check("d[(1)]\n", "d[1]", NodeKind::Constant, -1);
+    check("d[1, 2]\n", "d[1, 2]", NodeKind::TupleExpr, 2);
+    check("d[1, 2,]\n", "d[1, 2]", NodeKind::TupleExpr, 2);
+    check("d[(1, 2), 3]\n", "d[(1, 2), 3]", NodeKind::TupleExpr, 2);
+    check("d[()]\n", "d[()]", NodeKind::TupleExpr, 0);
+    check("list[int,]\n", "list[int,]", NodeKind::TupleExpr, 1);
+    check("a[*b]\n", "a[*b,]", NodeKind::TupleExpr, 1);
+    check("a[*b,]\n", "a[*b,]", NodeKind::TupleExpr, 1);
+    check("a[(*b,)]\n", "a[*b,]", NodeKind::TupleExpr, 1);
+    check("a[*b, 1]\n", "a[*b, 1]", NodeKind::TupleExpr, 2);
+    check("a[1, *b]\n", "a[1, *b]", NodeKind::TupleExpr, 2);
+    check("a[1:2]\n", "a[1:2]", NodeKind::Slice, -1);
+    check("a[1:2,]\n", "a[1:2,]", NodeKind::TupleExpr, 1);
+    check("a[1:2, 3]\n", "a[1:2, 3]", NodeKind::TupleExpr, 2);
+    check("a[:, ::2]\n", "a[:, ::2]", NodeKind::TupleExpr, 2);
+    check("a[1:2:3, *b, 4]\n", "a[1:2:3, *b, 4]", NodeKind::TupleExpr, 3);
+
+    // the tuple spans its elements (python: col_offset 2, end_col_offset 4)
+    {
+        String       code = "d[1, 2]\n";
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        TupleExpr* tuple = cast<TupleExpr>(cast<Subscript>(cast<Expr>(mod.body[0])->value)->slice);
+        REQUIRE(tuple != nullptr);
+        CHECK(tuple->col_offset == 2);
+        CHECK(tuple->end_col_offset.value() == 6);
+    }
+
+    // targets
+    String printed;
+    REQUIRE(reparse("d[1,] = 2\ndel d[*a]\nd[1, 2,] += 1\nx: d[int,] = 1\n", printed));
+    CHECK(strip(printed) == "d[1,] = 2\ndel d[*a,]\nd[1, 2] += 1\nx: d[int,] = 1");
+
+    CHECK(parse_fails("d[,]\n"));
+    CHECK(parse_fails("d[1,,]\n"));
+    CHECK(parse_fails("d[]\n"));
+}
+
 // the type statement (PEP 695): `type` is a soft keyword
 TEST_CASE("Parser_TypeAlias") {
     auto same = [](String const& code) {

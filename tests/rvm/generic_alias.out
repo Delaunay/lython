@@ -2,6 +2,7 @@ list[int] dict[str, int] tuple[int, ...] tuple[()] set[bytes] frozenset[str] typ
 enumerate[int] list[list[int]] dict[str, list[int]] tuple[int] list[int, str]
 <class 'types.GenericAlias'> GenericAlias types <class 'types.GenericAlias'>
 <class 'list'> (<class 'int'>,) ()
+list[int] list[int] dict[str, int] (<class 'int'>,) True
 (<class 'str'>, <class 'int'>) (<class 'int'>, Ellipsis) ()
 list[int] dict[str, int] list[[int, str]]
 list[__main__.C] list[__main__.f, len, ...] list[1, 'a'] list[None] list[NoneType]
