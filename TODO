@@ -114,10 +114,10 @@ Register VM (src/rvm)
 * [ ] Builtin iterators all have the type `iterator` (python: list_iterator, dict_keyiterator,
       dict_reversekeyiterator, ...)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
-* [ ] Subclassing builtin types: list, dict, set, tuple and int work (the builtin value carries the
-      user class); str, bytes, float and complex subclasses still return plain builtin values
-      (their `__new__` is ignored, and there is no `str.__new__` / `float.__new__` ...)
-      (strings are interned and compared by identity); comparison dunders are not overridable
+* [ ] A class defining `__eq__` without `__hash__` keeps hashable instances (python sets its
+      `__hash__` to None: unhashable type), and `A.__hash__` raises AttributeError
+* [ ] int and float have no `.real` / `.imag` / `.conjugate()`, float has no `.hex()` / `float.fromhex`
+* [ ] `str(b"x", "ascii")` (the positional encoding / errors of str()) raises TypeError
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
       `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`, `str(encoding=, errors=)`,

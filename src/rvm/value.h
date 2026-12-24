@@ -134,6 +134,7 @@ enum class ObjType : uint8_t
     Ellipsis,
     DictView,
     MappingProxy,
+    BoxedFloat,
 };
 
 struct GCObject {
@@ -532,11 +533,19 @@ struct Bytes: public GCObject {
 };
 
 // arbitrary precision int, its class is `int`
-// Invariant: the value never fits in an int64 (those are TValue::integer)
+// Invariant: the value never fits in an int64 (those are TValue::integer), except for the
+// instances of a user subclass of int (class I(int)), boxed to carry the class
 struct Long: public GCObject {
     RVM_OBJECT(Long)
 
     lython::BigInt value;
+};
+
+// a float carrying a user subclass of float (class F(float)): floats are immediate values
+struct BoxedFloat: public GCObject {
+    RVM_OBJECT(BoxedFloat)
+
+    double value = 0;
 };
 
 // `...` singleton

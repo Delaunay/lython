@@ -224,6 +224,11 @@ struct VM {
     TValue   new_builtin_subclass(Class* base, Class* cls, CallArgs const& args);
     // a __new__ defined in python (not object's or a builtin's)
     bool     is_user_new(TValue const* new_);
+    // the builtin types whose values can carry a user subclass (class S(str))
+    bool is_subclassable(Class* c) const {
+        return c == b.list || c == b.dict || c == b.set || c == b.tuple || c == b.integer || c == b.str ||
+               c == b.bytes || c == b.floating || c == b.complex || c == b.frozenset;
+    }
     // an exception instance has its args, like BaseException.__new__
     TValue   new_instance(Class* cls, CallArgs const& args);
     Module*  new_module(std::string const& name);
@@ -271,6 +276,13 @@ struct VM {
     // lookup an attribute on the class hierarchy (no binding)
     TValue* lookup(Class* cls, String* name);
     bool    user_special(TValue v, String* name, TValue& method);
+    bool    user_compare(OpCode op, TValue a, TValue b, TValue& result);
+    // the builtin value of a str, bytes, int, float or complex subclass instance
+    TValue  plain(TValue v);
+    bool    builtin_equal(TValue a, TValue b);  // equal() without the user __eq__ of subclasses
+    TValue  builtin_compare(OpCode op, TValue a, TValue b);
+    TValue  builtin_binop(OpCode op, TValue a, TValue b);
+    bool    builtin_comparable(TValue self, TValue other);
 
     // object whose user overrides are ignored while its builtin dunder runs
     // (super().__getitem__(i) from an overridden __getitem__)

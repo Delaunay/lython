@@ -25,7 +25,7 @@ struct Params {
             if (args.npos == 0) {
                 vm.raise(vm.b.TypeError, std::string(name) + "() needs an argument");
             }
-            self = args.pos[0];
+            self = vm.plain(args.pos[0]);  // str.upper(S("a")) works on the str
             pos  = args.pos + 1;
             n    = args.npos - 1;
         } else {
@@ -121,6 +121,7 @@ struct Fn {
 TValue obj(GCObject* o) { return TValue::object(o); }
 
 int64_t int_arg(VM& vm, TValue v, const char* what) {
+    v = vm.plain(v);  // class I(int)
     if (v.is_integral()) {
         return v.as_int();
     }
@@ -135,7 +136,7 @@ int64_t int_arg(VM& vm, TValue v, const char* what) {
 }
 
 double float_arg(VM& vm, TValue v, const char* what) {
-    if (v.is_number() || v.is<Long>()) {
+    if (v.is_number() || v.is<Long>() || v.is<BoxedFloat>()) {
         return real_value(vm, v);
     }
     TValue method;
@@ -453,13 +454,14 @@ static std::string format_complex(VM& vm, TValue v, FormatSpec const& s) {
 
 std::string VM::format(TValue v, std::string const& spec) {
     TValue method;
-    if (v.is<Instance>() && special(v, names.__format__, method)) {
+    if ((v.is<Instance>() && special(v, names.__format__, method)) || user_special(v, names.__format__, method)) {
         TValue r = call(method, {str(spec)});
         return to_str(r);
     }
     if (spec.empty()) {
         return to_str(v);
     }
+    v = plain(v);
 
     FormatSpec s = parse_spec(*this, spec);
 
@@ -625,9 +627,10 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         case 'd':
         case 'i':
         case 'u': {
-            if (!value.is_number() && !value.is<Long>()) {
+            if (!value.is_number() && !value.is<Long>() && !value.is<BoxedFloat>()) {
                 vm.raise(vm.b.TypeError, "%d format: a real number is required, not " + vm.type_name(value));
             }
+            value = vm.plain(value);
             spec.type = 'd';
             if (value.is<Long>()) {
                 out += format_big(vm, value.as<Long>()->value, spec);
@@ -833,6 +836,11 @@ static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
         int base = int(a.arg(1, "base", TValue::integer(10)).as_int());
         return parse_int(vm, str_arg(vm, v, "int")->data, base);
     }
+    TValue method;
+    if (vm.user_special(v, vm.names.__int__, method) || vm.user_special(v, vm.names.__index__, method)) {
+        return vm.call(method, {});
+    }
+    v = vm.plain(v);
     if (v.is_integral()) {
         return TValue::integer(v.as_int());
     }
@@ -854,7 +862,6 @@ static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
     if (v.is<String>()) {
         return parse_int(vm, v.as<String>()->data, 10);
     }
-    TValue method;
     if (vm.special(v, vm.names.__int__, method) || vm.special(v, vm.names.__index__, method)) {
         return vm.call(method, {});
     }
@@ -869,6 +876,11 @@ static TValue ctor_float(VM& vm, TValue cls, CallArgs const& args) {
         return TValue::number(0);
     }
     TValue v = a[0];
+    TValue method;
+    if (vm.user_special(v, vm.names.__float__, method)) {
+        return vm.call(method, {});
+    }
+    v = vm.plain(v);
     if (v.is_number() || v.is<Long>()) {
         return TValue::number(real_value(vm, v));
     }
@@ -967,8 +979,8 @@ static bool parse_complex(std::string text, double& real, double& imag) {
 static TValue ctor_complex(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "complex");
     a.count(0, 2);
-    TValue re = a.arg(0, "real", TValue::undef());
-    TValue im = a.arg(1, "imag", TValue::undef());
+    TValue re = vm.plain(a.arg(0, "real", TValue::undef()));
+    TValue im = vm.plain(a.arg(1, "imag", TValue::undef()));
     if (re.is_undef() && im.is_undef()) {
         return vm.new_complex(0, 0);
     }
@@ -1523,6 +1535,11 @@ static TValue fn_abs(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "abs");
     a.count(1, 1);
     TValue v = a[0];
+    TValue method;
+    if (vm.user_special(v, vm.names.__abs__, method)) {
+        return vm.call(method, {});
+    }
+    v = vm.plain(v);
     if (v.is_integral()) {
         if (v.as_int() == INT64_MIN) {
             return vm.make_int(lython::BigInt(v.as_int()).abs());
@@ -1538,7 +1555,6 @@ static TValue fn_abs(VM& vm, TValue, CallArgs const& args) {
     if (v.is<Complex>()) {
         return TValue::number(std::hypot(v.as<Complex>()->real, v.as<Complex>()->imag));
     }
-    TValue method;
     if (vm.special(v, vm.names.__abs__, method)) {
         return vm.call(method, {});
     }
@@ -1749,7 +1765,7 @@ static TValue fn_reversed(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_round(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "round");
     a.count(1, 2);
-    TValue v      = a[0];
+    TValue v      = vm.plain(a[0]);
     TValue digits = a.arg(1, "ndigits");
     if (v.is<Long>() && (digits.is_none() || int_arg(vm, digits, "round") >= 0)) {
         return v;
@@ -3383,6 +3399,126 @@ METHOD(builtin_repr) {
     return vm.str(vm.repr(p.self));
 }
 
+// The dunders of str, bytes, int, float, complex and of the containers, for the subclasses:
+// super().__eq__(other), str.__add__(self, other) work on the builtin value (the methods are
+// bound to it) and return NotImplemented for the operands of the other types
+static int numeric_rank(TValue v) {
+    if (v.is_integral() || v.is<Long>()) {
+        return 0;
+    }
+    if (v.is_float()) {
+        return 1;
+    }
+    return v.is<Complex>() ? 2 : -1;
+}
+
+static const char* compare_name(OpCode op) {
+    switch (op) {
+    case OpCode::EQ: return "__eq__";
+    case OpCode::NE: return "__ne__";
+    case OpCode::LT: return "__lt__";
+    case OpCode::LE: return "__le__";
+    case OpCode::GT: return "__gt__";
+    default: return "__ge__";
+    }
+}
+
+template <OpCode op>
+static TValue compare_dunder_fn(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, compare_name(op));
+    p.count(1, 1);
+    TValue self  = vm.plain(p.self);
+    TValue other = vm.plain(p[0]);
+    if (!vm.builtin_comparable(self, other)) {
+        return vm.not_implemented;
+    }
+    BuiltinDunder _(vm, self);
+    if (op == OpCode::EQ || op == OpCode::NE) {
+        return TValue::boolean(vm.builtin_equal(self, other) == (op == OpCode::EQ));
+    }
+    try {
+        return vm.builtin_compare(op, self, other);
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.TypeError)) {
+            return vm.not_implemented;
+        }
+        throw;
+    }
+}
+
+METHOD(builtin_hash) {
+    Params p(vm, bound, args, "__hash__");
+    p.count(0, 0);
+    return TValue::integer(int64_t(vm.hash(vm.plain(p.self))));
+}
+
+METHOD(builtin_str) {
+    Params p(vm, bound, args, "__str__");
+    p.count(0, 0);
+    TValue self = vm.plain(p.self);
+    return self.is<String>() ? self : vm.str(vm.to_str(self));
+}
+
+// a + b (reflected: b + a)
+template <OpCode op, bool reflected>
+static TValue builtin_arith(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "operator");
+    p.count(1, 1);
+    TValue self  = vm.plain(p.self);
+    TValue other = vm.plain(p[0]);
+    int    rank  = numeric_rank(self);
+    if (other.is<Instance>() || (rank >= 0 && (numeric_rank(other) < 0 || numeric_rank(other) > rank))) {
+        return vm.not_implemented;
+    }
+    BuiltinDunder _(vm, self);
+    try {
+        return reflected ? vm.builtin_binop(op, other, self) : vm.builtin_binop(op, self, other);
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.TypeError)) {
+            return vm.not_implemented;
+        }
+        throw;
+    }
+}
+
+template <OpCode op>
+static TValue builtin_unary(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "operator");
+    p.count(0, 0);
+    return vm.unary(op, vm.plain(p.self));
+}
+
+static TValue call_with(TValue (*fn)(VM&, TValue, CallArgs const&), VM& vm, TValue arg) {
+    CallArgs a;
+    a.pos  = &arg;
+    a.npos = 1;
+    return fn(vm, TValue::undef(), a);
+}
+
+METHOD(builtin_abs) {
+    Params p(vm, bound, args, "__abs__");
+    p.count(0, 0);
+    return call_with(fn_abs, vm, vm.plain(p.self));
+}
+
+METHOD(builtin_bool) {
+    Params p(vm, bound, args, "__bool__");
+    p.count(0, 0);
+    return TValue::boolean(vm.truthy(vm.plain(p.self)));
+}
+
+METHOD(builtin_int) {
+    Params p(vm, bound, args, "__int__");
+    p.count(0, 0);
+    return call_with(ctor_int, vm, vm.plain(p.self));
+}
+
+METHOD(builtin_float) {
+    Params p(vm, bound, args, "__float__");
+    p.count(0, 0);
+    return call_with(ctor_float, vm, vm.plain(p.self));
+}
+
 // __init__ of the mutable containers, for the subclasses: super().__init__(values)
 METHOD(dict_init) {
     Params p(vm, bound, args, "__init__");
@@ -4152,12 +4288,12 @@ void VM::init_builtins() {
     def(b.dict, "setdefault", dict_setdefault);
     def(b.dict, "update", dict_update, "*");
     def(b.dict, "__init__", dict_init, "*");
-    for (Class* container: {b.list, b.dict, b.set, b.tuple}) {
+    for (Class* container: {b.list, b.dict, b.set, b.frozenset, b.tuple}) {
         def(container, "__len__", builtin_len);
         def(container, "__contains__", builtin_contains);
         def(container, "__iter__", builtin_iter);
         def(container, "__repr__", builtin_repr);
-        if (container != b.set) {
+        if (container != b.set && container != b.frozenset) {
             def(container, "__getitem__", builtin_getitem);
         }
         if (container == b.list || container == b.dict) {
@@ -4166,9 +4302,74 @@ void VM::init_builtins() {
         }
     }
     def(b.list, "__init__", list_init);
-    for (Class* cls: {b.list, b.dict, b.set, b.tuple, b.integer}) {
+    for (Class* cls: {b.list, b.dict, b.set, b.frozenset, b.tuple, b.integer, b.str, b.bytes, b.floating,
+                      b.complex}) {
         def_new(cls, builtin_new);
     }
+    // the dunders of the builtin values, for the subclasses: super().__eq__(other)
+    for (Class* cls: {b.str, b.bytes}) {
+        def(cls, "__len__", builtin_len);
+        def(cls, "__contains__", builtin_contains);
+        def(cls, "__iter__", builtin_iter);
+        def(cls, "__repr__", builtin_repr);
+        def(cls, "__str__", builtin_str);
+        def(cls, "__getitem__", builtin_getitem);
+        def(cls, "__mod__", builtin_arith<OpCode::MOD, false>);
+    }
+    for (Class* cls: {b.str, b.bytes, b.list, b.tuple}) {
+        def(cls, "__add__", builtin_arith<OpCode::ADD, false>);
+        def(cls, "__mul__", builtin_arith<OpCode::MUL, false>);
+        def(cls, "__rmul__", builtin_arith<OpCode::MUL, true>);
+    }
+    for (Class* cls:
+         {b.str, b.bytes, b.integer, b.floating, b.complex, b.list, b.tuple, b.dict, b.set, b.frozenset}) {
+        def(cls, "__eq__", compare_dunder_fn<OpCode::EQ>);
+        def(cls, "__ne__", compare_dunder_fn<OpCode::NE>);
+        def(cls, "__lt__", compare_dunder_fn<OpCode::LT>);
+        def(cls, "__le__", compare_dunder_fn<OpCode::LE>);
+        def(cls, "__gt__", compare_dunder_fn<OpCode::GT>);
+        def(cls, "__ge__", compare_dunder_fn<OpCode::GE>);
+    }
+    for (Class* cls: {b.str, b.bytes, b.integer, b.floating, b.complex, b.tuple, b.frozenset}) {
+        def(cls, "__hash__", builtin_hash);
+    }
+    for (Class* cls: {b.integer, b.floating, b.complex}) {
+        def(cls, "__repr__", builtin_repr);
+        def(cls, "__add__", builtin_arith<OpCode::ADD, false>);
+        def(cls, "__radd__", builtin_arith<OpCode::ADD, true>);
+        def(cls, "__sub__", builtin_arith<OpCode::SUB, false>);
+        def(cls, "__rsub__", builtin_arith<OpCode::SUB, true>);
+        def(cls, "__mul__", builtin_arith<OpCode::MUL, false>);
+        def(cls, "__rmul__", builtin_arith<OpCode::MUL, true>);
+        def(cls, "__truediv__", builtin_arith<OpCode::DIV, false>);
+        def(cls, "__rtruediv__", builtin_arith<OpCode::DIV, true>);
+        def(cls, "__pow__", builtin_arith<OpCode::POW, false>);
+        def(cls, "__rpow__", builtin_arith<OpCode::POW, true>);
+        def(cls, "__neg__", builtin_unary<OpCode::UNM>);
+        def(cls, "__pos__", builtin_unary<OpCode::UPLUS>);
+        def(cls, "__abs__", builtin_abs);
+        def(cls, "__bool__", builtin_bool);
+        if (cls != b.complex) {
+            def(cls, "__floordiv__", builtin_arith<OpCode::IDIV, false>);
+            def(cls, "__rfloordiv__", builtin_arith<OpCode::IDIV, true>);
+            def(cls, "__mod__", builtin_arith<OpCode::MOD, false>);
+            def(cls, "__rmod__", builtin_arith<OpCode::MOD, true>);
+            def(cls, "__int__", builtin_int);
+            def(cls, "__float__", builtin_float);
+        }
+    }
+    def(b.integer, "__index__", builtin_int);
+    def(b.integer, "__invert__", builtin_unary<OpCode::INVERT>);
+    def(b.integer, "__lshift__", builtin_arith<OpCode::SHL, false>);
+    def(b.integer, "__rlshift__", builtin_arith<OpCode::SHL, true>);
+    def(b.integer, "__rshift__", builtin_arith<OpCode::SHR, false>);
+    def(b.integer, "__rrshift__", builtin_arith<OpCode::SHR, true>);
+    def(b.integer, "__and__", builtin_arith<OpCode::BAND, false>);
+    def(b.integer, "__rand__", builtin_arith<OpCode::BAND, true>);
+    def(b.integer, "__or__", builtin_arith<OpCode::BOR, false>);
+    def(b.integer, "__ror__", builtin_arith<OpCode::BOR, true>);
+    def(b.integer, "__xor__", builtin_arith<OpCode::BXOR, false>);
+    def(b.integer, "__rxor__", builtin_arith<OpCode::BXOR, true>);
     def(b.set, "__init__", set_init);
     def(b.dict, "copy", dict_copy);
     def(b.dict, "clear", dict_clear);

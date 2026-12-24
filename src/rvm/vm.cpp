@@ -365,7 +365,7 @@ void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
             if (!e.key.is<String>()) {
                 raise(b.TypeError, "keywords must be strings");
             }
-            keys.push_back(e.key);
+            keys.push_back(plain(e.key));
             values.push_back(e.value);
         }
     }
@@ -595,11 +595,35 @@ TValue VM::new_builtin_subclass(Class* base, Class* cls, CallArgs const& args) {
     if (cls == base) {
         return value;
     }
-    if (value.is_integral()) {
-        // ints are immediate values: boxed to carry the class
+    // a new object carries the class: ints and floats are immediate values, strings are
+    // interned and the constructor may return its argument (int(x), str(s), tuple(t))
+    if (value.is_integral() || value.is<Long>()) {
         Long* boxed  = alloc<Long>();
-        boxed->value = BigInt(value.as_int());
+        boxed->value = value.is<Long>() ? value.as<Long>()->value : BigInt(value.as_int());
         value        = TValue::object(boxed);
+    } else if (value.is_float()) {
+        BoxedFloat* boxed = alloc<BoxedFloat>();
+        boxed->value      = value.f;
+        value             = TValue::object(boxed);
+    } else if (value.is<String>()) {
+        String* src  = value.as<String>();
+        String* copy = alloc<String>();
+        copy->data   = src->data;
+        copy->hash   = src->hash;
+        copy->length = src->length;
+        copy->ascii  = src->ascii;
+        value        = TValue::object(copy);
+    } else if (value.is<Bytes>()) {
+        value = new_bytes(value.as<Bytes>()->data);
+    } else if (value.is<Complex>()) {
+        value = new_complex(value.as<Complex>()->real, value.as<Complex>()->imag);
+    } else if (value.is<Tuple>()) {
+        value = TValue::object(new_tuple(value.as<Tuple>()->items));
+    } else if (value.is<Set>() && value.as<Set>()->frozen) {
+        Set* copy    = new_set();
+        copy->table  = value.as<Set>()->table;
+        copy->frozen = true;
+        value        = TValue::object(copy);
     }
     value.o->subclass = cls;
     return value;
@@ -682,8 +706,7 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                 if (c->ctor == nullptr) {
                     continue;
                 }
-                bool subclass = c != cls && (c == b.list || c == b.dict || c == b.set || c == b.tuple ||
-                                             c == b.integer);
+                bool subclass = c != cls && is_subclassable(c);
                 if (!subclass) {
                     check_keywords(c->ctor_keywords, "", c->name, args);
                     NoGC guard(*this);
@@ -1211,7 +1234,7 @@ VM::Status VM::run(std::size_t base) {
                                 if (!e.key.is<String>()) {
                                     raise(b.TypeError, "keywords must be strings");
                                 }
-                                keys.push_back(e.key);
+                                keys.push_back(plain(e.key));  // interned: f(**{S("a"): 1})
                                 kwvalues.push_back(e.value);
                             }
                             kwnames = new_tuple(std::move(keys));
@@ -1932,6 +1955,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
     case ObjType::Complex:
     case ObjType::Bytes:
     case ObjType::Long:
+    case ObjType::BoxedFloat:
     case ObjType::Ellipsis: break;
     case ObjType::List:
         for (TValue const& v: static_cast<List*>(obj)->items) {

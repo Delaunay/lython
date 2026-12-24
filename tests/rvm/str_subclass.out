@@ -1,0 +1,32 @@
+abc 'abc' S True True True
+ABC! str str str
+abcd xabc str abcabc 3 b True
+True True False True True True
+1 True True 2 0 1
+abc abc abc abc str 1abc2
+5 {'tag': 5} ['abc', 'x']
+S '' 12 b'x' S
+True False b ['a', 'b', 'c']
+HI hi Upper True x str
+Name:BOB Name('Bob') Name:BOB Name:BOB Name:BOB Name:BOB [Name('Bob')]
+True True True True False False True
+1 99 Name Name:BOBX xBob
+[Name('ccc'), Name('a'), Name('bb')] BOB B
+True NotImplemented True 3 Bob
+{'k': 2} True 'q' K
+ABC True ['a', 'b']
+13 1.5 é 1
+1 True 1 {'x': 1}
+False
+3 {'k': 3}
+(<class '__main__.S'>, <class 'str'>, <class 'object'>) True (<class 'str'>,) S
+S str str
+['a', 'b'] ['str', 'str'] x
+abc str str
+str str str True
+h str
+i str
+{'a': 2} 1 True S
+abcd str a-b-c ['a', 'b', 'c']
+radd 3 2 1000000000000000000000000000000 int True
+I int True

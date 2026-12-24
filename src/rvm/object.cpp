@@ -279,6 +279,7 @@ Class* VM::class_of(TValue v) {
     case ObjType::Complex: return b.complex;
     case ObjType::Bytes: return b.bytes;
     case ObjType::Long: return b.integer;
+    case ObjType::BoxedFloat: return b.floating;
     case ObjType::Ellipsis: return b.ellipsis;
     }
     return b.object;
@@ -361,6 +362,9 @@ static double long_to_double(VM& vm, BigInt const& v) {
 
 // float value of an int, bool, float or Long
 double real_value(VM& vm, TValue v) {
+    if (v.is<BoxedFloat>()) {
+        return v.as<BoxedFloat>()->value;
+    }
     if (v.is<Long>()) {
         return long_to_double(vm, v.as<Long>()->value);
     }
@@ -392,7 +396,7 @@ static bool to_complex(VM& vm, TValue v, Cx& out) {
         out.im = v.as<Complex>()->imag;
         return true;
     }
-    if (v.is_number() || v.is<Long>()) {
+    if (v.is_number() || v.is<Long>() || v.is<BoxedFloat>()) {
         out.re = real_value(vm, v);
         out.im = 0;
         return true;
@@ -634,8 +638,20 @@ bool VM::truthy(TValue v) {
     case VType::Obj: break;
     }
 
+    if (v.o->subclass != nullptr) {
+        TValue method;
+        if (user_special(v, names.__bool__, method) || user_special(v, names.__len__, method)) {
+            return truthy(call(method, {}));
+        }
+        TValue p = plain(v);
+        if (!p.same(v)) {
+            return truthy(p);
+        }
+    }
+
     switch (v.o->kind) {
     case ObjType::String: return !v.as<String>()->data.empty();
+    case ObjType::BoxedFloat: return v.as<BoxedFloat>()->value != 0;
     case ObjType::List: return !v.as<List>()->items.empty();
     case ObjType::Tuple: return !v.as<Tuple>()->items.empty();
     case ObjType::Dict: return v.as<Dict>()->table.size() > 0;
@@ -717,9 +733,16 @@ std::string VM::repr(TValue v) {
     if (is_not_implemented(v)) {
         return "NotImplemented";
     }
-    TValue user;
-    if (user_special(v, names.__repr__, user)) {
-        return to_str(call(user, {}));
+    if (v.is_obj() && v.o->subclass != nullptr) {
+        TValue user;
+        if (user_special(v, names.__repr__, user)) {
+            TValue r = call(user, {});
+            if (!r.is<String>()) {
+                raise(b.TypeError, "__repr__ returned non-string (type " + type_name(r) + ")");
+            }
+            return r.as<String>()->data;
+        }
+        v = plain(v);
     }
     switch (v.type) {
     case VType::Undef: return "<unbound>";
@@ -767,6 +790,25 @@ std::string VM::repr(TValue v) {
     }
     case ObjType::Set: {
         Set* s = v.as<Set>();
+        if (v.o->subclass != nullptr) {
+            // class S(set): S({1}), printed like a set inside (restored even if an element raises)
+            Class* cls = v.o->subclass;
+            if (s->table.size() == 0) {
+                return cls->name + "()";
+            }
+            struct Restore {
+                Set*   s;
+                Class* cls;
+                bool   frozen;
+                ~Restore() {
+                    s->subclass = cls;
+                    s->frozen   = frozen;
+                }
+            } restore{s, cls, s->frozen};
+            s->subclass = nullptr;
+            s->frozen   = false;
+            return cls->name + "(" + repr(v) + ")";
+        }
         if (s->frozen) {
             if (s->table.size() == 0) {
                 return "frozenset()";
@@ -868,14 +910,31 @@ std::string VM::repr(TValue v) {
     case ObjType::Complex: return complex_repr(v.as<Complex>()->real, v.as<Complex>()->imag);
     case ObjType::Bytes: return bytes_repr(v.as<Bytes>()->data);
     case ObjType::Long: return v.as<Long>()->value.to_string();
+    case ObjType::BoxedFloat: return float_repr(v.as<BoxedFloat>()->value);
     case ObjType::Ellipsis: return "Ellipsis";
     }
     return "<object>";
 }
 
 std::string VM::to_str(TValue v) {
-    if (v.is<String>()) {
+    if (v.is<String>() && v.o->subclass == nullptr) {
         return v.as<String>()->data;
+    }
+    if (v.is_obj() && v.o->subclass != nullptr) {
+        // the user __str__, else str.__str__ / bytes.__str__, else the user __repr__
+        TValue user;
+        bool   own_str = v.is<String>() || v.is<Bytes>();
+        if (user_special(v, names.__str__, user) || (!own_str && user_special(v, names.__repr__, user))) {
+            TValue r = call(user, {});
+            if (!r.is<String>()) {
+                raise(b.TypeError, "__str__ returned non-string (type " + type_name(r) + ")");
+            }
+            return r.as<String>()->data;
+        }
+        if (v.is<String>()) {
+            return v.as<String>()->data;
+        }
+        v = plain(v);
     }
     if (v.is<MappingProxy>()) {
         // str() of a mappingproxy is the str() of its mapping (repr adds `mappingproxy(...)`)
@@ -886,10 +945,6 @@ std::string VM::to_str(TValue v) {
         Dict* copy  = new_dict();
         copy->table = proxy->table();
         return repr(TValue::object(copy));
-    }
-    TValue user;
-    if (user_special(v, names.__str__, user) || user_special(v, names.__repr__, user)) {
-        return to_str(call(user, {}));
     }
     if (v.is<Instance>()) {
         TValue method;
@@ -944,6 +999,32 @@ std::size_t VM::hash(TValue v) {
         return std::hash<double>()(v.f);
     }
     case VType::Obj: break;
+    }
+
+    if (v.o->subclass != nullptr) {
+        // the user __hash__ (None when a class defines __eq__ without __hash__)
+        for (Class* c: v.o->subclass->mro) {
+            if (c->is_builtin) {
+                break;
+            }
+            TValue* method = c->dict.find_str(names.__hash__);
+            if ((method != nullptr && method->is_none()) || (method == nullptr && c->dict.find_str(names.__eq__))) {
+                raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
+            }
+            if (method != nullptr) {
+                TValue r = call(bind(*method, v, v.o->subclass), {});
+                if (!is_int_like(r)) {
+                    raise(b.TypeError, "__hash__ method should return an integer");
+                }
+                return r.is<Long>() ? r.as<Long>()->value.hash() : std::hash<int64_t>()(r.as_int());
+            }
+        }
+        if (!v.is<String>()) {
+            TValue p = plain(v);
+            if (!p.same(v)) {
+                return hash(p);
+            }
+        }
     }
 
     switch (v.o->kind) {
@@ -1021,6 +1102,22 @@ static bool table_keys_subset(VM& vm, HashTable& a, HashTable& b) {
 }
 
 bool VM::equal(TValue a, TValue b_) {
+    if ((a.is_obj() && a.o->subclass != nullptr) || (b_.is_obj() && b_.o->subclass != nullptr)) {
+        TValue r;
+        if (user_compare(OpCode::EQ, a, b_, r)) {
+            return truthy(r);
+        }
+    }
+    return builtin_equal(a, b_);
+}
+
+bool VM::builtin_equal(TValue a, TValue b_) {
+    if (a.is<BoxedFloat>()) {
+        a = TValue::number(a.as<BoxedFloat>()->value);
+    }
+    if (b_.is<BoxedFloat>()) {
+        b_ = TValue::number(b_.as<BoxedFloat>()->value);
+    }
     if ((a.is_obj() || b_.is_obj()) && is_numeric(a) && is_numeric(b_)) {
         return numeric_equal(*this, a, b_);
     }
@@ -1098,8 +1195,10 @@ bool VM::equal(TValue a, TValue b_) {
     }
 
     switch (a.o->kind) {
-    // strings are interned
-    case ObjType::String: return false;
+    // strings are interned (but not the instances of the subclasses of str)
+    case ObjType::String:
+        return (a.o->subclass != nullptr || b_.o->subclass != nullptr) &&
+               a.as<String>()->data == b_.as<String>()->data;
     case ObjType::Bytes: return a.as<Bytes>()->data == b_.as<Bytes>()->data;
     case ObjType::List: return sequence_equal(*this, a.as<List>()->items, b_.as<List>()->items);
     case ObjType::Tuple: return sequence_equal(*this, a.as<Tuple>()->items, b_.as<Tuple>()->items);
@@ -1279,6 +1378,26 @@ static bool sequence_compare(VM& vm, OpCode op, std::vector<TValue> const& a, st
 }
 
 TValue VM::compare(OpCode op, TValue a, TValue b_) {
+    // comparisons redefined by a user subclass of a builtin type
+    if (((a.is_obj() && a.o->subclass != nullptr) || (b_.is_obj() && b_.o->subclass != nullptr)) &&
+        (op == OpCode::EQ || op == OpCode::NE || op == OpCode::LT || op == OpCode::LE || op == OpCode::GT ||
+         op == OpCode::GE)) {
+        TValue r;
+        if (user_compare(op, a, b_, r)) {
+            return r;
+        }
+        // str.__ne__ (...) does not use the user __eq__
+        if (op == OpCode::EQ || op == OpCode::NE) {
+            return TValue::boolean(builtin_equal(a, b_) == (op == OpCode::EQ));
+        }
+    }
+    return builtin_compare(op, a, b_);
+}
+
+// compare() without the comparisons of the user subclasses of a and b (list.__lt__(a, b))
+TValue VM::builtin_compare(OpCode op, TValue a, TValue b_) {
+    a  = plain(a);
+    b_ = plain(b_);
     switch (op) {
     case OpCode::EQ:
         if (!a.is<Instance>() && !b_.is<Instance>()) {
@@ -1704,18 +1823,50 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
     if ((a.is_obj() && a.o->subclass != nullptr) || (b_.is_obj() && b_.o->subclass != nullptr)) {
         BinOpInfo const& info = binop_info(op);
         TValue           method;
-        if (user_special(a, intern(info.dunder), method)) {
-            TValue r = call(method, {b_});
-            if (!is_not_implemented(r)) {
-                return r;
-            }
-        }
-        if (user_special(b_, intern(info.rdunder), method)) {
+        // b first when its class is a subclass of the class of a: 1 + I(2) is I.__radd__
+        bool reflected_first = b_.is_obj() && b_.o->subclass != nullptr && class_of(a) != class_of(b_) &&
+                               issubclass(class_of(b_), class_of(a));
+        if (reflected_first && user_special(b_, intern(info.rdunder), method)) {
             TValue r = call(method, {a});
             if (!is_not_implemented(r)) {
                 return r;
             }
         }
+        bool user = user_special(a, intern(info.dunder), method);
+        if (user) {
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
+        }
+        if (!reflected_first && user_special(b_, intern(info.rdunder), method)) {
+            // the builtin operation of a comes first: 1.0 + I(2) is float.__add__
+            if (!user) {
+                try {
+                    return builtin_binop(op, a, b_);
+                } catch (ScriptError& err) {
+                    if (!isinstance(err.exception, b.TypeError)) {
+                        throw;
+                    }
+                }
+            }
+            TValue r = call(method, {a});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
+        }
+    }
+    return builtin_binop(op, a, b_);
+}
+
+// binop() without the operators of the user subclasses of a and b (int.__add__(a, b))
+TValue VM::builtin_binop(OpCode op, TValue a, TValue b_) {
+    if (a.is_obj() && a.o->subclass != nullptr) {
+        a = plain(a);
+    }
+    // "%s" % S("x") formats the subclass instance (its __str__)
+    if (b_.is_obj() && b_.o->subclass != nullptr && !(op == OpCode::MOD && (a.is<String>() || a.is<Bytes>()))) {
+        b_ = plain(b_);
     }
 
     // numbers
@@ -1952,6 +2103,15 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
         }
         return binop(op, a, b_);
     }
+    if (a.is_obj() && a.o->subclass != nullptr) {
+        TValue method;
+        if (user_special(a, intern(binop_info(op).idunder), method)) {
+            TValue r = call(method, {b_});
+            if (!is_not_implemented(r)) {
+                return r;
+            }
+        }
+    }
 
     // mutable containers are updated in place
     if (a.is<List>()) {
@@ -1986,6 +2146,14 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
 }
 
 TValue VM::unary(OpCode op, TValue a) {
+    if (a.is_obj() && a.o->subclass != nullptr && op != OpCode::NOT) {
+        String* dunder = op == OpCode::UNM ? names.__neg__ : op == OpCode::UPLUS ? names.__pos__ : names.__invert__;
+        TValue  method;
+        if (user_special(a, dunder, method)) {
+            return call(method, {});
+        }
+        a = plain(a);
+    }
     switch (op) {
     case OpCode::NOT: return TValue::boolean(!truthy(a));
     case OpCode::UNM:
@@ -2058,7 +2226,8 @@ TValue VM::bind(TValue attr, TValue self, Class* cls) {
         if (!n->self.is_undef()) {
             return attr;
         }
-        Native* bound   = new_native(n->name, n->fn, self);
+        // the methods of str, int... work on the builtin value: S("a").upper() is a str
+        Native* bound   = new_native(n->name, n->fn, plain(self));
         bound->keywords = n->keywords;
         bound->owner    = n->owner;
         return TValue::object(bound);
@@ -2475,6 +2644,91 @@ bool VM::user_special(TValue v, String* name, TValue& method) {
     return false;
 }
 
+// The builtin value of an instance of a user subclass of str, bytes, int, float or complex
+// (the containers are returned as is): the builtin operations work on it
+TValue VM::plain(TValue v) {
+    if (!v.is_obj() || v.o->subclass == nullptr) {
+        return v;
+    }
+    switch (v.o->kind) {
+    case ObjType::String: return TValue::object(intern(v.as<String>()->data));
+    case ObjType::Bytes: return new_bytes(v.as<Bytes>()->data);
+    case ObjType::Complex: return new_complex(v.as<Complex>()->real, v.as<Complex>()->imag);
+    case ObjType::Long: return make_int(v.as<Long>()->value);
+    case ObjType::BoxedFloat: return TValue::number(v.as<BoxedFloat>()->value);
+    default: return v;
+    }
+}
+
+static int numeric_rank(TValue v) {
+    if (v.is_integral() || v.is<Long>()) {
+        return 0;
+    }
+    if (v.is_float() || v.is<BoxedFloat>()) {
+        return 1;
+    }
+    return v.is<Complex>() ? 2 : -1;
+}
+
+// the builtin comparison of the type of self supports other (else it is NotImplemented):
+// float.__eq__ accepts ints, int.__eq__ does not accept floats
+bool VM::builtin_comparable(TValue self, TValue other) {
+    int rank = numeric_rank(self);
+    if (rank >= 0) {
+        int orank = numeric_rank(other);
+        return orank >= 0 && orank <= rank;
+    }
+    return self.is_obj() && other.is_obj() && self.o->kind == other.o->kind;
+}
+
+// The comparison dunder of the user classes of a or b (b first when its class is a subclass
+// of the class of a): false when neither defines it or both return NotImplemented
+bool VM::user_compare(OpCode op, TValue a, TValue b_, TValue& result) {
+    String* dunder  = compare_dunder(*this, op);
+    String* rdunder = compare_dunder(*this, swapped(op));
+    TValue  method;
+    bool    reflected_first = b_.is_obj() && b_.o->subclass != nullptr && class_of(a) != class_of(b_) &&
+                           issubclass(class_of(b_), class_of(a));
+    if (reflected_first && user_special(b_, rdunder, method)) {
+        TValue r = call(method, {a});
+        if (!is_not_implemented(r)) {
+            result = r;
+            return true;
+        }
+    }
+    if (user_special(a, dunder, method)) {
+        TValue r = call(method, {b_});
+        if (!is_not_implemented(r)) {
+            result = r;
+            return true;
+        }
+    }
+    if (!reflected_first && user_special(b_, rdunder, method)) {
+        // the builtin comparison of a comes first: {1} > FS() is set.__gt__
+        if (!a.is<Instance>() && !(a.is_obj() && a.o->subclass != nullptr && user_special(a, dunder, result)) &&
+            builtin_comparable(a, b_)) {
+            if (op == OpCode::EQ || op == OpCode::NE) {
+                result = TValue::boolean(builtin_equal(a, b_) == (op == OpCode::EQ));
+                return true;
+            }
+            try {
+                result = builtin_compare(op, a, b_);
+                return true;
+            } catch (ScriptError& err) {
+                if (!isinstance(err.exception, b.TypeError)) {
+                    throw;
+                }
+            }
+        }
+        TValue r = call(method, {a});
+        if (!is_not_implemented(r)) {
+            result = r;
+            return true;
+        }
+    }
+    return false;
+}
+
 TValue VM::getattr(TValue obj, String* name) {
     TValue out;
     if (try_getattr(obj, name, out)) {
@@ -2711,6 +2965,7 @@ void VM::delattr(TValue obj, String* name) {
 // =============================================================================
 
 static int64_t to_index(VM& vm, TValue key, const char* what) {
+    key = vm.plain(key);  // class I(int)
     if (key.is_integral()) {
         return key.as_int();
     }
