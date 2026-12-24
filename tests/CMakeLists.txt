@@ -109,6 +109,14 @@ ENDMACRO(STDLIB_TEST_MACRO)
 
 STDLIB_TEST_MACRO(hashtable)
 
+# the buffer classes alone (src/buffer), without the VM
+ADD_EXECUTABLE(buffer_test standalone_main.cpp buffer_test.cpp)
+TARGET_LINK_LIBRARIES(buffer_test Catch2::Catch2 libbuffer)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage buffer_test)
+ENDIF()
+ADD_TEST(NAME buffer WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/buffer_test)
+
 #
 # CLI
 #

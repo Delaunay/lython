@@ -221,9 +221,12 @@ ADD_DEFINITIONS(-DFMT_USE_CONSTEXPR=0)
 ADD_LIBRARY(liblogging logging/backtrace.cpp logging/logger.cpp)
 TARGET_LINK_LIBRARIES(liblogging ${LIBRARIES})
 
+# Buffers (bytearray, memoryview, the buffer protocol), without the VM
+ADD_SUBDIRECTORY(buffer)
+
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
-TARGET_LINK_LIBRARIES(liblython ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()
