@@ -10,7 +10,10 @@
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
+#include <array>
+#include <cfloat>
 #include <climits>
+#include <utility>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -117,6 +120,185 @@ std::ostream& stream_of(VM& vm, TValue self) {
     return *vm.out;
 }
 
+const char* stream_name(VM& vm, TValue self) {
+    if (self.same(vm.sys_stdin)) {
+        return "<stdin>";
+    }
+    return self.same(vm.sys_stderr) ? "<stderr>" : "<stdout>";
+}
+
+// the input stream of sys.stdin: VM::in (the host's, or the standard input with the Input
+// capability)
+std::istream& input_of(VM& vm, const char* what) {
+    if (vm.in == nullptr) {
+        vm.require(Capability::Input, what);
+        vm.raise(vm.b.RuntimeError, std::string(what) + ": lost sys.stdin");
+    }
+    return *vm.in;
+}
+
+void not_readable(VM& vm, TValue self) {
+    if (!self.same(vm.sys_stdin)) {
+        vm.raise(vm.b.OSError, "not readable");
+    }
+}
+
+// a size argument (None or negative: everything)
+int64_t size_arg(VM& vm, CallArgs const& args, int first) {
+    if (args.npos - first > 1) {
+        vm.raise(vm.b.TypeError,
+                 "expected at most 1 argument, got " + std::to_string(args.npos - first));
+    }
+    if (args.npos - first == 0 || args.pos[first].is_none()) {
+        return -1;
+    }
+    return index_arg(vm, args.pos[first]);
+}
+
+// readline(size=-1): a line with its newline, '' at the end of the input
+std::string read_line(VM& vm, int64_t size) {
+    std::istream& in   = input_of(vm, "readline()");
+    std::string   line;
+    int           c;
+    while ((size < 0 || int64_t(line.size()) < size) && (c = in.get()) != EOF) {
+        line.push_back(char(c));
+        if (c == '\n') {
+            break;
+        }
+    }
+    if (in.eof()) {
+        in.clear(std::ios::eofbit);
+    }
+    return line;
+}
+
+TValue textio_readline(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "readline", first);
+    not_readable(vm, self);
+    return vm.str(read_line(vm, size_arg(vm, args, first)));
+}
+
+TValue textio_read(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "read", first);
+    not_readable(vm, self);
+    int64_t       size = size_arg(vm, args, first);
+    std::istream& in   = input_of(vm, "read()");
+    std::string   text;
+    int           c;
+    while ((size < 0 || int64_t(text.size()) < size) && (c = in.get()) != EOF) {
+        text.push_back(char(c));
+    }
+    if (in.eof()) {
+        in.clear(std::ios::eofbit);
+    }
+    return vm.str(text);
+}
+
+TValue textio_readlines(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "readlines", first);
+    not_readable(vm, self);
+    List* lines = vm.new_list();
+    Pin   pin(vm, {obj(lines)});
+    while (true) {
+        std::string line = read_line(vm, -1);
+        if (line.empty()) {
+            break;
+        }
+        lines->items.push_back(vm.str(line));
+    }
+    return obj(lines);
+}
+
+TValue textio_iter(VM& vm, TValue bound, CallArgs const& args) {
+    int first = 0;
+    return receiver(vm, bound, args, vm.b.textio, "__iter__", first);
+}
+
+TValue textio_next(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "__next__", first);
+    not_readable(vm, self);
+    std::string line = read_line(vm, -1);
+    if (line.empty()) {
+        vm.raise(vm.b.StopIteration, "");
+    }
+    return vm.str(line);
+}
+
+TValue textio_writelines(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "writelines", first);
+    if (args.npos - first != 1) {
+        vm.raise(vm.b.TypeError,
+                 "writelines() takes exactly one argument (" + std::to_string(args.npos - first) +
+                     " given)");
+    }
+    if (self.same(vm.sys_stdin)) {
+        vm.raise(vm.b.OSError, "not writable");
+    }
+    std::vector<TValue> lines = vm.to_vector(args.pos[first]);
+    PinVector           pinned(vm, lines);
+    for (TValue const& line: lines) {
+        if (!line.is<String>()) {
+            vm.raise(vm.b.TypeError, "write() argument must be str, not " + vm.type_name(line));
+        }
+        stream_of(vm, self) << line.as<String>()->data;
+    }
+    return TValue::none();
+}
+
+// sys.stdout.buffer / sys.stderr.buffer: the bytes are written as they are
+TValue buffer_write(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.stdio_buffer, "write", first);
+    if (args.npos - first != 1) {
+        vm.raise(vm.b.TypeError,
+                 "write() takes exactly one argument (" + std::to_string(args.npos - first) +
+                     " given)");
+    }
+    TValue data = args.pos[first];
+    if (data.is<String>()) {
+        vm.raise(vm.b.TypeError, "a bytes-like object is required, not 'str'");
+    }
+    if (!data.is<Bytes>()) {
+        data = vm.call(obj(vm.b.bytes), {data});
+    }
+    TValue      name   = vm.getattr(self, vm.intern("name"));
+    bool        is_err = vm.to_str(name) == "<stderr>";
+    std::string const& bytes = data.as<Bytes>()->data;
+    (is_err ? *vm.err : *vm.out) << bytes;
+    return TValue::integer(int64_t(bytes.size()));
+}
+
+TValue buffer_flush(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.stdio_buffer, "flush", first);
+    TValue name  = vm.getattr(self, vm.intern("name"));
+    (vm.to_str(name) == "<stderr>" ? *vm.err : *vm.out).flush();
+    return TValue::none();
+}
+
+TValue buffer_repr(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.stdio_buffer, "__repr__", first);
+    return vm.str("<_io.BufferedWriter name='" + vm.to_str(vm.getattr(self, vm.intern("name"))) +
+                  "'>");
+}
+
+TValue textio_enter(VM& vm, TValue bound, CallArgs const& args) {
+    int first = 0;
+    return receiver(vm, bound, args, vm.b.textio, "__enter__", first);
+}
+
+TValue textio_noop(VM& vm, TValue bound, CallArgs const& args) {
+    int first = 0;
+    receiver(vm, bound, args, vm.b.textio, "close", first);
+    return TValue::none();
+}
+
 TValue textio_write(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "write", first);
@@ -128,6 +310,9 @@ TValue textio_write(VM& vm, TValue bound, CallArgs const& args) {
     TValue text = args.pos[first];
     if (!text.is<String>()) {
         vm.raise(vm.b.TypeError, "write() argument must be str, not " + vm.type_name(text));
+    }
+    if (self.same(vm.sys_stdin)) {
+        vm.raise(vm.b.OSError, "not writable");
     }
     String* s = text.as<String>();
     stream_of(vm, self) << s->data;
@@ -144,35 +329,37 @@ TValue textio_flush(VM& vm, TValue bound, CallArgs const& args) {
 TValue textio_fileno(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "fileno", first);
-    return TValue::integer(self.same(vm.sys_stderr) ? 2 : 1);
+    return TValue::integer(self.same(vm.sys_stdin) ? 0 : self.same(vm.sys_stderr) ? 2 : 1);
 }
 
 TValue textio_isatty(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "isatty", first);
     // a VM writing to a stream of its own (tests, embedding) is not a terminal
+    if (self.same(vm.sys_stdin)) {
+        return TValue::boolean(vm.in == &std::cin && ::isatty(0) != 0);
+    }
     bool own = self.same(vm.sys_stderr) ? vm.err != &std::cerr : vm.out != &std::cout;
     return TValue::boolean(!own && ::isatty(self.same(vm.sys_stderr) ? 2 : 1) != 0);
 }
 
 TValue textio_writable(VM& vm, TValue bound, CallArgs const& args) {
-    int first = 0;
-    receiver(vm, bound, args, vm.b.textio, "writable", first);
-    return TValue::boolean(true);
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "writable", first);
+    return TValue::boolean(!self.same(vm.sys_stdin));
 }
 
 TValue textio_readable(VM& vm, TValue bound, CallArgs const& args) {
-    int first = 0;
-    receiver(vm, bound, args, vm.b.textio, "readable", first);
-    return TValue::boolean(false);
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.textio, "readable", first);
+    return TValue::boolean(self.same(vm.sys_stdin));
 }
 
 TValue textio_repr(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "__repr__", first);
-    return vm.str(std::string("<_io.TextIOWrapper name='") +
-                  (self.same(vm.sys_stderr) ? "<stderr>" : "<stdout>") +
-                  "' mode='w' encoding='utf-8'>");
+    return vm.str(std::string("<_io.TextIOWrapper name='") + stream_name(vm, self) +
+                  "' mode='" + (self.same(vm.sys_stdin) ? "r" : "w") + "' encoding='utf-8'>");
 }
 
 // exit / quit: _sitebuiltins.Quitter, calling it raises SystemExit(code)
@@ -276,6 +463,77 @@ TValue version_repr(VM& vm, TValue bound, CallArgs const& args) {
         out += std::string(i > 0 ? ", " : "") + names[i] + "=" + vm.repr(items[i]);
     }
     return vm.str(out + ")");
+}
+
+// -----------------------------------------------------------------------------
+// sys.flags / sys.float_info / sys.int_info: python's structseqs, tuples with named fields
+// (the names are the class's __match_args__)
+// -----------------------------------------------------------------------------
+
+template <std::size_t I>
+TValue structseq_field(VM& vm, TValue, CallArgs const& args) {
+    TValue self = args.npos > 0 ? args.pos[0] : TValue::none();
+    if (!self.is<Tuple>() || self.as<Tuple>()->items.size() <= I) {
+        vm.raise(vm.b.TypeError, "descriptor doesn't apply to a '" + vm.type_name(self) + "' object");
+    }
+    return self.as<Tuple>()->items[I];
+}
+
+template <std::size_t... I>
+constexpr std::array<NativeFn, sizeof...(I)> structseq_fields(std::index_sequence<I...>) {
+    return {&structseq_field<I>...};
+}
+
+constexpr std::size_t STRUCTSEQ_MAX = 20;
+
+TValue structseq_repr(VM& vm, TValue bound, CallArgs const& args) {
+    TValue self = bound.is_undef() && args.npos > 0 ? args.pos[0] : bound;
+    if (!self.is<Tuple>() || self.as<Tuple>()->subclass == nullptr) {
+        vm.raise(vm.b.TypeError, "descriptor '__repr__' needs a structseq");
+    }
+    Tuple*  tuple  = self.as<Tuple>();
+    Class*  cls    = tuple->subclass;
+    TValue* names  = cls->dict.find(vm.str("__match_args__"));
+    TValue* module = cls->dict.find(vm.str("__module__"));
+    std::string out = (module != nullptr ? vm.to_str(*module) + "." : "") + cls->name + "(";
+    if (names != nullptr && names->is<Tuple>()) {
+        std::vector<TValue> const& keys = names->as<Tuple>()->items;
+        for (std::size_t i = 0; i < keys.size() && i < tuple->items.size(); i++) {
+            out += (i > 0 ? ", " : "") + vm.to_str(keys[i]) + "=" + vm.repr(tuple->items[i]);
+        }
+    }
+    return vm.str(out + ")");
+}
+
+// sys.getsizeof(object, default): object.__sizeof__() and the header of the garbage
+// collector for the containers
+TValue sys_getsizeof(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos < 1 || args.npos > 2) {
+        vm.raise(vm.b.TypeError,
+                 "getsizeof() takes at most 2 arguments (" + std::to_string(args.npos) + " given)");
+    }
+    TValue value = args.pos[0];
+    TValue size;
+    try {
+        TValue method = vm.getattr(value, vm.intern("__sizeof__"));
+        Pin    pin(vm, {method});
+        size = vm.call(method, {});
+    } catch (ScriptError& e) {
+        if (args.npos == 2 && vm.isinstance(e.exception, vm.b.TypeError)) {
+            return args.pos[1];
+        }
+        throw;
+    }
+    int64_t n = index_arg(vm, size);
+    if (n < 0) {
+        vm.raise(vm.b.ValueError, "__sizeof__() should return >= 0");
+    }
+    TValue plain = vm.plain(value);
+    if (plain.is<List>() || plain.is<Tuple>() || plain.is<Dict>() || plain.is<Instance>() ||
+        plain.is<Class>() || plain.is<Closure>()) {
+        n += 16;
+    }
+    return TValue::integer(n);
 }
 
 // -----------------------------------------------------------------------------
@@ -635,12 +893,41 @@ void VM::init_sys() {
     def(b.textio, "writable", textio_writable);
     def(b.textio, "readable", textio_readable);
     def(b.textio, "__repr__", textio_repr);
-    for (TValue* stream: {&sys_stdout, &sys_stderr}) {
-        Instance* file = alloc_permanent<Instance>();
-        file->cls      = b.textio;
-        file->attrs().set(str("name"), str(stream == &sys_stdout ? "<stdout>" : "<stderr>"));
-        file->attrs().set(str("mode"), str("w"));
+    def(b.textio, "read", textio_read);
+    def(b.textio, "readline", textio_readline);
+    def(b.textio, "readlines", textio_readlines);
+    def(b.textio, "writelines", textio_writelines);
+    def(b.textio, "__iter__", textio_iter);
+    def(b.textio, "__next__", textio_next);
+    def(b.textio, "__enter__", textio_enter);
+    def(b.textio, "__exit__", textio_noop);
+    def(b.textio, "close", textio_noop);  // the standard streams stay open
+    b.stdio_buffer       = internal("BufferedWriter", "_io");
+    b.stdio_buffer->ctor = no_instances;
+    def(b.stdio_buffer, "write", buffer_write);
+    def(b.stdio_buffer, "flush", buffer_flush);
+    def(b.stdio_buffer, "__repr__", buffer_repr);
+    for (TValue* stream: {&sys_stdin, &sys_stdout, &sys_stderr}) {
+        const char* name = stream == &sys_stdin    ? "<stdin>"
+                           : stream == &sys_stdout ? "<stdout>"
+                                                   : "<stderr>";
+        Instance* file   = alloc_permanent<Instance>();
+        file->cls        = b.textio;
+        file->attrs().set(str("name"), str(name));
+        file->attrs().set(str("mode"), str(stream == &sys_stdin ? "r" : "w"));
         file->attrs().set(str("encoding"), str("utf-8"));
+        file->attrs().set(str("errors"), str(stream == &sys_stderr ? "backslashreplace" : "strict"));
+        file->attrs().set(str("newlines"), TValue::none());
+        file->attrs().set(str("line_buffering"), TValue::boolean(false));
+        file->attrs().set(str("closed"), TValue::boolean(false));
+        if (stream != &sys_stdin) {
+            Instance* buffer = alloc_permanent<Instance>();
+            buffer->cls      = b.stdio_buffer;
+            buffer->attrs().set(str("name"), str(name));
+            buffer->attrs().set(str("mode"), str("wb"));
+            buffer->attrs().set(str("closed"), TValue::boolean(false));
+            file->attrs().set(str("buffer"), obj(buffer));
+        }
         *stream = obj(file);
     }
 
@@ -690,8 +977,10 @@ void VM::init_sys() {
     g->table.set(str("modules"), obj(modules));
     g->table.set(str("path"), obj(new_list()));
     g->table.set(str("argv"), obj(new_list()));
+    g->table.set(str("stdin"), sys_stdin);
     g->table.set(str("stdout"), sys_stdout);
     g->table.set(str("stderr"), sys_stderr);
+    g->table.set(str("__stdin__"), sys_stdin);
     g->table.set(str("__stdout__"), sys_stdout);
     g->table.set(str("__stderr__"), sys_stderr);
     g->table.set(str("maxsize"), TValue::integer(INT64_MAX));
@@ -716,6 +1005,76 @@ void VM::init_sys() {
     implementation->attrs().set(str("version"), obj(version_info));
     implementation->attrs().set(str("hexversion"), TValue::integer(HEXVERSION));
     g->table.set(str("implementation"), obj(implementation));
+    // the structseqs
+    auto structseq = [&](const char* name, std::vector<std::pair<const char*, TValue>> const& fields) {
+        static constexpr auto getters =
+            structseq_fields(std::make_index_sequence<STRUCTSEQ_MAX>());
+        Class* cls    = internal(name, "sys", {b.tuple});
+        cls->ctor     = no_instances;
+        cls->is_final = true;
+        std::vector<TValue> names;
+        std::vector<TValue> values;
+        for (std::size_t i = 0; i < fields.size() && i < STRUCTSEQ_MAX; i++) {
+            def_getter(*this, cls, fields[i].first, getters[i]);
+            names.push_back(str(fields[i].first));
+            values.push_back(fields[i].second);
+        }
+        cls->dict.set(str("__match_args__"), obj(new_tuple(std::move(names))));
+        cls->dict.set(str("n_fields"), TValue::integer(int64_t(fields.size())));
+        cls->dict.set(str("n_sequence_fields"), TValue::integer(int64_t(fields.size())));
+        def(cls, "__repr__", structseq_repr);
+        def(cls, "__str__", structseq_repr);
+        Tuple* value    = new_tuple(std::move(values));
+        value->subclass = cls;
+        g->table.set(str(name), obj(value));
+    };
+    TValue zero = TValue::integer(0);
+    structseq("flags",
+              {{"debug", zero},
+               {"inspect", zero},
+               {"interactive", zero},
+               {"optimize", zero},
+               {"dont_write_bytecode", TValue::integer(1)},
+               {"no_user_site", TValue::integer(1)},
+               {"no_site", TValue::integer(1)},
+               {"ignore_environment", zero},
+               {"verbose", zero},
+               {"bytes_warning", zero},
+               {"quiet", zero},
+               {"hash_randomization", zero},
+               {"isolated", zero},
+               {"dev_mode", TValue::boolean(false)},
+               {"utf8_mode", TValue::integer(1)},
+               {"warn_default_encoding", zero},
+               {"safe_path", TValue::boolean(false)},
+               {"int_max_str_digits", zero}});
+    structseq("float_info",
+              {{"max", TValue::number(DBL_MAX)},
+               {"max_exp", TValue::integer(DBL_MAX_EXP)},
+               {"max_10_exp", TValue::integer(DBL_MAX_10_EXP)},
+               {"min", TValue::number(DBL_MIN)},
+               {"min_exp", TValue::integer(DBL_MIN_EXP)},
+               {"min_10_exp", TValue::integer(DBL_MIN_10_EXP)},
+               {"dig", TValue::integer(DBL_DIG)},
+               {"mant_dig", TValue::integer(DBL_MANT_DIG)},
+               {"epsilon", TValue::number(DBL_EPSILON)},
+               {"radix", TValue::integer(FLT_RADIX)},
+               {"rounds", TValue::integer(1)}});
+    structseq("int_info",
+              {{"bits_per_digit", TValue::integer(30)},
+               {"sizeof_digit", TValue::integer(4)},
+               {"default_max_str_digits", zero},
+               {"str_digits_check_threshold", zero}});
+    g->table.set(str("float_repr_style"), str("short"));
+    g->table.set(str("warnoptions"), obj(new_list()));
+    g->table.set(str("_xoptions"), obj(new_dict()));
+    g->table.set(str("executable"), str(""));
+    g->table.set(str("prefix"), str(""));
+    g->table.set(str("exec_prefix"), str(""));
+    g->table.set(str("base_prefix"), str(""));
+    g->table.set(str("base_exec_prefix"), str(""));
+    g->table.set(str("dont_write_bytecode"), TValue::boolean(true));
+    def(g, "getsizeof", sys_getsizeof);
     def(g, "exit", sys_exit);
     def(g, "exc_info", sys_exc_info);
     def(g, "exception", sys_exception);
@@ -745,6 +1104,16 @@ void VM::prepare_sys() {
             items.push_back(str("."));
         }
     }
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    // sys.executable: the interpreter (the host process), it needs the Environment capability
+    if (allowed(Capability::Environment)) {
+        char    buffer[4096];
+        ssize_t n = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+        if (n > 0) {
+            sys_module->globals->table.set(str("executable"), str(std::string(buffer, std::size_t(n))));
+        }
+    }
+#endif
     TValue sys_argv = sys_attr("argv");
     if (sys_argv.is<List>()) {
         // the arguments of the process need the Environment capability

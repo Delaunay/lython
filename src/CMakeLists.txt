@@ -184,6 +184,7 @@ SET(ADD_SOURCE
     rvm/frozen_stat.cpp
     rvm/frozen_io.cpp
     rvm/frozen_codecs.cpp
+    rvm/frozen___future__.cpp
     rvm/os.cpp
     rvm/bytes.cpp
     rvm/portable.cpp

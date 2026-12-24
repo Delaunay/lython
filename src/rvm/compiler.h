@@ -109,6 +109,9 @@ struct Compiler {
     CompileMode mode            = CompileMode::Exec;
     bool        namespace_scope = false;
 
+    // `from __future__ import annotations` (PEP 563): the annotations are stored as strings
+    bool future_annotations = false;
+
     std::string error;
     // the error without its line, and its line (-1 when unknown)
     std::string error_message;
@@ -324,6 +327,8 @@ struct Compiler {
 
     // Expressions
     void compile_expr(ExprNode* expr, int target);
+    // an annotation: evaluated, or its source text with `from __future__ import annotations`
+    void compile_annotation(ExprNode* expr, int target);
     int  operand(ExprNode* expr);  // register holding the value of expr (may allocate)
     void compile_call(Call* call, int target, bool discard);
     // the call of an inlined comprehension (see is_inlined_comprehension)

@@ -1,0 +1,33 @@
+<_io.TextIOWrapper name='<stdin>' mode='r' encoding='utf-8'> <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'> <_io.TextIOWrapper name='<stderr>' mode='w' encoding='utf-8'>
+0 1 2
+True False False True
+<stdin> r utf-8 utf-8 strict backslashreplace
+True TextIOWrapper _io
+False False
+OSError not writable
+bytes
+bytearray
+6 BufferedWriter
+a bytes-like object is required, not 'str'
+ab
+'captured-1-2\nsecond\n'
+['a', ' ', 'b', '\n', '<flush>']
+'to stderr\n'
+prompt> 'first line' 'second' 'no newline'
+EOFError EOF when reading a line
+flags True 18
+0 0 0 0 False 0 0 0
+0 0
+sys.float_info(max=1.7976931348623157e+308, max_exp=1024, max_10_exp=308, min=2.2250738585072014e-308, min_exp=-1021, min_10_exp=-307, dig=15, mant_dig=53, epsilon=2.220446049250313e-16, radix=2, rounds=1)
+1.7976931348623157e+308 2.220446049250313e-16 15 53
+True 11
+30 4 4
+short
+TypeError
+AttributeError
+True [] {}
+True True
+True True
+True
+__sizeof__() should return >= 0
+42

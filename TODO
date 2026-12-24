@@ -297,9 +297,13 @@ Register VM (src/rvm)
         AsyncContextManager wrap local copies of contextlib's ABCs (there is no contextlib),
         Protocol's isinstance uses a small getattr_static (no inspect), nothing warns (no
         warnings module: ByteString, TypedDict keywords), no pickling (copyreg), no typing.io /
-        typing.re; `from __future__ import
-        annotations` is a ModuleNotFoundError (no __future__ module, no PEP 563 string
-        annotations); `TypeVar(name=...)` (the name as a keyword) is not accepted
+        typing.re; `TypeVar(name=...)` (the name as a keyword) is not accepted
+      - `__future__`: CPython's module; `from __future__ import annotations` (PEP 563) stores
+        the annotations as their source text, printed by the lython printer (python unparses
+        its ast: the same text but for the numbers, written as in the source: `0x10`, python
+        writes `16`); the future features of the code calling compile() / exec() are not
+        inherited (no compiler flags, dont_inherit is ignored); a future import after another
+        statement is not a SyntaxError
       - `re`: CPython's functions, flags, caches and error on the native `_regex` (rvm/re.cpp on
         src/regex: python's parser with its messages, a backtracking matcher). Pattern / Match /
         the scanner are python classes (`re.Pattern` and `re.Match` are not the types of _sre:
@@ -328,8 +332,7 @@ Register VM (src/rvm)
         encoding is UTF-8; no EncodingWarning / ResourceWarning; text files are slower than
         python's C io (the decoding, the newline translation and the tell() cookies are python
         code); `open` is a native forwarding to io.open until io is imported (then io.open);
-        no sys.stdin (input() reads the standard input, os.read(0)), sys.stdout / sys.stderr
-        are not io objects (no .buffer, encoding, fileno)
+        sys.stdin / sys.stdout / sys.stderr are not io objects (see sys)
       - `codecs`: the registry of the codecs of the VM (utf-8, ascii, latin-1) with CPython's
         classes (CodecInfo, incremental encoders / decoders, StreamReader / Writer), not
         CPython's codecs.py on _codecs: no other codec (utf-16, utf-32, cp1252, ...), the error
@@ -364,11 +367,18 @@ Register VM (src/rvm)
       expression" for python's "'(' was never closed"), the errors found after parsing (by the
       compiler) have no text and the offset of the statement; `lython rvm` / the repl do not use
       the python format of an uncaught SyntaxError for the main script yet
-* [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,
-      sys.excepthook, sys.float_info / int_info (the repl shows its values without
-      sys.displayhook); sys.stdout / sys.stderr only have write, flush, fileno, isatty, writable,
-      readable (no buffer, no reconfigure); the site builtins `help()` / `copyright` / `credits` /
-      `license` are missing (exit / quit do not close sys.stdin, there is none)
+* [ ] sys: no sys.settrace / setprofile, sys.excepthook (the repl shows its values without
+      sys.displayhook); sys.stdin / sys.stdout / sys.stderr are native objects of the VM
+      (`_io.TextIOWrapper` on VM::in / out / err, not io classes: no reconfigure, seek, detach,
+      sys.stdin.buffer; the `.buffer` of stdout / stderr only has write / flush; sys.stdin reads
+      VM::in a byte at a time, without a decoder); print() and input() go through a replaced
+      sys.stdout / sys.stdin; sys.flags / float_info / int_info are tuples with named fields
+      (structseqs of the VM; the flags are constants: no command line options,
+      int_max_str_digits 0 as there is no limit); sys.getsizeof is an estimate
+      (object.__sizeof__, +16 for the containers: not python's sizes); sys.executable is
+      /proc/self/exe with the Environment capability (empty without it and in wasm), sys.prefix
+      & co are empty; the site builtins `help()` / `copyright` / `credits` / `license` are
+      missing (exit / quit do not close sys.stdin)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there);

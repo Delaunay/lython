@@ -70,6 +70,10 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
     PrinterContext context;
     String         l0;
 
+    // the string literals as python's repr() writes them (unparse(): the annotations of
+    // `from __future__ import annotations`)
+    bool python_strings = false;
+
     // yield, yield from and := print their own parentheses unless they are the node
     // printed where python accepts them bare (`x = yield`, `f(x := 1)`)
     Node const* bare = nullptr;
@@ -804,8 +808,43 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
     return false;
 }
 
+// python's repr() of a str: single quotes unless the text has some and no double quote
+static std::string python_repr(String const& text) {
+    bool single = text.find('\'') != String::npos;
+    bool dbl    = text.find('"') != String::npos;
+    char quote  = single && !dbl ? '"' : '\'';
+    std::string out(1, quote);
+    for (char ch: text) {
+        unsigned char c = static_cast<unsigned char>(ch);
+        switch (c) {
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch == quote) {
+                out += '\\';
+                out += ch;
+            } else if (c < 0x20 || c == 0x7f) {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\x%02x", c);
+                out += buf;
+            } else {
+                out += ch;
+            }
+        }
+    }
+    out += quote;
+    return out;
+}
+
 ReturnType Printer::constant(Constant const* self, int depth, std::ostream& out, int level) {
     static int strtid = meta::type_id<String>();
+
+    if (python_strings && self->value.tag == strtid) {
+        out << python_repr(self->value.as<String const&>());
+        return false;
+    }
 
     // the literal as written
     if (!self->source.empty()) {
@@ -1708,6 +1747,11 @@ void print(Node const* obj, std::ostream& out) {
 }
 void print(ExprNode const* obj, std::ostream& out) {
     Printer p;
+    p.exec(obj, 0, out, 0);
+}
+void unparse(ExprNode const* obj, std::ostream& out) {
+    Printer p;
+    p.python_strings = true;
     p.exec(obj, 0, out, 0);
 }
 void print(Pattern const* obj, std::ostream& out) {

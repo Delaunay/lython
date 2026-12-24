@@ -30,6 +30,8 @@ void print(ExprNode const* obj, std::ostream& out);
 void print(Pattern const* obj, std::ostream& out);
 void print(StmtNode const* obj, std::ostream& out);
 void print(ModNode const* obj, std::ostream& out);
+// print() with the string literals written like python's repr() (python's ast unparsing)
+void unparse(ExprNode const* obj, std::ostream& out);
 
 
 // should not need those

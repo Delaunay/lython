@@ -1427,6 +1427,27 @@ static TValue fn_input(VM& vm, TValue, CallArgs const& args) {
             vm.write_to(file, vm.to_str(a[0]));
         }
     }
+    // a replaced sys.stdin: its readline()
+    TValue stdin_file = vm.sys_attr("stdin");
+    if (stdin_file.is_undef() || stdin_file.is_none()) {
+        vm.raise(vm.b.RuntimeError, "input(): lost sys.stdin");
+    }
+    if (!stdin_file.same(vm.sys_stdin)) {
+        TValue readline = vm.getattr(stdin_file, vm.intern("readline"));
+        Pin    pin(vm, {readline});
+        TValue got = vm.call(readline, {});
+        if (!got.is<String>()) {
+            vm.raise(vm.b.TypeError, "object.readline() returned non-string");
+        }
+        std::string text = got.as<String>()->data;
+        if (text.empty()) {
+            vm.raise(vm.b.EOFError, "EOF when reading a line");
+        }
+        if (text.back() == '\n') {
+            text.pop_back();
+        }
+        return vm.str(text);
+    }
     if (vm.in == nullptr) {
         vm.require(Capability::Input, "input()");
         vm.raise(vm.b.RuntimeError, "input(): lost sys.stdin");

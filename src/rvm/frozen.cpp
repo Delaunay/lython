@@ -37,6 +37,7 @@ static FrozenModule const frozen_modules[] = {
     {"stat", frozen_stat, false},
     {"io", frozen_io, false},
     {"codecs", frozen_codecs, false},
+    {"__future__", frozen___future__, false},
 };
 
 FrozenModule const* find_frozen(std::string const& name) {

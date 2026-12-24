@@ -3560,7 +3560,14 @@ bool VM::user_special(TValue v, String* name, TValue& method) {
     // __contains__ is Flag's, int has none)
     for (Class* c: v.o->subclass->mro) {
         if (c->is_builtin) {
-            if (c == b.object || c->dict.find_str(name) != nullptr) {
+            TValue* found = c->dict.find_str(name);
+            if (found != nullptr && c == v.o->subclass && c != b.object) {
+                // a builtin subclass of a builtin type (sys.version_info, sys.flags): its own
+                // methods
+                method = bind(*found, v, v.o->subclass);
+                return true;
+            }
+            if (c == b.object || found != nullptr) {
                 return false;
             }
             continue;
@@ -3961,6 +3968,23 @@ void VM::generic_setattr(TValue obj, String* name, TValue value) {
             if (TValue* attr = lookup(obj.o->subclass, name); attr != nullptr && attr->is<Member>()) {
                 member_set(attr->as<Member>(), obj, value);
                 return;
+            }
+            if (TValue* attr = lookup(obj.o->subclass, name); attr != nullptr && attr->is<Property>()) {
+                TValue setter = attr->as<Property>()->fset;
+                if (setter.is_none()) {
+                    if (obj.o->subclass->is_builtin) {
+                        raise(b.AttributeError, "readonly attribute");
+                    }
+                    raise(b.AttributeError, "property '" + name->data + "' of '" +
+                                                obj.o->subclass->name + "' object has no setter");
+                }
+                call(setter, {obj, value});
+                return;
+            }
+            if (obj.o->subclass->is_builtin) {
+                // sys.version_info, sys.flags...: no instance dict
+                raise(b.AttributeError, "'" + class_path(*this, obj.o->subclass) +
+                                            "' object has no attribute '" + name->data + "'");
             }
             if (!obj.o->subclass->has_dict) {
                 raise(b.AttributeError,

@@ -1,0 +1,19 @@
+_Feature((3, 7, 0, 'beta', 1), None, 16777216)
+(3, 7, 0, 'beta', 1) None
+['nested_scopes', 'generators', 'division', 'absolute_import', 'with_statement', 'print_function', 'unicode_literals', 'barry_as_FLUFL', 'generator_stop', 'annotations']
+True
+True
+{'a': 'int', 'b': 'List[int]', 'args': 'str', 'c': 'Optional[Dict[str, int]]', 'kw': "'x'", 'return': 'list[int] | None'}
+{'q': '1.5', 'r': 'None', 's': 'True', 't': "b'x'", 'u': '{1: 2}', 'v': '{1, 2}', 'w': '[1, 2]', 'ww': '(1,)', 'www': '()', 'x': 'Undefined.attr[0](1, k=2)', 'y': '"it\'s"', 'z': "'a\\nb'", 'return': 'f(*a, **k)'}
+{'x': 'int', 'y': 'Undefined[1, 2]', 'z': 'lambda x: x + 1', 'w': 'tuple[int, ...]', 'v': 'a.b.c(1, k=2)[0]', 'u': '-1 + 2 * 3', 't': "'quoted'", 's': 'not a and b or c', 'r': 'x if y else z', 'p': '[i for i in range(3)]'}
+3
+{'other': 'C', 'return': 'C'}
+{'x': 'Callable[[int, str], None]', 'y': 'int'}
+5
+({'a': 'Local', 'return': 'Other'}, {'attr': 'Inner[int]'})
+{'x': <class 'int'>, 'y': typing.Optional[str]}
+{'a': <class 'int'>, 'b': typing.List[int], 'return': typing.Dict[str, int]}
+D(a=1, b=[]) 3 ['a', 'b'] ['int', 'List[str]']
+SyntaxError not a chance
+SyntaxError future feature nonexistent is not defined
+{'x': 'undefined'}

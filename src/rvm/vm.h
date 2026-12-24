@@ -196,6 +196,7 @@ struct Names {
     X(traceback)            \
     X(frame)                \
     X(textio)               \
+    X(stdio_buffer)         \
     X(quitter)              \
     X(version_info)         \
     X(simplenamespace)      \
@@ -595,6 +596,7 @@ struct VM {
     Module*  builtins_module = nullptr;  // `import builtins`: the module of the builtins dict
     TValue   sys_stdout      = TValue::none();  // sys.__stdout__ / sys.__stderr__
     TValue   sys_stderr      = TValue::none();
+    TValue   sys_stdin       = TValue::none();  // sys.__stdin__ (reads VM::in)
     bool     sys_ready       = false;  // sys.path and sys.argv were filled from path / argv
     void     init_sys();
     // compile / exec / eval, SyntaxError, sys.displayhook (exec.cpp)
