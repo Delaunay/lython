@@ -1,0 +1,17 @@
+B A.f(1)
+A.f(deep)
+A.f(lambda)
+B B
+B
+B A.c C
+False
+deco A.f(2) A.f(p) A.f(s)
+RuntimeError super(): no arguments
+TypeError super(type, obj): obj must be an instance or subtype of type
+RuntimeError super(): __class__ cell not found
+body m
+NameError cannot access free variable '__class__' where it is not associated with a value in enclosing scope
+F
+Outer Inner Inner
+NameError cannot access free variable '__class__' where it is not associated with a value in enclosing scope
+['A.f(0)', 'A.f(1)']

@@ -103,7 +103,8 @@ namespace rvm {
     X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value                                  */ \
     X(BUILDCLASS,  ABC)   /* R[A] = class(R[A] name, R[B] bases, R[C] ns, **R[B+1])         */ \
     X(LOADLOCALS,  ABC)   /* R[A] = class body namespace                                    */ \
-    X(SUPER,       ABC)   /* R[A] = super(<defining class>, R[B])                           */ \
+    X(CLASSCELL,   ABC)   /* NS["__classcell__"] = cell of R[A]  (BUILDCLASS fills it)       */ \
+    X(SUPER,       ABC)   /* R[A] = super(U[C-1] (__class__ cell), R[B])  (C = 0: no cell)   */ \
     X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \
     X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = 255: no spec)                  */ \
     X(BUILDSTRING, ABC)   /* R[A] = R[B] + ... + R[B+C-1]                                   */ \

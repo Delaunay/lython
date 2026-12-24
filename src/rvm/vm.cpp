@@ -1443,29 +1443,22 @@ VM::Status VM::run(std::size_t base) {
 
                     Class* cls = new_class(name.as<String>()->data, std::move(parents));
                     set_class_qualname(cls, ns.as<Dict>());
+                    UpVal* cell = nullptr;
                     for (auto& e: ns.as<Dict>()->table.entries) {
                         if (!e.alive) {
                             continue;
                         }
+                        // the __class__ cell of the methods (zero argument super()), like
+                        // python it is not a class attribute
+                        if (e.key.is<String>() && e.key.as<String>() == names.__classcell__ &&
+                            e.value.is<UpVal>()) {
+                            cell = e.value.as<UpVal>();
+                            continue;
+                        }
                         cls->dict.set(e.key, e.value);
-
-                        // record the defining class for zero argument super()
-                        TValue fn = e.value;
-                        if (fn.is<StaticMethod>()) {
-                            fn = fn.as<StaticMethod>()->fn;
-                        } else if (fn.is<ClassMethod>()) {
-                            fn = fn.as<ClassMethod>()->fn;
-                        } else if (fn.is<Property>()) {
-                            Property* prop = fn.as<Property>();
-                            for (TValue acc: {prop->fget, prop->fset, prop->fdel}) {
-                                if (acc.is<Closure>() && acc.as<Closure>()->owner == nullptr) {
-                                    acc.as<Closure>()->owner = cls;
-                                }
-                            }
-                        }
-                        if (fn.is<Closure>() && fn.as<Closure>()->owner == nullptr) {
-                            fn.as<Closure>()->owner = cls;
-                        }
+                    }
+                    if (cell != nullptr) {
+                        *cell->v = TValue::object(cls);
                     }
                     R[a] = TValue::object(cls);
                     class_created(cls, ns.as<Dict>(), kwargs);
@@ -1474,13 +1467,32 @@ VM::Status VM::run(std::size_t base) {
 
                 case OpCode::LOADLOCALS: R[a] = TValue::object(frame->ns); break;
 
+                case OpCode::CLASSCELL:
+                    frame->ns->table.set(TValue::object(names.__classcell__),
+                                         TValue::object(find_upval(frame, a)));
+                    break;
+
                 case OpCode::SUPER: {
-                    if (cl->owner == nullptr) {
+                    if (get_C(i) == 0) {
                         raise(b.RuntimeError, "super(): __class__ cell not found");
                     }
+                    TValue owner = *cl->upvals[std::size_t(get_C(i) - 1)]->v;
+                    if (!owner.is<Class>()) {
+                        // python reads the cell first: super() while the class body runs
+                        raise(b.NameError, "cannot access free variable '__class__' where it is not associated "
+                                           "with a value in enclosing scope");
+                    }
+                    TValue self = R[get_B(i)];
+                    if (self.is_undef()) {
+                        raise(b.RuntimeError, "super(): arg[0] deleted");
+                    }
+                    Class* start = owner.as<Class>();
+                    if (!isinstance(self, start) && !(self.is<Class>() && issubclass(self.as<Class>(), start))) {
+                        raise(b.TypeError, "super(type, obj): obj must be an instance or subtype of type");
+                    }
                     Super* sup = alloc<Super>();
-                    sup->start = cl->owner;
-                    sup->self  = R[get_B(i)];
+                    sup->start = start;
+                    sup->self  = self;
                     R[a]       = TValue::object(sup);
                     break;
                 }
@@ -1963,7 +1975,6 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         mark_object(cl->kwdefaults, gray);
         mark_object(cl->annotations, gray);
         mark_object(cl->globals, gray);
-        mark_object(cl->owner, gray);
         mark_object(cl->dict, gray);
         mark_value(cl->name, gray);
         mark_value(cl->qualname, gray);

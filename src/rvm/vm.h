@@ -43,6 +43,7 @@ struct RunResult {
 #define RVM_NAMES(X)          \
     X(__init__)               \
     X(__new__)                \
+    X(__classcell__)          \
     X(__call__)               \
     X(__iter__)               \
     X(__next__)               \

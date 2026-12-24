@@ -223,6 +223,10 @@ struct ScopeAnalysis {
 
     void load(std::string const& name) {
         refs.insert(name);
+        // like python, a function using super has the __class__ cell of its class
+        if (name == "super") {
+            refs.insert("__class__");
+        }
         occurrence(name, true);
     }
 
@@ -1111,7 +1115,11 @@ int Compiler::upvalue_index(FuncState* state, std::string const& name) {
     bool parent_binds = parent->kind != ScopeKind::Class || is_temp(name, temp_prefix);
     auto local        = parent->locals.find(name);
 
-    if (parent_binds && local != parent->locals.end() && !parent->globals.count(name)) {
+    if (parent->kind == ScopeKind::Class && name == "__class__" && parent->class_cell >= 0) {
+        // but its __class__ cell is
+        desc.instack = true;
+        desc.index   = uint8_t(parent->class_cell);
+    } else if (parent_binds && local != parent->locals.end() && !parent->globals.count(name)) {
         desc.instack = true;
         desc.index   = uint8_t(local->second);
     } else {
@@ -2155,6 +2163,12 @@ void Compiler::compile_class(ClassDef* n) {
         state.line = n->lineno;
     }
     allocate_variables(scope, {});
+    // the functions of the body using super() or __class__ share a cell, set to the class
+    // once it is built
+    if (scope.child_free.count("__class__")) {
+        state.class_cell = alloc_reg();
+        state.nfixed     = state.freereg;
+    }
     state.assigned.insert("__module__");
     state.assigned.insert("__qualname__");
 
@@ -2181,6 +2195,9 @@ void Compiler::compile_class(ClassDef* n) {
     }
 
     compile_body(n->body);
+    if (state.class_cell >= 0) {
+        emit_ABC(OpCode::CLASSCELL, state.class_cell, 0, 0);
+    }
     int ns = alloc_reg();
     emit_ABC(OpCode::LOADLOCALS, ns, 0, 0);
     emit_ABC(OpCode::RETURN, ns, 1, 0);
@@ -2771,10 +2788,15 @@ bool Compiler::compile_intrinsic(Call* call, int target, bool discard) {
         return true;
     }
 
-    // zero argument super() inside a method: super(<class>, <first argument>)
+    // zero argument super() inside a method: super(__class__, <first argument>)
     if (name == "super" && nargs == 0 && is_intrinsic(name) && fs->kind == ScopeKind::Function &&
         fs->proto->nargs > 0) {
-        emit_ABC(OpCode::SUPER, target, 0, 0);
+        Var cell = resolve("__class__");
+        int c    = cell.kind == VarKind::Upval ? cell.index + 1 : 0;
+        if (c > MAXARG_C) {
+            fail("too many upvalues in '" + fs->proto->name + "'");
+        }
+        emit_ABC(OpCode::SUPER, target, 0, c);
         return true;
     }
     return false;

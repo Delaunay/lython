@@ -303,7 +303,6 @@ struct Closure: public GCObject {
     Dict*               kwdefaults = nullptr;
     Dict*               annotations = nullptr;  // __annotations__ (created on first use)
     Dict*               globals    = nullptr;
-    Class*              owner      = nullptr;  // class defining this method (zero argument super)
 
     // writable function attributes: f.x = ... (created on first use), and the assigned
     // __name__, __qualname__, __doc__, __module__ (undef: the value derived from the proto)

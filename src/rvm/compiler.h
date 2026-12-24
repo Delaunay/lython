@@ -104,6 +104,9 @@ struct Compiler {
         std::set<std::string>                nonlocals;
         std::set<std::string>                assigned;  // class body names
 
+        // class body: register of the __class__ cell of the methods (zero argument super())
+        int class_cell = -1;
+
         // registers of the named locals that are bound on every path reaching the
         // instruction being compiled, reads of the other locals are checked (CHECKBOUND)
         std::set<int> bound;
