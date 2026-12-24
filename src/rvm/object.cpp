@@ -2147,6 +2147,11 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = str(cls->name);
                 return true;
             }
+            // builtin classes have no docstring (user classes have __doc__ in their namespace)
+            if (name == names.__doc__) {
+                out = TValue::none();
+                return true;
+            }
             return false;
         }
 
@@ -2199,7 +2204,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 return true;
             }
             if (name == names.__doc__) {
-                out = TValue::none();
+                out = fn->proto->doc >= 0 ? fn->proto->k[std::size_t(fn->proto->doc)] : TValue::none();
                 return true;
             }
             break;

@@ -160,6 +160,7 @@ Module* VM::new_module(std::string const& name) {
     mod->name    = name;
     mod->globals = new_dict();
     mod->globals->table.set(TValue::object(names.__name__), str(name));
+    mod->globals->table.set(TValue::object(names.__doc__), TValue::none());
     return mod;
 }
 

@@ -121,6 +121,9 @@ Register VM (src/rvm)
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)
-* [ ] Docstrings are not exposed: a function's `__doc__` is None, a class has no `__doc__`
+* [ ] Builtin types and their instances have no docstring: `int.__doc__` is None,
+      `(1).__doc__` raises AttributeError
+* [ ] Functions have no attribute dict: `f.attr = 1` and `f.__doc__ = "x"` raise AttributeError
+* [ ] Classes have no `__dict__` (`C.__dict__` raises AttributeError)
 
 

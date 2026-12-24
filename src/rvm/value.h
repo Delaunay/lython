@@ -273,6 +273,7 @@ struct Proto: public GCObject {
     bool is_generator  = false;
     bool is_class_body = false;
     bool is_module     = false;
+    int  doc           = -1;  // index of the docstring in k, -1 if there is none (__doc__ is None)
 
     // debug information: name of each register holding a named variable
     std::vector<std::string> regnames;
