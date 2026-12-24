@@ -1577,10 +1577,14 @@ void Printer::arguments(Arguments const& self, int depth, std::ostream& out, int
         }
 
         if (prev == ArgumentKind::PosOnly && kind != ArgumentKind::PosOnly) {
-            out << "/";
-            i += 1;
-            prev = kind;
-            out << ", ";
+            out << "/, ";
+            prev = ArgumentKind::None;
+        }
+
+        // keyword only arguments without a *args: def f(a, *, c)
+        if (kind == ArgumentKind::KwOnly && prev != ArgumentKind::VarArg &&
+            prev != ArgumentKind::KwOnly) {
+            out << "*, ";
         }
 
         if (kind == ArgumentKind::VarArg) {
@@ -1607,6 +1611,11 @@ void Printer::arguments(Arguments const& self, int depth, std::ostream& out, int
         i += 1;
         prev = kind;
     });
+
+    // only positional only arguments: def f(a, /)
+    if (prev == ArgumentKind::PosOnly) {
+        out << ", /";
+    }
 }
 
 // Python precedence, higher binds tighter (see lexer.cpp)

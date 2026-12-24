@@ -64,7 +64,7 @@ def deco(tag):
 
 @deco("d1")
 @deco("d2")
-def g[T](a: T = note(1), *rest, b: T = note(2), c=note(3), d) -> T:
+def g[T](a: T = note(1), *, b: T = note(2), c=note(3), d) -> T:
     return a, b, c, d
 
 print(log, g(d=4), g.__defaults__, g.__kwdefaults__, g.__qualname__)

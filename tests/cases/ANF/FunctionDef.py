@@ -37,7 +37,7 @@ def LY_4(LY_6, LY_7):
 
 
     U = __builtin_typeparam("U", LY_8)
-    def fun(a: T, b: U = LY_6, c=LY_7) -> T:
+    def fun(a: T, b: U = LY_6, *, c=LY_7) -> T:
         return fun(a)
 
 

@@ -873,6 +873,46 @@ TEST_CASE("Parser_TypeParams") {
     fails("def f[1]():\n    pass\n");
 }
 
+// the `/` and `*` separators of the positional only and keyword only arguments
+TEST_CASE("Parser_Print_Argument_Separators") {
+    auto same = [](String const& code) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == strip(code));
+    };
+
+    same("def f(a, *, c=1):\n    pass\n");
+    same("def f(*, a):\n    pass\n");
+    same("def f(*, a, b=2, **kw):\n    pass\n");
+    same("def f(a, /):\n    pass\n");
+    same("def f(a, b=1, /):\n    pass\n");
+    same("def f(a, /, b, *, c):\n    pass\n");
+    same("def f(a, /, *, c):\n    pass\n");
+    same("def f(a, /, *args, b, **kw):\n    pass\n");
+    same("def f(a, /, **kw):\n    pass\n");
+    same("def f(a: int, *, c: int = 1) -> int:\n    pass\n");
+    same("x = lambda a, *, c: 0\n");
+    same("x = lambda *, a=1: 0\n");
+    same("x = lambda a, /: 0\n");
+    same("x = lambda a, /, b, *, c: 0\n");
+
+    // the AST: c is a keyword only argument
+    String       code = "def f(a, *, c=1): pass\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module       mod;
+    parser.parse_to_module(&mod);
+    REQUIRE(!parser.has_errors());
+    FunctionDef* fun = cast<FunctionDef>(mod.body[0]);
+    REQUIRE(fun != nullptr);
+    CHECK(fun->args.args.size() == 1);
+    CHECK(!fun->args.vararg.has_value());
+    CHECK(fun->args.kwonlyargs.size() == 1);
+    CHECK(fun->args.kw_defaults.size() == 1);
+}
+
 // a[1,], a[*b], a[1:2, 3]: the subscript is a tuple, printing it parses back to the same AST
 TEST_CASE("Parser_Subscript_Tuple") {
     // the kind of the slice and the number of elements of the tuple (-1: not a tuple)

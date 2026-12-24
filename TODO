@@ -22,8 +22,6 @@ Lexer / Parser
       rejected (only at its top)
 * [ ] A comment on a blank line between two methods is printed at the indentation of the class
       statement (Parser_Comment_* fails on a class body with blank lines between its methods)
-* [ ] The printer drops the `*` of the keyword only arguments without a `*args`:
-      `def f(a, *, c=1)` is printed `def f(a, c=1)` (the lowered code prints the same way)
 
 
 Sema
