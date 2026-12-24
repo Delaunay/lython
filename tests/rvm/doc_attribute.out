@@ -1,0 +1,21 @@
+Module docstring: __doc__ of functions, classes and modules.
+Function docstring.
+None
+doc 3
+same line doc 4
+'First line.\n\n    More lines, kept as written.\n    '
+None 1
+ab
+None
+Class docstring.
+Class docstring.
+Method docstring.
+Method docstring.
+None
+static doc class method doc class method doc
+None None
+E doc E doc
+assigned
+instance Class docstring.
+Function docstring. Method docstring.
+raw \d docstring None
