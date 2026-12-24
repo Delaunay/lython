@@ -1,5 +1,7 @@
 
 #include "anf.h"
+
+#include <set>
 #include "ast/ops.h"
 
 #include "utilities/strings.h"
@@ -1673,37 +1675,239 @@ StmtRet ANF::assertstmt(Assert_t* n, int depth) {
     return nullptr;
 }
 
+// The type parameters of `type X[T] = ...`, `def f[T]()`, `class C[T]` (PEP 695) live in an
+// annotation scope: a function made for them, called once where the statement is.
+//
+//  def LY_0():                                     (named "<generic parameters of X>", it does
+//      T = __builtin_typeparam("T")                 not show in the qualified names)
+//      U = __builtin_typeparam("U", lambda: int)               U: int (evaluated lazily)
+//      V = __builtin_typeparam("V", lambda: (int, str), True)  V: (int, str) (constraints)
+//      Ts = __builtin_typeparam("*Ts")
+//      P = __builtin_typeparam("**P")
+//      ...
+//
+// `loads` receives a load of each parameter
+FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& params, Array<ExprNode*>& loads) {
+    // the display name must outlive the lowered tree
+    static std::set<std::string> display_names;
+
+    FunctionDef* scope  = new_object<FunctionDef>();
+    scope->name         = new_temp();
+    scope->display_name = display_names.insert("<generic parameters of " + std::string(text(name).c_str()) + ">")
+                              .first->c_str();
+
+    for (TypeParam const& param: params) {
+        String prefix = param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "";
+
+        Array<ExprNode*> args;
+        args.push_back(const_str(prefix + String(param.name)));
+        if (param.bound != nullptr) {
+            Lambda* bound = new_object<Lambda>();
+            bound->body   = param.bound;
+            args.push_back(bound);
+            if (param.bound->kind == NodeKind::TupleExpr) {
+                args.push_back(const_bool(true));
+            }
+        }
+        scope->body.push_back(make_assign(param.name, make_call("__builtin_typeparam", args)));
+        loads.push_back(load(param.name));
+    }
+    return scope;
+}
+
+// type X = value
+//
+//  def LY_0():             (a lambda, called by X.__value__)
+//      return value
+//  X = __builtin_typealias("X", LY_0)
+//
 // type X[T, *Ts] = value
 //
-//  def LY_0(T, Ts):        (a lambda, called by X.__value__ with the type parameters)
-//      return value
-//  X = __builtin_typealias("X", LY_0, "T", "*Ts")
+//  def LY_0():             (the annotation scope, see annotation_scope)
+//      T = __builtin_typeparam("T")
+//      Ts = __builtin_typeparam("*Ts")
+//      def LY_1():
+//          return value
+//      return __builtin_typealias("X", LY_1, T, Ts)
+//  X = LY_0()
 //
-// TODO: the bounds of the type parameters are not evaluated; in a class body the value does
-//       not see the class variables (python evaluates it in an annotation scope)
+// TODO: in a class body the value does not see the class variables (python evaluates it in
+//       an annotation scope that can)
 StmtRet ANF::typealias(TypeAlias_t* n, int depth) {
     FunctionDef* def  = new_object<FunctionDef>();
     def->name         = new_temp();
     def->display_name = "<lambda>";  // a named display_name would be an inlined comprehension
 
-    Array<ExprNode*> args;
-    args.push_back(const_str(String(n->name)));
-    args.push_back(load(def->name));
-    for (TypeParam const& param: n->type_params) {
-        Arg arg;
-        arg.arg = param.name;
-        def->args.args.push_back(arg);
-
-        String prefix = param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "";
-        args.push_back(const_str(prefix + String(param.name)));
-    }
-
     Return* ret = new_object<Return>();
     ret->value  = n->value;
     def->body.push_back(ret);
-    emit(exec(def, depth));
 
-    return make_assign(n->name, make_call("__builtin_typealias", args));
+    Array<ExprNode*> args;
+    args.push_back(const_str(String(n->name)));
+    args.push_back(load(def->name));
+
+    if (n->type_params.empty()) {
+        emit(exec(def, depth));
+        return make_assign(n->name, make_call("__builtin_typealias", args));
+    }
+
+    Array<ExprNode*> params;
+    FunctionDef*     scope = annotation_scope(n->name, n->type_params, params);
+    scope->body.push_back(def);
+    for (ExprNode* param: params) {
+        args.push_back(param);
+    }
+    Return* alias = new_object<Return>();
+    alias->value  = make_call("__builtin_typealias", args);
+    scope->body.push_back(alias);
+    emit(exec(scope, depth));
+
+    return make_assign(n->name, make_call(String(scope->name), {}));
+}
+
+// def f[T](x: T = default) -> T: ...  (the decorators and defaults were evaluated before,
+// in the enclosing scope, they are passed to the annotation scope)
+//
+//  def LY_1(LY_0):
+//      T = __builtin_typeparam("T")
+//      def f(x: T = LY_0) -> T:   (stored in LY_2, not in f: the body sees the f of the
+//          ...                     enclosing scope)
+//      LY_2.__type_params__ = (T,)
+//      return LY_2
+//  f = LY_1(default)
+//
+// class C[T](Base): ...
+//
+//  def LY_0():
+//      T = __builtin_typeparam("T")
+//      LY_1 = __builtin_generic(T)                 (typing.Generic[T])
+//      class C(Base, LY_1):                        (stored in LY_2)
+//          __type_params__ = (T,)
+//          ...
+//      return LY_2
+//  C = LY_0()
+//
+// TODO: the annotation scope does not see the variables of an enclosing class body
+//       (python's annotation scopes can), so neither do the bounds, bases and annotations
+StmtRet ANF::generic_definition(StmtNode* n, int depth) {
+    FunctionDef* fun = cast<FunctionDef>(n);
+    ClassDef*    cls = cast<ClassDef>(n);
+
+    Array<Decorator>& decorator_list = fun != nullptr ? fun->decorator_list : cls->decorator_list;
+    Identifier        name           = fun != nullptr ? fun->name : cls->name;
+
+    // decorators, then defaults, in the enclosing scope
+    Array<ExprNode*> exprs;
+    for (Decorator& deco: decorator_list) {
+        exprs.push_back(deco.expr);
+    }
+    if (fun != nullptr) {
+        for (ExprNode* expr: fun->args.defaults) {
+            exprs.push_back(expr);
+        }
+        for (ExprNode* expr: fun->args.kw_defaults) {
+            exprs.push_back(expr);
+        }
+    }
+    Array<ExprNode*> ops = operands(exprs, depth);
+
+    Array<ExprNode*> params;
+    FunctionDef*     scope = annotation_scope(name, fun != nullptr ? fun->type_params : cls->type_params, params);
+    StringRef        value = new_temp();
+
+    auto params_tuple = [&]() {
+        TupleExpr* tuple = new_object<TupleExpr>();
+        tuple->ctx       = ExprContext::Load;
+        for (ExprNode* param: params) {
+            tuple->elts.push_back(load(cast<Name>(param)->id));
+        }
+        return tuple;
+    };
+
+    Array<ExprNode*> call_args;
+    if (fun != nullptr) {
+        // the definition without its type parameters and decorators, the defaults are
+        // parameters of the annotation scope
+        FunctionDef* def    = new_object<FunctionDef>();
+        def->name           = fun->name;
+        def->args           = fun->args;
+        def->body           = fun->body;
+        def->returns        = fun->returns;
+        def->type_comment   = fun->type_comment;
+        def->docstring      = fun->docstring;
+        def->async          = fun->async;
+        def->generator      = fun->generator;
+        def->store_as       = value;
+        def->args.defaults.clear();
+        def->args.kw_defaults.clear();
+
+        int k = int(decorator_list.size());
+        auto default_param = [&](ExprNode* expr) -> ExprNode* {
+            ExprNode* op = ops[k++];
+            if (expr == nullptr) {
+                return nullptr;  // keyword only argument without default
+            }
+            StringRef id = new_temp();
+            Arg       arg;
+            arg.arg = id;
+            scope->args.args.push_back(arg);
+            call_args.push_back(op);
+            return load(id);
+        };
+        for (ExprNode* expr: fun->args.defaults) {
+            def->args.defaults.push_back(default_param(expr));
+        }
+        for (ExprNode* expr: fun->args.kw_defaults) {
+            def->args.kw_defaults.push_back(default_param(expr));
+        }
+        scope->body.push_back(def);
+
+        // LY_2.__type_params__ = (T,)
+        Attribute* attr = new_object<Attribute>();
+        attr->value     = load(value);
+        attr->attr      = StringRef("__type_params__");
+        attr->ctx       = ExprContext::Store;
+        Assign* assign  = new_object<Assign>();
+        assign->targets.push_back(attr);
+        assign->value = params_tuple();
+        scope->body.push_back(assign);
+    } else {
+        StringRef generic = new_temp();
+        scope->body.push_back(make_assign(generic, make_call("__builtin_generic", params)));
+
+        ClassDef* def  = new_object<ClassDef>();
+        def->name      = cls->name;
+        def->bases     = cls->bases;
+        def->keywords  = cls->keywords;
+        def->docstring = cls->docstring;
+        def->store_as  = value;
+        def->bases.push_back(load(generic));
+
+        // __type_params__ = (T,) starts the namespace (after __module__ and __qualname__)
+        def->body.push_back(make_assign(StringRef("__type_params__"), params_tuple()));
+        for (StmtNode* stmt: cls->body) {
+            def->body.push_back(stmt);
+        }
+        scope->body.push_back(def);
+    }
+
+    Return* ret = new_object<Return>();
+    ret->value  = load(value);
+    scope->body.push_back(ret);
+    emit(exec(scope, depth));
+
+    // f = deco(LY_1(defaults)), the decorators are applied from the bottom
+    StringRef result = assign_temp_id(make_call(String(scope->name), call_args));
+    for (int i = int(decorator_list.size()) - 1; i >= 0; i--) {
+        Call* call = new_object<Call>();
+        call->func = ops[i];
+        call->args.push_back(load(result));
+        if (i == 0) {
+            return make_assign(name, call);
+        }
+        result = assign_temp_id(call);
+    }
+    return make_assign(name, load(result));
 }
 
 // =============================================================================
@@ -2013,6 +2217,10 @@ Arguments ANF::lower_arguments(Arguments&              args,
 //                              def fun(a=LY_2):
 //                                  ...
 StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
+    if (!n->type_params.empty()) {
+        return generic_definition(n, depth);
+    }
+
     Array<ExprNode*> exprs;
     for (Decorator& deco: n->decorator_list) {
         exprs.push_back(deco.expr);
@@ -2057,6 +2265,7 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
     def->docstring      = n->docstring;
     def->decorator_list = decorators;
     def->args           = lower_arguments(n->args, defaults, kw_defaults);
+    def->store_as       = n->store_as;
 
     if (n->returns.has_value()) {
         def->returns = some<ExprNode*>(raw_copy(n->returns.value()));
@@ -2067,6 +2276,10 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
 }
 
 StmtRet ANF::classdef(ClassDef_t* n, int depth) {
+    if (!n->type_params.empty()) {
+        return generic_definition(n, depth);
+    }
+
     Array<ExprNode*> exprs;
     for (Decorator& deco: n->decorator_list) {
         exprs.push_back(deco.expr);
@@ -2078,6 +2291,7 @@ StmtRet ANF::classdef(ClassDef_t* n, int depth) {
     ClassDef_st cls = new_from(n, depth);
     cls->name       = n->name;
     cls->docstring  = n->docstring;
+    cls->store_as   = n->store_as;
 
     for (int i = 0; i < n->decorator_list.size(); i++) {
         cls->decorator_list.emplace_back(ops[i], n->decorator_list[i].comment);

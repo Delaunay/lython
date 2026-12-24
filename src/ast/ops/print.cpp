@@ -201,6 +201,7 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
     }
 
     void arguments(Arguments const& self, int depth, std::ostream& out, int level);
+    void type_params(Array<TypeParam> const& params, int depth, std::ostream& out);
     void withitem(WithItem const& self, int depth, std::ostream& out, int level);
     void alias(Alias const& self, int depth, std::ostream& out, int level);
     void keyword(Keyword const& self, int depth, std::ostream& out, int level);
@@ -819,6 +820,7 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
     }
 
     out << "class " << self->name;
+    type_params(self->type_params, depth, out);
     if (self->bases.size() + size_t(!self->keywords.empty())) {
         out << '(';
     }
@@ -911,7 +913,9 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
         out << indent(level);
     }
 
-    out << (self->async ? "async def " : "def ") << self->name << "(";
+    out << (self->async ? "async def " : "def ") << self->name;
+    type_params(self->type_params, depth, out);
+    out << "(";
     arguments(self->args, depth, out, level);
     out << ")";
 
@@ -1199,22 +1203,7 @@ ReturnType Printer::nonlocal(Nonlocal const* self, int depth, std::ostream& out,
 // type X[T: int, *Ts, **P] = value
 ReturnType Printer::typealias(TypeAlias const* self, int depth, std::ostream& out, int level) {
     out << "type " << self->name;
-    if (!self->type_params.empty()) {
-        out << "[";
-        int k = 0;
-        for (TypeParam const& param: self->type_params) {
-            if (k++ > 0) {
-                out << ", ";
-            }
-            out << (param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "");
-            out << param.name;
-            if (param.bound != nullptr) {
-                out << ": ";
-                exec(param.bound, depth, out, 0);  // T: (int, str)
-            }
-        }
-        out << "]";
-    }
+    type_params(self->type_params, depth, out);
     out << " = ";
     exec(self->value, depth, out, 0);  // type X = (int, str)
     return false;
@@ -1551,6 +1540,27 @@ void Printer::withitem(WithItem const& self, int depth, std::ostream& out, int l
 ReturnType Printer::comment(Comment const* n, int depth, std::ostream& out, int level) {
     out << "#" << n->comment;
     return false;
+}
+
+// [T: int, *Ts, **P] of type X[...], def f[...](), class C[...]
+void Printer::type_params(Array<TypeParam> const& params, int depth, std::ostream& out) {
+    if (params.empty()) {
+        return;
+    }
+    out << "[";
+    int k = 0;
+    for (TypeParam const& param: params) {
+        if (k++ > 0) {
+            out << ", ";
+        }
+        out << (param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "");
+        out << param.name;
+        if (param.bound != nullptr) {
+            out << ": ";
+            exec(param.bound, depth, out, 0);  // T: (int, str)
+        }
+    }
+    out << "]";
 }
 
 void Printer::arguments(Arguments const& self, int depth, std::ostream& out, int level) {

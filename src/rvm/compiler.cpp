@@ -575,7 +575,7 @@ struct ScopeAnalysis {
                     }
                 }
             }
-            store(name_id(n->name));
+            store(name_id(n->store_as ? n->store_as : n->name));
             return;
         }
         case NodeKind::ClassDef: {
@@ -592,7 +592,7 @@ struct ScopeAnalysis {
             for (std::string const& name: free_of_class(n)) {
                 child_free.insert(name);
             }
-            store(name_id(n->name));
+            store(name_id(n->store_as ? n->store_as : n->name));
             return;
         }
         case NodeKind::Inline: body(cast<Inline>(node)->body); return;
@@ -2008,7 +2008,7 @@ void Compiler::compile_function(FunctionDef* n) {
 
     int         save     = fs->freereg;
     std::string raw      = ident(n->name);  // __name__ is not mangled, the variable is
-    std::string name     = mangle(raw);
+    std::string name     = n->store_as ? name_id(n->store_as) : mangle(raw);
     std::string display  = n->display_name != nullptr ? n->display_name : raw;
     std::string qualname = qualify(display);
 
@@ -2144,7 +2144,7 @@ void Compiler::compile_function(FunctionDef* n) {
 void Compiler::compile_class(ClassDef* n) {
     int         save = fs->freereg;
     std::string name = ident(n->name);  // __name__ / __qualname__ are not mangled
-    std::string var  = mangle(name);     // the variable is, in the enclosing class
+    std::string var  = n->store_as ? name_id(n->store_as) : mangle(name);  // the variable is, in the enclosing class
 
     // the body (and its methods) mangle the private names with this class name
     auto private_scope = std::make_unique<PrivateScope>(name);
@@ -2172,6 +2172,17 @@ void Compiler::compile_class(ClassDef* n) {
     state.assigned.insert("__module__");
     state.assigned.insert("__qualname__");
 
+    // class C[T]: the lowering starts the body with `__type_params__ = (T,)`
+    // (see ANormalForm::generic_definition), python sets it right after __qualname__
+    std::size_t first = 0;
+    if (!n->body.empty()) {
+        Assign* assign = cast<Assign>(n->body[0]);
+        Name*   target = assign != nullptr && assign->targets.size() == 1 ? cast<Name>(assign->targets[0]) : nullptr;
+        if (target != nullptr && ident(target->id) == "__type_params__") {
+            first = 1;
+        }
+    }
+
     // like python, the namespace starts with __module__ (the name of the module) and
     // __qualname__ (BUILDCLASS takes it out of the namespace), then __doc__ (None without docstring, so the
     // docstring of a base class is not inherited)
@@ -2181,6 +2192,9 @@ void Compiler::compile_class(ClassDef* n) {
         emit_ABx(OpCode::SETNAME, reg, constant_str("__module__"));
         emit_ABx(OpCode::LOADK, reg, constant_str(state.qualname));
         emit_ABx(OpCode::SETNAME, reg, constant_str("__qualname__"));
+        if (first > 0) {
+            compile_stmt(n->body[0]);
+        }
         if (has_annotations(n->body)) {
             emit_ABC(OpCode::NEWDICT, reg, reg, 0);
             emit_ABx(OpCode::SETNAME, reg, constant_str("__annotations__"));
@@ -2194,7 +2208,9 @@ void Compiler::compile_class(ClassDef* n) {
         free_to(reg);
     }
 
-    compile_body(n->body);
+    for (std::size_t i = first; i < n->body.size(); i++) {
+        compile_stmt(n->body[i]);
+    }
     if (state.class_cell >= 0) {
         emit_ABC(OpCode::CLASSCELL, state.class_cell, 0, 0);
     }

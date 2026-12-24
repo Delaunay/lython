@@ -2137,6 +2137,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         mark_value(cl->qualname, gray);
         mark_value(cl->doc, gray);
         mark_value(cl->module, gray);
+        mark_value(cl->type_params, gray);
         break;
     }
     case ObjType::UpVal: mark_value(*static_cast<UpVal*>(obj)->v, gray); break;

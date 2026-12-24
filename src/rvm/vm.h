@@ -154,6 +154,8 @@ struct Names {
     X(genericalias)         \
     X(uniontype)            \
     X(typing_union)         \
+    X(typing_genericalias)  \
+    X(generic)              \
     X(slice)                \
     X(module)               \
     X(property)             \

@@ -617,6 +617,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         cpy->generator    = n->generator;
         cpy->type_comment = n->type_comment;
         cpy->docstring    = n->docstring;
+        KW_COPY(cpy->type_params, n->type_params);
         KW_COPY(cpy->decorator_list, n->decorator_list);
         KW_COPY(cpy->args, n->args);
         KW_COPY(cpy->returns, n->returns);
@@ -627,6 +628,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         ClassDef_st cpy = new_from(n, depth, args...);
         cpy->name      = n->name;
         cpy->docstring = n->docstring;
+        KW_COPY(cpy->type_params, n->type_params);
         KW_COPY(cpy->decorator_list, n->decorator_list);
         KW_COPY(cpy->bases, n->bases);
         KW_COPY(cpy->keywords, n->keywords);

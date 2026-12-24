@@ -312,6 +312,7 @@ struct Closure: public GCObject {
     TValue qualname = TValue::undef();
     TValue doc      = TValue::undef();
     TValue module   = TValue::undef();
+    TValue type_params = TValue::undef();  // __type_params__ (undef: the empty tuple), def f[T]()
 };
 
 // Arguments of a call

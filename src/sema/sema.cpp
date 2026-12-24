@@ -2916,6 +2916,13 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
+        // def f[T](x: T): the type parameters are names of the function scope
+        // TODO: they are bound as types without being a TypeVar (no generic arrow types), their
+        //       bounds are not checked
+        for (TypeParam const& param: n->type_params) {
+            bindings.add(param.name, nullptr, Type_t());
+        }
+
         // Create the function type from the arguments
         // this will also add the arguments to the context
         fun_type           = functiondef_arrow(n, lst, depth);
@@ -2926,7 +2933,9 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
         // Module level functions with a return annotation: the body is analysed at the end
         // of the module so it can use the functions and classes defined after it
-        if (defer_bodies && lst == nullptr && function_scopes.size() == 1 && return_t != nullptr) {
+        // (not the generic functions: their type parameters are only bound here)
+        if (defer_bodies && lst == nullptr && function_scopes.size() == 1 && return_t != nullptr &&
+            n->type_params.empty()) {
             n->type = fun_type;
             deferred_bodies.push_back(n);
         } else {
@@ -3135,6 +3144,13 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     // the type of a class is type
     int   id      = bindings.add(n->name, n, Type_t());
     Name* class_t = make_ref(n, str(n->name), Type_t());
+
+    // class C[T]: the type parameters are visible from the bases and the body
+    // TODO: they stay bound after the class (the scope of the class body is not popped),
+    //       as types without being a TypeVar
+    for (TypeParam const& param: n->type_params) {
+        bindings.add(param.name, nullptr, Type_t());
+    }
 
     // the attributes and methods of the bases are visible from the class,
     // they are looked up in the method resolution order

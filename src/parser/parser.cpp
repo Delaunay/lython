@@ -501,6 +501,10 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
     stmt->name = get_identifier();
 
     expect_token(tok_identifier, true, stmt, LOC);
+    // def f[T](x: T) -> T (PEP 695)
+    if (token().type() == tok_square) {
+        parse_type_params(stmt, stmt->type_params, depth);
+    }
     expect_token(tok_parens, true, stmt, LOC);
     stmt->args = parse_arguments(stmt, ')', depth + 1);
 
@@ -533,6 +537,11 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
 
     stmt->name = get_identifier();
     expect_token(tok_identifier, true, stmt, LOC);
+
+    // class C[T] (PEP 695)
+    if (token().type() == tok_square) {
+        parse_type_params(stmt, stmt->type_params, depth);
+    }
 
     // Parse bases
     if (token().type() == tok_parens) {
@@ -1807,6 +1816,59 @@ StmtNode* Parser::parse_global(Node* parent, int depth) {
     return stmt;
 }
 
+// type_params: '[' ','.type_param+ [','] ']'
+// type_param: NAME [':' expression] | '*' NAME | '**' NAME
+// (type X[T] = ..., def f[T](), class C[T])
+void Parser::parse_type_params(Node* stmt, Array<TypeParam>& type_params, int depth) {
+    expect_token(tok_square, true, stmt, LOC);
+    while (token().type() != ']') {
+        TypeParam param;
+        if (is_operator(token(), "*")) {
+            param.kind = TypeParam::TypeVarTuple;
+            next_token();
+        } else if (is_operator(token(), "**")) {
+            param.kind = TypeParam::ParamSpec;
+            next_token();
+        }
+        param.name = get_identifier();
+        expect_token(tok_identifier, true, stmt, LOC);
+
+        if (param.kind == TypeParam::TypeVar && (token().type() == ':' || token().type() == tok_annassign)) {
+            next_token();
+            param.bound = parse_expression(stmt, depth + 1);
+
+            // the bound is evaluated by a function of its own (see the lowering)
+            char const* forbidden = nullptr;
+            switch (param.bound->kind) {
+            case NodeKind::Yield:
+            case NodeKind::YieldFrom: forbidden = "yield expression"; break;
+            case NodeKind::Await: forbidden = "await expression"; break;
+            case NodeKind::NamedExpr: forbidden = "named expression"; break;
+            default: break;
+            }
+            if (forbidden != nullptr) {
+                ParsingError& error = parser_kwerror(
+                    LOC, "SyntaxError", String(forbidden) + " cannot be used within a TypeVar bound");
+                add_wip_expr(error, stmt);
+                PARSER_THROW(SyntaxError, error);
+            }
+        }
+        type_params.push_back(param);
+
+        if (token().type() != ',') {
+            break;
+        }
+        next_token();
+    }
+    if (type_params.empty()) {
+        // type X[] = int
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", "Type parameter list cannot be empty");
+        add_wip_expr(error, stmt);
+        PARSER_THROW(SyntaxError, error);
+    }
+    expect_token(']', true, stmt, LOC);
+}
+
 // type_alias: "type" NAME [type_params] '=' expression
 // type_params: '[' ','.type_param+ [','] ']'
 // type_param: NAME [':' expression] | '*' NAME | '**' NAME
@@ -1821,37 +1883,7 @@ StmtNode* Parser::parse_typealias(Node* parent, int depth) {
     expect_token(tok_identifier, true, stmt, LOC);
 
     if (token().type() == '[') {
-        next_token();
-        while (token().type() != ']') {
-            TypeParam param;
-            if (is_operator(token(), "*")) {
-                param.kind = TypeParam::TypeVarTuple;
-                next_token();
-            } else if (is_operator(token(), "**")) {
-                param.kind = TypeParam::ParamSpec;
-                next_token();
-            }
-            param.name = get_identifier();
-            expect_token(tok_identifier, true, stmt, LOC);
-
-            if (param.kind == TypeParam::TypeVar && (token().type() == ':' || token().type() == tok_annassign)) {
-                next_token();
-                param.bound = parse_expression(stmt, depth + 1);
-            }
-            stmt->type_params.push_back(param);
-
-            if (token().type() != ',') {
-                break;
-            }
-            next_token();
-        }
-        if (stmt->type_params.empty()) {
-            // type X[] = int
-            ParsingError& error = parser_kwerror(LOC, "SyntaxError", "Type parameter list cannot be empty");
-            add_wip_expr(error, stmt);
-            PARSER_THROW(SyntaxError, error);
-        }
-        expect_token(']', true, stmt, LOC);
+        parse_type_params(stmt, stmt->type_params, depth);
     }
 
     expect_token(tok_assign, true, stmt, LOC);

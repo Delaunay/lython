@@ -379,6 +379,9 @@ bool VM::isinstance_any(TValue v, TValue classinfo) {
         if (cls == b.genericalias) {
             raise(b.TypeError, "isinstance() argument 2 cannot be a parameterized generic");
         }
+        if (cls == b.typing_genericalias) {
+            raise(b.TypeError, "Subscripted generics cannot be used with class and instance checks");
+        }
         // typing.Union.__instancecheck__ is issubclass(type(v), union)
         if (cls == b.typing_union) {
             return issubclass_any(class_of(v), classinfo);
@@ -407,6 +410,9 @@ bool VM::issubclass_any(Class* cls, TValue classinfo) {
     }
     if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.genericalias) {
         raise(b.TypeError, "issubclass() argument 2 cannot be a parameterized generic");
+    }
+    if (classinfo.is<Instance>() && classinfo.as<Instance>()->cls == b.typing_genericalias) {
+        raise(b.TypeError, "Subscripted generics cannot be used with class and instance checks");
     }
     raise(b.TypeError, "issubclass() arg 2 must be a class, a tuple of classes, or a union");
 }
@@ -2592,7 +2598,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
         case ObjType::Instance: {
             Instance* inst = obj.as<Instance>();
             // list[int].x is list.x (but for the attributes of the alias)
-            if (inst->cls == b.genericalias) {
+            if (inst->cls == b.genericalias || inst->cls == b.typing_genericalias) {
                 static const char* const own[] = {"__origin__", "__args__", "__parameters__", "__unpacked__",
                                                   "__typing_unpacked_tuple_args__", "__mro_entries__",
                                                   "__reduce_ex__", "__reduce__", "__copy__", "__deepcopy__"};
@@ -2692,6 +2698,12 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             }
             if (name->data == "__qualname__") {
                 out = str(class_qualname(cls));
+                return true;
+            }
+            // not inherited: the type parameters of class C[T] are in its namespace
+            if (name->data == "__type_params__") {
+                TValue* own = cls->dict.find_str(name);
+                out         = own != nullptr ? *own : TValue::object(new_tuple({}));
                 return true;
             }
             if (TValue* attr = lookup(cls, name)) {
@@ -2805,6 +2817,10 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             }
             if (name->data == "__kwdefaults__") {
                 out = fn->kwdefaults == nullptr ? TValue::none() : TValue::object(fn->kwdefaults);
+                return true;
+            }
+            if (name->data == "__type_params__") {
+                out = fn->type_params.is_undef() ? TValue::object(new_tuple({})) : fn->type_params;
                 return true;
             }
             if (name->data == "__annotations__") {
@@ -3176,6 +3192,13 @@ bool VM::set_function_attr(Closure* fn, String* name, TValue value, bool del) {
         }
         return true;
     }
+    if (n == "__type_params__") {
+        if (del || !value.is<Tuple>()) {
+            raise(b.TypeError, "__type_params__ must be set to a tuple");
+        }
+        fn->type_params = value;
+        return true;
+    }
     if (n == "__annotations__") {
         if (del || value.is_none()) {
             fn->annotations = nullptr;
@@ -3228,7 +3251,7 @@ void VM::setattr(TValue obj, String* name, TValue value) {
             }
             // the typing objects have no instance dict
             Class* cls = inst->cls;
-            if (cls == b.genericalias || cls == b.uniontype || cls == b.typealias) {
+            if (cls == b.genericalias || cls == b.typing_genericalias || cls == b.uniontype || cls == b.typealias) {
                 raise(b.AttributeError, "'" + class_path(*this, cls) + "' object has no attribute '" + name->data + "'");
             }
             inst->attrs().set(TValue::object(name), value);

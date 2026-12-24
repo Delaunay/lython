@@ -146,6 +146,7 @@ class Parser {
     StmtNode* parse_global(Node* parent, int depth);
     StmtNode* parse_nonlocal(Node* parent, int depth);
     StmtNode* parse_typealias(Node* parent, int depth);
+    void      parse_type_params(Node* stmt, Array<TypeParam>& type_params, int depth);
     StmtNode* parse_return(Node* parent, int depth);
     StmtNode* parse_del(Node* parent, int depth);
     StmtNode* parse_pass(Node* parent, int depth);

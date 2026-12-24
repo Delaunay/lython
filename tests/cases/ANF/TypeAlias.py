@@ -10,14 +10,47 @@ def LY_0():
 
 Number = __builtin_typealias("Number", LY_0)# <<
 
-# > the type parameters are the parameters of the function
+# > the type parameters are made by an annotation scope
 # >> code
 type Pair[T, *Ts, **P] = tuple[T, T]# <<
 
 # >> ANF
-def LY_0(T, Ts, P):
-    LY_1 = T, T
-    return getitem(tuple, LY_1)
+def LY_1():
+    T = __builtin_typeparam("T")
+    Ts = __builtin_typeparam("*Ts")
+    P = __builtin_typeparam("**P")
+    def LY_0():
+        LY_2 = T, T
+        return getitem(tuple, LY_2)
 
 
-Pair = __builtin_typealias("Pair", LY_0, "T", "*Ts", "**P")# <<
+    return __builtin_typealias("Pair", LY_0, T, Ts, P)
+
+
+Pair = LY_1()# <<
+
+# > the bounds and constraints are lambdas
+# >> code
+type Map[K: Hashable, V: (int, str)] = dict[K, V]# <<
+
+# >> ANF
+def LY_1():
+    def LY_2():
+        return Hashable
+
+
+    K = __builtin_typeparam("K", LY_2)
+    def LY_3():
+        return int, str
+
+
+    V = __builtin_typeparam("V", LY_3, True)
+    def LY_0():
+        LY_4 = K, V
+        return getitem(dict, LY_4)
+
+
+    return __builtin_typealias("Map", LY_0, K, V)
+
+
+Map = LY_1()# <<

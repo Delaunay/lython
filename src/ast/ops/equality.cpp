@@ -292,11 +292,11 @@ struct Equality {
     }
     bool functiondef(FunctionDef* a, FunctionDef* b, int depth) {
         // TODO check full module path
-        return exec(a->name, b->name, depth);
+        return exec(a->name, b->name, depth) && exec(a->type_params, b->type_params, depth);
     }
     bool classdef(ClassDef* a, ClassDef* b, int depth) {
         // TODO check full module path
-        return exec(a->name, b->name, depth);
+        return exec(a->name, b->name, depth) && exec(a->type_params, b->type_params, depth);
     }
 
     bool classtype(ClassType* a, ClassType* b, int depth) { return bool(); }

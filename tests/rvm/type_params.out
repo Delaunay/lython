@@ -1,0 +1,46 @@
+(T,) 1 {'x': T, 'return': T}
+(T,) (<class 'typing.Generic'>,) (<class '__main__.C'>, <class 'typing.Generic'>, <class 'object'>) (T,) (typing.Generic[T],)
+__main__.C[int] <class 'typing._GenericAlias'> <class '__main__.C'> (<class 'int'>,) C
+True ()
+None () T <class 'typing.TypeVar'> False False True
+(T, U, Ts, P)
+<class 'int'> () None (<class 'int'>, <class 'str'>)
+<class 'typing.TypeVarTuple'> <class 'typing.ParamSpec'> Ts
+(<class 'list'>, <class 'typing.Generic'>) (<class '__main__.D'>, <class 'list'>, <class 'typing.Generic'>, <class 'object'>) (<class 'list'>, typing.Generic[T])
+True False
+(U,) {'x': T} {'a': U, 'return': T}
+()
+()
+()
+()
+(<class '__main__.C'>, <class 'typing.Generic'>) (__main__.C[T], typing.Generic[T]) (T,)
+(T,) k k
+outer.<locals>.inner T
+24 [(4,), (3,), (2,), (1,)] wrapper ()
+['d1', 'd2', 1, 2, 3] (1, 2, 3, 4) (1,) {'b': 2, 'c': 3} g
+10 3 K.m (T,) T (<class '__main__.K'>, T) 5
+['X', '_K__p', 'c', 'call', 'm', 's']
+Box(1) 1 A box. Box Box.get True {'kind': T}
+__main__.Box[int] Box(2) __main__.Box[int] True True
+['__module__', '__type_params__', '__annotations__']
+(<class '__main__.Box'>,) (__main__.Box[int],) () () 3
+(<class '__main__.Box'>, <class 'typing.Generic'>) (<class '__main__.Pair'>, <class '__main__.Box'>, <class 'typing.Generic'>, <class 'object'>) (K, V) 1 __main__.Pair[int, str]
+(<class 'int'>, <class 'str'>)
+TypeError Too many arguments for <class '__main__.Box'>; actual 2, expected 1
+TypeError Too few arguments for <class '__main__.Pair'>; actual 1, expected 2
+TypeError <class '__main__.Sub'> is not a generic class
+TypeError Subscripted generics cannot be used with class and instance checks
+TypeError Subscripted generics cannot be used with class and instance checks
+(<class 'int'>, <class 'str'>, <class 'bytes'>) (Ts,)
+make.<locals>.Local make.<locals>.Local.m (U,) (1, 'x') (T,)
+NameError name 'Later' is not defined
+<class '__main__.Later'> (<class 'int'>, <class '__main__.Later'>) None () () None
+<class '__main__.Later'> (<class 'int'>, <class '__main__.Later'>)
+T True
+[0, 1, 2] (T,)
+dict[T, U] <class 'int'> (<class 'str'>, <class 'bytes'>) A[int, str]
+(T,) () ()
+TypeError __type_params__ must be set to a tuple
+(1,)
+ZeroDivisionError division by zero
+NameError name 'Undefined' is not defined

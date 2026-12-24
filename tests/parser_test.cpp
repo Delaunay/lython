@@ -745,6 +745,67 @@ TEST_CASE("Parser_Print_Parentheses") {
     same("x = (-5).real\n");
 }
 
+// the type parameters of functions and classes (PEP 695)
+TEST_CASE("Parser_TypeParams") {
+    auto same = [](String const& code) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == strip(code));
+    };
+    auto fails = [](String const& code) {
+        String printed;
+        INFO(code);
+        CHECK(!reparse(code, printed));
+    };
+
+    same("def f[T](x: T) -> T:\n    return x\n");
+    same("def f[T: int, U: (int, str), *Ts, **P](*args: Ts, **kwargs: P):\n    pass\n");
+    same("async def f[T]():\n    pass\n");
+    same("@deco\ndef f[T]():\n    pass\n");
+    same("class C[T]:\n    pass\n");
+    same("class C[T](Base, metaclass=M):\n    x: T\n");
+    same("class C[K, V](dict[K, V]):\n    def get[D](self, k: K, d: D) -> V | D:\n        pass\n");
+    same("def f[T: list[int]]():\n    pass\n");
+
+    // a trailing comma in the parameters, empty bases
+    String printed;
+    REQUIRE(reparse("class C[T]():\n    pass\n", printed));
+    CHECK(strip(printed) == "class C[T]:\n    pass");
+    REQUIRE(reparse("def f[T,]():\n    pass\n", printed));
+    CHECK(strip(printed) == "def f[T]():\n    pass");
+    REQUIRE(reparse("class C[T, U,]:\n    pass\n", printed));
+    CHECK(strip(printed) == "class C[T, U]:\n    pass");
+
+    // the AST keeps them
+    {
+        String       code = "def f[T, *Ts](): pass\nclass C[U: int]: pass\n";
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        FunctionDef* f = cast<FunctionDef>(mod.body[0]);
+        ClassDef*    c = cast<ClassDef>(mod.body[1]);
+        REQUIRE(f != nullptr);
+        REQUIRE(c != nullptr);
+        REQUIRE(f->type_params.size() == 2);
+        CHECK(f->type_params[0].name == StringRef("T"));
+        CHECK(f->type_params[1].kind == TypeParam::TypeVarTuple);
+        REQUIRE(c->type_params.size() == 1);
+        CHECK(c->type_params[0].bound != nullptr);
+    }
+
+    fails("def f[]():\n    pass\n");
+    fails("class C[]:\n    pass\n");
+    fails("def f[T]:\n    pass\n");
+    fails("def f[*Ts: int]():\n    pass\n");
+    fails("def f[T: (yield)]():\n    pass\n");
+    fails("class C[T: (x := 1)]:\n    pass\n");
+    fails("def f[1]():\n    pass\n");
+}
+
 // a[1,], a[*b], a[1:2, 3]: the subscript is a tuple, printing it parses back to the same AST
 TEST_CASE("Parser_Subscript_Tuple") {
     // the kind of the slice and the number of elements of the tuple (-1: not a tuple)

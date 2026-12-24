@@ -65,8 +65,9 @@ struct ANFVisitorTrait {
  *      while <expr>:   =>  while True: ...; if not t: break
  *      if/elif         =>  nested if when the elif test needs statements
  *      match           =>  if chain (see `compile_pattern`)
- *      type X[T] = v   =>  local function `def X(T): return v` (the lazily evaluated value);
- *                          X = __builtin_typealias("X", fn, "T")
+ *      type X[T] = v   =>  an annotation scope (a function) making the type parameters and
+ *                          the alias: `X = __builtin_typealias("X", fn, T)`, fn returns v
+ *      def f[T](), class C[T]  =>  the definition in an annotation scope making the type parameters
  *
  * Expressions left untouched (type level expressions, evaluated by sema)
  *
@@ -81,7 +82,9 @@ struct ANFVisitorTrait {
  *      __builtin_is_sequence(v)                -> sequence pattern check
  *      __builtin_is_mapping(v)                 -> mapping pattern check
  *      __builtin_mapping_rest(v, keys)         -> dict without keys
- *      __builtin_typealias(name, fn, *params)  -> TypeAliasType, params are `T`, `*Ts` or `**P`
+ *      __builtin_typealias(name, fn, *params)  -> TypeAliasType, params are the type parameters
+ *      __builtin_typeparam(name, bound, constraints) -> TypeVar `T`, TypeVarTuple `*Ts`, ParamSpec `**P`
+ *      __builtin_generic(*params)              -> typing.Generic[params] (the base of class C[T])
  *
  */
 // Private name mangling: inside the class `private_name` (its body and the functions nested
@@ -168,6 +171,8 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     StmtRet raise(Raise_t* n, int depth) override;
     StmtRet assertstmt(Assert_t* n, int depth) override;
     StmtRet typealias(TypeAlias_t* n, int depth) override;
+    StmtRet generic_definition(StmtNode* n, int depth);
+    FunctionDef* annotation_scope(Identifier name, Array<TypeParam> const& params, Array<ExprNode*>& loads);
     StmtRet ifstmt(If_t* n, int depth) override;
     StmtRet whilestmt(While_t* n, int depth) override;
     StmtRet forstmt(For_t* n, int depth) override;

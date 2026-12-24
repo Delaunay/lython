@@ -5937,8 +5937,8 @@ static TValue module_math(VM& vm, TValue, CallArgs const&) {
 
 // Type aliases (PEP 695)
 // ----------------------
-// type X[T] = value is lowered to X = __builtin_typealias("X", fn, "T") (see ANormalForm::typealias)
-// where fn(T) returns the value: X.__value__ calls it on first use with the type parameters.
+// type X[T] = value is lowered to X = __builtin_typealias("X", fn, T) (see ANormalForm::typealias)
+// where fn() returns the value: X.__value__ calls it on first use.
 // The attributes live in the instance, behind read only properties (but __module__: the
 // class has its own, `typing`).
 
@@ -5963,22 +5963,8 @@ static TValue fn_typealias(VM& vm, TValue bound, CallArgs const& args) {
     alias->cls      = vm.b.typealias;
     TValue result   = obj(alias);
 
-    std::vector<TValue> params;
-    for (int i = 2; i < args.npos; i++) {
-        std::string name = args[i].as<String>()->data;
-        Class*      kind = vm.b.typevar;
-        if (name.rfind("**", 0) == 0) {
-            kind = vm.b.paramspec;
-            name = name.substr(2);
-        } else if (name.rfind("*", 0) == 0) {
-            kind = vm.b.typevartuple;
-            name = name.substr(1);
-        }
-        Instance* param = vm.alloc<Instance>();
-        param->cls      = kind;
-        params.push_back(obj(param));
-        param->attrs().set(vm.str("__name__"), vm.str(name));
-    }
+    // the type parameters, made by __builtin_typeparam
+    std::vector<TValue> params(args.pos + 2, args.pos + args.npos);
 
     TValue module = vm.str("__main__");
     if (args[1].is<Closure>() && args[1].as<Closure>()->globals != nullptr) {
@@ -5996,6 +5982,68 @@ static TValue fn_typealias(VM& vm, TValue bound, CallArgs const& args) {
     return result;
 }
 
+// __builtin_typeparam("T" | "*Ts" | "**P", bound, constraints): a TypeVar, TypeVarTuple or
+// ParamSpec; bound is a function returning the bound (T: int), or the constraints when
+// `constraints` is true (T: (int, str)), evaluated on first use of __bound__ / __constraints__
+static TValue fn_typeparam(VM& vm, TValue bound, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_typeparam");
+    a.count(1, 3);
+    std::string name = a[0].as<String>()->data;
+    Class*      kind = vm.b.typevar;
+    if (name.rfind("**", 0) == 0) {
+        kind = vm.b.paramspec;
+        name = name.substr(2);
+    } else if (name.rfind("*", 0) == 0) {
+        kind = vm.b.typevartuple;
+        name = name.substr(1);
+    }
+    Instance* param = vm.alloc<Instance>();
+    param->cls      = kind;
+    TValue result   = obj(param);
+    Pin    pin(vm, {result});
+    param->attrs().set(vm.str("__name__"), vm.str(name));
+    if (a.size() > 1 && !a[1].is_none()) {
+        bool constraints = a.size() > 2 && vm.truthy(a[2]);
+        param->attrs().set(vm.str(constraints ? "evaluate_constraints" : "evaluate_bound"), a[1]);
+    }
+    return result;
+}
+
+// T.__bound__ / T.__constraints__: evaluated on first use, then cached (`empty` without)
+static TValue typevar_lazy(VM& vm, TValue bound, CallArgs const& args, const char* name, const char* evaluate,
+                           TValue empty) {
+    Params p(vm, bound, args, name);
+    no_args(p, name);
+    if (!p.self.is<Instance>()) {
+        typealias_self(p, vm.b.typevar, name);
+    }
+    HashTable& attrs = p.self.as<Instance>()->attrs();
+    if (TValue* cached = attrs.find_str(vm.intern(name))) {
+        return *cached;
+    }
+    TValue* fn = attrs.find_str(vm.intern(evaluate));
+    if (fn == nullptr) {
+        return empty;
+    }
+    CallArgs none;
+    TValue   value = vm.call(*fn, none);
+    if (std::string(name) == "__constraints__" && !value.is<Tuple>()) {
+        value = obj(vm.new_tuple({value}));
+    }
+    p.self.as<Instance>()->attrs().set(vm.str(name), value);
+    return value;
+}
+
+static TValue typevar_bound(VM& vm, TValue bound, CallArgs const& args) {
+    return typevar_lazy(vm, bound, args, "__bound__", "evaluate_bound", TValue::none());
+}
+static TValue typevar_constraints(VM& vm, TValue bound, CallArgs const& args) {
+    return typevar_lazy(vm, bound, args, "__constraints__", "evaluate_constraints", obj(vm.new_tuple({})));
+}
+// the variance of the type parameters of PEP 695 is inferred
+static TValue typevar_false(VM& vm, TValue bound, CallArgs const& args) { return TValue::boolean(false); }
+static TValue typevar_true(VM& vm, TValue bound, CallArgs const& args) { return TValue::boolean(true); }
+
 static TValue typealias_name(VM& vm, TValue bound, CallArgs const& args) { return typealias_attr(Params(vm, bound, args, "__name__"), vm.b.typealias, "__name__"); }
 static TValue typealias_params(VM& vm, TValue bound, CallArgs const& args) {
     return typealias_attr(Params(vm, bound, args, "__type_params__"), vm.b.typealias, "__type_params__");
@@ -6010,13 +6058,9 @@ static TValue typealias_value(VM& vm, TValue bound, CallArgs const& args) {
     if (cached != nullptr) {
         return *cached;
     }
-    TValue  fn     = *attrs.find_str(vm.intern("evaluate_value"));
-    TValue* params = attrs.find_str(vm.intern("__type_params__"));
-    std::vector<TValue> items = params->as<Tuple>()->items;
-    CallArgs call;
-    call.pos       = items.data();
-    call.npos      = int(items.size());
-    TValue value   = vm.call(fn, call);
+    TValue   fn = *attrs.find_str(vm.intern("evaluate_value"));
+    CallArgs none;
+    TValue   value = vm.call(fn, none);
     attrs.set(vm.str("__value__"), value);
     return value;
 }
@@ -6062,6 +6106,11 @@ static bool is_type_param(VM& vm, TValue v) {
 
 static bool is_any_union(VM& vm, TValue v) { return is_a(v, vm.b.uniontype) || is_a(v, vm.b.typing_union); }
 
+// types.GenericAlias (list[int]) or typing._GenericAlias (C[int] of class C[T])
+static bool is_generic_alias(VM& vm, TValue v) {
+    return is_a(v, vm.b.genericalias) || is_a(v, vm.b.typing_genericalias);
+}
+
 static TValue own_attr(VM& vm, TValue v, const char* name) {
     TValue* found = v.as<Instance>()->attrs().find_str(vm.intern(name));
     return found != nullptr ? *found : TValue::none();
@@ -6085,7 +6134,7 @@ static TValue collect_parameters(VM& vm, std::vector<TValue> const& args) {
     for (TValue const& arg: args) {
         if (is_type_param(vm, arg)) {
             add(arg);
-        } else if (is_a(arg, vm.b.genericalias) || is_any_union(vm, arg)) {
+        } else if (is_generic_alias(vm, arg) || is_any_union(vm, arg)) {
             for (TValue const& p: own_items(vm, arg, "__parameters__")) {
                 add(p);
             }
@@ -6231,6 +6280,10 @@ static TValue typing_union(VM& vm, std::vector<TValue> const& values) {
 }
 
 static Instance* alias_self(Params const& p, Class* cls, const char* name) {
+    // the methods of types.GenericAlias are shared with typing._GenericAlias
+    if (cls == p.vm.b.genericalias && is_a(p.self, p.vm.b.typing_genericalias)) {
+        return p.self.as<Instance>();
+    }
     if (!is_a(p.self, cls)) {
         std::string path = cls == p.vm.b.typing_union ? "typing._UnionGenericAlias" : "types." + cls->name;
         p.vm.raise(p.vm.b.TypeError, std::string("descriptor '") + name + "' for '" + path +
@@ -6302,7 +6355,7 @@ static TValue genericalias_eq(VM& vm, TValue bound, CallArgs const& args) {
     Params p(vm, bound, args, "__eq__");
     p.count(1, 1);
     alias_self(p, vm.b.genericalias, "__eq__");
-    if (!is_a(p[0], vm.b.genericalias)) {
+    if (!is_generic_alias(vm, p[0]) || p[0].as<Instance>()->cls != p.self.as<Instance>()->cls) {
         return vm.not_implemented;
     }
     return TValue::boolean(vm.equal(own_attr(vm, p.self, "__origin__"), own_attr(vm, p[0], "__origin__")) &&
@@ -6379,7 +6432,21 @@ static TValue genericalias_mro_entries(VM& vm, TValue bound, CallArgs const& arg
     Params p(vm, bound, args, "__mro_entries__");
     p.count(1, 1);
     alias_self(p, vm.b.genericalias, "__mro_entries__");
-    return obj(vm.new_tuple({own_attr(vm, p.self, "__origin__")}));
+    TValue origin = own_attr(vm, p.self, "__origin__");
+    // typing._GenericAlias: typing.Generic[T] is dropped when a generic alias follows it
+    if (origin.is<Class>() && origin.as<Class>() == vm.b.generic) {
+        std::vector<TValue> const& bases = p[0].as<Tuple>()->items;
+        std::size_t                i     = 0;
+        while (i < bases.size() && !bases[i].same(p.self)) {
+            i += 1;
+        }
+        for (std::size_t k = i + 1; k < bases.size(); k++) {
+            if (is_generic_alias(vm, bases[k])) {
+                return obj(vm.new_tuple({}));
+            }
+        }
+    }
+    return obj(vm.new_tuple({origin}));
 }
 
 // the type parameters of `alias` replaced by the values of `key`: list[T][int] is list[int]
@@ -6403,7 +6470,7 @@ static std::vector<TValue> substitute(VM& vm, TValue alias, TValue key) {
             }
             return arg;
         }
-        if ((is_a(arg, vm.b.genericalias) || is_any_union(vm, arg)) && !own_items(vm, arg, "__parameters__").empty()) {
+        if ((is_generic_alias(vm, arg) || is_any_union(vm, arg)) && !own_items(vm, arg, "__parameters__").empty()) {
             std::vector<TValue> inner;
             for (TValue const& p: own_items(vm, arg, "__parameters__")) {
                 inner.push_back(subst(p));
@@ -6423,8 +6490,10 @@ static TValue genericalias_getitem(VM& vm, TValue bound, CallArgs const& args) {
     Params p(vm, bound, args, "__getitem__");
     p.count(1, 1);
     alias_self(p, vm.b.genericalias, "__getitem__");
-    std::vector<TValue> out = substitute(vm, p.self, p[0]);
-    return vm.new_generic_alias(own_attr(vm, p.self, "__origin__"), obj(vm.new_tuple(std::move(out))));
+    std::vector<TValue> out    = substitute(vm, p.self, p[0]);
+    TValue              result = vm.new_generic_alias(own_attr(vm, p.self, "__origin__"), obj(vm.new_tuple(std::move(out))));
+    result.as<Instance>()->cls = p.self.as<Instance>()->cls;
+    return result;
 }
 
 // (list[T] | int)[str] is list[str] | int
@@ -6451,7 +6520,7 @@ static TValue alias_or(VM& vm, TValue bound, CallArgs const& args, bool reflecte
     p.count(1, 1);
     TValue a = reflected ? p[0] : p.self;
     TValue b = reflected ? p.self : p[0];
-    if (is_type_param(vm, p.self) || is_a(p.self, vm.b.typing_union)) {
+    if (is_type_param(vm, p.self) || is_a(p.self, vm.b.typing_union) || is_a(p.self, vm.b.typing_genericalias)) {
         return typing_union(vm, {a, b});
     }
     TValue r = vm.type_or(a, b);
@@ -6484,6 +6553,100 @@ static TValue typealias_getitem(VM& vm, TValue bound, CallArgs const& args) {
         vm.raise(vm.b.TypeError, "Only generic type aliases are subscriptable");
     }
     return vm.new_generic_alias(p.self, p[0]);
+}
+
+// Generic classes (PEP 695)
+// -------------------------
+// class C[T] is lowered to class C(..., __builtin_generic(T)) (see ANormalForm::generic_definition):
+// typing.Generic[T] (a typing._GenericAlias) whose __mro_entries__ makes typing.Generic a base.
+// Generic.__init_subclass__ gives the class its __parameters__, Generic.__class_getitem__ makes
+// C[int] (a typing._GenericAlias).
+
+static TValue new_typing_alias(VM& vm, TValue origin, TValue args) {
+    TValue alias               = vm.new_generic_alias(origin, args);
+    alias.as<Instance>()->cls = vm.b.typing_genericalias;
+    return alias;
+}
+
+// __builtin_generic(T, ...): typing.Generic[T, ...]
+static TValue fn_generic(VM& vm, TValue bound, CallArgs const& args) {
+    std::vector<TValue> params(args.pos, args.pos + args.npos);
+    return new_typing_alias(vm, obj(vm.b.generic), obj(vm.new_tuple(std::move(params))));
+}
+
+// Generic[T], C[int] (a classmethod)
+static TValue generic_class_getitem(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__class_getitem__");
+    a.count(2, 2);
+    TValue              cls   = a[0];
+    TValue              key   = a[1];
+    std::vector<TValue> items = key.is<Tuple>() ? key.as<Tuple>()->items : std::vector<TValue>{key};
+    if (cls.is<Class>() && cls.as<Class>() == vm.b.generic) {
+        if (items.empty()) {
+            vm.raise(vm.b.TypeError, "Parameter list to Generic[...] cannot be empty");
+        }
+        for (std::size_t i = 0; i < items.size(); i++) {
+            if (!is_type_param(vm, items[i])) {
+                vm.raise(vm.b.TypeError, "Parameters to Generic[...] must all be type variables or parameter "
+                                         "specification variables.");
+            }
+            for (std::size_t k = 0; k < i; k++) {
+                if (items[k].same(items[i])) {
+                    vm.raise(vm.b.TypeError, "Parameters to Generic[...] must all be unique");
+                }
+            }
+        }
+        return new_typing_alias(vm, cls, key);
+    }
+    TValue params;
+    if (!vm.try_getattr(cls, vm.intern("__parameters__"), params) || !params.is<Tuple>() ||
+        params.as<Tuple>()->items.empty()) {
+        vm.raise(vm.b.TypeError, vm.repr(cls) + " is not a generic class");
+    }
+    std::vector<TValue> const& expected = params.as<Tuple>()->items;
+    // a TypeVarTuple takes any number of arguments
+    // TODO: the arguments of a ParamSpec (C[[int, str]] or C[int, str]) are not checked
+    bool variadic = false;
+    for (TValue const& param: expected) {
+        variadic = variadic || is_a(param, vm.b.typevartuple);
+    }
+    if (!variadic && items.size() != expected.size()) {
+        vm.raise(vm.b.TypeError, std::string(items.size() > expected.size() ? "Too many" : "Too few") +
+                                     " arguments for " + vm.repr(cls) + "; actual " +
+                                     std::to_string(items.size()) + ", expected " + std::to_string(expected.size()));
+    }
+    return new_typing_alias(vm, cls, key);
+}
+
+// Generic.__init_subclass__ (a classmethod): __parameters__ are the type parameters of the
+// typing.Generic[...] base, or of the generic aliases of the bases (class D(C[T]))
+static TValue generic_init_subclass(VM& vm, TValue bound, CallArgs const& args) {
+    object_init_subclass(vm, bound, args);
+    if (args.npos < 1 || !args.pos[0].is<Class>()) {
+        return TValue::none();
+    }
+    Class*              cls = args.pos[0].as<Class>();
+    std::vector<TValue> params;
+    if (TValue* orig = cls->dict.find_str(vm.intern("__orig_bases__"))) {
+        if (orig->is<Tuple>()) {
+            std::vector<TValue> aliases;
+            for (TValue const& base: orig->as<Tuple>()->items) {
+                if (!is_generic_alias(vm, base)) {
+                    continue;
+                }
+                TValue origin = own_attr(vm, base, "__origin__");
+                if (origin.is<Class>() && origin.as<Class>() == vm.b.generic) {
+                    aliases = {base};
+                    break;
+                }
+                aliases.push_back(base);
+            }
+            TValue collected = collect_parameters(vm, aliases);
+            params           = collected.as<Tuple>()->items;
+        }
+    }
+    cls->dict.set(vm.str("__parameters__"), obj(vm.new_tuple(std::move(params))));
+    return TValue::none();
 }
 
 // a minimal types module
@@ -6627,6 +6790,12 @@ void VM::init_builtins() {
     b.typing_union = internal("_UnionGenericAlias");
     b.typing_union->dict.set(str("__module__"), str("typing"));
     b.typing_union->ctor = ctor_no_instances;
+    // typing._GenericAlias (C[int]), typing.Generic (the base of class C[T])
+    b.typing_genericalias = internal("_GenericAlias");
+    b.typing_genericalias->dict.set(str("__module__"), str("typing"));
+    b.typing_genericalias->ctor = ctor_no_instances;
+    b.generic = internal("Generic");
+    b.generic->dict.set(str("__module__"), str("typing"));
 
     ellipsis = obj(alloc_permanent<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
@@ -6724,6 +6893,8 @@ void VM::init_builtins() {
     def("__builtin_is_mapping", fn_is_mapping, "*");
     def("__builtin_mapping_rest", fn_mapping_rest, "*");
     def("__builtin_typealias", fn_typealias, "*");
+    def("__builtin_typeparam", fn_typeparam, "*");
+    def("__builtin_generic", fn_generic, "*");
     def("__builtin_match_args", fn_match_args, "*");
     def("__builtin_check_keys", fn_check_keys, "*");
 
@@ -7008,6 +7179,13 @@ void VM::init_builtins() {
         def_readonly(cls, "__name__", typevar_name);
         def(cls, "__repr__", typevar_repr);
     }
+    for (Class* cls: {b.typevar, b.paramspec}) {
+        def_readonly(cls, "__bound__", typevar_bound);
+        def_readonly(cls, "__covariant__", typevar_false);
+        def_readonly(cls, "__contravariant__", typevar_false);
+        def_readonly(cls, "__infer_variance__", typevar_true);
+    }
+    def_readonly(b.typevar, "__constraints__", typevar_constraints);
     // generic aliases and unions
     auto def_alias_attr = [&](Class* cls, const char* name, NativeFn fn) {
         def_getter(cls, name, fn);
@@ -7024,6 +7202,15 @@ void VM::init_builtins() {
     def(b.genericalias, "__call__", genericalias_call, "*");
     def(b.genericalias, "__getitem__", genericalias_getitem);
     def(b.genericalias, "__mro_entries__", genericalias_mro_entries);
+    def_alias_attr(b.typing_genericalias, "__origin__", genericalias_origin);
+    def_alias_attr(b.typing_genericalias, "__args__", genericalias_args);
+    def_alias_attr(b.typing_genericalias, "__parameters__", genericalias_parameters);
+    def(b.typing_genericalias, "__repr__", genericalias_repr);
+    def(b.typing_genericalias, "__eq__", genericalias_eq);
+    def(b.typing_genericalias, "__hash__", genericalias_hash);
+    def(b.typing_genericalias, "__call__", genericalias_call, "*");
+    def(b.typing_genericalias, "__getitem__", genericalias_getitem);
+    def(b.typing_genericalias, "__mro_entries__", genericalias_mro_entries);
     def_alias_attr(b.uniontype, "__args__", uniontype_args);
     def_alias_attr(b.uniontype, "__parameters__", uniontype_parameters);
     def_alias_attr(b.typing_union, "__args__", typing_union_args);
@@ -7034,7 +7221,8 @@ void VM::init_builtins() {
         def(cls, "__hash__", union_hash);
         def(cls, "__getitem__", union_getitem);
     }
-    for (Class* cls: {b.genericalias, b.uniontype, b.typing_union, b.typealias, b.typevar, b.paramspec}) {
+    for (Class* cls: {b.genericalias, b.typing_genericalias, b.uniontype, b.typing_union, b.typealias, b.typevar,
+                      b.paramspec}) {
         def(cls, "__or__", alias_or_left);
         def(cls, "__ror__", alias_or_right);
     }
@@ -7052,6 +7240,8 @@ void VM::init_builtins() {
     for (Class* cls: {b.list, b.dict, b.tuple, b.set, b.frozenset, b.enumerate}) {
         def_classmethod(cls, "__class_getitem__", class_getitem, nullptr);
     }
+    def_classmethod(b.generic, "__class_getitem__", generic_class_getitem, nullptr);
+    def_classmethod(b.generic, "__init_subclass__", generic_init_subclass, "*");
 
     def(b.complex, "conjugate", complex_conjugate);
 

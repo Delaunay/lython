@@ -14,9 +14,13 @@ Lexer / Parser
       half-converted to Sexp return types (106 compile errors) and its `out` member is never
       initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
       or delete it
-* [ ] Type parameters (PEP 695) are only parsed by the `type` statement: `def f[T]()` and
-      `class C[T]` are syntax errors, the defaults of python 3.13 (`type X[T = int]`) too;
-      a yield / await / := nested in the value of a type alias is not rejected (only at its top)
+* [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
+      errors; a yield / await / := nested in the value of a type alias or in a bound is not
+      rejected (only at its top)
+* [ ] A comment on a blank line between two methods is printed at the indentation of the class
+      statement (Parser_Comment_* fails on a class body with blank lines between its methods)
+* [ ] The printer drops the `*` of the keyword only arguments without a `*args`:
+      `def f(a, *, c=1)` is printed `def f(a, c=1)` (the lowered code prints the same way)
 
 
 Sema
@@ -162,10 +166,16 @@ Register VM (src/rvm)
       `__annotations__` (and `__builtins__`, `__file__`, `__spec__`, ...); annotations are compiled
       as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
       annotation is a compile error
-* [ ] Type aliases (`type X[T] = v`): the bounds of the type parameters are not evaluated
-      (no `__bound__`), and in a class body the value does not see the class variables
-      (python evaluates it in an annotation scope); sema binds the name but does not check
-      the value
+* [ ] Type parameters (`type X[T] = v`, `def f[T]()`, `class C[T]`): their annotation scope is
+      a plain function, in a class body it does not see the class variables (python's annotation
+      scopes do): the value of a type alias, the bounds, the bases and annotations of a generic
+      method or nested class can not use them; sema binds the name of an alias but does not check
+      the value, binds the type parameters as plain types (they stay bound after a generic class);
+      `class C[*Ts]` has the base `typing.Generic[Ts]` (python: `typing.Generic[*Ts]`), the
+      arguments of a ParamSpec (`C[[int, str]]`) are not checked; ParamSpec has no `args` /
+      `kwargs`; setting an attribute of `C[int]` is an AttributeError (python sets it on C);
+      the printed lowered code shows `def f` where the function is stored in a temporary
+      (FunctionDef::store_as)
 * [ ] Generic aliases and unions: a union with a type parameter (`T | None`) is a
       typing.Union without `__origin__` (there is no typing module, no `typing.Union[...]`,
       `Optional`), a str in it is kept as is (python: ForwardRef); the substitution

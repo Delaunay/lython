@@ -870,8 +870,22 @@ struct Docstring {
     Docstring(String const& doc, Comment* com = nullptr): docstring(doc), comment(com) {}
 };
 
+// a type parameter (PEP 695): `type X[T, *Ts, **P] = ...`, `def f[T]()`, `class C[T]`
+struct TypeParam {
+    enum Kind
+    {
+        TypeVar,       // T, T: bound
+        TypeVarTuple,  // *Ts
+        ParamSpec,     // **P
+    };
+    Identifier name;
+    Kind       kind  = TypeVar;
+    ExprNode*  bound = nullptr;  // T: int, T: (int, str)
+};
+
 struct FunctionDef: public StmtNode {
     Identifier          name;
+    Array<TypeParam>    type_params;  // def f[T]()
     Arguments           args;
     Array<StmtNode*>    body;
     Array<Decorator>    decorator_list = {};
@@ -890,6 +904,10 @@ struct FunctionDef: public StmtNode {
     // gives them ("<lambda>", "<genexpr>", "<listcomp>", ...), `name` is a temporary
     const char* display_name = nullptr;
 
+    // LOWERING: the variable the function is stored in when it is not `name`
+    // (def f[T](): the annotation scope returns `f` without binding it, see ANormalForm)
+    Identifier store_as;
+
     FunctionDef(): StmtNode(NodeKind::FunctionDef), async(false), generator(false) {}
 };
 
@@ -901,6 +919,7 @@ struct AsyncFunctionDef: public FunctionDef {};
 // This is what will enable us to create generate struct and access their members
 struct ClassDef: public StmtNode {
     Identifier          name;
+    Array<TypeParam>    type_params;  // class C[T]
     Array<ExprNode*>    bases;
     Array<Keyword>      keywords;
     Array<StmtNode*>    body;
@@ -909,6 +928,9 @@ struct ClassDef: public StmtNode {
     int                 type_id = -1;
 
     Arrow* ctor_t = nullptr;
+
+    // LOWERING: the variable the class is stored in when it is not `name` (class C[T])
+    Identifier store_as;
 
     ClassDef(): StmtNode(NodeKind::ClassDef) {}
 
@@ -1217,21 +1239,8 @@ struct Nonlocal: public StmtNode {
     Nonlocal(): StmtNode(NodeKind::Nonlocal) {}
 };
 
-// a type parameter of `type X[T, *Ts, **P] = ...` (PEP 695)
-struct TypeParam {
-    enum Kind
-    {
-        TypeVar,       // T, T: bound
-        TypeVarTuple,  // *Ts
-        ParamSpec,     // **P
-    };
-    Identifier name;
-    Kind       kind  = TypeVar;
-    ExprNode*  bound = nullptr;  // T: int, T: (int, str)
-};
-
 // type X[T] = value (PEP 695, `type` is a soft keyword)
-// TODO: the type parameters of `def f[T]()` and `class C[T]`, the defaults of python 3.13
+// TODO: the defaults of python 3.13
 struct TypeAlias: public StmtNode {
     Identifier       name;
     Array<TypeParam> type_params;

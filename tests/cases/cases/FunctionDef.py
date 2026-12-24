@@ -183,3 +183,14 @@ z = twice(name, 1)
 # >> error:: TypeError: expression `f("s")` of type `(str) -> i32` is not compatible with expression `f` of type `(i32) -> i32`
 # >> error:: TypeError: decorator deco expects `(i32) -> i32`, got `(str) -> str`
 # >> error:: TypeError: expression `twice(name, 1)` of type `((str) -> str, i32) -> i32` is not compatible with expression `twice` of type `((i32) -> i32, i32) -> i32`
+
+
+# > sema: the type parameters are names of the function
+# >> code
+def first[T](xs: list[T]) -> T:
+    return xs[0]
+
+def ident[T: i32, *Ts, **P](x: T) -> T:
+    y: T = x
+    return y
+# <<
