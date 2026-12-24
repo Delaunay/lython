@@ -1,0 +1,40 @@
+coroutine
+add add False None False
+([], 3)
+([], 26)
+(['x', 'y'], (('resumed', 'x', 'sent-x'), ('resumed', 'y', 'sent-y')))
+(['x', 'y'], (('resumed', 'x', None), ('resumed', 'y', None)))
+([1, 2, 3], None)
+1
+coroutine True False
+done inner
+None False
+RuntimeError cannot reuse already awaited coroutine
+2
+RuntimeError cannot reuse already awaited coroutine
+TypeError object int can't be used in 'await' expression
+TypeError object NoneType can't be used in 'await' expression
+TypeError object list can't be used in 'await' expression
+TypeError object generator can't be used in 'await' expression
+TypeError __await__() returned non-iterator of type 'int'
+TypeError __await__() returned a coroutine
+TypeError 'coroutine' object is not iterable
+TypeError 'coroutine' object is not an iterator
+TypeError can't send non-None value to a just-started coroutine
+middle finally
+caught ValueError('deep')
+(['before failing'], 'recovered')
+waiting
+catcher got KeyError('k')
+throw -> handled
+propagated unhandled
+closing finally
+False
+coroutine_wrapper True
+x
+y
+wrapper done (('resumed', 'x', 'a'), ('resumed', 'y', 'b'))
+(['x', 'y'], (('resumed', 'x', 'd1'), ('resumed', 'y', 'd2')))
+([], ([0, 1, 2], {'a': 'aa', 'b': 'bb'}, 7, 5, 7, 'fs'))
+([('deposit', 10), ('deposit', 10)], (20, 30))
+<coroutine object add 

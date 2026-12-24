@@ -136,6 +136,12 @@ struct Names {
     X(method_wrapper)       \
     X(method)               \
     X(generator)            \
+    X(coroutine)            \
+    X(coroutine_wrapper)    \
+    X(async_generator)      \
+    X(async_generator_asend)  \
+    X(async_generator_athrow) \
+    X(anext_awaitable)      \
     X(iterator)             \
     X(list_iterator)        \
     X(tuple_iterator)       \
@@ -212,6 +218,7 @@ struct Names {
     X(RecursionError)       \
     X(RuntimeError)         \
     X(StopIteration)        \
+    X(StopAsyncIteration)   \
     X(TypeError)            \
     X(UnboundLocalError)    \
     X(ValueError)           \
@@ -252,6 +259,19 @@ struct VM {
     //   returns false once the generator is exhausted
     // `thrown` (generator.throw / close) is raised where the generator is suspended
     bool resume(Generator* gen, TValue sent, TValue& out, TValue thrown = TValue::undef());
+    // one step of the iterator `it` the generator `self` delegates to (yield from, await):
+    // sends `sent`, returns true when `it` yields (out), false when it is done (out: its
+    // return value); self->yieldfrom is `it` while it runs (self may be null)
+    bool delegate(Generator* self, TValue it, TValue sent, TValue& out);
+
+    // Coroutines (src/rvm/builtins.cpp)
+    // the iterator `await v` steps: the coroutine itself, v.__await__(), ...
+    TValue awaitable_iter(TValue v);
+    // async for: v.__aiter__(), and the awaitable iterator of aiter.__anext__()
+    TValue async_iter(TValue v);
+    TValue async_next(TValue aiter);
+    // the method `name` of the type of v bound to v (python's special method lookup)
+    bool   type_method(TValue v, String* name, TValue& method);
 
     // Configuration
     // -------------

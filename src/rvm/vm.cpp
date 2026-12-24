@@ -793,6 +793,7 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         if (cl->proto->is_generator) {
             Generator* gen = alloc<Generator>();
             gen->frame.reset(frame);
+            gen->gen_kind    = GenKind(cl->proto->gen_kind);
             frame->generator = gen;
             gen->name        = cl->name.is_undef() ? str(cl->proto->name) : cl->name;
             gen->qualname    = cl->qualname.is_undef() ? str(cl->proto->qualname) : cl->qualname;
@@ -1354,11 +1355,17 @@ TValue VM::call_kwargs(TValue fn, std::vector<TValue> pos, Dict* kwargs) {
 }
 
 bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
+    const char* kind = gen->gen_kind == GenKind::Coroutine        ? "coroutine"
+                       : gen->gen_kind == GenKind::AsyncGenerator ? "async generator"
+                                                                  : "generator";
     if (gen->finished) {
+        if (gen->gen_kind == GenKind::Coroutine && thrown.is_undef()) {
+            raise(b.RuntimeError, "cannot reuse already awaited coroutine");
+        }
         return false;
     }
     if (gen->running) {
-        raise(b.ValueError, "generator already executing");
+        raise(b.ValueError, std::string(kind) + " already executing");
     }
 
     Frame* frame = gen->frame.get();
@@ -1366,7 +1373,8 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
         frame->pending_throw = thrown;
     } else if (!gen->started) {
         if (!sent.is_none()) {
-            raise(b.TypeError, "can't send non-None value to a just-started generator");
+            raise(b.TypeError, std::string("can't send non-None value to a just-started ") +
+                                   (gen->gen_kind == GenKind::Generator ? "generator" : "coroutine"));
         }
     } else if (frame->yield_reg >= 0) {
         frame->regs[std::size_t(frame->yield_reg)] = sent;
@@ -1385,8 +1393,10 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
         gen->finished  = true;
         gen->yieldfrom = TValue::undef();
         // PEP 479: a StopIteration leaving the generator would end the caller's loop
-        if (isinstance(err.exception, b.StopIteration)) {
-            TValue exc = make_exception(b.RuntimeError, "generator raised StopIteration");
+        bool stop_async = gen->gen_kind == GenKind::AsyncGenerator && isinstance(err.exception, b.StopAsyncIteration);
+        if (isinstance(err.exception, b.StopIteration) || stop_async) {
+            TValue exc = make_exception(b.RuntimeError, std::string(kind) + " raised " +
+                                                            (stop_async ? "StopAsyncIteration" : "StopIteration"));
             Pin    pin(*this, {exc, err.exception});
             ExcState& st       = exc_state(exc.as<Instance>());
             st.cause            = err.exception;
@@ -2001,6 +2011,7 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::YIELD: {
                     // generator frames are always executed at the base of a run
                     frame->yield_reg = a;
+                    frame->generator->async_yield = get_C(i) != 0;
                     TValue value     = R[get_B(i)];
                     frames.pop_back();
                     return Status{value, true};
@@ -2139,6 +2150,43 @@ VM::Status VM::run(std::size_t base) {
                     }
                     break;
                 }
+
+                case OpCode::GETAWAITABLE: R[a] = awaitable_iter(R[get_B(i)]); break;
+                case OpCode::GETAITER: R[a] = async_iter(R[get_B(i)]); break;
+                case OpCode::GETANEXT: R[a] = async_next(R[get_B(i)]); break;
+
+                case OpCode::SEND: {
+                    // the sub iterator runs on top of this frame (registers are rooted)
+                    TValue value;
+                    bool   yielded = delegate(frame->generator, R[get_B(i)], R[get_C(i)], value);
+                    R[a]           = value;
+                    if (yielded) {
+                        frame->pc += 1;  // skip the exit jump
+                    }
+                    break;
+                }
+
+                case OpCode::ASYNCWITH: {
+                    TValue mgr = R[get_B(i)];
+                    TValue enter;
+                    TValue exit;
+                    bool   has_enter = type_method(mgr, intern("__aenter__"), enter);
+                    bool   has_exit  = type_method(mgr, intern("__aexit__"), exit);
+                    if (!has_enter || !has_exit) {
+                        raise(b.TypeError, "'" + type_name(mgr) +
+                                               "' object does not support the asynchronous context manager protocol" +
+                                               (has_enter ? " (missed __aexit__ method)" : ""));
+                    }
+                    R[a]     = exit;
+                    R[a + 1] = enter;
+                    break;
+                }
+
+                case OpCode::ENDASYNCFOR:
+                    if (!isinstance(R[a], b.StopAsyncIteration)) {
+                        throw ScriptError{R[a], true};
+                    }
+                    break;
 
                 case OpCode::SETUPEXCEPT:
                     frame->handlers.push_back({frame->pc + get_sBx(i), a, int(frame->handling.size())});

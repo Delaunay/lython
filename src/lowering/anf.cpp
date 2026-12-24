@@ -1274,6 +1274,12 @@ ExprRet ANF::yield(Yield_t* n, int depth) {
 // sub iterator; the VM forwards throw() and close() of the generator to the sub iterator
 // while it is suspended in the loop (PEP 380, see gen_throw in src/rvm/builtins.cpp)
 ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
+    if (!scopes.empty() && scopes.back().async) {
+        // a SyntaxError of the compiler: kept as it is
+        YieldFrom* kept = new_object<YieldFrom>();
+        kept->value     = atom(n->value, depth);
+        return kept;
+    }
     StringRef it   = assign_temp_id(make_call("iter", {atom(n->value, depth)}));
     StringRef sent = new_temp();
     StringRef step = new_temp();
@@ -2290,7 +2296,7 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
     StringRef super_temp    = comprehension ? pending_super_temp : StringRef();
     pending_comprehension   = nullptr;
     pending_super_temp      = StringRef();
-    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension, super_temp});
+    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension, super_temp, n->async});
 
     FunctionDef_st def  = new_from(n, depth);
     def->name           = n->name;

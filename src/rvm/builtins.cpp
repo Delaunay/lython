@@ -5213,7 +5213,6 @@ static void check_not_running(VM& vm, Generator* gen) {
     }
 }
 
-static void gen_close(VM& vm, Generator* gen);
 
 // close() the sub iterator of `yield from` (its close method if it has one), the generator is
 // executing meanwhile; returns the exception it raised (undef if none)
@@ -5239,7 +5238,7 @@ static TValue close_sub_iterator(VM& vm, Generator* gen, TValue sub) {
 // gen.throw(): `exc` is the exception instance, `raw` the arguments given to throw() (forwarded
 // to the throw method of a sub iterator that is not a generator); returns false when the
 // generator finished (gen->retval)
-static bool gen_throw(VM& vm, Generator* gen, TValue exc, std::vector<TValue> const& raw, TValue& out) {
+bool gen_throw(VM& vm, Generator* gen, TValue exc, std::vector<TValue> const& raw, TValue& out) {
     check_not_running(vm, gen);
     TValue sub = gen->yieldfrom;
     if (gen->finished || sub.is_undef()) {
@@ -5304,7 +5303,7 @@ static bool gen_throw(VM& vm, Generator* gen, TValue exc, std::vector<TValue> co
 }
 
 // gen.close(): GeneratorExit is raised in the generator so its finally blocks run
-static void gen_close(VM& vm, Generator* gen) {
+void gen_close(VM& vm, Generator* gen) {
     if (!gen->started || gen->finished) {
         gen->finished = true;
         return;
@@ -5383,28 +5382,515 @@ METHOD(generator_close) {
     return TValue::none();
 }
 
-// One step of `yield from it`: sends `sent` (next() for None) and returns (done, value),
-// value is the yielded value or the return value of the sub iterator (StopIteration.value)
-static TValue fn_yield_from(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "__builtin_yield_from");
-    a.count(2, 2);
-    TValue     it   = a[0];
-    TValue     sent = a[1];
-    TValue     out;
-    Generator* self = vm.frames.empty() ? nullptr : vm.frames.back()->generator;
+// =============================================================================
+// Coroutines and async generators (PEP 492, PEP 525)
+// =============================================================================
+//
+// A coroutine (async def) and an async generator (async def with yield) are Generators
+// (Generator::gen_kind): `await x` steps the iterator of x (VM::awaitable_iter) like
+// `yield from` does (SEND), its yields go up to whoever drives the outermost coroutine (the
+// event loop). An async generator also yields its own values (YIELD with C = 1,
+// Generator::async_yield): the awaitables of asend() / athrow() (Iterator ASend, AThrow) turn
+// them into the StopIteration that completes the await, like CPython's genobject.c.
+// The machinery does not depend on any event loop.
 
-    auto result = [&](bool done, TValue value) {
-        if (self != nullptr && done) {
+bool is_awaitable_kind(Iterator* it) {
+    switch (it->iter_kind) {
+    case IterKind::CoroWrapper:
+    case IterKind::ASend:
+    case IterKind::AThrow:
+    case IterKind::ANext: return true;
+    default: return false;
+    }
+}
+
+// StopIteration(value): the awaitable completed with value
+[[noreturn]] static void stop_with(VM& vm, TValue value) {
+    TValue exc;
+    if (value.is_none()) {
+        exc = vm.make_exception(vm.b.StopIteration, "");
+        exc.as<Instance>()->attrs().set(obj(vm.names.value), value);
+    } else {
+        exc = vm.call(obj(vm.b.StopIteration), {value});
+    }
+    vm.raise_value(exc);
+}
+
+// the exception of throw(exc) / throw(cls[, value])
+static TValue thrown_exception(VM& vm, std::vector<TValue> const& raw) {
+    TValue exc = raw[0];
+    if (exc.is<Class>()) {
+        exc = raw.size() > 1 && !raw[1].is_none() ? vm.call(exc, {raw[1]}) : vm.call(exc, {});
+    }
+    return exc;
+}
+
+// throw `exc` into the iterator `it` an awaitable delegates to; true when it yields
+static bool iter_throw(VM& vm, TValue it, TValue exc, std::vector<TValue> const& raw, TValue& out) {
+    if (it.is<Generator>()) {
+        Generator* gen = it.as<Generator>();
+        if (gen_throw(vm, gen, exc, raw, out)) {
+            return true;
+        }
+        out = gen->retval;
+        return false;
+    }
+    if (it.is<Iterator>() && is_awaitable_kind(it.as<Iterator>())) {
+        return awaitable_send(vm, it.as<Iterator>(), TValue::none(), exc, &raw, out);
+    }
+    TValue method;
+    if (!vm.try_getattr(it, vm.intern("throw"), method)) {
+        vm.raise_value(exc);
+    }
+    try {
+        CallArgs args;
+        args.pos  = raw.data();
+        args.npos = int(raw.size());
+        out       = vm.call(method, args);
+        return true;
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.StopIteration)) {
+            out = vm.getattr(err.exception, vm.names.value);
+            return false;
+        }
+        throw;
+    }
+}
+
+// the outcome of a step of an async generator (CPython's async_gen_unwrap_value): true when it
+// awaits (out goes up to the event loop), false when it yielded the value `out`; its end is
+// StopAsyncIteration
+template <typename Step>
+static bool agen_unwrap(VM& vm, Generator* gen, Step&& step, TValue& out) {
+    bool yielded = false;
+    try {
+        yielded = step(out);
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.StopAsyncIteration) || vm.isinstance(err.exception, vm.b.GeneratorExit)) {
+            gen->ag_closed = true;
+        }
+        gen->ag_running_async = false;
+        throw;
+    }
+    if (!yielded) {
+        gen->ag_closed        = true;
+        gen->ag_running_async = false;
+        vm.raise(vm.b.StopAsyncIteration, "");
+    }
+    if (gen->async_yield) {
+        gen->ag_running_async = false;
+        return false;
+    }
+    return true;
+}
+
+enum AwaitableState { AwaitInit = 0, AwaitIter = 1, AwaitClosed = 2 };
+
+bool awaitable_send(VM& vm, Iterator* it, TValue sent, TValue thrown, std::vector<TValue> const* raw, TValue& out) {
+    std::vector<TValue> own;
+    if (!thrown.is_undef() && raw == nullptr) {
+        own.push_back(thrown);
+        raw = &own;
+    }
+
+    switch (it->iter_kind) {
+    case IterKind::CoroWrapper: {
+        Generator* coro = it->source.as<Generator>();
+        if (!thrown.is_undef()) {
+            if (gen_throw(vm, coro, thrown, *raw, out)) {
+                return true;
+            }
+        } else if (vm.resume(coro, sent, out)) {
+            return true;
+        }
+        out = coro->retval;
+        return false;
+    }
+
+    case IterKind::ASend: {
+        Generator* gen = it->source.as<Generator>();
+        if (it->index == AwaitClosed) {
+            vm.raise(vm.b.RuntimeError, "cannot reuse already awaited __anext__()/asend()");
+        }
+        bool yielded = false;
+        try {
+            if (thrown.is_undef()) {
+                if (it->index == AwaitInit) {
+                    if (gen->ag_running_async) {
+                        it->index = AwaitClosed;
+                        vm.raise(vm.b.RuntimeError, "anext(): asynchronous generator is already running");
+                    }
+                    if (sent.is_none()) {
+                        sent = it->fn;
+                    }
+                    it->index = AwaitIter;
+                }
+                gen->ag_running_async = true;
+                yielded = agen_unwrap(vm, gen, [&](TValue& o) { return vm.resume(gen, sent, o); }, out);
+            } else {
+                yielded = agen_unwrap(vm, gen, [&](TValue& o) { return gen_throw(vm, gen, thrown, *raw, o); }, out);
+            }
+        } catch (...) {
+            it->index = AwaitClosed;
+            throw;
+        }
+        if (!yielded) {
+            it->index = AwaitClosed;
+        }
+        return yielded;
+    }
+
+    case IterKind::AThrow: {
+        Generator* gen    = it->source.as<Generator>();
+        bool       aclose = it->fn.is_undef();
+        if (it->index == AwaitClosed) {
+            vm.raise(vm.b.RuntimeError, "cannot reuse already awaited aclose()/athrow()");
+        }
+        bool yielded = false;
+        try {
+            auto step = [&](TValue& o) -> bool {
+                if (!thrown.is_undef()) {
+                    return gen_throw(vm, gen, thrown, *raw, o);
+                }
+                if (it->index == AwaitInit) {
+                    if (gen->ag_running_async) {
+                        it->index = AwaitClosed;
+                        vm.raise(vm.b.RuntimeError, aclose ? "aclose(): asynchronous generator is already running"
+                                                           : "athrow(): asynchronous generator is already running");
+                    }
+                    if (gen->ag_closed) {
+                        it->index = AwaitClosed;
+                        vm.raise(vm.b.StopAsyncIteration, "");
+                    }
+                    if (!sent.is_none()) {
+                        vm.raise(vm.b.RuntimeError, "can't send non-None value to a just-started coroutine");
+                    }
+                    it->index             = AwaitIter;
+                    gen->ag_running_async = true;
+                    if (aclose) {
+                        gen->ag_closed = true;
+                        TValue exit    = vm.make_exception(vm.b.GeneratorExit, "");
+                        return gen_throw(vm, gen, exit, {exit}, o);
+                    }
+                    std::vector<TValue> const& args = it->subs;
+                    return gen_throw(vm, gen, args[0].is<Class>() ? thrown_exception(vm, args) : args[0], args, o);
+                }
+                return vm.resume(gen, sent, o);
+            };
+
+            if (thrown.is_undef() && gen->finished) {
+                it->index = AwaitClosed;
+                out       = TValue::none();
+                return false;
+            }
+            if (!aclose) {
+                yielded = agen_unwrap(vm, gen, step, out);
+            } else {
+                // aclose(): the generator must not yield a value
+                try {
+                    yielded = step(out);
+                } catch (ScriptError& err) {
+                    gen->ag_running_async = false;
+                    if (vm.isinstance(err.exception, vm.b.StopAsyncIteration) ||
+                        vm.isinstance(err.exception, vm.b.GeneratorExit)) {
+                        it->index = AwaitClosed;
+                        out       = TValue::none();
+                        return false;
+                    }
+                    throw;
+                }
+                if (yielded && gen->async_yield) {
+                    gen->ag_running_async = false;
+                    vm.raise(vm.b.RuntimeError, "async generator ignored GeneratorExit");
+                }
+                if (!yielded) {
+                    gen->ag_running_async = false;
+                    out                   = TValue::none();
+                }
+            }
+        } catch (...) {
+            it->index = AwaitClosed;
+            throw;
+        }
+        if (!yielded) {
+            it->index = AwaitClosed;
+        }
+        return yielded;
+    }
+
+    case IterKind::ANext: {
+        if (it->subs.empty()) {
+            TValue inner = vm.awaitable_iter(it->source);
+            it->subs.push_back(inner);
+        }
+        TValue inner = it->subs[0];
+        try {
+            if (thrown.is_undef()) {
+                return vm.delegate(nullptr, inner, sent, out);
+            }
+            return iter_throw(vm, inner, thrown, *raw, out);
+        } catch (ScriptError& err) {
+            if (vm.isinstance(err.exception, vm.b.StopAsyncIteration)) {
+                out = it->fn;
+                return false;
+            }
+            throw;
+        }
+    }
+
+    default: break;
+    }
+    vm.raise(vm.b.TypeError, "'" + vm.type_name(obj(it)) + "' object is not awaitable");
+}
+
+static Iterator* new_awaitable(VM& vm, IterKind kind, TValue source, TValue fn) {
+    Iterator* it  = vm.alloc<Iterator>();
+    it->iter_kind = kind;
+    it->source    = source;
+    it->fn        = fn;
+    it->index     = AwaitInit;
+    return it;
+}
+
+bool VM::type_method(TValue v, String* name, TValue& method) {
+    Class*  cls  = class_of(v);
+    TValue* attr = lookup(cls, name);
+    if (attr == nullptr) {
+        return false;
+    }
+    method = bind(*attr, v, cls);
+    return true;
+}
+
+static bool is_iterator(VM& vm, TValue v) {
+    if (v.is<Generator>()) {
+        return v.as<Generator>()->gen_kind == GenKind::Generator;
+    }
+    if (v.is<Iterator>()) {
+        return true;
+    }
+    TValue method;
+    return vm.type_method(v, vm.names.__next__, method);
+}
+
+TValue VM::awaitable_iter(TValue v) {
+    if (v.is<Generator>() && v.as<Generator>()->gen_kind == GenKind::Coroutine) {
+        Generator* coro = v.as<Generator>();
+        if (!coro->yieldfrom.is_undef()) {
+            raise(b.RuntimeError, "coroutine is being awaited already");
+        }
+        return v;
+    }
+    if (v.is<Iterator>() && is_awaitable_kind(v.as<Iterator>())) {
+        return v;
+    }
+    TValue method;
+    if (!type_method(v, intern("__await__"), method)) {
+        raise(b.TypeError, "object " + type_name(v) + " can't be used in 'await' expression");
+    }
+    TValue res = call(method, {});
+    if (res.is<Generator>() && res.as<Generator>()->gen_kind == GenKind::Coroutine) {
+        raise(b.TypeError, "__await__() returned a coroutine");
+    }
+    if (!is_iterator(*this, res)) {
+        raise(b.TypeError, "__await__() returned non-iterator of type '" + type_name(res) + "'");
+    }
+    return res;
+}
+
+TValue VM::async_iter(TValue v) {
+    TValue method;
+    if (!type_method(v, intern("__aiter__"), method)) {
+        raise(b.TypeError, "'async for' requires an object with __aiter__ method, got " + type_name(v));
+    }
+    TValue ait = call(method, {});
+    TValue anext;
+    if (!type_method(ait, intern("__anext__"), anext)) {
+        raise(b.TypeError,
+              "'async for' received an object from __aiter__ that does not implement __anext__: " + type_name(ait));
+    }
+    return ait;
+}
+
+TValue VM::async_next(TValue ait) {
+    if (ait.is<Generator>() && ait.as<Generator>()->gen_kind == GenKind::AsyncGenerator) {
+        return obj(new_awaitable(*this, IterKind::ASend, ait, TValue::none()));
+    }
+    TValue method;
+    if (!type_method(ait, intern("__anext__"), method)) {
+        raise(b.TypeError, "'async for' requires an iterator with __anext__ method, got " + type_name(ait));
+    }
+    TValue awaitable = call(method, {});
+    Pin    pin(*this, {awaitable});
+    try {
+        return awaitable_iter(awaitable);
+    } catch (ScriptError& err) {
+        if (isinstance(err.exception, b.TypeError)) {
+            raise(b.TypeError, "'async for' received an invalid object from __anext__: " + type_name(awaitable));
+        }
+        throw;
+    }
+}
+
+static Generator* generator_of(VM& vm, TValue self, GenKind kind, const char* method) {
+    if (!self.is<Generator>() || self.as<Generator>()->gen_kind != kind) {
+        const char* owner = kind == GenKind::Coroutine ? "coroutine" : "async_generator";
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + method + "' requires a '" + owner + "' object but received a '" +
+                                     vm.type_name(self) + "'");
+    }
+    return self.as<Generator>();
+}
+
+// coroutine.__await__(): the coroutine_wrapper iterator
+METHOD(coroutine_await) {
+    Params p(vm, bound, args, "__await__");
+    p.count(0, 0);
+    generator_of(vm, p.self, GenKind::Coroutine, "__await__");
+    return obj(new_awaitable(vm, IterKind::CoroWrapper, p.self, TValue::none()));
+}
+
+METHOD(agen_anext) {
+    Params p(vm, bound, args, "__anext__");
+    p.count(0, 0);
+    generator_of(vm, p.self, GenKind::AsyncGenerator, "__anext__");
+    return obj(new_awaitable(vm, IterKind::ASend, p.self, TValue::none()));
+}
+
+METHOD(agen_asend) {
+    Params p(vm, bound, args, "asend");
+    p.count(1, 1);
+    generator_of(vm, p.self, GenKind::AsyncGenerator, "asend");
+    return obj(new_awaitable(vm, IterKind::ASend, p.self, p[0]));
+}
+
+METHOD(agen_athrow) {
+    Params p(vm, bound, args, "athrow");
+    p.count(1, 3);
+    generator_of(vm, p.self, GenKind::AsyncGenerator, "athrow");
+    Iterator* it = new_awaitable(vm, IterKind::AThrow, p.self, TValue::none());
+    for (int i = 0; i < p.size(); i++) {
+        it->subs.push_back(p[i]);
+    }
+    return obj(it);
+}
+
+METHOD(agen_aclose) {
+    Params p(vm, bound, args, "aclose");
+    p.count(0, 0);
+    generator_of(vm, p.self, GenKind::AsyncGenerator, "aclose");
+    return obj(new_awaitable(vm, IterKind::AThrow, p.self, TValue::undef()));
+}
+
+static Iterator* awaitable_self(VM& vm, TValue self, const char* method) {
+    if (!self.is<Iterator>() || !is_awaitable_kind(self.as<Iterator>())) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + method + "' requires an awaitable iterator");
+    }
+    return self.as<Iterator>();
+}
+
+METHOD(awaitable_next) {
+    Params    p(vm, bound, args, "__next__");
+    Iterator* it = awaitable_self(vm, p.self, "__next__");
+    TValue    out;
+    if (!awaitable_send(vm, it, TValue::none(), TValue::undef(), nullptr, out)) {
+        stop_with(vm, out);
+    }
+    return out;
+}
+
+METHOD(awaitable_send_method) {
+    Params p(vm, bound, args, "send");
+    p.count(1, 1);
+    Iterator* it = awaitable_self(vm, p.self, "send");
+    TValue    out;
+    if (!awaitable_send(vm, it, p[0], TValue::undef(), nullptr, out)) {
+        stop_with(vm, out);
+    }
+    return out;
+}
+
+METHOD(awaitable_throw) {
+    Params p(vm, bound, args, "throw");
+    p.count(1, 3);
+    Iterator*           it = awaitable_self(vm, p.self, "throw");
+    std::vector<TValue> raw;
+    for (int i = 0; i < p.size(); i++) {
+        raw.push_back(p[i]);
+    }
+    TValue exc = thrown_exception(vm, raw);
+    TValue out;
+    if (!awaitable_send(vm, it, TValue::none(), exc, &raw, out)) {
+        stop_with(vm, out);
+    }
+    return out;
+}
+
+METHOD(awaitable_close) {
+    Params    p(vm, bound, args, "close");
+    Iterator* it = awaitable_self(vm, p.self, "close");
+    switch (it->iter_kind) {
+    case IterKind::CoroWrapper: gen_close(vm, it->source.as<Generator>()); break;
+    case IterKind::ANext:
+        if (!it->subs.empty()) {
+            TValue method;
+            if (it->subs[0].is<Generator>()) {
+                gen_close(vm, it->subs[0].as<Generator>());
+            } else if (vm.try_getattr(it->subs[0], vm.intern("close"), method)) {
+                vm.call(method, {});
+            }
+        }
+        break;
+    default: it->index = AwaitClosed; break;
+    }
+    return TValue::none();
+}
+
+// aiter(async_iterable)
+static TValue fn_aiter(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "aiter");
+    a.count(1, 1);
+    TValue method;
+    if (!vm.type_method(a[0], vm.intern("__aiter__"), method)) {
+        vm.raise(vm.b.TypeError, "'" + vm.type_name(a[0]) + "' object is not an async iterable");
+    }
+    TValue ait = vm.call(method, {});
+    TValue anext;
+    if (!vm.type_method(ait, vm.intern("__anext__"), anext)) {
+        vm.raise(vm.b.TypeError, "aiter() returned not an async iterator of type '" + vm.type_name(ait) + "'");
+    }
+    return ait;
+}
+
+// anext(async_iterator[, default])
+static TValue fn_anext(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "anext");
+    a.count(1, 2);
+    TValue method;
+    if (!vm.type_method(a[0], vm.intern("__anext__"), method)) {
+        vm.raise(vm.b.TypeError, "'" + vm.type_name(a[0]) + "' object is not an async iterator");
+    }
+    TValue awaitable = vm.call(method, {});
+    if (a.size() == 1) {
+        return awaitable;
+    }
+    return obj(new_awaitable(vm, IterKind::ANext, awaitable, a[1]));
+}
+
+// One step of `yield from it` (`it` is the sub iterator): sends `sent` (next() for None)
+bool VM::delegate(Generator* self, TValue it, TValue sent, TValue& out) {
+    auto done = [&](TValue value) {
+        if (self != nullptr) {
             self->yieldfrom = TValue::undef();
         }
-        return obj(vm.new_tuple({TValue::boolean(done), value}));
+        out = value;
+        return false;
     };
 
     if (self != nullptr) {
         if (self->yieldfrom_returned) {
             // throw() made the sub iterator return `sent`
             self->yieldfrom_returned = false;
-            return result(true, sent);
+            return done(sent);
         }
         self->yieldfrom = it;  // gi_yieldfrom while the sub iterator runs
     }
@@ -5412,31 +5898,55 @@ static TValue fn_yield_from(VM& vm, TValue, CallArgs const& args) {
     try {
         if (it.is<Generator>()) {
             Generator* gen = it.as<Generator>();
-            return vm.resume(gen, sent, out) ? result(false, out) : result(true, gen->retval);
+            if (resume(gen, sent, out)) {
+                return true;
+            }
+            return done(gen->retval);
+        }
+        if (it.is<Iterator>() && is_awaitable_kind(it.as<Iterator>())) {
+            TValue value;
+            if (awaitable_send(*this, it.as<Iterator>(), sent, TValue::undef(), nullptr, value)) {
+                out = value;
+                return true;
+            }
+            return done(value);
         }
         TValue method;
-        if (sent.is_none() && !(it.is<Instance>() && vm.special(it, vm.names.__next__, method))) {
+        if (sent.is_none() && !(it.is<Instance>() && special(it, names.__next__, method))) {
             // builtin iterators have no return value
-            return vm.next(it, out) ? result(false, out) : result(true, TValue::none());
+            if (next(it, out)) {
+                return true;
+            }
+            return done(TValue::none());
         }
         if (!sent.is_none()) {
-            method = vm.getattr(it, vm.intern("send"));
-            out    = vm.call(method, {sent});
+            method = getattr(it, intern("send"));
+            out    = call(method, {sent});
         } else {
-            out = vm.call(method, {});
+            out = call(method, {});
         }
-        return result(false, out);
+        return true;
     } catch (ScriptError& err) {
         if (self != nullptr) {
             self->yieldfrom = TValue::undef();
         }
-        if (!it.is<Generator>() && vm.isinstance(err.exception, vm.b.StopIteration)) {
-            return result(true, vm.getattr(err.exception, vm.names.value));
+        if (!it.is<Generator>() && isinstance(err.exception, b.StopIteration)) {
+            return done(getattr(err.exception, names.value));
         }
         throw;
     }
 }
 
+// __builtin_yield_from(it, sent): one step of `yield from it`, returns (done, value), value is
+// the yielded value or the return value of the sub iterator (StopIteration.value)
+static TValue fn_yield_from(VM& vm, TValue, CallArgs const& args) {
+    Fn a(vm, args, "__builtin_yield_from");
+    a.count(2, 2);
+    Generator* self = vm.frames.empty() ? nullptr : vm.frames.back()->generator;
+    TValue     out;
+    bool       yielded = vm.delegate(self, a[0], a[1], out);
+    return obj(vm.new_tuple({TValue::boolean(!yielded), out}));
+}
 
 METHOD(iter_self) {
     Params p(vm, bound, args, "__iter__");
@@ -7708,6 +8218,12 @@ void VM::init_builtins() {
     b.method_wrapper     = internal("method-wrapper");
     b.method    = internal("method");
     b.generator = internal("generator");
+    b.coroutine              = internal("coroutine");
+    b.coroutine_wrapper      = internal("coroutine_wrapper");
+    b.async_generator        = internal("async_generator");
+    b.async_generator_asend  = internal("async_generator_asend");
+    b.async_generator_athrow = internal("async_generator_athrow");
+    b.anext_awaitable        = internal("anext_awaitable");
     b.iterator  = internal("iterator");
     // the builtin iterators (zip, map, filter, enumerate, reversed are in the builtins)
     for (auto [field, name]: std::initializer_list<std::pair<Class**, const char*>>{
@@ -7772,7 +8288,9 @@ void VM::init_builtins() {
 
     // python: type 'bool' is not an acceptable base type
     for (Class* cls: {b.boolean, b.none, b.function, b.native, b.method_descriptor, b.wrapper_descriptor,
-                      b.method_wrapper, b.method, b.generator, b.iterator, b.list_iterator, b.tuple_iterator,
+                      b.method_wrapper, b.method, b.generator, b.coroutine, b.coroutine_wrapper,
+                      b.async_generator, b.async_generator_asend, b.async_generator_athrow,
+                      b.anext_awaitable, b.iterator, b.list_iterator, b.tuple_iterator,
                       b.str_iterator, b.str_ascii_iterator, b.bytes_iterator, b.dict_keyiterator,
                       b.dict_valueiterator, b.dict_itemiterator, b.dict_reversekeyiterator,
                       b.dict_reversevalueiterator, b.dict_reverseitemiterator, b.set_iterator, b.range_iterator,
@@ -7835,9 +8353,11 @@ void VM::init_builtins() {
     b.NotImplementedError = exception("NotImplementedError", b.RuntimeError);
     b.RecursionError      = exception("RecursionError", b.RuntimeError);
     b.StopIteration       = exception("StopIteration", b.Exception);
+    b.StopAsyncIteration  = exception("StopAsyncIteration", b.Exception);
     b.TypeError           = exception("TypeError", b.Exception);
     b.ValueError          = exception("ValueError", b.Exception);
-    exception("OSError", b.Exception);
+    Class* os_error = exception("OSError", b.Exception);
+    exception("TimeoutError", os_error);
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
     b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);
@@ -7885,6 +8405,8 @@ void VM::init_builtins() {
 
     def("__builtin_unpack", fn_unpack, "*");
     def("__builtin_yield_from", fn_yield_from, "*");
+    def("aiter", fn_aiter);
+    def("anext", fn_anext);
     def("__builtin_unpack_ex", fn_unpack_ex, "*");
     def("__builtin_is_sequence", fn_is_sequence, "*");
     def("__builtin_is_mapping", fn_is_mapping, "*");
@@ -8292,6 +8814,28 @@ void VM::init_builtins() {
     def(b.generator, "throw", generator_throw);
     def(b.generator, "__next__", generator_next);
     def(b.generator, "__iter__", iter_self);
+
+    def(b.coroutine, "send", generator_send);
+    def(b.coroutine, "throw", generator_throw);
+    def(b.coroutine, "close", generator_close);
+    def(b.coroutine, "__await__", coroutine_await);
+    def(b.async_generator, "__aiter__", iter_self);
+    def(b.async_generator, "__anext__", agen_anext);
+    def(b.async_generator, "asend", agen_asend);
+    def(b.async_generator, "athrow", agen_athrow);
+    def(b.async_generator, "aclose", agen_aclose);
+    for (Class* cls: {b.coroutine_wrapper, b.async_generator_asend, b.async_generator_athrow, b.anext_awaitable}) {
+        def(cls, "__await__", iter_self);
+        def(cls, "__iter__", iter_self);
+        def(cls, "__next__", awaitable_next);
+        def(cls, "send", awaitable_send_method);
+        def(cls, "throw", awaitable_throw);
+        def(cls, "close", awaitable_close);
+    }
+    for (Class* cls: {b.coroutine, b.coroutine_wrapper, b.async_generator, b.async_generator_asend,
+                      b.async_generator_athrow, b.anext_awaitable}) {
+        cls->ctor = ctor_no_instances;
+    }
     // the builtin iterators: __length_hint__ when the count is known (not zip, map, filter,
     // enumerate, iter(f, sentinel))
     for (Class* cls: {b.iterator, b.list_iterator, b.tuple_iterator, b.str_iterator, b.str_ascii_iterator,

@@ -131,7 +131,6 @@ Register VM (src/rvm)
       __rmod__; functions and type lack __call__;
       property lacks __get__ / __set__; the dict views lack < <= > >= (also as operators:
       `d.keys() <= {1}` is a TypeError), mappingproxy lacks `|` (also as an operator)
-* [ ] async def / await / async for / async with are not supported (compile error)
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)

@@ -114,6 +114,7 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
         NodeKind  kind;
         bool      comprehension = false;
         StringRef super_temp;  // comprehension: holds the `super()` of the enclosing method
+        bool      async = false;  // async def
     };
     Array<LoweredScope> scopes;
     FunctionDef*        pending_comprehension = nullptr;

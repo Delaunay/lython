@@ -321,6 +321,8 @@ struct Proto: public GCObject {
 
     int  maxstack      = 1;
     bool is_generator  = false;
+    // with is_generator: 0 a generator, 1 a coroutine (async def), 2 an async generator
+    uint8_t gen_kind   = 0;
     bool is_class_body = false;
     bool is_module     = false;
     int  doc           = -1;  // index of the docstring in k, -1 if there is none (__doc__ is None)
@@ -503,8 +505,22 @@ struct Frame {
     TValue               object = TValue::undef();
 };
 
+enum class GenKind : uint8_t
+{
+    Generator      = 0,
+    Coroutine      = 1,  // async def
+    AsyncGenerator = 2,  // async def with yield
+};
+
 struct Generator: public GCObject {
     RVM_OBJECT(Generator)
+
+    GenKind                gen_kind = GenKind::Generator;
+    // the last suspension of an async generator was a `yield` (not an `await` forwarding a
+    // value to the event loop): CPython's _PyAsyncGenWrappedValue
+    bool                   async_yield      = false;
+    bool                   ag_running_async = false;  // an asend() / athrow() is in progress
+    bool                   ag_closed        = false;
 
     std::unique_ptr<Frame> frame;
     bool                   started  = false;
@@ -533,6 +549,13 @@ enum class IterKind : uint8_t
     Reversed,
     Callable,  // iter(callable, sentinel)
     LongRange,  // range beyond the fast path: subs = {next value, step, remaining count}
+    // the awaitables of the coroutines (src/rvm/coroutine.cpp)
+    CoroWrapper,  // coro.__await__(): source = the coroutine
+    ASend,        // agen.asend(v) / __anext__(): source = agen, fn = v, index = state
+    AThrow,       // agen.athrow(...) / aclose(): source = agen, fn = exception (undef: aclose),
+                  // subs = the arguments of athrow, index = state
+    ANext,        // anext(ait, default): source = ait.__anext__(), fn = default,
+                  // subs = {its awaitable iterator} once started
 };
 
 struct Iterator: public GCObject {

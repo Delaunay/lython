@@ -171,6 +171,35 @@ TEST_CASE("RVM_metaclass_limits") {
 TEST_CASE("RVM_compile_errors") {
     REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop (line 1)\n");
     REQUIRE(execute("x = 1\nreturn 1\n").result.error == "SyntaxError: 'return' outside function (line 2)\n");
+
+    // async: await / async for / async with need an async function (like CPython's compiler)
+    auto error = [](std::string const& code) { return execute(code).result.error; };
+    REQUIRE(error("await x\n") == "SyntaxError: 'await' outside function (line 1)\n");
+    REQUIRE(error("x = 1\ndef f():\n    await x\n") == "SyntaxError: 'await' outside async function (line 3)\n");
+    REQUIRE(error("class A:\n    await x\n") == "SyntaxError: 'await' outside function (line 2)\n");
+    REQUIRE(error("async def f():\n    class A:\n        await x\n") ==
+            "SyntaxError: 'await' outside function (line 3)\n");
+    REQUIRE(error("async def f():\n    def g():\n        return await x\n") ==
+            "SyntaxError: 'await' outside async function (line 3)\n");
+    REQUIRE(error("async def f():\n    lambda: await x\n") ==
+            "SyntaxError: 'await' outside async function (line 2)\n");
+    REQUIRE(error("def f():\n    async for x in y: pass\n") ==
+            "SyntaxError: 'async for' outside async function (line 2)\n");
+    REQUIRE(error("async with a: pass\n") == "SyntaxError: 'async with' outside async function (line 1)\n");
+    REQUIRE(error("async def f():\n    x = 1\n    yield from y\n") ==
+            "SyntaxError: 'yield from' inside async function (line 3)\n");
+    REQUIRE(error("async def f():\n    yield 1\n    return 2\n") ==
+            "SyntaxError: 'return' with value in async generator (line 3)\n");
+    std::string const async_comp = "SyntaxError: asynchronous comprehension outside of an asynchronous function";
+    REQUIRE(error("def f():\n    [x async for x in y]\n") == async_comp + " (line 2)\n");
+    REQUIRE(error("def f():\n    return [await x for x in y]\n") == async_comp + " (line 2)\n");
+    REQUIRE(error("async def f():\n    class A:\n        [x async for x in y]\n") == async_comp + " (line 3)\n");
+    // allowed: an async generator expression anywhere, a bare return in an async generator,
+    // await in the first iterable of a comprehension
+    REQUIRE(execute("def f():\n    return (x async for x in y)\n").result.ok);
+    REQUIRE(execute("async def f():\n    yield\n    return\n").result.ok);
+    REQUIRE(execute("async def f():\n    return [x for x in await y]\n").result.ok);
+    REQUIRE(execute("async def f():\n    return (await x for x in y)\n").result.ok);
     // except* handlers: their exceptions are collected, nothing can jump out of them
     std::string const star = "SyntaxError: 'break', 'continue' and 'return' cannot appear in an except* block";
     REQUIRE(execute("for x in y:\n    try:\n        pass\n    except* E:\n        break\n").result.error ==

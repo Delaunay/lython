@@ -278,7 +278,12 @@ Class* VM::class_of(TValue v) {
     case ObjType::BoundMethod: return v.as<BoundMethod>()->func.is<Native>() ? b.native : b.method;
     case ObjType::Class: return b.type;
     case ObjType::Instance: return v.as<Instance>()->cls;
-    case ObjType::Generator: return b.generator;
+    case ObjType::Generator:
+        switch (v.as<Generator>()->gen_kind) {
+        case GenKind::Coroutine: return b.coroutine;
+        case GenKind::AsyncGenerator: return b.async_generator;
+        default: return b.generator;
+        }
     case ObjType::Iterator: return iterator_class(v.as<Iterator>());
     case ObjType::Slice: return b.slice;
     case ObjType::Range: return b.range;
@@ -340,6 +345,10 @@ Class* VM::iterator_class(Iterator* it) {
     case IterKind::Filter: return b.filter;
     case IterKind::Reversed: return src.is<List>() ? b.list_reverseiterator : b.reversed;
     case IterKind::Callable: return b.callable_iterator;
+    case IterKind::CoroWrapper: return b.coroutine_wrapper;
+    case IterKind::ASend: return b.async_generator_asend;
+    case IterKind::AThrow: return b.async_generator_athrow;
+    case IterKind::ANext: return b.anext_awaitable;
     }
     return b.iterator;
 }
@@ -1142,7 +1151,7 @@ std::string VM::repr(TValue v) {
     case ObjType::Generator: {
         Generator*  g    = v.as<Generator>();
         std::string name = g->qualname.is<String>() ? g->qualname.as<String>()->data : "?";
-        return "<generator object " + name + " at " + address(v.o) + ">";
+        return "<" + type_name(v) + " object " + name + " at " + address(v.o) + ">";
     }
     case ObjType::Iterator: return "<" + type_name(v) + " object at " + address(v.o) + ">";
     case ObjType::Slice: {
@@ -3177,17 +3186,25 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
                 out = g->qualname;
                 return true;
             }
-            if (name->data == "gi_running") {
-                out = TValue::boolean(g->running);
-                return true;
-            }
-            if (name->data == "gi_suspended") {
-                out = TValue::boolean(g->started && !g->running && !g->finished);
-                return true;
-            }
-            if (name->data == "gi_yieldfrom") {
-                out = g->yieldfrom.is_undef() || g->running ? TValue::none() : g->yieldfrom;
-                return true;
+            // gi_ (generator), cr_ (coroutine), ag_ (async generator)
+            const char* prefix = g->gen_kind == GenKind::Coroutine        ? "cr_"
+                                 : g->gen_kind == GenKind::AsyncGenerator ? "ag_"
+                                                                          : "gi_";
+            std::string const& attr = name->data;
+            if (attr.size() > 3 && attr.compare(0, 3, prefix) == 0) {
+                std::string field = attr.substr(3);
+                if (field == "running") {
+                    out = TValue::boolean(g->gen_kind == GenKind::AsyncGenerator ? g->ag_running_async : g->running);
+                    return true;
+                }
+                if (field == "suspended" && g->gen_kind != GenKind::AsyncGenerator) {
+                    out = TValue::boolean(g->started && !g->running && !g->finished);
+                    return true;
+                }
+                if (field == (g->gen_kind == GenKind::Generator ? "yieldfrom" : "await")) {
+                    out = g->yieldfrom.is_undef() || g->running ? TValue::none() : g->yieldfrom;
+                    return true;
+                }
             }
             break;
         }
@@ -4243,8 +4260,12 @@ TValue VM::iter(TValue v) {
             it->step      = v.as<DictView>()->mode;
             return TValue::object(it);
         }
-        case ObjType::Iterator:
-        case ObjType::Generator: return v;
+        case ObjType::Iterator: return v;
+        case ObjType::Generator:
+            if (v.as<Generator>()->gen_kind == GenKind::Generator) {
+                return v;
+            }
+            break;
         case ObjType::Instance: {
             TValue method;
             if (special(v, names.__iter__, method)) {
@@ -4451,6 +4472,10 @@ bool VM::next(TValue itv, TValue& out) {
             it->subs[2] = make_int(remaining - BigInt(1));
             return true;
         }
+        case IterKind::CoroWrapper:
+        case IterKind::ASend:
+        case IterKind::AThrow:
+        case IterKind::ANext: return awaitable_send(*this, it, TValue::none(), TValue::undef(), nullptr, out);
         case IterKind::Callable: {
             TValue v = call(it->fn, {});
             if (equal(v, it->source)) {
@@ -4463,7 +4488,7 @@ bool VM::next(TValue itv, TValue& out) {
         return false;
     }
 
-    if (itv.is<Generator>()) {
+    if (itv.is<Generator>() && itv.as<Generator>()->gen_kind == GenKind::Generator) {
         return resume(itv.as<Generator>(), TValue::none(), out);
     }
 

@@ -56,5 +56,16 @@ TValue module_builtins(VM& vm, TValue, CallArgs const& args);
 TValue module_importlib(VM& vm, TValue, CallArgs const& args);
 TValue fn_import(VM& vm, TValue, CallArgs const& args);
 
+// generators and coroutines (builtins.cpp)
+// gen.throw(exc) (raw: the arguments of throw()), false when the generator finished
+bool gen_throw(VM& vm, Generator* gen, TValue exc, std::vector<TValue> const& raw, TValue& out);
+void gen_close(VM& vm, Generator* gen);
+// the awaitables of the coroutines and async generators (coroutine_wrapper, asend, athrow,
+// anext): one step sending `sent` or throwing `thrown` (raw: the arguments of throw(), may be
+// null), true when it yields `out`, false when it completed with the value `out`
+bool is_awaitable_kind(Iterator* it);
+bool awaitable_send(VM& vm, Iterator* it, TValue sent, TValue thrown, std::vector<TValue> const* raw, TValue& out);
+
+
 }  // namespace rvm
 }  // namespace lython

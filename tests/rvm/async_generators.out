@@ -1,0 +1,55 @@
+(['tick3', 'tick2', 'tick1'], [2, 1, 0, 'else'])
+(['tick6', 'tick5', 'tick4', 'tick3', 'tick2', 'tick2', 'tick1'], [5, 3, 2, 'returned'])
+async_generator agen False None
+True
+([('agen', 0), ('agen', 1), ('agen', 2)], [0, 10, 20])
+([('agen', 0), ('agen', 1)], (['0a', '1b', '2c'], {'a': 0, 'c': 2}, {0, 1, 2}, [(1, 0), (2, 0), (2, 1)], [0, 20], 'async_generator'))
+first 0
+asend 1
+asend 2
+echo caught KeyError('k')
+athrow recovered
+anext 2
+echo finally ['a', 'b']
+closed: StopAsyncIteration
+([], None)
+async_generator_asend
+('agen', 0)
+asend done 0
+RuntimeError cannot reuse already awaited __anext__()/asend()
+0
+StopAsyncIteration
+default
+empty
+([('agen', 0)], None)
+got 1
+RuntimeError async generator raised StopAsyncIteration StopAsyncIteration
+(['before error'], [1, 'in generator'])
+RuntimeError async generator ignored GeneratorExit
+athrow propagated thrown
+enter a
+enter b
+body A B
+exit b None None False
+exit a None None False
+enter swallow
+exit swallow KeyError 'swallowed' True
+enter propagate
+exit propagate ValueError propagates True
+caught propagates
+enter loop0
+exit loop0 None None False
+enter loop1
+exit loop1 None None False
+enter ret
+exit ret None None False
+(['enter a', 'enter b', 'exit b', 'exit a', 'enter swallow', 'exit swallow', 'enter propagate', 'exit propagate', 'enter loop0', 'exit loop0', 'enter loop1', 'exit loop1', 'enter ret', 'exit ret'], 'returned from async with')
+TypeError 'int' object does not support the asynchronous context manager protocol
+TypeError 'Countdown' object does not support the asynchronous context manager protocol
+TypeError 'async for' requires an object with __aiter__ method, got list
+TypeError 'async for' received an object from __aiter__ that does not implement __anext__: NoAnext
+TypeError 'async for' received an invalid object from __anext__: int
+TypeError 'list' object is not an async iterable
+TypeError 'list' object is not an async iterator
+1
+([], ['setup', 'resource', 'teardown'])

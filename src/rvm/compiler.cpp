@@ -212,6 +212,7 @@ struct ScopeAnalysis {
     // names a nested function can unbind (`nonlocal x; del x`): never definitely bound
     std::set<std::string>    child_unbinds;
     bool                     generator = false;
+    bool                     yields    = false;  // yield / yield from (not await)
 
     struct Occurrence {
         int  first         = -1;
@@ -437,12 +438,14 @@ struct ScopeAnalysis {
         }
         case NodeKind::Yield:
             generator = true;
+            yields    = true;
             if (cast<Yield>(node)->value.has_value()) {
                 expr(cast<Yield>(node)->value.value());
             }
             return;
         case NodeKind::YieldFrom:
             generator = true;
+            yields    = true;
             expr(cast<YieldFrom>(node)->value);
             return;
         case NodeKind::Await:
@@ -1650,14 +1653,25 @@ void Compiler::compile_stmt(StmtNode* stmt) {
 
     case NodeKind::If: compile_if(cast<If>(stmt)); break;
     case NodeKind::While: compile_while(cast<While>(stmt)); break;
-    case NodeKind::For: compile_for(cast<For>(stmt)); break;
+    case NodeKind::For:
+        if (cast<For>(stmt)->async) {
+            compile_async_for(cast<For>(stmt));
+        } else {
+            compile_for(cast<For>(stmt));
+        }
+        break;
     case NodeKind::Try: compile_try(cast<Try>(stmt)); break;
     case NodeKind::With: {
         // __exit__ can swallow an exception raised anywhere in the body
         With* n = cast<With>(stmt);
         unbind_deleted(n->body);
         std::set<int> before = fs->bound;
-        compile_with(n, 0);
+        if (n->async) {
+            check_async("'async with'");
+            compile_async_with(n, 0);
+        } else {
+            compile_with(n, 0);
+        }
         fs->bound = before;
         break;
     }
@@ -1934,6 +1948,10 @@ void Compiler::unwind_blocks(int level) {
             fs->exc_depth = depth;
             break;
         }
+        case Block::AsyncWith:
+            emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
+            compile_async_exit(block.exit_reg);
+            break;
         case Block::With: {
             emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
             int w = alloc_reg(4);
@@ -1976,6 +1994,9 @@ void Compiler::compile_jump_out(bool is_break) {
 void Compiler::compile_return(StmtNode* n, ExprNode* value) {
     if (fs->kind != ScopeKind::Function) {
         fail("'return' outside function");
+    }
+    if (fs->async_gen && value != nullptr) {
+        fail("'return' with value in async generator");
     }
     for (Block const& block: fs->blocks) {
         if (block.kind == Block::StarHandler) {
@@ -2251,9 +2272,6 @@ int Compiler::compile_star_handlers(Try* n, int orig) {
 //                              else:
 //                                  exit(None, None, None)
 void Compiler::compile_with(With* n, int item_index) {
-    if (n->async) {
-        fail("'async with' is not supported");
-    }
 
     int       save = fs->freereg;
     WithItem& item = n->items[std::size_t(item_index)];
@@ -2311,9 +2329,172 @@ void Compiler::compile_with(With* n, int item_index) {
     free_to(save);
 }
 
+void Compiler::check_async(const char* what) {
+    bool await = std::string(what) == "'await'";
+    if (fs->kind != ScopeKind::Function && await) {
+        fail("'await' outside function");
+    }
+    if (fs->kind != ScopeKind::Function || !fs->is_async) {
+        fail(std::string(what) + " outside async function");
+    }
+}
+
+//  loop: SEND value, it, sent      the awaitable iterator yields: pc++
+//        JMP exit
+//        YIELD sent, value         up to the event loop, what it sends goes down
+//        JMP loop
+//  exit: target = value            its return value
+void Compiler::compile_await_loop(int it, int target) {
+    int save  = fs->freereg;
+    int sent  = alloc_reg();
+    int value = alloc_reg();
+    emit_ABC(OpCode::LOADNONE, sent, 0, 0);
+    int loop = here();
+    emit_ABC(OpCode::SEND, value, it, sent);
+    int exit = emit_jump();
+    emit_ABC(OpCode::YIELD, sent, value, 0);
+    patch(emit_jump(), loop);
+    patch_here(exit);
+    emit_ABC(OpCode::MOVE, target, value, 0);
+    free_to(std::max(save, target + 1));
+}
+
+void Compiler::compile_async_exit(int exitfn) {
+    int w = alloc_reg(4);
+    emit_ABC(OpCode::MOVE, w, exitfn, 0);
+    emit_ABC(OpCode::LOADNONE, w + 1, 2, 0);
+    emit_ABC(OpCode::CALL, w, 3, 0);
+    emit_ABC(OpCode::GETAWAITABLE, w, w, 0);
+    compile_await_loop(w, w);
+    free_to(w);
+}
+
+//  ait = GETAITER iter
+//  start: SETUPEXCEPT exc -> end
+//         aw = GETANEXT ait
+//         value = await aw
+//         POPEXCEPT
+//         target = value
+//         body
+//         JMP start
+//  end:   ENDASYNCFOR exc          StopAsyncIteration ends the loop, other exceptions go on
+//         orelse
+void Compiler::compile_async_for(For* n) {
+    check_async("'async for'");
+    int save     = fs->freereg;
+    int iterable = operand(n->iter);
+
+    unbind_deleted(n->body);
+    unbind_deleted(n->orelse);
+    std::set<int> exit_state = fs->bound;
+
+    int ait   = alloc_reg();
+    int value = alloc_reg();
+    int exc   = alloc_reg();
+    int aw    = alloc_reg();
+    emit_ABC(OpCode::GETAITER, ait, iterable, 0);
+
+    int start = here();
+    int setup = emit_jump(OpCode::SETUPEXCEPT, exc);
+    emit_ABC(OpCode::GETANEXT, aw, ait, 0);
+    compile_await_loop(aw, value);
+    emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
+    store_target(n->target, value);
+
+    Block loop;
+    loop.kind            = Block::Loop;
+    loop.continue_target = start;
+    fs->blocks.push_back(loop);
+
+    compile_body(n->body);
+    patch(emit_jump(), start);
+
+    std::vector<int> breaks = fs->blocks.back().breaks;
+    fs->blocks.pop_back();
+
+    patch_here(setup);
+    emit_ABC(OpCode::ENDASYNCFOR, exc, 0, 0);
+    fs->bound = exit_state;
+    compile_body(n->orelse);
+    fs->bound = exit_state;
+    for (int jump: breaks) {
+        patch_here(jump);
+    }
+    free_to(save);
+}
+
+//  async with mgr as var:      exit = mgr.__aexit__
+//      body                    var = await mgr.__aenter__()
+//                              try:
+//                                  body
+//                              except BaseException as e:
+//                                  if not await exit(e.__class__, e, e.__traceback__):
+//                                      raise
+//                              else:
+//                                  await exit(None, None, None)
+void Compiler::compile_async_with(With* n, int item_index) {
+    int       save = fs->freereg;
+    WithItem& item = n->items[std::size_t(item_index)];
+
+    int mgr    = operand(item.context_expr);
+    int exitfn = alloc_reg();
+    int enter  = alloc_reg();
+    emit_ABC(OpCode::ASYNCWITH, exitfn, mgr, 0);
+    emit_ABC(OpCode::CALL, enter, 0, 0);
+    emit_ABC(OpCode::GETAWAITABLE, enter, enter, 0);
+    compile_await_loop(enter, enter);
+    if (item.optional_vars.has_value()) {
+        store_target(item.optional_vars.value(), enter);
+    }
+    free_to(enter);
+
+    int exc   = alloc_reg();
+    int setup = emit_jump(OpCode::SETUPEXCEPT, exc);
+
+    Block block;
+    block.kind     = Block::AsyncWith;
+    block.exit_reg = exitfn;
+    fs->blocks.push_back(block);
+
+    if (item_index + 1 < int(n->items.size())) {
+        compile_async_with(n, item_index + 1);
+    } else {
+        compile_body(n->body);
+    }
+    fs->blocks.pop_back();
+
+    // normal exit
+    emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
+    compile_async_exit(exitfn);
+    int end = emit_jump();
+
+    // exceptional exit: __aexit__ runs while the exception is being handled
+    patch_here(setup);
+    emit_ABC(OpCode::PUSHEXCINFO, exc, fs->exc_depth, 0);
+    int w = alloc_reg(4);
+    emit_ABC(OpCode::MOVE, w, exitfn, 0);
+    emit_ABC(OpCode::GETATTR, w + 1, exc, constant_str("__class__"));
+    emit_ABC(OpCode::MOVE, w + 2, exc, 0);
+    emit_ABC(OpCode::GETATTR, w + 3, exc, constant_str("__traceback__"));
+    emit_ABC(OpCode::CALL, w, 3, 0);
+    emit_ABC(OpCode::GETAWAITABLE, w, w, 0);
+    compile_await_loop(w, w);
+    emit_ABC(OpCode::TEST, w, 0, 1);
+    int swallowed = emit_jump();
+    emit_ABC(OpCode::RERAISE, exc, 0, 0);
+
+    patch_here(end);
+    patch_here(swallowed);
+    emit_ABC(OpCode::POPEXCINFO, 0, fs->exc_depth, 0);
+    free_to(save);
+}
+
 void Compiler::compile_function(FunctionDef* n) {
-    if (n->async) {
-        fail("'async def' is not supported");
+    if (n->async && n->display_name != nullptr && !(fs->kind == ScopeKind::Function && fs->is_async)) {
+        std::string display = n->display_name;
+        if (display == "<listcomp>" || display == "<setcomp>" || display == "<dictcomp>") {
+            fail("asynchronous comprehension outside of an asynchronous function");
+        }
     }
 
     if (is_inlined_comprehension(n)) {
@@ -2335,6 +2516,8 @@ void Compiler::compile_function(FunctionDef* n) {
 
     FuncState state;
     state.qualname  = qualname;
+    state.is_async  = n->async;
+    state.async_gen = n->async && scope.yields;
     state.genexpr     = display == "<genexpr>";
     state.transparent = display.rfind("<generic parameters of ", 0) == 0;
     Proto*    proto = open_function(state, ScopeKind::Function, display, scope);
@@ -2358,7 +2541,8 @@ void Compiler::compile_function(FunctionDef* n) {
         proto->has_kwarg = true;
         proto->kwarg_reg = next++;
     }
-    proto->is_generator = scope.generator;
+    proto->is_generator = scope.generator || n->async;
+    proto->gen_kind     = !n->async ? 0 : scope.yields ? 2 : 1;
     if (n->docstring.has_value()) {
         proto->doc = constant_str(to_std(n->docstring.value().docstring));
     }
@@ -2855,7 +3039,7 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
             value = alloc_reg();
             emit_ABC(OpCode::LOADNONE, value, 0, 0);
         }
-        emit_ABC(OpCode::YIELD, target, value, 0);
+        emit_ABC(OpCode::YIELD, target, value, fs->async_gen ? 1 : 0);
         break;
     }
 
@@ -2867,6 +3051,9 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
     //  exit: target = None
     case NodeKind::YieldFrom: {
         YieldFrom* n     = cast<YieldFrom>(expr);
+        if (fs->is_async) {
+            fail("'yield from' inside async function");
+        }
         int        value = operand(n->value);
         int        it    = alloc_reg();
         int        item  = alloc_reg();
@@ -2885,7 +3072,14 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
 
     case NodeKind::Comment: emit_ABC(OpCode::LOADNONE, target, 0, 0); break;
 
-    case NodeKind::Await: fail("'await' is not supported");
+    case NodeKind::Await: {
+        check_async("'await'");
+        int value = operand(cast<Await>(expr)->value);
+        int it    = alloc_reg();
+        emit_ABC(OpCode::GETAWAITABLE, it, value, 0);
+        compile_await_loop(it, target);
+        break;
+    }
 
     case NodeKind::Starred: fail("can't use starred expression here");
 

@@ -83,6 +83,7 @@ struct Compiler {
             Except,   // try body with handlers
             Finally,  // try body/handlers with a finally clause
             With,     // with body
+            AsyncWith,  // async with body (exit_reg: bound __aexit__)
             Handler,  // except handler body
             StarHandler,  // except* handler body (exceptions it raises are collected)
             ExcInfo,      // finally clause run by an exception (it is being handled)
@@ -110,6 +111,9 @@ struct Compiler {
         std::string qualname;
         bool        transparent = false;
         bool        genexpr     = false;
+        // async def: a coroutine, an async generator when it yields
+        bool        is_async    = false;
+        bool        async_gen   = false;
 
         // inlined comprehensions being compiled: their variables renamed to temporaries of
         // this scope (innermost last), see ScopeAnalysis::comprehension_renames
@@ -254,6 +258,14 @@ struct Compiler {
     void compile_try(Try* n);
     int  compile_star_handlers(Try* n, int orig);
     void compile_with(With* n, int item);
+    void compile_async_with(With* n, int item);
+    void compile_async_for(For* n);
+    // `await`, `async for`, `async with` (what) must be in an async function
+    void check_async(const char* what);
+    // R[target] = await: steps the awaitable iterator R[it] (GETAWAITABLE), its yields go up
+    void compile_await_loop(int it, int target);
+    // await R[exitfn](None, None, None) (leaving an async with)
+    void compile_async_exit(int exitfn);
     void compile_function(FunctionDef* n);
     void compile_class(ClassDef* n);
     void compile_return(StmtNode* n, ExprNode* value);

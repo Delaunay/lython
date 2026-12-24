@@ -107,7 +107,13 @@ namespace rvm {
     X(EGMATCH,     ABC)   /* except* R[C]: R[A] = part of R[B] matching, R[B] = the rest    */ \
     X(EGRERAISE,   ABC)   /* R[A] = exception leaving except* (orig R[B], raised R[C],      */ \
                           /*   re-raised R[C+1], unmatched R[C+2]), None if none            */ \
-    X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value                                  */ \
+    X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value (C: a yield of an async generator) */ \
+    X(GETAWAITABLE, ABC)  /* R[A] = the iterator `await R[B]` steps (coroutine, __await__())  */ \
+    X(GETAITER,    ABC)   /* R[A] = R[B].__aiter__()  (async for)                           */ \
+    X(GETANEXT,    ABC)   /* R[A] = the awaitable iterator of R[B].__anext__()              */ \
+    X(SEND,        ABC)   /* step R[B] with R[C]: yielded R[A]; pc++  |  done: R[A] = result */ \
+    X(ASYNCWITH,   ABC)   /* R[A] = type(R[B]).__aexit__, R[A+1] = __aenter__ (bound)       */ \
+    X(ENDASYNCFOR, ABC)   /* R[A] is StopAsyncIteration: fallthrough, else raise it         */ \
     X(PREPCLASS,   ABC)   /* class R[A] name, R[A+1] bases, **R[A+2] keywords: R[A+3] = the  */ \
                           /*   metaclass, R[A+4] = the bases (__mro_entries__), R[B] = the  */ \
                           /*   namespace (__prepare__), the class body runs in it           */ \
