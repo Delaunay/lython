@@ -1,0 +1,24 @@
+#pragma once
+
+// The stdlib modules written in python: their source is compiled into the binary and compiled to
+// bytecode by the VM that first imports them (VM::import), each VM has its own module objects.
+
+#include <string>
+
+namespace lython {
+namespace rvm {
+
+struct FrozenModule {
+    char const* name;
+    char const* source;
+    bool        is_package;
+};
+
+// the frozen module `name` (a dotted name for a submodule), null when there is none
+FrozenModule const* find_frozen(std::string const& name);
+
+// the sources (frozen_<module>.cpp)
+extern char const* const frozen_functools;
+
+}  // namespace rvm
+}  // namespace lython

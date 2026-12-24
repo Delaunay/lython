@@ -1184,7 +1184,10 @@ static TValue ctor_tuple(VM& vm, TValue cls, CallArgs const& args) {
         return obj(vm.new_tuple());
     }
     if (a[0].is<Tuple>()) {
-        return a[0];
+        if (a[0].as<Tuple>()->subclass == nullptr) {
+            return a[0];
+        }
+        return obj(vm.new_tuple(a[0].as<Tuple>()->items));
     }
     return obj(vm.new_tuple(vm.to_vector(a[0])));
 }
@@ -1264,7 +1267,7 @@ static TValue ctor_frozenset(VM& vm, TValue cls, CallArgs const& args) {
     GCSafe safe(vm);
     Fn     a(vm, args, "frozenset");
     a.count(0, 1);
-    if (a.size() == 1 && a[0].is<Set>() && a[0].as<Set>()->frozen) {
+    if (a.size() == 1 && a[0].is<Set>() && a[0].as<Set>()->frozen && a[0].as<Set>()->subclass == nullptr) {
         return a[0];
     }
     std::vector<TValue> items = a.size() == 1 ? vm.to_vector(a[0]) : std::vector<TValue>();

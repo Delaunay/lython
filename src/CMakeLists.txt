@@ -68,6 +68,7 @@ SET(ADD_HEADERS
     vm/vm.h
     rvm/vm.h
     rvm/compiler.h
+    rvm/frozen.h
 
     # vm/garbage_collector.h
     utilities/names.h
@@ -148,6 +149,8 @@ SET(ADD_SOURCE
     rvm/compiler.cpp
     rvm/uvloop.cpp
     rvm/asyncio.cpp
+    rvm/frozen.cpp
+    rvm/frozen_functools.cpp
 
     # vm/garbage_collector.cpp
     utilities/allocator.cpp

@@ -1,5 +1,6 @@
 #include "rvm/vm.h"
 #include "rvm/compiler.h"
+#include "rvm/frozen.h"
 #include "rvm/object.h"
 
 #include "ast/nodes.h"
@@ -3039,6 +3040,36 @@ TValue VM::import(std::string const& requested, Dict* globals) {
             raise_import(b.ModuleNotFoundError,
                          "No module named '" + name + "'; '" + parent_name + "' is not a package", name);
         }
+    }
+
+    // the stdlib modules written in python (frozen.cpp), compiled when first imported
+    if (FrozenModule const* frozen = find_frozen(name)) {
+        std::string error;
+        Proto*      proto = compile_source(*this, frozen->source, "<frozen " + name + ">", error);
+        if (proto == nullptr) {
+            raise(b.ImportError, "cannot compile module '" + name + "': " + error);
+        }
+        protos.push_back(proto);
+        Module* module = new_module(name);
+        TValue  result = TValue::object(module);
+        modules->table.set(str(name), result);
+        std::size_t last_dot = name.rfind('.');
+        std::string package  = frozen->is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
+        module->globals->table.set(TValue::object(names.__package__), str(package));
+        if (frozen->is_package) {
+            module->globals->table.set(str("__path__"), TValue::object(new_list({})));
+        }
+        try {
+            call(TValue::object(new_closure(proto, module->globals)), {});
+        } catch (...) {
+            modules->table.erase(str(name));
+            throw;
+        }
+        if (last_dot != std::string::npos) {
+            TValue parent = import(name.substr(0, last_dot), globals);
+            setattr(parent, intern(name.substr(last_dot + 1)), result);
+        }
+        return result;
     }
 
     std::string relative = name;

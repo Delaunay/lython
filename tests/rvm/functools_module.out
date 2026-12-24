@@ -1,0 +1,48 @@
+25 125
+1
+10 functools.partial(<class 'int'>, base=2)
+5 (1, 5) {} True functools.partial(<built-in function max>, 1, 5)
+functools.partial(<built-in function divmod>, 17) (3, 2)
+TypeError: the first argument must be callable
+attr
+True
+10
+1200
+init
+TypeError: reduce() of empty iterable with no initial value
+calling add
+5 add Add two numbers. add 2
+{'a': <class 'int'>, 'b': <class 'int'>, 'return': <class 'int'>}
+plain t True
+23416728348467685 CacheInfo(hits=78, misses=81, maxsize=None, currsize=81)
+CacheInfo(hits=0, misses=0, maxsize=None, currsize=0)
+0 None 0 (0, 0, None, 0) {'hits': 0, 'misses': 0, 'maxsize': None, 'currsize': 0}
+compute 1
+compute 2
+compute 3
+compute 2
+compute 1
+CacheInfo(hits=1, misses=5, maxsize=2, currsize=2) {'maxsize': 2, 'typed': False}
+1 1.0 CacheInfo(hits=0, misses=2, maxsize=128, currsize=2)
+1 1.0 CacheInfo(hits=0, misses=2, maxsize=128, currsize=2)
+3 4 4 CacheInfo(hits=1, misses=2, maxsize=128, currsize=2)
+3628800 120 CacheInfo(hits=1, misses=11, maxsize=None, currsize=11)
+1 1 CacheInfo(hits=0, misses=2, maxsize=0, currsize=0)
+6 6 1 True
+6 2
+cached_property
+True True False False False True
+[Version(1, 0), Version(1, 5), Version(2, 0)]
+Version(3, 1)
+ValueError: must define at least one ordering operation: < > <= >=
+True True False
+int 1 int True list of 2 list of 1 str x
+number 2.5 number 1j object None object (1,)
+True describe
+describe
+int str default
+['c', 'a', 'bb', 'aa', 'ccc']
+[3, 2, 1]
+True True False
+3
+('__module__', '__name__', '__qualname__', '__doc__', '__annotations__', '__type_params__') ('__dict__',)
