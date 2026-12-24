@@ -1,0 +1,37 @@
+p1 put 1
+p1 put 2
+p1 put 3
+p2 put a
+p2 put b
+received [('p1', 1), ('p1', 2), ('p1', 3), ('p2', 'a'), ('p2', 'b')]
+empty True 0
+gathered ['slow', 'fast', 'mid']
+finished ['fast', 'mid', 'slow']
+zero short
+a0 b0 c0 a1 b1 c1 a2 c2
+gather raised first
+return_exceptions ["ValueError('kept')", "'fine'"]
+task raised in task True ValueError('in task')
+cancel True
+cancelled True True ['cleanup', 'finally']
+cancel again False
+gather cancelled [True, True]
+timed out
+in time quick
+True
+before set [] False
+after set ['x', 'y', 'z']
+['a in', 'a out', 'b in', 'b out', 'c in', 'c out']
+locked False
+[0, 1, 2, 3, 4] peak 2
+group one two
+except* ['group failure'] True
+[0, 1, 2, 3]
+total 3
+Task True False
+from call_soon
+from call_later
+named
+result of main
+ValueError a coroutine was expected
+RuntimeError asyncio.run() cannot be called from a running event loop

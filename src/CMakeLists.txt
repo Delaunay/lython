@@ -146,6 +146,8 @@ SET(ADD_SOURCE
     rvm/exception_group.cpp
     rvm/sys.cpp
     rvm/compiler.cpp
+    rvm/uvloop.cpp
+    rvm/asyncio.cpp
 
     # vm/garbage_collector.cpp
     utilities/allocator.cpp
@@ -187,6 +189,7 @@ ADD_DEFINITIONS(-DWITH_CLANG_CODEGEN=0)
 
 # ADD_DEFINITIONS(-DWIN32=${WIN32})
 ADD_DEFINITIONS(-DWITH_LOG=${WITH_LOG})
+ADD_DEFINITIONS(-DWITH_LIBUV=${WITH_LIBUV})
 ADD_DEFINITIONS(-DWITH_COZ=${WITH_COZ})
 ADD_DEFINITIONS(-DFMT_USE_CONSTEXPR=0)
 
@@ -200,6 +203,9 @@ TARGET_LINK_LIBRARIES(liblogging ${LIBRARIES})
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
 TARGET_LINK_LIBRARIES(liblython ${LIBRARIES} ${LLVM_LIRARIES})
+IF(WITH_LIBUV)
+    TARGET_LINK_LIBRARIES(liblython ly_libuv)
+ENDIF()
 ADD_DEPENDENCIES(liblython ZLIB::ZLIB)
 
 ADD_LIBRARY(stblyb stdlib/siphash.cpp)

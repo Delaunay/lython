@@ -66,6 +66,10 @@ void gen_close(VM& vm, Generator* gen);
 bool is_awaitable_kind(Iterator* it);
 bool awaitable_send(VM& vm, Iterator* it, TValue sent, TValue thrown, std::vector<TValue> const* raw, TValue& out);
 
+// asyncio (asyncio.cpp): the module, on the libuv event loop of the VM (uvloop.cpp)
+TValue module_asyncio(VM& vm, TValue, CallArgs const& args);
+TValue module_uv(VM& vm, TValue, CallArgs const& args);
+void   destroy_uv(struct UVState* state);
 
 }  // namespace rvm
 }  // namespace lython

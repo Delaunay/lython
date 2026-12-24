@@ -120,6 +120,7 @@ FIND_PACKAGE(argparse)
 FIND_PACKAGE(mimalloc)
 FIND_PACKAGE(fmt REQUIRED)
 FIND_PACKAGE(Catch2 REQUIRED)
+INCLUDE(${CMAKE_SOURCE_DIR}/cmake/ConfigureLibuv.cmake)
 # FIND_PACKAGE(backtrace)
 
 

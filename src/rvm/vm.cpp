@@ -82,6 +82,8 @@ VM::VM() {
 
 VM::~VM() {
     ActiveVM active(this);
+    destroy_uv(uv);
+    uv = nullptr;
 
     for (Frame* frame: frames) {
         if (frame->generator == nullptr) {

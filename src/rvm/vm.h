@@ -505,6 +505,8 @@ struct VM {
     Names    names;
     Dict*    builtins = nullptr;
     Dict*    modules  = nullptr;  // sys.modules
+    // the libuv event loop of this VM (src/rvm/uvloop.cpp, null until _uv is imported)
+    struct UVState* uv = nullptr;
 
     // The sys module (sys.cpp), made with the VM (permanent, like the objects below)
     Module*  sys_module      = nullptr;
