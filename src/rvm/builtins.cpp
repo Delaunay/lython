@@ -1394,6 +1394,21 @@ static TValue ctor_property(VM& vm, TValue cls, CallArgs const& args) {
     return obj(p);
 }
 
+// types.MappingProxyType(mapping): a read only view of a dict
+static TValue ctor_mappingproxy(VM& vm, TValue cls, CallArgs const& args) {
+    Fn a(vm, args, "mappingproxy");
+    a.count(1, 1);
+    if (a[0].is<MappingProxy>()) {
+        return a[0];
+    }
+    if (!a[0].is<Dict>()) {
+        vm.raise(vm.b.TypeError, "mappingproxy() argument must be a mapping, not " + vm.type_name(a[0]));
+    }
+    MappingProxy* proxy = vm.alloc<MappingProxy>();
+    proxy->dict         = a[0].as<Dict>();
+    return obj(proxy);
+}
+
 static TValue ctor_staticmethod(VM& vm, TValue cls, CallArgs const& args) {
     Fn a(vm, args, "staticmethod");
     a.count(1, 1);
@@ -8612,6 +8627,7 @@ void VM::init_builtins() {
     b.dict_values = internal("dict_values");
     b.dict_items  = internal("dict_items");
     b.mappingproxy = internal("mappingproxy");
+    b.mappingproxy->ctor = ctor_mappingproxy;
     b.member_descriptor = internal("member_descriptor");
     def(b.member_descriptor, "__get__", member_descriptor_get);
     def(b.member_descriptor, "__set__", member_descriptor_set);

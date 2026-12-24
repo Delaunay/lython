@@ -151,6 +151,7 @@ SET(ADD_SOURCE
     rvm/asyncio.cpp
     rvm/frozen.cpp
     rvm/frozen_functools.cpp
+    rvm/frozen_dataclasses.cpp
     rvm/frozen_collections_abc.cpp
     rvm/frozen_collections.cpp
     rvm/frozen__collections_abc.cpp

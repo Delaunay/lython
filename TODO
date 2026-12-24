@@ -186,7 +186,11 @@ Register VM (src/rvm)
         (no exec: its signature is not (cls, x, y))
       - `collections.abc` / `_collections_abc`: CPython's module, without bytearray / memoryview
       - `heapq`, `bisect`, `keyword`: CPython's pure python modules
-      Missing stdlib modules: dataclasses, string, random, time, enum, re, json, os,
+      - `dataclasses`: no exec, the generated methods are closures over the fields (__init__ takes
+        *args / **kwargs, inspect.signature can not see the fields); ClassVar fields are only
+        recognized by their annotation (`ClassVar[...]` strings, typing.ClassVar), there is no
+        typing module
+      Missing stdlib modules: string, random, time, enum, re, json, os,
       typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes

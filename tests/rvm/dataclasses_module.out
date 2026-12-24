@@ -1,0 +1,44 @@
+Point(x=1, y=2) Point(x=3, y=0) Point(x=4, y=5) True True False
+1 2 0 ('x', 'y') None True
+['x', 'y'] [<class 'int'>, <class 'int'>] 0
+{'x': 1, 'y': 2} (1, 2) Point(x=1, y=10) True True False
+TypeError: Point.__init__() missing 1 required positional argument: 'x'
+TypeError: Point.__init__() takes from 2 to 3 positional arguments but 4 were given
+TypeError: Point.__init__() got multiple values for argument 'x'
+TypeError: Point.__init__() got an unexpected keyword argument 'z'
+matched 1 2
+Inventory(name='a', tags=['x'], secret='s', computed=-1) Inventory(name='a', tags=[], secret='other', computed=-1) True False True -1
+Inventory(name='z', tags=['t'], secret='s', computed=-1) {'name': 'n', 'tags': [{'x': 1, 'y': 2}], 'count': 0, 'secret': 's', 'computed': -1}
+ValueError: field computed is declared with init=False, it cannot be specified with replace()
+Derived(x=1, y=2, z=3, label='d') ['x', 'y', 'z', 'label'] ('x', 'y', 'z', 'label') True
+True False Version(major=1, minor=10) [Version(major=0, minor=0), Version(major=1, minor=2), Version(major=1, minor=10)] Version(major=1, minor=3)
+True x 1
+FrozenInstanceError: cannot assign to field 'major' True
+FrozenInstanceError: cannot delete field 'minor'
+TypeError: '<' not supported
+WithPost(a=1, b=2, total=30) 30 ['a', 'b', 'total'] 1
+KW(a=1, b=2, c=3) KW(a=1, b=0, c=5) ('a',)
+TypeError: KW.__init__() takes 2 positional arguments but 3 were given
+TypeError: KW.__init__() missing 1 required keyword-only argument: 'b'
+AllKW(x=0, y=1)
+False True
+True
+<3> True None
+Slotted(a=1, b='b') ('a', 'b') False
+AttributeError: no __dict__
+TypeError: non-default argument 'y' follows default argument
+ValueError: mutable default <class 'list'> for field x is not allowed: use default_factory
+TypeError: Cannot overwrite attribute __lt__ in class OwnOrder. Consider using functools.total_ordering
+ValueError: cannot specify both default and default_factory
+TypeError: must be called with a dataclass type or instance
+TypeError: asdict() should be called on dataclass instances
+{'start': {'x': 0, 'y': 0}, 'end': {'x': 1, 'y': 1}, 'meta': {'k': [{'x': 2, 'y': 0}]}}
+((0, 0), (1, 1), {'k': [(2, 0)]})
+{'k': [Point(x=2, y=0)]}
+C(x=1, z=3, y=5) 6 C ['x', 'z', 'y']
+Node(value=1, children=[Node(value=2, children=[]), Node(value=3, children=[Node(value=4, children=[])])])
+{'value': 1, 'children': [{'value': 2, 'children': []}, {'value': 3, 'children': [{'value': 4, 'children': []}]}]}
+Node(value=0, children=[...])
+True True False
+True False False
+{'unit': 'm'} 0
