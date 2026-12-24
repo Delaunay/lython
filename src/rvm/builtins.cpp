@@ -3422,17 +3422,28 @@ METHOD(str_rsplit) {
     return obj(vm.new_list(std::move(values)));
 }
 
+// the line boundaries of str.splitlines: \n, \r, \r\n, \v, \f, \x1c-\x1e, \x85, \u2028, \u2029
 METHOD(str_splitlines) {
     Params              p(vm, bound, args, "splitlines");
-    std::string const&  s = str_arg(vm, p.self, "splitlines")->data;
+    std::string const&  s        = str_arg(vm, p.self, "splitlines")->data;
+    bool                keepends = vm.truthy(p.arg(0, "keepends", TValue::boolean(false)));
     std::vector<TValue> lines;
+    PinVector           pin(vm, lines);
     std::size_t         start = 0;
     for (std::size_t i = 0; i < s.size(); i++) {
-        if (s[i] == '\n' || s[i] == '\r') {
-            lines.push_back(vm.str(s.substr(start, i - start)));
-            if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') {
-                i++;
-            }
+        unsigned char c     = static_cast<unsigned char>(s[i]);
+        std::size_t   width = 0;
+        if (c == '\n' || c == '\r' || c == '\v' || c == '\f' || (c >= 0x1c && c <= 0x1e)) {
+            width = (c == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ? 2 : 1;
+        } else if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x85) {
+            width = 2;
+        } else if (c == 0xE2 && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 2]) == 0xA8 || static_cast<unsigned char>(s[i + 2]) == 0xA9)) {
+            width = 3;
+        }
+        if (width > 0) {
+            lines.push_back(vm.str(s.substr(start, i - start + (keepends ? width : 0))));
+            i += width - 1;
             start = i + 1;
         }
     }
@@ -3492,29 +3503,6 @@ METHOD(str_replace) {
     return vm.str(out);
 }
 
-static TValue affix_impl(VM& vm, TValue bound, CallArgs const& args, bool prefix, const char* name) {
-    Params             p(vm, bound, args, name);
-    std::string const& s = str_arg(vm, p.self, name)->data;
-    auto               check = [&](TValue v) {
-        std::string const& a = str_arg(vm, v, name)->data;
-        if (a.size() > s.size()) {
-            return false;
-        }
-        return prefix ? s.compare(0, a.size(), a) == 0 : s.compare(s.size() - a.size(), a.size(), a) == 0;
-    };
-    if (p[0].is<Tuple>()) {
-        for (TValue const& v: p[0].as<Tuple>()->items) {
-            if (check(v)) {
-                return TValue::boolean(true);
-            }
-        }
-        return TValue::boolean(false);
-    }
-    return TValue::boolean(check(p[0]));
-}
-
-METHOD(str_startswith) { return affix_impl(vm, bound, args, true, "startswith"); }
-METHOD(str_endswith) { return affix_impl(vm, bound, args, false, "endswith"); }
 
 // byte offset -> code point index
 static int64_t char_index(String* s, std::size_t byte) {
@@ -3570,6 +3558,38 @@ static bool str_range(VM& vm, Params const& p, String* s, int first, std::size_t
     hi = std::max(lo, byte_offset(s, end));
     return true;
 }
+
+// s.startswith(prefix, start, end) / s.endswith(suffix, start, end), prefix may be a tuple
+static TValue affix_impl(VM& vm, TValue bound, CallArgs const& args, bool prefix, const char* name) {
+    Params      p(vm, bound, args, name);
+    String*     self = str_arg(vm, p.self, name);
+    std::size_t lo = 0, hi = 0;
+    bool        in_range = str_range(vm, p, self, 1, lo, hi);
+    std::string_view s(self->data.data() + lo, in_range ? hi - lo : 0);
+    auto        check = [&](TValue v) {
+        if (!v.is<String>()) {
+            vm.raise(vm.b.TypeError, std::string(name) + " first arg must be str or a tuple of str, not " +
+                                         vm.type_name(v));
+        }
+        std::string const& a = v.as<String>()->data;
+        if (!in_range || a.size() > s.size()) {
+            return false;
+        }
+        return prefix ? s.compare(0, a.size(), a) == 0 : s.compare(s.size() - a.size(), a.size(), a) == 0;
+    };
+    if (p[0].is<Tuple>()) {
+        for (TValue const& v: p[0].as<Tuple>()->items) {
+            if (check(vm.plain(v))) {
+                return TValue::boolean(true);
+            }
+        }
+        return TValue::boolean(false);
+    }
+    return TValue::boolean(check(vm.plain(p[0])));
+}
+
+METHOD(str_startswith) { return affix_impl(vm, bound, args, true, "startswith"); }
+METHOD(str_endswith) { return affix_impl(vm, bound, args, false, "endswith"); }
 
 static int64_t str_search(VM& vm, TValue bound, CallArgs const& args, const char* name, bool reverse) {
     Params             p(vm, bound, args, name);
@@ -8795,6 +8815,7 @@ void VM::init_builtins() {
     def("__native_module_asyncio", module_asyncio);
     def("__native_module__uv", module_uv);
     def("__native_module__random", module_random_native);
+    def("__native_module__time", module_time_native);
     def("__native_module_importlib", module_importlib);
     def("__native_module_sys", module_sys);
     def("__native_module_builtins", module_builtins);
@@ -8808,7 +8829,7 @@ void VM::init_builtins() {
     def(b.str, "join", str_join);
     def(b.str, "split", str_split, "sep maxsplit");
     def(b.str, "rsplit", str_rsplit, "sep maxsplit");
-    def(b.str, "splitlines", str_splitlines);
+    def(b.str, "splitlines", str_splitlines, "keepends");
     def(b.str, "strip", str_strip);
     def(b.str, "lstrip", str_lstrip);
     def(b.str, "rstrip", str_rstrip);

@@ -192,7 +192,12 @@ Register VM (src/rvm)
         typing module
       - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,
         the same sequences as python for the same seeds), no bytearray seeds
-      Missing stdlib modules: string, random, time, enum, re, json, os,
+      - `string`: CPython's module without re: Template only knows its default placeholders
+        ($$, $identifier, ${identifier} with the class delimiter; a custom pattern, idpattern or
+        flags is ignored)
+      - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
+        C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
+      Missing stdlib modules: enum, re, json, os,
       typing, ... There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes

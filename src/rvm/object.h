@@ -77,6 +77,8 @@ void   destroy_uv(struct UVState* state);
 
 // _random (random.cpp): the Mersenne Twister of the random module
 TValue module_random_native(VM& vm, TValue, CallArgs const& args);
+// _time (time.cpp): the clocks and calendar functions of the time module
+TValue module_time_native(VM& vm, TValue, CallArgs const& args);
 
 }  // namespace rvm
 }  // namespace lython

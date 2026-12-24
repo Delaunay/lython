@@ -19,3 +19,6 @@ for bad in [lambda: str.maketrans("ab", "c"), lambda: str.maketrans({"ab": 1}), 
         bad()
     except (ValueError, TypeError) as e:
         print(type(e).__name__, e)
+print("abcabc".startswith("bc", 1), "abcabc".startswith("bc", 2), "abc".startswith("", 3), "abc".startswith("", 4))
+print("abcabc".endswith("ab", 0, 5), "abcabc".endswith(("x", "ca"), 0, 4), "héllo".startswith("llo", 2), "abc".endswith("c", -1))
+print("a\nb\r\nc\rd\x0be\x1cf g".splitlines(), "x\ny\n".splitlines(keepends=True), "".splitlines(), "\n".splitlines(True))

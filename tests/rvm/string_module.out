@@ -1,0 +1,16 @@
+abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ
+0123456789 0123456789abcdefABCDEF 01234567 ' \t\n\r\x0b\x0c'
+!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~ 100
+Hello Big World A-B-C
+tim likes kung pao, tims cost $10 a likes c, as cost $10
+tim likes $what, tims cost $10 ['who', 'what'] True $who likes $what, ${who}s cost $$10
+KeyError: 'what'
+cost $ 10
+ and $ False
+ValueError: Invalid placeholder in string: line 1, col 6
+job is %done, jobx
+a 'b'      n 1 3
+    3.14|{}
+[('a', '0', '', None), ('b', 'x', '>3', 'r'), ('c{', None, None, None), ('d}', None, None, None)]
+Y and X and <MISSING>
+IndexError: tuple index out of range

@@ -16,3 +16,6 @@ ValueError string keys in translate table must be of length 1
 TypeError character mapping must return integer, None or str
 ValueError substring not found
 ValueError empty separator
+True False True False
+True True True True
+['a', 'b', 'c', 'd', 'e', 'f', 'g'] ['x\n', 'y\n'] [] ['\n']

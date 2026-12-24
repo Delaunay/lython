@@ -150,8 +150,11 @@ SET(ADD_SOURCE
     rvm/uvloop.cpp
     rvm/asyncio.cpp
     rvm/random.cpp
+    rvm/time.cpp
     rvm/frozen.cpp
     rvm/frozen_functools.cpp
+    rvm/frozen_time.cpp
+    rvm/frozen_string.cpp
     rvm/frozen_random.cpp
     rvm/frozen_dataclasses.cpp
     rvm/frozen_collections_abc.cpp
