@@ -1,0 +1,58 @@
+list_iterator True True True True True 3
+tuple_iterator True True True True True 3
+str_ascii_iterator True True True True True 3
+str_iterator True True True True True 5
+bytes_iterator True True True True True 3
+dict_keyiterator True True True True True 3
+dict_keyiterator True True True True True 3
+dict_valueiterator True True True True True 3
+dict_itemiterator True True True True True 3
+dict_reversekeyiterator True True True True True 3
+dict_reversekeyiterator True True True True True 3
+dict_reversevalueiterator True True True True True 3
+dict_reverseitemiterator True True True True True 3
+set_iterator True True True True True 3
+set_iterator True True True True True 3
+range_iterator True True True True True 3
+longrange_iterator True True True True True 3
+range_iterator True True True True True 3
+list_reverseiterator True True True True True 3
+reversed True True True True True 3
+reversed True True True True True 3
+iterator True True True True True NotImplemented
+iterator True True True True True 3
+callable_iterator True True True True True -
+zip True True True True True -
+map True True True True True -
+filter True True True True True -
+enumerate True True True True True -
+True False False
+True True
+True False
+True
+<class 'zip'> zip type
+<class 'map'> map type
+<class 'filter'> filter type
+<class 'enumerate'> enumerate type
+<class 'reversed'> reversed type
+True True True
+True True
+False False
+[(1, 'a'), (2, 'b')] [(5, 'a'), (6, 'b')]
+3 1 2 1
+3 0
+StopIteration ()
+4 é 3
+4 10 3 [7, 4, 1] 0
+3 100000000000000000000 2
+3 ('a', 1) 2
+3 c 2
+3 3 2
+3 0 2
+True
+0
+[1] 0
+[] 0
+TypeError cannot create 'list_iterator' instances
+TypeError cannot create 'dict_keyiterator' instances
+TypeError cannot create 'range_iterator' instances

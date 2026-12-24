@@ -272,7 +272,7 @@ Class* VM::class_of(TValue v) {
     case ObjType::Class: return b.type;
     case ObjType::Instance: return v.as<Instance>()->cls;
     case ObjType::Generator: return b.generator;
-    case ObjType::Iterator: return b.iterator;
+    case ObjType::Iterator: return iterator_class(v.as<Iterator>());
     case ObjType::Slice: return b.slice;
     case ObjType::Range: return b.range;
     case ObjType::DictView: {
@@ -295,6 +295,45 @@ Class* VM::class_of(TValue v) {
 }
 
 std::string VM::type_name(TValue v) { return class_of(v)->name; }
+
+// the classes of the builtin iterators are the ones of CPython
+Class* VM::iterator_class(Iterator* it) {
+    TValue src = it->source;
+    switch (it->iter_kind) {
+    case IterKind::Seq:
+        if (src.is<List>()) {
+            return b.list_iterator;
+        }
+        if (src.is<Tuple>()) {
+            return b.tuple_iterator;
+        }
+        if (src.is<String>()) {
+            return src.as<String>()->ascii ? b.str_ascii_iterator : b.str_iterator;
+        }
+        if (src.is<Bytes>()) {
+            return b.bytes_iterator;
+        }
+        return b.iterator;  // the sequence protocol of an instance (__getitem__)
+    case IterKind::Range: return b.range_iterator;
+    case IterKind::LongRange: return b.longrange_iterator;
+    case IterKind::Table:
+        if (src.is<Set>()) {
+            return b.set_iterator;
+        }
+        return it->step == 0 ? b.dict_keyiterator : it->step == 1 ? b.dict_valueiterator : b.dict_itemiterator;
+    case IterKind::TableReversed:
+        return it->step == 0   ? b.dict_reversekeyiterator
+               : it->step == 1 ? b.dict_reversevalueiterator
+                               : b.dict_reverseitemiterator;
+    case IterKind::Enumerate: return b.enumerate;
+    case IterKind::Zip: return b.zip;
+    case IterKind::Map: return b.map;
+    case IterKind::Filter: return b.filter;
+    case IterKind::Reversed: return src.is<List>() ? b.list_reverseiterator : b.reversed;
+    case IterKind::Callable: return b.callable_iterator;
+    }
+    return b.iterator;
+}
 
 bool VM::issubclass(Class* cls, Class* base) {
     if (cls == base) {
@@ -1024,7 +1063,7 @@ std::string VM::repr(TValue v) {
         std::string name = g->qualname.is<String>() ? g->qualname.as<String>()->data : "?";
         return "<generator object " + name + " at " + address(v.o) + ">";
     }
-    case ObjType::Iterator: return "<iterator object at " + address(v.o) + ">";
+    case ObjType::Iterator: return "<" + type_name(v) + " object at " + address(v.o) + ">";
     case ObjType::Slice: {
         Slice* s = v.as<Slice>();
         return "slice(" + repr(s->start) + ", " + repr(s->stop) + ", " + repr(s->step) + ")";
@@ -3653,10 +3692,15 @@ bool VM::next(TValue itv, TValue& out) {
         Iterator* it = itv.as<Iterator>();
         switch (it->iter_kind) {
         case IterKind::Seq: {
+            // exhausted (step 0): it stays exhausted when the sequence grows, like CPython
             TValue src = it->source;
+            if (it->step == 0) {
+                return false;
+            }
             if (src.is<List>()) {
                 auto& items = src.as<List>()->items;
                 if (it->index >= int64_t(items.size())) {
+                    it->step = 0;
                     return false;
                 }
                 out = items[std::size_t(it->index++)];
@@ -3665,6 +3709,7 @@ bool VM::next(TValue itv, TValue& out) {
             if (src.is<Tuple>()) {
                 auto& items = src.as<Tuple>()->items;
                 if (it->index >= int64_t(items.size())) {
+                    it->step = 0;
                     return false;
                 }
                 out = items[std::size_t(it->index++)];
@@ -3673,6 +3718,7 @@ bool VM::next(TValue itv, TValue& out) {
             if (src.is<Bytes>()) {
                 std::string const& data = src.as<Bytes>()->data;
                 if (it->index >= int64_t(data.size())) {
+                    it->step = 0;
                     return false;
                 }
                 out = TValue::integer((unsigned char)(data[std::size_t(it->index++)]));
@@ -3682,6 +3728,7 @@ bool VM::next(TValue itv, TValue& out) {
                 // index is a byte offset
                 std::string const& s = src.as<String>()->data;
                 if (it->index >= int64_t(s.size())) {
+                    it->step = 0;
                     return false;
                 }
                 std::size_t n = std::min<std::size_t>(utf8_char_size(s[std::size_t(it->index)]),
@@ -3696,6 +3743,7 @@ bool VM::next(TValue itv, TValue& out) {
                     return true;
                 } catch (ScriptError& err) {
                     if (isinstance(err.exception, b.IndexError) || isinstance(err.exception, b.StopIteration)) {
+                        it->step = 0;
                         return false;
                     }
                     throw;

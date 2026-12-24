@@ -4554,6 +4554,90 @@ METHOD(iter_self) {
     return p.self;
 }
 
+// the number of items left in a builtin iterator (operator.length_hint)
+METHOD(iterator_length_hint) {
+    Params p(vm, bound, args, "__length_hint__");
+    p.count(0, 0);
+    if (!p.self.is<Iterator>()) {
+        vm.raise(vm.b.TypeError, "descriptor '__length_hint__' requires an iterator");
+    }
+    Iterator* it  = p.self.as<Iterator>();
+    TValue    src = it->source;
+    auto      int_ = [](int64_t n) { return TValue::integer(std::max<int64_t>(n, 0)); };
+    switch (it->iter_kind) {
+    case IterKind::Seq:
+        if (it->step == 0) {
+            return int_(0);
+        }
+        if (src.is<List>()) {
+            return int_(int64_t(src.as<List>()->items.size()) - it->index);
+        }
+        if (src.is<Tuple>()) {
+            return int_(int64_t(src.as<Tuple>()->items.size()) - it->index);
+        }
+        if (src.is<Bytes>()) {
+            return int_(int64_t(src.as<Bytes>()->data.size()) - it->index);
+        }
+        if (src.is<String>()) {
+            // index is a byte offset
+            std::string const& text = src.as<String>()->data;
+            int64_t            n    = 0;
+            for (std::size_t i = std::size_t(it->index); i < text.size(); n++) {
+                i += std::size_t(utf8_char_size(text[i]));
+            }
+            return int_(n);
+        }
+        // the sequence protocol: NotImplemented without __len__
+        {
+            TValue method;
+            if (!vm.special(src, vm.names.__len__, method)) {
+                return vm.not_implemented;
+            }
+            return int_(vm.len(src) - it->index);
+        }
+    case IterKind::Range:
+        if (it->step > 0) {
+            return int_(it->index < it->stop ? (it->stop - it->index + it->step - 1) / it->step : 0);
+        }
+        return int_(it->index > it->stop ? (it->index - it->stop - it->step - 1) / (-it->step) : 0);
+    case IterKind::LongRange: return it->subs[2];
+    case IterKind::Table:
+    case IterKind::TableReversed: {
+        HashTable& table = src.is<Dict>() ? src.as<Dict>()->table
+                         : src.is<Class>() ? src.as<Class>()->dict
+                                           : src.as<Set>()->table;
+        if (it->stop != int64_t(table.size())) {
+            return int_(0);  // changed size
+        }
+        int64_t n = 0;
+        if (it->iter_kind == IterKind::Table) {
+            for (std::size_t i = std::size_t(it->index); i < table.entries.size(); i++) {
+                n += table.entries[i].alive ? 1 : 0;
+            }
+        } else {
+            for (int64_t i = std::min(it->index, int64_t(table.entries.size()) - 1); i >= 0; i--) {
+                n += table.entries[std::size_t(i)].alive ? 1 : 0;
+            }
+        }
+        return int_(n);
+    }
+    case IterKind::Reversed: {
+        if (it->index < 0) {
+            return int_(0);
+        }
+        int64_t size = vm.len(src);
+        return int_(size < it->index + 1 ? 0 : it->index + 1);
+    }
+    default: break;
+    }
+    vm.raise(vm.b.AttributeError, "'" + vm.type_name(p.self) + "' object has no attribute '__length_hint__'");
+}
+
+// the classes of the builtin iterators can not be called: list_iterator()
+static TValue ctor_no_instances(VM& vm, TValue cls, CallArgs const&) {
+    vm.raise(vm.b.TypeError, "cannot create '" + cls.as<Class>()->name + "' instances");
+}
+
 // property
 static TValue property_with(VM& vm, TValue bound, CallArgs const& args, int which, const char* name) {
     Params    p(vm, bound, args, name);
@@ -5914,6 +5998,11 @@ void VM::init_builtins() {
     b.complex      = type("complex", ctor_complex);
     b.bytes        = type("bytes", ctor_bytes);
     b.frozenset    = type("frozenset", ctor_frozenset);
+    b.enumerate    = type("enumerate", fn_enumerate);
+    b.zip          = type("zip", fn_zip);
+    b.map          = type("map", fn_map);
+    b.filter       = type("filter", fn_filter);
+    b.reversed     = type("reversed", fn_reversed);
 
     // the keyword arguments of the constructors (none by default)
     b.type->ctor_keywords     = "*";  // type(name, bases, ns, **kwargs) for __init_subclass__
@@ -5923,6 +6012,7 @@ void VM::init_builtins() {
     b.property->ctor_keywords = "fget fset fdel";
     b.complex->ctor_keywords  = "real imag";
     b.bytes->ctor_keywords    = "source encoding";
+    b.enumerate->ctor_keywords = "start";
 
     auto internal = [&](const char* name) {
         Class* cls      = new_class(name, {});
@@ -5935,6 +6025,27 @@ void VM::init_builtins() {
     b.method    = internal("method");
     b.generator = internal("generator");
     b.iterator  = internal("iterator");
+    // the builtin iterators (zip, map, filter, enumerate, reversed are in the builtins)
+    for (auto [field, name]: std::initializer_list<std::pair<Class**, const char*>>{
+             {&b.list_iterator, "list_iterator"},
+             {&b.tuple_iterator, "tuple_iterator"},
+             {&b.str_iterator, "str_iterator"},
+             {&b.str_ascii_iterator, "str_ascii_iterator"},
+             {&b.bytes_iterator, "bytes_iterator"},
+             {&b.dict_keyiterator, "dict_keyiterator"},
+             {&b.dict_valueiterator, "dict_valueiterator"},
+             {&b.dict_itemiterator, "dict_itemiterator"},
+             {&b.dict_reversekeyiterator, "dict_reversekeyiterator"},
+             {&b.dict_reversevalueiterator, "dict_reversevalueiterator"},
+             {&b.dict_reverseitemiterator, "dict_reverseitemiterator"},
+             {&b.set_iterator, "set_iterator"},
+             {&b.range_iterator, "range_iterator"},
+             {&b.longrange_iterator, "longrange_iterator"},
+             {&b.list_reverseiterator, "list_reverseiterator"},
+             {&b.callable_iterator, "callable_iterator"},
+         }) {
+        *field = internal(name);
+    }
     b.module    = internal("module");
     b.code      = internal("code");
     b.cell      = internal("cell");
@@ -6024,12 +6135,7 @@ void VM::init_builtins() {
     def("sum", fn_sum, "start");
     def("any", fn_any);
     def("all", fn_all);
-    def("enumerate", fn_enumerate, "start");
-    def("zip", fn_zip);
-    def("map", fn_map);
-    def("filter", fn_filter);
     def("sorted", fn_sorted, "sort: key reverse");
-    def("reversed", fn_reversed);
     def("round", fn_round, "ndigits");
     def("divmod", fn_divmod);
     def("pow", fn_pow);
@@ -6326,8 +6432,24 @@ void VM::init_builtins() {
     def(b.generator, "throw", generator_throw);
     def(b.generator, "__next__", generator_next);
     def(b.generator, "__iter__", iter_self);
-    def(b.iterator, "__next__", generator_next);
-    def(b.iterator, "__iter__", iter_self);
+    // the builtin iterators: __length_hint__ when the count is known (not zip, map, filter,
+    // enumerate, iter(f, sentinel))
+    for (Class* cls: {b.iterator, b.list_iterator, b.tuple_iterator, b.str_iterator, b.str_ascii_iterator,
+                      b.bytes_iterator, b.dict_keyiterator, b.dict_valueiterator, b.dict_itemiterator,
+                      b.dict_reversekeyiterator, b.dict_reversevalueiterator, b.dict_reverseitemiterator,
+                      b.set_iterator, b.range_iterator, b.longrange_iterator, b.list_reverseiterator,
+                      b.callable_iterator, b.reversed, b.enumerate, b.zip, b.map, b.filter}) {
+        def(cls, "__iter__", iter_self);
+        def(cls, "__next__", generator_next);
+        if (cls->ctor == nullptr) {
+            cls->ctor = ctor_no_instances;
+        }
+        bool hint = cls != b.callable_iterator && cls != b.enumerate && cls != b.zip && cls != b.map &&
+                    cls != b.filter;
+        if (hint) {
+            def(cls, "__length_hint__", iterator_length_hint);
+        }
+    }
 
     def(b.property, "getter", property_getter);
     def(b.property, "setter", property_setter);

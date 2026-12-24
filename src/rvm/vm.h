@@ -118,6 +118,27 @@ struct Names {
     X(method)               \
     X(generator)            \
     X(iterator)             \
+    X(list_iterator)        \
+    X(tuple_iterator)       \
+    X(str_iterator)         \
+    X(str_ascii_iterator)   \
+    X(bytes_iterator)       \
+    X(dict_keyiterator)     \
+    X(dict_valueiterator)   \
+    X(dict_itemiterator)    \
+    X(dict_reversekeyiterator)   \
+    X(dict_reversevalueiterator) \
+    X(dict_reverseitemiterator)  \
+    X(set_iterator)         \
+    X(range_iterator)       \
+    X(longrange_iterator)   \
+    X(list_reverseiterator) \
+    X(callable_iterator)    \
+    X(reversed)             \
+    X(enumerate)            \
+    X(zip)                  \
+    X(map)                  \
+    X(filter)               \
     X(range)                \
     X(dict_keys)            \
     X(dict_values)          \
@@ -289,6 +310,7 @@ struct VM {
     std::string to_str(TValue v);
     std::string format(TValue v, std::string const& spec);
     std::string type_name(TValue v);
+    Class*      iterator_class(Iterator* it);  // list_iterator, dict_keyiterator, zip, ...
 
     std::size_t hash(TValue v);
     std::size_t user_hash(TValue method);  // calls a python __hash__, checks its result

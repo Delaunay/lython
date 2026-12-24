@@ -24,10 +24,9 @@ def touch(make):
     churn()
     cls = type(value)
     text = repr(value)
-    if " at 0x" in text or text.startswith("<built-in method") or cls.__name__ in ("mappingproxy", "list_iterator"):
-        text = ""  # addresses, iterator names and namespace orders differ
-    name = cls.__name__ if "iterator" not in cls.__name__ else ""
-    print(name, cls is type(make()), text)
+    if " at 0x" in text or text.startswith("<built-in method") or cls.__name__ == "mappingproxy":
+        text = ""  # addresses and namespace orders differ
+    print(cls.__name__, cls is type(make()), text)
 
 
 d = {"a": 1, "b": 2}
@@ -61,6 +60,26 @@ values = [
     lambda: [].append,
     lambda: gen(),
     lambda: iter([1]),
+    lambda: iter((1,)),
+    lambda: iter("a"),
+    lambda: iter("\xe9"),
+    lambda: iter(b"a"),
+    lambda: iter(d),
+    lambda: iter(d.values()),
+    lambda: iter(d.items()),
+    lambda: reversed(d),
+    lambda: reversed(d.values()),
+    lambda: reversed(d.items()),
+    lambda: iter({1}),
+    lambda: iter(range(3)),
+    lambda: iter(range(10**20)),
+    lambda: reversed([1]),
+    lambda: reversed((1,)),
+    lambda: iter(int, 1),
+    lambda: zip(),
+    lambda: map(abs, []),
+    lambda: filter(None, []),
+    lambda: enumerate([]),
     lambda: property(lambda self: 1),
     lambda: staticmethod(len),
     lambda: classmethod(len),

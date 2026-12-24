@@ -115,8 +115,10 @@ Register VM (src/rvm)
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
-* [ ] Builtin iterators all have the type `iterator` (python: list_iterator, dict_keyiterator,
-      dict_reversekeyiterator, ...)
+* [ ] A user subclass of zip / map / filter / enumerate / reversed (`class Z(enumerate)`) makes
+      the plain builtin iterator (type(Z([])) is enumerate); the iterator classes
+      (list_iterator, ...) can be subclassed (python: not an acceptable base type) and have no
+      `__reduce__` / `__setstate__`
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] The builtin methods print as `<built-in function __init__>` (python: `<slot wrapper '__init__'
       of 'object' objects>`, `<method 'upper' of 'str' objects>`)

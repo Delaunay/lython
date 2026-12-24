@@ -26,7 +26,27 @@ function True
 builtin_function_or_method True <built-in function len>
 builtin_function_or_method True 
 generator True 
- True 
+list_iterator True 
+tuple_iterator True 
+str_ascii_iterator True 
+str_iterator True 
+bytes_iterator True 
+dict_keyiterator True 
+dict_valueiterator True 
+dict_itemiterator True 
+dict_reversekeyiterator True 
+dict_reversevalueiterator True 
+dict_reverseitemiterator True 
+set_iterator True 
+range_iterator True 
+longrange_iterator True 
+list_reverseiterator True 
+reversed True 
+callable_iterator True 
+zip True 
+map True 
+filter True 
+enumerate True 
 property True 
 staticmethod True <staticmethod(<built-in function len>)>
 classmethod True <classmethod(<built-in function len>)>
