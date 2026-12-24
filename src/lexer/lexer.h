@@ -246,6 +246,7 @@ class Lexer: public AbstractLexer {
     int32 indent() { return _reader.indent(); }
     void  consume() { return _reader.consume(); }
     char  peek() { return _reader.peek(); }
+    bool  eof() { return _reader.eof(); }  // peek() is char(EOF) for a 0xFF byte too
     bool  empty_line() { return _reader.empty_line(); }
 
     // state
@@ -269,10 +270,9 @@ class Lexer: public AbstractLexer {
                lower == "br" || lower == "fr" || lower == "rf";
     }
 
-    // what characters are allowed in identifiers
+    // what characters are allowed in identifiers (`c` is the next character)
     bool is_identifier(char c) {
-        // EOF is -1: not a utf8 byte
-        return ::std::isalnum((unsigned char)c) || c == '_' || (c != EOF && (unsigned char)c >= 0x80);
+        return ::std::isalnum((unsigned char)c) || c == '_' || (!eof() && (unsigned char)c >= 0x80);
     }
 };
 

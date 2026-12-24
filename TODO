@@ -3,8 +3,8 @@ Lexer / Parser
 --------------
 * [ ] An invalid token at the start of a statement (`€ = 1`, `'a\xZZ' + 1`) puts the `^` at the
       end of the line instead of under the token
-* [ ] A 0xFF byte in the source is read as the end of file (`x = 1\xff\nprint(x)` runs
-      `x = 1` only); python rejects the invalid utf-8
+* [ ] Invalid utf-8 inside string literals and comments is accepted (`x = "a\x80"` prints
+      the raw byte, `# \xff` is ignored); python rejects the whole file
 
 
 Sema

@@ -146,7 +146,7 @@ void Lexer::set_mode(int mode) {
 
 Token const& Lexer::format_tokenizer() {
     char c = peek();
-    if (c == EOF) {
+    if (eof()) {
         return make_token(tok_eof);
     }
     nextc();
@@ -249,7 +249,7 @@ Token const& Lexer::next_token() {
         return make_token(tok_newline);
     }
 
-    if (c == EOF)
+    if (eof())
         return make_token(tok_eof);
 
     // Indentation
@@ -339,7 +339,7 @@ Token const& Lexer::next_token() {
     }
 
     // trailing white space: let the newline / eof logic handle it
-    if (c == '\n' || c == EOF) {
+    if (c == '\n' || eof()) {
         return next_token();
     }
 
@@ -348,7 +348,7 @@ Token const& Lexer::next_token() {
     // like python, any non ASCII character (utf8 bytes >= 0x80) can start an identifier,
     // identifiers with non ASCII characters are then checked (XID_Start XID_Continue*)
     // and NFKC normalized: `é = 1`, `ﬁ` is `fi`, `€ = 1` is an invalid character
-    if (std::isalpha((unsigned char)c) || c == '_' || (c != EOF && (unsigned char)c >= 0x80)) {
+    if (std::isalpha((unsigned char)c) || c == '_' || (!eof() && (unsigned char)c >= 0x80)) {
         String identifier;
         bool   ascii = (unsigned char)c < 0x80;
 
@@ -541,7 +541,7 @@ Token const& Lexer::next_token() {
         bool triple = tok == tok_docstring;
         while (true) {
             // f"{\n x}": newlines are allowed inside the replacement fields
-            if (c == EOF || (c == '\n' && !triple && fields == 0)) {
+            if (eof() || (c == '\n' && !triple && fields == 0)) {
                 return literal(tok_incorrect,
                                triple ? "unterminated triple-quoted string literal"
                                       : "unterminated string literal",
@@ -551,7 +551,7 @@ Token const& Lexer::next_token() {
             if (c == '\\') {
                 body.push_back(c);
                 c = nextc();
-                if (c == EOF) {
+                if (eof()) {
                     continue;
                 }
                 body.push_back(c);
@@ -583,7 +583,7 @@ Token const& Lexer::next_token() {
                 char inner = c;
                 body.push_back(c);
                 c = nextc();
-                while (c != inner && c != EOF && c != '\n') {
+                while (c != inner && !eof() && c != '\n') {
                     if (c == '\\') {
                         body.push_back(c);
                         c = nextc();
@@ -660,7 +660,7 @@ Token const& Lexer::next_token() {
         c = nextc();
 
         // eat all characters until the newline
-        while (c != '\n' && c != EOF) {
+        while (c != '\n' && !eof()) {
             comment.push_back(c);
             c = nextc();
         };

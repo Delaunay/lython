@@ -37,7 +37,7 @@ namespace lython {
 
 
 
-        char getc() override {
+        int getc() override {
             if (buffer.size() > 0)
              return char(std::getc(stdin)); 
         }

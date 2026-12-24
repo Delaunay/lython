@@ -55,10 +55,10 @@ String FileBuffer::getline(int start_line, int end_line) {
     result.reserve(128);
     fseek(_file, start_line, SEEK_SET);
 
-    char c = fgetc(_file);
+    int c = fgetc(_file);
 
-    while (c != '\n') {
-        result.push_back(c);
+    while (c != '\n' && c != EOF) {
+        result.push_back(char(c));
         c = fgetc(_file);
     }
 
@@ -71,11 +71,14 @@ StringBuffer::~StringBuffer() {}
 
 ConsoleBuffer::~ConsoleBuffer() {}
 
-char ConsoleBuffer::getc() {
+int ConsoleBuffer::getc() {
     if (i < buffer.size()) {
         int o = i;
         i += 1;
-        return buffer[o];
+        return (unsigned char)(buffer[o]);
+    }
+    if (_eof) {
+        return EOF;
     }
     on_next_line();
     fetch_next_line();
@@ -87,14 +90,22 @@ void ConsoleBuffer::fetch_next_line() {
     i = 0;
     buffer.reserve(128);
 
-    int  k = 0;
-    char c;
-    do {
+    int c;
+    while (true) {
         c = std::getchar();
-        buffer.push_back(c);
-        k += 1;
-    } while (c != '\n' && c != EOF);
-    buffer.push_back('\n');
+        if (c == EOF) {
+            _eof = true;
+            break;
+        }
+        buffer.push_back(char(c));
+        if (c == '\n') {
+            break;
+        }
+    }
+    if (c == EOF) {
+        // end the last line
+        buffer.push_back('\n');
+    }
 
     if (filter(buffer)) {
         buffer.clear();

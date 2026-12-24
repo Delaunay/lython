@@ -317,6 +317,11 @@ TEST_CASE("Parser_Error_SourceLine") {
     INFO(out);
     REQUIRE(out.find("SyntaxError: invalid character '\xe2\x82\xac' (U+20AC)") != String::npos);
 
+    // 0xFF is not the end of the file
+    out = diagnostics("x = 1\xff\nprint(x)\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid utf-8 byte 0xFF") != String::npos);
+
     out = diagnostics("x = [1,\n     2 3]\n");
     INFO(out);
     REQUIRE(out.find("|     2 3]") != String::npos);

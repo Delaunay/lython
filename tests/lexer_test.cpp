@@ -1,6 +1,9 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <filesystem>
+#include <fstream>
+
 // Kiwi
 #include "lexer/lexer.h"
 #include "utilities/strings.h"
@@ -120,9 +123,46 @@ TEST_CASE("Lexer_Unicode_Identifiers") {
     // no break space
     REQUIRE(error_of("x\xc2\xa0= 1", 0) == "invalid non-printable character U+00A0");
     REQUIRE(error_of("x = \x80", 2) == "invalid utf-8 byte 0x80");
+    // 0xFF is char(EOF): it is not the end of the file
+    REQUIRE(error_of("x = 1\xff\nprint(x)", 3) == "invalid utf-8 byte 0xFF");
+    REQUIRE(error_of("x\xff = 1", 0) == "invalid utf-8 byte 0xFF");
 
     // the invalid identifier is printed back as written
     REQUIRE(strip(lex_it("x = a\xe2\x82\xac")) == "x = a\xe2\x82\xac");
+}
+
+// A 0xFF byte is not the end of the input (it reads as char(EOF))
+TEST_CASE("Lexer_FF_Byte_Is_Not_EOF") {
+    String code = "x = 1\xff\nprint(x)\n";
+
+    auto check = [](AbstractBuffer& reader) {
+        Lexer        lex(reader);
+        Array<Token> toks = lex.extract_token();
+
+        bool incorrect = false;
+        bool print     = false;
+        for (Token const& tok: toks) {
+            incorrect = incorrect || (tok.type() == tok_incorrect &&
+                                      tok.identifier() == "invalid utf-8 byte 0xFF");
+            print     = print || (tok.type() == tok_identifier && tok.identifier() == "print");
+        }
+        REQUIRE(incorrect);
+        REQUIRE(print);
+    };
+
+    StringBuffer string_reader(code);
+    check(string_reader);
+
+    std::filesystem::path path = std::filesystem::temp_directory_path() / "lython_ff_byte.py";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << code;
+    }
+    {
+        FileBuffer file_reader(String(path.string().c_str()));
+        check(file_reader);
+    }
+    std::filesystem::remove(path);
 }
 
 /*

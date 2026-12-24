@@ -20,7 +20,8 @@
 namespace lython {
 class AbstractBuffer {
     public:
-    virtual char          getc()      = 0;
+    // the next byte (0-255) or EOF; returning `char` would read a 0xFF byte as EOF
+    virtual int           getc()      = 0;
     virtual const String& file_name() = 0;
 
     AbstractBuffer() {}
@@ -36,7 +37,7 @@ class AbstractBuffer {
             return;
 
         for (String& capture: _captures) {
-            capture.push_back(_next_char);
+            capture.push_back(char(_next_char));
         }
 
         _col += 1;
@@ -53,7 +54,7 @@ class AbstractBuffer {
             return;
         }
 
-        _current_line.push_back(_next_char);
+        _current_line.push_back(char(_next_char));
 
         if (_next_char == ' ') {
             if (_empty_line)
@@ -96,7 +97,10 @@ class AbstractBuffer {
         return false;
     }
 
-    char  peek() { return _next_char; }
+    // the next character, char(EOF) at the end of the input: use eof() to tell the end
+    // from a 0xFF byte
+    char  peek() { return char(_next_char); }
+    bool  eof() const { return _next_char == EOF; }
     int32 line() { return _line; }
     int32 col() { return _col; }
     int32 indent() { return _indent; }
@@ -117,7 +121,7 @@ class AbstractBuffer {
     Array<String> _captures;
     Array<String> _lines;         // the lines read so far, for error messages
     String        _current_line;  // the line being read
-    char  _next_char{' '};
+    int   _next_char{' '};
     int32 _line = 1;
     int32 _col  = 0;
     int32 _indent{0};
@@ -138,10 +142,10 @@ class FileBuffer: public AbstractBuffer {
 
     ~FileBuffer() override;
 
-    char getc() override {
+    int getc() override {
         COZ_BEGIN("T::FileBuffer::getc");
 
-        char c = char(::getc(_file));
+        int c = ::getc(_file);
 
         COZ_PROGRESS_NAMED("FileBuffer::getc");
         COZ_END("T::FileBuffer::getc");
@@ -171,12 +175,12 @@ class StringBuffer: public AbstractBuffer {
         init();
     }
 
-    char getc() override {
+    int getc() override {
         if (_pos >= _code.size())
             return EOF;
 
         _pos += 1;
-        return _code[_pos - 1];
+        return (unsigned char)(_code[_pos - 1]);
     }
 
     ~StringBuffer() override;
@@ -202,10 +206,10 @@ class StringBuffer: public AbstractBuffer {
         result.reserve(128);
         _pos = start_line;
 
-        char c = getc();
+        int c = getc();
 
-        while (c != '\n') {
-            result.push_back(c);
+        while (c != '\n' && c != EOF) {
+            result.push_back(char(c));
             c = getc();
         }
 
@@ -216,11 +220,9 @@ class StringBuffer: public AbstractBuffer {
 
     // helper for testing
     void read_all() {
-        char c;
-        do {
-            c = peek();
+        while (!eof()) {
             consume();
-        } while (c);
+        }
     }
 
     void load_code(const std::string& code) {
@@ -237,7 +239,7 @@ class ConsoleBuffer: public AbstractBuffer {
             init();
     }
 
-    char getc() override;
+    int getc() override;
 
     const String& file_name() override { return _file_name; }
 
@@ -256,6 +258,7 @@ class ConsoleBuffer: public AbstractBuffer {
     int read_size = 0;
 
     int          i = 0;
+    bool         _eof = false;  // stdin is closed
     String       buffer;
     const String _file_name;
 };
