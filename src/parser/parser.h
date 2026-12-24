@@ -11,6 +11,7 @@
 
 #include <iostream>
 #include <numeric>
+#include <unordered_map>
 
 namespace lython {
 
@@ -237,6 +238,16 @@ class Parser {
 
     void end_code_loc(CommonAttributes* target, Token tok);
 
+    // end at the last token consumed (python's end_col_offset)
+    void end_code_loc(CommonAttributes* target);
+
+    // the start / end of an expression including its parentheses: `(a + b) * c` starts at `(`
+    void start_from(CommonAttributes* target, CommonAttributes const* node);
+    void end_from(CommonAttributes* target, CommonAttributes const* node);
+
+    // `(expr)` the parentheses around a node (the node keeps its own location)
+    void set_parenthesized(CommonAttributes const* node, Token const& open);
+
     bool                       is_valid_value();
     Value get_value(Node* parent);
 
@@ -360,6 +371,12 @@ class Parser {
     private:
     Array<StmtNode*>      _pending_comments;
     int                   _block_indent = -1;  // column of the indent read by expect_block
+    Token                 _last_token;         // last token consumed (not a newline / indent)
+
+    struct Extent {
+        int lineno, col_offset, end_lineno, end_col_offset;
+    };
+    std::unordered_map<CommonAttributes const*, Extent> _parens;
     // indent tokens of unexpected indents, their desindent tokens do not close the block
     int                   _unexpected_indents = 0;
     bool                  with_extension = true;

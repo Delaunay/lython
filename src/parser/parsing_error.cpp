@@ -142,6 +142,23 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
 
     codeline() << current_line;
 
+    // the indentation errors are about the line, python's `^`:
+    //  - none for an unexpected indent and a TabError
+    //  - after the line for an unindent that does not match an outer block
+    //  - under the first character of the statement otherwise (expected an indented block)
+    if (error.error_kind == "IndentationError" || error.error_kind == "TabError") {
+        String const& message = error.message;
+        if (error.error_kind == "TabError" || message.rfind("unexpected indent", 0) == 0) {
+            return;
+        }
+        if (message.rfind("unindent does not match", 0) == 0) {
+            underline(Token(tok_eof, tok.line(), int32(current_line.size())));
+            return;
+        }
+        underline(Token(int8('^'), tok.line(), tok.begin_col() + 1));
+        return;
+    }
+
     // Underline error if possible
     underline(error.received_token);
 }

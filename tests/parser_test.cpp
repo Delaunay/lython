@@ -403,13 +403,15 @@ TEST_CASE("Parser_Error_SourceLine") {
     INFO(out);
     REQUIRE(out.find("IndentationError: unexpected indent") != String::npos);
     REQUIRE(out.find("|  y = 1\n") != String::npos);
-    REQUIRE(out.find("|  ^\n") != String::npos);
+    // python3.12 prints no `^` for an unexpected indent
+    REQUIRE(out.find("^") == String::npos);
 
     // the block keeps going after the unexpected indent: one error, `return` is in the function
     out = diagnostics("def f():\n    x = 1\n            y = 2\n    return 1\nz = 1 +\n");
     INFO(out);
     REQUIRE(out.find("Parsing error messages (2)") != String::npos);
-    REQUIRE(out.find("|            ^\n") != String::npos);
+    REQUIRE(out.find("|            y = 2\n") != String::npos);
+    REQUIRE(out.find("|            ^") == String::npos);
     REQUIRE(out.find("|z = 1 +\n") != String::npos);
 
     // a dedent must go back to the column of an outer block
@@ -418,7 +420,8 @@ TEST_CASE("Parser_Error_SourceLine") {
     REQUIRE(out.find("IndentationError: unindent does not match any outer indentation level") !=
             String::npos);
     REQUIRE(out.find("|  b = 2\n") != String::npos);
-    REQUIRE(out.find("|  ^\n") != String::npos);
+    // python3.12: the `^` is after the line
+    REQUIRE(out.find("|  b = 2\n    |       ^\n") != String::npos);
     // the line is skipped, parsing goes on
     REQUIRE(out.find("Parsing error messages (2)") != String::npos);
     REQUIRE(out.find("|c = 1 +\n") != String::npos);
@@ -436,7 +439,15 @@ TEST_CASE("Parser_Error_SourceLine") {
         REQUIRE(out.find("TabError: inconsistent use of tabs and spaces in indentation") !=
                 String::npos);
         REQUIRE(out.find("Parsing error messages (1)") != String::npos);
+        // python3.12 prints no `^` for a TabError
+        REQUIRE(out.find("^") == String::npos);
     }
+
+    // a missing block: one `^` under the first character of the statement (python3.12)
+    out = diagnostics("if x:\npass\n");
+    INFO(out);
+    REQUIRE(out.find("IndentationError: expected an indented block") != String::npos);
+    REQUIRE(out.find("|pass\n    |^\n") != String::npos);
 
     // a backslash not followed by a newline, the `^` after the backslash like python
     out = diagnostics("x = 1 \\ 2\ny = 1 +\n");
@@ -679,7 +690,6 @@ TEST_CASE("Parser_Keyword_Locations") {
         }
         return cast<Expr>(stmt)->value;
     };
-    // TODO: check the end_col_offset of the expressions ending the line (see TODO)
     auto at = [](ExprNode* e, int col, int end) {
         INFO(str(e));
         CHECK(e->col_offset == col);
@@ -708,14 +718,307 @@ TEST_CASE("Parser_Keyword_Locations") {
     stmt("match a:\n        case 1: pass", 4);
     at(value(stmt("return None", 4)), 11, 15);
     at(value(stmt("x = True", 4)), 8, 12);
-    at(value(stmt("x = not a", 4)), 8, -1);
-    at(value(stmt("x = lambda: a", 4)), 8, -1);
-    at(value(stmt("x = yield a", 4)), 8, -1);
-    at(value(stmt("x = (None, False)", 4)), 8, -1);
+    at(value(stmt("x = not a", 4)), 8, 13);
+    at(value(stmt("x = lambda: a", 4)), 8, 17);
+    at(value(stmt("x = yield a", 4)), 8, 15);
+    at(value(stmt("x = (None, False)", 4)), 8, 21);
     at(cast<TupleExpr>(value(stmt("x = (None, False)", 4)))->elts[1], 15, 20);
     stmt("None", 4);
     stmt("a", 4);
     stmt("yield a", 4);
+}
+
+// The locations of the expressions, statements and patterns are python's: the expected
+// "<kind> lineno:col_offset-end_lineno:end_col_offset" of every node of a snippet come from
+// python3.12 ast.parse (ast.walk on the expr / stmt / pattern nodes, Tuple named TupleExpr, ...).
+// Not compared: f-strings (JoinedStr, FormattedValue), the If of an `elif` (a test of its If
+// in lython) and the name of a type alias (an identifier in lython)
+struct PythonLocations {
+    String        code;
+    Array<String> nodes;
+};
+
+// clang-format off
+Array<PythonLocations> python_locations = {
+    {"x = a + b * c\n",
+     {"Assign 1:0-1:13", "BinOp 1:4-1:13", "BinOp 1:8-1:13", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:4-1:5", "Name 1:8-1:9"}},
+    {"a - b\n",
+     {"BinOp 1:0-1:5", "Expr 1:0-1:5", "Name 1:0-1:1", "Name 1:4-1:5"}},
+    {"x = (a + b) * c\n",
+     {"Assign 1:0-1:15", "BinOp 1:4-1:15", "BinOp 1:5-1:10", "Name 1:0-1:1", "Name 1:14-1:15", "Name 1:5-1:6", "Name 1:9-1:10"}},
+    {"x = a and b or not c\n",
+     {"Assign 1:0-1:20", "BoolOp 1:4-1:11", "BoolOp 1:4-1:20", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:19-1:20", "Name 1:4-1:5", "UnaryOp 1:15-1:20"}},
+    {"x = a < b <= c\n",
+     {"Assign 1:0-1:14", "Compare 1:4-1:14", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:4-1:5", "Name 1:8-1:9"}},
+    {"f(a, b=1, *c, **d)\n",
+     {"Call 1:0-1:18", "Constant 1:7-1:8", "Expr 1:0-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:2-1:3", "Starred 1:10-1:12"}},
+    {"x = f(a)(b)\n",
+     {"Assign 1:0-1:11", "Call 1:4-1:11", "Call 1:4-1:8", "Name 1:0-1:1", "Name 1:4-1:5", "Name 1:6-1:7", "Name 1:9-1:10"}},
+    {"x = a.b.c\n",
+     {"Assign 1:0-1:9", "Attribute 1:4-1:7", "Attribute 1:4-1:9", "Name 1:0-1:1", "Name 1:4-1:5"}},
+    {"x = a[1][2:3]\n",
+     {"Assign 1:0-1:13", "Constant 1:11-1:12", "Constant 1:6-1:7", "Constant 1:9-1:10", "Name 1:0-1:1", "Name 1:4-1:5", "Slice 1:9-1:12", "Subscript 1:4-1:13", "Subscript 1:4-1:8"}},
+    {"x = a[1, 2]\n",
+     {"Assign 1:0-1:11", "Constant 1:6-1:7", "Constant 1:9-1:10", "Name 1:0-1:1", "Name 1:4-1:5", "Subscript 1:4-1:11", "TupleExpr 1:6-1:10"}},
+    {"x = b if a else c\n",
+     {"Assign 1:0-1:17", "IfExp 1:4-1:17", "Name 1:0-1:1", "Name 1:16-1:17", "Name 1:4-1:5", "Name 1:9-1:10"}},
+    {"f = lambda a, b=1: a + b\n",
+     {"Assign 1:0-1:24", "BinOp 1:19-1:24", "Constant 1:16-1:17", "Lambda 1:4-1:24", "Name 1:0-1:1", "Name 1:19-1:20", "Name 1:23-1:24"}},
+    {"x = [i * 2 for i in y if i]\n",
+     {"Assign 1:0-1:27", "BinOp 1:5-1:10", "Constant 1:9-1:10", "ListComp 1:4-1:27", "Name 1:0-1:1", "Name 1:15-1:16", "Name 1:20-1:21", "Name 1:25-1:26", "Name 1:5-1:6"}},
+    {"x = {i: j for i, j in y}\n",
+     {"Assign 1:0-1:24", "DictComp 1:4-1:24", "Name 1:0-1:1", "Name 1:14-1:15", "Name 1:17-1:18", "Name 1:22-1:23", "Name 1:5-1:6", "Name 1:8-1:9", "TupleExpr 1:14-1:18"}},
+    {"x = {i for i in y}\n",
+     {"Assign 1:0-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:5-1:6", "SetComp 1:4-1:18"}},
+    {"x = (i for i in y)\n",
+     {"Assign 1:0-1:18", "GeneratorExp 1:4-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:5-1:6"}},
+    {"f(i for i in y)\n",
+     {"Call 1:0-1:15", "Expr 1:0-1:15", "GeneratorExp 1:1-1:15", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:2-1:3", "Name 1:8-1:9"}},
+    {"a, *b = c\n",
+     {"Assign 1:0-1:9", "Name 1:0-1:1", "Name 1:4-1:5", "Name 1:8-1:9", "Starred 1:3-1:5", "TupleExpr 1:0-1:5"}},
+    {"x = [*a, *b]\n",
+     {"Assign 1:0-1:12", "ListExpr 1:4-1:12", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:6-1:7", "Starred 1:5-1:7", "Starred 1:9-1:11"}},
+    {"x = -a ** 2\n",
+     {"Assign 1:0-1:11", "BinOp 1:5-1:11", "Constant 1:10-1:11", "Name 1:0-1:1", "Name 1:5-1:6", "UnaryOp 1:4-1:11"}},
+    {"x = (yield a)\n",
+     {"Assign 1:0-1:13", "Name 1:0-1:1", "Name 1:11-1:12", "Yield 1:5-1:12"}},
+    {"x = await a\n",
+     {"Assign 1:0-1:11", "Await 1:4-1:11", "Name 1:0-1:1", "Name 1:10-1:11"}},
+    {"x = [1, 2]\n",
+     {"Assign 1:0-1:10", "Constant 1:5-1:6", "Constant 1:8-1:9", "ListExpr 1:4-1:10", "Name 1:0-1:1"}},
+    {"x = (1, 2)\n",
+     {"Assign 1:0-1:10", "Constant 1:5-1:6", "Constant 1:8-1:9", "Name 1:0-1:1", "TupleExpr 1:4-1:10"}},
+    {"x = 1, 2\n",
+     {"Assign 1:0-1:8", "Constant 1:4-1:5", "Constant 1:7-1:8", "Name 1:0-1:1", "TupleExpr 1:4-1:8"}},
+    {"x = {1: 2}\n",
+     {"Assign 1:0-1:10", "Constant 1:5-1:6", "Constant 1:8-1:9", "DictExpr 1:4-1:10", "Name 1:0-1:1"}},
+    {"x = {1, 2}\n",
+     {"Assign 1:0-1:10", "Constant 1:5-1:6", "Constant 1:8-1:9", "Name 1:0-1:1", "SetExpr 1:4-1:10"}},
+    {"x[1] += f(a)\n",
+     {"AugAssign 1:0-1:12", "Call 1:8-1:12", "Constant 1:2-1:3", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:8-1:9", "Subscript 1:0-1:4"}},
+    {"x: int = 1\n",
+     {"AnnAssign 1:0-1:10", "Constant 1:9-1:10", "Name 1:0-1:1", "Name 1:3-1:6"}},
+    {"return a + b\n",
+     {"BinOp 1:7-1:12", "Name 1:11-1:12", "Name 1:7-1:8", "Return 1:0-1:12"}},
+    {"del a, b[1]\n",
+     {"Constant 1:9-1:10", "Delete 1:0-1:11", "Name 1:4-1:5", "Name 1:7-1:8", "Subscript 1:7-1:11"}},
+    {"assert a, b\n",
+     {"Assert 1:0-1:11", "Name 1:10-1:11", "Name 1:7-1:8"}},
+    {"raise E from c\n",
+     {"Name 1:13-1:14", "Name 1:6-1:7", "Raise 1:0-1:14"}},
+    {"import a.b as c\n",
+     {"Import 1:0-1:15"}},
+    {"from a import b\n",
+     {"ImportFrom 1:0-1:15"}},
+    {"global g\n",
+     {"Global 1:0-1:8"}},
+    {"if a:\n    b = 1\nelif c:\n    d\nelse:\n    e\n",
+     {"Assign 2:4-2:9", "Constant 2:8-2:9", "Expr 4:4-4:5", "Expr 6:4-6:5", "If 1:0-6:5", "Name 1:3-1:4", "Name 2:4-2:5", "Name 3:5-3:6", "Name 4:4-4:5", "Name 6:4-6:5"}},
+    {"while a:\n    b\nelse:\n    c\n",
+     {"Expr 2:4-2:5", "Expr 4:4-4:5", "Name 1:6-1:7", "Name 2:4-2:5", "Name 4:4-4:5", "While 1:0-4:5"}},
+    {"for i in a:\n    b\n",
+     {"Expr 2:4-2:5", "For 1:0-2:5", "Name 1:4-1:5", "Name 1:9-1:10", "Name 2:4-2:5"}},
+    {"with a as b, c:\n    d\n",
+     {"Expr 2:4-2:5", "Name 1:10-1:11", "Name 1:13-1:14", "Name 1:5-1:6", "Name 2:4-2:5", "With 1:0-2:5"}},
+    {"try:\n    a\nexcept E as e:\n    b\nfinally:\n    c\n",
+     {"Expr 2:4-2:5", "Expr 4:4-4:5", "Expr 6:4-6:5", "Name 2:4-2:5", "Name 3:7-3:8", "Name 4:4-4:5", "Name 6:4-6:5", "Try 1:0-6:5"}},
+    {"def f(a, b=1) -> int:\n    return a\n",
+     {"Constant 1:11-1:12", "FunctionDef 1:0-2:12", "Name 1:17-1:20", "Name 2:11-2:12", "Return 2:4-2:12"}},
+    {"@deco\ndef f():\n    pass\n",
+     {"FunctionDef 2:0-3:8", "Name 1:1-1:5", "Pass 3:4-3:8"}},
+    {"class C(B):\n    x = 1\n    def m(self):\n        return self.x\n",
+     {"Assign 2:4-2:9", "Attribute 4:15-4:21", "ClassDef 1:0-4:21", "Constant 2:8-2:9", "FunctionDef 3:4-4:21", "Name 1:8-1:9", "Name 2:4-2:5", "Name 4:15-4:19", "Return 4:8-4:21"}},
+    {"x = (n := 10)\n",
+     {"Assign 1:0-1:13", "Constant 1:10-1:12", "Name 1:0-1:1", "Name 1:5-1:6", "NamedExpr 1:5-1:12"}},
+    {"x = a.b(c).d[e]\n",
+     {"Assign 1:0-1:15", "Attribute 1:4-1:12", "Attribute 1:4-1:7", "Call 1:4-1:10", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:4-1:5", "Name 1:8-1:9", "Subscript 1:4-1:15"}},
+    {"x = (a +\n     b)\n",
+     {"Assign 1:0-2:7", "BinOp 1:5-2:6", "Name 1:0-1:1", "Name 1:5-1:6", "Name 2:5-2:6"}},
+    {"x = f(\n    a,\n    b,\n)\n",
+     {"Assign 1:0-4:1", "Call 1:4-4:1", "Name 1:0-1:1", "Name 1:4-1:5", "Name 2:4-2:5", "Name 3:4-3:5"}},
+    {"x = a if b else (c if d else e)\n",
+     {"Assign 1:0-1:31", "IfExp 1:17-1:30", "IfExp 1:4-1:31", "Name 1:0-1:1", "Name 1:17-1:18", "Name 1:22-1:23", "Name 1:29-1:30", "Name 1:4-1:5", "Name 1:9-1:10"}},
+    {"x = a[b:c:d]\n",
+     {"Assign 1:0-1:12", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:4-1:5", "Name 1:6-1:7", "Name 1:8-1:9", "Slice 1:6-1:11", "Subscript 1:4-1:12"}},
+    {"x = a[:]\n",
+     {"Assign 1:0-1:8", "Name 1:0-1:1", "Name 1:4-1:5", "Slice 1:6-1:7", "Subscript 1:4-1:8"}},
+    {"f(a)[0].b\n",
+     {"Attribute 1:0-1:9", "Call 1:0-1:4", "Constant 1:5-1:6", "Expr 1:0-1:9", "Name 1:0-1:1", "Name 1:2-1:3", "Subscript 1:0-1:7"}},
+    {"x = 'a' 'b'\n",
+     {"Assign 1:0-1:11", "Constant 1:4-1:11", "Name 1:0-1:1"}},
+    {"x = not a\n",
+     {"Assign 1:0-1:9", "Name 1:0-1:1", "Name 1:8-1:9", "UnaryOp 1:4-1:9"}},
+    {"x = a is not b\n",
+     {"Assign 1:0-1:14", "Compare 1:4-1:14", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:4-1:5"}},
+    {"x = a not in b\n",
+     {"Assign 1:0-1:14", "Compare 1:4-1:14", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:4-1:5"}},
+    {"pass\n",
+     {"Pass 1:0-1:4"}},
+    {"break\n",
+     {"Break 1:0-1:5"}},
+    {"type X = int\n",
+     {"Name 1:9-1:12", "TypeAlias 1:0-1:12"}},
+    {"match a:\n    case 1:\n        pass\n",
+     {"Constant 2:9-2:10", "Match 1:0-3:12", "MatchValue 2:9-2:10", "Name 1:6-1:7", "Pass 3:8-3:12"}},
+    {"x = (a).b\n",
+     {"Assign 1:0-1:9", "Attribute 1:4-1:9", "Name 1:0-1:1", "Name 1:5-1:6"}},
+    {"x = (f)(a)\n",
+     {"Assign 1:0-1:10", "Call 1:4-1:10", "Name 1:0-1:1", "Name 1:5-1:6", "Name 1:8-1:9"}},
+    {"x = (a)[1]\n",
+     {"Assign 1:0-1:10", "Constant 1:8-1:9", "Name 1:0-1:1", "Name 1:5-1:6", "Subscript 1:4-1:10"}},
+    {"x = ((a + b)) * c\n",
+     {"Assign 1:0-1:17", "BinOp 1:4-1:17", "BinOp 1:6-1:11", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:16-1:17", "Name 1:6-1:7"}},
+    {"x = -(a + b)\n",
+     {"Assign 1:0-1:12", "BinOp 1:6-1:11", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:6-1:7", "UnaryOp 1:4-1:12"}},
+    {"x = not (a)\n",
+     {"Assign 1:0-1:11", "Name 1:0-1:1", "Name 1:9-1:10", "UnaryOp 1:4-1:11"}},
+    {"x = a < (b)\n",
+     {"Assign 1:0-1:11", "Compare 1:4-1:11", "Name 1:0-1:1", "Name 1:4-1:5", "Name 1:9-1:10"}},
+    {"x = a[(1), 2]\n",
+     {"Assign 1:0-1:13", "Constant 1:11-1:12", "Constant 1:7-1:8", "Name 1:0-1:1", "Name 1:4-1:5", "Subscript 1:4-1:13", "TupleExpr 1:6-1:12"}},
+    {"x = *a, b\n",
+     {"Assign 1:0-1:9", "Name 1:0-1:1", "Name 1:5-1:6", "Name 1:8-1:9", "Starred 1:4-1:6", "TupleExpr 1:4-1:9"}},
+    {"def f():\n    return a, b\n",
+     {"FunctionDef 1:0-2:15", "Name 2:11-2:12", "Name 2:14-2:15", "Return 2:4-2:15", "TupleExpr 2:11-2:15"}},
+    {"for a, b in c:\n    pass\nelse:\n    d\n",
+     {"Expr 4:4-4:5", "For 1:0-4:5", "Name 1:12-1:13", "Name 1:4-1:5", "Name 1:7-1:8", "Name 4:4-4:5", "Pass 2:4-2:8", "TupleExpr 1:4-1:8"}},
+    {"for (a, b) in c:\n    pass\n",
+     {"For 1:0-2:8", "Name 1:14-1:15", "Name 1:5-1:6", "Name 1:8-1:9", "Pass 2:4-2:8", "TupleExpr 1:4-1:10"}},
+    {"with (a) as b:\n    pass\n",
+     {"Name 1:12-1:13", "Name 1:6-1:7", "Pass 2:4-2:8", "With 1:0-2:8"}},
+    {"async def f():\n    await g()\n    async for i in a:\n        pass\n    async with a as b:\n        pass\n",
+     {"Await 2:4-2:13", "Call 2:10-2:13", "Expr 2:4-2:13", "For 3:4-4:12", "FunctionDef 1:0-6:12", "Name 2:10-2:11", "Name 3:14-3:15", "Name 3:19-3:20", "Name 5:15-5:16", "Name 5:20-5:21", "Pass 4:8-4:12", "Pass 6:8-6:12", "With 5:4-6:12"}},
+    {"def g():\n    yield\n    yield from a\n    x = yield\n",
+     {"Assign 4:4-4:13", "Expr 2:4-2:9", "Expr 3:4-3:16", "FunctionDef 1:0-4:13", "Name 3:15-3:16", "Name 4:4-4:5", "Yield 2:4-2:9", "Yield 4:8-4:13", "YieldFrom 3:4-3:16"}},
+    {"def f():\n    nonlocal a\n    global b\n",
+     {"FunctionDef 1:0-3:12", "Global 3:4-3:12", "Nonlocal 2:4-2:14"}},
+    {"x: int\n",
+     {"AnnAssign 1:0-1:6", "Name 1:0-1:1", "Name 1:3-1:6"}},
+    {"del (a)\n",
+     {"Delete 1:0-1:7", "Name 1:5-1:6"}},
+    {"assert (a)\n",
+     {"Assert 1:0-1:10", "Name 1:8-1:9"}},
+    {"raise\n",
+     {"Raise 1:0-1:5"}},
+    {"import a, b\n",
+     {"Import 1:0-1:11"}},
+    {"from . import (a, b)\n",
+     {"ImportFrom 1:0-1:20"}},
+    {"try:\n    a\nexcept E:\n    b\nelse:\n    c\n",
+     {"Expr 2:4-2:5", "Expr 4:4-4:5", "Expr 6:4-6:5", "Name 2:4-2:5", "Name 3:7-3:8", "Name 4:4-4:5", "Name 6:4-6:5", "Try 1:0-6:5"}},
+    {"@a.b(c)\n@d\nclass C(B, metaclass=M):\n    pass\n",
+     {"Attribute 1:1-1:4", "Call 1:1-1:7", "ClassDef 3:0-4:8", "Name 1:1-1:2", "Name 1:5-1:6", "Name 2:1-2:2", "Name 3:21-3:22", "Name 3:8-3:9", "Pass 4:4-4:8"}},
+    {"match a:\n    case 1:\n        pass\n    case [b, *c]:\n        d = 1\n",
+     {"Assign 5:8-5:13", "Constant 2:9-2:10", "Constant 5:12-5:13", "Match 1:0-5:13", "MatchAs 4:10-4:11", "MatchSequence 4:9-4:16", "MatchStar 4:13-4:15", "MatchValue 2:9-2:10", "Name 1:6-1:7", "Name 5:8-5:9", "Pass 3:8-3:12"}},
+    {"x = lambda: a if b else c\n",
+     {"Assign 1:0-1:25", "IfExp 1:12-1:25", "Lambda 1:4-1:25", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:17-1:18", "Name 1:24-1:25"}},
+    {"x = a[b:]\n",
+     {"Assign 1:0-1:9", "Name 1:0-1:1", "Name 1:4-1:5", "Name 1:6-1:7", "Slice 1:6-1:8", "Subscript 1:4-1:9"}},
+    {"x = a[::2]\n",
+     {"Assign 1:0-1:10", "Constant 1:8-1:9", "Name 1:0-1:1", "Name 1:4-1:5", "Slice 1:6-1:9", "Subscript 1:4-1:10"}},
+    {"def f():\n    def g():\n        pass\n    return g\n",
+     {"FunctionDef 1:0-4:12", "FunctionDef 2:4-3:12", "Name 4:11-4:12", "Pass 3:8-3:12", "Return 4:4-4:12"}},
+    {"x = 1  # comment\n",
+     {"Assign 1:0-1:5", "Constant 1:4-1:5", "Name 1:0-1:1"}},
+    {"a = 1; b = 2\n",
+     {"Assign 1:0-1:5", "Assign 1:7-1:12", "Constant 1:11-1:12", "Constant 1:4-1:5", "Name 1:0-1:1", "Name 1:7-1:8"}},
+    {"x = a + \\\n    b\n",
+     {"Assign 1:0-2:5", "BinOp 1:4-2:5", "Name 1:0-1:1", "Name 1:4-1:5", "Name 2:4-2:5"}},
+    {"x = ('a'\n     'b')\n",
+     {"Assign 1:0-2:9", "Constant 1:5-2:8", "Name 1:0-1:1"}},
+    {"x = ...\n",
+     {"Assign 1:0-1:7", "Constant 1:4-1:7", "Name 1:0-1:1"}},
+    {"f(lambda a: a, *b)\n",
+     {"Call 1:0-1:18", "Expr 1:0-1:18", "Lambda 1:2-1:13", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:16-1:17", "Starred 1:15-1:17"}},
+    {"x = [i for i in a for j in i if j if i]\n",
+     {"Assign 1:0-1:39", "ListComp 1:4-1:39", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:22-1:23", "Name 1:27-1:28", "Name 1:32-1:33", "Name 1:37-1:38", "Name 1:5-1:6"}},
+    {"x = {**a, 'b': 1}\n",
+     {"Assign 1:0-1:17", "Constant 1:10-1:13", "Constant 1:15-1:16", "DictExpr 1:4-1:17", "Name 1:0-1:1", "Name 1:7-1:8"}},
+    {"x = a.b(c)[d].e(f)\n",
+     {"Assign 1:0-1:18", "Attribute 1:4-1:15", "Attribute 1:4-1:7", "Call 1:4-1:10", "Call 1:4-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:4-1:5", "Name 1:8-1:9", "Subscript 1:4-1:13"}},
+    {"x = a or b and c\n",
+     {"Assign 1:0-1:16", "BoolOp 1:4-1:16", "BoolOp 1:9-1:16", "Name 1:0-1:1", "Name 1:15-1:16", "Name 1:4-1:5", "Name 1:9-1:10"}},
+    {"x = a if b else c if d else e\n",
+     {"Assign 1:0-1:29", "IfExp 1:16-1:29", "IfExp 1:4-1:29", "Name 1:0-1:1", "Name 1:16-1:17", "Name 1:21-1:22", "Name 1:28-1:29", "Name 1:4-1:5", "Name 1:9-1:10"}},
+    {"x = (a, b)[0]\n",
+     {"Assign 1:0-1:13", "Constant 1:11-1:12", "Name 1:0-1:1", "Name 1:5-1:6", "Name 1:8-1:9", "Subscript 1:4-1:13", "TupleExpr 1:4-1:10"}},
+    {"while a:\n    if b:\n        break\n    continue\n",
+     {"Break 3:8-3:13", "Continue 4:4-4:12", "If 2:4-3:13", "Name 1:6-1:7", "Name 2:7-2:8", "While 1:0-4:12"}},
+    {"x = f(a)(b)(c)\n",
+     {"Assign 1:0-1:14", "Call 1:4-1:11", "Call 1:4-1:14", "Call 1:4-1:8", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:4-1:5", "Name 1:6-1:7", "Name 1:9-1:10"}},
+    {"x = (\n    1,\n    2,\n)\n",
+     {"Assign 1:0-4:1", "Constant 2:4-2:5", "Constant 3:4-3:5", "Name 1:0-1:1", "TupleExpr 1:4-4:1"}},
+    {"x = a @ b // c % d\n",
+     {"Assign 1:0-1:18", "BinOp 1:4-1:14", "BinOp 1:4-1:18", "BinOp 1:4-1:9", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:17-1:18", "Name 1:4-1:5", "Name 1:8-1:9"}},
+    {"x = a | b ^ c & d << e >> f\n",
+     {"Assign 1:0-1:27", "BinOp 1:12-1:27", "BinOp 1:16-1:22", "BinOp 1:16-1:27", "BinOp 1:4-1:27", "BinOp 1:8-1:27", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:16-1:17", "Name 1:21-1:22", "Name 1:26-1:27", "Name 1:4-1:5", "Name 1:8-1:9"}},
+    {"x = a ** -b\n",
+     {"Assign 1:0-1:11", "BinOp 1:4-1:11", "Name 1:0-1:1", "Name 1:10-1:11", "Name 1:4-1:5", "UnaryOp 1:9-1:11"}},
+    {"x = ~a\n",
+     {"Assign 1:0-1:6", "Name 1:0-1:1", "Name 1:5-1:6", "UnaryOp 1:4-1:6"}},
+    {"if a:\n    pass\nelif b:\n    pass\n",
+     {"If 1:0-4:8", "Name 1:3-1:4", "Name 3:5-3:6", "Pass 2:4-2:8", "Pass 4:4-4:8"}},
+    {"x = [\n    i\n    for i in a\n]\n",
+     {"Assign 1:0-4:1", "ListComp 1:4-4:1", "Name 1:0-1:1", "Name 2:4-2:5", "Name 3:13-3:14", "Name 3:8-3:9"}},
+    {"x = f\"{a}\" + b\n",
+     {"Assign 1:0-1:14", "BinOp 1:4-1:14", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:7-1:8"}},
+    {"match a:\n    case [b, *c] | {1: d, **e} | P(x, y=z) as w if g:\n        pass\n    case (1 | 2) | None | -1 | a.b:\n        pass\n    case _:\n        pass\n",
+     {"Attribute 4:31-4:34", "Constant 2:20-2:21", "Constant 4:10-4:11", "Constant 4:14-4:15", "Constant 4:27-4:28", "Match 1:0-7:12", "MatchAs 2:10-2:11", "MatchAs 2:23-2:24", "MatchAs 2:35-2:36", "MatchAs 2:40-2:41", "MatchAs 2:9-2:47", "MatchAs 6:9-6:10", "MatchClass 2:33-2:42", "MatchMapping 2:19-2:30", "MatchOr 2:9-2:42", "MatchOr 4:10-4:15", "MatchOr 4:9-4:34", "MatchSequence 2:9-2:16", "MatchSingleton 4:19-4:23", "MatchStar 2:13-2:15", "MatchValue 4:10-4:11", "MatchValue 4:14-4:15", "MatchValue 4:26-4:28", "MatchValue 4:31-4:34", "Name 1:6-1:7", "Name 2:33-2:34", "Name 2:51-2:52", "Name 4:31-4:32", "Pass 3:8-3:12", "Pass 5:8-5:12", "Pass 7:8-7:12", "UnaryOp 4:26-4:28"}},
+    {"match a:\n    case b, *_:\n        pass\n    case [x, (y | z) as w]:\n        pass\n    case {\"k\": v, **rest}:\n        pass\n    case str() | bytes(b):\n        pass\n    case 1.5 | \"s\" | True:\n        pass\n",
+     {"Constant 10:15-10:18", "Constant 10:9-10:12", "Constant 6:10-6:13", "Match 1:0-11:12", "MatchAs 2:9-2:10", "MatchAs 4:10-4:11", "MatchAs 4:13-4:25", "MatchAs 4:14-4:15", "MatchAs 4:18-4:19", "MatchAs 6:15-6:16", "MatchAs 8:23-8:24", "MatchClass 8:17-8:25", "MatchClass 8:9-8:14", "MatchMapping 6:9-6:25", "MatchOr 10:9-10:25", "MatchOr 4:14-4:19", "MatchOr 8:9-8:25", "MatchSequence 2:9-2:14", "MatchSequence 4:9-4:26", "MatchSingleton 10:21-10:25", "MatchStar 2:12-2:14", "MatchValue 10:15-10:18", "MatchValue 10:9-10:12", "Name 1:6-1:7", "Name 8:17-8:22", "Name 8:9-8:12", "Pass 11:8-11:12", "Pass 3:8-3:12", "Pass 5:8-5:12", "Pass 7:8-7:12", "Pass 9:8-9:12"}},
+    {"if (a and\n        b):\n    pass\n",
+     {"BoolOp 1:4-2:9", "If 1:0-3:8", "Name 1:4-1:5", "Name 2:8-2:9", "Pass 3:4-3:8"}},
+    {"x = [\n    f(a)\n    for a in b\n    if a\n]\n",
+     {"Assign 1:0-5:1", "Call 2:4-2:8", "ListComp 1:4-5:1", "Name 1:0-1:1", "Name 2:4-2:5", "Name 2:6-2:7", "Name 3:13-3:14", "Name 3:8-3:9", "Name 4:7-4:8"}},
+};
+// clang-format on
+
+void collect_locations(GCObject* obj, Array<String>& out) {
+    static Array<String> kinds = {
+        "Assign", "AnnAssign", "AugAssign", "Assert", "Attribute", "Await", "BinOp", "BoolOp",
+        "Break", "Call", "ClassDef", "Compare", "Constant", "Continue", "Delete", "DictComp",
+        "DictExpr", "Expr", "For", "FunctionDef", "GeneratorExp", "Global", "If", "IfExp",
+        "Import", "ImportFrom", "Lambda", "ListComp", "ListExpr", "Match", "NamedExpr", "Name",
+        "Nonlocal", "Pass", "Raise", "Return", "SetComp", "SetExpr", "Slice", "Starred",
+        "Subscript", "Try", "TupleExpr", "TypeAlias", "UnaryOp", "While", "With", "Yield",
+        "YieldFrom", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping",
+        "MatchClass", "MatchStar", "MatchAs", "MatchOr"};
+
+    Node*             node  = dynamic_cast<Node*>(obj);
+    CommonAttributes* attrs = dynamic_cast<CommonAttributes*>(obj);
+    if (node != nullptr && attrs != nullptr) {
+        String kind = str(node->kind);
+        if (std::find(kinds.begin(), kinds.end(), kind) != kinds.end()) {
+            StringStream ss;
+            ss << kind << " " << attrs->lineno << ":" << attrs->col_offset << "-"
+               << (attrs->end_lineno.has_value() ? attrs->end_lineno.value() : -1) << ":"
+               << (attrs->end_col_offset.has_value() ? attrs->end_col_offset.value() : -1);
+            out.push_back(ss.str());
+        }
+    }
+    for (GCObject* child: obj->get_children()) {
+        collect_locations(child, out);
+    }
+}
+
+TEST_CASE("Parser_Python_Locations") {
+    for (PythonLocations const& expected: python_locations) {
+        StringBuffer reader(expected.code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        INFO(expected.code);
+        REQUIRE(!parser.has_errors());
+
+        Array<String> nodes;
+        collect_locations(&mod, nodes);
+        std::sort(nodes.begin(), nodes.end());
+
+        Array<String> wanted = expected.nodes;
+        std::sort(wanted.begin(), wanted.end());
+        CHECK(join("\n", nodes) == join("\n", wanted));
+    }
 }
 
 // from imports: several names, *, relative paths, parentheses
@@ -1011,7 +1314,7 @@ TEST_CASE("Parser_Subscript_Tuple") {
     check("a[:, ::2]\n", "a[:, ::2]", NodeKind::TupleExpr, 2);
     check("a[1:2:3, *b, 4]\n", "a[1:2:3, *b, 4]", NodeKind::TupleExpr, 3);
 
-    // the tuple spans its elements (python: col_offset 2, end_col_offset 4)
+    // the tuple spans its elements (python: col_offset 2, end_col_offset 6)
     {
         String       code = "d[1, 2]\n";
         StringBuffer reader(code);

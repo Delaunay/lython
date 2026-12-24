@@ -1,12 +1,12 @@
 
 Lexer / Parser
 --------------
-* [ ] AST locations differ from python's: a BinOp has none (so does an expression statement
-      made of one), the col_offset of a Call / Subscript is its `(` / `[` (python: the start of
-      the called / subscripted value), the col_offset of an IfExp is its `if` (python: the start
-      of its body), the end_col_offset of a statement or an expression ending a line is 0 (the
-      column of the newline token); an IndentationError underlines the whole token (python: `^`
-      under its first character)
+* [ ] AST locations: the ones compared with python's (Parser_Python_Locations) are the
+      expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
+      except handlers and match cases are not; an `elif` has no If node of its own (it is a test
+      of its If), the name of a type alias is not a Name
+* [ ] `except* E` is parsed as `except (*E)` (a Starred type, printed `except *E`, there is no
+      TryStar): the register VM rejects it (can't use starred expression here)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it

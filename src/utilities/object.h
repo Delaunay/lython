@@ -90,6 +90,8 @@ struct GCObject {
 
     int class_id;
 
+    Array<GCObject*> const& get_children() const { return children; }
+
     private:
     void dump_recursive(std::ostream& out, Array<GCObject*>& visited, int prev, int depth);
 

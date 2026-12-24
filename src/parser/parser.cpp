@@ -51,6 +51,40 @@ void Parser::end_code_loc(CommonAttributes* target, Token tok) {
     target->end_col_offset = tok.end_col();
     target->end_lineno = tok.line();
 }
+void Parser::end_code_loc(CommonAttributes* target) {
+    target->end_col_offset = _last_token.end_col();
+    target->end_lineno     = _last_token.line();
+}
+void Parser::start_from(CommonAttributes* target, CommonAttributes const* node) {
+    if (node == nullptr) {
+        return;
+    }
+    auto it = _parens.find(node);
+    if (it != _parens.end()) {
+        target->lineno     = it->second.lineno;
+        target->col_offset = it->second.col_offset;
+        return;
+    }
+    target->lineno     = node->lineno;
+    target->col_offset = node->col_offset;
+}
+void Parser::end_from(CommonAttributes* target, CommonAttributes const* node) {
+    if (node == nullptr) {
+        return;
+    }
+    auto it = _parens.find(node);
+    if (it != _parens.end()) {
+        target->end_lineno     = it->second.end_lineno;
+        target->end_col_offset = it->second.end_col_offset;
+        return;
+    }
+    target->end_lineno     = node->end_lineno;
+    target->end_col_offset = node->end_col_offset;
+}
+void Parser::set_parenthesized(CommonAttributes const* node, Token const& open) {
+    // called after the closing parenthesis was consumed: ((a)) keeps the outer ones
+    _parens[node] = Extent{open.line(), open.begin_col(), _last_token.line(), _last_token.end_col()};
+}
 
 #define PARSER_THROW(T, err) throw T(err.message)
 
@@ -212,6 +246,9 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
     while (in(tok.type(), tok_newline)) {
         tok = next_token();
     }
+
+    // the parentheses of the expressions of the previous statement (their nodes can be freed)
+    _parens.clear();
 
     if (in(token().type(), tok_desindent, tok_eof)){
         return nullptr;
@@ -541,7 +578,7 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
         last = parse_body(stmt, stmt->body, depth + 1);
     }
     stmt->docstring = extract_docstring(stmt->body);
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     async_mode.pop_back();
 
     TRACE_END();
@@ -578,7 +615,7 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
     }
     stmt->docstring = extract_docstring(stmt->body);
 
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     return stmt;
 }
 ExprNode* Parser::parse_star_expression(Node* parent, int depth) {
@@ -603,7 +640,7 @@ ExprNode* Parser::parse_target(Node* parent, int depth) {
         next_token();
         star->value = parse_target(star, depth + 1);
         star->ctx   = ExprContext::Store;
-        end_code_loc(star, token());
+        end_code_loc(star);
         return star;
     }
 
@@ -630,6 +667,7 @@ ExprNode* Parser::parse_target(Node* parent, int depth) {
 
         // (a) is just a group
         if (!is_list && !comma && elts.size() == 1) {
+            set_parenthesized(elts[0], start_tok);
             return elts[0];
         }
 
@@ -646,7 +684,7 @@ ExprNode* Parser::parse_target(Node* parent, int depth) {
             seq         = tuple;
         }
         start_code_loc(seq, start_tok);
-        end_code_loc(seq, token());
+        end_code_loc(seq);
         return seq;
     }
 
@@ -680,7 +718,7 @@ ExprNode* Parser::parse_star_targets(Node* parent, int depth) {
     start_code_loc(expr, start_tok);
     expr->elts = elts;
     expr->ctx  = ExprContext::Store;
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 
     // star_targets:
@@ -723,7 +761,8 @@ StmtNode* Parser::parse_for(Node* parent, int depth, bool is_async) {
         stmt->async = true;
     }
 
-    start_code_loc(stmt, token());
+    // async for / async with start at `async` (already consumed)
+    start_code_loc(stmt, is_async ? _last_token : token());
     next_token();
 
     // Store context i.e the variables are created there
@@ -760,7 +799,7 @@ StmtNode* Parser::parse_for(Node* parent, int depth, bool is_async) {
         }
     }
 
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -793,7 +832,7 @@ StmtNode* Parser::parse_while(Node* parent, int depth) {
         }
     }
 
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -856,7 +895,7 @@ StmtNode* Parser::parse_if_alt(Node* parent, int depth) {
         }
     }
 
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -898,7 +937,7 @@ StmtNode* Parser::parse_if(Node* parent, int depth) {
         stmt->orelse.push_back(elseif);
     }
 
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -973,6 +1012,7 @@ Pattern* Parser::parse_match_group_or_sequence(Node* parent, int depth) {
     // (<pattern>) is just a group
     if (token().type() == ')' && first->kind != NodeKind::MatchStar) {
         next_token();
+        set_parenthesized(first, start);
         return first;
     }
 
@@ -1006,7 +1046,7 @@ Pattern* Parser::parse_match_star(Node* parent, int depth) {
     }
     expect_token(tok_identifier, true, pat, LOC);
 
-    end_code_loc(pat, token());
+    end_code_loc(pat);
     return pat;
 }
 
@@ -1022,7 +1062,7 @@ Pattern* Parser::parse_match_class(Node* parent, ExprNode* cls, int depth) {
     TRACE_START();
 
     auto pat = parent->new_object<MatchClass>();
-    start_code_loc(pat, token());
+    start_from(pat, cls);
     pat->cls = cls;
 
     expect_token(tok_parens, true, pat, LOC);
@@ -1198,15 +1238,14 @@ Pattern* Parser::parse_match_or(Node* parent, Pattern* child, int depth) {
     auto pat = parent->new_object<MatchOr>();
     pat->patterns.push_back(child);
 
-    // TODO: this is the loc of '|' not the start of the expression
-    start_code_loc(pat, token());
+    start_from(pat, child);
 
     while (is_operator(token(), "|")) {
         next_token();
         pat->patterns.push_back(parse_pattern_1(pat, depth + 1));
     }
 
-    end_code_loc(pat, token());
+    end_code_loc(pat);
     return pat;
 }
 
@@ -1215,7 +1254,7 @@ Pattern* Parser::parse_match_as(Node* parent, Pattern* primary, int depth) {
     auto pat     = parent->new_object<MatchAs>();
     pat->pattern = primary;
 
-    start_code_loc(pat, token());
+    start_from(pat, primary);
     expect_token(tok_as, true, pat, LOC);
     pat->name = Identifier(get_identifier());
 
@@ -1277,6 +1316,8 @@ Pattern* Parser::parse_match_as_or_class(Node* parent, int depth) {
 
     auto pat   = parent->new_object<MatchValue>();
     pat->value = value;
+    start_from(pat, value);
+    end_from(pat, value);
     return pat;
 }
 
@@ -1317,7 +1358,7 @@ Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
         auto pat   = parent->new_object<MatchValue>();
         start_code_loc(pat, token());
         pat->value = parse_constant(pat, depth + 1);
-        end_code_loc(pat, token());
+        end_code_loc(pat);
         return pat;
     }
 
@@ -1334,7 +1375,7 @@ Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
             add_wip_expr(error, parent);
             PARSER_THROW(SyntaxError, error);
         }
-        end_code_loc(pat, token());
+        end_code_loc(pat);
         return pat;
     }
 
@@ -1348,6 +1389,7 @@ Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
 
         auto neg = pat->new_object<UnaryOp>();
         neg->op  = UnaryOperator::USub;
+        start_code_loc(neg, token());
         next_token();
 
         if (token().type() != tok_int && token().type() != tok_float) {
@@ -1358,7 +1400,8 @@ Pattern* Parser::parse_pattern_1(Node* parent, int depth) {
 
         neg->operand = parse_constant(neg, depth + 1);
         pat->value   = neg;
-        end_code_loc(pat, token());
+        end_code_loc(neg);
+        end_code_loc(pat);
         return pat;
     }
 
@@ -1411,7 +1454,7 @@ Pattern* Parser::parse_case_patterns(Node* parent, int depth) {
         seq->patterns.push_back(parse_maybe_star_pattern(seq, depth + 1));
     }
 
-    end_code_loc(seq, token());
+    end_code_loc(seq);
     return seq;
 }
 
@@ -1468,7 +1511,7 @@ StmtNode* Parser::parse_match(Node* parent, int depth) {
     auto last = parse_match_case(stmt, stmt->cases, depth);
 
     expect_tokens({tok_desindent, tok_eof}, true, stmt, LOC);
-    end_code_loc(stmt, last);
+    end_code_loc(stmt);
     TRACE_END();
     return stmt;
 }
@@ -1506,7 +1549,8 @@ StmtNode* Parser::parse_with(Node* parent, int depth, bool is_async) {
         stmt->async = true;
     }
 
-    start_code_loc(stmt, token());
+    // async for / async with start at `async` (already consumed)
+    start_code_loc(stmt, is_async ? _last_token : token());
     next_token();
 
     parse_withitem(stmt, stmt->items, depth + 1);
@@ -1518,7 +1562,7 @@ StmtNode* Parser::parse_with(Node* parent, int depth, bool is_async) {
         expect_block("'with' statement", stmt->lineno, stmt, LOC);
         last = parse_body(stmt, stmt->body, depth + 1);
     }
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
 
     return stmt;
 }
@@ -1538,9 +1582,9 @@ StmtNode* Parser::parse_raise(Node* parent, int depth) {
             stmt->cause = parse_expression(stmt, depth + 1);
         }
 
-        end_code_loc(stmt, token());
+        end_code_loc(stmt);
     } else {
-        end_code_loc(stmt, token());
+        end_code_loc(stmt);
 
         if (!in(token().type(), tok_comment, ';')) {
             next_token();
@@ -1631,7 +1675,7 @@ StmtNode* Parser::parse_try(Node* parent, int depth) {
         }
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -1651,7 +1695,7 @@ StmtNode* Parser::parse_assert(Node* parent, int depth) {
         stmt->msg = parse_expression(stmt, depth + 1);
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -1772,7 +1816,7 @@ StmtNode* Parser::parse_import(Node* parent, int depth) {
 
     parse_alias(stmt, stmt->names, depth + 1);
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     add_inline_comment(stmt, depth);
     expect_simple_statement_end(stmt, LOC);
     return stmt;
@@ -1808,7 +1852,7 @@ StmtNode* Parser::parse_import_from(Node* parent, int depth) {
         parse_alias(stmt, stmt->names, depth + 1);
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     add_inline_comment(stmt, depth);
     expect_simple_statement_end(stmt, LOC);
     return stmt;
@@ -1832,7 +1876,7 @@ StmtNode* Parser::parse_global(Node* parent, int depth) {
         }
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -1925,7 +1969,7 @@ StmtNode* Parser::parse_typealias(Node* parent, int depth) {
         add_wip_expr(error, stmt);
         PARSER_THROW(SyntaxError, error);
     }
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -1947,7 +1991,7 @@ StmtNode* Parser::parse_nonlocal(Node* parent, int depth) {
         }
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -1960,9 +2004,9 @@ StmtNode* Parser::parse_return(Node* parent, int depth) {
 
     if (!is_tok_simple_statement_ender()) {
         stmt->value = parse_expression(stmt, depth + 1, true);
-        end_code_loc(stmt, token());
+        end_code_loc(stmt);
     } else {
-        end_code_loc(stmt, token());
+        end_code_loc(stmt);
 
         if (!in(token().type(), tok_comment, ';')) {
             next_token();
@@ -1997,7 +2041,7 @@ StmtNode* Parser::parse_del(Node* parent, int depth) {
         }
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -2049,8 +2093,7 @@ void Parser::adopt_target(StmtNode* stmt, ExprNode* target) {
     if (target != nullptr) {
         target->move(stmt);
         if (target->lineno > 0) {
-            stmt->lineno     = target->lineno;
-            stmt->col_offset = target->col_offset;
+            start_from(stmt, target);
         }
     }
 }
@@ -2074,7 +2117,7 @@ StmtNode* Parser::parse_assign(Node* parent, ExprNode* expr, int depth) {
         stmt->value = parse_expression(stmt, depth + 1, true);
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -2093,7 +2136,7 @@ StmtNode* Parser::parse_augassign(Node* parent, ExprNode* expr, int depth) {
     next_token();
 
     stmt->value = parse_expression(stmt, depth + 1);
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -2113,7 +2156,7 @@ StmtNode* Parser::parse_annassign(Node* parent, ExprNode* expr, int depth) {
         stmt->value = parse_expression(stmt, depth + 1);
     }
 
-    end_code_loc(stmt, token());
+    end_code_loc(stmt);
     return stmt;
 }
 
@@ -2260,7 +2303,7 @@ ExprNode* Parser::parse_await(Node* parent, int depth) {
 
     // await binds tighter than the binary operators: await x + 1 => (await x) + 1
     expr->value = parse_operand(expr, depth + 1);
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2283,9 +2326,9 @@ ExprNode* Parser::parse_yield(Node* parent, int depth) {
     // a bare `yield` ends with its statement or its parentheses: `x = yield; f((yield))`
     if (!is_tok_simple_statement_ender() && !in(token().type(), ')', ']', '}')) {
         expr->value = parse_expression(expr, depth + 1, true);
-        end_code_loc(expr, token());
+        end_code_loc(expr);
     } else {
-        end_code_loc(expr, token());
+        end_code_loc(expr);
 
         if (!in(token().type(), tok_comment, ';', ')', ']', '}')) {
             next_token();
@@ -2308,7 +2351,7 @@ ExprNode* Parser::parse_yield_from(Node* parent, int depth) {
 
     expect_token(tok_from, true, expr, LOC);
     expr->value = parse_expression(expr, depth + 1);
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2414,7 +2457,7 @@ ExprNode* Parser::parse_lambda(Node* parent, int depth) {
 
     expr->args = parse_arguments(expr, ':', depth + 1);
     expr->body = parse_expression(expr, depth + 1);
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2422,9 +2465,11 @@ ExprNode* Parser::parse_starred(Node* parent, int depth) {
     TRACE_START();
 
     auto expr = parent->new_object<Starred>();
+    start_code_loc(expr, token());
     next_token();
 
     expr->value = parse_expression(expr, depth + 1);
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2493,6 +2538,8 @@ ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind
 
     if (child) {
         expr->elts.push_back(child);
+        // `a, b` starts at its first element (`(a, b)` is set by the caller)
+        parser->start_from(expr, child);
     }
     // {a, b, c}
     // [a, b, c]
@@ -2524,7 +2571,7 @@ ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind
         parser->expect_token(kind, true, expr, LOC);
     }
 
-    parser->end_code_loc(expr, parser->token());
+    parser->end_code_loc(expr);
     // TRACE_END2(parser->token());
     return expr;
 }
@@ -2558,7 +2605,7 @@ ExprNode* parse_dictliteral(
     }
 
     parser->expect_token(kind, true, expr, LOC);
-    parser->end_code_loc(expr, parser->token());
+    parser->end_code_loc(expr);
     return expr;
 }
 
@@ -2641,10 +2688,9 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
             auto p = parser->parse_expression_1(parent, child, 0, depth);
             parser->expect_token(')', true, parent, LOC);
 
-            if (p)
-                return p;
-
-            return child;
+            ExprNode* group = p ? p : child;
+            parser->set_parenthesized(group, start_tok);
+            return group;
         }
 
         kwerror((parser->parsinglog), "Unhandled list-comprehension case");
@@ -2661,7 +2707,7 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
     }
 
     // fix the things we could not do at the begining
-    parser->end_code_loc(expr, parser->token());
+    parser->end_code_loc(expr);
     parser->start_code_loc(expr, start_tok);
     child->move(expr);
     // ----------------------------------------------
@@ -2703,7 +2749,7 @@ ExprNode* Parser::parse_ifexp(Node* parent, ExprNode* primary, int depth) {
 
     // body if test else body
     IfExp* expr = parent->new_object<IfExp>();
-    start_code_loc(expr, token());
+    start_from(expr, primary);
     next_token();
 
     primary->move(expr);
@@ -2714,7 +2760,7 @@ ExprNode* Parser::parse_ifexp(Node* parent, ExprNode* primary, int depth) {
     expect_token(tok_else, true, expr, LOC);
     expr->orelse = parse_expression(expr, depth + 1);
 
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2725,13 +2771,12 @@ ExprNode* Parser::parse_named_expr(Node* parent, ExprNode* primary, int depth) {
     auto expr    = parent->new_object<NamedExpr>();
     expr->target = primary;
 
-    // FIXME: this is the location of ':=' not the start of the full expression
-    start_code_loc(expr, token());
+    start_from(expr, primary);
     next_token();
 
     expr->value = parse_expression(parent, depth + 1);
 
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2754,14 +2799,14 @@ ExprNode* Parser::parse_suffix_unary(Node* parent, ExprNode* primary, int depth)
 
 ExprNode* Parser::parse_prefix_unary(Node* parent, int depth) {
     TRACE_START();
+    if (token().operator_name() == "*") {
+        return parse_starred(parent, depth);
+    }
+
     auto expr = parent->new_object<UnaryOp>();
     start_code_loc(expr, token());
 
     auto conf = get_operator_config(token());
-
-    if (token().operator_name() == "*") {
-        return parse_starred(parent, depth);
-    }
 
     if (conf.unarykind == UnaryOperator::None) {
         ParsingError& error = parser_kwerror(            //
@@ -2787,7 +2832,7 @@ ExprNode* Parser::parse_prefix_unary(Node* parent, int depth) {
     expr->op      = conf.unarykind;
     expr->operand = parse_operators(expr, parse_operand(expr, depth + 1), unary_precedence + 1, depth + 1);
 
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -2822,8 +2867,10 @@ Token Parser::parse_call_args(Node*             expr,
         else if (is_star(token())) {
             auto star   = expr->new_object<Starred>();
             star->ctx   = ExprContext::Load;
+            start_code_loc(star, token());
             next_token();
             star->value = parse_expression(star, depth + 1);
+            end_code_loc(star);
             args.push_back(star);
         }
         else if (!keyword) {
@@ -2864,15 +2911,24 @@ ExprNode* Parser::parse_call(Node* parent, ExprNode* primary, int depth) {
     TRACE_START();
 
     auto expr = parent->new_object<Call>();
-    start_code_loc(expr, token());
     expr->func = primary;
+    start_from(expr, primary);
 
-    // FIXME: this is the location of '(' not the start of the full expression
-    start_code_loc(expr, token());
+    Token open = token();
     expect_token(tok_parens, true, expr, LOC);
 
-    auto last = parse_call_args(expr, expr->args, expr->keywords, depth + 1);
-    end_code_loc(expr, last);
+    parse_call_args(expr, expr->args, expr->keywords, depth + 1);
+    end_code_loc(expr);
+
+    // f(x for x in y): the generator spans the parentheses of the call (like python)
+    if (expr->args.size() == 1 && expr->keywords.empty()) {
+        if (GeneratorExp* gen = cast<GeneratorExp>(expr->args[0])) {
+            if (gen->lineno < 0) {
+                start_code_loc(gen, open);
+                end_code_loc(gen);
+            }
+        }
+    }
 
     TRACE_END();
     return expr;
@@ -2883,9 +2939,7 @@ ExprNode* Parser::parse_attribute(Node* parent, ExprNode* primary, int depth) {
 
     auto expr   = parent->new_object<Attribute>();
     expr->value = primary;
-
-    // FIXME: this is the location of '.' not the start of the full expression
-    start_code_loc(expr, token());
+    start_from(expr, primary);
     next_token();
 
     expr->attr = get_identifier();
@@ -2903,8 +2957,7 @@ ExprNode* Parser::parse_subscript(Node* parent, ExprNode* primary, int depth) {
     auto expr   = parent->new_object<Subscript>();
     expr->value = primary;
 
-    // FIXME: this is the location of '[' not the start of the full expression
-    start_code_loc(expr, token());
+    start_from(expr, primary);
     expect_token(tok_square, true, expr, LOC);
 
     // We do not allocate the TupleExpr unless required
@@ -2965,14 +3018,12 @@ ExprNode* Parser::parse_subscript(Node* parent, ExprNode* primary, int depth) {
             elt->move(tuple);
         }
         // the tuple spans its elements: a[1, 2] => `1, 2`
-        tuple->lineno         = elts[0]->lineno;
-        tuple->col_offset     = elts[0]->col_offset;
-        tuple->end_lineno     = elts[int(elts.size()) - 1]->end_lineno;
-        tuple->end_col_offset = elts[int(elts.size()) - 1]->end_col_offset;
-        expr->slice           = tuple;
+        start_from(tuple, elts[0]);
+        end_from(tuple, elts[int(elts.size()) - 1]);
+        expr->slice = tuple;
     }
 
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -3023,6 +3074,7 @@ ExprNode* Parser::parse_slice(Node* parent, ExprNode* primary, int depth) {
 
     if (primary != nullptr) {
         expr->lower = primary;
+        start_from(expr, primary);
     }
     expect_token(':', true, expr, LOC);
 
@@ -3045,7 +3097,7 @@ ExprNode* Parser::parse_slice(Node* parent, ExprNode* primary, int depth) {
             expr->step = parse_expression(expr, depth + 1);
         }
     }
-    end_code_loc(expr, token());
+    end_code_loc(expr);
     return expr;
 }
 
@@ -3350,6 +3402,7 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
             binop       = parent->new_object<BinOp>();
             binop->left = lhs;
             binop->op   = op_conf.binarykind;
+            start_from(binop, lhs);
 
             parent = binop;
         }
@@ -3366,6 +3419,7 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
                 comp       = parent->new_object<Compare>();
                 comp->left = lhs;
                 comp->ops.push_back(op_conf.cmpkind);
+                start_from(comp, lhs);
             }
 
             parent = comp;
@@ -3383,6 +3437,7 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
                 boolop->op      = op_conf.boolkind;
                 boolop->values  = {lhs};
                 boolop->opcount = 1;
+                start_from(boolop, lhs);
             }
 
             parent = boolop;
@@ -3417,6 +3472,7 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
         if (op_conf.binarykind != BinaryOperator::None) {
             binop->right = rhs;
             lhs          = binop;
+            end_code_loc(binop);
         } else if (op_conf.cmpkind != CmpOperator::None) {
             // rhs can be comp if it was a nested comparison
             // but it does not have to be
@@ -3425,12 +3481,14 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
             }
             //
             lhs = comp;
+            end_code_loc(comp);
 
         } else if (op_conf.boolkind != BoolOperator::None) {
             if (rhs != boolop) {
                 boolop->values.push_back(rhs);
             }
             lhs = boolop;
+            end_code_loc(boolop);
         } else {
             kwerror((this->parsinglog), "unknow operator {}", str(op_conf));
         }
@@ -4167,6 +4225,9 @@ Token const& Parser::next_token() {
     is_empty_line = in(token().type(), tok_newline, tok_desindent, tok_indent);
 
     currentline.add(token());
+    if (!in(token().type(), tok_newline, tok_indent, tok_desindent, tok_comment, tok_eof)) {
+        _last_token = token();
+    }
     Token const& tok = _lex.next_token();
 
     COZ_PROGRESS_NAMED("Lexer::next_token");
