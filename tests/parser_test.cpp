@@ -399,6 +399,31 @@ TEST_CASE("Parser_Error_SourceLine") {
         REQUIRE(out.find("Parsing error messages (1)") != String::npos);
     }
 
+    // a backslash not followed by a newline, the `^` after the backslash like python
+    out = diagnostics("x = 1 \\ 2\ny = 1 +\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: unexpected character after line continuation character") !=
+            String::npos);
+    REQUIRE(out.find("|x = 1 \\ 2\n") != String::npos);
+    REQUIRE(out.find("|       ^\n") != String::npos);
+    REQUIRE(out.find("Parsing error messages (2)") != String::npos);
+
+    for (const char* code: {"x = 1 + \\", "x = 1 + \\\n"}) {
+        out = diagnostics(code);
+        INFO(code);
+        INFO(out);
+        REQUIRE(out.find("SyntaxError: unexpected EOF while parsing") != String::npos);
+        REQUIRE(out.find("|x = 1 + \\\n") != String::npos);
+        REQUIRE(out.find("|         ^\n") != String::npos);
+        REQUIRE(out.find("Parsing error messages (1)") != String::npos);
+    }
+
+    // joined lines are one logical line: no unexpected indent
+    out = diagnostics("x = 1 + \\\n        2\ny = 1 +\n");
+    INFO(out);
+    REQUIRE(out.find("Parsing error messages (1)") != String::npos);
+    REQUIRE(out.find("|y = 1 +\n") != String::npos);
+
     // a comment line before the first statement of a block
     out = diagnostics("def f():\n  # c\n        # d\n\n  return 1\nx = 1 +\n");
     INFO(out);

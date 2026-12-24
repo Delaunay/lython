@@ -8,6 +8,8 @@ namespace lython {
 
 static const char* indentation_mismatch = "unindent does not match any outer indentation level";
 static const char* inconsistent_tabs    = "inconsistent use of tabs and spaces in indentation";
+static const char* line_continuation_char = "unexpected character after line continuation character";
+static const char* line_continuation_eof  = "unexpected EOF while parsing";
 
 Array<OpConfig> const& all_operators() {
     // clang-format off
@@ -226,6 +228,44 @@ String lexer_error_kind(String const& message) {
     return "SyntaxError";
 }
 
+// Explicit line joining: a `\` followed by a newline joins the line with the next one,
+// no newline token is produced. A `\` followed by anything else or by the end of the file is
+// an error (SyntaxError)
+Token const* Lexer::line_continuation() {
+    consume();  // the backslash
+    int32 err_line = line();
+    int32 err_col  = col();
+
+    // the token is printed back as the `\`, its column is moved by one so the `^` of the
+    // error is under the character after the `\` like python
+    auto error = [&](const char* message) -> Token const* {
+        _token              = Token(tok_incorrect, err_line, err_col + 1);
+        _token.identifier() = message;
+        _token.source()     = "\\";
+        return &_token;
+    };
+
+    char c = peek();
+    if (eof()) {
+        return error(line_continuation_eof);
+    }
+    if (c == '\r') {
+        c = nextc();
+        if (c != '\n') {
+            // a lone carriage return is a newline for python
+            return eof() ? error(line_continuation_eof) : nullptr;
+        }
+    }
+    if (c != '\n') {
+        return error(line_continuation_char);
+    }
+    consume();
+    if (eof()) {
+        return error(line_continuation_eof);
+    }
+    return nullptr;
+}
+
 // Indentation like python: spaces count for 1 column, a tab moves to the next multiple of 8
 // and a form feed resets the column. A line indented deeper than its block opens a new one
 // (indent), a line indented less closes blocks (one desindent each) until a block at the same
@@ -236,7 +276,10 @@ String lexer_error_kind(String const& message) {
 Token const* Lexer::lex_indentation() {
     int32 column    = 0;
     int32 altcolumn = 0;
-    char  c         = peek();
+    // python: the indentation cannot be split over several lines, the column of the first
+    // backslash ending a line with only white space is the indentation (unless it is 0)
+    int32 contcolumn = 0;
+    char  c          = peek();
 
     while (!eof()) {
         if (c == ' ') {
@@ -248,6 +291,13 @@ Token const* Lexer::lex_indentation() {
         } else if (c == '\f') {
             column    = 0;
             altcolumn = 0;
+        } else if (c == '\\') {
+            contcolumn = contcolumn != 0 ? contcolumn : column;
+            if (Token const* err = line_continuation()) {
+                return err;
+            }
+            c = peek();
+            continue;
         } else if (c != '\r') {
             break;
         }
@@ -256,6 +306,11 @@ Token const* Lexer::lex_indentation() {
 
     if (eof() || c == '\n' || c == tok_comment) {
         return nullptr;
+    }
+
+    if (contcolumn != 0) {
+        column    = contcolumn;
+        altcolumn = contcolumn;
     }
 
     auto error = [&](const char* message) -> Token const* {
@@ -329,7 +384,14 @@ Token const& Lexer::next_token() {
     //  x = [1,
     //       2]
     //
-    while (_nesting > 0 && (c == '\n' || c == ' ' || c == '\t' || c == '\r')) {
+    while (_nesting > 0 && (c == '\n' || c == ' ' || c == '\t' || c == '\r' || c == '\\')) {
+        if (c == '\\') {
+            if (Token const* err = line_continuation()) {
+                return *err;
+            }
+            c = peek();
+            continue;
+        }
         c = nextc();
     }
 
@@ -354,8 +416,15 @@ Token const& Lexer::next_token() {
     if (eof())
         return make_token(tok_eof);
 
-    // remove white space
-    while (c == ' ' || c == '\t' || c == '\r') {
+    // remove white space, join the lines ending with a backslash
+    while (c == ' ' || c == '\t' || c == '\r' || c == '\\') {
+        if (c == '\\') {
+            if (Token const* err = line_continuation()) {
+                return *err;
+            }
+            c = peek();
+            continue;
+        }
         c = nextc();
     }
 

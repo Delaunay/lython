@@ -261,6 +261,10 @@ class Lexer: public AbstractLexer {
     // nullptr if the indentation level does not change
     Token const* lex_indentation();
 
+    // `\` at the end of a line, the reader is on it: nullptr when the lines were joined,
+    // an error token otherwise
+    Token const* line_continuation();
+
     // close the innermost block without a desindent in the source (interactive console)
     void close_block() {
         if (_indents.size() > 1) {

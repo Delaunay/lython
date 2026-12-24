@@ -261,6 +261,90 @@ TEST_CASE("Lexer_Indentation_Errors") {
     REQUIRE(lex_it("if x:\n  if y:\n     a\n  b\n") == "if x:\n    if y:\n        a\n    b\n");
 }
 
+// Explicit line joining: a backslash followed by a newline joins the two lines
+TEST_CASE("Lexer_Line_Continuation") {
+    auto types = [](String code) {
+        Array<int> out;
+        for (Token const& tok: tokens_of(code)) {
+            out.push_back(tok.type());
+        }
+        return out;
+    };
+    Array<int> assign = types("x = 1 + 2\n");
+    int        plus   = assign[3];
+
+    // no newline token and the indentation of the next line does not matter
+    REQUIRE(types("x = 1 + \\\n2\n") == assign);
+    REQUIRE(types("x = 1 + \\\n        2\n") == assign);
+    REQUIRE(types("x = 1 + \\\r\n2\n") == assign);
+    REQUIRE(types("x = 1 \\\n\\\n+ 2\n") == assign);
+    REQUIRE(types("if x:\n    y = 1 + \\\n2\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_assign, tok_int, plus, tok_int, tok_newline, tok_eof});
+    // inside brackets too
+    REQUIRE(types("x = (1 \\\n+ 2)\n") ==
+            Array<int>{tok_identifier, tok_assign, '(', tok_int, plus, tok_int, ')', tok_newline,
+                       tok_eof});
+    // an empty line after the backslash ends the statement
+    REQUIRE(types("x = 1 \\\n\ny\n") ==
+            Array<int>{tok_identifier, tok_assign, tok_int, tok_newline, tok_identifier,
+                       tok_newline, tok_eof});
+    // in a comment the backslash does nothing
+    REQUIRE(types("x = 1 # \\\ny\n") ==
+            Array<int>{tok_identifier, tok_assign, tok_int, tok_comment, tok_newline,
+                       tok_identifier, tok_newline, tok_eof});
+
+    // a line with only white space and a backslash: its column is the indentation (python),
+    // unless it is 0, then the next line counts
+    REQUIRE(types("if x:\n    \\\n  a\n    b\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_newline, tok_identifier, tok_newline, tok_eof});
+    REQUIRE(types("if x:\n\\\n    a\n    b\n") ==
+            Array<int>{tok_if, tok_identifier, ':', tok_newline, tok_indent, tok_identifier,
+                       tok_newline, tok_identifier, tok_newline, tok_eof});
+    REQUIRE(types("x\n    \\\n\ny\n") ==
+            Array<int>{tok_identifier, tok_newline, tok_newline, tok_identifier, tok_newline,
+                       tok_eof});
+
+    // strings: the backslash is an escape, `\` newline is removed from the value
+    Array<Token> toks = tokens_of("'a\\\nb'\n");
+    REQUIRE(toks[0].type() == tok_string);
+    REQUIRE(toks[0].identifier() == "ab");
+
+    // errors: the token is the `\`, the `^` goes under the character after it like python
+    auto error = [](String code) -> Token {
+        for (Token const& tok: tokens_of(code)) {
+            if (tok.type() == tok_incorrect) {
+                return tok;
+            }
+        }
+        return Token(tok_eof, 0, 0);
+    };
+    String unexpected = "unexpected character after line continuation character";
+    String eof        = "unexpected EOF while parsing";
+
+    Token err = error("x = 1 \\ 2\n");
+    REQUIRE(err.identifier() == unexpected);
+    REQUIRE(err.line() == 1);
+    REQUIRE(err.begin_col() == 7);
+    REQUIRE(error("x = 1 + \\  \n2\n").identifier() == unexpected);
+    REQUIRE(error("x = 1\n  \\ y\n").identifier() == unexpected);
+    REQUIRE(lexer_error_kind(unexpected) == "SyntaxError");
+
+    for (const char* code: {"x = 1 \\", "x = 1 \\\n", "x = 1 \\\r\n", "x = 1\n\\\n"}) {
+        INFO(code);
+        REQUIRE(error(code).identifier() == eof);
+    }
+    err = error("x = \\\n\\\n");
+    REQUIRE(err.line() == 2);
+    REQUIRE(err.begin_col() == 1);
+    REQUIRE(lexer_error_kind(eof) == "SyntaxError");
+
+    // the joined lines are printed back as one line
+    REQUIRE(lex_it("x = 1 + \\\n    2\n") == "x = 1 + 2\n");
+    REQUIRE(lex_it("if x:\n  y = (1 \\\n+ 2)\n") == "if x:\n    y = (1 + 2)\n");
+}
+
 TEST_CASE("Lexer_FF_Byte_Is_Not_EOF") {
     String code = "x = 1\xff\nprint(x)\n";
 

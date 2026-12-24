@@ -4,8 +4,10 @@ Lexer / Parser
 * [ ] Keyword tokens have no text size, their begin_col is their end: the `^` of an error
       on a keyword is after it (`if x:\npass` underlines after `pass`, python is under `p`)
       and the col_offset of the statements starting with a keyword is off
-* [ ] No explicit line joining: a backslash ending a line (`x = 1 + \` with `2` on the next
-      line) is a `\` token followed by a newline (here an `unexpected indent` error)
+* [ ] `def` and `class` bodies on the same line as the `:` (`def f(): return 3`,
+      `class A: pass`) are a parse error (`if` / `while` accept them)
+* [ ] `lython repl` with stdin from a pipe (`printf 'print(1)\n' | lython repl`) aborts on an
+      assertion (logger.h assert_true)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
       is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt <file>` reformats stdin: FormatCmd reads `args.get<bool>("fuzz")` (no
