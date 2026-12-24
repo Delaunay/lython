@@ -148,6 +148,25 @@ SET_TESTS_PROPERTIES(lython_repl PROPERTIES
   PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
   FAIL_REGULAR_EXPRESSION "SyntaxError")
 
+# SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
+ADD_TEST(
+  NAME lython_rvm_syntax_error
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython rvm --file ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_syntax_error PROPERTIES
+  PASS_REGULAR_EXPRESSION "SyntaxError[^\n]*\n  File \"[^\"]*tests/cli/syntax_error.ly\", line 2"
+  FAIL_REGULAR_EXPRESSION "c\\+\\+ string")
+ADD_TEST(
+  NAME lython_repl_syntax_error
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cat \"$1\" | \"$0\" repl"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_repl_syntax_error PROPERTIES
+  PASS_REGULAR_EXPRESSION "SyntaxError[^\n]*\n  File \"<stdin>\", line 1"
+  FAIL_REGULAR_EXPRESSION "c\\+\\+ string")
+
 ADD_TEST(
   NAME lython_codegen
   WORKING_DIRECTORY .

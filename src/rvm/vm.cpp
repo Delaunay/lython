@@ -1441,7 +1441,7 @@ static std::string dirname(std::string const& path) {
 }
 
 Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error) {
-    StringBuffer reader(lython::String(code.c_str()));
+    StringBuffer reader(lython::String(code.c_str()), lython::String(filename.c_str()));
     Lexer        lex(reader);
     Parser       parser(lex);
 

@@ -98,8 +98,6 @@ Tests / CI
 
 Register VM (src/rvm)
 ---------------------
-* [ ] compile_source does not give its filename to the StringBuffer: SyntaxErrors say
-      `File "c++ string"` instead of the file (`lython rvm --file`, `lython repl`)
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs; %r uses repr, not ascii
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)
 * [ ] async def / await / async for / async with are not supported (compile error)
