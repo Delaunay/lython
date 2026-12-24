@@ -732,7 +732,9 @@ TEST_CASE("Parser_Keyword_Locations") {
 // "<kind> lineno:col_offset-end_lineno:end_col_offset" of every node of a snippet come from
 // python3.12 ast.parse (ast.walk on the expr / stmt / pattern nodes, Tuple named TupleExpr, ...).
 // Not compared: f-strings (JoinedStr, FormattedValue), the If of an `elif` (a test of its If
-// in lython) and the name of a type alias (an identifier in lython)
+// in lython) and the name of a type alias (an identifier in lython).
+// The node lists are generated: add a snippet with an empty list (`{"x = a\n", {}},`) and run
+// `python3.12 scripts/gen_python_locations.py` (`--check` to verify they are up to date)
 struct PythonLocations {
     String        code;
     Array<String> nodes;
