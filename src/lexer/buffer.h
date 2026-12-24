@@ -28,7 +28,48 @@ class AbstractBuffer {
 
     virtual ~AbstractBuffer();
 
-    void init() { _next_char = getc(); }
+    void init() { _next_char = fetch(); }
+
+    // Look ahead: `mark` records the state of the reader, `rewind` brings it back, the
+    // characters read in between are read again (soft keywords: `match (f"{x}"):` is a
+    // match statement, the lexer reads the f-string ahead of the parser)
+    void mark() {
+        _marking         = true;
+        _mark.next_char  = _next_char;
+        _mark.line       = _line;
+        _mark.col        = _col;
+        _mark.indent     = _indent;
+        _mark.empty_line = _empty_line;
+        _mark.lines      = _lines.size();
+        _mark.current    = _current_line;
+        _mark.captures.clear();
+        for (String const& capture: _captures) {
+            _mark.captures.push_back(capture.size());
+        }
+        _recorded.clear();
+    }
+
+    void rewind() {
+        _marking    = false;
+        _next_char  = _mark.next_char;
+        _line       = _mark.line;
+        _col        = _mark.col;
+        _indent     = _mark.indent;
+        _empty_line = _mark.empty_line;
+        _lines.resize(_mark.lines);
+        _current_line = _mark.current;
+        _captures.resize(_mark.captures.size());
+        for (std::size_t k = 0; k < _captures.size(); k++) {
+            _captures[k].resize(_mark.captures[k]);
+        }
+        // the bytes fetched since the mark come before the ones not replayed yet
+        for (std::size_t k = _replay_pos; k < _replay.size(); k++) {
+            _recorded.push_back(_replay[k]);
+        }
+        _replay     = _recorded;
+        _replay_pos = 0;
+        _recorded.clear();
+    }
 
     // TODO: add a hash digest compute
     // so we can hash files with little overhead
@@ -50,7 +91,7 @@ class AbstractBuffer {
 
             _indent     = 0;
             _empty_line = true;
-            _next_char  = getc();
+            _next_char  = fetch();
             return;
         }
 
@@ -59,12 +100,12 @@ class AbstractBuffer {
         if (_next_char == ' ') {
             if (_empty_line)
                 _indent += 1;
-            _next_char = getc();
+            _next_char = fetch();
             return;
         }
 
         _empty_line = false;
-        _next_char  = getc();
+        _next_char  = fetch();
     }
 
     // Record the characters as they are consumed (captures can be nested)
@@ -114,10 +155,49 @@ class AbstractBuffer {
         _empty_line = true;
         _lines.clear();
         _current_line.clear();
+        _replay.clear();
+        _replay_pos = 0;
+        _recorded.clear();
+        _marking = false;
         init();
     }
 
     private:
+    // the next byte: replayed after a rewind, read with getc otherwise
+    int fetch() {
+        int c;
+        if (_replay_pos < _replay.size()) {
+            c = _replay[_replay_pos];
+            _replay_pos += 1;
+            if (_replay_pos == _replay.size()) {
+                _replay.clear();
+                _replay_pos = 0;
+            }
+        } else {
+            c = getc();
+        }
+        if (_marking) {
+            _recorded.push_back(c);
+        }
+        return c;
+    }
+
+    struct Mark {
+        int                 next_char  = ' ';
+        int32               line       = 1;
+        int32               col        = 0;
+        int32               indent     = 0;
+        bool                empty_line = true;
+        std::size_t         lines      = 0;
+        String              current;
+        Array<std::size_t>  captures;
+    };
+
+    bool          _marking = false;
+    Mark          _mark;
+    Array<int>    _recorded;    // the bytes fetched since the mark
+    Array<int>    _replay;      // the bytes to fetch again after a rewind
+    std::size_t   _replay_pos = 0;
     Array<String> _captures;
     Array<String> _lines;         // the lines read so far, for error messages
     String        _current_line;  // the line being read

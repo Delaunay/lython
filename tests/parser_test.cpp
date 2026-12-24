@@ -766,6 +766,12 @@ TEST_CASE("Parser_SoftKeywords") {
                             "match(lambda y: 1)\n",
                             "match = lambda y: 1\n",
                             "match(f\"{x}\")\n",
+                            "match(f\"{x}\", f\"{y:>{w}}\")\n",
+                            "match[f\"{x}\"]\n",
+                            "match(f\"{x}:\")\n",
+                            "match(f\"\"\"{x}\n:\"\"\")\n",
+                            "match(f\"{x}\") + f\"{y}\"\n",
+                            "match(f'{x[\"a\"]}')\n",
                             "case = 1\n",
                             "case(x)\n",
                             "type = 1\n",
@@ -788,6 +794,13 @@ TEST_CASE("Parser_SoftKeywords") {
                             "match {1: 2}:\n    case 1: pass\n",
                             "match x[1:2]:\n    case 1: pass\n",
                             "match f\"{x}\":\n    case 1: pass\n",
+                            "match (f\"{x}\"):\n    case 1: pass\n",
+                            "match [f\"{x}\"]:\n    case 1: pass\n",
+                            "match (f\"{x}\", f\"{y:>{w}}\"):\n    case 1: pass\n",
+                            "match (f\"{x}\"\n       f\"{y}\"):\n    case 1: pass\n",
+                            "match (f\"\"\"{x}\n:\"\"\"):\n    case 1: pass\n",
+                            "match (f'{x[\"a\"]}'):\n    case 1: pass\n",
+                            "match (rb\"x\", u\"y\"):\n    case 1: pass\n",
                             "match match:\n    case case: pass\n",
                             "match x:\n    case [match, case, *_]: pass\n"}) {
         CHECK(first_kind(code) == NodeKind::Match);
@@ -801,6 +814,10 @@ TEST_CASE("Parser_SoftKeywords") {
     check("import match as case\n", "import match as case\n");
     check("match x, y:\n    case (1, 2): pass\n", "match (x, y):\n    case (1, 2):\n        pass\n");
     check("match match:\n    case case: pass\n", "match match:\n    case case:\n        pass\n");
+    // the f-string read ahead is read again by the parser
+    check("match (f\"{x!r:>{w}}\"):\n    case 1: pass\n",
+          "match f\"{x!r:>{w}}\":\n    case 1:\n        pass\n");
+    check("match [f\"{x}\"]:\n    case [1]: pass\n", "match [f\"{x}\"]:\n    case [1]:\n        pass\n");
     // the statement following a match is not in it
     check("match x:\n    case 1: pass\nmatch = 1\n", "match x:\n    case 1:\n        pass\nmatch = 1\n");
 

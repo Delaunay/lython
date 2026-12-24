@@ -95,9 +95,10 @@ class AbstractLexer {
     virtual void   start_capture() {}
     virtual String stop_capture() { return String(); }
 
-    // give back tokens read ahead with next_token: `tokens` were read after `current`,
-    // which becomes the current token again (soft keywords: `match` needs a long lookahead)
-    virtual void unread(Array<Token> const& tokens, Token const& current) = 0;
+    // read tokens ahead: the tokens read with next_token after `begin_lookahead` are read
+    // again after `end_lookahead` (soft keywords: `match` needs a long lookahead)
+    virtual void begin_lookahead() = 0;
+    virtual void end_lookahead()   = 0;
 
     // print tokens with their info
     ::std::ostream& debug_print(::std::ostream& out);
@@ -150,9 +151,8 @@ class ReplayLexer: public AbstractLexer {
 
     Token const& token() override final { return tokens[i]; }
 
-    void unread(Array<Token> const& read, Token const& current) override final {
-        i -= std::min(i, read.size());
-    }
+    void begin_lookahead() override final { saved = i; }
+    void end_lookahead() override final { i = saved; }
 
     const String& file_name() override {
         static String fakefile = "<replay buffer>";
@@ -162,7 +162,8 @@ class ReplayLexer: public AbstractLexer {
     ~ReplayLexer() {}
 
     private:
-    ::std::size_t i = 0;
+    ::std::size_t i     = 0;
+    ::std::size_t saved = 0;
     Array<Token>& tokens;
 };
 
@@ -204,13 +205,38 @@ class Lexer: public AbstractLexer {
         return _buffer[_buffer.size() - 1];
     }
 
-    void unread(Array<Token> const& tokens, Token const& current) override final {
-        // _buffer is a stack: the next token is at the back
-        for (std::size_t k = tokens.size(); k > 0; k--) {
-            _buffer.push_back(tokens[k - 1]);
-        }
-        _token = current;
-        _count -= int(tokens.size());
+    // the lexer state is saved, the reader reads the characters again
+    // (f-strings are read by the parser one character at a time)
+    void begin_lookahead() override final {
+        _saved.count              = _count;
+        _saved.token              = _token;
+        _saved.indents            = _indents;
+        _saved.altindents         = _altindents;
+        _saved.pending_desindents = _pending_desindents;
+        _saved.line_start         = _line_start;
+        _saved.buffer             = _buffer;
+        _saved.fmtstr             = _fmtstr;
+        _saved.nesting            = _nesting;
+        _saved.quote              = _quote;
+        _saved.quotes             = _quotes;
+        _saved.string_prefix      = _string_prefix;
+        _reader.mark();
+    }
+
+    void end_lookahead() override final {
+        _count              = _saved.count;
+        _token              = _saved.token;
+        _indents            = _saved.indents;
+        _altindents         = _saved.altindents;
+        _pending_desindents = _saved.pending_desindents;
+        _line_start         = _saved.line_start;
+        _buffer             = _saved.buffer;
+        _fmtstr             = _saved.fmtstr;
+        _nesting            = _saved.nesting;
+        _quote              = _saved.quote;
+        _quotes             = _saved.quotes;
+        _string_prefix      = _saved.string_prefix;
+        _reader.rewind();
     }
 
     Token const& make_token(int8 t) {
@@ -264,6 +290,22 @@ class Lexer: public AbstractLexer {
     char            _quote;
     int             _quotes = 0;
     String          _string_prefix;  // prefix of the next string literal (lower case): r, b, rb, u
+
+    struct State {
+        int          count = 0;
+        Token        token{dummy()};
+        Array<int32> indents;
+        Array<int32> altindents;
+        int32        pending_desindents = 0;
+        bool         line_start         = true;
+        Array<Token> buffer;
+        bool         fmtstr  = false;
+        int32        nesting = 0;
+        char         quote   = 0;
+        int          quotes  = 0;
+        String       string_prefix;
+    };
+    State _saved;  // begin_lookahead
 
     // shortcuts
 

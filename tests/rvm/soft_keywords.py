@@ -109,3 +109,25 @@ def match_args(*match):
 
 
 print(match_args(1, 2))
+
+# the lookahead reads past f-strings
+w = 4
+match (f"{w}"):
+    case "4":
+        print("fstring paren")
+
+match [f"{w:>{w}}", f"{w!r}"]:
+    case ["   4", "4"]:
+        print("fstring list")
+
+match (f"""{w}
+:"""):
+    case "4\n:":
+        print("fstring triple")
+
+
+def match(*args):
+    return args
+
+
+print(match(f"{w}:"), match[0] if False else 0)

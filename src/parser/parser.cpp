@@ -523,31 +523,20 @@ bool Parser::is_match_statement() {
         return false;
     }
 
-    Token        current = token();
     Array<Token> ahead;
     int          depth   = 0;   // brackets
     int          lambdas = 0;   // the `:` of a lambda is not the one of the match
     int          result  = -1;  // -1: unknown, 0: a name, 1: a match statement
 
-    auto is_fstring = [](Token const& tok) {
-        if (tok.type() != tok_formatstr) {
-            return false;
-        }
-        for (char c: tok.identifier()) {
-            if (c == 'f' || c == 'F') {
-                return true;
-            }
-        }
-        return false;
-    };
+    // the lexer reads an f-string as a prefix followed by a single string token,
+    // the characters are read again by the parser after the lookahead
+    _lex.begin_lookahead();
 
     while (result < 0) {
         Token const& tok = _lex.next_token();
         ahead.push_back(tok);
 
-        // the lexer can not read past the prefix of an f-string (the parser reads its
-        // characters)
-        if (is_fstring(tok) || tok.type() == tok_incorrect) {
+        if (tok.type() == tok_incorrect) {
             break;
         }
 
@@ -606,7 +595,7 @@ bool Parser::is_match_statement() {
                     tok_ellipsis) ? 1 : 0;
     }
 
-    _lex.unread(ahead, current);
+    _lex.end_lookahead();
     return result == 1;
 }
 

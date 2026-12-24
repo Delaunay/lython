@@ -22,3 +22,7 @@ star 1 2 3
 lambda
 5
 2
+fstring paren
+fstring list
+fstring triple
+('4:',) 0
