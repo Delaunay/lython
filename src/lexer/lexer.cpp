@@ -2,6 +2,7 @@
 #include "unlex.h"
 #include "utilities/strings.h"
 #include "lexer/literals.h"
+#include "utilities/unicode.h"
 
 namespace lython {
 
@@ -344,15 +345,27 @@ Token const& Lexer::next_token() {
 
     // Identifiers
     // -----------
-    // non ASCII characters (utf8 bytes >= 0x80) are accepted in identifiers: `é = 1`
+    // like python, any non ASCII character (utf8 bytes >= 0x80) can start an identifier,
+    // identifiers with non ASCII characters are then checked (XID_Start XID_Continue*)
+    // and NFKC normalized: `é = 1`, `ﬁ` is `fi`, `€ = 1` is an invalid character
     if (std::isalpha((unsigned char)c) || c == '_' || (c != EOF && (unsigned char)c >= 0x80)) {
         String identifier;
+        bool   ascii = (unsigned char)c < 0x80;
 
-        // FIXME: check that ident can be an identifier
         identifier.push_back(c);
 
         while (is_identifier(c = nextc())) {
+            ascii = ascii && (unsigned char)c < 0x80;
             identifier.push_back(c);
+        }
+
+        if (!ascii) {
+            String error = identifier_error(identifier);
+            if (!error.empty()) {
+                make_token(tok_incorrect, error);
+                _token.source() = identifier;
+                return _token;
+            }
         }
 
         // is it a string operator (is, not, in, and, or) ?
@@ -406,6 +419,13 @@ Token const& Lexer::next_token() {
         }
 
         // then it must be an identifier
+        // the keywords are not normalized (python: `ｉｆ` is the identifier `if`)
+        if (!ascii) {
+            // keep the identifier as written for its size in the source
+            make_token(tok_identifier, nfkc_identifier(identifier));
+            _token.source() = identifier;
+            return _token;
+        }
         return make_token(tok_identifier, identifier);
     }
 

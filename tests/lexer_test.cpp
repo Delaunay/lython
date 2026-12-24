@@ -88,6 +88,43 @@ TEST_CASE("Lexer_string_source") {
     REQUIRE(nonascii[1].identifier() == "bytes can only contain ASCII literal characters");
 }
 
+// Non ASCII identifiers: XID_Start XID_Continue*, NFKC normalized
+TEST_CASE("Lexer_Unicode_Identifiers") {
+    // ﬁ is fi, fullwidth x is x, e + combining acute is é, the identifier as written is kept
+    Array<Token> toks = tokens_of("\xef\xac\x81 = \xef\xbd\x98 + e\xcc\x81 + \xc3\xa9t\xc3\xa9");
+    REQUIRE(toks[0].type() == tok_identifier);
+    REQUIRE(toks[0].identifier() == "fi");
+    REQUIRE(toks[0].source() == "\xef\xac\x81");
+    REQUIRE(toks[2].identifier() == "x");
+    REQUIRE(toks[4].identifier() == "\xc3\xa9");
+    REQUIRE(toks[6].identifier() == "\xc3\xa9t\xc3\xa9");
+    REQUIRE(toks[6].source() == "\xc3\xa9t\xc3\xa9");
+
+    // the keywords are not normalized: fullwidth `if` is the identifier `if`
+    Array<Token> kw = tokens_of("\xef\xbd\x89\xef\xbd\x86 = 1");
+    REQUIRE(kw[0].type() == tok_identifier);
+    REQUIRE(kw[0].identifier() == "if");
+
+    auto error_of = [](String const& code, std::size_t i) -> String {
+        Array<Token> t = tokens_of(code);
+        REQUIRE(t.size() > i);
+        REQUIRE(t[i].type() == tok_incorrect);
+        return t[i].identifier();
+    };
+
+    // € is not XID_Start / XID_Continue
+    REQUIRE(error_of("\xe2\x82\xac = 1", 0) == "invalid character '\xe2\x82\xac' (U+20AC)");
+    REQUIRE(error_of("x = a\xe2\x82\xac\xc3\xa9 + 1", 2) == "invalid character '\xe2\x82\xac' (U+20AC)");
+    // the fullwidth digit 1 is XID_Continue but not XID_Start
+    REQUIRE(error_of("\xef\xbc\x91" "a = 1", 0) == "invalid character '\xef\xbc\x91' (U+FF11)");
+    // no break space
+    REQUIRE(error_of("x\xc2\xa0= 1", 0) == "invalid non-printable character U+00A0");
+    REQUIRE(error_of("x = \x80", 2) == "invalid utf-8 byte 0x80");
+
+    // the invalid identifier is printed back as written
+    REQUIRE(strip(lex_it("x = a\xe2\x82\xac")) == "x = a\xe2\x82\xac");
+}
+
 /*
 void run_testcase(String const &name, Array<TestCase> cases) {
     kwinfo("Testing {}", name);

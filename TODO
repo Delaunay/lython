@@ -1,8 +1,10 @@
 
 Lexer / Parser
 --------------
-* [ ] Non ASCII identifiers accept any non ASCII character (python only accepts XID_Start /
-      XID_Continue: `€ = 1` is a SyntaxError there), names are not NFKC normalized
+* [ ] An invalid token at the start of a statement (`€ = 1`, `'a\xZZ' + 1`) puts the `^` at the
+      end of the line instead of under the token
+* [ ] A 0xFF byte in the source is read as the end of file (`x = 1\xff\nprint(x)` runs
+      `x = 1` only); python rejects the invalid utf-8
 
 
 Sema

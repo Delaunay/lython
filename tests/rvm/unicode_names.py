@@ -16,3 +16,15 @@ class Größe:
 
 
 print(café(2), Größe(5).wert)
+
+
+# identifiers are NFKC normalized: the ﬁ ligature is fi, fullwidth ｘ is x,
+# e + combining acute accent is é, the hangul jamos are composed into syllables
+ﬁ = 10
+ｘ = 20
+é = 30
+print(fi, x, é)
+fi += 1
+print(ﬁ)
+한글 = "hangul"
+print(한글)

@@ -172,11 +172,11 @@ StmtNode* Parser::parse_one(Node* parent, int depth, bool interactive) {
     // Found an unexpected token
     // eat the full line to try to recover and emit an error
     if (token().type() == tok_incorrect) {
+        // the lexer explains what is wrong (invalid character, unterminated string)
         ParsingError& error = parser_kwerror(  //
             LOC,                               //
             "SyntaxError",                     //
-            "Unexpected token"                 //
-        );
+            token().identifier().empty() ? String("Unexpected token") : token().identifier());
         add_wip_expr(error, parent);
         error_recovery(&error);
 

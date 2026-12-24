@@ -308,6 +308,15 @@ TEST_CASE("Parser_Error_SourceLine") {
     REQUIRE(out.find("|x = \"a\" if\n") != String::npos);
     REQUIRE(out.find("|          ^") != String::npos);
 
+    // the lexer explains what is wrong: python's message for the invalid characters
+    out = diagnostics("\xe2\x82\xac = 1\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid character '\xe2\x82\xac' (U+20AC)") != String::npos);
+
+    out = diagnostics("def f():\n    return 1\xe2\x82\xac\n");
+    INFO(out);
+    REQUIRE(out.find("SyntaxError: invalid character '\xe2\x82\xac' (U+20AC)") != String::npos);
+
     out = diagnostics("x = [1,\n     2 3]\n");
     INFO(out);
     REQUIRE(out.find("|     2 3]") != String::npos);

@@ -82,6 +82,7 @@ SET(ADD_HEADERS
     utilities/strings.h
     utilities/bigint.h
     utilities/guard.h
+    utilities/unicode.h
     dtypes.h
     "${BUILDDIR}/revision_data.h"
 )
@@ -152,6 +153,7 @@ SET(ADD_SOURCE
     utilities/strings.cpp
     utilities/bigint.cpp
     utilities/names.cpp
+    utilities/unicode.cpp
 )
 
 # Configure Platforms
