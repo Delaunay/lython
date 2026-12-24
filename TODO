@@ -131,7 +131,14 @@ Register VM (src/rvm)
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
 * [ ] float ** overflows to inf: `2.0 ** 10000`, `10.0 ** 400`, `math.pow(2.0, 10000)` print inf
       (python raises OverflowError: (34, 'Numerical result out of range') / math range error)
-* [ ] GC never runs while native code is on the stack (sorted(key=...), map callbacks, dunder calls from natives)
+* [ ] GC while native code is on the stack: only the GC safe natives (GCSafe, call_rooted,
+      DunderGC in vm.h) collect in their callbacks: sorted / list.sort (keys and user __lt__),
+      min / max, sum / any / all, the list / tuple / set / frozenset / dict constructors, str.join,
+      the map / filter iterators and f(*iterable). Every other callback goes through VM::call
+      and collects nothing until it returns: a property getter, a user __add__ / __getitem__ /
+      __next__ / __getattr__ called by the interpreter, __init_subclass__ / __set_name__, the
+      % format hooks, a user __eq__ called by `x in big_list`, list.index / count / remove, or
+      a dict display / set operator; a long allocating loop in one of them grows memory
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
 * [ ] Functions are limited to 250 registers (temporaries are reused, named locals are not)

@@ -26,6 +26,7 @@
 #include "rvm/value.h"
 
 #include <algorithm>
+#include <cassert>
 #include <initializer_list>
 #include <iosfwd>
 #include <string>
@@ -369,8 +370,42 @@ struct VM {
     // the frames and `last_exception`. Any other heap object stored in a C++ field must be
     // reachable from one of them.
     std::vector<GCObject*> permanent;  // objects held by the VM for its whole life
-    // values protected from the collector (native code holding references)
+    // values protected from the collector (native code holding references), see Pin
     std::vector<TValue> pins;
+    // vectors of values held by native code, see PinVector
+    std::vector<std::vector<TValue> const*> pinned_vectors;
+
+    // Collection while native code is on the stack
+    // ---------------------------------------------
+    // The collector runs at the safe points of the interpreter, when `nogc` is 0. A native is
+    // called with one NoGC level (prepare_call, new_builtin_subclass) and VM::call adds one: by
+    // default nothing is collected while native code is on the stack, since it may hold values
+    // in C++ variables the collector does not see.
+    //
+    // GC safe native code keeps every value it holds across a call back into the VM reachable
+    // (its arguments are rooted by its caller, its temporaries by Pin / PinVector) and calls back
+    // through call_rooted(), which adds no NoGC level. A GC safe native removes its own level
+    // with a GCSafe guard (its first statement): the collection then happens inside its
+    // callbacks (sorted(key=f), list(map(f, ...)), "".join(generator)).
+    //
+    // next(), to_vector() and resume() are GC transparent: they collect when the caller allows
+    // it (nogc == 0) and root what they hold themselves.
+    TValue call_rooted(TValue fn, CallArgs const& args);
+    TValue call_rooted(TValue fn, std::initializer_list<TValue> args);  // the args are pinned
+
+    // The dunder calls of the object protocol (equal, hash, compare: a user __eq__, __hash__,
+    // __lt__) collect only inside a DunderGC scope, opened by GC safe native code whose
+    // values (the compared ones, the container being built) are all pinned: the C++ code of
+    // the interpreter that calls these helpers is not audited (it holds new containers).
+    // `dunder_gc_depth` is frames.size() when the scope was opened: a nested interpreter (a
+    // callback) does not collect in its own calls to the helpers
+    std::size_t dunder_gc_depth = std::size_t(-1);
+    TValue      call_dunder(TValue fn, std::initializer_list<TValue> args) {
+        if (nogc == 0 && dunder_gc_depth == frames.size()) {
+            return call_rooted(fn, args);
+        }
+        return call(fn, args);
+    }
 
     struct Stats {
         std::size_t collections = 0;
@@ -437,6 +472,69 @@ struct NoGC {
     NoGC(VM& vm): vm(vm) { vm.nogc += 1; }
     ~NoGC() { vm.nogc -= 1; }
     VM& vm;
+};
+
+// The first statement of a GC safe native: removes the NoGC level its caller added for it,
+// see VM::call_rooted
+struct GCSafe {
+    GCSafe(VM& vm): vm(vm) {
+        assert(vm.nogc > 0 && "GCSafe outside of a native");
+        vm.nogc -= 1;
+    }
+    ~GCSafe() { vm.nogc += 1; }
+    VM& vm;
+};
+
+// The dunder calls of equal / hash / compare can collect (see VM::dunder_gc_depth)
+struct DunderGC {
+    DunderGC(VM& vm): vm(vm), saved(vm.dunder_gc_depth) { vm.dunder_gc_depth = vm.frames.size(); }
+    ~DunderGC() { vm.dunder_gc_depth = saved; }
+    VM&         vm;
+    std::size_t saved;
+};
+
+// Values kept reachable until the end of the scope
+struct Pin {
+    Pin(VM& vm, std::initializer_list<TValue> values): vm(vm), base(vm.pins.size()) {
+        vm.pins.insert(vm.pins.end(), values.begin(), values.end());
+    }
+    ~Pin() { vm.pins.resize(base); }
+
+    void add(TValue v) { vm.pins.push_back(v); }
+
+    // the i-th pinned value (the slots can be updated)
+    TValue& operator[](std::size_t i) { return vm.pins[base + i]; }
+
+    Pin(Pin const&)            = delete;
+    Pin& operator=(Pin const&) = delete;
+
+    VM&         vm;
+    std::size_t base;
+};
+
+// The values of a vector kept reachable until the end of the scope (the vector must outlive
+// the PinVector, it can grow). Default constructed, it pins nothing until pin()
+struct PinVector {
+    PinVector() = default;
+    PinVector(VM& vm, std::vector<TValue> const& values) { pin(vm, values); }
+    ~PinVector() {
+        if (vm != nullptr) {
+            assert(vm->pinned_vectors.back() == values);
+            vm->pinned_vectors.pop_back();
+        }
+    }
+    void pin(VM& v, std::vector<TValue> const& vec) {
+        assert(vm == nullptr);
+        vm     = &v;
+        values = &vec;
+        vm->pinned_vectors.push_back(values);
+    }
+
+    PinVector(PinVector const&)            = delete;
+    PinVector& operator=(PinVector const&) = delete;
+
+    VM*                        vm     = nullptr;
+    std::vector<TValue> const* values = nullptr;
 };
 
 }  // namespace rvm

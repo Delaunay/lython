@@ -1158,8 +1158,10 @@ static TValue ctor_bool(VM& vm, TValue cls, CallArgs const& args) {
     return TValue::boolean(a.size() > 0 && vm.truthy(a[0]));
 }
 
+// GC safe (see GCSafe): to_vector roots what it holds
 static TValue ctor_list(VM& vm, TValue cls, CallArgs const& args) {
-    Fn a(vm, args, "list");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "list");
     a.count(0, 1);
     if (a.size() == 0) {
         return obj(vm.new_list());
@@ -1168,7 +1170,8 @@ static TValue ctor_list(VM& vm, TValue cls, CallArgs const& args) {
 }
 
 static TValue ctor_tuple(VM& vm, TValue cls, CallArgs const& args) {
-    Fn a(vm, args, "tuple");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "tuple");
     a.count(0, 1);
     if (a.size() == 0) {
         return obj(vm.new_tuple());
@@ -1189,27 +1192,42 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
         }
         return;
     }
+    // GC safe: the caller pins dict, to_vector may collect
     if (src.is<Instance>() && vm.hasattr(src, vm.intern("keys"))) {
-        TValue keys = vm.call(vm.getattr(src, vm.intern("keys")), {});
-        for (TValue const& k: vm.to_vector(keys)) {
-            dict->table.set(k, vm.getitem(src, k));
+        Pin                 keys(vm, {vm.call(vm.getattr(src, vm.intern("keys")), {})});
+        std::vector<TValue> items = vm.to_vector(keys[0]);
+        PinVector           pin(vm, items);
+        for (TValue const& k: items) {
+            Pin    held(vm, {vm.getitem(src, k)});
+            TValue value = held[0];
+            dict->table.set(k, value);
         }
         return;
     }
-    for (TValue const& item: vm.to_vector(src)) {
+    // the items are consumed one by one (a generator of pairs is not collected in a vector)
+    Pin     it(vm, {vm.iter(src), TValue::none()});
+    TValue  item;
+    int64_t index = 0;
+    while (vm.next(it[0], item)) {
+        it[1]                    = item;
         std::vector<TValue> pair = vm.to_vector(item);
+        PinVector           pin_pair(vm, pair);  // a user __hash__ may collect (DunderGC)
         if (pair.size() != 2) {
-            vm.raise(vm.b.ValueError,
-                     "dictionary update sequence element has length " + std::to_string(pair.size()) + "; 2 is required");
+            vm.raise(vm.b.ValueError, "dictionary update sequence element #" + std::to_string(index) +
+                                          " has length " + std::to_string(pair.size()) + "; 2 is required");
         }
         dict->table.set(pair[0], pair[1]);
+        index += 1;
     }
 }
 
 static TValue ctor_dict(VM& vm, TValue cls, CallArgs const& args) {
-    Fn a(vm, args, "dict");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "dict");
     a.count(0, 1);
-    Dict* dict = vm.new_dict();
+    Dict*    dict = vm.new_dict();
+    Pin      pin(vm, {obj(dict)});
+    DunderGC dunder_gc(vm);  // dict_update pins what it holds
     if (a.size() == 1) {
         dict_update(vm, dict, a[0]);
     }
@@ -1220,29 +1238,36 @@ static TValue ctor_dict(VM& vm, TValue cls, CallArgs const& args) {
 }
 
 static TValue ctor_set(VM& vm, TValue cls, CallArgs const& args) {
-    Fn a(vm, args, "set");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "set");
     a.count(0, 1);
-    Set* set = vm.new_set();
-    if (a.size() == 1) {
-        for (TValue const& v: vm.to_vector(a[0])) {
-            set->table.set(v, TValue::none());
-        }
+    // to_vector may collect: before the set is made
+    std::vector<TValue> items = a.size() == 1 ? vm.to_vector(a[0]) : std::vector<TValue>();
+    PinVector           pin_items(vm, items);
+    Set*                set = vm.new_set();
+    Pin                 pin(vm, {obj(set)});
+    DunderGC            dunder_gc(vm);  // the user __hash__ / __eq__ calls collect
+    for (TValue const& v: items) {
+        set->table.set(v, TValue::none());
     }
     return obj(set);
 }
 
 static TValue ctor_frozenset(VM& vm, TValue cls, CallArgs const& args) {
-    Fn a(vm, args, "frozenset");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "frozenset");
     a.count(0, 1);
     if (a.size() == 1 && a[0].is<Set>() && a[0].as<Set>()->frozen) {
         return a[0];
     }
-    Set* set    = vm.new_set();
+    std::vector<TValue> items = a.size() == 1 ? vm.to_vector(a[0]) : std::vector<TValue>();
+    PinVector           pin_items(vm, items);
+    Set*                set = vm.new_set();
+    Pin                 pin(vm, {obj(set)});
+    DunderGC            dunder_gc(vm);
     set->frozen = true;
-    if (a.size() == 1) {
-        for (TValue const& v: vm.to_vector(a[0])) {
-            set->table.set(v, TValue::none());
-        }
+    for (TValue const& v: items) {
+        set->table.set(v, TValue::none());
     }
     return obj(set);
 }
@@ -1619,12 +1644,15 @@ static TValue fn_abs(VM& vm, TValue, CallArgs const& args) {
     vm.raise(vm.b.TypeError, "bad operand type for abs(): '" + vm.type_name(v) + "'");
 }
 
+// GC safe: the key calls collect
 static TValue minmax(VM& vm, CallArgs const& args, bool is_max, const char* name) {
-    Fn a(vm, args, name);
+    GCSafe safe(vm);
+    Fn     a(vm, args, name);
     if (a.size() == 0) {
         vm.raise(vm.b.TypeError, std::string(name) + " expected at least 1 argument, got 0");
     }
     std::vector<TValue> items;
+    PinVector           pin_items(vm, items);
     if (a.size() == 1) {
         items = vm.to_vector(a[0]);
     } else {
@@ -1639,14 +1667,18 @@ static TValue minmax(VM& vm, CallArgs const& args, bool is_max, const char* name
         vm.raise(vm.b.ValueError, std::string(name) + "() iterable argument is empty");
     }
 
-    TValue best     = items[0];
-    TValue best_key = key && !key->is_none() ? vm.call(*key, {best}) : best;
+    bool has_key = key && !key->is_none();
+    // best_key ([0]) and the key ([1]) are pinned: a key or user __lt__ call may collect
+    TValue   best = items[0];
+    Pin      keys(vm, {has_key ? vm.call_rooted(*key, {best}) : best, TValue::none()});
+    DunderGC dunder_gc(vm);
     for (std::size_t i = 1; i < items.size(); i++) {
-        TValue k = key && !key->is_none() ? vm.call(*key, {items[i]}) : items[i];
-        bool   better = is_max ? vm.less(best_key, k) : vm.less(k, best_key);
+        TValue k      = has_key ? vm.call_rooted(*key, {items[i]}) : items[i];
+        keys[1]       = k;
+        bool   better = is_max ? vm.less(keys[0], k) : vm.less(k, keys[0]);
         if (better) {
-            best     = items[i];
-            best_key = k;
+            best    = items[i];
+            keys[0] = k;
         }
     }
     return best;
@@ -1655,27 +1687,33 @@ static TValue minmax(VM& vm, CallArgs const& args, bool is_max, const char* name
 static TValue fn_min(VM& vm, TValue, CallArgs const& args) { return minmax(vm, args, false, "min"); }
 static TValue fn_max(VM& vm, TValue, CallArgs const& args) { return minmax(vm, args, true, "max"); }
 
+// GC safe: next() may collect, the iterator and the total are pinned
 static TValue fn_sum(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "sum");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "sum");
     a.count(1, 2);
-    TValue total = a.arg(1, "start", TValue::integer(0));
-    TValue it    = vm.iter(a[0]);
+    Pin    held(vm, {vm.iter(a[0]), a.arg(1, "start", TValue::integer(0))});
+    TValue it = held[0];
     TValue v;
     while (vm.next(it, v)) {
+        TValue& total = held[1];
         int64_t r;
         if (total.is_int() && v.is_int() && !__builtin_add_overflow(total.i, v.i, &r)) {
             total.i = r;
         } else {
-            total = vm.binop(OpCode::ADD, total, v);
+            TValue t = vm.binop(OpCode::ADD, total, v);
+            held[1]  = t;
         }
     }
-    return total;
+    return held[1];
 }
 
 static TValue fn_any(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "any");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "any");
     a.count(1, 1);
-    TValue it = vm.iter(a[0]);
+    Pin    pin(vm, {vm.iter(a[0])});  // next() may collect
+    TValue it = pin[0];
     TValue v;
     while (vm.next(it, v)) {
         if (vm.truthy(v)) {
@@ -1686,9 +1724,11 @@ static TValue fn_any(VM& vm, TValue, CallArgs const& args) {
 }
 
 static TValue fn_all(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "all");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "all");
     a.count(1, 1);
-    TValue it = vm.iter(a[0]);
+    Pin    pin(vm, {vm.iter(a[0])});  // next() may collect
+    TValue it = pin[0];
     TValue v;
     while (vm.next(it, v)) {
         if (!vm.truthy(v)) {
@@ -1742,20 +1782,25 @@ static TValue fn_filter(VM& vm, TValue, CallArgs const& args) {
     return obj(it);
 }
 
+// GC safe: the caller pins items, the key and user __lt__ calls collect
 static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool reverse) {
     std::vector<TValue> keys;
+    PinVector           pin(vm, keys);
     bool                has_key = !key.is_none() && !key.is_undef();
     if (has_key) {
         keys.reserve(items.size());
         for (TValue const& v: items) {
-            keys.push_back(vm.call(key, {v}));
+            TValue k = vm.call_rooted(key, {v});
+            keys.push_back(k);
         }
     } else {
         keys = items;
     }
 
+    // the order holds indexes: the user __lt__ calls can collect
     std::vector<std::size_t> order(items.size());
     std::iota(order.begin(), order.end(), 0);
+    DunderGC dunder_gc(vm);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
         return reverse ? vm.less(keys[y], keys[x]) : vm.less(keys[x], keys[y]);
     });
@@ -1769,11 +1814,13 @@ static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool rev
 }
 
 static TValue fn_sorted(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "sorted");
+    GCSafe safe(vm);
+    Fn     a(vm, args, "sorted");
     a.count(1, 1);
-    std::vector<TValue> items   = vm.to_vector(a[0]);
-    TValue const*       key     = a.kw("key");
-    TValue const*       reverse = a.kw("reverse");
+    std::vector<TValue> items = vm.to_vector(a[0]);
+    PinVector           pin(vm, items);
+    TValue const* key     = a.kw("key");
+    TValue const* reverse = a.kw("reverse");
     sort_values(vm, items, key ? *key : TValue::none(), reverse && vm.truthy(*reverse));
     return obj(vm.new_list(std::move(items)));
 }
@@ -2316,8 +2363,10 @@ METHOD(exception_init) {
 
 // str
 METHOD(str_join) {
+    GCSafe safe(vm);  // to_vector roots what it holds
     Params p(vm, bound, args, "join");
     p.count(1, 1);
+    Pin pin(vm, {p.self});  // str.join(S(","), ...): the plain separator is a new string
     std::string const& sep = str_arg(vm, p.self, "join")->data;
     std::string        out;
     bool               first = true;
@@ -3316,11 +3365,13 @@ METHOD(list_count) {
 }
 
 METHOD(list_sort) {
+    GCSafe        safe(vm);  // see sort_values
     Params        p(vm, bound, args, "sort");
     TValue const* key     = p.kw("key");
     TValue const* reverse = p.kw("reverse");
     // sort a copy: the comparison may call script code that observes the list
     std::vector<TValue> items = p.self.as<List>()->items;
+    PinVector           pin(vm, items);
     sort_values(vm, items, key ? *key : TValue::none(), reverse && vm.truthy(*reverse));
     p.self.as<List>()->items = std::move(items);
     return TValue::none();

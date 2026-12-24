@@ -864,6 +864,32 @@ TValue VM::call(TValue fn, CallArgs const& args) {
     return run(frames.size() - 1).value;
 }
 
+// the caller keeps fn, args and its own temporaries reachable: a collection can happen in the
+// callee when no caller up to the interpreter added a NoGC level (see GCSafe)
+TValue VM::call_rooted(TValue fn, CallArgs const& args) {
+    ActiveVM active(this);
+
+    TValue result;
+    bool   done  = false;
+    Frame* frame = prepare_call(fn, args, result, done);
+    if (done) {
+        return result;
+    }
+
+    frame->ret_reg = -1;
+    push_frame(frame);
+    return run(frames.size() - 1).value;
+}
+
+TValue VM::call_rooted(TValue fn, std::initializer_list<TValue> args) {
+    std::vector<TValue> values(args);
+    PinVector           pin(*this, values);
+    CallArgs            a;
+    a.pos  = values.data();
+    a.npos = int(values.size());
+    return call_rooted(fn, a);
+}
+
 TValue VM::call(TValue fn, std::initializer_list<TValue> args) {
     std::vector<TValue> values(args);
     CallArgs            a;
@@ -1216,6 +1242,10 @@ VM::Status VM::run(std::size_t base) {
                     std::vector<TValue> expanded;
                     std::vector<TValue> kwvalues;
                     Tuple*              kwnames = nullptr;
+                    // f(*gen(), **{...}): the values are only held here (a GC safe native
+                    // callee can collect)
+                    PinVector pin_expanded;
+                    PinVector pin_kwvalues;
 
                     if (get_op(i) == OpCode::CALL) {
                         args.pos  = &R[a + 1];
@@ -1228,7 +1258,8 @@ VM::Status VM::run(std::size_t base) {
                         args.nkw          = get_C(i);
                         args.kwnames      = K[get_Ax(extra)].as<Tuple>();
                     } else {
-                        expanded  = to_vector(R[a + 1]);
+                        expanded = to_vector(R[a + 1]);
+                        pin_expanded.pin(*this, expanded);
                         args.pos  = expanded.data();
                         args.npos = int(expanded.size());
 
@@ -1248,6 +1279,7 @@ VM::Status VM::run(std::size_t base) {
                                 keys.push_back(plain(e.key));  // interned: f(**{S("a"): 1})
                                 kwvalues.push_back(e.value);
                             }
+                            pin_kwvalues.pin(*this, kwvalues);
                             kwnames = new_tuple(std::move(keys));
                             R[a + 2] = TValue::object(kwnames);  // keep it alive
                             args.kwnames = kwnames;
@@ -1420,7 +1452,7 @@ VM::Status VM::run(std::size_t base) {
                         // the generator runs on top of this frame, nothing is held natively
                         has = resume(it.as<Generator>(), TValue::none(), value);
                     } else {
-                        NoGC guard(*this);
+                        // next() roots what it holds (map(f, ...) collects in f)
                         has = next(it, value);
                     }
 
@@ -2122,6 +2154,11 @@ void VM::collect() {
     }
     for (TValue const& v: pins) {
         mark_value(v, gray);
+    }
+    for (std::vector<TValue> const* values: pinned_vectors) {
+        for (TValue const& v: *values) {
+            mark_value(v, gray);
+        }
     }
     for (Frame* frame: frames) {
         mark_frame(frame, gray);

@@ -102,6 +102,48 @@ TEST_CASE("RVM_programs_gc_stress") {
     }
 }
 
+// A callback loop inside native code (sorted(key=f), map(f, ...), any(generator)) collects:
+// the garbage the callbacks make does not accumulate until the native returns
+TEST_CASE("RVM_gc_in_native_callbacks") {
+    std::vector<std::string> programs = {
+        "r = max(range(300000), key=lambda x: [x])",
+        "r = sorted(range(300000), key=lambda x: [x][0])",
+        "r = min([str(i) for i in range(1000)] * 300, key=lambda s: [s, s])",
+        "r = sum(map(lambda x: len([x]), range(300000)))",
+        "for x in map(lambda x: [x], range(300000)):\n    pass",
+        "r = list(filter(lambda x: [x] and False, range(300000)))",
+        "r = any(len([x]) < 0 for x in range(300000))",
+        "r = all(len([x]) > 0 for x in range(300000))",
+        "r = ''.join(str([x])[:0] for x in range(300000))",
+        "r = set(len([x]) for x in range(300000))",
+        "r = tuple(len([x]) for x in range(300000))",
+        "r = dict((x % 10, [x]) for x in range(300000))",
+        "def f(*a):\n    return len(a)\nr = f(*(len([x]) for x in range(300000)))",
+        // the user dunders called by the natives
+        "class K:\n    def __init__(self, v):\n        self.v = v\n"
+        "    def __lt__(self, o):\n        return [self.v] < [o.v]\n"
+        "r = sorted([K(i % 7) for i in range(20000)])",
+        "class K:\n    def __init__(self, v):\n        self.v = v\n"
+        "    def __hash__(self):\n        return self.v + len([self.v] * 4)\n"
+        "    def __eq__(self, o):\n        return [self.v] == [o.v]\n"
+        "r = set([K(i % 20) for i in range(30000)])",
+    };
+    for (std::string const& code: programs) {
+        INFO(code);
+        outlog().disable_all();
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out = &out;
+        rvm::RunResult result = vm.run_source(code + "\nprint('ok')\n");
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(out.str() == "ok\n");
+        REQUIRE(vm.stats.collections > 0);
+        // 300000 lists were made, at most a couple of collection thresholds are alive
+        REQUIRE(vm.object_count() < 200000);
+    }
+}
+
 TEST_CASE("RVM_uncaught_exception") {
     Execution exec = execute("def f(x):\n    return x[3]\n\nprint(1)\nf([])\n");
     REQUIRE(!exec.result.ok);

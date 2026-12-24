@@ -1002,7 +1002,7 @@ static std::size_t hash_combine(std::size_t seed, std::size_t value) {
 
 // the result of a python __hash__ method
 std::size_t VM::user_hash(TValue method) {
-    TValue r = call(method, {});
+    TValue r = call_dunder(method, {});
     if (!is_int_like(r)) {
         raise(b.TypeError, "__hash__ method should return an integer");
     }
@@ -1165,13 +1165,13 @@ bool VM::builtin_equal(TValue a, TValue b_) {
         // a.__eq__(b), then b.__eq__(a) when it returns NotImplemented, then identity
         TValue method;
         if (special(a, names.__eq__, method)) {
-            TValue r = call(method, {b_});
+            TValue r = call_dunder(method, {b_});
             if (!is_not_implemented(r)) {
                 return truthy(r);
             }
         }
         if (special(b_, names.__eq__, method)) {
-            TValue r = call(method, {a});
+            TValue r = call_dunder(method, {a});
             if (!is_not_implemented(r)) {
                 return truthy(r);
             }
@@ -1191,9 +1191,10 @@ bool VM::builtin_equal(TValue a, TValue b_) {
         return v.is<Set>() || (v.is<DictView>() && v.as<DictView>()->mode != 1);
     };
     if ((a.is<DictView>() || b_.is<DictView>()) && set_like(a) && set_like(b_)) {
-        TValue sa = TValue::object(to_set(a));
-        TValue sb = TValue::object(to_set(b_));
-        return equal(sa, sb);
+        // the user __hash__ / __eq__ calls may collect (DunderGC)
+        Pin pin(*this, {TValue::object(to_set(a))});
+        pin.add(TValue::object(to_set(b_)));
+        return equal(pin[0], pin[1]);
     }
 
     // a mappingproxy compares like the namespace dict (with dicts and other proxies)
@@ -1206,9 +1207,8 @@ bool VM::builtin_equal(TValue a, TValue b_) {
             }
             return v;
         };
-        TValue da = as_dict(a);
-        TValue db = as_dict(b_);
-        return da.is<Dict>() && db.is<Dict>() && equal(da, db);
+        Pin pin(*this, {as_dict(a), as_dict(b_)});
+        return pin[0].is<Dict>() && pin[1].is<Dict>() && equal(pin[0], pin[1]);
     }
 
     if (a.o->kind != b_.o->kind) {
@@ -1477,13 +1477,13 @@ TValue VM::builtin_compare(OpCode op, TValue a, TValue b_) {
     if (a.is<Instance>() || b_.is<Instance>()) {
         TValue method;
         if (special(a, compare_dunder(*this, op), method)) {
-            TValue r = call(method, {b_});
+            TValue r = call_dunder(method, {b_});
             if (!is_not_implemented(r)) {
                 return r;
             }
         }
         if (special(b_, compare_dunder(*this, swapped(op)), method)) {
-            TValue r = call(method, {a});
+            TValue r = call_dunder(method, {a});
             if (!is_not_implemented(r)) {
                 return r;
             }
@@ -1615,8 +1615,9 @@ bool VM::contains(TValue container, TValue item) {
         }
     }
 
-    // fallback: iterate
-    TValue it = iter(container);
+    // fallback: iterate (next() may collect, iter() may make the iterator)
+    Pin    pin(*this, {iter(container)});
+    TValue it = pin[0];
     TValue v;
     while (next(it, v)) {
         if (v.same(item) || equal(v, item)) {
@@ -1922,14 +1923,16 @@ TValue VM::builtin_binop(OpCode op, TValue a, TValue b_) {
     // keys / items views: set operators with any iterable, the result is a set
     if (op == OpCode::BAND || op == OpCode::BOR || op == OpCode::SUB || op == OpCode::BXOR) {
         auto set_view = [](TValue const& v) { return v.is<DictView>() && v.as<DictView>()->mode != 1; };
+        // to_set may collect (b_ a generator): the first set is pinned
         if (set_view(a) || (set_view(b_) && a.is<Set>())) {
-            TValue sa = TValue::object(to_set(a));
+            Pin pin(*this, {TValue::object(to_set(a))});
             TValue sb = b_.is<Set>() ? b_ : TValue::object(to_set(b_));
-            return binop(op, sa, sb);
+            return binop(op, pin[0], sb);
         }
         if (set_view(b_)) {
-            TValue sa = a.is<Set>() ? a : TValue::object(to_set(a));
-            return binop(op, sa, TValue::object(to_set(b_)));
+            Pin pin(*this, {a.is<Set>() ? a : TValue::object(to_set(a))});
+            TValue sb = TValue::object(to_set(b_));
+            return binop(op, pin[0], sb);
         }
     }
 
@@ -2711,14 +2714,14 @@ bool VM::user_compare(OpCode op, TValue a, TValue b_, TValue& result) {
     bool    reflected_first = b_.is_obj() && b_.o->subclass != nullptr && class_of(a) != class_of(b_) &&
                            issubclass(class_of(b_), class_of(a));
     if (reflected_first && user_special(b_, rdunder, method)) {
-        TValue r = call(method, {a});
+        TValue r = call_dunder(method, {a});
         if (!is_not_implemented(r)) {
             result = r;
             return true;
         }
     }
     if (user_special(a, dunder, method)) {
-        TValue r = call(method, {b_});
+        TValue r = call_dunder(method, {b_});
         if (!is_not_implemented(r)) {
             result = r;
             return true;
@@ -2741,7 +2744,7 @@ bool VM::user_compare(OpCode op, TValue a, TValue b_, TValue& result) {
                 }
             }
         }
-        TValue r = call(method, {a});
+        TValue r = call_dunder(method, {a});
         if (!is_not_implemented(r)) {
             result = r;
             return true;
@@ -3495,6 +3498,7 @@ bool VM::next(TValue itv, TValue& out) {
                 return false;
             }
             std::vector<TValue> items;
+            PinVector           pin(*this, items);  // the next sub may collect
             items.reserve(it->subs.size());
             for (TValue& sub: it->subs) {
                 TValue v;
@@ -3508,6 +3512,7 @@ bool VM::next(TValue itv, TValue& out) {
         }
         case IterKind::Map: {
             std::vector<TValue> items;
+            PinVector           pin(*this, items);  // the next sub and fn may collect
             items.reserve(it->subs.size());
             for (TValue& sub: it->subs) {
                 TValue v;
@@ -3519,13 +3524,13 @@ bool VM::next(TValue itv, TValue& out) {
             CallArgs args;
             args.pos  = items.data();
             args.npos = int(items.size());
-            out       = call(it->fn, args);
+            out       = call_rooted(it->fn, args);
             return true;
         }
         case IterKind::Filter: {
             TValue v;
             while (next(it->subs[0], v)) {
-                bool keep = it->fn.is_none() ? truthy(v) : truthy(call(it->fn, {v}));
+                bool keep = it->fn.is_none() ? truthy(v) : truthy(call_rooted(it->fn, {v}));
                 if (keep) {
                     out = v;
                     return true;
@@ -3574,8 +3579,11 @@ bool VM::next(TValue itv, TValue& out) {
 }
 
 Set* VM::to_set(TValue iterable) {
-    Set* out = new_set();
-    for (TValue const& v: to_vector(iterable)) {
+    std::vector<TValue> items = to_vector(iterable);  // before the set: it may collect
+    PinVector           pin_items(*this, items);
+    Set*                out = new_set();
+    Pin                 pin(*this, {TValue::object(out)});  // a user __hash__ may collect (DunderGC)
+    for (TValue const& v: items) {
         out->table.set(v, TValue());
     }
     return out;
@@ -3588,10 +3596,12 @@ std::vector<TValue> VM::to_vector(TValue iterable) {
     if (iterable.is<Tuple>()) {
         return iterable.as<Tuple>()->items;
     }
+    // next() may collect: the iterator (iter() may make it) and the items are pinned
     std::vector<TValue> out;
-    TValue              it = iter(iterable);
+    PinVector           pin(*this, out);
+    Pin                 pin_it(*this, {iter(iterable)});
     TValue              v;
-    while (next(it, v)) {
+    while (next(pin_it[0], v)) {
         out.push_back(v);
     }
     return out;
