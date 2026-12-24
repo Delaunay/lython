@@ -6817,6 +6817,10 @@ void VM::init_builtins() {
     b.BaseException = exception("BaseException", nullptr);
     def(b.BaseException, "__init__", exception_init);
     def_new(b.BaseException, builtin_new);
+    // the chaining of the exceptions (set on the instances when they are raised)
+    b.BaseException->dict.set(str("__cause__"), TValue::none());
+    b.BaseException->dict.set(str("__context__"), TValue::none());
+    b.BaseException->dict.set(str("__suppress_context__"), TValue::boolean(false));
 
     b.Exception           = exception("Exception", b.BaseException);
     b.GeneratorExit       = exception("GeneratorExit", b.BaseException);

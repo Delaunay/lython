@@ -99,6 +99,8 @@ namespace rvm {
     X(POPEXCEPT,   ABC)   /* pop handler                                                    */ \
     X(RAISE,       ABC)   /* raise R[A] (from R[C] if B)                                    */ \
     X(RERAISE,     ABC)   /* raise R[A] without touching its traceback                      */ \
+    X(PUSHEXCINFO, ABC)   /* handling[B:] = [R[A]]  (R[A] is the exception being handled)    */ \
+    X(POPEXCINFO,  ABC)   /* handling[B:] = []                                              */ \
     X(EXCMATCH,    ABC)   /* R[A] = isinstance(R[B], R[C])  (class or tuple of classes)     */ \
     X(EGMATCH,     ABC)   /* except* R[C]: R[A] = part of R[B] matching, R[B] = the rest    */ \
     X(EGRERAISE,   ABC)   /* R[A] = exception leaving except* (orig R[B], raised R[C],      */ \

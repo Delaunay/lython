@@ -380,12 +380,17 @@ struct Instance: public GCObject {
     HashTable attrs_;           // the attributes, until __dict__ is used
     Dict*     dict = nullptr;  // obj.__dict__ (the attributes from then on)
 
+    // exceptions: the traceback lines of where it was raised, up to the frame that caught it
+    // (printed when it is the __context__ / __cause__ of an uncaught exception)
+    std::unique_ptr<std::vector<std::string>> traceback;
+
     HashTable& attrs();
 };
 
 struct Handler {
     int pc;
     int reg;
+    int depth;  // the size of Frame::handling when it was set up
 };
 
 // Activation record, each frame has its own registers so it can be
@@ -396,6 +401,9 @@ struct Frame {
     std::vector<TValue>  regs;
     int                  pc = 0;
     std::vector<Handler> handlers;
+    // the exceptions being handled (python's exc_info) by the except / finally clauses this
+    // frame is in, the last one is the __context__ of an exception raised now
+    std::vector<TValue>  handling;
     UpVal*               open_upvals = nullptr;
     Dict*                ns          = nullptr;  // class body namespace
     Dict*                globals     = nullptr;
@@ -595,6 +603,8 @@ inline TValue     MappingProxy::source() const {
 // it unwinds the native stack until the VM finds a handler
 struct ScriptError {
     TValue exception;
+    // a re-raise (bare `raise`, the end of a finally clause): the context is left untouched
+    bool reraise = false;
 };
 
 }  // namespace rvm

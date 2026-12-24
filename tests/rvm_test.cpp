@@ -249,6 +249,154 @@ TEST_CASE("RVM_exception_group_traceback") {
                      "    +------------------------------------\n") != std::string::npos);
 }
 
+// An uncaught exception shows its context ("During handling ...") or its cause first, each
+// with the traceback it had when it was caught (the outputs of python without the source lines)
+TEST_CASE("RVM_exception_chain_traceback") {
+    auto run = [](std::string const& code) { return execute(code, "t.py").result.error; };
+
+    CHECK(run("def f():\n"
+              "    raise KeyError('a')\n"
+              "def g():\n"
+              "    try:\n"
+              "        f()\n"
+              "    except KeyError:\n"
+              "        raise ValueError('b')\n"
+              "g()\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 5, in g\n"
+          "  File \"t.py\", line 2, in f\n"
+          "KeyError: 'a'\n"
+          "\n"
+          "During handling of the above exception, another exception occurred:\n"
+          "\n"
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 8, in <module>\n"
+          "  File \"t.py\", line 7, in g\n"
+          "ValueError: b\n");
+
+    // a cause, then a context
+    CHECK(run("def f():\n"
+              "    try:\n"
+              "        {}['k']\n"
+              "    except KeyError as e:\n"
+              "        raise ValueError('v') from e\n"
+              "try:\n"
+              "    f()\n"
+              "except ValueError:\n"
+              "    raise RuntimeError('r')\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 3, in f\n"
+          "KeyError: 'k'\n"
+          "\n"
+          "The above exception was the direct cause of the following exception:\n"
+          "\n"
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 7, in <module>\n"
+          "  File \"t.py\", line 5, in f\n"
+          "ValueError: v\n"
+          "\n"
+          "During handling of the above exception, another exception occurred:\n"
+          "\n"
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 9, in <module>\n"
+          "RuntimeError: r\n");
+
+    // `from None` hides the context
+    CHECK(run("try:\n"
+              "    raise KeyError('k')\n"
+              "except KeyError:\n"
+              "    raise ValueError('v') from None\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 4, in <module>\n"
+          "ValueError: v\n");
+
+    // a cause that was never raised has no traceback
+    CHECK(run("raise ValueError('v') from OSError('never raised')\n") ==
+          "OSError: never raised\n"
+          "\n"
+          "The above exception was the direct cause of the following exception:\n"
+          "\n"
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 1, in <module>\n"
+          "ValueError: v\n");
+
+    // in a finally clause, the re-raised exception keeps the line where it was raised
+    CHECK(run("def f():\n"
+              "    try:\n"
+              "        1 / 0\n"
+              "    except ZeroDivisionError:\n"
+              "        x = 1\n"
+              "        raise\n"
+              "try:\n"
+              "    f()\n"
+              "finally:\n"
+              "    raise ValueError('x')\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 8, in <module>\n"
+          "  File \"t.py\", line 3, in f\n"
+          "ZeroDivisionError: division by zero\n"
+          "\n"
+          "During handling of the above exception, another exception occurred:\n"
+          "\n"
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 10, in <module>\n"
+          "ValueError: x\n");
+
+    // a bare raise after another exception was handled
+    CHECK(run("def f():\n"
+              "    try:\n"
+              "        raise KeyError('k')\n"
+              "    except KeyError:\n"
+              "        try:\n"
+              "            raise IndexError('i')\n"
+              "        except IndexError:\n"
+              "            pass\n"
+              "        raise\n"
+              "f()\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 10, in <module>\n"
+          "  File \"t.py\", line 3, in f\n"
+          "KeyError: 'k'\n");
+
+    // the cycle is broken: b is the context of a, not the other way around. `raise a` adds
+    // its line to the traceback of a
+    CHECK(run("try:\n"
+              "    raise ValueError('a')\n"
+              "except ValueError as a:\n"
+              "    try:\n"
+              "        raise KeyError('b')\n"
+              "    except KeyError:\n"
+              "        raise a\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 5, in <module>\n"
+          "KeyError: 'b'\n"
+          "\n"
+          "During handling of the above exception, another exception occurred:\n"
+          "\n"
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 7, in <module>\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "ValueError: a\n");
+
+    // the context of a group
+    CHECK(run("try:\n"
+              "    raise KeyError('k')\n"
+              "except KeyError:\n"
+              "    raise ExceptionGroup('eg', [ValueError(1)])\n") ==
+          "Traceback (most recent call last):\n"
+          "  File \"t.py\", line 2, in <module>\n"
+          "KeyError: 'k'\n"
+          "\n"
+          "During handling of the above exception, another exception occurred:\n"
+          "\n"
+          "  + Exception Group Traceback (most recent call last):\n"
+          "  |   File \"t.py\", line 4, in <module>\n"
+          "  | ExceptionGroup: eg (1 sub-exception)\n"
+          "  +-+---------------- 1 ----------------\n"
+          "    | ValueError: 1\n"
+          "    +------------------------------------\n");
+}
+
 // Statements created by the lowering keep the line of the statement they come from
 TEST_CASE("RVM_traceback_lines") {
     // `d["missing"]` is evaluated in an if created by the lowering of `or`

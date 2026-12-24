@@ -455,6 +455,7 @@ Frame* VM::new_frame(Closure* cl) {
     frame->regs.assign(std::size_t(cl->proto->maxstack), TValue::undef());
     frame->pc = 0;
     frame->handlers.clear();
+    frame->handling.clear();
     frame->open_upvals = nullptr;
     frame->ns          = nullptr;
     frame->locals      = nullptr;
@@ -470,6 +471,7 @@ void VM::free_frame(Frame* frame) {
     if (frame_pool.size() < 256) {
         frame->closure = nullptr;
         frame->regs.clear();
+        frame->handling.clear();
         frame_pool.push_back(frame);
     } else {
         delete frame;
@@ -968,7 +970,10 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
         // PEP 479: a StopIteration leaving the generator would end the caller's loop
         if (isinstance(err.exception, b.StopIteration)) {
             TValue exc = make_exception(b.RuntimeError, "generator raised StopIteration");
-            exc.as<Instance>()->attrs().set(str("__cause__"), err.exception);
+            Pin    pin(*this, {exc, err.exception});
+            exc.as<Instance>()->attrs().set(TValue::object(names.__cause__), err.exception);
+            exc.as<Instance>()->attrs().set(TValue::object(names.__context__), err.exception);
+            exc.as<Instance>()->attrs().set(TValue::object(names.__suppress_context__), TValue::boolean(true));
             raise_value(exc);
         }
         throw;
@@ -1511,18 +1516,51 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
 
-                case OpCode::SETUPEXCEPT: frame->handlers.push_back({frame->pc + get_sBx(i), a}); break;
+                case OpCode::SETUPEXCEPT:
+                    frame->handlers.push_back({frame->pc + get_sBx(i), a, int(frame->handling.size())});
+                    break;
                 case OpCode::POPEXCEPT: frame->handlers.pop_back(); break;
 
                 case OpCode::RAISE: {
                     TValue exc = exception_value(*this, R[a]);
                     if (get_B(i)) {
-                        exc.as<Instance>()->attrs().set(str("__cause__"), R[get_C(i)]);
+                        // `raise exc from cause`: the cause is shown instead of the context
+                        Pin    pin(*this, {exc});
+                        TValue cause = R[get_C(i)];
+                        if (cause.is<Class>() && issubclass(cause.as<Class>(), b.BaseException)) {
+                            TValue made = call(cause, {});
+                            if (!(made.is<Instance>() && isinstance(made, b.BaseException))) {
+                                raise(b.TypeError,
+                                      "calling " + repr(cause) +
+                                          " should have returned an instance of BaseException, not " +
+                                          type_name(made));
+                            }
+                            cause = made;
+                        } else if (!cause.is_none() &&
+                                   !(cause.is<Instance>() && isinstance(cause, b.BaseException))) {
+                            raise(b.TypeError, "exception causes must derive from BaseException");
+                        }
+                        Pin pin_cause(*this, {cause});
+                        exc.as<Instance>()->attrs().set(TValue::object(names.__cause__), cause);
+                        exc.as<Instance>()->attrs().set(TValue::object(names.__suppress_context__),
+                                                        TValue::boolean(true));
                     }
                     last_exception = TValue::undef();
                     throw ScriptError{exc};
                 }
-                case OpCode::RERAISE: throw ScriptError{R[a]};
+                case OpCode::RERAISE: throw ScriptError{R[a], true};
+
+                case OpCode::PUSHEXCINFO:
+                    if (int(frame->handling.size()) > get_B(i)) {
+                        frame->handling.resize(std::size_t(get_B(i)));
+                    }
+                    frame->handling.push_back(R[a]);
+                    break;
+                case OpCode::POPEXCINFO:
+                    if (int(frame->handling.size()) > get_B(i)) {
+                        frame->handling.resize(std::size_t(get_B(i)));
+                    }
+                    break;
 
                 case OpCode::EXCMATCH:
                     R[a] = TValue::boolean(isinstance_any(R[get_B(i)], R[get_C(i)]));
@@ -1709,23 +1747,55 @@ VM::Status VM::run(std::size_t base) {
             // ----------------------------------------------------------------
             // Unwind to the closest handler
             // ----------------------------------------------------------------
+            // the traceback has an entry per frame the exception went through, the line
+            // where it went through first (a re-raise keeps the line of the first raise)
             if (!last_exception.same(err.exception)) {
                 traceback.clear();
-                last_exception = err.exception;
+                traceback_frame = nullptr;
+                last_exception  = err.exception;
+                Instance* inst  = err.exception.is<Instance>() ? err.exception.as<Instance>() : nullptr;
+                bool      known = inst != nullptr && inst->traceback && !inst->traceback->empty();
+                if (err.reraise) {
+                    // re-raised by the frame that caught it, after other exceptions
+                    if (known) {
+                        traceback       = *inst->traceback;
+                        traceback_frame = frames.back();
+                    }
+                } else {
+                    // `raise e` of an exception that was raised before: python adds the frames
+                    // to its traceback
+                    if (known) {
+                        traceback = *inst->traceback;
+                    }
+                    set_exception_context(err.exception);
+                }
             }
 
             for (;;) {
                 Frame* top = frames.back();
+                if (traceback_frame != top) {
+                    traceback.push_back(traceback_entry(top));
+                    traceback_frame = top;
+                }
 
                 if (!top->handlers.empty()) {
                     Handler h = top->handlers.back();
                     top->handlers.pop_back();
+                    if (int(top->handling.size()) > h.depth) {
+                        top->handling.resize(std::size_t(h.depth));
+                    }
+                    // the traceback of a caught exception, shown if it becomes the context
+                    // of another one
+                    if (err.exception.is<Instance>()) {
+                        err.exception.as<Instance>()->traceback =
+                            std::make_unique<std::vector<std::string>>(traceback);
+                    }
                     top->regs[std::size_t(h.reg)] = err.exception;
                     top->pc                       = h.pc;
                     break;
                 }
 
-                traceback.push_back(traceback_entry(top));
+                traceback_frame = nullptr;
                 bool at_base = frames.size() - 1 == base;
                 if (top->generator != nullptr) {
                     top->generator->finished = true;
@@ -1744,6 +1814,119 @@ VM::Status VM::run(std::size_t base) {
             frames.back()->pending_throw = make_exception(b.MemoryError, "");
         }
     }
+}
+
+// =============================================================================
+// Exception chaining
+// =============================================================================
+
+namespace {
+// the __context__ / __cause__ of an exception, undef when there is none
+TValue chained(VM& vm, TValue exc, String* name) {
+    if (!exc.is<Instance>()) {
+        return TValue::undef();
+    }
+    TValue* value = exc.as<Instance>()->attrs().find_str(name);
+    return value != nullptr && !value->is_none() ? *value : TValue::undef();
+}
+}  // namespace
+
+// python's _PyErr_SetObject: the exception being handled (the innermost one of the frames,
+// a generator sees the one of its caller) becomes the context of the exception raised,
+// a cycle the new context would create is broken
+void VM::set_exception_context(TValue value) {
+    if (!value.is<Instance>()) {
+        return;
+    }
+    TValue handled = TValue::undef();
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+        if (!(*it)->handling.empty()) {
+            handled = (*it)->handling.back();
+            break;
+        }
+    }
+    if (handled.is_undef() || handled.is_none() || handled.same(value)) {
+        return;
+    }
+
+    // `value` already in the context chain of `handled`: cut the chain before it
+    // (the slow pointer stops on a cycle that was already there)
+    TValue o      = handled;
+    TValue slow   = handled;
+    bool   toggle = false;
+    for (;;) {
+        TValue context = chained(*this, o, names.__context__);
+        if (context.is_undef()) {
+            break;
+        }
+        if (context.same(value)) {
+            o.as<Instance>()->attrs().set(TValue::object(names.__context__), TValue::none());
+            break;
+        }
+        o = context;
+        if (o.same(slow)) {
+            break;
+        }
+        if (toggle) {
+            slow = chained(*this, slow, names.__context__);
+        }
+        toggle = !toggle;
+    }
+    value.as<Instance>()->attrs().set(TValue::object(names.__context__), handled);
+}
+
+namespace {
+void format_chain(VM&                             vm,
+                  TValue                          exc,
+                  std::vector<std::string> const* stack,
+                  std::unordered_set<GCObject*>&  seen,
+                  std::string&                    out) {
+    if (exc.is_obj()) {
+        seen.insert(exc.o);
+    }
+
+    // python's print_exception_cause_and_context
+    TValue cause   = chained(vm, exc, vm.names.__cause__);
+    TValue context = chained(vm, exc, vm.names.__context__);
+    auto   tb      = [](TValue e) -> std::vector<std::string> const* {
+        return e.is<Instance>() ? e.as<Instance>()->traceback.get() : nullptr;
+    };
+    if (!cause.is_undef()) {
+        if (!(cause.is_obj() && seen.count(cause.o) > 0)) {
+            format_chain(vm, cause, tb(cause), seen, out);
+            out += "\nThe above exception was the direct cause of the following exception:\n\n";
+        }
+    } else if (!context.is_undef()) {
+        TValue* suppress = exc.as<Instance>()->attrs().find_str(vm.names.__suppress_context__);
+        bool    suppressed = suppress != nullptr && vm.truthy(*suppress);
+        if (!suppressed && !(context.is_obj() && seen.count(context.o) > 0)) {
+            format_chain(vm, context, tb(context), seen, out);
+            out += "\nDuring handling of the above exception, another exception occurred:\n\n";
+        }
+    }
+
+    if (vm.isinstance(exc, vm.b.BaseExceptionGroup)) {
+        // TODO: python also prints the traceback and the chain of each sub-exception
+        static std::vector<std::string> const none;
+        out += vm.format_exception_group(exc, stack != nullptr ? *stack : none);
+        return;
+    }
+    // an exception that was never raised has no traceback
+    if (stack != nullptr && !stack->empty()) {
+        out += "Traceback (most recent call last):\n";
+        for (auto it = stack->rbegin(); it != stack->rend(); ++it) {
+            out += *it + "\n";
+        }
+    }
+    out += vm.format_exception(exc) + "\n";
+}
+}  // namespace
+
+std::string VM::format_uncaught(TValue exc, std::vector<std::string> const& stack) {
+    std::unordered_set<GCObject*> seen;
+    std::string                   out;
+    format_chain(*this, exc, &stack, seen, out);
+    return out;
 }
 
 // =============================================================================
@@ -1768,18 +1951,7 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     } catch (ScriptError& err) {
         result.ok = false;
 
-        std::string text;
-        if (isinstance(err.exception, b.BaseExceptionGroup)) {
-            // TODO: python also prints the traceback of each sub-exception
-            text = format_exception_group(err.exception, traceback);
-        } else {
-            text = "Traceback (most recent call last):\n";
-            for (auto it = traceback.rbegin(); it != traceback.rend(); ++it) {
-                text += *it + "\n";
-            }
-            text += format_exception(err.exception) + "\n";
-        }
-        result.error = text;
+        result.error = format_uncaught(err.exception, traceback);
         traceback.clear();
     }
 
@@ -2099,6 +2271,9 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
     mark_object(frame->globals, gray);
     mark_value(frame->ctor_self, gray);
     mark_value(frame->pending_throw, gray);
+    for (TValue const& v: frame->handling) {
+        mark_value(v, gray);
+    }
     mark_object(frame->generator, gray);
     for (UpVal* uv = frame->open_upvals; uv != nullptr; uv = uv->next_open) {
         mark_object(uv, gray);

@@ -1752,17 +1752,25 @@ void Compiler::unwind_blocks(int level) {
     for (int i = int(fs->blocks.size()) - 1; i >= level; i--) {
         Block block = fs->blocks[std::size_t(i)];
         switch (block.kind) {
-        case Block::Loop:
-        case Block::Handler: break;
-        case Block::Except:
-        case Block::StarHandler: emit_ABC(OpCode::POPEXCEPT, 0, 0, 0); break;
+        case Block::Loop: break;
+        // leaving the clause: its exception is no longer handled
+        case Block::Handler:
+        case Block::ExcInfo: emit_ABC(OpCode::POPEXCINFO, 0, block.exc_depth, 0); break;
+        case Block::Except: emit_ABC(OpCode::POPEXCEPT, 0, 0, 0); break;
+        case Block::StarHandler:
+            emit_ABC(OpCode::POPEXCINFO, 0, block.exc_depth, 0);
+            emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
+            break;
         case Block::Finally: {
             emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
             // the finally body runs outside of the blocks it protects
             std::vector<Block> saved = fs->blocks;
+            int                depth = fs->exc_depth;
             fs->blocks.resize(std::size_t(i));
+            fs->exc_depth = block.exc_depth;
             compile_body(*block.finalbody);
-            fs->blocks = saved;
+            fs->blocks    = saved;
+            fs->exc_depth = depth;
             break;
         }
         case Block::With: {
@@ -1816,7 +1824,7 @@ void Compiler::compile_return(StmtNode* n, ExprNode* value) {
 
     bool has_cleanup = false;
     for (Block const& block: fs->blocks) {
-        if (block.kind != Block::Loop && block.kind != Block::Handler) {
+        if (block.kind != Block::Loop && block.kind != Block::Handler && block.kind != Block::ExcInfo) {
             has_cleanup = true;
         }
     }
@@ -1863,6 +1871,7 @@ void Compiler::compile_try(Try* n) {
         Block block;
         block.kind      = Block::Finally;
         block.finalbody = &n->finalbody;
+        block.exc_depth = fs->exc_depth;
         fs->blocks.push_back(block);
     }
 
@@ -1882,10 +1891,15 @@ void Compiler::compile_try(Try* n) {
         std::vector<int> exits;
         exits.push_back(emit_jump());
 
-        // handlers, R[exc] holds the exception
+        // handlers, R[exc] holds the exception, it is being handled until the end of the
+        // handler that runs (python's exc_info)
         patch_here(setup);
+        int depth = fs->exc_depth;
         if (n->is_star) {
             exits.push_back(compile_star_handlers(n, exc));
+        } else {
+            emit_ABC(OpCode::PUSHEXCINFO, exc, depth, 0);
+            fs->exc_depth = depth + 1;
         }
         for (ExceptHandler& handler: n->handlers) {
             if (n->is_star) {
@@ -1912,12 +1926,14 @@ void Compiler::compile_try(Try* n) {
             }
 
             Block hblock;
-            hblock.kind    = Block::Handler;
-            hblock.exc_reg = exc;
+            hblock.kind      = Block::Handler;
+            hblock.exc_reg   = exc;
+            hblock.exc_depth = depth;
             fs->blocks.push_back(hblock);
             compile_body(handler.body);
             fs->blocks.pop_back();
 
+            emit_ABC(OpCode::POPEXCINFO, 0, depth, 0);
             exits.push_back(emit_jump());
             if (next >= 0) {
                 patch_here(next);
@@ -1926,6 +1942,7 @@ void Compiler::compile_try(Try* n) {
 
         // no handler matched (except*: the exception left by the handlers, if any)
         emit_ABC(OpCode::RERAISE, exc, 0, 0);
+        fs->exc_depth = depth;
         for (int jump: exits) {
             patch_here(jump);
         }
@@ -1943,10 +1960,19 @@ void Compiler::compile_try(Try* n) {
         compile_body(n->finalbody);
         int end = emit_jump();
 
-        // exceptional exit
+        // exceptional exit: the exception is being handled by the finally clause
         fs->bound = before;
         patch_here(fin_setup);
+        int depth = fs->exc_depth;
+        emit_ABC(OpCode::PUSHEXCINFO, fin_exc, depth, 0);
+        Block block;
+        block.kind      = Block::ExcInfo;
+        block.exc_depth = depth;
+        fs->blocks.push_back(block);
+        fs->exc_depth = depth + 1;
         compile_body(n->finalbody);
+        fs->blocks.pop_back();
+        fs->exc_depth = depth;
         emit_ABC(OpCode::RERAISE, fin_exc, 0, 0);
         patch_here(end);
     }
@@ -2006,15 +2032,22 @@ int Compiler::compile_star_handlers(Try* n, int orig) {
 
         emit_ABC(OpCode::LOADBOOL, bare, 0, 0);
         int setup = emit_jump(OpCode::SETUPEXCEPT, hexc);
+        // the matching part of the group is being handled by the clause
+        int depth = fs->exc_depth;
+        emit_ABC(OpCode::PUSHEXCINFO, match, depth, 0);
 
         Block hblock;
-        hblock.kind     = Block::StarHandler;
-        hblock.exc_reg  = match;
-        hblock.flag_reg = bare;
+        hblock.kind      = Block::StarHandler;
+        hblock.exc_reg   = match;
+        hblock.flag_reg  = bare;
+        hblock.exc_depth = depth;
         fs->blocks.push_back(hblock);
+        fs->exc_depth = depth + 1;
         compile_body(handler.body);
+        fs->exc_depth = depth;
         fs->blocks.pop_back();
 
+        emit_ABC(OpCode::POPEXCINFO, 0, depth, 0);
         emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
         int done = emit_jump();
 
@@ -2097,8 +2130,9 @@ void Compiler::compile_with(With* n, int item_index) {
     emit_ABC(OpCode::CALL, w, 3, 0);
     int end = emit_jump();
 
-    // exceptional exit
+    // exceptional exit: __exit__ runs while the exception is being handled
     patch_here(setup);
+    emit_ABC(OpCode::PUSHEXCINFO, exc, fs->exc_depth, 0);
     emit_ABC(OpCode::MOVE, w, exitfn, 0);
     emit_ABC(OpCode::GETATTR, w + 1, exc, constant_str("__class__"));
     emit_ABC(OpCode::MOVE, w + 2, exc, 0);
@@ -2110,6 +2144,7 @@ void Compiler::compile_with(With* n, int item_index) {
 
     patch_here(end);
     patch_here(swallowed);
+    emit_ABC(OpCode::POPEXCINFO, 0, fs->exc_depth, 0);
     free_to(save);
 }
 

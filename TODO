@@ -194,9 +194,13 @@ Register VM (src/rvm)
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
       are views of a copy, not of the live namespace. dir() lists these namespaces, so it
       misses the same names (`'__dict__' in dir(C)`, `'__eq__' in dir(1)`, `'__name__' in dir(f)`)
-* [ ] Exception groups: the traceback of an uncaught group does not show the traceback of each
-      sub-exception (python does), there is no exception chaining (`__context__`, "During
-      handling of the above exception, another exception occurred"); `message` / `exceptions` are
-      plain attributes (writable, in `__dict__`, like `args`); except* tells a re-raise (python:
-      same traceback, notes, cause and context as the original group) from a new raise by
-      identity and the bare `raise` (a `raise e` of the whole group is a new raise here)
+* [ ] Exception groups: the traceback of an uncaught group does not show the traceback and the
+      chain (context / cause) of each sub-exception (python does, in their boxes); `message` /
+      `exceptions` are plain attributes (writable, in `__dict__`, like `args`); except* tells a
+      re-raise (python: same traceback, notes, cause and context as the original group) from a
+      new raise by identity and the bare `raise` (a `raise e` of the whole group is a new raise
+      here)
+* [ ] Exceptions: `__cause__`, `__context__` and `__suppress_context__` are plain attributes
+      (in `__dict__` once set, `e.__cause__ = x` does not set `__suppress_context__`, no type
+      checks); there is no `__traceback__` (no traceback objects, `with_traceback`), the
+      traceback printed has no source lines nor `^` markers

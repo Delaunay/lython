@@ -145,6 +145,8 @@ TValue subset(VM& vm, TValue group, std::vector<TValue> const& excs) {
             result.as<Instance>()->attrs().set(vm.str(name), value);
         }
     }
+    // python sets the cause with PyException_SetCause, which also sets __suppress_context__
+    result.as<Instance>()->attrs().set(vm.str("__suppress_context__"), TValue::boolean(true));
     TValue notes = attr(vm, group, "__notes__");
     if (!notes.is_undef()) {
         if (!is_sequence(vm, notes)) {

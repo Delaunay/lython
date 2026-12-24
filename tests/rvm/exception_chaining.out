@@ -1,0 +1,33 @@
+ValueError('fresh') context: None cause: None suppress: False
+ValueError('second') context: KeyError('first') cause: None suppress: False
+ZeroDivisionError('division by zero') context: KeyError('missing') cause: None suppress: False
+TypeError('from helper') context: KeyError('k') cause: None suppress: False
+ValueError('innermost') context: IndexError('inner') cause: None suppress: False
+IndexError('inner') context: KeyError('outer') cause: None suppress: False
+ValueError('after') context: None cause: None suppress: False
+ValueError('back in outer') context: KeyError('outer') cause: None suppress: False
+ValueError('finally') context: KeyError('body') cause: None suppress: False
+ValueError('finally, no exception') context: None cause: None suppress: False
+RuntimeError('exit') context: KeyError('with body') cause: None suppress: False
+ValueError('after with') context: None cause: None suppress: False
+ValueError('after break') context: None cause: None suppress: False
+ValueError('after return') context: None cause: None suppress: False
+ValueError('after finally break') context: None cause: None suppress: False
+ValueError('v') context: KeyError('k') cause: None suppress: False
+KeyError('self') context: None cause: None suppress: False
+ValueError('b') context: IndexError('c') cause: None suppress: False
+ValueError('a') context: KeyError('b') cause: None suppress: False
+KeyError('b') context: None cause: None suppress: False
+ValueError('v') context: KeyError('k') cause: KeyError('k') suppress: True
+ValueError('v') context: None cause: IndexError() suppress: True
+IndexError() context: None cause: None suppress: False
+ValueError('v') context: None cause: OSError('never raised') suppress: True
+ValueError('v') context: KeyError('hidden') cause: None suppress: True
+TypeError('exception causes must derive from BaseException') context: None cause: None suppress: False
+KeyError('in gen') context: OSError('caller') cause: None suppress: False
+ValueError('after yield') context: KeyError('gen handling') cause: None suppress: False
+RuntimeError('generator raised StopIteration') context: StopIteration('stop') cause: StopIteration('stop') suppress: True
+ExceptionGroup('', [TypeError('in except*'), ExceptionGroup('eg', [KeyError(2)])]) context: None cause: None suppress: False
+TypeError('in except*') context: ExceptionGroup('eg', [ValueError(1)]) cause: None suppress: False
+ExceptionGroup('eg', [KeyError(2)]) context: None cause: None suppress: True
+ValueError('set') context: KeyError('ctx') cause: None suppress: True

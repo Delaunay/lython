@@ -89,6 +89,9 @@ struct RunResult {
     X(__float__)              \
     X(args)                   \
     X(value)                  \
+    X(__cause__)              \
+    X(__context__)            \
+    X(__suppress_context__)   \
     X(__main__)
 
 struct Names {
@@ -384,6 +387,11 @@ struct VM {
     [[noreturn]] void   raise(Class* cls, std::string const& message);
     [[noreturn]] void   raise_value(TValue exception);
     std::string         format_exception(TValue exc);
+    // an exception raised while another one is being handled gets it as its __context__
+    void                set_exception_context(TValue exc);
+    // the text printed for an uncaught exception: the chain of its causes / contexts, then
+    // its traceback (`stack`, innermost first) and the exception
+    std::string         format_uncaught(TValue exc, std::vector<std::string> const& stack);
 
     // Exception groups (exception_group.cpp)
     // BaseExceptionGroup(message, exceptions) of class cls (args: message, exceptions)
@@ -503,6 +511,7 @@ struct VM {
     std::vector<Frame*>      frames;
     std::vector<Frame*>      frame_pool;
     std::vector<std::string> traceback;       // frames unwound by `last_exception`
+    Frame*                   traceback_frame = nullptr;  // the frame of the last entry of `traceback`
     TValue                   last_exception = TValue::undef();
     std::vector<Proto*>      protos;  // compiled prototypes (rooted)
     std::unordered_map<std::string_view, String*> strings;

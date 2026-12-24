@@ -78,7 +78,11 @@ struct Compiler {
             With,     // with body
             Handler,  // except handler body
             StarHandler,  // except* handler body (exceptions it raises are collected)
+            ExcInfo,      // finally clause run by an exception (it is being handled)
         } kind;
+
+        // the number of exceptions being handled (Frame::handling) outside of the block
+        int exc_depth = 0;
 
         int              continue_target = -1;
         std::vector<int> breaks;
@@ -120,6 +124,10 @@ struct Compiler {
         int nfixed  = 0;  // registers reserved for variables
 
         std::vector<Block> blocks;
+
+        // the number of exceptions being handled at the instruction being compiled: the
+        // except / finally clauses run by an exception it is in (PUSHEXCINFO / POPEXCINFO)
+        int exc_depth = 0;
 
         std::map<std::string, int> kstrings;
         std::map<int64_t, int>     kints;
