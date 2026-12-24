@@ -175,6 +175,38 @@ TValue textio_repr(VM& vm, TValue bound, CallArgs const& args) {
                   "' mode='w' encoding='utf-8'>");
 }
 
+// exit / quit: _sitebuiltins.Quitter, calling it raises SystemExit(code)
+TValue quitter_call(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.quitter, "__call__", first);
+    TValue code  = TValue::none();
+    int    n     = args.npos - first;
+    if (n > 1) {
+        vm.raise(vm.b.TypeError,
+                 "Quitter.__call__() takes from 1 to 2 positional arguments but " +
+                     std::to_string(n + 1) + " were given");
+    }
+    if (n == 1) {
+        code = args.pos[first];
+    }
+    if (TValue const* v = args.keyword("code")) {
+        if (n == 1) {
+            vm.raise(vm.b.TypeError, "Quitter.__call__() got multiple values for argument 'code'");
+        }
+        code = *v;
+    }
+    (void)self;
+    vm.raise_value(vm.call(obj(vm.b.SystemExit), {code}));
+}
+
+TValue quitter_repr(VM& vm, TValue bound, CallArgs const& args) {
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.quitter, "__repr__", first);
+    TValue name  = vm.getattr(self, vm.intern("name"));
+    TValue eof   = vm.getattr(self, vm.intern("eof"));
+    return vm.str("Use " + vm.to_str(name) + "() or " + vm.to_str(eof) + " to exit");
+}
+
 // module(name, doc=None): types.ModuleType
 TValue module_ctor(VM& vm, TValue, CallArgs const& args) {
     TValue name = args.npos > 0 ? args.pos[0] : TValue::undef();
@@ -603,6 +635,20 @@ void VM::init_sys() {
         file->attrs().set(str("mode"), str("w"));
         file->attrs().set(str("encoding"), str("utf-8"));
         *stream = obj(file);
+    }
+
+    // the site builtins exit() and quit()
+    // TODO: help() / copyright / credits / license are missing
+    b.quitter       = internal("Quitter", "_sitebuiltins");
+    b.quitter->ctor = no_instances;
+    def(b.quitter, "__call__", quitter_call, "code");
+    def(b.quitter, "__repr__", quitter_repr);
+    for (const char* name: {"exit", "quit"}) {
+        Instance* quitter = alloc_permanent<Instance>();
+        quitter->cls      = b.quitter;
+        quitter->attrs().set(str("name"), str(name));
+        quitter->attrs().set(str("eof"), str("Ctrl-D (i.e. EOF)"));
+        builtins->table.set(str(name), obj(quitter));
     }
 
     // types.SimpleNamespace (sys.implementation)

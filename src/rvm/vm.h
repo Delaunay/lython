@@ -174,6 +174,7 @@ struct Names {
     X(traceback)            \
     X(frame)                \
     X(textio)               \
+    X(quitter)              \
     X(version_info)         \
     X(simplenamespace)      \
     X(complex)              \

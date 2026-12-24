@@ -149,7 +149,8 @@ Register VM (src/rvm)
 * [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,
       sys.displayhook / excepthook, sys.float_info / int_info; sys.stdout / sys.stderr only have
       write, flush, fileno, isatty, writable, readable (no buffer, no reconfigure); the site builtins
-      `exit()` / `quit()` / `help()` / `copyright` are missing
+      `help()` / `copyright` / `credits` / `license` are missing (exit / quit do not close sys.stdin,
+      there is none)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)

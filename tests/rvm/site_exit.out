@@ -1,0 +1,17 @@
+Use exit() or Ctrl-D (i.e. EOF) to exit
+Use quit() or Ctrl-D (i.e. EOF) to exit
+Quitter _sitebuiltins exit quit Ctrl-D (i.e. EOF)
+True True True
+exit None (None,)
+quit None (None,)
+exit 3 (3,)
+quit 3 (3,)
+exit None (None,)
+quit None (None,)
+exit 'bye' ('bye',)
+quit 'bye' ('bye',)
+exit 4 (4,)
+quit 4 (4,)
+Quitter.__call__() takes from 1 to 2 positional arguments but 3 were given
+finally
+SystemExit 7

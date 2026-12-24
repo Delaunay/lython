@@ -195,6 +195,16 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_rvm_sys_exit_message PROPERTIES
   PASS_REGULAR_EXPRESSION "^goodbye\nstatus=1"
   FAIL_REGULAR_EXPRESSION "Traceback")
+# exit() / quit() raise SystemExit: the exit status of the script and of the repl
+ADD_TEST(
+  NAME lython_rvm_site_exit
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\"; echo status=$?; printf 'print(3)\\nquit()\\nprint(4)\\n' | \"$0\" repl; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/site_exit.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_site_exit PROPERTIES
+  PASS_REGULAR_EXPRESSION "^1\nstatus=5\n3\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "2\n|4\n|Traceback")
 # SystemExit ends the repl with its code
 ADD_TEST(
   NAME lython_repl_sys_exit
