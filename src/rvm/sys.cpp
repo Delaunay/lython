@@ -661,6 +661,7 @@ void VM::init_sys() {
     // sys.version_info
     b.version_info       = internal("version_info", "sys", {b.tuple});
     b.version_info->ctor = no_instances;
+    b.version_info->is_final = true;  // type 'sys.version_info' is not an acceptable base type
     def_getter(*this, b.version_info, "major", version_major);
     def_getter(*this, b.version_info, "minor", version_minor);
     def_getter(*this, b.version_info, "micro", version_micro);

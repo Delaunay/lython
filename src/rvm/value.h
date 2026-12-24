@@ -376,6 +376,8 @@ struct Class: public GCObject {
     NativeFn    ctor          = nullptr;
     const char* ctor_keywords = nullptr;  // the keywords the constructor accepts (see Native)
     bool     is_builtin = false;
+    // a builtin class that can not be subclassed (bool, NoneType, function, the iterators...)
+    bool     is_final = false;
     // the attribute hooks (Hook bits) defined by a user class of the mro: __getattribute__,
     // __setattr__, __delattr__ (the attribute access takes the slow path only when set)
     enum Hook : uint8_t { HookGetattribute = 1, HookSetattr = 2, HookDelattr = 4 };

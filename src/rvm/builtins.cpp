@@ -7706,12 +7706,26 @@ void VM::init_builtins() {
     b.generic = internal("Generic");
     b.generic->dict.set(str("__module__"), str("typing"));
 
+    // python: type 'bool' is not an acceptable base type
+    for (Class* cls: {b.boolean, b.none, b.function, b.native, b.method_descriptor, b.wrapper_descriptor,
+                      b.method_wrapper, b.method, b.generator, b.iterator, b.list_iterator, b.tuple_iterator,
+                      b.str_iterator, b.str_ascii_iterator, b.bytes_iterator, b.dict_keyiterator,
+                      b.dict_valueiterator, b.dict_itemiterator, b.dict_reversekeyiterator,
+                      b.dict_reversevalueiterator, b.dict_reverseitemiterator, b.set_iterator, b.range_iterator,
+                      b.longrange_iterator, b.list_reverseiterator, b.callable_iterator, b.range, b.slice,
+                      b.code, b.cell, b.traceback, b.frame, b.ellipsis, b.dict_keys, b.dict_values, b.dict_items,
+                      b.mappingproxy, b.member_descriptor, b.typealias, b.typevar, b.typevartuple, b.paramspec,
+                      b.uniontype}) {
+        cls->is_final = true;
+    }
+
     ellipsis = obj(alloc_permanent<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
 
     // returned by the binary / comparison dunders that do not handle the other operand
     Instance* not_impl    = alloc_permanent<Instance>();
     b.notimplemented_type = internal("NotImplementedType");
+    b.notimplemented_type->is_final = true;
     not_impl->cls         = b.notimplemented_type;
     not_implemented    = obj(not_impl);
     builtins->table.set(str("NotImplemented"), not_implemented);

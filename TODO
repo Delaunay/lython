@@ -128,8 +128,7 @@ Register VM (src/rvm)
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
 * [ ] A user subclass of zip / map / filter / enumerate / reversed (`class Z(enumerate)`) makes
       the plain builtin iterator (type(Z([])) is enumerate); the iterator classes
-      (list_iterator, ...) can be subclassed (python: not an acceptable base type) and have no
-      `__reduce__` / `__setstate__`
+      (list_iterator, ...) have no `__reduce__` / `__setstate__`
 * [ ] Builtin methods: object.__new__, bytes.fromhex and dict.fromkeys print as
       `<built-in function ...>` (python: `<built-in method fromkeys of type object at 0x...>`);
       int.real / numerator / ..., the attributes of the exceptions (args, __cause__, ...,
@@ -142,8 +141,6 @@ Register VM (src/rvm)
       class namespace (there are no weak references)
 * [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
       accepts any mapping, a NotImplementedError here)
-* [ ] `bool` (and the other final builtin types) can be subclassed (python: type 'bool' is not
-      an acceptable base type)
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
       `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
       `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
@@ -190,6 +187,7 @@ Register VM (src/rvm)
       scopes do): the value of a type alias, the bounds, the bases and annotations of a generic
       method or nested class can not use them; sema binds the name of an alias but does not check
       the value, binds the type parameters as plain types (they stay bound after a generic class);
+      `class X(typing.Generic)` is accepted (python: Cannot inherit from plain Generic);
       `class C[*Ts]` has the base `typing.Generic[Ts]` (python: `typing.Generic[*Ts]`), the
       arguments of a ParamSpec (`C[[int, str]]`) are not checked; ParamSpec has no `args` /
       `kwargs`; setting an attribute of `C[int]` is an AttributeError (python sets it on C);

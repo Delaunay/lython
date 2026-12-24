@@ -1,0 +1,100 @@
+type 'bool' is not an acceptable base type
+ type(): type 'bool' is not an acceptable base type
+type 'NoneType' is not an acceptable base type
+ type(): type 'NoneType' is not an acceptable base type
+type 'NotImplementedType' is not an acceptable base type
+ type(): type 'NotImplementedType' is not an acceptable base type
+type 'ellipsis' is not an acceptable base type
+ type(): type 'ellipsis' is not an acceptable base type
+type 'function' is not an acceptable base type
+ type(): type 'function' is not an acceptable base type
+type 'builtin_function_or_method' is not an acceptable base type
+ type(): type 'builtin_function_or_method' is not an acceptable base type
+type 'generator' is not an acceptable base type
+ type(): type 'generator' is not an acceptable base type
+type 'range' is not an acceptable base type
+ type(): type 'range' is not an acceptable base type
+type 'slice' is not an acceptable base type
+ type(): type 'slice' is not an acceptable base type
+type 'list_iterator' is not an acceptable base type
+ type(): type 'list_iterator' is not an acceptable base type
+type 'tuple_iterator' is not an acceptable base type
+ type(): type 'tuple_iterator' is not an acceptable base type
+type 'str_iterator' is not an acceptable base type
+ type(): type 'str_iterator' is not an acceptable base type
+type 'str_ascii_iterator' is not an acceptable base type
+ type(): type 'str_ascii_iterator' is not an acceptable base type
+type 'bytes_iterator' is not an acceptable base type
+ type(): type 'bytes_iterator' is not an acceptable base type
+type 'dict_keyiterator' is not an acceptable base type
+ type(): type 'dict_keyiterator' is not an acceptable base type
+type 'dict_valueiterator' is not an acceptable base type
+ type(): type 'dict_valueiterator' is not an acceptable base type
+type 'dict_itemiterator' is not an acceptable base type
+ type(): type 'dict_itemiterator' is not an acceptable base type
+type 'dict_reversekeyiterator' is not an acceptable base type
+ type(): type 'dict_reversekeyiterator' is not an acceptable base type
+type 'dict_reversevalueiterator' is not an acceptable base type
+ type(): type 'dict_reversevalueiterator' is not an acceptable base type
+type 'dict_reverseitemiterator' is not an acceptable base type
+ type(): type 'dict_reverseitemiterator' is not an acceptable base type
+type 'set_iterator' is not an acceptable base type
+ type(): type 'set_iterator' is not an acceptable base type
+type 'range_iterator' is not an acceptable base type
+ type(): type 'range_iterator' is not an acceptable base type
+type 'longrange_iterator' is not an acceptable base type
+ type(): type 'longrange_iterator' is not an acceptable base type
+type 'list_reverseiterator' is not an acceptable base type
+ type(): type 'list_reverseiterator' is not an acceptable base type
+type 'callable_iterator' is not an acceptable base type
+ type(): type 'callable_iterator' is not an acceptable base type
+type 'iterator' is not an acceptable base type
+ type(): type 'iterator' is not an acceptable base type
+type 'mappingproxy' is not an acceptable base type
+ type(): type 'mappingproxy' is not an acceptable base type
+type 'types.UnionType' is not an acceptable base type
+ type(): type 'types.UnionType' is not an acceptable base type
+type 'method' is not an acceptable base type
+ type(): type 'method' is not an acceptable base type
+type 'method_descriptor' is not an acceptable base type
+ type(): type 'method_descriptor' is not an acceptable base type
+type 'wrapper_descriptor' is not an acceptable base type
+ type(): type 'wrapper_descriptor' is not an acceptable base type
+type 'method-wrapper' is not an acceptable base type
+ type(): type 'method-wrapper' is not an acceptable base type
+type 'dict_keys' is not an acceptable base type
+ type(): type 'dict_keys' is not an acceptable base type
+type 'dict_values' is not an acceptable base type
+ type(): type 'dict_values' is not an acceptable base type
+type 'dict_items' is not an acceptable base type
+ type(): type 'dict_items' is not an acceptable base type
+type 'member_descriptor' is not an acceptable base type
+ type(): type 'member_descriptor' is not an acceptable base type
+type 'sys.version_info' is not an acceptable base type
+ type(): type 'sys.version_info' is not an acceptable base type
+int int
+str str
+list list
+dict dict
+tuple tuple
+set set
+frozenset frozenset
+bytes bytes
+float float
+complex complex
+object object
+type type
+property property
+staticmethod staticmethod
+classmethod classmethod
+super super
+zip zip
+map map
+filter filter
+enumerate enumerate
+reversed reversed
+GenericAlias GenericAlias
+SimpleNamespace SimpleNamespace
+module module
+BaseException BaseException
+ExceptionGroup ExceptionGroup

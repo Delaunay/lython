@@ -1149,7 +1149,17 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
         if (!base.is<Class>()) {
             raise(b.TypeError, "bases must be types");
         }
-        parents.push_back(base.as<Class>());
+        Class* parent = base.as<Class>();
+        if (parent->is_final) {
+            // the builtin classes of a module are named with it (typing.TypeVar)
+            std::string path = parent->qualname.empty() ? parent->name : parent->qualname;
+            TValue*     mod  = parent->dict.find_str(names.__module__);
+            if (mod != nullptr && mod->is<String>() && mod->as<String>()->data != "builtins") {
+                path = mod->as<String>()->data + "." + path;
+            }
+            raise(b.TypeError, "type '" + path + "' is not an acceptable base type");
+        }
+        parents.push_back(parent);
     }
     Class* cls = new_class(name.as<String>()->data, std::move(parents));
     if (mcs != b.type) {
