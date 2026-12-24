@@ -167,6 +167,8 @@ struct Names {
     X(super)                \
     X(code)                 \
     X(cell)                 \
+    X(traceback)            \
+    X(frame)                \
     X(complex)              \
     X(bytes)                \
     X(ellipsis)             \
@@ -390,8 +392,15 @@ struct VM {
     // an exception raised while another one is being handled gets it as its __context__
     void                set_exception_context(TValue exc);
     // the text printed for an uncaught exception: the chain of its causes / contexts, then
-    // its traceback (`stack`, innermost first) and the exception
-    std::string         format_uncaught(TValue exc, std::vector<std::string> const& stack);
+    // its traceback and the exception
+    std::string         format_uncaught(TValue exc);
+    // the entries of a traceback (`  File "f.py", line 1, in f`), the outermost first
+    std::vector<std::string> format_traceback(TValue tb);
+    // the attributes of an exception that are not in its __dict__ (made when first used)
+    ExcState&           exc_state(Instance* exc);
+    // exc.args (a tuple) of an exception instance
+    TValue              exc_args(TValue exc);
+    void                set_exc_args(TValue exc, std::vector<TValue> args);
 
     // Exception groups (exception_group.cpp)
     // BaseExceptionGroup(message, exceptions) of class cls (args: message, exceptions)
@@ -400,8 +409,8 @@ struct VM {
     void   except_star_match(TValue type, TValue& rest, TValue& match);
     // the exception leaving a try with except* handlers (None if none)
     TValue except_star_reraise(TValue orig, List* raised, List* reraised, TValue rest);
-    // the traceback of an uncaught group: `stack` are the traceback entries (innermost first)
-    std::string format_exception_group(TValue exc, std::vector<std::string> const& stack);
+    // the traceback of an uncaught group: `entries` are its traceback (format_traceback)
+    std::string format_exception_group(TValue exc, std::vector<std::string> const& entries);
     void   init_exception_groups();
 
     // Builtins
@@ -432,7 +441,7 @@ struct VM {
     void collect();
     // Roots: the builtins and modules dicts, the builtin classes (RVM_BUILTIN_TYPES,
     // RVM_BUILTIN_EXCEPTIONS), the interned names (RVM_NAMES), `permanent`, `protos`, `pins`,
-    // the frames and `last_exception`. Any other heap object stored in a C++ field must be
+    // the frames, `last_exception` and `traceback`. Any other heap object stored in a C++ field must be
     // reachable from one of them.
     std::vector<GCObject*> permanent;  // objects held by the VM for its whole life
     // values protected from the collector (native code holding references), see Pin
@@ -506,12 +515,14 @@ struct VM {
     void   build_mro(Class* cls);
     TValue bind(TValue attr, TValue self, Class* cls);
 
-    std::string traceback_entry(Frame* frame);
+    // the traceback entry of a frame, prepended to `next`
+    Traceback* new_traceback(Frame* frame, TValue next);
 
     std::vector<Frame*>      frames;
     std::vector<Frame*>      frame_pool;
-    std::vector<std::string> traceback;       // frames unwound by `last_exception`
-    Frame*                   traceback_frame = nullptr;  // the frame of the last entry of `traceback`
+    // the traceback of `last_exception` (its __traceback__ as it is unwound, rooted)
+    TValue                   traceback       = TValue::none();
+    Frame*                   traceback_frame = nullptr;  // the frame of the first entry of `traceback`
     TValue                   last_exception = TValue::undef();
     std::vector<Proto*>      protos;  // compiled prototypes (rooted)
     std::unordered_map<std::string_view, String*> strings;

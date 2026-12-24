@@ -1,0 +1,65 @@
+{} (1, 2) None None False None
+{'x': 1}
+{'x': 1}
+(3, 4) (3, 4)
+('a', 'b')
+TypeError 'int' object is not iterable
+TypeError args may not be deleted
+False
+{'value': 3} (3, 3) MyError(3, 3) (3, 3)
+KeyError('k') True
+None True
+False
+TypeError exception cause must be None or derive from BaseException
+TypeError exception cause must be None or derive from BaseException
+TypeError exception context must be None or derive from BaseException
+TypeError __traceback__ must be a traceback or None
+TypeError attribute value type must be bool
+TypeError __cause__ may not be deleted
+TypeError __context__ may not be deleted
+TypeError __traceback__ may not be deleted
+TypeError can't delete numeric/char attribute
+TypeError('t') {}
+args True True
+__cause__ True True
+__context__ True True
+__suppress_context__ True True
+__traceback__ True True
+with_traceback True True
+add_note True True
+True
+KeyError('a') KeyError('a') True {}
+None KeyError('a') False
+traceback <traceback object at 
+[92, 88, 84] ['<module>', 'outer', 'inner']
+True frame code
+True
+84 inner
+int True
+AttributeError attribute 'tb_lineno' of 'traceback' objects is not writable
+AttributeError readonly attribute
+TypeError expected traceback object, got 'int'
+ValueError traceback loop detected
+None
+True True
+True None
+TypeError __traceback__ must be a traceback or None
+TypeError BaseException.with_traceback() takes exactly one argument (0 given)
+3
+True 5
+1
+4 True
+False
+['first', 'second'] {'__notes__': ['first', 'second']}
+TypeError note must be a str, not 'int'
+TypeError BaseException.add_note() takes exactly one argument (0 given)
+TypeError Cannot add note: __notes__ is not a list
+['again']
+{} msg (ValueError(1), TypeError(2)) ('msg', [ValueError(1), TypeError(2)])
+AttributeError readonly attribute
+AttributeError readonly attribute
+AttributeError readonly attribute
+True True
+(ValueError(1),) KeyError('ctx') True
+eg True
+(TypeError(2),)

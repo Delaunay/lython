@@ -157,7 +157,7 @@ String* str_arg(VM& vm, TValue v, const char* what) {
 
 TValue key_error(VM& vm, TValue key) {
     TValue exc = vm.make_exception(vm.b.KeyError, "");
-    exc.as<Instance>()->attrs().set(obj(vm.names.args), obj(vm.new_tuple({key})));
+    vm.set_exc_args(exc, {key});
     return exc;
 }
 
@@ -1713,7 +1713,7 @@ static TValue fn_next(VM& vm, TValue, CallArgs const& args) {
     TValue exc = vm.make_exception(vm.b.StopIteration, "");
     if (a[0].is<Generator>() && !a[0].as<Generator>()->retval.is_none()) {
         TValue value = a[0].as<Generator>()->retval;
-        exc.as<Instance>()->attrs().set(obj(vm.names.args), obj(vm.new_tuple({value})));
+        vm.set_exc_args(exc, {value});
         exc.as<Instance>()->attrs().set(obj(vm.names.value), value);
     } else {
         exc.as<Instance>()->attrs().set(obj(vm.names.value), TValue::none());
@@ -2466,6 +2466,209 @@ METHOD(object_init_subclass) {
     return TValue::none();
 }
 
+// The attributes of BaseException that are not in the instance __dict__ (python's getset
+// descriptors, the values are in ExcState)
+static ExcState& exc_self(VM& vm, Params const& p, const char* name) {
+    if (!(p.self.is<Instance>() && vm.isinstance(p.self, vm.b.BaseException))) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + name +
+                                     "' for 'BaseException' objects doesn't apply to a '" +
+                                     vm.type_name(p.self) + "' object");
+    }
+    return vm.exc_state(p.self.as<Instance>());
+}
+
+static TValue exc_value(VM& vm, Params const& p) {
+    if (p.n < 1) {
+        vm.raise(vm.b.TypeError, std::string(p.name) + " expects a value");
+    }
+    return p.pos[0];
+}
+
+static bool is_exception_instance(VM& vm, TValue v) {
+    return v.is<Instance>() && vm.isinstance(v, vm.b.BaseException);
+}
+
+METHOD(exc_get_args) {
+    Params p(vm, bound, args, "args");
+    exc_self(vm, p, "args");
+    return vm.exc_args(p.self);
+}
+METHOD(exc_set_args) {
+    Params    p(vm, bound, args, "args");
+    ExcState& st    = exc_self(vm, p, "args");
+    TValue    value = exc_value(vm, p);
+    st.args         = obj(vm.new_tuple(vm.to_vector(value)));
+    return TValue::none();
+}
+METHOD(exc_get_cause) {
+    Params p(vm, bound, args, "__cause__");
+    return exc_self(vm, p, "__cause__").cause;
+}
+// python's PyException_SetCause: setting a cause hides the context
+METHOD(exc_set_cause) {
+    Params    p(vm, bound, args, "__cause__");
+    ExcState& st    = exc_self(vm, p, "__cause__");
+    TValue    value = exc_value(vm, p);
+    if (!value.is_none() && !is_exception_instance(vm, value)) {
+        vm.raise(vm.b.TypeError, "exception cause must be None or derive from BaseException");
+    }
+    st.cause            = value;
+    st.suppress_context = true;
+    return TValue::none();
+}
+METHOD(exc_get_context) {
+    Params p(vm, bound, args, "__context__");
+    return exc_self(vm, p, "__context__").context;
+}
+METHOD(exc_set_context) {
+    Params    p(vm, bound, args, "__context__");
+    ExcState& st    = exc_self(vm, p, "__context__");
+    TValue    value = exc_value(vm, p);
+    if (!value.is_none() && !is_exception_instance(vm, value)) {
+        vm.raise(vm.b.TypeError, "exception context must be None or derive from BaseException");
+    }
+    st.context = value;
+    return TValue::none();
+}
+METHOD(exc_get_traceback) {
+    Params p(vm, bound, args, "__traceback__");
+    return exc_self(vm, p, "__traceback__").traceback;
+}
+static void set_traceback(VM& vm, ExcState& st, TValue value) {
+    if (!value.is_none() && !value.is<Traceback>()) {
+        vm.raise(vm.b.TypeError, "__traceback__ must be a traceback or None");
+    }
+    st.traceback = value;
+}
+METHOD(exc_set_traceback) {
+    Params    p(vm, bound, args, "__traceback__");
+    ExcState& st = exc_self(vm, p, "__traceback__");
+    set_traceback(vm, st, exc_value(vm, p));
+    return TValue::none();
+}
+METHOD(exc_get_suppress_context) {
+    Params p(vm, bound, args, "__suppress_context__");
+    return TValue::boolean(exc_self(vm, p, "__suppress_context__").suppress_context);
+}
+METHOD(exc_set_suppress_context) {
+    Params    p(vm, bound, args, "__suppress_context__");
+    ExcState& st    = exc_self(vm, p, "__suppress_context__");
+    TValue    value = exc_value(vm, p);
+    if (!value.is_bool()) {
+        vm.raise(vm.b.TypeError, "attribute value type must be bool");
+    }
+    st.suppress_context = value.b;
+    return TValue::none();
+}
+// the deleters, bound to the error message
+METHOD(exc_no_delete) {
+    vm.raise(vm.b.TypeError, args.npos > 0 && bound.is<String>() ? bound.as<String>()->data : "");
+    return TValue::none();
+}
+
+// e.with_traceback(tb): sets __traceback__, returns e
+METHOD(exception_with_traceback) {
+    Params    p(vm, bound, args, "with_traceback");
+    ExcState& st = exc_self(vm, p, "with_traceback");
+    if (p.n != 1) {
+        vm.raise(vm.b.TypeError, "BaseException.with_traceback() takes exactly one argument (" +
+                                     std::to_string(p.n) + " given)");
+    }
+    set_traceback(vm, st, p.pos[0]);
+    return p.self;
+}
+
+// e.add_note(note): appended to e.__notes__ (a list in the instance dict)
+METHOD(exception_add_note) {
+    Params p(vm, bound, args, "add_note");
+    exc_self(vm, p, "add_note");
+    if (p.n != 1) {
+        vm.raise(vm.b.TypeError, "BaseException.add_note() takes exactly one argument (" +
+                                     std::to_string(p.n) + " given)");
+    }
+    TValue note = p.pos[0];
+    if (!note.is<String>()) {
+        vm.raise(vm.b.TypeError, "note must be a str, not '" + vm.type_name(note) + "'");
+    }
+    String* name = vm.intern("__notes__");
+    TValue  notes;
+    if (!vm.try_getattr(p.self, name, notes)) {
+        notes = obj(vm.new_list());
+        Pin pin(vm, {notes});
+        vm.setattr(p.self, name, notes);
+    }
+    if (!notes.is<List>()) {
+        vm.raise(vm.b.TypeError, "Cannot add note: __notes__ is not a list");
+    }
+    notes.as<List>()->items.push_back(note);
+    return TValue::none();
+}
+
+// traceback objects
+static Traceback* tb_self(VM& vm, Params const& p) {
+    if (!p.self.is<Traceback>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + p.name +
+                                     "' for 'traceback' objects doesn't apply to a '" +
+                                     vm.type_name(p.self) + "' object");
+    }
+    return p.self.as<Traceback>();
+}
+METHOD(tb_next) {
+    Params p(vm, bound, args, "tb_next");
+    return tb_self(vm, p)->next;
+}
+METHOD(tb_lineno) {
+    Params     p(vm, bound, args, "tb_lineno");
+    Traceback* tb = tb_self(vm, p);
+    return tb->lineno > 0 ? TValue::integer(tb->lineno) : TValue::none();
+}
+METHOD(tb_lasti) {
+    Params p(vm, bound, args, "tb_lasti");
+    return TValue::integer(tb_self(vm, p)->lasti);
+}
+// a minimal frame object: f_code, f_lineno, f_globals (made when first read)
+METHOD(tb_frame) {
+    Params     p(vm, bound, args, "tb_frame");
+    Traceback* tb = tb_self(vm, p);
+    if (tb->frame.is_undef()) {
+        Instance* frame = vm.alloc<Instance>();
+        frame->cls      = vm.b.frame;
+        TValue result   = obj(frame);
+        Pin    pin(vm, {result});
+        frame->attrs().set(vm.str("f_code"), obj(tb->proto));
+        frame->attrs().set(vm.str("f_lineno"),
+                           tb->lineno > 0 ? TValue::integer(tb->lineno) : TValue::none());
+        frame->attrs().set(vm.str("f_globals"),
+                           tb->globals != nullptr ? obj(tb->globals) : TValue::none());
+        frame->attrs().set(vm.str("f_lasti"), TValue::integer(tb->lasti));
+        tb->frame = result;
+    }
+    return tb->frame;
+}
+
+// code objects
+static Proto* code_self(VM& vm, Params const& p) {
+    if (!p.self.is<Proto>()) {
+        vm.raise(vm.b.TypeError, std::string("descriptor '") + p.name +
+                                     "' for 'code' objects doesn't apply to a '" +
+                                     vm.type_name(p.self) + "' object");
+    }
+    return p.self.as<Proto>();
+}
+METHOD(code_name) {
+    Params p(vm, bound, args, "co_name");
+    return vm.str(code_self(vm, p)->name);
+}
+METHOD(code_qualname) {
+    Params p(vm, bound, args, "co_qualname");
+    Proto* code = code_self(vm, p);
+    return vm.str(code->qualname.empty() ? code->name : code->qualname);
+}
+METHOD(code_filename) {
+    Params p(vm, bound, args, "co_filename");
+    return vm.str(code_self(vm, p)->source);
+}
+
 // exceptions
 METHOD(exception_init) {
     Params p(vm, bound, args, "__init__");
@@ -2473,7 +2676,7 @@ METHOD(exception_init) {
         return TValue::none();
     }
     std::vector<TValue> values(p.pos, p.pos + p.n);
-    p.self.as<Instance>()->attrs().set(obj(vm.names.args), obj(vm.new_tuple(values)));
+    vm.set_exc_args(p.self, values);
     if (vm.isinstance(p.self, vm.b.StopIteration)) {
         p.self.as<Instance>()->attrs().set(obj(vm.names.value), values.empty() ? TValue::none() : values[0]);
     }
@@ -6766,6 +6969,8 @@ void VM::init_builtins() {
     b.module    = internal("module");
     b.code      = internal("code");
     b.cell      = internal("cell");
+    b.traceback = internal("traceback");
+    b.frame     = internal("frame");
     b.ellipsis  = internal("ellipsis");
     b.dict_keys   = internal("dict_keys");
     b.dict_values = internal("dict_values");
@@ -6817,10 +7022,8 @@ void VM::init_builtins() {
     b.BaseException = exception("BaseException", nullptr);
     def(b.BaseException, "__init__", exception_init);
     def_new(b.BaseException, builtin_new);
-    // the chaining of the exceptions (set on the instances when they are raised)
-    b.BaseException->dict.set(str("__cause__"), TValue::none());
-    b.BaseException->dict.set(str("__context__"), TValue::none());
-    b.BaseException->dict.set(str("__suppress_context__"), TValue::boolean(false));
+    def(b.BaseException, "with_traceback", exception_with_traceback);
+    def(b.BaseException, "add_note", exception_add_note);
 
     b.Exception           = exception("Exception", b.BaseException);
     b.GeneratorExit       = exception("GeneratorExit", b.BaseException);
@@ -7166,6 +7369,28 @@ void VM::init_builtins() {
     def_getter(b.integer, "denominator", int_one);
     def_getter(b.floating, "real", float_self);
     def_getter(b.floating, "imag", float_zero);
+    // the attributes of the exceptions, not in their __dict__ (python's getset descriptors)
+    auto def_getset = [&](Class* cls, const char* name, NativeFn get, NativeFn set, std::string const& no_delete) {
+        def_getter(cls, name, get);
+        Property* prop = cls->dict.find_str(intern(name))->as<Property>();
+        prop->fset     = obj(new_native(name, set));
+        prop->fdel     = obj(new_native(name, exc_no_delete, str(no_delete)));
+    };
+    def_getset(b.BaseException, "args", exc_get_args, exc_set_args, "args may not be deleted");
+    def_getset(b.BaseException, "__traceback__", exc_get_traceback, exc_set_traceback,
+               "__traceback__ may not be deleted");
+    def_getset(b.BaseException, "__context__", exc_get_context, exc_set_context,
+               "__context__ may not be deleted");
+    def_getset(b.BaseException, "__cause__", exc_get_cause, exc_set_cause, "__cause__ may not be deleted");
+    def_getset(b.BaseException, "__suppress_context__", exc_get_suppress_context,
+               exc_set_suppress_context, "can't delete numeric/char attribute");
+    def_getter(b.traceback, "tb_next", tb_next);
+    def_getter(b.traceback, "tb_frame", tb_frame);
+    def_getter(b.traceback, "tb_lineno", tb_lineno);
+    def_getter(b.traceback, "tb_lasti", tb_lasti);
+    def_getter(b.code, "co_name", code_name);
+    def_getter(b.code, "co_qualname", code_qualname);
+    def_getter(b.code, "co_filename", code_filename);
     auto def_readonly = [&](Class* cls, const char* name, NativeFn fn) {
         def_getter(cls, name, fn);
         std::string message = std::string(name) == "__name__"

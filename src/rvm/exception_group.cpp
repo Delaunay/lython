@@ -1,8 +1,9 @@
 //
 // Exception groups (PEP 654): BaseExceptionGroup / ExceptionGroup and the semantics of except*
 //
-// A group is an exception instance with `message` and `exceptions` (a tuple) attributes, its
-// `args` are the arguments of the constructor (python keeps them as given)
+// A group is an exception instance with read only `message` and `exceptions` (a tuple)
+// attributes (kept in its ExcState), its `args` are the arguments of the constructor (python
+// keeps them as given)
 //
 
 #include "rvm/object.h"
@@ -62,9 +63,20 @@ TValue attr(VM& vm, TValue exc, const char* name) {
     return value != nullptr ? *value : TValue::undef();
 }
 
+// the message / exceptions of a group (undef when it is not one)
+TValue group_message(TValue group) {
+    if (!group.is<Instance>() || !group.as<Instance>()->exc) {
+        return TValue::undef();
+    }
+    return group.as<Instance>()->exc->message;
+}
+
 std::vector<TValue> const& group_exceptions(VM& vm, TValue group) {
     static std::vector<TValue> const empty;
-    TValue                           excs = attr(vm, group, "exceptions");
+    if (!group.is<Instance>() || !group.as<Instance>()->exc) {
+        return empty;
+    }
+    TValue excs = group.as<Instance>()->exc->exceptions;
     return excs.is<Tuple>() ? excs.as<Tuple>()->items : empty;
 }
 
@@ -139,14 +151,13 @@ TValue subset(VM& vm, TValue group, std::vector<TValue> const& excs) {
     if (!vm.isinstance(result, vm.b.BaseExceptionGroup)) {
         vm.raise(vm.b.TypeError, "derive must return an instance of BaseExceptionGroup");
     }
-    for (const char* name: {"__traceback__", "__context__", "__cause__"}) {
-        TValue value = attr(vm, group, name);
-        if (!value.is_undef()) {
-            result.as<Instance>()->attrs().set(vm.str(name), value);
-        }
-    }
+    ExcState& from = vm.exc_state(group.as<Instance>());
+    ExcState& to   = vm.exc_state(result.as<Instance>());
+    to.traceback   = from.traceback;
+    to.context     = from.context;
+    to.cause       = from.cause;
     // python sets the cause with PyException_SetCause, which also sets __suppress_context__
-    result.as<Instance>()->attrs().set(vm.str("__suppress_context__"), TValue::boolean(true));
+    to.suppress_context = true;
     TValue notes = attr(vm, group, "__notes__");
     if (!notes.is_undef()) {
         if (!is_sequence(vm, notes)) {
@@ -242,8 +253,7 @@ TValue eg_init(VM& vm, TValue bound, CallArgs const& args) {
         vm.raise(vm.b.TypeError, vm.class_of(self)->name + "() takes no keyword arguments");
     }
     if (self.is<Instance>()) {
-        self.as<Instance>()->attrs().set(obj(vm.names.args),
-                                         obj(vm.new_tuple(std::vector<TValue>(pos, pos + n))));
+        vm.set_exc_args(self, std::vector<TValue>(pos, pos + n));
     }
     return TValue::none();
 }
@@ -251,7 +261,7 @@ TValue eg_init(VM& vm, TValue bound, CallArgs const& args) {
 // str(eg): "message (2 sub-exceptions)"
 TValue eg_str(VM& vm, TValue bound, CallArgs const& args) {
     Method      m(vm, bound, args, "__str__", vm.b.BaseExceptionGroup);
-    TValue      message = attr(vm, m.self, "message");
+    TValue      message = group_message(m.self);
     std::size_t count   = group_exceptions(vm, m.self).size();
     std::string text    = message.is<String>() ? message.as<String>()->data : "";
     return vm.str(text + " (" + std::to_string(count) + " sub-exception" + (count == 1 ? "" : "s") +
@@ -261,8 +271,24 @@ TValue eg_str(VM& vm, TValue bound, CallArgs const& args) {
 TValue eg_derive(VM& vm, TValue bound, CallArgs const& args) {
     Method m(vm, bound, args, "derive", vm.b.BaseExceptionGroup);
     m.count(vm, "derive", 1);
-    TValue message = attr(vm, m.self, "message");
+    TValue message = group_message(m.self);
     return vm.call(obj(vm.b.BaseExceptionGroup), {or_none(message), m.pos[0]});
+}
+
+TValue eg_get_message(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "message", vm.b.BaseExceptionGroup);
+    TValue message = group_message(m.self);
+    return message.is_undef() ? TValue::none() : message;
+}
+
+TValue eg_get_exceptions(VM& vm, TValue bound, CallArgs const& args) {
+    Method m(vm, bound, args, "exceptions", vm.b.BaseExceptionGroup);
+    TValue excs = m.self.as<Instance>()->exc ? m.self.as<Instance>()->exc->exceptions : TValue::undef();
+    return excs.is_undef() ? TValue::object(vm.new_tuple()) : excs;
+}
+
+TValue eg_readonly(VM& vm, TValue bound, CallArgs const& args) {
+    vm.raise(vm.b.AttributeError, "readonly attribute");
 }
 
 TValue eg_split(VM& vm, TValue bound, CallArgs const& args) {
@@ -327,10 +353,13 @@ TValue VM::new_exception_group(Class* cls, CallArgs const& args) {
 
     Instance* inst = alloc<Instance>();
     inst->cls      = cls;
-    inst->attrs().set(TValue::object(names.args), TValue::object(new_tuple({message, excs})));
-    inst->attrs().set(str("message"), message);
-    inst->attrs().set(str("exceptions"), TValue::object(new_tuple(std::move(items))));
-    return TValue::object(inst);
+    TValue    result = TValue::object(inst);
+    Pin       pin(*this, {result});
+    ExcState& st     = exc_state(inst);
+    st.args          = TValue::object(new_tuple({message, excs}));
+    st.message       = message;
+    st.exceptions    = TValue::object(new_tuple(std::move(items)));
+    return result;
 }
 
 // except* T: the part of `rest` matching T (python's _PyEval_ExceptionGroupMatch)
@@ -450,7 +479,7 @@ struct GroupPrintContext {
 
 void format_group(VM&                             vm,
                   TValue                          exc,
-                  std::vector<std::string> const* stack,
+                  std::vector<std::string> const* entries,
                   GroupPrintContext&              ctx,
                   std::string&                    out) {
     int const max_depth = 10;
@@ -467,10 +496,10 @@ void format_group(VM&                             vm,
     if (toplevel) {
         ctx.depth += 1;
     }
-    if (stack != nullptr) {
+    if (entries != nullptr) {
         ctx.emit(out, "Exception Group Traceback (most recent call last):", toplevel ? '+' : '|');
-        for (auto it = stack->rbegin(); it != stack->rend(); ++it) {
-            ctx.emit(out, *it);
+        for (std::string const& entry: *entries) {
+            ctx.emit(out, entry);
         }
     }
     ctx.emit(out, vm.format_exception(exc));
@@ -509,10 +538,10 @@ void format_group(VM&                             vm,
 }
 }  // namespace
 
-std::string VM::format_exception_group(TValue exc, std::vector<std::string> const& stack) {
+std::string VM::format_exception_group(TValue exc, std::vector<std::string> const& entries) {
     GroupPrintContext ctx;
     std::string       out;
-    format_group(*this, exc, &stack, ctx, out);
+    format_group(*this, exc, &entries, ctx, out);
     return out;
 }
 
@@ -537,6 +566,17 @@ void VM::init_exception_groups() {
     def(b.BaseExceptionGroup, "derive", eg_derive);
     def(b.BaseExceptionGroup, "split", eg_split);
     def(b.BaseExceptionGroup, "subgroup", eg_subgroup);
+    // message and exceptions are read only (python's member descriptors)
+    for (const char* name: {"message", "exceptions"}) {
+        Native* get    = new_native(name, name[0] == 'm' ? eg_get_message : eg_get_exceptions);
+        get->owner     = "BaseExceptionGroup";
+        Native* ro     = new_native(name, eg_readonly);
+        Property* prop = alloc<Property>();
+        prop->fget     = TValue::object(get);
+        prop->fset     = TValue::object(ro);
+        prop->fdel     = TValue::object(ro);
+        b.BaseExceptionGroup->dict.set(str(name), TValue::object(prop));
+    }
 }
 
 }  // namespace rvm

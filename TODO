@@ -130,8 +130,9 @@ Register VM (src/rvm)
       `__reduce__` / `__setstate__`
 * [ ] Builtin methods: object.__new__, bytes.fromhex and dict.fromkeys print as
       `<built-in function ...>` (python: `<built-in method fromkeys of type object at 0x...>`);
-      int.real / numerator / ... are properties (python: getset_descriptor, `<attribute 'real' of
-      'int' objects>`); the unbound methods do not check the type of self (`str.upper(1)`: python
+      int.real / numerator / ..., the attributes of the exceptions (args, __cause__, ...,
+      BaseExceptionGroup.message), traceback.tb_* and code.co_* are properties (python:
+      getset_descriptor / member_descriptor, `<attribute 'real' of 'int' objects>`); the unbound methods do not check the type of self (`str.upper(1)`: python
       says descriptor 'upper' for 'str' objects doesn't apply to a 'int' object)
 * [ ] No metaclasses (`metaclass=` other than `type` raises NotImplementedError), no __slots__
 * [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
@@ -191,12 +192,14 @@ Register VM (src/rvm)
       are views of a copy, not of the live namespace. dir() lists these namespaces, so it
       misses the same names (`'__dict__' in dir(C)`, `'__eq__' in dir(1)`, `'__name__' in dir(f)`)
 * [ ] Exception groups: the traceback of an uncaught group does not show the traceback and the
-      chain (context / cause) of each sub-exception (python does, in their boxes); `message` /
-      `exceptions` are plain attributes (writable, in `__dict__`, like `args`); except* tells a
+      chain (context / cause) of each sub-exception (python does, in their boxes); except* tells a
       re-raise (python: same traceback, notes, cause and context as the original group) from a
       new raise by identity and the bare `raise` (a `raise e` of the whole group is a new raise
       here)
-* [ ] Exceptions: `__cause__`, `__context__` and `__suppress_context__` are plain attributes
-      (in `__dict__` once set, `e.__cause__ = x` does not set `__suppress_context__`, no type
-      checks); there is no `__traceback__` (no traceback objects, `with_traceback`), the
-      traceback printed has no source lines nor `^` markers
+* [ ] Exceptions: the traceback printed has no source lines nor `^` markers
+* [ ] Exceptions: the attributes of the builtin exceptions other than BaseException's
+      (StopIteration.value, AttributeError.name / obj, ...) are plain attributes in `__dict__`
+      (python: member descriptors); `tb_frame` is a minimal frame object (a plain instance with
+      f_code, f_lineno, f_globals and f_lasti in its `__dict__`, no f_back / f_locals, its
+      f_lineno is the line of the traceback entry), there is no sys._getframe / sys.exc_info, code
+      objects only have co_name, co_qualname and co_filename

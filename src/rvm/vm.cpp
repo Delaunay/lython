@@ -687,8 +687,7 @@ TValue VM::new_instance(Class* cls, CallArgs const& args) {
     inst->cls      = cls;
     TValue instance = TValue::object(inst);
     if (issubclass(cls, b.BaseException)) {
-        std::vector<TValue> values(args.pos, args.pos + args.npos);
-        inst->attrs().set(TValue::object(names.args), TValue::object(new_tuple(std::move(values))));
+        set_exc_args(instance, std::vector<TValue>(args.pos, args.pos + args.npos));
     }
     return instance;
 }
@@ -971,9 +970,10 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
         if (isinstance(err.exception, b.StopIteration)) {
             TValue exc = make_exception(b.RuntimeError, "generator raised StopIteration");
             Pin    pin(*this, {exc, err.exception});
-            exc.as<Instance>()->attrs().set(TValue::object(names.__cause__), err.exception);
-            exc.as<Instance>()->attrs().set(TValue::object(names.__context__), err.exception);
-            exc.as<Instance>()->attrs().set(TValue::object(names.__suppress_context__), TValue::boolean(true));
+            ExcState& st       = exc_state(exc.as<Instance>());
+            st.cause            = err.exception;
+            st.context          = err.exception;
+            st.suppress_context = true;
             raise_value(exc);
         }
         throw;
@@ -999,16 +999,30 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
 // Interpreter
 // =============================================================================
 
-std::string VM::traceback_entry(Frame* frame) {
-    Proto* p    = frame->proto;
-    int    pc   = std::max(frame->pc - 1, 0);
-    int    line = pc < int(p->lines.size()) ? p->lines[std::size_t(pc)] : -1;
+Traceback* VM::new_traceback(Frame* frame, TValue next) {
+    Proto*     p  = frame->proto;
+    int        pc = std::max(frame->pc - 1, 0);
+    Traceback* tb = alloc<Traceback>();
+    tb->next      = next;
+    tb->proto     = p;
+    tb->globals   = frame->globals;
+    tb->lasti     = pc;
+    tb->lineno    = pc < int(p->lines.size()) ? p->lines[std::size_t(pc)] : -1;
+    return tb;
+}
 
-    std::string entry = "  File \"" + p->source + "\"";
-    if (line > 0) {
-        entry += ", line " + std::to_string(line);
+std::vector<std::string> VM::format_traceback(TValue tb) {
+    std::vector<std::string> entries;
+    while (tb.is<Traceback>()) {
+        Traceback*  t     = tb.as<Traceback>();
+        std::string entry = "  File \"" + t->proto->source + "\"";
+        if (t->lineno > 0) {
+            entry += ", line " + std::to_string(t->lineno);
+        }
+        entries.push_back(entry + ", in " + t->proto->name);
+        tb = t->next;
     }
-    return entry + ", in " + p->name;
+    return entries;
 }
 
 static TValue exception_value(VM& vm, TValue exc) {
@@ -1540,10 +1554,9 @@ VM::Status VM::run(std::size_t base) {
                                    !(cause.is<Instance>() && isinstance(cause, b.BaseException))) {
                             raise(b.TypeError, "exception causes must derive from BaseException");
                         }
-                        Pin pin_cause(*this, {cause});
-                        exc.as<Instance>()->attrs().set(TValue::object(names.__cause__), cause);
-                        exc.as<Instance>()->attrs().set(TValue::object(names.__suppress_context__),
-                                                        TValue::boolean(true));
+                        ExcState& st       = exc_state(exc.as<Instance>());
+                        st.cause            = cause;
+                        st.suppress_context = true;
                     }
                     last_exception = TValue::undef();
                     throw ScriptError{exc};
@@ -1749,23 +1762,24 @@ VM::Status VM::run(std::size_t base) {
             // ----------------------------------------------------------------
             // the traceback has an entry per frame the exception went through, the line
             // where it went through first (a re-raise keeps the line of the first raise)
+            // (python's PyTraceBack_Here: the entries are prepended to its __traceback__)
+            Instance* inst = err.exception.is<Instance>() ? err.exception.as<Instance>() : nullptr;
             if (!last_exception.same(err.exception)) {
-                traceback.clear();
+                traceback       = TValue::none();
                 traceback_frame = nullptr;
                 last_exception  = err.exception;
-                Instance* inst  = err.exception.is<Instance>() ? err.exception.as<Instance>() : nullptr;
-                bool      known = inst != nullptr && inst->traceback && !inst->traceback->empty();
+                bool known      = inst != nullptr && inst->exc && inst->exc->traceback.is<Traceback>();
                 if (err.reraise) {
                     // re-raised by the frame that caught it, after other exceptions
                     if (known) {
-                        traceback       = *inst->traceback;
+                        traceback       = inst->exc->traceback;
                         traceback_frame = frames.back();
                     }
                 } else {
                     // `raise e` of an exception that was raised before: python adds the frames
                     // to its traceback
                     if (known) {
-                        traceback = *inst->traceback;
+                        traceback = inst->exc->traceback;
                     }
                     set_exception_context(err.exception);
                 }
@@ -1774,8 +1788,11 @@ VM::Status VM::run(std::size_t base) {
             for (;;) {
                 Frame* top = frames.back();
                 if (traceback_frame != top) {
-                    traceback.push_back(traceback_entry(top));
+                    traceback       = TValue::object(new_traceback(top, traceback));
                     traceback_frame = top;
+                    if (inst != nullptr) {
+                        exc_state(inst).traceback = traceback;
+                    }
                 }
 
                 if (!top->handlers.empty()) {
@@ -1783,12 +1800,6 @@ VM::Status VM::run(std::size_t base) {
                     top->handlers.pop_back();
                     if (int(top->handling.size()) > h.depth) {
                         top->handling.resize(std::size_t(h.depth));
-                    }
-                    // the traceback of a caught exception, shown if it becomes the context
-                    // of another one
-                    if (err.exception.is<Instance>()) {
-                        err.exception.as<Instance>()->traceback =
-                            std::make_unique<std::vector<std::string>>(traceback);
                     }
                     top->regs[std::size_t(h.reg)] = err.exception;
                     top->pc                       = h.pc;
@@ -1823,11 +1834,12 @@ VM::Status VM::run(std::size_t base) {
 namespace {
 // the __context__ / __cause__ of an exception, undef when there is none
 TValue chained(VM& vm, TValue exc, String* name) {
-    if (!exc.is<Instance>()) {
+    if (!exc.is<Instance>() || !exc.as<Instance>()->exc) {
         return TValue::undef();
     }
-    TValue* value = exc.as<Instance>()->attrs().find_str(name);
-    return value != nullptr && !value->is_none() ? *value : TValue::undef();
+    ExcState& st    = *exc.as<Instance>()->exc;
+    TValue    value = name == vm.names.__cause__ ? st.cause : st.context;
+    return !value.is_none() ? value : TValue::undef();
 }
 }  // namespace
 
@@ -1860,7 +1872,7 @@ void VM::set_exception_context(TValue value) {
             break;
         }
         if (context.same(value)) {
-            o.as<Instance>()->attrs().set(TValue::object(names.__context__), TValue::none());
+            exc_state(o.as<Instance>()).context = TValue::none();
             break;
         }
         o = context;
@@ -1872,15 +1884,11 @@ void VM::set_exception_context(TValue value) {
         }
         toggle = !toggle;
     }
-    value.as<Instance>()->attrs().set(TValue::object(names.__context__), handled);
+    exc_state(value.as<Instance>()).context = handled;
 }
 
 namespace {
-void format_chain(VM&                             vm,
-                  TValue                          exc,
-                  std::vector<std::string> const* stack,
-                  std::unordered_set<GCObject*>&  seen,
-                  std::string&                    out) {
+void format_chain(VM& vm, TValue exc, std::unordered_set<GCObject*>& seen, std::string& out) {
     if (exc.is_obj()) {
         seen.insert(exc.o);
     }
@@ -1888,44 +1896,42 @@ void format_chain(VM&                             vm,
     // python's print_exception_cause_and_context
     TValue cause   = chained(vm, exc, vm.names.__cause__);
     TValue context = chained(vm, exc, vm.names.__context__);
-    auto   tb      = [](TValue e) -> std::vector<std::string> const* {
-        return e.is<Instance>() ? e.as<Instance>()->traceback.get() : nullptr;
-    };
     if (!cause.is_undef()) {
         if (!(cause.is_obj() && seen.count(cause.o) > 0)) {
-            format_chain(vm, cause, tb(cause), seen, out);
+            format_chain(vm, cause, seen, out);
             out += "\nThe above exception was the direct cause of the following exception:\n\n";
         }
     } else if (!context.is_undef()) {
-        TValue* suppress = exc.as<Instance>()->attrs().find_str(vm.names.__suppress_context__);
-        bool    suppressed = suppress != nullptr && vm.truthy(*suppress);
+        bool suppressed = exc.as<Instance>()->exc->suppress_context;
         if (!suppressed && !(context.is_obj() && seen.count(context.o) > 0)) {
-            format_chain(vm, context, tb(context), seen, out);
+            format_chain(vm, context, seen, out);
             out += "\nDuring handling of the above exception, another exception occurred:\n\n";
         }
     }
 
+    TValue tb = exc.is<Instance>() && exc.as<Instance>()->exc ? exc.as<Instance>()->exc->traceback
+                                                              : TValue::none();
+    std::vector<std::string> entries = vm.format_traceback(tb);
     if (vm.isinstance(exc, vm.b.BaseExceptionGroup)) {
         // TODO: python also prints the traceback and the chain of each sub-exception
-        static std::vector<std::string> const none;
-        out += vm.format_exception_group(exc, stack != nullptr ? *stack : none);
+        out += vm.format_exception_group(exc, entries);
         return;
     }
     // an exception that was never raised has no traceback
-    if (stack != nullptr && !stack->empty()) {
+    if (!entries.empty()) {
         out += "Traceback (most recent call last):\n";
-        for (auto it = stack->rbegin(); it != stack->rend(); ++it) {
-            out += *it + "\n";
+        for (std::string const& entry: entries) {
+            out += entry + "\n";
         }
     }
     out += vm.format_exception(exc) + "\n";
 }
 }  // namespace
 
-std::string VM::format_uncaught(TValue exc, std::vector<std::string> const& stack) {
+std::string VM::format_uncaught(TValue exc) {
     std::unordered_set<GCObject*> seen;
     std::string                   out;
-    format_chain(*this, exc, &stack, seen, out);
+    format_chain(*this, exc, seen, out);
     return out;
 }
 
@@ -1951,8 +1957,10 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     } catch (ScriptError& err) {
         result.ok = false;
 
-        result.error = format_uncaught(err.exception, traceback);
-        traceback.clear();
+        result.error    = format_uncaught(err.exception);
+        traceback       = TValue::none();
+        traceback_frame = nullptr;
+        last_exception  = TValue::undef();
     }
 
     // should not happen, but keep the stack consistent
@@ -2365,6 +2373,23 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         mark_object(inst->cls, gray);
         mark_table(inst->attrs_, gray);
         mark_object(inst->dict, gray);
+        if (inst->exc) {
+            ExcState& st = *inst->exc;
+            mark_value(st.args, gray);
+            mark_value(st.cause, gray);
+            mark_value(st.context, gray);
+            mark_value(st.traceback, gray);
+            mark_value(st.message, gray);
+            mark_value(st.exceptions, gray);
+        }
+        break;
+    }
+    case ObjType::Traceback: {
+        Traceback* tb = static_cast<Traceback*>(obj);
+        mark_value(tb->next, gray);
+        mark_object(tb->proto, gray);
+        mark_object(tb->globals, gray);
+        mark_value(tb->frame, gray);
         break;
     }
     case ObjType::Generator: {
@@ -2434,6 +2459,7 @@ void VM::collect() {
         mark_frame(frame, gray);
     }
     mark_value(last_exception, gray);
+    mark_value(traceback, gray);
 
 #define X(name) mark_object(names.name, gray);
     RVM_NAMES(X)

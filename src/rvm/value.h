@@ -135,6 +135,7 @@ enum class ObjType : uint8_t
     DictView,
     MappingProxy,
     BoxedFloat,
+    Traceback,
 };
 
 struct GCObject {
@@ -380,11 +381,23 @@ struct Instance: public GCObject {
     HashTable attrs_;           // the attributes, until __dict__ is used
     Dict*     dict = nullptr;  // obj.__dict__ (the attributes from then on)
 
-    // exceptions: the traceback lines of where it was raised, up to the frame that caught it
-    // (printed when it is the __context__ / __cause__ of an uncaught exception)
-    std::unique_ptr<std::vector<std::string>> traceback;
+    // exceptions: the state python keeps in the C struct (args, chaining, traceback), made
+    // when first used (see VM::exc_state)
+    std::unique_ptr<struct ExcState> exc;
 
     HashTable& attrs();
+};
+
+// The attributes of an exception that are not in its __dict__ (python's getset descriptors)
+struct ExcState {
+    TValue args             = TValue::undef();  // a tuple, undef: ()
+    TValue cause            = TValue::none();   // __cause__
+    TValue context          = TValue::none();   // __context__
+    TValue traceback        = TValue::none();   // __traceback__: a Traceback or None
+    bool   suppress_context = false;            // __suppress_context__
+    // BaseExceptionGroup: message and exceptions (read only)
+    TValue message    = TValue::undef();
+    TValue exceptions = TValue::undef();
 };
 
 struct Handler {
@@ -526,6 +539,19 @@ struct Module: public GCObject {
 
     std::string name;
     Dict*       globals = nullptr;
+};
+
+// python's traceback object: an entry per frame an exception went through, the outermost
+// first (tb_next goes toward the frame that raised)
+struct Traceback: public GCObject {
+    RVM_OBJECT(Traceback)
+
+    TValue        next    = TValue::none();  // tb_next
+    struct Proto* proto   = nullptr;         // the code of the frame
+    struct Dict*  globals = nullptr;
+    int           lineno  = -1;              // tb_lineno
+    int           lasti   = 0;               // tb_lasti: the instruction
+    TValue        frame   = TValue::undef(); // tb_frame, made when first read
 };
 
 struct Property: public GCObject {

@@ -289,6 +289,7 @@ Class* VM::class_of(TValue v) {
     case ObjType::MappingProxy: return b.mappingproxy;
     case ObjType::Module: return b.module;
     case ObjType::Property: return b.property;
+    case ObjType::Traceback: return b.traceback;
     case ObjType::StaticMethod: return b.staticmethod;
     case ObjType::ClassMethod: return b.classmethod;
     case ObjType::Super: return b.super;
@@ -1116,11 +1117,7 @@ std::string VM::repr(TValue v) {
             return r.as<String>()->data;
         }
         if (is_exception(*this, v)) {
-            TValue* args = v.as<Instance>()->attrs().find_str(names.args);
-            std::string inner;
-            if (args != nullptr && args->is<Tuple>()) {
-                inner = join_repr(*this, args->as<Tuple>()->items);
-            }
+            std::string inner = join_repr(*this, exc_args(v).as<Tuple>()->items);
             return v.as<Instance>()->cls->name + "(" + inner + ")";
         }
         return "<" + class_path(*this, v.as<Instance>()->cls) + " object at " + address(v.o) + ">";
@@ -1154,6 +1151,7 @@ std::string VM::repr(TValue v) {
     }
     case ObjType::Module: return "<module '" + v.as<Module>()->name + "'>";
     case ObjType::Property: return "<property object at " + address(v.o) + ">";
+    case ObjType::Traceback: return "<traceback object at " + address(v.o) + ">";
     case ObjType::StaticMethod: return "<staticmethod(" + repr(v.as<StaticMethod>()->fn) + ")>";
     case ObjType::ClassMethod: return "<classmethod(" + repr(v.as<ClassMethod>()->fn) + ")>";
     case ObjType::Super: return "<super: <class '" + v.as<Super>()->start->name + "'>>";
@@ -1206,11 +1204,8 @@ std::string VM::to_str(TValue v) {
             return r.as<String>()->data;
         }
         if (is_exception(*this, v) && lookup(v.as<Instance>()->cls, names.__repr__) == nullptr) {
-            TValue* args = v.as<Instance>()->attrs().find_str(names.args);
-            if (args == nullptr || !args->is<Tuple>()) {
-                return "";
-            }
-            auto& items = args->as<Tuple>()->items;
+            TValue args  = exc_args(v);
+            auto&  items = args.as<Tuple>()->items;
             if (items.empty()) {
                 return "";
             }
@@ -1221,7 +1216,7 @@ std::string VM::to_str(TValue v) {
                 }
                 return to_str(items[0]);
             }
-            return repr(*args);
+            return repr(args);
         }
     }
     return repr(v);
@@ -3292,6 +3287,26 @@ void VM::setattr(TValue obj, String* name, TValue value) {
                 raise(b.AttributeError, "attribute 'mapping' of '" + type_name(obj) + "' objects is not writable");
             }
             break;
+        case ObjType::Traceback:
+            if (name->data == "tb_next") {
+                if (!value.is_none() && !value.is<Traceback>()) {
+                    raise(b.TypeError, "expected traceback object, got '" + type_name(value) + "'");
+                }
+                for (TValue t = value; t.is<Traceback>(); t = t.as<Traceback>()->next) {
+                    if (t.as<Traceback>() == obj.as<Traceback>()) {
+                        raise(b.ValueError, "traceback loop detected");
+                    }
+                }
+                obj.as<Traceback>()->next = value;
+                return;
+            }
+            if (name->data == "tb_frame") {
+                raise(b.AttributeError, "readonly attribute");
+            }
+            if (name->data == "tb_lineno" || name->data == "tb_lasti") {
+                raise(b.AttributeError, "attribute '" + name->data + "' of 'traceback' objects is not writable");
+            }
+            break;
         default: break;
         }
         // self.x = ... on an instance of a user subclass of a builtin type
@@ -3569,7 +3584,7 @@ TValue VM::getitem(TValue obj, TValue key) {
                 return *v;
             }
             TValue exc = make_exception(b.KeyError, "");
-            exc.as<Instance>()->attrs().set(TValue::object(names.args), TValue::object(new_tuple({key})));
+            set_exc_args(exc, {key});
             raise_value(exc);
         }
         case ObjType::Range: {
@@ -3700,7 +3715,7 @@ void VM::delitem(TValue obj, TValue key) {
         case ObjType::Dict:
             if (!obj.as<Dict>()->table.erase(key)) {
                 TValue exc = make_exception(b.KeyError, "");
-                exc.as<Instance>()->attrs().set(TValue::object(names.args), TValue::object(new_tuple({key})));
+                set_exc_args(exc, {key});
                 raise_value(exc);
             }
             return;
@@ -4096,8 +4111,33 @@ TValue VM::make_exception(Class* cls, std::string const& message) {
     if (!message.empty()) {
         args.push_back(str(message));
     }
-    exc->attrs().set(TValue::object(names.args), TValue::object(new_tuple(std::move(args))));
+    exc_state(exc).args = TValue::object(new_tuple(std::move(args)));
     return TValue::object(exc);
+}
+
+ExcState& VM::exc_state(Instance* exc) {
+    if (!exc->exc) {
+        exc->exc = std::make_unique<ExcState>();
+    }
+    return *exc->exc;
+}
+
+TValue VM::exc_args(TValue exc) {
+    if (exc.is<Instance>()) {
+        ExcState& st = exc_state(exc.as<Instance>());
+        if (st.args.is<Tuple>()) {
+            return st.args;
+        }
+        st.args = TValue::object(new_tuple());
+        return st.args;
+    }
+    return TValue::object(new_tuple());
+}
+
+void VM::set_exc_args(TValue exc, std::vector<TValue> args) {
+    if (exc.is<Instance>()) {
+        exc_state(exc.as<Instance>()).args = TValue::object(new_tuple(std::move(args)));
+    }
 }
 
 void VM::raise(Class* cls, std::string const& message) { raise_value(make_exception(cls, message)); }
