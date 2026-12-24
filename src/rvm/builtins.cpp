@@ -1099,7 +1099,7 @@ static TValue ctor_tuple(VM& vm, TValue cls, CallArgs const& args) {
 
 static void dict_update(VM& vm, Dict* dict, TValue src) {
     if (src.is<Dict>() || src.is<MappingProxy>()) {
-        HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->cls->dict;
+        HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->table();
         for (auto& e: table.entries) {
             if (e.alive) {
                 dict->table.set(e.key, e.value);
@@ -1700,6 +1700,31 @@ static TValue fn_reversed(VM& vm, TValue, CallArgs const& args) {
         if (vm.special(v, vm.intern("__reversed__"), method)) {
             return vm.call(method, {});
         }
+    }
+    // dicts, their views and mappingproxies iterate their table backwards
+    if (v.is<Dict>() || v.is<DictView>() || v.is<MappingProxy>()) {
+        Iterator* it  = vm.alloc<Iterator>();
+        it->iter_kind = IterKind::TableReversed;
+        it->step      = 0;  // keys
+        HashTable* table = nullptr;
+        if (v.is<Dict>()) {
+            it->source = v;
+            table      = &v.as<Dict>()->table;
+        } else if (v.is<DictView>()) {
+            it->source = obj(v.as<DictView>()->dict);
+            it->step   = v.as<DictView>()->mode;
+            table      = &v.as<DictView>()->dict->table;
+        } else {
+            it->source = v.as<MappingProxy>()->source();
+            table      = &v.as<MappingProxy>()->table();
+        }
+        // the size is checked from the creation of the iterator on
+        it->stop  = int64_t(table->size());
+        it->index = int64_t(table->entries.size()) - 1;
+        return obj(it);
+    }
+    if (v.is<Set>()) {
+        vm.raise(vm.b.TypeError, "'" + vm.type_name(v) + "' object is not reversible");
     }
     Iterator* it  = vm.alloc<Iterator>();
     it->iter_kind = IterKind::Reversed;
@@ -3037,7 +3062,7 @@ static HashTable& proxy_self(VM& vm, Params& p) {
     if (!p.self.is<MappingProxy>()) {
         vm.raise(vm.b.TypeError, std::string("descriptor '") + p.name + "' requires a 'mappingproxy' object");
     }
-    return p.self.as<MappingProxy>()->cls->dict;
+    return p.self.as<MappingProxy>()->table();
 }
 
 METHOD(proxy_get) {
@@ -3058,7 +3083,9 @@ static TValue proxy_view(VM& vm, TValue bound, CallArgs const& args, int mode, c
         return obj(copy);
     }
     DictView* view = vm.alloc<DictView>();
-    view->dict     = copy;
+    // the proxy of a dict (view.mapping) gives live views, the one of a class a copy
+    MappingProxy* proxy = p.self.as<MappingProxy>();
+    view->dict          = proxy->dict != nullptr ? proxy->dict : copy;
     view->mode     = mode;
     return obj(view);
 }

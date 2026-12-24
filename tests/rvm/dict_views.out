@@ -9,3 +9,14 @@ False True
 a b c 
 ['b', 'c'] [('b', 2), ('c', 3)]
 ['b', 'c']
+['d', 'c', 'a'] ['d', 'c', 'a'] [4, 3, 1] [('d', 4), ('c', 3), ('a', 1)]
+[] []
+4
+RuntimeError: dictionary changed size during iteration
+['y', 'x']
+TypeError: 'set' object is not reversible
+mappingproxy {'a': 1} mappingproxy({'a': 1}) 1 1 True
+{'a': 1, 'b': 2} 2 ['a', 'b'] [('a', 1), ('b', 2)]
+['a', 'b', 'c'] True {'a': 1, 'b': 2, 'c': 3}
+TypeError: 'mappingproxy' object does not support item assignment
+AttributeError: attribute 'mapping' of 'dict_keys' objects is not writable

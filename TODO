@@ -106,7 +106,10 @@ Register VM (src/rvm)
       a StopIteration value raised by a user iterator class is lost by next()
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
-* [ ] dict views: no reversed(view), no view.mapping
+* [ ] iter(dict / set) records the size at the first next(), not at iter(): a dict grown between
+      iter(d) and the first next(it) iterates without the RuntimeError python raises
+* [ ] Builtin iterators all have the type `iterator` (python: list_iterator, dict_keyiterator,
+      dict_reversekeyiterator, ...)
 * [ ] locals() in a function is a snapshot without the free variables of the enclosing functions
 * [ ] Subclassing builtin types: list, dict, set, tuple and int work (the builtin value carries the
       user class); str, bytes, float and complex subclasses still return plain builtin values
@@ -128,7 +131,8 @@ Register VM (src/rvm)
       them: the line is reported in the enclosing function)
 * [ ] `del C.__module__` removes it (python: TypeError "cannot delete '__module__' attribute
       of immutable type"), then `C.__module__` is 'builtins' instead of the deleted value
-* [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__`; builtin classes
+* [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
+      `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
       are views of a copy, not of the live namespace
 

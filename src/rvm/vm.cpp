@@ -1140,7 +1140,7 @@ VM::Status VM::run(std::size_t base) {
                         raise(b.TypeError, "'" + type_name(src) + "' object is not a mapping");
                     }
                     HashTable& dest  = R[a].as<Dict>()->table;
-                    HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->cls->dict;
+                    HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->table();
                     for (auto& e: table.entries) {
                         if (e.alive) {
                             dest.set(e.key, e.value);
@@ -1704,7 +1704,10 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         break;
     case ObjType::Dict: mark_table(static_cast<Dict*>(obj)->table, gray); break;
     case ObjType::DictView: mark_object(static_cast<DictView*>(obj)->dict, gray); break;
-    case ObjType::MappingProxy: mark_object(static_cast<MappingProxy*>(obj)->cls, gray); break;
+    case ObjType::MappingProxy:
+        mark_object(static_cast<MappingProxy*>(obj)->cls, gray);
+        mark_object(static_cast<MappingProxy*>(obj)->dict, gray);
+        break;
     case ObjType::Set: mark_table(static_cast<Set*>(obj)->table, gray); break;
     case ObjType::Proto: {
         Proto* p = static_cast<Proto*>(obj);

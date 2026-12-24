@@ -406,7 +406,8 @@ enum class IterKind : uint8_t
 {
     Seq,  // list, tuple, str (index based)
     Range,
-    Table,  // dict keys / set
+    Table,          // dict keys / set
+    TableReversed,  // reversed(dict / dict view / mappingproxy)
     Enumerate,
     Zip,
     Map,
@@ -443,11 +444,15 @@ struct DictView: public GCObject {
     int          mode = 0;  // 0: keys, 1: values, 2: items (the IterKind::Table step)
 };
 
-// C.__dict__: a read only live view of the namespace of a class
+// C.__dict__ / view.mapping: a read only live view of the namespace of a class or of a dict
 struct MappingProxy: public GCObject {
     RVM_OBJECT(MappingProxy)
 
-    struct Class* cls = nullptr;
+    struct Class* cls  = nullptr;  // either the class
+    struct Dict*  dict = nullptr;  // or the dict
+
+    HashTable& table();
+    TValue     source() const;  // the object iterated (Class or Dict)
 };
 
 struct Range: public GCObject {
@@ -531,6 +536,10 @@ struct Ellipsis: public GCObject {
 };
 
 inline HashTable& Instance::attrs() { return dict != nullptr ? dict->table : attrs_; }
+inline HashTable& MappingProxy::table() { return cls != nullptr ? cls->dict : dict->table; }
+inline TValue     MappingProxy::source() const {
+    return cls != nullptr ? TValue::object(cls) : TValue::object(dict);
+}
 
 #undef RVM_OBJECT
 

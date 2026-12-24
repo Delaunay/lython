@@ -642,7 +642,7 @@ bool VM::truthy(TValue v) {
     case ObjType::Set: return v.as<Set>()->table.size() > 0;
     case ObjType::Range: return v.as<Range>()->length() > 0;
     case ObjType::DictView: return v.as<DictView>()->dict->table.size() > 0;
-    case ObjType::MappingProxy: return v.as<MappingProxy>()->cls->dict.size() > 0;
+    case ObjType::MappingProxy: return v.as<MappingProxy>()->table().size() > 0;
     case ObjType::Complex: return v.as<Complex>()->real != 0 || v.as<Complex>()->imag != 0;
     case ObjType::Bytes: return !v.as<Bytes>()->data.empty();
     case ObjType::Instance: {
@@ -857,7 +857,7 @@ std::string VM::repr(TValue v) {
     }
     case ObjType::MappingProxy: {
         Dict* copy = new_dict();
-        copy->table = v.as<MappingProxy>()->cls->dict;
+        copy->table = v.as<MappingProxy>()->table();
         return "mappingproxy(" + repr(TValue::object(copy)) + ")";
     }
     case ObjType::Module: return "<module '" + v.as<Module>()->name + "'>";
@@ -876,6 +876,16 @@ std::string VM::repr(TValue v) {
 std::string VM::to_str(TValue v) {
     if (v.is<String>()) {
         return v.as<String>()->data;
+    }
+    if (v.is<MappingProxy>()) {
+        // str() of a mappingproxy is the str() of its mapping (repr adds `mappingproxy(...)`)
+        MappingProxy* proxy = v.as<MappingProxy>();
+        if (proxy->dict != nullptr) {
+            return to_str(TValue::object(proxy->dict));
+        }
+        Dict* copy  = new_dict();
+        copy->table = proxy->table();
+        return repr(TValue::object(copy));
     }
     TValue user;
     if (user_special(v, names.__str__, user) || user_special(v, names.__repr__, user)) {
@@ -1073,7 +1083,7 @@ bool VM::equal(TValue a, TValue b_) {
         auto as_dict = [this](TValue v) {
             if (v.is<MappingProxy>()) {
                 Dict* copy  = new_dict();
-                copy->table = v.as<MappingProxy>()->cls->dict;
+                copy->table = v.as<MappingProxy>()->table();
                 return TValue::object(copy);
             }
             return v;
@@ -1418,7 +1428,7 @@ bool VM::contains(TValue container, TValue item) {
             }
             return false;
         case ObjType::Dict: return container.as<Dict>()->table.find(item) != nullptr;
-        case ObjType::MappingProxy: return container.as<MappingProxy>()->cls->dict.find(item) != nullptr;
+        case ObjType::MappingProxy: return container.as<MappingProxy>()->table().find(item) != nullptr;
         case ObjType::Set: return container.as<Set>()->table.find(item) != nullptr;
         case ObjType::DictView: {
             DictView* view = container.as<DictView>();
@@ -2342,6 +2352,16 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
             break;
         }
 
+        case ObjType::DictView: {
+            if (name->data == "mapping") {
+                MappingProxy* proxy = alloc<MappingProxy>();
+                proxy->dict         = obj.as<DictView>()->dict;
+                out                 = TValue::object(proxy);
+                return true;
+            }
+            break;
+        }
+
         case ObjType::Range: {
             Range* r = obj.as<Range>();
             if (name->data == "start") {
@@ -2563,6 +2583,11 @@ void VM::setattr(TValue obj, String* name, TValue value) {
             return;
         case ObjType::Module: obj.as<Module>()->globals->table.set(TValue::object(name), value); return;
         case ObjType::Closure: set_function_attr(obj.as<Closure>(), name, value, false); return;
+        case ObjType::DictView:
+            if (name->data == "mapping") {
+                raise(b.AttributeError, "attribute 'mapping' of '" + type_name(obj) + "' objects is not writable");
+            }
+            break;
         default: break;
         }
         // self.x = ... on an instance of a user subclass of a builtin type
@@ -2764,7 +2789,7 @@ TValue VM::getitem(TValue obj, TValue key) {
         }
         case ObjType::MappingProxy:
         case ObjType::Dict: {
-            HashTable& table = obj.is<Dict>() ? obj.as<Dict>()->table : obj.as<MappingProxy>()->cls->dict;
+            HashTable& table = obj.is<Dict>() ? obj.as<Dict>()->table : obj.as<MappingProxy>()->table();
             if (TValue* v = table.find(key)) {
                 return *v;
             }
@@ -2912,7 +2937,7 @@ int64_t VM::len(TValue v) {
         case ObjType::Dict: return int64_t(v.as<Dict>()->table.size());
         case ObjType::Set: return int64_t(v.as<Set>()->table.size());
         case ObjType::DictView: return int64_t(v.as<DictView>()->dict->table.size());
-        case ObjType::MappingProxy: return int64_t(v.as<MappingProxy>()->cls->dict.size());
+        case ObjType::MappingProxy: return int64_t(v.as<MappingProxy>()->table().size());
         case ObjType::Range: return v.as<Range>()->length();
         case ObjType::Instance: {
             TValue method;
@@ -2969,7 +2994,7 @@ TValue VM::iter(TValue v) {
             Iterator* it  = alloc<Iterator>();
             it->iter_kind = IterKind::Table;
             it->stop      = -1;
-            it->source    = TValue::object(v.as<MappingProxy>()->cls);
+            it->source    = v.as<MappingProxy>()->source();
             it->step      = 0;  // keys
             return TValue::object(it);
         }
@@ -3066,10 +3091,12 @@ bool VM::next(TValue itv, TValue& out) {
             it->index += it->step;
             return true;
         }
-        case IterKind::Table: {
+        case IterKind::Table:
+        case IterKind::TableReversed: {
             HashTable& table = it->source.is<Dict>()    ? it->source.as<Dict>()->table
                                : it->source.is<Class>() ? it->source.as<Class>()->dict
                                                         : it->source.as<Set>()->table;
+            bool reversed = it->iter_kind == IterKind::TableReversed;
             // the size when the iteration started (stop = -1 before the first step)
             if (it->stop < 0) {
                 it->stop = int64_t(table.size());
@@ -3077,6 +3104,23 @@ bool VM::next(TValue itv, TValue& out) {
                 it->stop = int64_t(table.size());  // raised once, like CPython
                 raise(b.RuntimeError, !it->source.is<Set>() ? "dictionary changed size during iteration"
                                                             : "Set changed size during iteration");
+            }
+            if (reversed) {
+                // the entries may have been compacted since (same size, other keys)
+                it->index = std::min(it->index, int64_t(table.entries.size()) - 1);
+                while (it->index >= 0 && !table.entries[std::size_t(it->index)].alive) {
+                    it->index -= 1;
+                }
+                if (it->index < 0) {
+                    return false;
+                }
+                auto& e = table.entries[std::size_t(it->index--)];
+                switch (it->step) {
+                case 0: out = e.key; break;
+                case 1: out = e.value; break;
+                default: out = TValue::object(new_tuple({e.key, e.value}));
+                }
+                return true;
             }
             while (it->index < int64_t(table.entries.size()) && !table.entries[std::size_t(it->index)].alive) {
                 it->index += 1;
