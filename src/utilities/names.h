@@ -1,6 +1,7 @@
 ﻿#ifndef LYTHON_SRC_AST_HEADER
 #define LYTHON_SRC_AST_HEADER
 
+#include <atomic>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -104,7 +105,8 @@ class StringDatabase {
 
     // Allocates strings in block to avoid reallocation
     int         block_size = 1024;
-    std::size_t size       = 0;
+    // read without the lock (inc, count): the ids below it are valid
+    std::atomic<std::size_t> size{0};
 
     List<Array<StringEntry>>   memory_blocks;
     Array<Array<StringEntry>*> reverse;

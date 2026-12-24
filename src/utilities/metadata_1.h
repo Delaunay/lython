@@ -70,13 +70,16 @@ bool& is_type_registry_available();
 
 // NOTE: All those should not depend on each other during deinit time
 // https://isocpp.org/wiki/faq/ctors#construct-on-first-use-v2
+// The counters are updated by every thread allocating (relaxed atomics: statistics only)
 struct AllocationStat {
-    int allocated     = 0;
-    int deallocated   = 0;
-    int bytes         = 0;
-    int size_alloc    = 0;
-    int size_free     = 0;
-    int startup_count = 0;
+    std::atomic<int> allocated{0};
+    std::atomic<int> deallocated{0};
+    std::atomic<int> bytes{0};
+    std::atomic<int> size_alloc{0};
+    std::atomic<int> size_free{0};
+    std::atomic<int> startup_count{0};
+
+    static void add(std::atomic<int>& counter, int n) { counter.fetch_add(n, std::memory_order_relaxed); }
 };
 
 
@@ -146,12 +149,44 @@ struct ClassMetadata {
     ValueAssign  assign  = nullptr;
 };
 
+// Process wide registry of the C++ types, shared by the threads: the map is only accessed
+// under `mu` (get, find, new_type); the ClassMetadata nodes never move (unordered_map nodes are
+// stable) and a type is registered once (its name and members are written under `mu` or by
+// register_members), so a reference can be used without the lock
 struct TypeRegistry {
-    bool                                   print_stats = false;
+    std::atomic<bool>                      print_stats{false};
     std::unordered_map<int, ClassMetadata> id_to_meta;
     int                                    type_counter = int(ValueTypes::Max);
+    mutable std::recursive_mutex           mu;
 
     static TypeRegistry& instance();
+
+    // the metadata of a type id (made when missing)
+    ClassMetadata& get(int id) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
+        return id_to_meta[id];
+    }
+    // null when the type id is unknown
+    ClassMetadata* find(int id) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
+        auto it = id_to_meta.find(id);
+        return it == id_to_meta.end() ? nullptr : &it->second;
+    }
+    // the deleter is written once, under the lock (values of the type are made after it)
+    void set_deleter(int id, ValueDeleter deleter) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
+        ClassMetadata& meta = id_to_meta[id];
+        if (meta.deleter != deleter) {
+            meta.deleter = deleter;
+        }
+    }
+    int new_type() {
+        std::lock_guard<std::recursive_mutex> lock(mu);
+        int id = type_counter;
+        type_counter += 1;
+        id_to_meta[id].type_id = id;
+        return id;
+    }
 
     TypeRegistry();
 
@@ -160,14 +195,7 @@ struct TypeRegistry {
     void dump(std::ostream& out);
 };
 
-inline int& _get_id() { return TypeRegistry::instance().type_counter; }
-
-inline int _new_type() {
-    auto r = _get_id();
-    _get_id() += 1;
-    TypeRegistry::instance().id_to_meta[r].type_id = r;
-    return r;
-}
+inline int _new_type() { return TypeRegistry::instance().new_type(); }
 
 
 template <typename T>
@@ -195,7 +223,9 @@ int _register_type_once(const char* str) {
 template <typename T>
 void override_typename(const char* str) {
     auto tid         = type_id<T>();
-    TypeRegistry::instance().id_to_meta[tid].name = str;
+    TypeRegistry& registry = TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    registry.id_to_meta[tid].name = str;
 }
 
 // Insert a type name override
@@ -206,21 +236,22 @@ const char* register_type(const char* str);
 // You can specialize it to override
 template <typename T>
 const char* type_name() {
-    auto& db = TypeRegistry::instance().id_to_meta;
-
-    auto result = db.find(type_id<T>());
-
-    if (result == db.end() || result->second.name == "") {
-        const char* name = typeid(T).name();
-        return register_type<T>(name);
+    TypeRegistry& registry = TypeRegistry::instance();
+    {
+        std::lock_guard<std::recursive_mutex> lock(registry.mu);
+        auto result = registry.id_to_meta.find(type_id<T>());
+        if (result != registry.id_to_meta.end() && result->second.name != "") {
+            return (result->second).name.c_str();
+        }
     }
-
-    return (result->second).name.c_str();
+    const char* name = typeid(T).name();
+    return register_type<T>(name);
 };
 
 inline const char* type_name(int class_id) {
-    std::string const& name = TypeRegistry::instance().id_to_meta[class_id].name;
-    return name.c_str();
+    TypeRegistry& registry = TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    return registry.id_to_meta[class_id].name.c_str();
 };
 
 /*

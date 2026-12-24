@@ -26,8 +26,7 @@ namespace meta {
     // When type info is not available at compile time
 // often when deleting a derived class
 AllocationStat& get_stat(int class_id) { 
-    auto& db = TypeRegistry::instance().id_to_meta;
-    return db[class_id].stat;
+    return TypeRegistry::instance().get(class_id).stat;
 }
 
 }
@@ -94,7 +93,9 @@ bool CPU::free(void* ptr, std::size_t) {
 void show_alloc_stats() {
     metadata_init_names();
 
-    auto& db = meta::TypeRegistry::instance().id_to_meta;
+    meta::TypeRegistry& registry = meta::TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    auto& db = registry.id_to_meta;
 
     auto line = String(4 + 50 + 10 + 10 + 10 + 10 + 10 + 10 + 7 + 1, '-');
 
@@ -118,12 +119,12 @@ void show_alloc_stats() {
         std::string name = klass.name;
         auto& stat = klass.stat;
 
-        auto init      = stat.startup_count;
-        auto alloc     = stat.allocated - init;
-        auto dealloc   = stat.deallocated;
-        auto size      = stat.size_alloc;
-        auto size_free = stat.size_free;
-        auto bytes     = stat.bytes;
+        int init      = stat.startup_count.load();
+        int alloc     = stat.allocated.load() - init;
+        int dealloc   = stat.deallocated.load();
+        int size      = stat.size_alloc.load();
+        int size_free = stat.size_free.load();
+        int bytes     = stat.bytes.load();
 
         total += size * bytes;
 

@@ -1734,13 +1734,10 @@ StmtRet ANF::assertstmt(Assert_t* n, int depth) {
 //
 // `loads` receives a load of each parameter
 FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& params, Array<ExprNode*>& loads) {
-    // the display name must outlive the lowered tree
-    static std::set<std::string> display_names;
-
     FunctionDef* scope  = new_object<FunctionDef>();
     scope->name         = new_temp();
-    scope->display_name = display_names.insert("<generic parameters of " + std::string(text(name).c_str()) + ">")
-                              .first->c_str();
+    display_names.push_back("<generic parameters of " + std::string(text(name).c_str()) + ">");
+    scope->display_name = display_names.back().c_str();
 
     for (TypeParam const& param: params) {
         String prefix = param.kind == TypeParam::TypeVarTuple ? "*" : param.kind == TypeParam::ParamSpec ? "**" : "";

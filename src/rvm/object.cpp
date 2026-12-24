@@ -944,28 +944,24 @@ bool VM::truthy(TValue v) {
 }
 
 namespace {
-// guard against infinite recursion when printing recursive containers
+// guard against infinite recursion when printing recursive containers (VM::repr_stack)
 struct ReprGuard {
-    static std::vector<GCObject*>& stack() {
-        static thread_local std::vector<GCObject*> s;
-        return s;
-    }
-
-    ReprGuard(GCObject* obj): obj(obj) {
-        for (GCObject* o: stack()) {
+    ReprGuard(VM& vm, GCObject* obj): vm(vm), obj(obj) {
+        for (GCObject* o: vm.repr_stack) {
             if (o == obj) {
                 recursive = true;
                 return;
             }
         }
-        stack().push_back(obj);
+        vm.repr_stack.push_back(obj);
     }
     ~ReprGuard() {
         if (!recursive) {
-            stack().pop_back();
+            vm.repr_stack.pop_back();
         }
     }
 
+    VM&       vm;
     GCObject* obj;
     bool      recursive = false;
 };
@@ -1024,7 +1020,7 @@ std::string VM::repr(TValue v) {
     switch (v.o->kind) {
     case ObjType::String: return string_repr(v.as<String>()->data);
     case ObjType::List: {
-        ReprGuard guard(v.o);
+        ReprGuard guard(*this, v.o);
         if (guard.recursive) {
             return "[...]";
         }
@@ -1038,7 +1034,7 @@ std::string VM::repr(TValue v) {
         return "(" + join_repr(*this, items) + ")";
     }
     case ObjType::Dict: {
-        ReprGuard guard(v.o);
+        ReprGuard guard(*this, v.o);
         if (guard.recursive) {
             return "{...}";
         }

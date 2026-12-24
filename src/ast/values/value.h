@@ -693,8 +693,7 @@ Value _new_object(int _typeid, Args... args) {
     void* memory = malloc(sizeof(T));
     new (memory) T(args...);
 
-    meta::ClassMetadata& metadata = meta::classmeta(_typeid);
-    metadata.deleter              = _destructor<T>::free;
+    meta::TypeRegistry::instance().set_deleter(_typeid, _destructor<T>::free);
 
     return Value(_typeid, memory);
 }
@@ -719,8 +718,7 @@ Value _new_value(int _typeid, Args... args) {
     new (&value.value) T(args...);
     value.tag = _typeid;
 
-    meta::ClassMetadata& metadata = meta::classmeta(_typeid);
-    metadata.deleter              = noop_destructor;
+    meta::TypeRegistry::instance().set_deleter(_typeid, noop_destructor);
 
     return value;
 }
@@ -788,8 +786,7 @@ Value from_pointer(T* raw) {
     v.tag = meta::type_id<T*>();
     new (v.pointer<T*>()) T*(raw);
 
-    meta::ClassMetadata& metadata = meta::classmeta(v.tag);
-    metadata.deleter              = _custom_free<fun>::free;
+    meta::TypeRegistry::instance().set_deleter(v.tag, _custom_free<fun>::free);
 
     return v;
 }

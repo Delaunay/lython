@@ -47,7 +47,9 @@ int _register_type_once(int tid, const char* str) {
     if (!is_type_registry_available())
         return 0;
 
-    auto& db = TypeRegistry::instance().id_to_meta;
+    TypeRegistry& registry = TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    auto& db = registry.id_to_meta;
     auto result = db.find(tid);
 
     if (result == db.end() || result->second.name == "") {
@@ -356,7 +358,9 @@ void track_static() {
     // so we can try to ignore static variables
     // this will only work if `metadata_init_names` is called
     // after the static variables got initialized
-    for (auto& s: meta::TypeRegistry::instance().id_to_meta) {
+    meta::TypeRegistry& registry = meta::TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    for (auto& s: registry.id_to_meta) {
         s.second.stat.startup_count = 0;
         // s.allocated - s.deallocated;
     }
@@ -432,7 +436,7 @@ bool& is_type_registry_available() {
 
 
 ClassMetadata& classmeta(int _typeid) {
-    return TypeRegistry::instance().id_to_meta[_typeid];
+    return TypeRegistry::instance().get(_typeid);
 }
 
 Property const& nomember() {
@@ -487,6 +491,7 @@ void print(std::ostream& ss, int typeid_, std::int8_t const* data) {
 
 
 void TypeRegistry::dump(std::ostream& out) {
+    std::lock_guard<std::recursive_mutex> lock(mu);
 
     for(auto& item: id_to_meta) {
         if (item.second.members.size() > 0) 

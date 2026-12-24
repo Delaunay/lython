@@ -107,7 +107,7 @@ std::size_t StringDatabase::inc(std::size_t i) {
     }
 
     if (i >= size) {
-        kwdebug(outlog(), "Critical error {} < {}", i, size);
+        kwdebug(outlog(), "Critical error {} < {}", i, size.load());
         return 0;
     }
 
@@ -171,8 +171,8 @@ StringRef StringDatabase::lookup_or_insert_string(String const& name) {
         return insert_string(name);
     }
 
-    auto ref   = val->second;
-    auto entry = get(ref);
+    auto  ref   = val->second;
+    auto& entry = get(ref);
     entry.count += 1;
     entry.in_use += 1;
 

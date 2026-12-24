@@ -641,6 +641,9 @@ struct VM {
 
     std::vector<Frame*>      frames;
     std::vector<Frame*>      frame_pool;
+    // the containers whose repr is being made (recursive containers print `[...]`), not
+    // rooted: they are on the C++ stack of the repr calls
+    std::vector<GCObject*>   repr_stack;
     // the traceback of `last_exception` (its __traceback__ as it is unwound, rooted)
     TValue                   traceback       = TValue::none();
     Frame*                   traceback_frame = nullptr;  // the frame of the first entry of `traceback`

@@ -132,8 +132,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     BindingEntry const* lookup(Name_t* n);
 
+    // the context outside of any scope (one per analyser)
+    SemaContext global_ctx;
+
     SemaContext& get_context() {
-        static SemaContext global_ctx;
         if (semactx.size() == 0) {
             return global_ctx;
         }

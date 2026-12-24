@@ -26,9 +26,11 @@ namespace meta {
 // often when deleting a derived class
 AllocationStat& get_stat(int class_id);
 
+// the statistics of T, looked up once (the registry entries never move)
 template <typename T>
 AllocationStat& get_stat() {
-    return get_stat(type_id<T>());
+    static AllocationStat& stat = get_stat(type_id<T>());
+    return stat;
 }
  
 }  // namespace meta
@@ -61,10 +63,12 @@ struct CPU: public DeviceAllocatorTrait<CPU> {
 
 }  // namespace device
 
-inline void manual_free(int class_id, std::size_t n) {
-    meta::get_stat(class_id).deallocated += 1;
-    meta::get_stat(class_id).size_free += int(n);
+inline void manual_free(meta::AllocationStat& stat, std::size_t n) {
+    meta::AllocationStat::add(stat.deallocated, 1);
+    meta::AllocationStat::add(stat.size_free, int(n));
 }
+
+inline void manual_free(int class_id, std::size_t n) { manual_free(meta::get_stat(class_id), n); }
 
 template <typename T, typename Device>
 class Allocator {
@@ -92,15 +96,16 @@ class Allocator {
     // }
 
     static void deallocate(pointer p, std::size_t n) {
-        manual_free(meta::type_id<T>(), n);
+        manual_free(meta::get_stat<T>(), n);
         Device::free(static_cast<void*>(p), n * sizeof(T));
     }
 
     static T* allocate(std::size_t n, const void* = nullptr) {
         meta::register_type<T>(typeid(T).name());
-        meta::get_stat<T>().allocated += 1;
-        meta::get_stat<T>().size_alloc += int(n);
-        meta::get_stat<T>().bytes = int(sizeof(T));
+        meta::AllocationStat& stat = meta::get_stat<T>();
+        meta::AllocationStat::add(stat.allocated, 1);
+        meta::AllocationStat::add(stat.size_alloc, int(n));
+        stat.bytes.store(int(sizeof(T)), std::memory_order_relaxed);
         return static_cast<T*>(Device::malloc(n * sizeof(T)));
     }
 

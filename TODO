@@ -139,11 +139,17 @@ Register VM (src/rvm)
       run() (python: the loop's exception handler logs it); asyncio.run does not finalize the
       async generators (shutdown_asyncgens); types.coroutine (generator based coroutines) is
       missing; coroutines have no cr_frame / cr_code / cr_origin (like gi_frame)
-* [ ] Threads: each VM has its own heap and libuv loop (VM::uv) but shared mutable state blocks
-      running VMs on several threads: the static `active` vector of namespace_repr (sys.cpp), the
-      static display_names set of ANF::annotation_scope (anf.cpp), the static Break / Continue
-      nodes of the parser, the metadata TypeRegistry; there is no API to run a VM on a thread or
-      to pass values between VMs / loops
+* [ ] Threads: VMs (and the lexer / parser / lowering / compiler) run concurrently on different
+      threads (tests/rvm_threads_test.cpp, clean under ThreadSanitizer) but there is no API to
+      run a VM on a thread nor to pass values between VMs / loops (channels, shared buffers +
+      atomics)
+* [ ] Process wide state left (thread safe, but shared): the StringDatabase interning every
+      StringRef of the AST (a mutex taken by each StringRef copy / destruction: contention when
+      compiling on many threads, it never shrinks), the TypeRegistry (allocation statistics are
+      relaxed atomics updated by every AST allocation), the LogSystem (one mutex for the outputs)
+* [ ] The sema pipeline is not thread safe: ImportLib::instance() is a process wide cache of the
+      parsed / analysed modules (sema of two threads importing the same module share its AST),
+      the builtin type nodes of sema/builtin.cpp are shared static nodes
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)

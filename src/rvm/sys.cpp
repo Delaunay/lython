@@ -292,9 +292,10 @@ TValue namespace_ctor(VM& vm, TValue, CallArgs const& args) {
 }
 
 TValue namespace_repr(VM& vm, TValue bound, CallArgs const& args) {
-    static std::vector<GCObject*> active;  // the namespaces being printed (recursion)
-    int                           first = 0;
-    TValue self = receiver(vm, bound, args, vm.b.simplenamespace, "__repr__", first);
+    int    first = 0;
+    TValue self  = receiver(vm, bound, args, vm.b.simplenamespace, "__repr__", first);
+    // the objects being printed (recursion)
+    std::vector<GCObject*>& active = vm.repr_stack;
     if (std::find(active.begin(), active.end(), self.o) != active.end()) {
         return vm.str("namespace(...)");
     }

@@ -84,7 +84,7 @@ std::ostream& operator<<(std::ostream& os, Value const& v) {
     }
 
     auto& registry = meta::TypeRegistry::instance();
-    auto& meta = registry.id_to_meta[v.tag];
+    auto& meta = registry.get(v.tag);
 
     if (meta.printer) {
         meta.printer(os, v);
@@ -138,7 +138,7 @@ bool Value::destroy() {
 
 Value Value::copy() const {
     auto& registry = meta::TypeRegistry::instance();
-    auto& meta = registry.id_to_meta[tag];
+    auto& meta = registry.get(tag);
     if (meta.copier) {
         return meta.copier(*this);
     }
@@ -158,7 +158,7 @@ Value Value::ref() {
     }
 
     auto& registry = meta::TypeRegistry::instance();
-    auto& meta = registry.id_to_meta[tag];
+    auto& meta = registry.get(tag);
     if (meta.ref) {
         return meta.ref(*this);
     }
@@ -168,7 +168,7 @@ Value Value::ref() {
 
 std::size_t Value::hash() const {
     auto& registry = meta::TypeRegistry::instance();
-    auto& meta = registry.id_to_meta[tag];
+    auto& meta = registry.get(tag);
     if (meta.hasher) {
         return meta.hasher(*this);
     }
@@ -177,7 +177,7 @@ std::size_t Value::hash() const {
 
 bool register_metadata(int type_id, const char* name, ValueDeleter deleter, ValueCopier copier, ValuePrinter printer, ValueHash hasher, ValueRef     refmaker) {
     auto& registry = meta::TypeRegistry::instance();
-    auto& meta = registry.id_to_meta[type_id];
+    auto& meta = registry.get(type_id);
     meta.name    = name;
 
     meta.deleter = deleter;

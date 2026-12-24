@@ -1,7 +1,9 @@
 #ifndef LYTHON_LOG_LOGGER_H
 #define LYTHON_LOG_LOGGER_H
 
+#include <atomic>
 #include <cassert>
+#include <mutex>
 #include <string>
 #include <iostream>
 #include <vector>
@@ -80,17 +82,17 @@ struct OutputProxy {
 };
 
 struct KIGNORE() Logger {
+    // the loggers are shared by the threads: a message is formatted in a local buffer, the
+    // outputs are written under LogSystem::mu
     Logger(std::string const& name):
         name(name)
-    {
-        buffer = FormatBuffer();
-    }
+    {}
 
     template <typename... Args>
     void log(LogLevel level, CodeLocation const& loc,  fmt::string_view fmtstr, const Args&... args) {
         // [I] logname filename:line fun - msg
         if (is_enabled(level)) {
-            buffer.clear();
+            FormatBuffer buffer;
             buffer.reserve(fmt::formatted_size(fmtstr, args...));
             fmt::format_to(
                 std::back_inserter(buffer), 
@@ -103,7 +105,6 @@ struct KIGNORE() Logger {
                 args...
             );
             push(buffer);
-            buffer.clear();
         }
     }
 
@@ -117,6 +118,7 @@ struct KIGNORE() Logger {
                 base = "{} {} {:>30}:{:4} {}+-< ";
             }
 
+            FormatBuffer buffer;
             std::string depthstr(depth, ' ');
             for (size_t i = 0; i < depth; ++i) {
                 depthstr[i] = i % 2 ? '|' : ':';
@@ -133,7 +135,6 @@ struct KIGNORE() Logger {
                 args...
             );
             push(buffer);
-            buffer.clear();
         }
     }
 
@@ -163,13 +164,14 @@ struct KIGNORE() Logger {
     std::string const name;
     std::vector<int> outputs;
 private:
-    std::uint64_t    levels = (~0);
-    FormatBuffer     buffer;
+    std::atomic<std::uint64_t> levels{~std::uint64_t(0)};
 };
 
+// Process wide: the loggers and outputs are registered and written under `mu`
 struct LogSystem {
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<Logger>> loggers;
+    std::recursive_mutex                 mu;
 
     LogSystem();
 
@@ -182,6 +184,7 @@ struct LogSystem {
 
 template<typename T, typename ...Args>
 OutputProxy new_output(Args... args) {
+    std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& outputs = LogSystem::system().outputs;
     int i = int(outputs.size());
     outputs.push_back(std::make_unique<T>(args...));

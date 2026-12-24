@@ -23,7 +23,7 @@ void generate_doc(char const*  type_name, char const* function_name) {
             (void*)meta.hasher, (void*)meta.ref, (void*)meta.assign);
 
     std::cout << " stat\n";
-    std::cout << fmt::format("  all={} free={} \n", meta.stat.allocated, meta.stat.deallocated);
+    std::cout << fmt::format("  all={} free={} \n", meta.stat.allocated.load(), meta.stat.deallocated.load());
     
     // std::cout << "  " << meta.stat.allocated << "\n";
     // std::cout << "  " << meta.stat.deallocated << "\n";

@@ -41,10 +41,12 @@ void InMemory::flush_to(Output& out) {
 
 
 void Logger::add_output(OutputProxy proxy) {
+    std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     outputs.push_back(proxy.i);
 }
 
 void Logger::push(std::string const& msg) {
+    std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& outs = LogSystem::system().outputs;
     for(int proxy: outputs) {
         outs[proxy]->write(msg);
@@ -52,6 +54,7 @@ void Logger::push(std::string const& msg) {
 }
 
 void Logger::push(FormatBuffer const& msg) {
+    std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& outs = LogSystem::system().outputs;
     for(int proxy: outputs) {
         outs[proxy]->write(msg);
@@ -73,7 +76,7 @@ void Logger::disable_all() {
 }
 
 void Logger::enable_all() {
-    levels = ~0;
+    levels = ~std::uint64_t(0);
 }
 
 bool Logger::is_enabled(LogLevel level) const {
@@ -82,12 +85,12 @@ bool Logger::is_enabled(LogLevel level) const {
 
 void Logger::enable(LogLevel level) {
     std::uint64_t ilevel = std::uint64_t(level);
-    levels = levels | (std::uint64_t(1) << ilevel); 
+    levels.fetch_or(std::uint64_t(1) << ilevel);
 }
 
 void Logger::disable(LogLevel level) {
     std::uint64_t ilevel = std::uint64_t(level);
-    levels = levels & ~(std::uint64_t(1) << ilevel);
+    levels.fetch_and(~(std::uint64_t(1) << ilevel));
 }
 
 
@@ -130,6 +133,7 @@ LogSystem::LogSystem() {
 }
 
 Logger& new_log(std::string const& name) {
+    std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& loggers = LogSystem::system().loggers;
     for(auto& log: loggers) {
         if (log->name == name) {

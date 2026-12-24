@@ -27,8 +27,6 @@ namespace lython {
 
 // Reduce the number of dynamic alloc
 // but debug info is not kept for the nodes
-#define AVOID_DUPLICATE_CONST 0
-
 template <typename Literal>
 ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind, int depth);
 
@@ -2189,11 +2187,6 @@ StmtNode* Parser::parse_pass(Node* parent, int depth) {
 StmtNode* Parser::parse_break(Node* parent, int depth) {
     TRACE_START();
 
-#if AVOID_DUPLICATE_CONST
-    static Break b;
-    return &b;
-#endif
-
     auto stmt = parent->new_object<Break>();
     start_code_loc(stmt, token());
     end_code_loc(stmt, token());
@@ -2203,11 +2196,6 @@ StmtNode* Parser::parse_break(Node* parent, int depth) {
 
 StmtNode* Parser::parse_continue(Node* parent, int depth) {
     TRACE_START();
-
-#if AVOID_DUPLICATE_CONST
-    static Continue c;
-    return &c;
-#endif
 
     auto stmt = parent->new_object<Continue>();
     start_code_loc(stmt, token());
@@ -2390,21 +2378,6 @@ Value Parser::get_value(Node* parent) {
 ExprNode* Parser::parse_constant(Node* parent, int depth) {
     TRACE_START();
 
-#if AVOID_DUPLICATE_CONST
-    // Shortcut
-    static Constant none   = Constant(ConstantValue::none_t());
-    static Constant truev  = Constant(true);
-    static Constant falsev = Constant(false);
-
-    switch (token().type()) {
-    case tok_none: return none;
-
-    case tok_true: return truev;
-
-    case tok_false: return falsev;
-    }
-//
-#endif
     auto expr = parent->new_object<Constant>();
     start_code_loc(expr, token());
 
