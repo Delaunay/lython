@@ -1,0 +1,21 @@
+1000 1499504 [2991, 3992, 4995]
+1000 500
+1000 999
+100
+499500
+999
+0102030405060708090100110120130140150160
+cannot access local variable 'v999' where it is not associated with a value
+1 501 999 -1 1004
+(500500, 167167, 250000)
+cannot access local variable 'v999' where it is not associated with a value
+-5 495 993 -1 1004
+(494500, 165163, 247000)
+(1648, 44850)
+(1648, 44850)
+(10, 300)
+many_params() takes 300 positional arguments but 301 were given
+(299, (), {}, 302)
+(299, (300, 301), {'x': 1}, 302)
+250 1992
+[79800, [0, 50, 100, 150, 200, 250, 300, 350]]

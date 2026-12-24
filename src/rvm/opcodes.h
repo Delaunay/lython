@@ -6,12 +6,13 @@ namespace lython {
 namespace rvm {
 
 //
-// Instruction encoding (32 bits, lua style)
+// Instruction encoding (64 bits, lua style with wider operands: a function can use
+// thousands of registers)
 //
-//   iABC   [ C:8 | B:8 | A:8 | OP:8 ]
-//   iABx   [   Bx:16   | A:8 | OP:8 ]
-//   iAsBx  [  sBx:16   | A:8 | OP:8 ]      sBx = Bx - MAXARG_sBx
-//   iAx    [      Ax:24      | OP:8 ]
+//   iABC   [ unused:8 | C:16 | B:16 | A:16 | OP:8 ]
+//   iABx   [ unused:8 |    Bx:32    | A:16 | OP:8 ]
+//   iAsBx  [ unused:8 |   sBx:32    | A:16 | OP:8 ]      sBx = Bx - MAXARG_sBx
+//   iAx    [ unused:24 |      Ax:32       | OP:8 ]
 //
 // R[x]  register x of the current frame
 // K[x]  constant x of the current prototype
@@ -116,7 +117,7 @@ namespace rvm {
     X(CLASSCELL,   ABC)   /* NS["__classcell__"] = cell of R[A]  (BUILDCLASS fills it)       */ \
     X(SUPER,       ABC)   /* R[A] = super(U[C-1] (__class__ cell), R[B])  (C = 0: no cell)   */ \
     X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \
-    X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = 255: no spec)                  */ \
+    X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = NO_REG: no spec)               */ \
     X(BUILDSTRING, ABC)   /* R[A] = R[B] + ... + R[B+C-1]                                   */ \
     X(IMPORT,      ABx)   /* R[A] = import K[Bx] = (name, fromlist, ImportMode)            */ \
     X(IMPORTFROM,  ABC)   /* R[A] = from R[B] import K[C]  (submodules are imported)         */ \
@@ -153,38 +154,38 @@ enum class OpMode : uint8_t
 const char* opcode_name(OpCode op);
 OpMode      opcode_mode(OpCode op);
 
-using Instruction = uint32_t;
+using Instruction = uint64_t;
 
-constexpr int MAXARG_A   = 255;
-constexpr int MAXARG_B   = 255;
-constexpr int MAXARG_C   = 255;
-constexpr int MAXARG_Bx  = 0xFFFF;
+constexpr int MAXARG_A   = 0xFFFF;
+constexpr int MAXARG_B   = 0xFFFF;
+constexpr int MAXARG_C   = 0xFFFF;
+constexpr int MAXARG_Bx  = 0x7FFFFFFF;
 constexpr int MAXARG_sBx = MAXARG_Bx >> 1;
-constexpr int MAXARG_Ax  = 0xFFFFFF;
+constexpr int MAXARG_Ax  = 0x7FFFFFFF;
 
-// registers above this are reserved (255 is used as "no register")
-constexpr int MAX_REGISTERS = 250;
-constexpr int NO_REG        = 255;
+// registers above this are reserved (0xFFFF is used as "no register")
+constexpr int MAX_REGISTERS = 0xFFF0;
+constexpr int NO_REG        = 0xFFFF;
 
 inline OpCode get_op(Instruction i) { return OpCode(i & 0xFF); }
-inline int    get_A(Instruction i) { return int((i >> 8) & 0xFF); }
-inline int    get_B(Instruction i) { return int((i >> 16) & 0xFF); }
-inline int    get_C(Instruction i) { return int((i >> 24) & 0xFF); }
-inline int    get_Bx(Instruction i) { return int((i >> 16) & 0xFFFF); }
+inline int    get_A(Instruction i) { return int((i >> 8) & 0xFFFF); }
+inline int    get_B(Instruction i) { return int((i >> 24) & 0xFFFF); }
+inline int    get_C(Instruction i) { return int((i >> 40) & 0xFFFF); }
+inline int    get_Bx(Instruction i) { return int((i >> 24) & 0xFFFFFFFF); }
 inline int    get_sBx(Instruction i) { return get_Bx(i) - MAXARG_sBx; }
-inline int    get_Ax(Instruction i) { return int((i >> 8) & 0xFFFFFF); }
+inline int    get_Ax(Instruction i) { return int((i >> 8) & 0xFFFFFFFF); }
 
 inline Instruction make_ABC(OpCode op, int a, int b, int c) {
-    return uint32_t(op) | (uint32_t(a) << 8) | (uint32_t(b) << 16) | (uint32_t(c) << 24);
+    return uint64_t(op) | (uint64_t(a) << 8) | (uint64_t(b) << 24) | (uint64_t(c) << 40);
 }
 inline Instruction make_ABx(OpCode op, int a, int bx) {
-    return uint32_t(op) | (uint32_t(a) << 8) | (uint32_t(bx) << 16);
+    return uint64_t(op) | (uint64_t(a) << 8) | (uint64_t(uint32_t(bx)) << 24);
 }
 inline Instruction make_AsBx(OpCode op, int a, int sbx) { return make_ABx(op, a, sbx + MAXARG_sBx); }
-inline Instruction make_Ax(OpCode op, int ax) { return uint32_t(op) | (uint32_t(ax) << 8); }
+inline Instruction make_Ax(OpCode op, int ax) { return uint64_t(op) | (uint64_t(uint32_t(ax)) << 8); }
 
 inline Instruction set_sBx(Instruction i, int sbx) {
-    return (i & 0xFFFF) | (uint32_t(sbx + MAXARG_sBx) << 16);
+    return (i & 0xFFFFFF) | (uint64_t(uint32_t(sbx + MAXARG_sBx)) << 24);
 }
 
 }  // namespace rvm

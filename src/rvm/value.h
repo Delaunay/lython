@@ -246,7 +246,7 @@ struct Set: public GCObject {
 
 struct UpvalDesc {
     bool        instack = false;  // captures a register of the enclosing function
-    uint8_t     index   = 0;      // register or upvalue index in the enclosing function
+    uint16_t    index   = 0;      // register or upvalue index in the enclosing function
     std::string name;
 };
 
@@ -299,7 +299,7 @@ struct Proto: public GCObject {
     std::string           name;
     std::string           qualname;  // python's __qualname__: C.m, f.<locals>.<lambda>
     std::string           source;
-    std::vector<uint32_t> code;
+    std::vector<uint64_t> code;  // Instruction (rvm/opcodes.h)
     std::vector<int>      lines;
     // the columns of the expression of each instruction (python's co_positions), packed by
     // Position::pack (no_position when unknown)

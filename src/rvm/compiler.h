@@ -28,8 +28,8 @@
 //   module     named variables are globals
 //
 // Temporaries introduced by the lowering pass (`LY_*`) always live in
-// registers. Their registers are reused when their live ranges do not overlap
-// (lua functions are limited to 250 registers).
+// registers. Their registers are reused when their live ranges do not overlap,
+// a function can use up to MAX_REGISTERS registers (16 bit operands).
 //
 
 #include "ast/nodes.h"

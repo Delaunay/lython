@@ -1230,10 +1230,10 @@ int Compiler::upvalue_index(FuncState* state, std::string const& name) {
     if (parent->kind == ScopeKind::Class && name == "__class__" && parent->class_cell >= 0) {
         // but its __class__ cell is
         desc.instack = true;
-        desc.index   = uint8_t(parent->class_cell);
+        desc.index   = uint16_t(parent->class_cell);
     } else if (parent_binds && local != parent->locals.end() && !parent->globals.count(name)) {
         desc.instack = true;
-        desc.index   = uint8_t(local->second);
+        desc.index   = uint16_t(local->second);
     } else {
         if (parent->kind == ScopeKind::Module || parent->globals.count(name)) {
             return -1;
@@ -1243,10 +1243,10 @@ int Compiler::upvalue_index(FuncState* state, std::string const& name) {
             return -1;
         }
         desc.instack = false;
-        desc.index   = uint8_t(index);
+        desc.index   = uint16_t(index);
     }
 
-    if (proto->upvals.size() >= 255) {
+    if (int(proto->upvals.size()) >= MAXARG_B) {
         fail("too many upvalues in '" + proto->name + "'");
     }
     proto->upvals.push_back(desc);
