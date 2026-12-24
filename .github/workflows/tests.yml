@@ -169,6 +169,13 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           ls -l dist
+          # A newer master commit publishes its own nightly. Skipping also avoids a 403: the
+          # token may not create a tag on a commit whose workflow files differ from master's
+          head=$(gh api "repos/$GH_REPO/commits/master" --jq .sha)
+          if [ "$head" != "$SHA" ]; then
+            echo "::notice::$SHA is not the head of master anymore ($head): not published"
+            exit 0
+          fi
           short=$(echo "$SHA" | cut -c1-7)
           notes="Automated nightly build of \`${short}\` ($(date -u +%Y-%m-%d)).
 
