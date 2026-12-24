@@ -1890,7 +1890,31 @@ static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int6
 
 std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);
 
-TValue VM::binop(OpCode op, TValue a, TValue b_) {
+static bool is_repeatable(TValue const& v) {
+    return v.is<String>() || v.is<List>() || v.is<Tuple>() || v.is<Bytes>();
+}
+
+// the count of sequence * count (python's PyNumber_AsSsize_t on the __index__ result)
+static int64_t repeat_count(VM& vm, TValue count) {
+    TValue n = vm.plain(count);  // class I(int)
+    if (!n.is_integral() && !n.is<Long>()) {
+        TValue method;
+        if (!vm.special(n, vm.names.__index__, method)) {
+            vm.raise(vm.b.TypeError, "can't multiply sequence by non-int of type '" + vm.type_name(count) + "'");
+        }
+        TValue r = vm.call(method, {});
+        n        = vm.plain(r);
+        if (!n.is_integral() && !n.is<Long>()) {
+            vm.raise(vm.b.TypeError, "__index__ returned non-int (type " + vm.type_name(r) + ")");
+        }
+    }
+    if (n.is<Long>()) {
+        vm.raise(vm.b.OverflowError, "cannot fit '" + vm.type_name(count) + "' into an index-sized integer");
+    }
+    return n.as_int();
+}
+
+TValue VM::binop(OpCode op, TValue a, TValue b_, bool inplace) {
     // operators redefined by a user subclass of a builtin type
     if ((a.is_obj() && a.o->subclass != nullptr) || (b_.is_obj() && b_.o->subclass != nullptr)) {
         BinOpInfo const& info = binop_info(op);
@@ -1915,7 +1939,7 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
             // the builtin operation of a comes first: 1.0 + I(2) is float.__add__
             if (!user) {
                 try {
-                    return builtin_binop(op, a, b_);
+                    return builtin_binop(op, a, b_, inplace);
                 } catch (ScriptError& err) {
                     if (!isinstance(err.exception, b.TypeError)) {
                         throw;
@@ -1928,11 +1952,16 @@ TValue VM::binop(OpCode op, TValue a, TValue b_) {
             }
         }
     }
-    return builtin_binop(op, a, b_);
+    return builtin_binop(op, a, b_, inplace);
 }
 
 // binop() without the operators of the user subclasses of a and b (int.__add__(a, b))
-TValue VM::builtin_binop(OpCode op, TValue a, TValue b_) {
+TValue VM::builtin_binop(OpCode op, TValue a, TValue b_, bool inplace) {
+    // the types with python sequence slots, these never repeat the right operand
+    // in a *= b (x = {}; x *= 'a' is unsupported, x = 1j; x *= 'a' a repeat error)
+    bool sequence_slots = a.is_obj() && (a.o->subclass != nullptr || a.is<Instance>() || a.is<Dict>() ||
+                                         a.is<Set>() || a.is<Range>() || a.is<DictView>() || a.is<MappingProxy>());
+    TValue left = a, right = b_;  // the error messages name the user subclasses
     if (a.is_obj() && a.o->subclass != nullptr) {
         a = plain(a);
     }
@@ -2145,25 +2174,19 @@ TValue VM::builtin_binop(OpCode op, TValue a, TValue b_) {
         }
     }
 
-    // sequence * huge int: the count does not fit in an index
-    if (op == OpCode::MUL) {
-        auto is_seq = [](TValue const& v) {
-            return v.is<String>() || v.is<List>() || v.is<Tuple>() || v.is<Bytes>();
-        };
-        if ((is_seq(a) && b_.is<Long>()) || (a.is<Long>() && is_seq(b_))) {
-            raise(b.OverflowError, "cannot fit 'int' into an index-sized integer");
-        }
-    }
-
-    // int * sequence
-    if (op == OpCode::MUL && a.is_integral() && b_.is_obj() &&
-        (b_.is<String>() || b_.is<List>() || b_.is<Tuple>() || b_.is<Bytes>())) {
-        return binop(op, b_, a);
+    // sequence * count, count * sequence (the left sequence first, like python's
+    // sq_repeat): the count is an int or has __index__
+    if (op == OpCode::MUL && (is_repeatable(a) || (is_repeatable(b_) && !(inplace && sequence_slots)))) {
+        // __index__ may collect: the count first, then the (plain) copy of the sequence
+        bool    seq_left = is_repeatable(a);
+        int64_t n        = repeat_count(*this, seq_left ? right : left);
+        return builtin_binop(op, seq_left ? left : right, TValue::integer(n));
     }
 
     raise(b.TypeError,
-          std::string("unsupported operand type(s) for ") + binop_info(op).symbol + ": '" + type_name(a) +
-              "' and '" + type_name(b_) + "'");
+          std::string("unsupported operand type(s) for ") + binop_info(op).symbol +
+              (inplace ? "=" : op == OpCode::POW ? " or pow()" : "") + ": '" + type_name(left) + "' and '" +
+              type_name(right) + "'");
 }
 
 TValue VM::inplace(OpCode op, TValue a, TValue b_) {
@@ -2175,7 +2198,7 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
                 return r;
             }
         }
-        return binop(op, a, b_);
+        return binop(op, a, b_, true);
     }
     if (a.is_obj() && a.o->subclass != nullptr) {
         TValue method;
@@ -2195,8 +2218,14 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
             dest.insert(dest.end(), items.begin(), items.end());
             return a;
         }
-        if (op == OpCode::MUL && b_.is_integral()) {
-            a.as<List>()->items = repeat(*this, a.as<List>()->items, b_.as_int());
+        // b.__rmul__ comes before the repeat: x *= R() is R.__rmul__(x)
+        TValue rmul;
+        bool   reflected = (b_.is<Instance>() && special(b_, intern(binop_info(op).rdunder), rmul)) ||
+                         (b_.is_obj() && b_.o->subclass != nullptr &&
+                          user_special(b_, intern(binop_info(op).rdunder), rmul));
+        if (op == OpCode::MUL && !reflected) {
+            int64_t n           = repeat_count(*this, b_);
+            a.as<List>()->items = repeat(*this, a.as<List>()->items, n);
             return a;
         }
     }
@@ -2216,7 +2245,7 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
             return a;
         }
     }
-    return binop(op, a, b_);
+    return binop(op, a, b_, true);
 }
 
 TValue VM::unary(OpCode op, TValue a) {

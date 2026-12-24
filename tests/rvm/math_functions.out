@@ -40,6 +40,14 @@ math.prod([1.5, 2]) -> 3.0
 math.prod(range(1,30)) -> 8841761993739701954543616000000
 math.prod([2,3], start=10) -> 60
 math.prod([2, 'a']) -> 'aa'
+math.prod(['a', 'b']) !! TypeError can't multiply sequence by non-int of type 'str'
+math.prod(['a'], start='b') !! TypeError can't multiply sequence by non-int of type 'str'
+math.prod([2, 'a', 1.5]) !! TypeError can't multiply sequence by non-int of type 'float'
+math.prod([[1], 2.0]) !! TypeError can't multiply sequence by non-int of type 'float'
+math.prod([(1,), [1]]) !! TypeError can't multiply sequence by non-int of type 'list'
+math.prod([b'x', 3]) -> b'xxx'
+math.prod(['ab'], start=2) -> 'abab'
+math.sumprod(['a'], ['b']) !! TypeError can't multiply sequence by non-int of type 'str'
 math.dist((0,0),(3,4)) -> 5.0
 math.dist((0,),(3,4)) !! ValueError both points must have the same number of dimensions
 math.dist([0],[1]) -> 1.0

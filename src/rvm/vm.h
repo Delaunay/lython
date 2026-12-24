@@ -290,7 +290,8 @@ struct VM {
     bool        equal(TValue a, TValue b);
     bool        less(TValue a, TValue b);
 
-    TValue binop(OpCode op, TValue a, TValue b);
+    // inplace: the operation of a *= b (its error messages say *=)
+    TValue binop(OpCode op, TValue a, TValue b, bool inplace = false);
     TValue inplace(OpCode op, TValue a, TValue b);
     TValue unary(OpCode op, TValue a);
     TValue compare(OpCode op, TValue a, TValue b);
@@ -312,7 +313,7 @@ struct VM {
     TValue  plain(TValue v);
     bool    builtin_equal(TValue a, TValue b);  // equal() without the user __eq__ of subclasses
     TValue  builtin_compare(OpCode op, TValue a, TValue b);
-    TValue  builtin_binop(OpCode op, TValue a, TValue b);
+    TValue  builtin_binop(OpCode op, TValue a, TValue b, bool inplace = false);
     bool    builtin_comparable(TValue self, TValue other);
 
     // object whose user overrides are ignored while its builtin dunder runs

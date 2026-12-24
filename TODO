@@ -129,8 +129,6 @@ Register VM (src/rvm)
 * [ ] str: case mapping uses the simple mapping of the C library UTF-8 locale (tables for latin-1,
       greek and cyrillic without one): no titlecase digraphs (ǅ), no special casing besides ß
       (ﬀ.upper() is FF in python), isalpha follows the C library (ⓐ is alpha there)
-* [ ] `'a' * 'b'`, `[1] * 2.0`, `(1,) * [1]` raise TypeError: unsupported operand type(s) for *
-      (python: can't multiply sequence by non-int of type 'str')
 * [ ] GC while native code is on the stack: only the GC safe natives (GCSafe, call_rooted,
       DunderGC in vm.h) collect in their callbacks: sorted / list.sort (keys and user __lt__),
       min / max, sum / any / all, the list / tuple / set / frozenset / dict constructors, str.join,
