@@ -15,6 +15,7 @@
 9 0 9 1 9 int
 4 2 (9, 1) True
 1 64 <class 'int'>
+5 0 5 5.0 0.0 16 1000
 b'\x05' b'\x04\x00' b'\x00\x04'
 b'\x00\x04\x00\x00' b'\xff\xff'
 b'\x7f\xff' b'' b'\x0c\x9f,\x9c\xd0Ft\xed\xea@\x00\x00\x00'

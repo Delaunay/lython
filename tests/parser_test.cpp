@@ -737,6 +737,12 @@ TEST_CASE("Parser_Print_Parentheses") {
     same("f(lambda : 1)\nf((lambda : 1)())\nx = (lambda : 1) if a else b\nx = a if b else (lambda : 1)\n");
     same("x = (a if b else c) if d else e\nx = a if (b if c else d) else e\nf(a if b else c)\n");
     same("f((x for x in y))\nf((x for x in y), 1)\n");
+
+    // an attribute of an int literal: `5.real` lexes as the float `5.` followed by a name
+    same("x = (5).real\nx = (1_000).imag\nx = (5).to_bytes(2, 'big')\n");
+    check("x = 5 .real\n", "x = (5).real\n");
+    same("x = 5.0.real\nx = 1e5.real\nx = 0x10.real\nx = 5j.imag\nx = True.real\nx = 'a'.upper()\n");
+    same("x = (-5).real\n");
 }
 
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }

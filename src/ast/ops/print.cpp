@@ -243,6 +243,19 @@ std::ostream& operator<<(std::ostream& out, Comprehension const& self) {
     }
 
 ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& out, int level) {
+    // (5).real: `5.real` would lex as the float `5.` followed by a name
+    if (cast<Constant>(self->value) != nullptr) {
+        StringStream ss;
+        exec(self->value, depth, ss, level);
+        String text   = ss.str();
+        bool   digits = !text.empty() && std::all_of(text.begin(), text.end(), [](char c) {
+            return std::isdigit((unsigned char)c) || c == '_';
+        });
+        if (digits) {
+            out << "(" << text << ")." << self->attr;
+            return false;
+        }
+    }
     PRINT_OPERAND(self->value, get_precedence(self->value) < 1000);
     out << ".";
     out << self->attr;

@@ -15,8 +15,6 @@ Lexer / Parser
       initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
       or delete it
 * [ ] The `type` statement (`type X = int`, python 3.12) is a syntax error
-* [ ] The printer drops the parentheses of an attribute of an int literal: `(5).real` and
-      `5 .real` are printed `5.real` (a syntax error, the lexer reads `5.` as a float)
 
 
 Sema

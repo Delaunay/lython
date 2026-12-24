@@ -25,6 +25,7 @@ class Unlex {
     // spacing state, describes the previous token
     bool prev_atom      = false;  // ends an operand: name, literal, `)`, `]`, `}`
     bool prev_glue      = false;  // nothing is printed between it and the next token
+    bool prev_int       = false;  // decimal int literal: `5 .real`, `5.real` would be a float
     bool prev_raw       = false;  // string prefix containing `r`
     bool prev_fstring   = false;  // string prefix containing `f`
 };

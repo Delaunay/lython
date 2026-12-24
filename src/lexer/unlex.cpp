@@ -141,7 +141,7 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
     } else if (type == tok_dot) {
         text    = ".";
         glue    = true;
-        nospace = true;
+        nospace = !prev_int;
     } else if (type == tok_ellipsis) {
         text = "...";
         atom = true;
@@ -211,6 +211,9 @@ std::ostream& Unlex::format(std::ostream& out, Token const& token, int indent) {
 
     out << text;
 
+    prev_int = type == tok_int && !text.empty() && std::all_of(text.begin(), text.end(), [](char c) {
+                   return std::isdigit((unsigned char)c) || c == '_';
+               });
     emptyline    = false;
     prev_atom    = atom;
     prev_glue    = glue;
@@ -224,6 +227,7 @@ void Unlex::reset() {
     emptyline    = true;
     prev_atom    = false;
     prev_glue    = false;
+    prev_int     = false;
     prev_raw     = false;
     prev_fstring = false;
 }
