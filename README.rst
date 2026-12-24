@@ -10,7 +10,8 @@ Features
 * Borrows syntax & AST from Python
 * Extensive logging for debugging
 * Re-usable
-* `Unit-Tested <https://delaunay.github.io/lython>`_
+* `Unit-Tested <https://delaunay.github.io/lython/coverage/>`_
+* `Playground <https://delaunay.github.io/lython/playground/>`_ (in the browser, WebAssembly)
 * Staticly typed
 * Type-deduction
 

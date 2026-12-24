@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lython</title>
+<!--
+  The landing page of the GitHub Pages site (https://delaunay.github.io/lython/), assembled by
+  scripts/ci/assemble_pages.sh: the playground in playground/, the coverage report in coverage/,
+  the coverage history (coverage.csv, evolution.html, badge.svg) at the root.
+-->
+<style>
+  :root { --bg: #fafafa; --fg: #222; --panel: #fff; --border: #ccc; --muted: #666; --link: #0b57d0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1b1b; --fg: #ddd; --panel: #242424; --border: #444; --muted: #999; --link: #8ab4f8; }
+  }
+  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--fg);
+         font-family: system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; }
+  p.sub { margin: 0 0 24px; color: var(--muted); }
+  a { color: var(--link); }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  li a { display: block; padding: 14px 16px; background: var(--panel); border: 1px solid var(--border);
+         border-radius: 6px; text-decoration: none; }
+  li a span { display: block; color: var(--muted); font-size: 0.9em; margin-top: 4px; }
+  footer { margin-top: 24px; color: var(--muted); font-size: 0.9em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lython</h1>
+  <p class="sub">A Python-like language: compiler and register VM</p>
+  <ul>
+    <li><a href="playground/">Playground<span>Run lython in the browser (WebAssembly)</span></a></li>
+    <li><a href="coverage/">Coverage report<span>Line and function coverage of the test suite on master</span></a></li>
+    <li><a href="evolution.html">Coverage evolution<span>The coverage over time</span></a></li>
+  </ul>
+  <footer>
+    <a href="https://github.com/Delaunay/lython">Source</a> ·
+    <a href="https://github.com/Delaunay/lython/releases/tag/nightly">Nightly build</a>
+  </footer>
+</main>
+</body>
+</html>

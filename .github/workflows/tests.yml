@@ -8,7 +8,8 @@ on:
 
 # Every push / PR: the tests (Debug, coverage) and the shipped builds (release-build.yml: linux
 # Release without LLVM, the wasm bundle) in parallel. On master the builds become the rolling
-# `nightly` pre-release (publish-nightly) and the coverage report is published (publish-coverage).
+# `nightly` pre-release (publish-nightly) and the coverage report + playground the GitHub Pages
+# site (pages).
 
 permissions:
   contents: read
@@ -87,9 +88,9 @@ jobs:
 
       # Coverage
       # Not published when the run was cancelled (`!cancelled()`), still published when tests fail.
-      # Report history lives on the gh-pages branch: https://delaunay.github.io/lython/
-      # (coverage.csv + evolution.html + badge.svg); only master updates it, in the
-      # publish-coverage job below.
+      # Report history lives on the gh-pages branch: https://delaunay.github.io/lython/coverage/
+      # (coverage.csv + evolution.html + badge.svg at the root); only master updates it, in the
+      # pages job below.
       - name: Coverage report
         if: ${{ !cancelled() }}
         run: |
@@ -191,47 +192,46 @@ jobs:
               --notes "$notes" \
               --prerelease
 
-  # Publishing is serialized: two master runs finishing together would race on gh-pages
-  # (one push fails, a point of the history is lost). The group does not cancel the tests;
-  # a publish waiting while a newer one queues is replaced by it.
-  publish-coverage:
-    needs: tests
-    if: ${{ !cancelled() && needs.tests.outputs.coverage == 'true' && github.ref == 'refs/heads/master' }}
+  # The GitHub Pages site (gh-pages branch): landing page, coverage/ (report), the coverage
+  # history at the root (coverage.csv, evolution.html, badge.svg) and playground/.
+  # https://delaunay.github.io/lython/
+  # A part whose job failed keeps its last published version. Not serialized: a push rejected
+  # because another run published first assembles again on the new head (scripts/ci/publish_pages.sh),
+  # so every run of master adds its point to the coverage history.
+  pages:
+    needs: [tests, build]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency:
-      group: publish-coverage
-      cancel-in-progress: false
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch coverage history
-        uses: actions/checkout@v4
-        with:
-          ref: gh-pages
-          path: site
-
       - name: Coverage report
+        id: coverage
+        if: ${{ needs.tests.outputs.coverage == 'true' }}
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: coverage
           path: report
 
-      - name: Update coverage history and badge
-        run: |
-          rm -f site/index*.html site/coverage.xml
-          cp -r report/. site/
-          cd site
-          python ../scripts/parse_coverage.py --report coverage.xml --csv coverage.csv \
-              --summary summary.json --template template/badge.svg --target badge.svg
-          cp ../scripts/evolution.html evolution.html
-
-      - name: Publish coverage to gh-pages
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Playground
+        id: playground
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./site
-          # Do not list .git here: it is matched inside the gh-pages clone and deletes its repo
-          exclude_assets: ".github"
+          name: playground
+          path: playground
+
+      - name: Publish to gh-pages
+        env:
+          COVERAGE: ${{ steps.coverage.outcome }}
+          PLAYGROUND: ${{ steps.playground.outcome }}
+        run: |
+          args=()
+          [ "$COVERAGE" = "success" ] && args+=(--coverage report)
+          [ "$PLAYGROUND" = "success" ] && args+=(--playground playground)
+          echo "publishing: ${args[*]}"
+          scripts/ci/publish_pages.sh site "${args[@]}"
