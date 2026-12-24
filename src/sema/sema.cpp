@@ -2789,6 +2789,7 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     PopGuard returns(return_types, Array<TypeExpr*>());
     PopGuard funtypes(function_types, fun_type);
     PopGuard loops(loop_depth, 0);
+    PopGuard stars(except_star_depth, 0);
 
     exec_body(n->body, depth);
 
@@ -3234,6 +3235,8 @@ TypeExpr* SemanticAnalyser::invalidstmt(InvalidStatement_t* n, int depth) {
     // ignore it, parser already showed this error
     return None_t();
 }
+#define EXCEPT_STAR_JUMP "'break', 'continue' and 'return' cannot appear in an except* block"
+
 TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     TypeExpr* return_t = None_t();
 
@@ -3245,6 +3248,9 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     if (return_types.size() == 0) {
         SEMA_ERROR(n, SemaSyntaxError, "'return' outside function");
         return return_t;
+    }
+    if (except_star_depth[except_star_depth.size() - 1] > 0) {
+        SEMA_ERROR(n, SemaSyntaxError, EXCEPT_STAR_JUMP);
     }
 
     // Check the returned value against the annotation of the enclosing function
@@ -3511,11 +3517,20 @@ TypeExpr* SemanticAnalyser::trystmt(Try* n, int depth) {
         }
 
         // except E as e: e is an instance of E
+        // except* E as e: e is an exception group holding instances of E
         if (handler.name.has_value()) {
-            bindings.add(handler.name.value(), nullptr, exception_type);
+            bindings.add(handler.name.value(), nullptr, n->is_star ? nullptr : exception_type);
         }
 
-        return_t2 = exec<TypeExpr*>(handler.body, depth);
+        if (n->is_star) {
+            // a loop around the try cannot be broken from the handler
+            PopGuard loops(loop_depth, 0);
+            except_star_depth[except_star_depth.size() - 1] += 1;
+            return_t2 = exec<TypeExpr*>(handler.body, depth);
+            except_star_depth[except_star_depth.size() - 1] -= 1;
+        } else {
+            return_t2 = exec<TypeExpr*>(handler.body, depth);
+        }
     }
 
     return_t3 = exec<TypeExpr*>(n->orelse, depth);
@@ -3600,13 +3615,17 @@ TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
 TypeExpr* SemanticAnalyser::exprstmt(Expr* n, int depth) { return exec(n->value, depth); }
 TypeExpr* SemanticAnalyser::pass(Pass* n, int depth) { return None_t(); }
 TypeExpr* SemanticAnalyser::breakstmt(Break* n, int depth) {
-    if (loop_depth[loop_depth.size() - 1] <= 0) {
+    if (loop_depth[loop_depth.size() - 1] <= 0 && except_star_depth[except_star_depth.size() - 1] > 0) {
+        SEMA_ERROR(n, SemaSyntaxError, EXCEPT_STAR_JUMP);
+    } else if (loop_depth[loop_depth.size() - 1] <= 0) {
         SEMA_ERROR(n, SemaSyntaxError, "'break' outside loop");
     }
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::continuestmt(Continue* n, int depth) {
-    if (loop_depth[loop_depth.size() - 1] <= 0) {
+    if (loop_depth[loop_depth.size() - 1] <= 0 && except_star_depth[except_star_depth.size() - 1] > 0) {
+        SEMA_ERROR(n, SemaSyntaxError, EXCEPT_STAR_JUMP);
+    } else if (loop_depth[loop_depth.size() - 1] <= 0) {
         SEMA_ERROR(n, SemaSyntaxError, "'continue' not properly in loop");
     }
     return nullptr;

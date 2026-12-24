@@ -685,6 +685,7 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         KW_COPY(cpy->handlers, n->handlers);
         KW_COPY(cpy->orelse, n->orelse);
         KW_COPY(cpy->finalbody, n->finalbody);
+        cpy->is_star = n->is_star;
         return cpy;
     }
 

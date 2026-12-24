@@ -1598,9 +1598,31 @@ Token Parser::parse_except_handler(Try* parent, Array<ExceptHandler>& out, int d
     TRACE_START();
 
     while (token().type() == tok_except) {
-        int except_line = token().line();
+        int   except_line = token().line();
+        Token except_tok  = token();
         next_token();
         ExceptHandler handler;
+
+        // except* E: (PEP 654), every handler of the try is a star handler or none is
+        bool star = is_star(token());
+        if (out.size() == 0) {
+            parent->is_star = star;
+        } else if (star != parent->is_star) {
+            ParsingError& error = parser_kwerror(
+                LOC, "SyntaxError", "cannot have both 'except' and 'except*' on the same 'try'");
+            error.received_token = except_tok;
+            add_wip_expr(error, parent);
+            PARSER_THROW(SyntaxError, error);
+        }
+        if (star) {
+            next_token();
+            if (token().type() == ':') {
+                ParsingError& error =
+                    parser_kwerror(LOC, "SyntaxError", "expected one or more exception types");
+                add_wip_expr(error, parent);
+                PARSER_THROW(SyntaxError, error);
+            }
+        }
 
         if (token().type() != ':') {
             handler.type = parse_expression(parent, depth + 1);

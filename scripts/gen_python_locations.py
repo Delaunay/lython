@@ -34,6 +34,7 @@ NAMES = {
     "AsyncFunctionDef": "FunctionDef",
     "AsyncFor": "For",
     "AsyncWith": "With",
+    "TryStar": "Try",
 }
 # f-strings are not compared
 SKIP = {"JoinedStr", "FormattedValue"}

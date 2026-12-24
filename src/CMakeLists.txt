@@ -143,6 +143,7 @@ SET(ADD_SOURCE
     rvm/vm.cpp
     rvm/object.cpp
     rvm/builtins.cpp
+    rvm/exception_group.cpp
     rvm/compiler.cpp
 
     # vm/garbage_collector.cpp

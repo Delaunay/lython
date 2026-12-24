@@ -6845,6 +6845,7 @@ void VM::init_builtins() {
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);
     b.UnicodeDecodeError  = exception("UnicodeDecodeError", unicode_error);
+    init_exception_groups();
 
     // Functions
     def("print", fn_print, "sep end file flush");

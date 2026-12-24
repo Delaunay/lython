@@ -100,6 +100,9 @@ namespace rvm {
     X(RAISE,       ABC)   /* raise R[A] (from R[C] if B)                                    */ \
     X(RERAISE,     ABC)   /* raise R[A] without touching its traceback                      */ \
     X(EXCMATCH,    ABC)   /* R[A] = isinstance(R[B], R[C])  (class or tuple of classes)     */ \
+    X(EGMATCH,     ABC)   /* except* R[C]: R[A] = part of R[B] matching, R[B] = the rest    */ \
+    X(EGRERAISE,   ABC)   /* R[A] = exception leaving except* (orig R[B], raised R[C],      */ \
+                          /*   re-raised R[C+1], unmatched R[C+2]), None if none            */ \
     X(YIELD,       ABC)   /* yield R[B]; R[A] = sent value                                  */ \
     X(BUILDCLASS,  ABC)   /* R[A] = class(R[A] name, R[B] bases, R[C] ns, **R[B+1])         */ \
     X(LOADLOCALS,  ABC)   /* R[A] = class body namespace                                    */ \

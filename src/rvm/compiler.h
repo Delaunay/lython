@@ -77,6 +77,7 @@ struct Compiler {
             Finally,  // try body/handlers with a finally clause
             With,     // with body
             Handler,  // except handler body
+            StarHandler,  // except* handler body (exceptions it raises are collected)
         } kind;
 
         int              continue_target = -1;
@@ -85,6 +86,7 @@ struct Compiler {
         Array<StmtNode*>* finalbody = nullptr;
         int   exit_reg  = -1;        // with: bound __exit__
         int   exc_reg   = -1;        // handler: exception being handled
+        int   flag_reg  = -1;        // except* handler: set by a bare `raise`
     };
 
     struct FuncState {
@@ -199,6 +201,7 @@ struct Compiler {
     void compile_while(While* n);
     void compile_for(For* n);
     void compile_try(Try* n);
+    int  compile_star_handlers(Try* n, int orig);
     void compile_with(With* n, int item);
     void compile_function(FunctionDef* n);
     void compile_class(ClassDef* n);

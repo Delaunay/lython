@@ -2124,6 +2124,7 @@ StmtRet ANF::trystmt(Try_t* n, int depth) {
     Try* block             = new_object<Try>();
     block->else_comment    = n->else_comment;
     block->finally_comment = n->finally_comment;
+    block->is_star         = n->is_star;
 
     lower_body(block->body, n->body, depth);
 

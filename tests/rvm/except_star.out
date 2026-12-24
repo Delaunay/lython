@@ -1,0 +1,78 @@
+split_by_type
+value ExceptionGroup('eg', [ValueError(1), ValueError(3)])
+type ExceptionGroup('eg', [TypeError(2)])
+key or os ExceptionGroup('eg', [KeyError(4)])
+  -> no exception
+remainder
+values handled
+  -> ExceptionGroup('eg', [TypeError(2), KeyError(4)])
+naked
+handler ExceptionGroup('', (ValueError('naked'),)) ExceptionGroup ValueError('naked')
+  -> no exception
+naked_unmatched
+  -> KeyError('k')
+naked_base
+BaseExceptionGroup BaseExceptionGroup('', (KeyboardInterrupt(),))
+  -> no exception
+nested
+value ExceptionGroup('outer', [ValueError(1), ExceptionGroup('inner', [ValueError(2)])])
+  -> ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(3)])])
+no_match
+type
+  -> no exception
+all_matched
+exception ExceptionGroup('eg', [TypeError(1)])
+  -> no exception
+reraise
+re-raise values
+type handled
+  -> ExceptionGroup('eg', [ValueError(1), ValueError(3), KeyError(4)])
+reraise_naked
+  -> ExceptionGroup('', (ValueError(1),))
+raise_e
+  -> ExceptionGroup('', [ExceptionGroup('eg', [ValueError(1)]), ExceptionGroup('eg', [TypeError(2)])])
+new_exceptions
+  -> ExceptionGroup('', [OSError('from value'), RuntimeError('from type'), ExceptionGroup('eg', [KeyError(4)])])
+new_exception_only
+  -> OSError('replaced')
+new_from_naked
+  -> OSError('replaced naked')
+raised_and_reraised
+  -> ExceptionGroup('', [OSError('new'), ExceptionGroup('eg', [ValueError(1), ValueError(3), KeyError(4)])])
+raise_group
+  -> ExceptionGroup('other', [OSError(2)])
+catch_group
+  -> TypeError('catching ExceptionGroup with except* is not allowed. Use except instead.')
+catch_group_tuple
+  -> TypeError('catching ExceptionGroup with except* is not allowed. Use except instead.')
+catch_int
+  -> TypeError('catching classes that do not inherit from BaseException is not allowed')
+lazy
+body
+  -> no exception
+else_finally
+body ok
+else
+finally
+  -> no exception
+value
+finally
+  -> ExceptionGroup('eg', [TypeError(2)])
+unbind
+unbound: cannot access local variable 'e' where it is not associated with a value
+  -> no exception
+loops
+loop 2
+  -> no exception
+nested_try
+inner handled
+values 2
+outer type ExceptionGroup('eg', [TypeError(2)])
+outer key ExceptionGroup('eg', [KeyError(4)])
+  -> no exception
+in_function
+fine handled 5
+generator [0, 'caught', 2]
+caught leftover ExceptionGroup('eg', [TypeError(2)]) (TypeError(2),)
+mine MyGroup('MINE', [ValueError(1)])
+leftover MyGroup('MINE', [TypeError(2)])

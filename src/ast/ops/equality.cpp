@@ -456,7 +456,7 @@ struct Equality {
         return exec(a->exc, b->exc, depth) && exec(a->cause, b->cause, depth);
     }
     bool trystmt(Try* a, Try* b, int depth) {
-        return exec(a->body, b->body, depth) && exec(a->handlers, b->handlers, depth) &&
+        return a->is_star == b->is_star && exec(a->body, b->body, depth) && exec(a->handlers, b->handlers, depth) &&
                exec(a->orelse, b->orelse, depth) && exec(a->finalbody, b->finalbody, depth);
     }
     bool assertstmt(Assert* a, Assert* b, int depth) {

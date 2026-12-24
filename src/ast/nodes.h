@@ -1195,6 +1195,7 @@ struct Try: public StmtNode {
     Array<ExceptHandler> handlers;
     Array<StmtNode*>     orelse;
     Array<StmtNode*>     finalbody;
+    bool                 is_star = false;  // try: ... except* E: ... (PEP 654, python's TryStar)
 
     Try(): StmtNode(NodeKind::Try) {}
 

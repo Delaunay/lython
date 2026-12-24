@@ -1460,7 +1460,12 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         if (!n->exc.has_value()) {
             // re-raise the exception being handled
             for (int i = int(fs->blocks.size()) - 1; i >= 0; i--) {
-                if (fs->blocks[std::size_t(i)].kind == Block::Handler) {
+                if (fs->blocks[std::size_t(i)].kind == Block::StarHandler) {
+                    // a re-raise, not a `raise e` (python: e's traceback changes)
+                    emit_ABC(OpCode::LOADBOOL, fs->blocks[std::size_t(i)].flag_reg, 1, 0);
+                }
+                if (fs->blocks[std::size_t(i)].kind == Block::Handler ||
+                    fs->blocks[std::size_t(i)].kind == Block::StarHandler) {
                     emit_ABC(OpCode::RERAISE, fs->blocks[std::size_t(i)].exc_reg, 0, 0);
                     goto done;
                 }
@@ -1749,7 +1754,8 @@ void Compiler::unwind_blocks(int level) {
         switch (block.kind) {
         case Block::Loop:
         case Block::Handler: break;
-        case Block::Except: emit_ABC(OpCode::POPEXCEPT, 0, 0, 0); break;
+        case Block::Except:
+        case Block::StarHandler: emit_ABC(OpCode::POPEXCEPT, 0, 0, 0); break;
         case Block::Finally: {
             emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
             // the finally body runs outside of the blocks it protects
@@ -1772,9 +1778,14 @@ void Compiler::unwind_blocks(int level) {
     }
 }
 
+#define EXCEPT_STAR_JUMP "'break', 'continue' and 'return' cannot appear in an except* block"
+
 void Compiler::compile_jump_out(bool is_break) {
     int loop = -1;
     for (int i = int(fs->blocks.size()) - 1; i >= 0; i--) {
+        if (fs->blocks[std::size_t(i)].kind == Block::StarHandler) {
+            fail(EXCEPT_STAR_JUMP);
+        }
         if (fs->blocks[std::size_t(i)].kind == Block::Loop) {
             loop = i;
             break;
@@ -1796,6 +1807,11 @@ void Compiler::compile_jump_out(bool is_break) {
 void Compiler::compile_return(StmtNode* n, ExprNode* value) {
     if (fs->kind != ScopeKind::Function) {
         fail("'return' outside function");
+    }
+    for (Block const& block: fs->blocks) {
+        if (block.kind == Block::StarHandler) {
+            fail(EXCEPT_STAR_JUMP);
+        }
     }
 
     bool has_cleanup = false;
@@ -1868,7 +1884,13 @@ void Compiler::compile_try(Try* n) {
 
         // handlers, R[exc] holds the exception
         patch_here(setup);
+        if (n->is_star) {
+            exits.push_back(compile_star_handlers(n, exc));
+        }
         for (ExceptHandler& handler: n->handlers) {
+            if (n->is_star) {
+                break;
+            }
             if (handler.lineno > 0) {
                 fs->line = handler.lineno;
             }
@@ -1902,7 +1924,7 @@ void Compiler::compile_try(Try* n) {
             }
         }
 
-        // no handler matched
+        // no handler matched (except*: the exception left by the handlers, if any)
         emit_ABC(OpCode::RERAISE, exc, 0, 0);
         for (int jump: exits) {
             patch_here(jump);
@@ -1931,6 +1953,96 @@ void Compiler::compile_try(Try* n) {
 
     fs->bound = before;
     free_to(save);
+}
+
+// except* handlers, R[orig] holds the exception raised by the try body
+//
+//  rest = orig, raised = [], reraised = []
+//  for each handler:
+//      match, rest = <part of rest matching T>, <the remainder>   (EGMATCH)
+//      if match is not None:
+//          e = match
+//          try:
+//              body
+//          except BaseException as x:
+//              (reraised if x is match and <bare raise> else raised).append(x)
+//  exc = <what is left to raise from orig, raised, reraised and rest>   (EGRERAISE)
+//  if exc is not None: raise exc
+//
+// returns the jump taken when there is nothing to raise
+int Compiler::compile_star_handlers(Try* n, int orig) {
+    std::set<int> before = fs->bound;
+
+    int raised   = alloc_reg(3);  // raised, reraised, rest
+    int reraised = raised + 1;
+    int rest     = raised + 2;
+    int match    = alloc_reg();
+    int hexc     = alloc_reg();
+    int test     = alloc_reg();
+    int none     = alloc_reg();
+    int bare     = alloc_reg();
+    emit_ABC(OpCode::NEWLIST, raised, 0, 0);
+    emit_ABC(OpCode::NEWLIST, reraised, 0, 0);
+    emit_ABC(OpCode::MOVE, rest, orig, 0);
+    emit_ABC(OpCode::LOADNONE, none, 0, 0);
+
+    for (ExceptHandler& handler: n->handlers) {
+        if (handler.lineno > 0) {
+            fs->line = handler.lineno;
+        }
+        fs->bound = before;
+
+        int hsave = fs->freereg;
+        int type  = operand(handler.type.value());
+        emit_ABC(OpCode::EGMATCH, match, rest, type);
+        free_to(hsave);
+        emit_ABC(OpCode::ISNOT, test, match, none);
+        emit_ABC(OpCode::TEST, test, 0, 0);
+        int next = emit_jump();
+
+        if (handler.name.has_value()) {
+            store_name(name_id(handler.name.value()), match);
+        }
+
+        emit_ABC(OpCode::LOADBOOL, bare, 0, 0);
+        int setup = emit_jump(OpCode::SETUPEXCEPT, hexc);
+
+        Block hblock;
+        hblock.kind     = Block::StarHandler;
+        hblock.exc_reg  = match;
+        hblock.flag_reg = bare;
+        fs->blocks.push_back(hblock);
+        compile_body(handler.body);
+        fs->blocks.pop_back();
+
+        emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
+        int done = emit_jump();
+
+        // the handler raised: a bare `raise` re-raises the match
+        patch_here(setup);
+        emit_ABC(OpCode::IS, test, hexc, match);
+        emit_ABC(OpCode::TEST, test, 0, 0);
+        int is_new = emit_jump();
+        emit_ABC(OpCode::TEST, bare, 0, 0);
+        int not_bare = emit_jump();
+        emit_ABC(OpCode::LISTAPPEND, reraised, hexc, 0);
+        int appended = emit_jump();
+        patch_here(is_new);
+        patch_here(not_bare);
+        emit_ABC(OpCode::LISTAPPEND, raised, hexc, 0);
+
+        patch_here(appended);
+        patch_here(done);
+        patch_here(next);
+    }
+
+    fs->bound = before;
+    emit_ABC(OpCode::EGRERAISE, orig, orig, raised);
+    emit_ABC(OpCode::ISNOT, test, orig, none);
+    emit_ABC(OpCode::TEST, test, 0, 0);
+    int nothing = emit_jump();
+    emit_ABC(OpCode::RERAISE, orig, 0, 0);
+    return nothing;
 }
 
 //  with mgr as var:            exit = mgr.__exit__

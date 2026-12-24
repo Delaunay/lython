@@ -303,6 +303,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // Number of loops we are inside of in the current function (break/continue check)
     Array<int> loop_depth = Array<int>(1, 0);
+    // Number of except* handlers we are inside of in the current function: break, continue
+    // and return cannot leave them
+    Array<int> except_star_depth = Array<int>(1, 0);
 
     void add_arguments(Arguments& args, Arrow*, ClassDef* def, int);
 

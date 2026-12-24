@@ -1,0 +1,49 @@
+TypeError BaseExceptionGroup.__new__() takes exactly 2 arguments (0 given)
+TypeError BaseExceptionGroup.__new__() takes exactly 2 arguments (1 given)
+ValueError second argument (exceptions) must be a non-empty sequence
+TypeError BaseExceptionGroup.__new__() argument 1 must be str, not int
+TypeError second argument (exceptions) must be a sequence
+TypeError second argument (exceptions) must be a sequence
+ValueError Item 1 of second argument (exceptions) is not an exception
+TypeError BaseExceptionGroup.__new__() takes exactly 2 arguments (3 given)
+TypeError Cannot nest BaseExceptions in an ExceptionGroup
+TypeError ExceptionGroup() takes no keyword arguments
+ExceptionGroup('a', (ValueError(1),))
+ExceptionGroup('', [ValueError(1), TypeError('t')])
+ExceptionGroup
+BaseExceptionGroup
+BaseExceptionGroup
+['ExceptionGroup', 'BaseExceptionGroup', 'Exception', 'BaseException', 'object']
+True False
+B B
+TypeError Cannot nest BaseExceptions in 'E'
+eg (ValueError(1), TypeError(2)) ('eg', [ValueError(1), TypeError(2)])
+eg (2 sub-exceptions) ExceptionGroup('eg', [ValueError(1), TypeError(2)])
+one (1 sub-exception)
+eg (2 sub-exceptions) / ExceptionGroup('eg', [ValueError(1), TypeError(2)])
+(ValueError(1),) ('t', (ValueError(1),))
+l (1 sub-exception) (ValueError(1),) ('l', [ValueError(1), TypeError(2)])
+True True True
+ExceptionGroup('outer', [ValueError(1), ExceptionGroup('inner', [ValueError(3)])])
+ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(2)])])
+None
+ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(2)]), KeyError(4)])
+True True
+ExceptionGroup('outer', [ExceptionGroup('inner', [ValueError(3)])])
+ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(2), ValueError(3)])])
+ExceptionGroup('outer', [ValueError(1), ExceptionGroup('inner', [ValueError(3)])])
+ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(2)]), KeyError(4)])
+True None
+None False
+ExceptionGroup('outer', [ValueError(1), ExceptionGroup('inner', [TypeError(2), ValueError(3)]), KeyError(4)])
+TypeError expected a function, exception type or tuple of exception types
+TypeError expected a function, exception type or tuple of exception types
+TypeError expected a function, exception type or tuple of exception types
+TypeError split expected 1 argument, got 0
+ExceptionGroup ExceptionGroup True True
+Derived('d!', [ValueError(1)]) Derived
+Derived('d!', [KeyError()]) ExceptionGroup('custom', [KeyError()])
+BaseExceptionGroup
+TypeError derive must return an instance of BaseExceptionGroup
+caught ExceptionGroup('raised', [ValueError(1)]) (1,)
+base group base (1 sub-exception)

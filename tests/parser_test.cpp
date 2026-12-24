@@ -972,6 +972,8 @@ Array<PythonLocations> python_locations = {
      {"BoolOp 1:4-2:9", "If 1:0-3:8", "Name 1:4-1:5", "Name 2:8-2:9", "Pass 3:4-3:8"}},
     {"x = [\n    f(a)\n    for a in b\n    if a\n]\n",
      {"Assign 1:0-5:1", "Call 2:4-2:8", "ListComp 1:4-5:1", "Name 1:0-1:1", "Name 2:4-2:5", "Name 2:6-2:7", "Name 3:13-3:14", "Name 3:8-3:9", "Name 4:7-4:8"}},
+    {"try:\n    f()\nexcept* (E, F) as e:\n    g(e)\nexcept* G:\n    pass\nfinally:\n    h()\n",
+     {"Call 2:4-2:7", "Call 4:4-4:8", "Call 8:4-8:7", "Expr 2:4-2:7", "Expr 4:4-4:8", "Expr 8:4-8:7", "Name 2:4-2:5", "Name 3:12-3:13", "Name 3:9-3:10", "Name 4:4-4:5", "Name 4:6-4:7", "Name 5:8-5:9", "Name 8:4-8:5", "Pass 6:4-6:8", "Try 1:0-8:7", "TupleExpr 3:8-3:14"}},
 };
 // clang-format on
 
@@ -1177,6 +1179,66 @@ TEST_CASE("Parser_TypeParams") {
     fails("def f[T: (yield)]():\n    pass\n");
     fails("class C[T: (x := 1)]:\n    pass\n");
     fails("def f[1]():\n    pass\n");
+}
+
+// try: ... except* E: ... (PEP 654): every handler of the try is a star handler or none is
+TEST_CASE("Parser_TryStar") {
+    auto same = [](String const& code) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == strip(code));
+    };
+    auto fails = [](String const& code, String const& message) {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        try {
+            parser.parse_to_module(&mod);
+        } catch (SyntaxError const&) {}
+        INFO(code);
+        REQUIRE(parser.has_errors());
+        StringStream ss;
+        parser.show_diagnostics(ss);
+        INFO(ss.str());
+        CHECK(ss.str().find(message) != String::npos);
+    };
+
+    same("try:\n    pass\nexcept* ValueError:\n    pass\n");
+    same("try:\n    pass\nexcept* (ValueError, TypeError) as e:\n    pass\nexcept* OSError:\n    pass\n"
+         "else:\n    pass\nfinally:\n    pass\n");
+
+    // `except *E` is `except* E`, not a starred type
+    String printed;
+    REQUIRE(reparse("try:\n    pass\nexcept *ValueError:\n    pass\n", printed));
+    CHECK(strip(printed) == "try:\n    pass\nexcept* ValueError:\n    pass");
+
+    // the AST: a flag on Try (python's TryStar), the handler type is the class
+    {
+        String       code = "try:\n    pass\nexcept* E as e:\n    pass\ntry:\n    pass\nexcept E:\n    pass\n";
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        parser.parse_to_module(&mod);
+        REQUIRE(!parser.has_errors());
+        Try* star  = cast<Try>(mod.body[0]);
+        Try* plain = cast<Try>(mod.body[1]);
+        REQUIRE(star != nullptr);
+        REQUIRE(plain != nullptr);
+        CHECK(star->is_star);
+        CHECK(!plain->is_star);
+        REQUIRE(star->handlers.size() == 1);
+        CHECK(cast<Name>(star->handlers[0].type.value()) != nullptr);
+        CHECK(star->handlers[0].name.value() == StringRef("e"));
+    }
+
+    String const mixed = "cannot have both 'except' and 'except*' on the same 'try'";
+    fails("try:\n    pass\nexcept ValueError:\n    pass\nexcept* TypeError:\n    pass\n", mixed);
+    fails("try:\n    pass\nexcept* TypeError:\n    pass\nexcept ValueError:\n    pass\n", mixed);
+    fails("try:\n    pass\nexcept* TypeError:\n    pass\nexcept:\n    pass\n", mixed);
+    fails("try:\n    pass\nexcept* :\n    pass\n", "expected one or more exception types");
 }
 
 // a comment line at the end of a block stays in the block when it is indented like it,

@@ -167,8 +167,8 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
         return true;
     }
 
-    ReturnType excepthandler(ExceptHandler const& self, int depth, std::ostream& out, int level) {
-        out << '\n' << indent(level) << "except ";
+    ReturnType excepthandler(ExceptHandler const& self, int depth, std::ostream& out, int level, bool star = false) {
+        out << '\n' << indent(level) << (star ? "except* " : "except ");
 
         if (self.type.has_value()) {
             exec(self.type.value(), depth, out, level);
@@ -989,7 +989,7 @@ ReturnType Printer::trystmt(Try const* self, int depth, std::ostream& out, int l
     print_body(self->body, depth, out, level + 1);
 
     for (auto const& handler: self->handlers) {
-        excepthandler(handler, depth, out, level);
+        excepthandler(handler, depth, out, level, self->is_star);
     }
 
     if (!self->orelse.empty()) {

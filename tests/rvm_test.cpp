@@ -163,6 +163,21 @@ TEST_CASE("RVM_metaclass_unsupported") {
 TEST_CASE("RVM_compile_errors") {
     REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop (line 1)\n");
     REQUIRE(execute("x = 1\nreturn 1\n").result.error == "SyntaxError: 'return' outside function (line 2)\n");
+    // except* handlers: their exceptions are collected, nothing can jump out of them
+    std::string const star = "SyntaxError: 'break', 'continue' and 'return' cannot appear in an except* block";
+    REQUIRE(execute("for x in y:\n    try:\n        pass\n    except* E:\n        break\n").result.error ==
+            star + " (line 5)\n");
+    REQUIRE(execute("while x:\n    try:\n        pass\n    except* E:\n        if x:\n            continue\n")
+                .result.error == star + " (line 6)\n");
+    REQUIRE(execute("def f():\n    try:\n        pass\n    except* E:\n        return 1\n").result.error ==
+            star + " (line 5)\n");
+    REQUIRE(execute("def f():\n    try:\n        pass\n    except* E as e:\n        return\n").result.error ==
+            star + " (line 5)\n");
+    // a loop or a function inside the handler is fine
+    REQUIRE(execute("try:\n    pass\nexcept* E:\n    for x in y:\n        break\n    def f():\n        return 1\n")
+                .result.ok);
+    REQUIRE(execute("try:\n    pass\nexcept ValueError:\n    pass\nexcept* TypeError:\n    pass\n")
+                .result.error.find("cannot have both 'except' and 'except*' on the same 'try'") != std::string::npos);
     REQUIRE(execute("def f():\n    nonlocal x\n").result.error.find("no binding for nonlocal 'x'") !=
             std::string::npos);
     REQUIRE(execute("match {}:\n    case {'a': 1, 'a': 2}:\n        pass\n")
@@ -191,6 +206,47 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(duplicate("1: x, 2: y") == "<no error>");
     REQUIRE(duplicate("'1': x, 1: y") == "<no error>");
     REQUIRE(duplicate("b'a': x, 'a': y") == "<no error>");
+}
+
+// An uncaught exception group shows its sub-exceptions in boxes, like python (which also
+// shows the traceback of each sub-exception)
+TEST_CASE("RVM_exception_group_traceback") {
+    std::string error = execute("def f():\n"
+                                "    raise ExceptionGroup('eg', [ValueError(1), ExceptionGroup('inner', [TypeError(2)])])\n"
+                                "f()\n",
+                                "t.py")
+                            .result.error;
+    CHECK(error ==
+          "  + Exception Group Traceback (most recent call last):\n"
+          "  |   File \"t.py\", line 3, in <module>\n"
+          "  |   File \"t.py\", line 2, in f\n"
+          "  | ExceptionGroup: eg (2 sub-exceptions)\n"
+          "  +-+---------------- 1 ----------------\n"
+          "    | ValueError: 1\n"
+          "    +---------------- 2 ----------------\n"
+          "    | ExceptionGroup: inner (1 sub-exception)\n"
+          "    +-+---------------- 1 ----------------\n"
+          "      | TypeError: 2\n"
+          "      +------------------------------------\n");
+
+    // what the except* handlers leave
+    error = execute("try:\n"
+                    "    raise ExceptionGroup('eg', [ValueError(1), TypeError(2)])\n"
+                    "except* ValueError:\n"
+                    "    pass\n",
+                    "t.py")
+                .result.error;
+    CHECK(error.find("  | ExceptionGroup: eg (1 sub-exception)\n"
+                     "  +-+---------------- 1 ----------------\n"
+                     "    | TypeError: 2\n"
+                     "    +------------------------------------\n") != std::string::npos);
+
+    // at most 15 sub-exceptions are shown
+    error = execute("raise ExceptionGroup('w', [ValueError(i) for i in range(17)])\n", "t.py").result.error;
+    CHECK(error.find("    | ValueError: 14\n"
+                     "    +---------------- ... ----------------\n"
+                     "    | and 2 more exceptions\n"
+                     "    +------------------------------------\n") != std::string::npos);
 }
 
 // Statements created by the lowering keep the line of the statement they come from

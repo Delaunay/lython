@@ -193,7 +193,9 @@ struct Names {
     X(ValueError)           \
     X(ZeroDivisionError)    \
     X(UnicodeEncodeError)   \
-    X(UnicodeDecodeError)
+    X(UnicodeDecodeError)   \
+    X(BaseExceptionGroup)   \
+    X(ExceptionGroup)
 
 struct Builtins {
 #define X(name) Class* name = nullptr;
@@ -382,6 +384,17 @@ struct VM {
     [[noreturn]] void   raise(Class* cls, std::string const& message);
     [[noreturn]] void   raise_value(TValue exception);
     std::string         format_exception(TValue exc);
+
+    // Exception groups (exception_group.cpp)
+    // BaseExceptionGroup(message, exceptions) of class cls (args: message, exceptions)
+    TValue new_exception_group(Class* cls, CallArgs const& args);
+    // except* type: match is the part of rest matching type (None if nothing), rest the remainder
+    void   except_star_match(TValue type, TValue& rest, TValue& match);
+    // the exception leaving a try with except* handlers (None if none)
+    TValue except_star_reraise(TValue orig, List* raised, List* reraised, TValue rest);
+    // the traceback of an uncaught group: `stack` are the traceback entries (innermost first)
+    std::string format_exception_group(TValue exc, std::vector<std::string> const& stack);
+    void   init_exception_groups();
 
     // Builtins
     // --------

@@ -5,8 +5,10 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] `except* E` is parsed as `except (*E)` (a Starred type, printed `except *E`, there is no
-      TryStar): the register VM rejects it (can't use starred expression here)
+* [ ] A bare `raise` in an inline body followed by a dedent is a syntax error
+      (`try:\n    try: f()\n    except E: raise\nexcept F: pass`): parse_raise eats the newline
+* [ ] `match` can not be used as a name (it is a soft keyword): `match = 1`,
+      `match, rest = eg.split(E)` are syntax errors
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
@@ -93,6 +95,8 @@ Tree VM (src/vm)
       to `obj`, then an abort)
 * [ ] Storing to an attribute of a native object (`p.x = 1`) is not supported, only loading
 * [ ] Native methods are only callable when sema resolved them (Attribute::resolved)
+* [ ] `try: ... except* E:` (Try::is_star) is evaluated like a plain `except E:` (no exception
+      groups)
 
 Values / meta
 -------------
@@ -192,5 +196,9 @@ Register VM (src/rvm)
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()
       are views of a copy, not of the live namespace. dir() lists these namespaces, so it
       misses the same names (`'__dict__' in dir(C)`, `'__eq__' in dir(1)`, `'__name__' in dir(f)`)
-
-
+* [ ] Exception groups: the traceback of an uncaught group does not show the traceback of each
+      sub-exception (python does), there is no exception chaining (`__context__`, "During
+      handling of the above exception, another exception occurred"); `message` / `exceptions` are
+      plain attributes (writable, in `__dict__`, like `args`); except* tells a re-raise (python:
+      same traceback, notes, cause and context as the original group) from a new raise by
+      identity and the bare `raise` (a `raise e` of the whole group is a new raise here)

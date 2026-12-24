@@ -824,6 +824,9 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
                     done   = true;
                     return nullptr;
                 }
+            } else if (issubclass(cls, b.BaseExceptionGroup)) {
+                // checks its arguments, BaseExceptionGroup(...) may be an ExceptionGroup
+                instance = new_exception_group(cls, args);
             } else {
                 instance = new_instance(cls, args);
             }
@@ -1525,6 +1528,23 @@ VM::Status VM::run(std::size_t base) {
                     R[a] = TValue::boolean(isinstance_any(R[get_B(i)], R[get_C(i)]));
                     break;
 
+                case OpCode::EGMATCH: {
+                    NoGC   guard(*this);
+                    TValue rest  = R[get_B(i)];
+                    TValue match = TValue::none();
+                    except_star_match(R[get_C(i)], rest, match);
+                    R[a]        = match;
+                    R[get_B(i)] = rest;
+                    break;
+                }
+
+                case OpCode::EGRERAISE: {
+                    NoGC guard(*this);
+                    int  c = get_C(i);
+                    R[a]   = except_star_reraise(R[get_B(i)], R[c].as<List>(), R[c + 1].as<List>(), R[c + 2]);
+                    break;
+                }
+
                 case OpCode::BUILDCLASS: {
                     TValue name  = R[a];
                     TValue bases = R[get_B(i)];
@@ -1748,11 +1768,17 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     } catch (ScriptError& err) {
         result.ok = false;
 
-        std::string text = "Traceback (most recent call last):\n";
-        for (auto it = traceback.rbegin(); it != traceback.rend(); ++it) {
-            text += *it + "\n";
+        std::string text;
+        if (isinstance(err.exception, b.BaseExceptionGroup)) {
+            // TODO: python also prints the traceback of each sub-exception
+            text = format_exception_group(err.exception, traceback);
+        } else {
+            text = "Traceback (most recent call last):\n";
+            for (auto it = traceback.rbegin(); it != traceback.rend(); ++it) {
+                text += *it + "\n";
+            }
+            text += format_exception(err.exception) + "\n";
         }
-        text += format_exception(err.exception) + "\n";
         result.error = text;
         traceback.clear();
     }
