@@ -2657,6 +2657,18 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
                 out = g->qualname;
                 return true;
             }
+            if (name->data == "gi_running") {
+                out = TValue::boolean(g->running);
+                return true;
+            }
+            if (name->data == "gi_suspended") {
+                out = TValue::boolean(g->started && !g->running && !g->finished);
+                return true;
+            }
+            if (name->data == "gi_yieldfrom") {
+                out = g->yieldfrom.is_undef() || g->running ? TValue::none() : g->yieldfrom;
+                return true;
+            }
             break;
         }
 

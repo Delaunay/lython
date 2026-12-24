@@ -1,0 +1,77 @@
+1
+sub got a
+2
+sub
+sub caught ValueError('v')
+recovered
+2
+sub finally
+outer caught KeyError('k')
+outer recovered
+None
+outer finally
+closed None False
+sub GeneratorExit
+sub finally
+outer GeneratorExit
+outer finally
+closed 2
+wrap got from throw
+after
+[]
+deleg got plain result
+[1, 2, 3]
+AttributeError 'Plain' object has no attribute 'send'
+ValueError x False
+Plain closed
+1
+Full.send s
+2
+Full.throw ['ValueError']
+Full threw
+Full.throw ['KeyError']
+deleg got thrown result
+stop thrown result
+Full.close
+Full.close
+GeneratorExit out
+catch_all TypeError bad close
+TypeError bad close
+next value plain result ('plain result',)
+default
+r None
+[]
+RuntimeError generator raised StopIteration StopIteration('leak')
+RuntimeError generator raised StopIteration StopIteration
+RuntimeError generator raised StopIteration
+RuntimeError generator raised StopIteration MyStop
+running True
+ValueError generator already executing
+False 1 False
+inner ValueError generator already executing
+inner
+False 1 True
+False False
+l3
+l3 caught
+l3 again
+level3
+l3 finally
+RuntimeError generator ignored GeneratorExit
+two_args IndexError('ix')
+finished
+1 True
+caught v
+after
+r None
+[1, 2, 3]
+inside False True
+1
+[0, 1, 2, 0, 1] 50
+[0, 1, 4, 9]
+pass_through finally
+KeyError 'bad'
+x 5
+[5]
+cls_form TypeError()
+2

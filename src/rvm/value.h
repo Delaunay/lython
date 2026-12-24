@@ -408,6 +408,11 @@ struct Generator: public GCObject {
     bool                   running  = false;
     bool                   finished = false;
     TValue                 retval;
+    // PEP 380: the iterator `yield from` delegates to (undef when none, gi_yieldfrom)
+    TValue                 yieldfrom = TValue::undef();
+    // throw() made the sub iterator return: the value sent to the generator is the result of
+    // `yield from` (__builtin_yield_from returns it instead of stepping the sub iterator)
+    bool                   yieldfrom_returned = false;
     TValue                 name;      // __name__ / __qualname__: the function's ones at the call
     TValue                 qualname;
 };

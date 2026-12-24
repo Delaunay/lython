@@ -1237,7 +1237,8 @@ ExprRet ANF::yield(Yield_t* n, int depth) {
 //  result = getitem(LY_2, 1)
 //
 // send() is forwarded and the value of the expression is the return value of the
-// sub generator (throw() and close() are not forwarded)
+// sub iterator; the VM forwards throw() and close() of the generator to the sub iterator
+// while it is suspended in the loop (PEP 380, see gen_throw in src/rvm/builtins.cpp)
 ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
     StringRef it   = assign_temp_id(make_call("iter", {atom(n->value, depth)}));
     StringRef sent = new_temp();

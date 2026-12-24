@@ -1598,6 +1598,21 @@ static TValue fn_next(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "next");
     a.count(1, 2);
     TValue out;
+    TValue method;
+    if (a[0].is<Instance>() && vm.special(a[0], vm.names.__next__, method)) {
+        // the StopIteration of a user __next__ is propagated with its value
+        if (a.size() == 1) {
+            return vm.call(method, {});
+        }
+        try {
+            return vm.call(method, {});
+        } catch (ScriptError& err) {
+            if (vm.isinstance(err.exception, vm.b.StopIteration)) {
+                return a[1];
+            }
+            throw;
+        }
+    }
     if (vm.next(a[0], out)) {
         return out;
     }
@@ -4245,24 +4260,154 @@ METHOD(float_fromhex) {
 }
 
 // generator
-METHOD(generator_send) {
-    Params p(vm, bound, args, "send");
-    p.count(1, 1);
-    Generator* gen = p.self.as<Generator>();
-    TValue     out;
-    if (!vm.resume(gen, p[0], out)) {
-        TValue exc = vm.make_exception(vm.b.StopIteration, "");
-        exc.as<Instance>()->attrs().set(obj(vm.names.value), gen->retval);
-        vm.raise_value(exc);
-    }
-    return out;
-}
+//
+// PEP 380: while a generator is suspended in `yield from it`, gen->yieldfrom is `it`:
+// send() / next() resume the generator, whose __builtin_yield_from steps `it`, throw() and
+// close() are forwarded to `it` first (gen_throw / gen_close, like CPython's genobject.c)
 
 // StopIteration carrying the return value of a finished generator
 [[noreturn]] static void stop_iteration(VM& vm, Generator* gen) {
     TValue exc = vm.make_exception(vm.b.StopIteration, "");
     exc.as<Instance>()->attrs().set(obj(vm.names.value), gen->retval);
     vm.raise_value(exc);
+}
+
+static void check_not_running(VM& vm, Generator* gen) {
+    if (gen->running) {
+        vm.raise(vm.b.ValueError, "generator already executing");
+    }
+}
+
+static void gen_close(VM& vm, Generator* gen);
+
+// close() the sub iterator of `yield from` (its close method if it has one), the generator is
+// executing meanwhile; returns the exception it raised (undef if none)
+static TValue close_sub_iterator(VM& vm, Generator* gen, TValue sub) {
+    gen->running = true;
+    try {
+        if (sub.is<Generator>()) {
+            gen_close(vm, sub.as<Generator>());
+        } else {
+            TValue method;
+            if (vm.try_getattr(sub, vm.intern("close"), method)) {
+                vm.call(method, {});
+            }
+        }
+    } catch (ScriptError& err) {
+        gen->running = false;
+        return err.exception;
+    }
+    gen->running = false;
+    return TValue::undef();
+}
+
+// gen.throw(): `exc` is the exception instance, `raw` the arguments given to throw() (forwarded
+// to the throw method of a sub iterator that is not a generator); returns false when the
+// generator finished (gen->retval)
+static bool gen_throw(VM& vm, Generator* gen, TValue exc, std::vector<TValue> const& raw, TValue& out) {
+    check_not_running(vm, gen);
+    TValue sub = gen->yieldfrom;
+    if (gen->finished || sub.is_undef()) {
+        if (gen->finished) {
+            vm.raise_value(exc);
+        }
+        return vm.resume(gen, TValue::none(), out, exc);
+    }
+
+    if (vm.isinstance(exc, vm.b.GeneratorExit)) {
+        gen->yieldfrom = TValue::undef();
+        TValue err     = close_sub_iterator(vm, gen, sub);
+        return vm.resume(gen, TValue::none(), out, err.is_undef() ? exc : err);
+    }
+
+    // the sub iterator handles the exception: it yields, returns or raises
+    enum { Yielded, Returned, Raised, NoThrow } outcome = Yielded;
+    TValue value;
+    gen->running = true;
+    try {
+        if (sub.is<Generator>()) {
+            Generator* subgen = sub.as<Generator>();
+            if (gen_throw(vm, subgen, exc, raw, value)) {
+                outcome = Yielded;
+            } else {
+                outcome = Returned;
+                value   = subgen->retval;
+            }
+        } else {
+            TValue method;
+            if (vm.try_getattr(sub, vm.intern("throw"), method)) {
+                CallArgs args;
+                args.pos  = raw.data();
+                args.npos = int(raw.size());
+                value     = vm.call(method, args);
+            } else {
+                outcome = NoThrow;
+            }
+        }
+    } catch (ScriptError& err) {
+        if (vm.isinstance(err.exception, vm.b.StopIteration)) {
+            outcome = Returned;
+            value   = vm.getattr(err.exception, vm.names.value);
+        } else {
+            outcome = Raised;
+            value   = err.exception;
+        }
+    }
+    gen->running = false;
+
+    switch (outcome) {
+    case Yielded: out = value; return true;
+    case Returned:
+        // the generator resumes with the return value as the result of `yield from`
+        gen->yieldfrom          = TValue::undef();
+        gen->yieldfrom_returned = true;
+        return vm.resume(gen, value, out);
+    case Raised: gen->yieldfrom = TValue::undef(); return vm.resume(gen, TValue::none(), out, value);
+    case NoThrow: gen->yieldfrom = TValue::undef(); return vm.resume(gen, TValue::none(), out, exc);
+    }
+    return false;
+}
+
+// gen.close(): GeneratorExit is raised in the generator so its finally blocks run
+static void gen_close(VM& vm, Generator* gen) {
+    if (!gen->started || gen->finished) {
+        gen->finished = true;
+        return;
+    }
+    check_not_running(vm, gen);
+    TValue err;
+    if (!gen->yieldfrom.is_undef()) {
+        TValue sub     = gen->yieldfrom;
+        gen->yieldfrom = TValue::undef();
+        err            = close_sub_iterator(vm, gen, sub);
+    } else {
+        err = TValue::undef();
+    }
+    bool yielded = false;
+    try {
+        TValue out;
+        TValue exc = err.is_undef() ? vm.make_exception(vm.b.GeneratorExit, "") : err;
+        yielded    = vm.resume(gen, TValue::none(), out, exc);
+    } catch (ScriptError& e) {
+        if (vm.isinstance(e.exception, vm.b.GeneratorExit) || vm.isinstance(e.exception, vm.b.StopIteration)) {
+            return;
+        }
+        throw;
+    }
+    if (yielded) {
+        vm.raise(vm.b.RuntimeError, "generator ignored GeneratorExit");
+    }
+}
+
+METHOD(generator_send) {
+    Params p(vm, bound, args, "send");
+    p.count(1, 1);
+    Generator* gen = p.self.as<Generator>();
+    TValue     out;
+    if (!vm.resume(gen, p[0], out)) {
+        stop_iteration(vm, gen);
+    }
+    return out;
 }
 
 METHOD(generator_next) {
@@ -4280,81 +4425,83 @@ METHOD(generator_next) {
 // gen.throw(exc) / gen.throw(cls[, value]): raise in the generator where it is suspended
 METHOD(generator_throw) {
     Params p(vm, bound, args, "throw");
-    p.count(1, 2);
-    Generator* gen = p.self.as<Generator>();
-    TValue     exc = p[0];
-    if (exc.is<Class>()) {
-        exc = p.size() > 1 ? vm.call(exc, {p[1]}) : vm.call(exc, {});
+    p.count(1, 3);
+    Generator*          gen = p.self.as<Generator>();
+    std::vector<TValue> raw;
+    for (int i = 0; i < p.size(); i++) {
+        raw.push_back(p[i]);
     }
-    if (gen->finished) {
-        vm.raise_value(exc);
+    TValue exc = p[0];
+    if (exc.is<Class>()) {
+        exc = p.size() > 1 && !p[1].is_none() ? vm.call(exc, {p[1]}) : vm.call(exc, {});
     }
     TValue out;
-    if (!vm.resume(gen, TValue::none(), out, exc)) {
+    if (!gen_throw(vm, gen, exc, raw, out)) {
         stop_iteration(vm, gen);
     }
     return out;
 }
 
-// gen.close(): GeneratorExit is raised in the generator so its finally blocks run
 METHOD(generator_close) {
-    Params     p(vm, bound, args, "close");
-    Generator* gen = p.self.as<Generator>();
-    if (!gen->started || gen->finished) {
-        gen->finished = true;
-        return TValue::none();
-    }
-    bool yielded = false;
-    try {
-        TValue out;
-        yielded = vm.resume(gen, TValue::none(), out, vm.make_exception(vm.b.GeneratorExit, ""));
-    } catch (ScriptError& err) {
-        if (vm.isinstance(err.exception, vm.b.GeneratorExit) ||
-            vm.isinstance(err.exception, vm.b.StopIteration)) {
-            return TValue::none();
-        }
-        throw;
-    }
-    if (yielded) {
-        gen->finished = true;
-        vm.raise(vm.b.RuntimeError, "generator ignored GeneratorExit");
-    }
+    Params p(vm, bound, args, "close");
+    gen_close(vm, p.self.as<Generator>());
     return TValue::none();
 }
 
 // One step of `yield from it`: sends `sent` (next() for None) and returns (done, value),
-// value is the yielded value or the return value of the sub iterator
+// value is the yielded value or the return value of the sub iterator (StopIteration.value)
 static TValue fn_yield_from(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "__builtin_yield_from");
     a.count(2, 2);
-    TValue it   = a[0];
-    TValue sent = a[1];
-    TValue out;
-    bool   more = false;
+    TValue     it   = a[0];
+    TValue     sent = a[1];
+    TValue     out;
+    Generator* self = vm.frames.empty() ? nullptr : vm.frames.back()->generator;
 
     auto result = [&](bool done, TValue value) {
+        if (self != nullptr && done) {
+            self->yieldfrom = TValue::undef();
+        }
         return obj(vm.new_tuple({TValue::boolean(done), value}));
     };
 
-    if (it.is<Generator>()) {
-        Generator* gen = it.as<Generator>();
-        more           = vm.resume(gen, sent, out);
-        return more ? result(false, out) : result(true, gen->retval);
+    if (self != nullptr) {
+        if (self->yieldfrom_returned) {
+            // throw() made the sub iterator return `sent`
+            self->yieldfrom_returned = false;
+            return result(true, sent);
+        }
+        self->yieldfrom = it;  // gi_yieldfrom while the sub iterator runs
     }
-    if (sent.is_none()) {
-        more = vm.next(it, out);
-        return more ? result(false, out) : result(true, TValue::none());
-    }
+
     try {
-        out = vm.call(vm.getattr(it, vm.intern("send")), {sent});
+        if (it.is<Generator>()) {
+            Generator* gen = it.as<Generator>();
+            return vm.resume(gen, sent, out) ? result(false, out) : result(true, gen->retval);
+        }
+        TValue method;
+        if (sent.is_none() && !(it.is<Instance>() && vm.special(it, vm.names.__next__, method))) {
+            // builtin iterators have no return value
+            return vm.next(it, out) ? result(false, out) : result(true, TValue::none());
+        }
+        if (!sent.is_none()) {
+            method = vm.getattr(it, vm.intern("send"));
+            out    = vm.call(method, {sent});
+        } else {
+            out = vm.call(method, {});
+        }
         return result(false, out);
     } catch (ScriptError& err) {
-        if (vm.isinstance(err.exception, vm.b.StopIteration)) {
+        if (self != nullptr) {
+            self->yieldfrom = TValue::undef();
+        }
+        if (!it.is<Generator>() && vm.isinstance(err.exception, vm.b.StopIteration)) {
             return result(true, vm.getattr(err.exception, vm.names.value));
         }
         throw;
     }
 }
+
 
 METHOD(iter_self) {
     Params p(vm, bound, args, "__iter__");

@@ -925,9 +925,21 @@ bool VM::resume(Generator* gen, TValue sent, TValue& out, TValue thrown) {
     Status status;
     try {
         status = run(frames.size() - 1);
+    } catch (ScriptError& err) {
+        gen->running   = false;
+        gen->finished  = true;
+        gen->yieldfrom = TValue::undef();
+        // PEP 479: a StopIteration leaving the generator would end the caller's loop
+        if (isinstance(err.exception, b.StopIteration)) {
+            TValue exc = make_exception(b.RuntimeError, "generator raised StopIteration");
+            exc.as<Instance>()->attrs().set(str("__cause__"), err.exception);
+            raise_value(exc);
+        }
+        throw;
     } catch (...) {
-        gen->running  = false;
-        gen->finished = true;
+        gen->running   = false;
+        gen->finished  = true;
+        gen->yieldfrom = TValue::undef();
         throw;
     }
 
@@ -2104,6 +2116,7 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
             mark_frame(gen->frame.get(), gray);
         }
         mark_value(gen->retval, gray);
+        mark_value(gen->yieldfrom, gray);
         mark_value(gen->name, gray);
         mark_value(gen->qualname, gray);
         break;
