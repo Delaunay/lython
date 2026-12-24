@@ -398,6 +398,8 @@ struct Frame {
     struct Generator*    generator   = nullptr;
     int                  yield_reg   = -1;
     TValue               pending_throw = TValue::undef();  // generator.throw(): raised on resume
+    // locals() of a function: the same dict, updated by every call (python's f_locals)
+    struct Dict*         locals = nullptr;
 };
 
 struct Generator: public GCObject {

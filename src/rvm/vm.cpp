@@ -425,6 +425,7 @@ Frame* VM::new_frame(Closure* cl) {
     frame->handlers.clear();
     frame->open_upvals = nullptr;
     frame->ns          = nullptr;
+    frame->locals      = nullptr;
     frame->globals     = cl->globals;
     frame->ret_reg     = -1;
     frame->ctor_self   = TValue::undef();
@@ -2015,6 +2016,7 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
         mark_value(v, gray);
     }
     mark_object(frame->ns, gray);
+    mark_object(frame->locals, gray);
     mark_object(frame->globals, gray);
     mark_value(frame->ctor_self, gray);
     mark_value(frame->pending_throw, gray);

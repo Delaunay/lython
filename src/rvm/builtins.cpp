@@ -1487,8 +1487,44 @@ static TValue fn_globals(VM& vm, TValue, CallArgs const& args) {
     return TValue::object(frame->globals);
 }
 
-// locals(): the namespace at module and class level, a snapshot of the named
-// registers inside a function
+// python 3.12 inlines the list, set and dict comprehensions: their captures are not cells
+static bool is_comprehension(Proto* p) {
+    return p->name == "<listcomp>" || p->name == "<setcomp>" || p->name == "<dictcomp>";
+}
+
+// the upvalue `index` of `proto` (a comprehension) is captured by a function nested in it
+static bool upvalue_captured(Proto* proto, int index) {
+    for (Proto* child: proto->protos) {
+        for (std::size_t k = 0; k < child->upvals.size(); k++) {
+            UpvalDesc const& u = child->upvals[k];
+            if (!u.instack && u.index == index &&
+                (!is_comprehension(child) || upvalue_captured(child, int(k)))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// the registers of `proto` that are python cell variables (captured by a nested function)
+static std::vector<bool> cell_registers(Proto* proto) {
+    std::vector<bool> cells(proto->regnames.size(), false);
+    for (Proto* child: proto->protos) {
+        for (std::size_t k = 0; k < child->upvals.size(); k++) {
+            UpvalDesc const& u = child->upvals[k];
+            if (u.instack && u.index < cells.size() &&
+                (!is_comprehension(child) || upvalue_captured(child, int(k)))) {
+                cells[u.index] = true;
+            }
+        }
+    }
+    return cells;
+}
+
+// locals(): the namespace at module and class level. Inside a function, python's f_locals:
+// one dict per frame, updated by every call (the unbound variables are removed), in the
+// order of co_varnames (the parameters, then the other locals), then the cell variables that
+// are not parameters and the free variables (each sorted by name, like the compiler)
 static TValue fn_locals(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "locals");
     a.count(0, 0);
@@ -1502,16 +1538,48 @@ static TValue fn_locals(VM& vm, TValue, CallArgs const& args) {
     if (frame->proto != nullptr && frame->proto->is_module && frame->globals != nullptr) {
         return TValue::object(frame->globals);
     }
+    if (frame->locals == nullptr) {
+        frame->locals = vm.new_dict();
+    }
+    Dict* out = frame->locals;
+    if (frame->proto == nullptr) {
+        return TValue::object(out);
+    }
+    Proto*                          proto = frame->proto;
+    std::vector<std::string> const& names = proto->regnames;
+    std::vector<bool>               cells = cell_registers(proto);
+    int                             nparams = int(proto->params.size()) + (proto->has_vararg ? 1 : 0) +
+                      (proto->has_kwarg ? 1 : 0);
 
-    Dict* out = vm.new_dict();
-    if (frame->proto != nullptr) {
-        std::vector<std::string> const& names = frame->proto->regnames;
-        for (std::size_t i = 0; i < names.size() && i < frame->regs.size(); i++) {
-            TValue const& value = frame->regs[i];
-            if (names[i].empty() || value.is_undef()) {
-                continue;
+    // name, value (undef: unbound)
+    std::vector<std::pair<std::string, TValue>> varnames, cellvars, freevars;
+    for (std::size_t i = 0; i < names.size() && i < frame->regs.size(); i++) {
+        if (names[i].empty()) {
+            continue;
+        }
+        bool cell = cells[i] && int(i) >= nparams;
+        (cell ? cellvars : varnames).emplace_back(names[i], frame->regs[i]);
+    }
+    if (frame->closure != nullptr) {
+        for (std::size_t i = 0; i < proto->upvals.size() && i < frame->closure->upvals.size(); i++) {
+            std::string const& name = proto->upvals[i].name;
+            if (name.empty() || name.compare(0, 3, "LY_") == 0) {
+                continue;  // a temporary of the lowering
             }
-            out->table.set(vm.str(names[i]), value);
+            UpVal* uv = frame->closure->upvals[i];
+            freevars.emplace_back(name, uv != nullptr && uv->v != nullptr ? *uv->v : TValue::undef());
+        }
+    }
+    auto by_name = [](auto const& x, auto const& y) { return x.first < y.first; };
+    std::stable_sort(cellvars.begin(), cellvars.end(), by_name);
+    std::stable_sort(freevars.begin(), freevars.end(), by_name);
+    for (auto const* group: {&varnames, &cellvars, &freevars}) {
+        for (auto const& [name, value]: *group) {
+            if (value.is_undef()) {
+                out->table.erase(vm.str(name));
+            } else {
+                out->table.set(vm.str(name), value);
+            }
         }
     }
     return TValue::object(out);
