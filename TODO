@@ -107,8 +107,6 @@ Tests / CI
 Register VM (src/rvm)
 ---------------------
 * [ ] bytes: no bytearray, memoryview; only utf-8, ascii and latin-1 codecs
-* [ ] bytes % dict looks the keys up as str: `b"%(k)s" % {b"k": b"v"}` raises KeyError: 'k'
-      (python looks up b'k')
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
 * [ ] range() only has 64 bit bounds: range(10 ** 30) is an OverflowError (python accepts it)

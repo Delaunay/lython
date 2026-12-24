@@ -5,3 +5,31 @@ b'\xde\xad\xbe\xef' dead b''
 TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'int'
 ValueError non-hexadecimal number found in fromhex() arg at position 0
 ValueError non-hexadecimal number found in fromhex() arg at position 3
+b'v' b'key=007'
+b"b'v' v v b'v'" b'x'
+b'42| 42.0|2a|BR' b'AB'
+b'e' b'z' b"{b'a': b'x'}" b'abc'
+b'A|\xe9|z  |' z
+KeyError b'k'
+TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'int'
+KeyError b'b'
+TypeError not enough arguments for format string
+TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'dict'
+TypeError format requires a mapping
+KeyError b'a'
+ValueError incomplete format
+ValueError incomplete format key
+ValueError incomplete format key
+TypeError %c requires an integer in range(256) or a single byte
+OverflowError %c arg not in range(256)
+OverflowError %c arg not in range(256)
+TypeError %c requires an integer in range(256) or a single byte
+TypeError not enough arguments for format string
+1   |2  |2| b'7  |1.00|' {'a': 'x'} x
+TypeError not enough arguments for format string
+TypeError not enough arguments for format string
+TypeError not enough arguments for format string
+TypeError * wants int
+TypeError * wants int
+TypeError * wants int
+TypeError not enough arguments for format string

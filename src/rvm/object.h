@@ -4,6 +4,7 @@
 
 #include "rvm/value.h"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,7 +35,14 @@ double real_value(VM& vm, TValue v);
 void slice_indices(VM& vm, Slice* s, int64_t length, int64_t& start, int64_t& stop, int64_t& step);
 
 // "%d %s" % args
-std::string percent_format(VM& vm, std::string const& fmt, TValue args);
+// bytes % args formats the latin-1 text with hooks: `lookup` finds the value of a `%(key)`
+// (the key as text) in the mapping, `convert` turns the value of each conversion (`type`:
+// s, a, c, d, ...) into the one str % formats
+struct PercentHooks {
+    std::function<TValue(std::string const& key)>  lookup;
+    std::function<TValue(TValue value, char type)> convert;
+};
+std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentHooks const* hooks = nullptr);
 
 // "{} {name}".format(*args, **kwargs)
 std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int first);

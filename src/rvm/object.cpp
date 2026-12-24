@@ -1836,7 +1836,6 @@ static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int6
     return out;
 }
 
-std::string percent_format(VM& vm, std::string const& fmt, TValue args);
 std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);
 
 TValue VM::binop(OpCode op, TValue a, TValue b_) {

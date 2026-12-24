@@ -510,7 +510,7 @@ std::string VM::format(TValue v, std::string const& spec) {
     return pad(s, "", text, '<');
 }
 
-std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
+std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentHooks const* hooks) {
     std::vector<TValue> values;
     Dict*               mapping = nullptr;
     if (args.is<Tuple>()) {
@@ -522,16 +522,24 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         values.push_back(args);
     }
 
-    std::size_t next = 0;
-    auto        take = [&]() {
-        if (next >= values.size()) {
+    std::string out;
+    bool        used_mapping = false;
+    std::size_t next         = 0;
+    // with a mapping, a conversion without key takes the mapping itself, once and before
+    // the first key
+    auto take = [&]() {
+        if (next >= values.size() || used_mapping) {
             vm.raise(vm.b.TypeError, "not enough arguments for format string");
         }
         return values[next++];
     };
-
-    std::string out;
-    bool        used_mapping = false;
+    auto take_int = [&]() {  // the `*` width / precision
+        TValue v = take();
+        if (!v.is_integral()) {
+            vm.raise(vm.b.TypeError, "* wants int");
+        }
+        return int(v.as_int());
+    };
     for (std::size_t i = 0; i < fmt.size(); i++) {
         char c = fmt[i];
         if (c != '%') {
@@ -550,16 +558,30 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         TValue value;
         bool   has_value = false;
         if (fmt[i] == '(') {
-            std::size_t close = fmt.find(')', i);
-            if (close == std::string::npos || mapping == nullptr) {
+            if (mapping == nullptr) {
                 vm.raise(vm.b.TypeError, "format requires a mapping");
             }
-            std::string key = fmt.substr(i + 1, close - i - 1);
-            TValue*     v   = mapping->table.find(vm.str(key));
-            if (v == nullptr) {
-                vm.raise_value(key_error(vm, vm.str(key)));
+            // the key ends at the matching parenthesis: "%(a(b)s)s" is the key "a(b)s"
+            std::size_t close = i + 1;
+            for (int depth = 1; close < fmt.size(); close++) {
+                depth += fmt[close] == '(' ? 1 : fmt[close] == ')' ? -1 : 0;
+                if (depth == 0) {
+                    break;
+                }
             }
-            value        = *v;
+            if (close >= fmt.size()) {
+                vm.raise(vm.b.ValueError, "incomplete format key");
+            }
+            std::string key = fmt.substr(i + 1, close - i - 1);
+            if (hooks != nullptr) {
+                value = hooks->lookup(key);
+            } else {
+                TValue* v = mapping->table.find(vm.str(key));
+                if (v == nullptr) {
+                    vm.raise_value(key_error(vm, vm.str(key)));
+                }
+                value = *v;
+            }
             has_value    = true;
             used_mapping = true;
             i            = close + 1;
@@ -577,7 +599,11 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
             }
         }
         if (i < fmt.size() && fmt[i] == '*') {
-            spec.width = int(take().as_int());
+            spec.width = take_int();
+            if (spec.width < 0) {  // a negative width aligns to the left
+                left       = true;
+                spec.width = -spec.width;
+            }
             i++;
         } else if (i < fmt.size() && std::isdigit((unsigned char)fmt[i])) {
             spec.width = 0;
@@ -589,7 +615,7 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
             i++;
             spec.precision = 0;
             if (i < fmt.size() && fmt[i] == '*') {
-                spec.precision = int(take().as_int());
+                spec.precision = std::max(take_int(), 0);
                 i++;
             } else {
                 while (i < fmt.size() && std::isdigit((unsigned char)fmt[i])) {
@@ -607,6 +633,9 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args) {
         char type = fmt[i];
         if (!has_value) {
             value = take();
+        }
+        if (hooks != nullptr) {
+            value = hooks->convert(value, type);
         }
         if (left) {
             spec.align = '<';
@@ -2774,88 +2803,68 @@ METHOD(str_zfill) {
 
 static std::string encode_text(VM& vm, std::string const& text, std::string encoding);
 
-// bytes % args: formatted like str % args on the latin-1 text, %s / %b take bytes
+// bytes % args: formatted like str % args on the latin-1 text, %s / %b take bytes, %(key)
+// looks up the bytes key
 std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
-    // the conversions in order, to know which arguments are inserted as bytes
-    std::vector<char> conversions;
-    for (std::size_t i = 0; i < fmt.size(); i++) {
-        if (fmt[i] != '%') {
-            continue;
+    PercentHooks hooks;
+    hooks.lookup = [&](std::string const& key) -> TValue {
+        TValue  name = vm.new_bytes(encode_text(vm, key, "latin-1"));
+        TValue* v    = args.as<Dict>()->table.find(name);
+        if (v == nullptr) {
+            vm.raise_value(key_error(vm, name));
         }
-        i += 1;
-        if (i < fmt.size() && fmt[i] == '(') {
-            while (i < fmt.size() && fmt[i] != ')') {
-                i += 1;
-            }
-            i += 1;
-        }
-        while (i < fmt.size() && std::strchr("#0- +", fmt[i]) != nullptr) {
-            i += 1;
-        }
-        while (i < fmt.size() && (std::isdigit((unsigned char)fmt[i]) || fmt[i] == '.' || fmt[i] == '*')) {
-            if (fmt[i] == '*') {
-                conversions.push_back('*');  // the width / precision is an argument
-            }
-            i += 1;
-        }
-        if (i < fmt.size() && fmt[i] != '%') {
-            conversions.push_back(fmt[i]);
-        }
-    }
-
-    // %s and %b insert the bytes as they are
-    auto as_text = [&](TValue value, char conversion) -> TValue {
-        if (conversion != 's' && conversion != 'b') {
-            return value;
-        }
-        if (!value.is<Bytes>()) {
-            vm.raise(vm.b.TypeError, "%b requires a bytes-like object, or an object that implements "
-                                     "__bytes__, not '" + vm.type_name(value) + "'");
-        }
-        return vm.str(decode_bytes(vm, value.as<Bytes>()->data, "latin-1"));
+        return *v;
     };
-
-    TValue converted = args;
-    if (args.is<Tuple>()) {
-        std::vector<TValue> items = args.as<Tuple>()->items;
-        for (std::size_t k = 0; k < items.size() && k < conversions.size(); k++) {
-            items[k] = as_text(items[k], conversions[k]);
-        }
-        converted = obj(vm.new_tuple(std::move(items)));
-    } else if (args.is<Dict>()) {
-        Dict* copy  = vm.new_dict();
-        copy->table = args.as<Dict>()->table;
-        for (auto& e: copy->table.entries) {
-            if (e.alive && e.value.is<Bytes>()) {
-                e.value = vm.str(decode_bytes(vm, e.value.as<Bytes>()->data, "latin-1"));
+    hooks.convert = [&](TValue value, char type) -> TValue {
+        if (type == 's') {  // %s and %b insert the bytes as they are
+            if (!value.is<Bytes>()) {
+                vm.raise(vm.b.TypeError, "%b requires a bytes-like object, or an object that implements "
+                                         "__bytes__, not '" + vm.type_name(value) + "'");
             }
+            return vm.str(decode_bytes(vm, value.as<Bytes>()->data, "latin-1"));
         }
-        converted = obj(copy);
-    } else if (!conversions.empty()) {
-        converted = as_text(args, conversions[0]);
-    }
+        if (type == 'c') {  // an int in range(256) or a single byte
+            if (value.is<Bytes>() && value.as<Bytes>()->data.size() == 1) {
+                return vm.str(decode_bytes(vm, value.as<Bytes>()->data, "latin-1"));
+            }
+            if (!value.is_integral() && !value.is<Long>()) {
+                vm.raise(vm.b.TypeError, "%c requires an integer in range(256) or a single byte");
+            }
+            if (value.is<Long>() || value.as_int() < 0 || value.as_int() > 255) {
+                vm.raise(vm.b.OverflowError, "%c arg not in range(256)");
+            }
+            return vm.str(utf8_encode(uint32_t(value.as_int())));
+        }
+        return value;
+    };
 
     std::string text = decode_bytes(vm, fmt, "latin-1");
     // %b is %s, %r is %a for bytes
-    for (std::size_t i = 0; i + 1 < text.size(); i++) {
-        if (text[i] == '%') {
-            std::size_t j = i + 1;
-            if (text[j] == '%') {
-                i = j;
-                continue;
-            }
-            while (j < text.size() && std::strchr("bsdiouxXeEfFgGcra%", text[j]) == nullptr) {
-                j++;
-            }
-            if (j < text.size() && text[j] == 'b') {
-                text[j] = 's';
-            } else if (j < text.size() && text[j] == 'r') {
-                text[j] = 'a';
-            }
-            i = j;
+    for (std::size_t i = 0; i < text.size(); i++) {
+        if (text[i] != '%') {
+            continue;
         }
+        std::size_t j = i + 1;
+        if (j < text.size() && text[j] == '(') {  // the key, up to the matching parenthesis
+            for (int depth = 0; j < text.size(); j++) {
+                depth += text[j] == '(' ? 1 : text[j] == ')' ? -1 : 0;
+                if (depth == 0) {
+                    break;
+                }
+            }
+            j += 1;
+        }
+        while (j < text.size() && text[j] != '\0' && std::strchr("#0- +123456789.*hlL", text[j]) != nullptr) {
+            j++;
+        }
+        if (j < text.size() && text[j] == 'b') {
+            text[j] = 's';
+        } else if (j < text.size() && text[j] == 'r') {
+            text[j] = 'a';
+        }
+        i = j;
     }
-    return encode_text(vm, percent_format(vm, text, converted), "latin-1");
+    return encode_text(vm, percent_format(vm, text, args, &hooks), "latin-1");
 }
 
 static TValue bytes_fromhex(VM& vm, TValue bound, CallArgs const& args) {
