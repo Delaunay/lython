@@ -22,8 +22,6 @@ Lexer / Parser
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
       errors; a yield / await / := nested in the value of a type alias or in a bound is not
       rejected (only at its top)
-* [ ] The printer separates the methods of a class with three blank lines (PEP 8: one), a
-      comment line before a method is preceded by three blank lines too
 
 
 Sema

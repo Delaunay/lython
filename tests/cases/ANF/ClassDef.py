@@ -15,9 +15,7 @@ class Point(Base):
     def norm(self):
         LY_0 = getattr(self, "x")
         LY_1 = getattr(self, "x")
-        return LY_0 * LY_1
-
-# <<
+        return LY_0 * LY_1# <<
 
 
 # > any statement is allowed in a class body
@@ -34,14 +32,10 @@ class Stmts:
 class Stmts:
     print(1)
     LY_0 = range(3)
-
     for i in LY_0:
         print(i)
     n = 1
-
-    n
-
-# <<
+    n# <<
 
 # > type parameters: an annotation scope, Generic[T] is the last base
 # >> code
@@ -58,6 +52,7 @@ def LY_0():
     T = __builtin_typeparam("T")
     Ts = __builtin_typeparam("*Ts")
     LY_2 = __builtin_generic(T, Ts)
+
     class Box(Base, LY_2, metaclass=M):
         """doc"""
         __type_params__ = T, Ts
@@ -65,18 +60,16 @@ def LY_0():
 
         def LY_3():
             U = __builtin_typeparam("U")
+
             def get(self, u: U) -> T:
                 return getattr(self, "x")
-
 
             LY_5 = U,
             setattr(LY_4, "__type_params__", LY_5)
             return LY_4
 
-
         LY_6 = LY_3()
         get = LY_6
-
 
     return LY_1
 

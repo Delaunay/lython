@@ -18,6 +18,4 @@ def f():
         LY_5 = getitem(LY_3, 1)
         LY_2 = yield LY_5
     r = getitem(LY_3, 1)
-    return r
-
-# <<
+    return r# <<

@@ -38,10 +38,10 @@ async def f(ys):
                 LY_3(x)
         return LY_2
 
-
     LY_4 = aiter(ys)
     LY_5 = LY_0(LY_4)
     a = await LY_5
+
     async def LY_6(LY_7):
         LY_8 = []
         for x in LY_7:
@@ -51,17 +51,14 @@ async def f(ys):
             LY_9(LY_11)
         return LY_8
 
-
     LY_12 = iter(ys)
     LY_13 = LY_6(LY_12)
     b = await LY_13
+
     async def LY_14(LY_15):
         async for x in LY_15:
             yield x
 
-
     LY_16 = aiter(ys)
     c = LY_14(LY_16)
-    return a
-
-# <<
+    return a# <<

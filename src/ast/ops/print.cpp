@@ -135,19 +135,50 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
         return ss;
     }
 
+    static bool is_definition(StmtNode const* stmt) {
+        return stmt != nullptr && (stmt->kind == NodeKind::FunctionDef || stmt->kind == NodeKind::ClassDef);
+    }
+
+    // a comment line is an expression statement holding a Comment
+    static bool is_comment(StmtNode const* stmt) {
+        Expr const* expr = stmt != nullptr ? cast<Expr>(stmt) : nullptr;
+        return expr != nullptr && expr->value != nullptr && expr->value->kind == NodeKind::Comment;
+    }
+
+    // the statement at `i` starts a definition: a def / class or the comments right before one
+    static bool starts_definition(Array<StmtNode*> const& body, std::size_t i) {
+        while (i < body.size() && is_comment(body[i])) {
+            i += 1;
+        }
+        return i < body.size() && is_definition(body[i]);
+    }
+
+    // PEP 8 blank lines: two around the top level functions and classes, one around the
+    // nested ones (methods); the comments before a definition stay with it.
+    // `after_docstring`: the body follows the docstring of its function or class
     ReturnType print_body(Array<StmtNode*> const& body,
                           int                     depth,
                           std::ostream&           out,
                           int                     level,
-                          bool                    print_last = false) {
+                          bool                    after_docstring = false) {
+        int const       blank_lines = level <= 0 ? 2 : 1;
+        bool            has_prev    = after_docstring;
+        StmtNode const* prev        = nullptr;
 
-        int k = 0;
-        for (auto const& stmt: body) {
-            k += 1;
-
+        for (std::size_t i = 0; i < body.size(); i++) {
+            StmtNode const* stmt = body[i];
             if (stmt == nullptr) {
                 continue;
             }
+
+            if (has_prev) {
+                bool after_comment = is_comment(prev);
+                if (is_definition(prev) || (!after_comment && starts_definition(body, i))) {
+                    out << String(std::size_t(blank_lines), '\n');
+                }
+            }
+            has_prev = true;
+            prev     = stmt;
 
             out << indent(level);
             bool printed_new_line = exec(stmt, depth, out, level);
@@ -156,11 +187,8 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
                 maybe_inline_comment(stmt->comment, depth, out, level, LOC);
             }
 
-            // out << "\n";
-            if (!printed_new_line) {
-                if (k < body.size() || print_last) {
-                    out << "\n";
-                }
+            if (!printed_new_line && i + 1 < body.size()) {
+                out << "\n";
             }
         }
 
@@ -861,37 +889,7 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
         out << "\n";
     }
 
-    bool assign = false;
-    k           = 0;
-    for (auto const& stmt: self->body) {
-
-        assign = stmt->kind == NodeKind::Assign || stmt->kind == NodeKind::AnnAssign ||
-                 stmt->kind == NodeKind::Pass;
-
-        // print an extra line before if not an attribute
-        if (k > 0 && !assign) {
-            out << "\n";
-        }
-
-        out << indent(level + 1);
-        bool printed_new_line = exec(stmt, depth, out, level + 1);
-
-        if (stmt->has_inline_comment()) {
-            maybe_inline_comment(stmt->comment, depth, out, level, LOC);
-        }
-        if (!printed_new_line) {
-            if (k + 1 < self->body.size()) {
-                out << "\n";
-            }
-        }
-        k += 1;
-
-        // end the class with a blank line like a function: methods already end with one
-        if (k == int(self->body.size()) && stmt->kind != NodeKind::FunctionDef &&
-            stmt->kind != NodeKind::ClassDef) {
-            out << (printed_new_line ? "\n" : "\n\n");
-        }
-    }
+    print_body(self->body, depth, out, level + 1, self->docstring.has_value());
     return false;
 }
 
@@ -936,9 +934,7 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
         out << "\n";
     }
 
-    print_body(self->body, depth, out, level + 1, true);
-
-    out << "\n";
+    print_body(self->body, depth, out, level + 1, self->docstring.has_value());
     return false;
 }
 

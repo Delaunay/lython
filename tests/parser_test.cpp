@@ -271,6 +271,93 @@ TEST_CASE("Parser_BlankLines_After_Class") {
     REQUIRE(strip(parse_it(code)) == expected);
 }
 
+// PEP 8: two blank lines around the top level definitions, one around the methods and the
+// nested functions, the comments before a definition stay with it, no blank line at the
+// start of a block
+TEST_CASE("Parser_BlankLines_PEP8") {
+    String code = "import os\n"
+                  "x = 1\n"
+                  "def f():\n"
+                  "    pass\n"
+                  "class A:\n"
+                  "    \"\"\"doc\"\"\"\n"
+                  "    def m(self):\n"
+                  "        pass\n"
+                  "\n\n\n"
+                  "    # before n\n"
+                  "    # second line\n"
+                  "    def n(self):\n"
+                  "        y = 1\n"
+                  "        def inner():\n"
+                  "            pass\n"
+                  "        return inner\n"
+                  "    z = 2\n"
+                  "    w = 3\n"
+                  "@deco\n"
+                  "def g():\n"
+                  "    \"\"\"doc\"\"\"\n"
+                  "    def h():\n"
+                  "        pass\n"
+                  "# before k\n"
+                  "class K:\n"
+                  "    class Inner:\n"
+                  "        pass\n"
+                  "if x:\n"
+                  "    def k():\n"
+                  "        pass\n"
+                  "    k()\n";
+    String expected = "import os\n"
+                      "x = 1\n"
+                      "\n\n"
+                      "def f():\n"
+                      "    pass\n"
+                      "\n\n"
+                      "class A:\n"
+                      "    \"\"\"doc\"\"\"\n"
+                      "\n"
+                      "    def m(self):\n"
+                      "        pass\n"
+                      "\n"
+                      "    # before n\n"
+                      "    # second line\n"
+                      "    def n(self):\n"
+                      "        y = 1\n"
+                      "\n"
+                      "        def inner():\n"
+                      "            pass\n"
+                      "\n"
+                      "        return inner\n"
+                      "\n"
+                      "    z = 2\n"
+                      "    w = 3\n"
+                      "\n\n"
+                      "@deco\n"
+                      "def g():\n"
+                      "    \"\"\"doc\"\"\"\n"
+                      "\n"
+                      "    def h():\n"
+                      "        pass\n"
+                      "\n\n"
+                      "# before k\n"
+                      "class K:\n"
+                      "    class Inner:\n"
+                      "        pass\n"
+                      "\n\n"
+                      "if x:\n"
+                      "    def k():\n"
+                      "        pass\n"
+                      "\n"
+                      "    k()";
+    String printed;
+    REQUIRE(reparse(code, printed));
+    CHECK(strip(printed) == expected);
+
+    // printing is stable
+    String reprinted;
+    REQUIRE(reparse(printed, reprinted));
+    CHECK(reprinted == printed);
+}
+
 // A class body accepts any statement, expression statements included
 TEST_CASE("Parser_ClassBody_Statements") {
     String code = "class C:\n"
