@@ -1747,7 +1747,7 @@ VM::Status VM::run(std::size_t base) {
 
                 case OpCode::IMPORT: {
                     NoGC guard(*this);
-                    R[a] = import(K[get_Bx(i)].as<String>()->data, frame->globals);
+                    R[a] = import_statement(K[get_Bx(i)].as<Tuple>(), frame);
                     break;
                 }
 
@@ -2134,10 +2134,104 @@ RunResult VM::run_source(std::string const& code, std::string const& filename) {
     return result;
 }
 
+TValue VM::import_statement(Tuple* spec, Frame* frame) {
+    std::string const& requested = spec->items[0].as<String>()->data;
+    TValue             fromlist  = spec->items[1];
+    ImportMode         mode      = ImportMode(spec->items[2].as_int());
+    Dict*              globals   = frame->globals;
+
+    TValue* hook = builtins->table.find(TValue::object(intern("__import__")));
+    if (hook == nullptr) {
+        raise(b.ImportError, "__import__ not found");
+    }
+
+    // the original __import__: the importer, without the arguments
+    if (hook->same(import_native)) {
+        if (mode != ImportMode::Top) {
+            return import(requested, globals);
+        }
+        TValue      module = import(requested, globals);
+        std::size_t dot    = requested.find('.');
+        return dot == std::string::npos ? module : import(requested.substr(0, dot), globals);
+    }
+
+    // __import__(name, globals, locals, fromlist, level), locals is None in a function
+    std::size_t level = 0;
+    while (level < requested.size() && requested[level] == '.') {
+        level += 1;
+    }
+    std::string name   = requested.substr(level);
+    TValue      locals = TValue::none();
+    if (frame->ns != nullptr) {
+        locals = TValue::object(frame->ns);
+    } else if (frame->proto != nullptr && frame->proto->is_module && globals != nullptr) {
+        locals = TValue::object(globals);
+    }
+    TValue hook_fn = *hook;
+    Pin    pin(*this, {hook_fn});
+    TValue module  = call(hook_fn,
+                          {str(name),
+                           globals != nullptr ? TValue::object(globals) : TValue::none(),
+                           locals,
+                           fromlist,
+                           TValue::integer(int64_t(level))});
+    if (mode != ImportMode::Leaf) {
+        return module;
+    }
+
+    // import a.b.c as x: x is __import__(...).b.c (or sys.modules['a.b.c'])
+    std::size_t start = name.find('.');
+    while (start != std::string::npos) {
+        std::size_t end  = name.find('.', start + 1);
+        std::string attr = name.substr(start + 1, end == std::string::npos ? std::string::npos : end - start - 1);
+        Pin         hold(*this, {module});
+        module = import_from(module, intern(attr), globals);
+        start  = end;
+    }
+    return module;
+}
+
+void VM::raise_import(Class* cls, std::string const& message, std::string const& name, TValue path) {
+    TValue    exc  = make_exception(cls, message);
+    Pin       pin(*this, {exc});
+    Instance* inst = exc.as<Instance>();
+    inst->attrs().set(str("name"), str(name));
+    inst->attrs().set(str("path"), path);
+    raise_value(exc);
+}
+
 // from module import name: the attribute, or the submodule module.name
 TValue VM::import_from(TValue module, String* name, Dict* globals) {
     if (!module.is<Module>()) {
-        return getattr(module, name);
+        // whatever a replaced __import__ returned: its attribute, or sys.modules['<__name__>.name']
+        Pin pin(*this, {module});
+        try {
+            return getattr(module, name);
+        } catch (ScriptError& err) {
+            if (!isinstance(err.exception, b.AttributeError)) {
+                throw;
+            }
+        }
+        TValue pkgname = TValue::undef();
+        try {
+            pkgname = getattr(module, names.__name__);
+        } catch (ScriptError& err) {
+            if (!isinstance(err.exception, b.AttributeError)) {
+                throw;
+            }
+        }
+        if (pkgname.is<String>()) {
+            if (TValue* mod = modules->table.find(str(pkgname.as<String>()->data + "." + name->data))) {
+                return *mod;
+            }
+            raise_import(b.ImportError,
+                         "cannot import name '" + name->data + "' from '" + pkgname.as<String>()->data +
+                             "' (unknown location)",
+                         pkgname.as<String>()->data);
+        }
+        TValue exc = make_exception(b.ImportError, "cannot import name '" + name->data +
+                                                       "' from '<unknown module name>' (unknown location)");
+        raise_value(exc);
     }
     Module* mod = module.as<Module>();
     if (TValue* value = mod->globals->table.find(TValue::object(name))) {
@@ -2150,7 +2244,13 @@ TValue VM::import_from(TValue module, String* name, Dict* globals) {
             throw;
         }
     }
-    raise(b.ImportError, "cannot import name '" + name->data + "' from '" + mod->name + "'");
+    // python names the file of the module
+    TValue* file = mod->globals->table.find(str("__file__"));
+    bool    has  = file != nullptr && file->is<String>();
+    raise_import(b.ImportError,
+                 "cannot import name '" + name->data + "' from '" + mod->name + "' (" +
+                     (has ? file->as<String>()->data : std::string("unknown location")) + ")",
+                 mod->name, has ? *file : TValue::none());
 }
 
 // from module import *: the names of __all__, or the names not starting with `_`
@@ -2209,7 +2309,7 @@ TValue VM::import(std::string const& requested, Dict* globals) {
                                                                  : requested;
     if (TValue* mod = modules->table.find(str(name))) {
         if (mod->is_none()) {
-            raise(b.ModuleNotFoundError, "import of " + name + " halted; None in sys.modules");
+            raise_import(b.ModuleNotFoundError, "import of " + name + " halted; None in sys.modules", name);
         }
         return *mod;
     }
@@ -2238,8 +2338,8 @@ TValue VM::import(std::string const& requested, Dict* globals) {
                          package->as<String>()->data == parent_name;
         }
         if (!is_package) {
-            raise(b.ModuleNotFoundError,
-                  "No module named '" + name + "'; '" + parent_name + "' is not a package");
+            raise_import(b.ModuleNotFoundError,
+                         "No module named '" + name + "'; '" + parent_name + "' is not a package", name);
         }
     }
 
@@ -2335,7 +2435,7 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         return result;
     }
 
-    raise(b.ModuleNotFoundError, "No module named '" + name + "'");
+    raise_import(b.ModuleNotFoundError, "No module named '" + name + "'", name);
 }
 
 // =============================================================================

@@ -2731,6 +2731,21 @@ METHOD(exception_init) {
     return TValue::none();
 }
 
+METHOD(import_error_init) {
+    Params p(vm, bound, args, "__init__");
+    exception_init(vm, bound, args);
+    if (!p.self.is<Instance>()) {
+        return TValue::none();
+    }
+    Instance* self = p.self.as<Instance>();
+    self->attrs().set(vm.str("msg"), p.n == 1 ? p.pos[0] : TValue::none());
+    TValue const* name = args.keyword("name");
+    TValue const* path = args.keyword("path");
+    self->attrs().set(vm.str("name"), name != nullptr ? *name : TValue::none());
+    self->attrs().set(vm.str("path"), path != nullptr ? *path : TValue::none());
+    return TValue::none();
+}
+
 // str
 METHOD(str_join) {
     GCSafe safe(vm);  // to_vector roots what it holds
@@ -7086,6 +7101,11 @@ void VM::init_builtins() {
     b.AttributeError      = exception("AttributeError", b.Exception);
     b.ImportError         = exception("ImportError", b.Exception);
     b.ModuleNotFoundError = exception("ModuleNotFoundError", b.ImportError);
+    // ImportError(*args, name=None, path=None): name, path and msg (the only argument)
+    def(b.ImportError, "__init__", import_error_init, "name path");
+    for (const char* attr: {"msg", "name", "path"}) {
+        b.ImportError->dict.set(str(attr), TValue::none());
+    }
     b.LookupError         = exception("LookupError", b.Exception);
     b.IndexError          = exception("IndexError", b.LookupError);
     b.KeyError            = exception("KeyError", b.LookupError);
@@ -7161,6 +7181,8 @@ void VM::init_builtins() {
     def("__native_module_sys", module_sys);
     def("__native_module_builtins", module_builtins);
     def("__import__", fn_import, "globals locals fromlist level");
+    import_native = *builtins->table.find(str("__import__"));
+    permanent.push_back(import_native.o);
 
     builtins->table.set(str("__name__"), str("builtins"));
 

@@ -142,10 +142,11 @@ Register VM (src/rvm)
       and their reprs (`<method 'copy' of 'set' objects>`)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (GenericAlias,
       UnionType, NoneType, SimpleNamespace) and a minimal `importlib` (import_module, reload,
-      invalidate_caches); the import statement does not call `builtins.__import__` (replacing it
-      has no effect), there are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
+      invalidate_caches); there are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
-      is a SourceFileLoader), `__cached__` is None; ImportError has no `name` / `path`
+      is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
+      None (python's member descriptors); `from m import x` imports the submodule m.x itself when
+      m has no attribute x, without the replaced `builtins.__import__`
 * [ ] sys: no sys.stdin, sys.flags, sys.executable, sys.getsizeof, sys.settrace / setprofile,
       sys.displayhook / excepthook, sys.float_info / int_info; sys.stdout / sys.stderr only have
       write, flush, fileno, isatty, writable, readable (no buffer, no reconfigure); the site builtins

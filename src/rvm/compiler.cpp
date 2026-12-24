@@ -1059,6 +1059,11 @@ int Compiler::constant(TValue value) {
     return int(proto->k.size()) - 1;
 }
 
+int Compiler::constant_import(std::string const& name, TValue fromlist, ImportMode mode) {
+    return constant(TValue::object(
+        vm.new_tuple({vm.str(name), fromlist, TValue::integer(int64_t(mode))})));
+}
+
 int Compiler::constant_str(std::string const& value) {
     auto it = fs->kstrings.find(value);
     if (it != fs->kstrings.end()) {
@@ -1509,19 +1514,17 @@ void Compiler::compile_stmt(StmtNode* stmt) {
     case NodeKind::FunctionDef: compile_function(cast<FunctionDef>(stmt)); break;
     case NodeKind::ClassDef: compile_class(cast<ClassDef>(stmt)); break;
 
+    // IMPORT: the constant is (name, fromlist, mode), see VM::import_statement
     case NodeKind::Import:
         for (Alias& alias: cast<Import>(stmt)->names) {
             std::string name = mangle(ident(alias.name));
             int         r    = alloc_reg();
-            emit_ABx(OpCode::IMPORT, r, constant_str(name));
             if (alias.asname.has_value()) {
+                emit_ABx(OpCode::IMPORT, r, constant_import(name, TValue::none(), ImportMode::Leaf));
                 store_name(name_id(alias.asname.value()), r);
             } else {
-                std::string top = name.substr(0, name.find('.'));
-                if (top != name) {
-                    emit_ABx(OpCode::IMPORT, r, constant_str(top));
-                }
-                store_name(mangle(top), r);
+                emit_ABx(OpCode::IMPORT, r, constant_import(name, TValue::none(), ImportMode::Top));
+                store_name(mangle(name.substr(0, name.find('.'))), r);
             }
             free_to(save);
         }
@@ -1533,8 +1536,14 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         int         level  = n->level.has_value() ? n->level.value() : 0;
         std::string module = std::string(std::size_t(std::max(level, 0)), '.') +
                              (n->module.has_value() ? ident(n->module.value()) : "");
-        int         mod    = alloc_reg();
-        emit_ABx(OpCode::IMPORT, mod, constant_str(module));
+        std::vector<TValue> fromlist;
+        for (Alias& alias: n->names) {
+            fromlist.push_back(vm.str(name_id(alias.name)));
+        }
+        int mod = alloc_reg();
+        emit_ABx(OpCode::IMPORT, mod,
+                 constant_import(module, TValue::object(vm.new_tuple(std::move(fromlist))),
+                                 ImportMode::From));
         for (Alias& alias: n->names) {
             std::string name = name_id(alias.name);
             if (name == "*") {

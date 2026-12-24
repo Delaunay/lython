@@ -1,0 +1,15 @@
+n p m ('m',) m ImportError('m')
+None None None () ''
+None ('a', 'b') ('a', 'b')
+x None x True
+'foo' is an invalid keyword argument for ImportError()
+ValueError() takes no keyword arguments
+3 q q ('z',)
+my thing thing None my thing
+ModuleNotFoundError no_such_mod_xyz None No module named 'no_such_mod_xyz'
+ModuleNotFoundError math.sub None No module named 'math.sub'; 'math' is not a package
+ImportError math None cannot import name 'nope' from 'math' (unknown location)
+ModuleNotFoundError importpkg.helpers.missing None No module named 'importpkg.helpers.missing'; 'importpkg.helpers' is not a package
+ImportError importpkg True True
+ModuleNotFoundError halted None import of halted halted; None in sys.modules
+r raised raised

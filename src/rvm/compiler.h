@@ -186,6 +186,7 @@ struct Compiler {
     // Constants
     int constant(TValue value);
     int constant_str(std::string const& value);
+    int constant_import(std::string const& name, TValue fromlist, ImportMode mode);
     int constant_int(int64_t value);
     int constant_float(double value);
     int constant_node(ExprNode* node);

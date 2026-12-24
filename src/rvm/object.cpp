@@ -1216,6 +1216,13 @@ std::string VM::to_str(TValue v) {
             return r.as<String>()->data;
         }
         if (is_exception(*this, v) && lookup(v.as<Instance>()->cls, names.__repr__) == nullptr) {
+            // ImportError shows its msg attribute when it is a str
+            if (isinstance(v, b.ImportError)) {
+                TValue* msg = v.as<Instance>()->attrs().find(TValue::object(intern("msg")));
+                if (msg != nullptr && msg->is<String>()) {
+                    return msg->as<String>()->data;
+                }
+            }
             TValue args  = exc_args(v);
             auto&  items = args.as<Tuple>()->items;
             if (items.empty()) {
@@ -4128,6 +4135,9 @@ TValue VM::make_exception(Class* cls, std::string const& message) {
         args.push_back(str(message));
     }
     exc_state(exc).args = TValue::object(new_tuple(std::move(args)));
+    if (b.ImportError != nullptr && issubclass(cls, b.ImportError)) {
+        exc->attrs().set(str("msg"), message.empty() ? TValue::none() : exc_state(exc).args.as<Tuple>()->items[0]);
+    }
     return TValue::object(exc);
 }
 

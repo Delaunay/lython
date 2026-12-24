@@ -567,7 +567,7 @@ TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
     Module* mod = module.as<Module>();
     TValue* in  = vm.modules->table.find(vm.str(mod->name));
     if (in == nullptr || !in->same(module)) {
-        vm.raise(vm.b.ImportError, "module " + mod->name + " not in sys.modules");
+        vm.raise_import(vm.b.ImportError, "module " + mod->name + " not in sys.modules", mod->name);
     }
     TValue* file = mod->globals->table.find(vm.str("__file__"));
     if (file == nullptr || !file->is<String>()) {
@@ -576,7 +576,7 @@ TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
     std::string   path = file->as<String>()->data;
     std::ifstream input(path);
     if (!input) {
-        vm.raise(vm.b.ModuleNotFoundError, "No module named '" + mod->name + "'");
+        vm.raise_import(vm.b.ModuleNotFoundError, "No module named '" + mod->name + "'", mod->name);
     }
     std::stringstream buffer;
     buffer << input.rdbuf();

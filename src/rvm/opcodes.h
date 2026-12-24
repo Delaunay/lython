@@ -113,7 +113,7 @@ namespace rvm {
     X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \
     X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = 255: no spec)                  */ \
     X(BUILDSTRING, ABC)   /* R[A] = R[B] + ... + R[B+C-1]                                   */ \
-    X(IMPORT,      ABx)   /* R[A] = import K[Bx]  (leading dots: relative to __package__)   */ \
+    X(IMPORT,      ABx)   /* R[A] = import K[Bx] = (name, fromlist, ImportMode)            */ \
     X(IMPORTFROM,  ABC)   /* R[A] = from R[B] import K[C]  (submodules are imported)         */ \
     X(IMPORTSTAR,  ABC)   /* from R[A] import *  (into the module globals)                  */ \
     X(EXTRAARG,    Ax)                                                                         \
@@ -126,6 +126,15 @@ enum class OpCode : uint8_t
     RVM_OPCODES(X)
 #undef X
         Count
+};
+
+// what IMPORT puts in its register (K[Bx] = (name, fromlist, mode), the leading dots of the name
+// are the level of a relative import)
+enum class ImportMode : int
+{
+    Top,   // import a.b: the value of __import__ (the top level package a)
+    Leaf,  // import a.b as x: the module a.b
+    From,  // from a.b import x: the module a.b, fromlist is the tuple of the names
 };
 
 enum class OpMode : uint8_t

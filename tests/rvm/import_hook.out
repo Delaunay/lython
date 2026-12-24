@@ -1,0 +1,31 @@
+hook 'math' dict globals None 0
+hook 'importpkg.sub.deep' dict globals None 0
+hook 'base' dict globals ('VALUE',) 1
+hook '' dict globals ('helpers',) 1
+hook 'base' dict globals ('public',) 2
+hook '' dict globals ('helpers',) 2
+hook 'base' dict globals ('VALUE', 'public') 2
+importpkg
+hook 'importpkg.sub.deep' dict globals None 0
+importpkg.sub.deep visible-4-42visible
+hook 'importpkg.sub' dict globals ('deep',) 0
+hook 'importpkg.sub.deep' dict globals ('DEEP', 'DEEP') 0
+hook 'importpkg' dict globals ('*',) 0
+hook 'math' dict globals None 0
+hook 'importpkg.helpers' dict globals None 0
+hook 'math' dict None None 0
+hook 'math' dict None ('sqrt',) 0
+2.0
+hook 'math' dict dict None 0
+True
+42
+ImportError cannot import name 'x' from '<unknown module name>' (unknown location) None None
+leaf value
+hook 'importpkg' dict globals ('relative_user',) 0
+hook 'base' dict globals ('VALUE',) 1
+hook '' dict globals ('helpers',) 1
+hook 'sub' dict globals ('deep',) 1
+importpkg.relative_user
+refused json json
+ImportError __import__ not found
+2

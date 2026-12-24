@@ -474,6 +474,13 @@ struct VM {
 
     // Module import
     TValue import(std::string const& name, Dict* globals);
+    // the import statement (IMPORT, spec = (name, fromlist, ImportMode)): the VM's importer while
+    // builtins.__import__ is the original one, else a call to the replacement like python
+    TValue import_statement(Tuple* spec, Frame* frame);
+    TValue import_native = TValue::none();  // the original builtins.__import__ (permanent)
+    // raise an ImportError (or subclass) with its name / path attributes
+    [[noreturn]] void raise_import(Class* cls, std::string const& message, std::string const& name,
+                                   TValue path = TValue::none());
     // builtins.__import__(name, globals, locals, fromlist, level)
     TValue import_builtin(std::string const& name, Dict* globals, TValue fromlist, int level);
     TValue import_from(TValue module, String* name, Dict* globals);
