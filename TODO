@@ -147,8 +147,8 @@ Register VM (src/rvm)
 * [ ] locals() of a function lists its cell variables (captured by a nested function) in
       definition order, python lists them after the other locals: `n = 1; def inner(): n`
       gives ['n', 'inner'] (python: ['inner', 'n'])
-* [ ] `import missing.sub` raises "No module named 'missing.sub'" (python names the first
-      missing package: 'missing')
+* [ ] Namespace packages (a directory without `__init__.py`) are not importable:
+      `import nsdir.mod` raises "No module named 'nsdir'"
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` and has `__doc__` second (python:
       `__module__`, the body, `__dict__`, `__weakref__`, `__doc__`); builtin classes
       only list their natives (`'__add__' in int.__dict__` is False); keys()/values()/items()

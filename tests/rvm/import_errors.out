@@ -1,0 +1,9 @@
+import missing ModuleNotFoundError No module named 'missing'
+import missing.sub ModuleNotFoundError No module named 'missing'
+import missing.sub.deep ModuleNotFoundError No module named 'missing'
+from missing.sub import x ModuleNotFoundError No module named 'missing'
+import math.sub ModuleNotFoundError No module named 'math.sub'; 'math' is not a package
+import importpkg.missing ModuleNotFoundError No module named 'importpkg.missing'
+import importpkg.sub.missing ModuleNotFoundError No module named 'importpkg.sub.missing'
+import importpkg.helpers.missing ModuleNotFoundError No module named 'importpkg.helpers.missing'; 'importpkg.helpers' is not a package
+visible-4-42visible

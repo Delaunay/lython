@@ -1682,6 +1682,28 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         return mod;
     }
 
+    // `import a.b` imports the package `a` first: python names the first missing package
+    // ("No module named 'a'")
+    std::size_t parent_dot = name.rfind('.');
+    if (parent_dot != std::string::npos) {
+        std::string parent_name = name.substr(0, parent_dot);
+        TValue      parent      = import(parent_name, globals);
+        // the package may have imported its submodule
+        if (TValue* mod = modules->table.find(str(name))) {
+            return *mod;
+        }
+        bool is_package = false;
+        if (parent.is<Module>()) {
+            TValue* package = parent.as<Module>()->globals->table.find(TValue::object(names.__package__));
+            is_package      = package != nullptr && package->is<String>() &&
+                         package->as<String>()->data == parent_name;
+        }
+        if (!is_package) {
+            raise(b.ModuleNotFoundError,
+                  "No module named '" + name + "'; '" + parent_name + "' is not a package");
+        }
+    }
+
     std::string relative = name;
     std::replace(relative.begin(), relative.end(), '.', '/');
 
