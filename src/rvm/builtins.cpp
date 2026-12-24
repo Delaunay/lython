@@ -8831,6 +8831,29 @@ void VM::init_builtins() {
     b.dict_items  = internal("dict_items");
     b.mappingproxy = internal("mappingproxy");
     b.mappingproxy->ctor = ctor_mappingproxy;
+    // types.MethodType(function, instance)
+    b.method->ctor = [](VM& vm, TValue, CallArgs const& args) -> TValue {
+        if (args.nkw > 0) {
+            vm.raise(vm.b.TypeError, "method() takes no keyword arguments");
+        }
+        if (args.npos != 2) {
+            vm.raise(vm.b.TypeError,
+                     "method expected 2 arguments, got " + std::to_string(args.npos));
+        }
+        CallArgs first;
+        first.pos  = args.pos;
+        first.npos = 1;
+        if (!fn_callable(vm, TValue::none(), first).b) {
+            vm.raise(vm.b.TypeError, "first argument must be callable");
+        }
+        if (args.pos[1].is_none()) {
+            vm.raise(vm.b.TypeError, "instance must not be None");
+        }
+        BoundMethod* m = vm.alloc<BoundMethod>();
+        m->self        = args.pos[1];
+        m->func        = args.pos[0];
+        return TValue::object(m);
+    };
     b.member_descriptor = internal("member_descriptor");
     def(b.member_descriptor, "__get__", member_descriptor_get);
     def(b.member_descriptor, "__set__", member_descriptor_set);
@@ -8960,12 +8983,20 @@ void VM::init_builtins() {
     b.IndentationError = exception("IndentationError", b.SyntaxError);
     b.TabError         = exception("TabError", b.IndentationError);
     b.TimeoutError = exception("TimeoutError", b.OSError);
-    // the warning categories (there is no warnings module: nothing warns)
+    // the warning categories (the VM warns with VM::warn: the frozen warnings module)
     Class* warning = exception("Warning", b.Exception);
+    b.Warning      = warning;
     for (const char* name: {"UserWarning", "DeprecationWarning", "PendingDeprecationWarning", "SyntaxWarning",
                             "RuntimeWarning", "FutureWarning", "ImportWarning", "UnicodeWarning", "BytesWarning",
                             "ResourceWarning", "EncodingWarning"}) {
-        exception(name, warning);
+        Class* cls = exception(name, warning);
+        if (std::strcmp(name, "DeprecationWarning") == 0) {
+            b.DeprecationWarning = cls;
+        } else if (std::strcmp(name, "RuntimeWarning") == 0) {
+            b.RuntimeWarning = cls;
+        } else if (std::strcmp(name, "SyntaxWarning") == 0) {
+            b.SyntaxWarning = cls;
+        }
     }
     Class* unicode_error  = exception("UnicodeError", b.ValueError);
     b.UnicodeEncodeError  = exception("UnicodeEncodeError", unicode_error);

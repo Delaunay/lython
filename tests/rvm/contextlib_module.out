@@ -1,0 +1,67 @@
+<a>
+inside A
+</a>
+<b>
+</b>
+caught boom
+swallowed KeyError('k')
+after swallow
+RuntimeError generator didn't yield
+RuntimeError generator didn't stop
+<deco>
+decorated 21
+</deco>
+42
+tag tag
+enter mycontext
+in function
+exit mycontext None
+suppressed
+suppressed again
+not suppressed
+rest (TypeError(2),)
+using r1
+close r1
+5
+None
+<s0>
+<s1>
+<s2>
+exit hook None
+callback|1
+</s2>
+</s1>
+</s0>
+stack done
+<kept>
+popped
+</kept>
+cleanup on error
+caught error in stack
+KeyError('inner') None
+'builtins.object' object does not support the context manager protocol
+'hidden\nhidden 2\n'
+'to stderr\n'
+True True
+'in a\nin a again\n' 'in b\n'
+Manager
+True True
+False
+async <x>
+async inside x
+async </x>
+async <y>
+async </y>
+caught async boom
+async <one>
+<sync>
+async callback 42
+</sync>
+async </one>
+using async resource
+aclose
+async nullcontext 3
+async <adeco>
+in adecorated
+async </adeco>
+True

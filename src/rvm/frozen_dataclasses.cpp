@@ -428,8 +428,11 @@ def _make_repr(cls, fields):
         args = ', '.join(f'{name}={getattr(self, name)!r}' for name in names)
         return f'{self.__class__.__qualname__}({args})'
 
-    __repr__.__qualname__ = cls.__qualname__ + '.__repr__'
-    return _recursive_repr(__repr__)
+    # the qualnames of python's exec'd function (pprint looks for __create_fn__)
+    __repr__.__qualname__ = '__create_fn__.<locals>.__repr__'
+    wrapper = _recursive_repr(__repr__)
+    wrapper.__qualname__ = cls.__qualname__ + '.__repr__'
+    return wrapper
 
 
 def _tuple_getter(fields):

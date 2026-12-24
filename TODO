@@ -293,11 +293,8 @@ Register VM (src/rvm)
         included)
       - `typing`: CPython's module (without docstrings) on the builtin `_typing` (TypeVar,
         ParamSpec, TypeVarTuple, ParamSpecArgs / Kwargs, TypeAliasType, Generic: the classes of
-        the VM, which call back into typing like CPython's C code); ContextManager /
-        AsyncContextManager wrap local copies of contextlib's ABCs (there is no contextlib),
-        Protocol's isinstance uses a small getattr_static (no inspect), nothing warns (no
-        warnings module: ByteString, TypedDict keywords), no pickling (copyreg), no typing.io /
-        typing.re; `TypeVar(name=...)` (the name as a keyword) is not accepted
+        the VM, which call back into typing like CPython's C code); Protocol's isinstance uses a
+        small getattr_static (no inspect), no pickling (copyreg), no typing.io / typing.re; `TypeVar(name=...)` (the name as a keyword) is not accepted
       - `__future__`: CPython's module; `from __future__ import annotations` (PEP 563) stores
         the annotations as their source text, printed by the lython printer (python unparses
         its ast: the same text but for the numbers, written as in the source: `0x10`, python
@@ -339,10 +336,21 @@ Register VM (src/rvm)
         handlers of str.encode / bytes.decode only (ascii / latin-1 encoding knows strict
         only; namereplace, surrogateescape and surrogatepass are not supported), no
         codecs.open on a StreamReaderWriter (it returns io objects), no EncodedFile
+      - `contextlib`, `fnmatch`, `textwrap`, `pprint`: CPython's modules (pprint's dataclass
+        support relies on the `__create_fn__` qualname of the generated __repr__, set by
+        dataclasses like python's exec'd functions)
+      - `linecache`: CPython's module reading the files as utf-8 (no tokenize: no coding
+        cookie), the frozen modules have no source lines (python: `<frozen x>` neither)
+      - `warnings`: CPython's python implementation (no native _warnings; its default filters
+        are the ones of _warnings). The VM warns through it (VM::warn): bool(NotImplemented)
+        only; the frozen modules warn like python's (ByteString, TypedDict keywords, enum, re
+        deprecations). The SyntaxWarnings of the compiler (invalid escape sequences, `is` with a
+        literal, ...) are not emitted, no -W option / PYTHONWARNINGS (sys.warnoptions is empty)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules:
-      contextlib, warnings, inspect, pathlib, tempfile, shutil, glob, fnmatch, datetime, math extras (fractions, decimal, statistics), io, ...
+      inspect, pathlib, tempfile, shutil, glob, datetime, math extras (fractions, decimal,
+      statistics), threading, weakref, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);
       modules have no `__spec__` / `__loader__` (they are None in `__main__`, python's `__main__.__loader__`
@@ -395,6 +403,7 @@ Register VM (src/rvm)
       a dict display / set operator; a long allocating loop in one of them grows memory
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
+* [ ] Classes have no `__subclasses__()` (python keeps weak references to the subclasses)
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
       None
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
@@ -433,8 +442,7 @@ Register VM (src/rvm)
       f() argument after * must be an iterable, not NoneType)
 * [ ] Exceptions: OSError(errno, ...) is the subclass of errno only when OSError is called
       (`OSError.__new__(OSError, 2, 'x')` is an OSError), the winerror argument is ignored,
-      BlockingIOError has no characters_written; the warning categories exist (Warning,
-      DeprecationWarning, ...) but there is no warnings module
+      BlockingIOError has no characters_written
 * [ ] Exceptions: the attributes of the builtin exceptions other than BaseException's
       (StopIteration.value, AttributeError.name / obj, OSError.errno, ...) are plain attributes in `__dict__`
       (python: member descriptors); `tb_frame` is a minimal frame object (a plain instance with

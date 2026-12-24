@@ -4,9 +4,8 @@
 // part (_typing: TypeVar, ParamSpec, TypeVarTuple, ParamSpecArgs / ParamSpecKwargs,
 // TypeAliasType, Generic) are the classes of the VM (builtins.cpp), which call back into this
 // module (Generic.__class_getitem__ is _generic_class_getitem, T | int is _make_union, ...).
-// Differences: no contextlib (ContextManager / AsyncContextManager wrap local copies of
-// contextlib's ABCs), no inspect (_getattr_static is a small inspect.getattr_static), no
-// warnings (ByteString and the kwargs of TypedDict do not warn), no copyreg / pickling support,
+// Differences: no inspect (_getattr_static is a small inspect.getattr_static), no copyreg /
+// pickling support,
 // Pattern / Match only when the re module exists, no typing.io / typing.re pseudo modules.
 //
 
@@ -21,10 +20,12 @@ import collections
 from collections import defaultdict
 import collections.abc
 from _collections_abc import _check_methods
+import contextlib
 import functools
 import operator
 import sys
 import types
+import warnings
 from types import WrapperDescriptorType, MethodWrapperType, MethodDescriptorType, GenericAlias
 from _typing import _idfunc, TypeVar, ParamSpec, TypeVarTuple, ParamSpecArgs, ParamSpecKwargs, TypeAliasType, Generic
 __all__ = ['Annotated', 'Any', 'Callable', 'ClassVar', 'Concatenate', 'Final', 'ForwardRef', 'Generic', 'Literal', 'Optional', 'ParamSpec', 'Protocol', 'Tuple', 'Type', 'TypeVar', 'TypeVarTuple', 'Union', 'AbstractSet', 'ByteString', 'Container', 'ContextManager', 'Hashable', 'ItemsView', 'Iterable', 'Iterator', 'KeysView', 'Mapping', 'MappingView', 'MutableMapping', 'MutableSequence', 'MutableSet', 'Sequence', 'Sized', 'ValuesView', 'Awaitable', 'AsyncIterator', 'AsyncIterable', 'Coroutine', 'Collection', 'AsyncGenerator', 'AsyncContextManager', 'Reversible', 'SupportsAbs', 'SupportsBytes', 'SupportsComplex', 'SupportsFloat', 'SupportsIndex', 'SupportsInt', 'SupportsRound', 'ChainMap', 'Counter', 'Deque', 'Dict', 'DefaultDict', 'List', 'OrderedDict', 'Set', 'FrozenSet', 'NamedTuple', 'TypedDict', 'Generator', 'BinaryIO', 'IO', 'Match', 'Pattern', 'TextIO', 'AnyStr', 'assert_type', 'assert_never', 'cast', 'clear_overloads', 'dataclass_transform', 'final', 'get_args', 'get_origin', 'get_overloads', 'get_type_hints', 'is_typeddict', 'LiteralString', 'Never', 'NewType', 'no_type_check', 'no_type_check_decorator', 'NoReturn', 'NotRequired', 'overload', 'override', 'ParamSpecArgs', 'ParamSpecKwargs', 'Required', 'reveal_type', 'runtime_checkable', 'Self', 'Text', 'TYPE_CHECKING', 'TypeAlias', 'TypeGuard', 'TypeAliasType', 'Unpack']
@@ -767,6 +768,13 @@ class _DeprecatedGenericAlias(_SpecialGenericAlias, _root=True):
         super().__init__(origin, nparams, inst=inst, name=name)
         self._removal_version = removal_version
 
+    def __instancecheck__(self, inst):
+        import warnings
+        warnings._deprecated(
+            f"{self.__module__}.{self._name}", remove=self._removal_version
+        )
+        return super().__instancecheck__(inst)
+
 
 class _CallableGenericAlias(_NotIterable, _GenericAlias, _root=True):
 
@@ -1358,45 +1366,8 @@ MappingView = _alias(collections.abc.MappingView, 1)
 KeysView = _alias(collections.abc.KeysView, 1)
 ItemsView = _alias(collections.abc.ItemsView, 2)
 ValuesView = _alias(collections.abc.ValuesView, 1)
-class _AbstractContextManager(metaclass=ABCMeta):
-    __class_getitem__ = classmethod(GenericAlias)
-    __slots__ = ()
-
-    def __enter__(self):
-        return self
-
-    @abstractmethod
-    def __exit__(self, exc_type, exc_value, traceback):
-        return None
-
-    @classmethod
-    def __subclasshook__(cls, C):
-        if cls is _AbstractContextManager:
-            return _check_methods(C, '__enter__', '__exit__')
-        return NotImplemented
-
-class _AbstractAsyncContextManager(metaclass=ABCMeta):
-    __class_getitem__ = classmethod(GenericAlias)
-    __slots__ = ()
-
-    async def __aenter__(self):
-        return self
-
-    @abstractmethod
-    async def __aexit__(self, exc_type, exc_value, traceback):
-        return None
-
-    @classmethod
-    def __subclasshook__(cls, C):
-        if cls is _AbstractAsyncContextManager:
-            return _check_methods(C, '__aenter__', '__aexit__')
-        return NotImplemented
-for _cm in (_AbstractContextManager, _AbstractAsyncContextManager):
-    _cm.__name__ = _cm.__qualname__ = _cm.__name__[1:]
-    _cm.__module__ = 'contextlib'
-del _cm
-ContextManager = _alias(_AbstractContextManager, 1, name='ContextManager')
-AsyncContextManager = _alias(_AbstractAsyncContextManager, 1, name='AsyncContextManager')
+ContextManager = _alias(contextlib.AbstractContextManager, 1, name='ContextManager')
+AsyncContextManager = _alias(contextlib.AbstractAsyncContextManager, 1, name='AsyncContextManager')
 Dict = _alias(dict, 2, inst=False, name='Dict')
 DefaultDict = _alias(collections.defaultdict, 2, name='DefaultDict')
 OrderedDict = _alias(collections.OrderedDict, 2)
@@ -1581,6 +1552,14 @@ def TypedDict(typename, fields=None, /, *, total=True, **kwargs):
         fields = kwargs
     elif kwargs:
         raise TypeError('TypedDict takes either a dict or keyword arguments, but not both')
+    if kwargs:
+        warnings.warn(
+            "The kwargs-based syntax for TypedDict definitions is deprecated "
+            "in Python 3.11, will be removed in Python 3.13, and may not be "
+            "understood by third-party type checkers.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
     ns = {'__annotations__': dict(fields)}
     module = _caller()
     if module is not None:

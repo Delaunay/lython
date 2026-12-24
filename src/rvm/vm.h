@@ -229,6 +229,10 @@ struct Names {
     X(EOFError)             \
     X(RecursionError)       \
     X(RuntimeError)         \
+    X(Warning)              \
+    X(DeprecationWarning)   \
+    X(RuntimeWarning)       \
+    X(SyntaxWarning)        \
     X(StopIteration)        \
     X(StopAsyncIteration)   \
     X(TypeError)            \
@@ -634,6 +638,9 @@ struct VM {
 
     // Module import
     TValue import(std::string const& name, Dict* globals);
+    // warnings.warn(message, category, stacklevel) for the warnings of the VM (the frozen
+    // warnings module is imported on first use)
+    void warn(Class* category, std::string const& message, int stacklevel = 1);
     // the import statement (IMPORT, spec = (name, fromlist, ImportMode)): the VM's importer while
     // builtins.__import__ is the original one, else a call to the replacement like python
     TValue import_statement(Tuple* spec, Frame* frame);

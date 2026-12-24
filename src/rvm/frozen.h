@@ -46,6 +46,12 @@ extern char const* const frozen_genericpath;
 extern char const* const frozen_stat;
 extern char const* const frozen_io;
 extern char const* const frozen_codecs;
+extern char const* const frozen_linecache;
+extern char const* const frozen_pprint;
+extern char const* const frozen_textwrap;
+extern char const* const frozen_fnmatch;
+extern char const* const frozen_warnings;
+extern char const* const frozen_contextlib;
 extern char const* const frozen___future__;
 
 }  // namespace rvm

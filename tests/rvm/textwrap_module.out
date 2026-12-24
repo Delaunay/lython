@@ -1,0 +1,32 @@
+['The quick brown fox jumps over', 'the lazy dog. Lorem ipsum', 'dolor sit amet, consectetur', 'adipiscing elit, sed do', 'eiusmod tempor incididunt ut', 'labore et dolore magna aliqua.']
+The quick brown fox jumps over the lazy
+dog. Lorem ipsum dolor sit amet,
+consectetur adipiscing elit, sed do
+eiusmod tempor incididunt ut labore et
+dolore magna aliqua.
+* The quick brown fox
+  jumps over the lazy
+  dog. Lorem ipsum dolor
+  sit amet, consectetur
+  adipiscing elit, sed do
+  eiusmod tempor
+  incididunt ut labore et
+  dolore magna aliqua.
+The quick brown fox jumps over the lazy dog. [...]
+Hello world!
+Hello...
+['averyveryv', 'erylongwor', 'dthatdoesn', 'otfit and', 'more']
+['averyveryverylongwordthatdoesnotfit', 'and more']
+['well-known', 'hyphenated-', 'words here']
+['well-known h', 'yphenated-wo', 'rds here']
+['tabs    here    and', 'there']
+['Sentence one.  Sentence two.  Three']
+['line one line two']
+['a b c', '[...]']
+[] 
+'\ndef f():\n    return 1\n  # comment\n'
+'  a\n\t b\n'
+'> one\n> two\n\n> three\n'
+'+ one\n+ \n+  two\n'
+['  leading and ', 'trailing spaces  ']
+invalid width 0 (must be > 0)

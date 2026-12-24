@@ -911,6 +911,10 @@ bool VM::truthy(TValue v) {
     case VType::Obj: break;
     }
 
+    if (is_not_implemented(v)) {
+        warn(b.DeprecationWarning, "NotImplemented should not be used in a boolean context");
+        return true;
+    }
     if (v.o->subclass != nullptr) {
         TValue method;
         if (user_special(v, names.__bool__, method) || user_special(v, names.__len__, method)) {

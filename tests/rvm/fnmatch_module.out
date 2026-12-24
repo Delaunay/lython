@@ -1,0 +1,29 @@
+*.py ['a.py', 'x[1].py', 'dir/sub.py'] [True, False, False, False, False, False, True, True]
+*.PY ['C.PY'] [False, False, True, False, False, False, False, False]
+data?.csv ['data1.csv'] [False, False, False, True, False, False, False, False]
+data*.csv ['data1.csv', 'data22.csv'] [False, False, False, True, True, False, False, False]
+[ab].* ['a.py', 'b.txt'] [True, True, False, False, False, False, False, False]
+[!ab]* ['C.PY', 'data1.csv', 'data22.csv', '.hidden', 'x[1].py', 'dir/sub.py'] [False, False, True, True, True, True, True, True]
+*[0-9].csv ['data1.csv', 'data22.csv'] [False, False, False, True, True, False, False, False]
+x[[]1].py ['x[1].py'] [False, False, False, False, False, False, True, False]
+*/*.py ['dir/sub.py'] [False, False, False, False, False, False, False, True]
+* ['a.py', 'b.txt', 'C.PY', 'data1.csv', 'data22.csv', '.hidden', 'x[1].py', 'dir/sub.py'] [True, True, True, True, True, True, True, True]
+.* ['.hidden'] [False, False, False, False, False, True, False, False]
+[a-c].py ['a.py'] [True, False, False, False, False, False, False, False]
+*.[pt][yx]* ['a.py', 'b.txt', 'x[1].py', 'dir/sub.py'] [True, True, False, False, False, False, True, True]
+False False
+'*.py' (?s:.*\.py)\Z
+'?' (?s:.)\Z
+'[abc]' (?s:[abc])\Z
+'[!abc]' (?s:[^abc])\Z
+'[a-z]*' (?s:[a-z].*)\Z
+'a*b*c' (?s:a(?>.*?b).*c)\Z
+'[]]' (?s:[]])\Z
+'[!]]' (?s:[^]])\Z
+'[' (?s:\[)\Z
+'a[b' (?s:a\[b)\Z
+'**' (?s:.*)\Z
+'a.b' (?s:a\.b)\Z
+'[a-]' (?s:[a\-])\Z
+'[\\]x]' (?s:[\\]x\])\Z
+'x+y(z)' (?s:x\+y\(z\))\Z

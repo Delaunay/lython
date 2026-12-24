@@ -1129,6 +1129,16 @@ void VM::prepare_sys() {
     }
 }
 
+void VM::warn(Class* category, std::string const& message, int stacklevel) {
+    TValue warnings = import("warnings", nullptr);
+    Pin    pin(*this, {warnings});
+    TValue fn = getattr(warnings, intern("warn"));
+    pin.add(fn);
+    TValue text = str(message);
+    pin.add(text);
+    call(fn, {text, TValue::object(category), TValue::integer(stacklevel)});
+}
+
 TValue VM::sys_attr(const char* name) {
     if (TValue* v = sys_module->globals->table.find(str(name))) {
         return *v;
