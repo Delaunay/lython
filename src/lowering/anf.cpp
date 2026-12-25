@@ -632,13 +632,41 @@ ExprNode* ANF::raw_copy(ExprNode* expr) {
 // Expressions
 // =============================================================================
 
+// a + b + c
+//
+//  LY_0 = a + b
+//  LY_0 + c
+//
+// the left operands that are binary operations are lowered by a loop (what operands() does for
+// each of them), a sum of thousands of terms does not recurse once per term
 ExprRet ANF::binop(BinOp_t* n, int depth) {
-    Array<ExprNode*> ops = operands({n->left, n->right}, depth);
+    Array<BinOp*> chain;
+    for (BinOp* node = n; node != nullptr; node = cast<BinOp>(node->left)) {
+        chain.push_back(node);
+    }
 
-    BinOp* binary = new_object<BinOp>();
-    binary->op    = n->op;
-    binary->left  = ops[0];
-    binary->right = ops[1];
+    ExprNode* left     = operand(chain[chain.size() - 1]->left, depth);
+    Pin       left_pin = pin();
+    BinOp*    binary   = nullptr;
+
+    for (int i = int(chain.size()) - 1; i >= 0; i--) {
+        BinOp*    node  = chain[i];
+        ExprNode* right = operand(node->right, depth);
+
+        binary        = new_object<BinOp>();
+        binary->op    = node->op;
+        binary->left  = protect(left, left_pin);
+        binary->right = right;
+
+        if (i > 0) {
+            // the left operand of the next operation: an atom, like operand() makes it
+            if (binary->lineno <= 0 && node->lineno > 0) {
+                static_cast<CommonAttributes&>(*binary) = static_cast<CommonAttributes const&>(*node);
+            }
+            left     = atomize(binary);
+            left_pin = pin();
+        }
+    }
     return binary;
 }
 
@@ -677,6 +705,37 @@ ExprRet ANF::boolop(BoolOp_t* n, int depth) {
     } else {
         result = new_temp();
         emit_assign(result, first);
+    }
+
+    // a chain of thousands of values: the nested ifs would be as deep, the passes after the
+    // lowering recurse on them. A flag keeps the truth of the last value (its __bool__ is
+    // called once, like the test of the nested if) and the ifs follow each other
+    //
+    //  LY_0 = a
+    //  LY_1 = not LY_0
+    //  if not LY_1:        (or: if LY_1:)
+    //      LY_0 = b
+    //      LY_1 = not LY_0
+    //  if not LY_1:
+    //      LY_0 = c        (the last value is not tested)
+    if (n->values.size() > flat_chain_length) {
+        StringRef flag = new_temp();
+        emit_assign(flag, make_not(load(result)));
+        for (int i = 1; i < n->values.size(); i++) {
+            ExprNode* test = load(flag);
+            if (n->op == BoolOperator::And) {
+                test = make_not(test);
+            }
+            If* branch = make_if(test);
+            emit(branch);
+            body_stack.push_back(&branch->body);
+            emit_assign(result, simple(n->values[i], depth));
+            if (i + 1 < n->values.size()) {
+                emit_assign(flag, make_not(load(result)));
+            }
+            body_stack.pop_back();
+        }
+        return load(result);
     }
 
     int pushed = 0;
@@ -726,6 +785,38 @@ ExprRet ANF::compare(Compare_t* n, int depth) {
     Pin       previous_pin = pin();
     // every comparison of the chain has its location (tracebacks)
     emit_assign(result, located(make_compare(ops[0], n->ops[0], dup(previous)), n));
+
+    // a chain of thousands of comparisons: ifs that follow each other (see boolop), the right
+    // operand is a temporary (the next if reads it, its statements are not in the same body)
+    //
+    //  LY_0 = a < b
+    //  LY_1 = not LY_0
+    //  if not LY_1:
+    //      LY_2 = c
+    //      LY_0 = b < LY_2
+    //      LY_1 = not LY_0
+    //  if not LY_1:
+    //      LY_0 = LY_2 < d
+    if (n->ops.size() > flat_chain_length) {
+        StringRef flag = new_temp();
+        previous       = stable(protect(previous, previous_pin));
+        emit_assign(flag, make_not(load(result)));
+        for (int i = 1; i < n->ops.size(); i++) {
+            If* branch = make_if(make_not(load(flag)));
+            emit(branch);
+            body_stack.push_back(&branch->body);
+
+            ExprNode* right = stable(atom(n->comparators[i], depth));
+            emit_assign(result, located(make_compare(dup(previous), n->ops[i], dup(right)), n));
+            if (i + 1 < n->ops.size()) {
+                emit_assign(flag, make_not(load(result)));
+            }
+            previous = right;
+
+            body_stack.pop_back();
+        }
+        return load(result);
+    }
 
     int pushed = 0;
     for (int i = 1; i < n->ops.size(); i++) {

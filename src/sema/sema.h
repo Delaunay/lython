@@ -248,6 +248,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     ClassDef* find_class(ExprNode* ref);
 
     TypeExpr* builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t);
+    // the type of `lhs op rhs` once the operands are analysed (binop: a loop over a chain)
+    TypeExpr* binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_t, int depth);
 
     // receivers of the methods of the builtin types: `xs` in `xs.append`
     Dict<Attribute*, TypeExpr*> container_receivers;

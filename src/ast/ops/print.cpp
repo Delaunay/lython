@@ -1072,29 +1072,45 @@ ReturnType Printer::compare(Compare const* self, int depth, std::ostream& out, i
 
 ReturnType Printer::binop(BinOp const* self, int depth, std::ostream& out, int level) {
     // a - (b - c) needs parenthesis, ** is right associative: (a ** b) ** c
-    bool right_assoc = self->op == BinaryOperator::Pow;
-    auto sself       = get_precedence(self);
-    auto lhspred     = right_assoc ? get_precedence(self->left) <= sself : get_precedence(self->left) < sself;
-    auto rhspred     = right_assoc ? get_precedence(self->right) < sself : get_precedence(self->right) <= sself;
+    auto parens = [](BinOp const* node, bool& lhs, bool& rhs) {
+        bool right_assoc = node->op == BinaryOperator::Pow;
+        auto sself       = get_precedence(node);
+        lhs = right_assoc ? get_precedence(node->left) <= sself : get_precedence(node->left) < sself;
+        rhs = right_assoc ? get_precedence(node->right) < sself : get_precedence(node->right) <= sself;
+    };
 
-    if (lhspred) {
-        out << '(';
-    }
-    exec(self->left, depth, out, level);
-    if (lhspred) {
-        out << ')';
-    }
-
-    print_op(out, self->op, false);
-
-    if (rhspred) {
-        out << '(';
-    }
-    exec(self->right, depth, out, level);
-    if (rhspred) {
-        out << ')';
+    // a + b + c + ...: the left operands printed without parentheses are printed by a loop, a
+    // sum of thousands of terms does not recurse once per term
+    Array<BinOp const*> chain;
+    BinOp const*        node = self;
+    while (true) {
+        chain.push_back(node);
+        bool         lhs   = false;
+        bool         rhs   = false;
+        BinOp const* inner = cast<BinOp>(node->left);
+        parens(node, lhs, rhs);
+        if (inner == nullptr || lhs) {
+            break;
+        }
+        node = inner;
     }
 
+    for (int i = int(chain.size()) - 1; i >= 0; i--) {
+        BinOp const* item = chain[i];
+        bool         lhs  = false;
+        bool         rhs  = false;
+        parens(item, lhs, rhs);
+
+        if (i == int(chain.size()) - 1) {
+            out << (lhs ? "(" : "");
+            exec(item->left, depth, out, level);
+            out << (lhs ? ")" : "");
+        }
+        print_op(out, item->op, false);
+        out << (rhs ? "(" : "");
+        exec(item->right, depth, out, level);
+        out << (rhs ? ")" : "");
+    }
     return false;
 }
 

@@ -44,29 +44,22 @@ void GCObject::remove_child_if_parent(GCObject* child, bool dofree) {
     }
 }
 
+// the indentation of a dump stops growing at this depth: a tree nested thousands of times (a
+// sum of thousands of terms) is dumped in linear time and size
+static int const max_dump_indent = 64;
+
 void GCObject::dump(std::ostream& out) {
-    Array<GCObject*> visited;
+    std::unordered_map<GCObject*, int> visited;
 
     dump_recursive(out, visited, -1, 0);
 }
 
-int in(GCObject* obj, Array<GCObject*>& visited) {
-    int i = 0;
+void GCObject::dump_recursive(std::ostream& out, std::unordered_map<GCObject*, int>& visited, int prev, int depth) {
+    String indent(std::size_t(std::min(depth, max_dump_indent) * 2), ' ');
 
-    for (auto* item: visited) {
-        if (item == obj)
-            return true;
-
-        i += 1;
-    }
-
-    return -1;
-}
-
-void GCObject::dump_recursive(std::ostream& out, Array<GCObject*>& visited, int prev, int depth) {
     // a tree nested too deeply is cut
     if (stack_exhausted()) {
-        out << String(depth * 2, ' ') << "..." << std::endl;
+        out << indent << "..." << std::endl;
         return;
     }
 
@@ -80,24 +73,18 @@ void GCObject::dump_recursive(std::ostream& out, Array<GCObject*>& visited, int 
         std::stringstream ss;
         ss << value->value;
 
-        out << String(depth * 2, ' ') << index << ". " 
-            << meta::type_name(class_id) << warning << " " << ss.str()
-            << std::endl;
-
+        out << indent << index << ". " << meta::type_name(class_id) << warning << " " << ss.str() << std::endl;
+    } else {
+        out << indent << index << ". " << meta::type_name(class_id) << warning << std::endl;
     }
-    else {
-        out << String(depth * 2, ' ') << index << ". " 
-            << meta::type_name(class_id) << warning
-            << std::endl;
-    }
-
-    
 
     for (auto obj: children) {
-        int found = in(obj, visited);
+        auto it    = visited.find(obj);
+        int  found = it != visited.end() ? it->second : -1;
 
         if (found < 0) {
-            visited.push_back(obj);
+            int next     = int(visited.size());
+            visited[obj] = next;
         }
 
         obj->dump_recursive(out, visited, found, depth + 1);

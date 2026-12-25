@@ -5,9 +5,16 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] Deep nesting: the limit of the AST passes is the C stack (utilities/recursion.h), a debug
-      build compiles a sum of ~5000 terms (python ~10000); left-associative chains still
-      recurse in every pass (no iterative handling)
+* [ ] Deep nesting: the limit of the AST passes is the C stack (utilities/recursion.h). The
+      chains of binary operations (`a + b + ...`) are handled by loops in the parser, the
+      printer, sema, the folding (comptime/walk.h enter_operation) and the lowering (flat
+      temporaries), long `and` / `or` / comparison chains are lowered to ifs that follow each
+      other (ANF::flat_chain_length): a -O0 build runs a sum of 100000 terms (python: ~10000).
+      Still recursive: attribute / call / subscript chains (`x.a.b...`, ~6000 in a debug
+      build, python ~10000), the tree evaluator (`lython vm`: a sum of 30000 terms is a
+      RecursionError), the other visitors (equality, context, circle, the clang / llvm codegen)
+* [ ] `lython vm` (tree evaluator) crashes (SIGSEGV in VMExec::call, `print(x)`) after sema
+      gave up on a chain of 100000 attributes (`x = (1).real.real...`)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it

@@ -820,10 +820,22 @@ TypeExpr* SemanticAnalyser::operator_method(
 }
 
 TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
+    // a + b + c + ...: the left operands that are binary operations are analysed by a loop, a
+    // sum of thousands of terms does not recurse once per term
+    Array<BinOp*> chain;
+    for (BinOp* node = n; node != nullptr; node = cast<BinOp>(node->left)) {
+        chain.push_back(node);
+    }
 
-    auto* lhs_t = exec(n->left, depth);
-    auto* rhs_t = exec(n->right, depth);
+    TypeExpr* lhs_t = exec(chain[chain.size() - 1]->left, depth);
+    for (int i = int(chain.size()) - 1; i >= 0; i--) {
+        TypeExpr* rhs_t = exec(chain[i]->right, depth);
+        lhs_t           = binop_type(chain[i], lhs_t, rhs_t, depth);
+    }
+    return lhs_t;
+}
 
+TypeExpr* SemanticAnalyser::binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_t, int depth) {
     // int | None: a union type
     if (n->op == BinaryOperator::BitOr && (equal(lhs_t, Type_t()) || equal(rhs_t, Type_t()))) {
         return Type_t();

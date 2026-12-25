@@ -36,6 +36,10 @@ struct Locate: public Walk {
             children(slot);
         }
     }
+    bool enter_operation(ExprNode*& slot) override {
+        copy_location(slot, where);
+        return true;
+    }
 };
 
 // the expression binds a name or makes its function a generator / coroutine: it can not be
@@ -55,6 +59,7 @@ struct ScopeEffect: public Walk {
         default: children(slot);
         }
     }
+    bool enter_operation(ExprNode*& slot) override { return true; }
 };
 
 bool has_scope_effect(ExprNode* e) {
@@ -74,6 +79,7 @@ struct ReadNames: public Walk {
         }
         children(slot);
     }
+    bool enter_operation(ExprNode*& slot) override { return true; }
 };
 
 struct Folder: public Walk {
@@ -176,7 +182,20 @@ struct Folder: public Walk {
             return all(d->values);
         }
         case NodeKind::Starred: return evaluable(cast<Starred>(e)->value);
-        case NodeKind::BinOp: return evaluable(cast<BinOp>(e)->left) && evaluable(cast<BinOp>(e)->right);
+        case NodeKind::BinOp: {
+            // a + b + c: the left operands that are binary operations by a loop
+            Array<BinOp*> chain;
+            for (BinOp* node = cast<BinOp>(e); node != nullptr && memo.count(node) == 0;
+                 node = cast<BinOp>(node->left)) {
+                chain.push_back(node);
+            }
+            bool result = false;
+            for (int i = int(chain.size()) - 1; i >= 0; i--) {
+                result          = evaluable(chain[i]->left) && evaluable(chain[i]->right);
+                memo[chain[i]] = result;
+            }
+            return result;
+        }
         case NodeKind::UnaryOp: return evaluable(cast<UnaryOp>(e)->operand);
         case NodeKind::BoolOp: return all(cast<BoolOp>(e)->values);
         case NodeKind::Compare: return evaluable(cast<Compare>(e)->left) && all(cast<Compare>(e)->comparators);
@@ -452,6 +471,7 @@ struct Folder: public Walk {
 
         switch (e->kind) {
         case NodeKind::Constant: return;
+        case NodeKind::BinOp: fold_chain(slot); return;
         case NodeKind::Name: {
             // a Final name is its constant, the other names are not values to fold
             auto it = finals.find(name_id(cast<Name>(e)->id));
@@ -473,11 +493,8 @@ struct Folder: public Walk {
         case NodeKind::GeneratorExp:
         case NodeKind::XML: break;
         default:
-            if (!is_constant(e) && worth_evaluating(e) && evaluable(e)) {
-                if (ExprNode* folded = evaluate(e)) {
-                    replace(slot, folded);
-                    return;
-                }
+            if (try_fold(slot)) {
+                return;
             }
         }
         if (e->kind == NodeKind::XML) {
@@ -485,6 +502,51 @@ struct Folder: public Walk {
         }
         children(e);
         simplify(slot);
+    }
+
+    // replaces the expression by its constant
+    bool try_fold(ExprNode*& slot) {
+        ExprNode* e = slot;
+        if (!is_constant(e) && worth_evaluating(e) && evaluable(e)) {
+            if (ExprNode* folded = evaluate(e)) {
+                replace(slot, folded);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // a + b + c + ...: what expr() does to the binary operations of the chain (simplify() does
+    // nothing to them) by a loop, a sum of thousands of terms does not recurse once per term.
+    // When the evaluation of an operation fails (a result too large to be a constant, an
+    // exception), the next operation tried is the one with half of the remaining terms: trying
+    // every shorter prefix would evaluate a chain of n terms n times
+    void fold_chain(ExprNode*& slot) {
+        Array<ExprNode**> spine;
+        for (ExprNode** s = &slot; *s != nullptr && (*s)->kind == NodeKind::BinOp; s = &cast<BinOp>(*s)->left) {
+            spine.push_back(s);
+        }
+        int n    = int(spine.size());
+        int next = 0;
+        int k    = 0;
+        for (; k < n; k++) {
+            ExprNode* e = *spine[k];
+            if (k < next || is_constant(e) || !worth_evaluating(e) || !evaluable(e)) {
+                continue;
+            }
+            if (ExprNode* folded = evaluate(e)) {
+                replace(*spine[k], folded);
+                break;
+            }
+            next = k + std::max(1, (n - k) / 2);
+        }
+        // the operations above the folded one (all of them when none is): their operands
+        if (k == n) {
+            expr(cast<BinOp>(*spine[n - 1])->left);
+        }
+        for (int i = k - 1; i >= 0; i--) {
+            expr(cast<BinOp>(*spine[i])->right);
+        }
     }
 
     // a target is never replaced: only the loads in it are folded

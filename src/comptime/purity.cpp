@@ -67,6 +67,7 @@ struct Bindings: public Walk {
         }
         children(e);
     }
+    bool enter_operation(ExprNode*& slot) override { return true; }
 
     void stmt(StmtNode* s) override {
         if (Import* imp = cast<Import>(s)) {
@@ -109,6 +110,7 @@ struct Locals: public Walk {
             children(slot);
         }
     }
+    bool enter_operation(ExprNode*& slot) override { return true; }
 };
 
 struct PureBody: public Walk {
@@ -209,6 +211,7 @@ struct PureBody: public Walk {
         default: fail("uses an expression the folding does not evaluate"); return;
         }
     }
+    bool enter_operation(ExprNode*& slot) override { return reason.empty(); }
 
     void stmt(StmtNode* s) override {
         if (!reason.empty()) {

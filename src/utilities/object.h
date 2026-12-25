@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 
 #include "dependencies/coz_wrap.h"
 #include "dtypes.h"
@@ -117,7 +118,7 @@ struct GCObject {
     Array<GCObject*> const& get_children() const { return children; }
 
     private:
-    void dump_recursive(std::ostream& out, Array<GCObject*>& visited, int prev, int depth);
+    void dump_recursive(std::ostream& out, std::unordered_map<GCObject*, int>& visited, int prev, int depth);
 
     template <typename T>
     static AllocatorCPU<T>& get_allocator() {

@@ -111,6 +111,10 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // already uses names starting with it (then LY1_, LY2_, ...), see module()
     String temp_prefix = "LY_";
 
+    // `a and b and ...`, `a < b < ...` with more values than this are lowered to ifs that
+    // follow each other instead of nested ifs (boolop, compare)
+    int flat_chain_length = 32;
+
     // the display names of the annotation scopes (FunctionDef::display_name points into it):
     // the lowered tree must not outlive the pass
     std::list<std::string> display_names;

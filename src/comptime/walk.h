@@ -44,6 +44,12 @@ struct Walk {
         }
     }
     virtual void stmt(StmtNode* stmt) { stmt_children(stmt); }
+    // a + b + c + ...: the binary operation `slot` is the left operand of a binary operation.
+    // A walk whose expr() on a binary operation only does something to the node then visits
+    // its children does that here and returns true: children() then visits the operands of
+    // the chain by a loop (a sum of thousands of terms does not recurse once per term). False
+    // (the default): children() calls expr() on it
+    virtual bool enter_operation(ExprNode*& slot) { return false; }
     virtual void body(Array<StmtNode*>& stmts) {
         for (StmtNode* s: stmts) {
             stmt(s);
@@ -165,10 +171,19 @@ struct Walk {
             expr(cast<NamedExpr>(e)->value);
             target(cast<NamedExpr>(e)->target);
             break;
-        case NodeKind::BinOp:
-            expr(cast<BinOp>(e)->left);
-            expr(cast<BinOp>(e)->right);
+        case NodeKind::BinOp: {
+            Array<BinOp*> chain;
+            chain.push_back(cast<BinOp>(e));
+            while (cast<BinOp>(chain[chain.size() - 1]->left) != nullptr &&
+                   enter_operation(chain[chain.size() - 1]->left)) {
+                chain.push_back(cast<BinOp>(chain[chain.size() - 1]->left));
+            }
+            expr(chain[chain.size() - 1]->left);
+            for (int i = int(chain.size()) - 1; i >= 0; i--) {
+                expr(chain[i]->right);
+            }
             break;
+        }
         case NodeKind::UnaryOp: expr(cast<UnaryOp>(e)->operand); break;
         case NodeKind::Lambda: {
             Lambda* n = cast<Lambda>(e);
