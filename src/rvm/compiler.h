@@ -150,6 +150,8 @@ struct Compiler {
 
         int              continue_target = -1;
         std::vector<int> breaks;
+        // the bound locals at each break (the state after the loop joins them)
+        std::vector<std::set<int>> break_states;
 
         Array<StmtNode*>* finalbody = nullptr;
         int   exit_reg  = -1;        // with: bound __exit__
@@ -199,7 +201,8 @@ struct Compiler {
         int class_cell = -1;
 
         // registers of the named locals that are bound on every path reaching the
-        // instruction being compiled, reads of the other locals are checked (CHECKBOUND)
+        // instruction being compiled, reads of the other locals are checked (CHECKBOUND);
+        // {unreachable}: no path reaches it (after return, raise, break, continue)
         std::set<int> bound;
 
         // locals a nested function can unbind (nonlocal x; del x): every read is checked
@@ -301,6 +304,7 @@ struct Compiler {
 
     // Definite assignment of the named locals
     void check_bound(Var const& var);
+    void join_breaks(std::vector<std::set<int>> const& break_states);
     void mark_bound(Var const& var);
     void unbind_deleted(Array<StmtNode*> const& body);
     bool is_intrinsic(std::string const& name);

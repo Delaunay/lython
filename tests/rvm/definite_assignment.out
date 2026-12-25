@@ -1,0 +1,28 @@
+after_return -> 1
+after_return -> early
+after_raise -> 2
+after_raise -> raised
+loop_break -> 2
+loop_break -> -1
+loop_no_else -> 2
+loop_no_else UnboundLocalError: cannot access local variable 'z' where it is not associated with a value
+while_true -> done
+while_cond -> 0
+while_cond UnboundLocalError: cannot access local variable 'v' where it is not associated with a value
+try_else -> handler
+try_else -> else
+try_handler_unbound -> body
+try_handler_unbound UnboundLocalError: cannot access local variable 't' where it is not associated with a value
+try_finally -> body finally
+try_finally_raise -> (2, False)
+try_finally_raise -> (1, 2)
+with_swallow -> set
+with_swallow UnboundLocalError: cannot access local variable 'm' where it is not associated with a value
+q 0
+q 1
+deleted_in_loop UnboundLocalError: cannot access local variable 'q' where it is not associated with a value
+continue_loop -> 2
+continue_loop UnboundLocalError: cannot access local variable 'r' where it is not associated with a value
+nested_return -> cd
+nested_return -> c
+nested_return -> not c

@@ -132,6 +132,7 @@ static void deleted_names(StmtNode* node, std::set<std::string>& out) {
         deleted_names(cast<For>(node)->orelse, out);
         return;
     case NodeKind::With: deleted_names(cast<With>(node)->body, out); return;
+    case NodeKind::Inline: deleted_names(cast<Inline>(node)->body, out); return;
     case NodeKind::Try: {
         Try* n = cast<Try>(node);
         deleted_names(n->body, out);
@@ -1703,8 +1704,13 @@ void Compiler::store_name(std::string const& name, int src) {
     }
 }
 
+// Compiler::FuncState::bound of the code no path reaches
+static constexpr int unreachable = -1;
+
+static std::set<int> unreachable_state() { return {unreachable}; }
+
 void Compiler::check_bound(Var const& var) {
-    if (var.kind != VarKind::Local || is_temp(var.name, temp_prefix)) {
+    if (var.kind != VarKind::Local || is_temp(var.name, temp_prefix) || fs->bound.count(unreachable)) {
         return;
     }
     // a nested function can unbind it at any call: always checked
@@ -1983,11 +1989,13 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                 if (fs->blocks[std::size_t(i)].kind == Block::Handler ||
                     fs->blocks[std::size_t(i)].kind == Block::StarHandler) {
                     emit_ABC(OpCode::RERAISE, fs->blocks[std::size_t(i)].exc_reg, 0, 0);
+                    fs->bound = unreachable_state();
                     goto done;
                 }
             }
             // outside an except block: the exception handled by a caller, if any
             emit_ABC(OpCode::RERAISE, alloc_reg(), 1, 0);
+            fs->bound = unreachable_state();
             break;
         }
 
@@ -1998,6 +2006,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         } else {
             emit_ABC(OpCode::RAISE, exc, 0, 0);
         }
+        fs->bound = unreachable_state();
         break;
     }
 
@@ -2117,8 +2126,15 @@ int Compiler::compile_test_jump(ExprNode* test, bool jump_if) {
     return jump;
 }
 
-// a local is bound after a branch only if it is bound at the end of every branch
+// a local is bound after a branch only if it is bound at the end of every branch (that
+// reaches the join)
 static std::set<int> intersect(std::set<int> const& a, std::set<int> const& b) {
+    if (a.count(unreachable)) {
+        return b;
+    }
+    if (b.count(unreachable)) {
+        return a;
+    }
     std::set<int> out;
     for (int r: a) {
         if (b.count(r)) {
@@ -2200,18 +2216,27 @@ void Compiler::compile_while(While* n) {
     compile_body(n->body);
     patch(emit_jump(), start);
 
-    std::vector<int> breaks = fs->blocks.back().breaks;
+    std::vector<int>           breaks       = fs->blocks.back().breaks;
+    std::vector<std::set<int>> break_states = fs->blocks.back().break_states;
     fs->blocks.pop_back();
 
     if (exit >= 0) {
         patch_here(exit);
     }
-    fs->bound = exit_state;
+    // `while True:` only exits by its breaks
+    fs->bound = exit >= 0 ? exit_state : unreachable_state();
     compile_body(n->orelse);
     // breaks skip the else clause
-    fs->bound = exit_state;
+    join_breaks(break_states);
     for (int jump: breaks) {
         patch_here(jump);
+    }
+}
+
+// the state after a loop: the end of its else clause or one of its breaks
+void Compiler::join_breaks(std::vector<std::set<int>> const& break_states) {
+    for (std::set<int> const& state: break_states) {
+        fs->bound = intersect(fs->bound, state);
     }
 }
 
@@ -2257,14 +2282,15 @@ void Compiler::compile_for(For* n) {
     compile_body(n->body);
     patch(emit_jump(), start);
 
-    std::vector<int> breaks = fs->blocks.back().breaks;
+    std::vector<int>           breaks       = fs->blocks.back().breaks;
+    std::vector<std::set<int>> break_states = fs->blocks.back().break_states;
     fs->blocks.pop_back();
 
     patch_here(exit);
     fs->bound = exit_state;
     compile_body(n->orelse);
     // breaks skip the else clause
-    fs->bound = exit_state;
+    join_breaks(break_states);
     for (int jump: breaks) {
         patch_here(jump);
     }
@@ -2330,9 +2356,11 @@ void Compiler::compile_jump_out(bool is_break) {
 
     if (is_break) {
         fs->blocks[std::size_t(loop)].breaks.push_back(emit_jump());
+        fs->blocks[std::size_t(loop)].break_states.push_back(fs->bound);
     } else {
         patch(emit_jump(), fs->blocks[std::size_t(loop)].continue_target);
     }
+    fs->bound = unreachable_state();
 }
 
 void Compiler::compile_return(StmtNode* n, ExprNode* value) {
@@ -2354,6 +2382,7 @@ void Compiler::compile_return(StmtNode* n, ExprNode* value) {
     if (value == nullptr) {
         unwind_blocks(0);
         emit_ABC(OpCode::RETURN, 0, 0, 0);
+        fs->bound = unreachable_state();
         return;
     }
 
@@ -2367,11 +2396,13 @@ void Compiler::compile_return(StmtNode* n, ExprNode* value) {
         reg = operand(value);
     }
     emit_ABC(OpCode::RETURN, reg, 1, 0);
+    fs->bound = unreachable_state();
 }
 
 void Compiler::compile_try(Try* n) {
-    // an exception can interrupt the body anywhere: the handlers, the finally clause
-    // and the code after the try only rely on what was bound before it
+    // an exception can interrupt the body anywhere: the handlers and the finally clause run
+    // for an exception only rely on what was bound before it; the code after the try is
+    // reached by the end of the else clause, of a handler or (normal exit) of the finally
     unbind_deleted(n->body);
     unbind_deleted(n->orelse);
     for (ExceptHandler& handler: n->handlers) {
@@ -2379,6 +2410,7 @@ void Compiler::compile_try(Try* n) {
     }
     unbind_deleted(n->finalbody);
     std::set<int> before = fs->bound;
+    std::set<int> joined;  // the state after the try
 
     int  save        = fs->freereg;
     bool has_final   = !n->finalbody.empty();
@@ -2409,6 +2441,7 @@ void Compiler::compile_try(Try* n) {
 
         emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
         compile_body(n->orelse);
+        joined = fs->bound;
 
         std::vector<int> exits;
         exits.push_back(emit_jump());
@@ -2419,6 +2452,7 @@ void Compiler::compile_try(Try* n) {
         int depth = fs->exc_depth;
         if (n->is_star) {
             exits.push_back(compile_star_handlers(n, exc));
+            joined = intersect(joined, before);  // the handlers that ran are not known
         } else {
             emit_ABC(OpCode::PUSHEXCINFO, exc, depth, 0);
             fs->exc_depth = depth + 1;
@@ -2455,6 +2489,7 @@ void Compiler::compile_try(Try* n) {
             fs->blocks.push_back(hblock);
             compile_body(handler.body);
             fs->blocks.pop_back();
+            joined = intersect(joined, fs->bound);
 
             emit_ABC(OpCode::POPEXCINFO, 0, depth, 0);
             exits.push_back(emit_jump());
@@ -2472,15 +2507,17 @@ void Compiler::compile_try(Try* n) {
     } else {
         compile_body(n->body);
         compile_body(n->orelse);
+        joined = fs->bound;
     }
 
     if (has_final) {
         fs->blocks.pop_back();
 
         // normal exit
-        fs->bound = before;
+        fs->bound = joined;
         emit_ABC(OpCode::POPEXCEPT, 0, 0, 0);
         compile_body(n->finalbody);
+        joined   = fs->bound;
         int end = emit_jump();
 
         // exceptional exit: the exception is being handled by the finally clause
@@ -2500,7 +2537,7 @@ void Compiler::compile_try(Try* n) {
         patch_here(end);
     }
 
-    fs->bound = before;
+    fs->bound = joined;
     free_to(save);
 }
 
@@ -2744,14 +2781,15 @@ void Compiler::compile_async_for(For* n) {
     compile_body(n->body);
     patch(emit_jump(), start);
 
-    std::vector<int> breaks = fs->blocks.back().breaks;
+    std::vector<int>           breaks       = fs->blocks.back().breaks;
+    std::vector<std::set<int>> break_states = fs->blocks.back().break_states;
     fs->blocks.pop_back();
 
     patch_here(setup);
     emit_ABC(OpCode::ENDASYNCFOR, exc, 0, 0);
     fs->bound = exit_state;
     compile_body(n->orelse);
-    fs->bound = exit_state;
+    join_breaks(break_states);
     for (int jump: breaks) {
         patch_here(jump);
     }
