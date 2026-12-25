@@ -3,7 +3,7 @@
 // seeds), os.urandom and sha512 (random.seed of a str / bytes, like CPython)
 //
 // A generator's state is a bytes object owned by its random.Random instance (the python side,
-// frozen_random.cpp): no global state, every VM and every Random has its own.
+// src/rvm/lib/random.py): no global state, every VM and every Random has its own.
 //
 
 #include "rvm/object.h"

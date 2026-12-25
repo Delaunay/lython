@@ -104,6 +104,17 @@ ADD_CUSTOM_COMMAND(
     DEPENDS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${AST_HEADERS}
 )
 
+# the python modules of the register VM (src/rvm/lib/*.py) embedded into the binary
+FILE(GLOB_RECURSE RVM_PYTHON_LIB CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/rvm/lib/*.py)
+
+ADD_CUSTOM_COMMAND(
+    OUTPUT frozen_modules.cpp
+    COMMAND Python::Interpreter
+    ARGS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py modules frozen_modules.cpp
+         ${CMAKE_SOURCE_DIR}/src/rvm/lib ${RVM_PYTHON_LIB}
+    DEPENDS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py ${RVM_PYTHON_LIB}
+)
+
 SET(ADD_SOURCE
     ast/nodes.cpp
 
@@ -162,47 +173,9 @@ SET(ADD_SOURCE
     rvm/json.cpp
     rvm/re.cpp
     rvm/frozen.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/frozen_modules.cpp
     rvm/loader.cpp
     rvm/loop.cpp
-    rvm/frozen_functools.cpp
-    rvm/frozen_enum.cpp
-    rvm/frozen_time.cpp
-    rvm/frozen_string.cpp
-    rvm/frozen_random.cpp
-    rvm/frozen_dataclasses.cpp
-    rvm/frozen_collections_abc.cpp
-    rvm/frozen_collections.cpp
-    rvm/frozen__collections_abc.cpp
-    rvm/frozen_keyword.cpp
-    rvm/frozen_weakref.cpp
-    rvm/frozen__weakrefset.cpp
-    rvm/frozen_bisect.cpp
-    rvm/frozen_heapq.cpp
-    rvm/frozen_copy.cpp
-    rvm/frozen_operator.cpp
-    rvm/frozen_itertools.cpp
-    rvm/frozen_json.cpp
-    rvm/frozen_typing.cpp
-    rvm/frozen_re.cpp
-    rvm/frozen_os.cpp
-    rvm/frozen_posixpath.cpp
-    rvm/frozen_genericpath.cpp
-    rvm/frozen_stat.cpp
-    rvm/frozen_io.cpp
-    rvm/frozen_codecs.cpp
-    rvm/frozen_inspect.cpp
-    rvm/frozen_shutil.cpp
-    rvm/frozen_tempfile.cpp
-    rvm/frozen_pathlib.cpp
-    rvm/frozen_ntpath.cpp
-    rvm/frozen_linecache.cpp
-    rvm/frozen_pprint.cpp
-    rvm/frozen_textwrap.cpp
-    rvm/frozen_glob.cpp
-    rvm/frozen_fnmatch.cpp
-    rvm/frozen_warnings.cpp
-    rvm/frozen_contextlib.cpp
-    rvm/frozen___future__.cpp
     rvm/os.cpp
     rvm/bytes.cpp
     rvm/portable.cpp

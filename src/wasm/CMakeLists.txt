@@ -31,7 +31,16 @@ SET(LY_WASM_WEB_OPTIONS
     -sENVIRONMENT=web,worker,node
     -sFILESYSTEM=1
 )
-ADD_EXECUTABLE(lython-web api.cpp)
+# src/wasm/js.py (the python side of the js module) embedded into the bundle
+ADD_CUSTOM_COMMAND(
+    OUTPUT js_module.cpp
+    COMMAND Python::Interpreter
+    ARGS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py symbol js_module.cpp
+         lython::wasm::js_module_source ${CMAKE_CURRENT_SOURCE_DIR}/js.py
+    DEPENDS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py ${CMAKE_CURRENT_SOURCE_DIR}/js.py
+)
+
+ADD_EXECUTABLE(lython-web api.cpp js_module.cpp)
 SET_TARGET_PROPERTIES(lython-web PROPERTIES OUTPUT_NAME lython SUFFIX ".js")
 TARGET_LINK_LIBRARIES(lython-web liblython liblogging ${LIBRARIES} embind)
 TARGET_LINK_OPTIONS(lython-web PRIVATE ${LY_WASM_WEB_OPTIONS})
@@ -39,7 +48,7 @@ TARGET_LINK_OPTIONS(lython-web PRIVATE ${LY_WASM_WEB_OPTIONS})
 # lython-jspi.js + lython-jspi.wasm: the same objects, api.cpp with LY_WASM_JSPI, linked with
 # JSPI (no instrumentation of the code, unlike Asyncify, which does not support the wasm
 # exceptions of the VM)
-ADD_EXECUTABLE(lython-web-jspi api.cpp)
+ADD_EXECUTABLE(lython-web-jspi api.cpp js_module.cpp)
 SET_TARGET_PROPERTIES(lython-web-jspi PROPERTIES OUTPUT_NAME lython-jspi SUFFIX ".js")
 TARGET_COMPILE_DEFINITIONS(lython-web-jspi PRIVATE LY_WASM_JSPI=1)
 TARGET_LINK_LIBRARIES(lython-web-jspi liblython liblogging ${LIBRARIES} embind)

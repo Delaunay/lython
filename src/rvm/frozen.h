@@ -1,8 +1,11 @@
 #pragma once
 
-// The stdlib modules written in python: their source is compiled into the binary and compiled to
-// bytecode by the VM that first imports them (VM::import), each VM has its own module objects.
+// The stdlib modules written in python: the files of src/rvm/lib, embedded into the binary at
+// build time (scripts/embed_python.py generates the table) and compiled to bytecode by the VM
+// that first imports them (VM::import), each VM has its own module objects.
+// Python code goes in src/rvm/lib as real .py files, never in C++ strings.
 
+#include <cstddef>
 #include <string>
 
 namespace lython {
@@ -17,54 +20,16 @@ struct FrozenModule {
 // the frozen module `name` (a dotted name for a submodule), null when there is none
 FrozenModule const* find_frozen(std::string const& name);
 
+// the source of the frozen module `name` (a native module built on python code: abc, asyncio)
+char const* frozen_source(std::string const& name);
+
 // a module the VM provides without a file: a frozen module or a native one (builtins.cpp
 // `__native_module_<name>`); sema binds them as modules it cannot read (ImportLib::runtime_module)
 bool provides_module(std::string const& name);
 
-// the sources (frozen_<module>.cpp)
-extern char const* const frozen_functools;
-extern char const* const frozen_enum;
-extern char const* const frozen_time;
-extern char const* const frozen_string;
-extern char const* const frozen_random;
-extern char const* const frozen_dataclasses;
-extern char const* const frozen_collections_abc;
-extern char const* const frozen_collections;
-extern char const* const frozen__collections_abc;
-extern char const* const frozen_keyword;
-extern char const* const frozen_weakref;
-extern char const* const frozen__weakrefset;
-extern char const* const frozen_bisect;
-extern char const* const frozen_heapq;
-extern char const* const frozen_copy;
-extern char const* const frozen_operator;
-extern char const* const frozen_itertools;
-extern char const* const frozen_json;
-extern char const* const frozen_json_decoder;
-extern char const* const frozen_json_encoder;
-extern char const* const frozen_json_scanner;
-extern char const* const frozen_typing;
-extern char const* const frozen_re;
-extern char const* const frozen_re_constants;
-extern char const* const frozen_os;
-extern char const* const frozen_posixpath;
-extern char const* const frozen_genericpath;
-extern char const* const frozen_stat;
-extern char const* const frozen_io;
-extern char const* const frozen_codecs;
-extern char const* const frozen_inspect;
-extern char const* const frozen_shutil;
-extern char const* const frozen_tempfile;
-extern char const* const frozen_pathlib;
-extern char const* const frozen_ntpath;
-extern char const* const frozen_linecache;
-extern char const* const frozen_pprint;
-extern char const* const frozen_textwrap;
-extern char const* const frozen_glob;
-extern char const* const frozen_fnmatch;
-extern char const* const frozen_warnings;
-extern char const* const frozen_contextlib;
-extern char const* const frozen___future__;
+// the table generated from src/rvm/lib (frozen_modules.cpp in the build directory)
+extern FrozenModule const frozen_modules[];
+extern std::size_t const  frozen_module_count;
 
 }  // namespace rvm
 }  // namespace lython
