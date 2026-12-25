@@ -242,9 +242,13 @@ functions, a compile time VM per host VM with a step budget and a size limit
       (a RecursionError at runtime can become a constant)
 * [ ] The natives are not interrupted by the step budget: a quadratic native on inputs below
       the size limit (`s.count(t)`, int <-> str of a 1 MiB int) can take long
-* [ ] The cost of the folding: each evaluation lowers and compiles its expression (~0.1 ms in a
-      Debug build); batch the evaluations of a module in one prototype, skip the expressions that
-      the fast paths (unary operators on numbers) do not cover only when they fail
+* [ ] The cost of the folding (optimized build, tests/rvm, imported modules included): median
+      6 ms per program, 90th percentile 39 ms; 2.4 s for the 166 programs (2593 folds, 1999
+      evaluations) while their total wall time does not change (89 s either way). An evaluation
+      is ~0.05 ms (ANF + compile + run), creating the comptime VM ~3 ms. The outliers are
+      deep_expressions.py (sums of thousands of terms, 260 ms) and gc_builtins.py (a pure loop
+      that runs out of its step budget, 250 ms). Batch the evaluations of a module in one
+      prototype; lower the step budget of a top level call that cannot be cached
 
 Register VM (src/rvm)
 ---------------------

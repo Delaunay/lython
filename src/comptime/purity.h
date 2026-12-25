@@ -25,14 +25,20 @@ namespace comptime {
 
 std::string to_std(StringRef const& ref);
 
+// the names are compared by their StringRef (the strings are interned)
+using NameId = std::size_t;
+inline NameId name_id(StringRef const& ref) { return ref.__id__(); }
+NameId        name_id(std::string const& name);
+std::unordered_set<NameId> name_set(std::initializer_list<const char*> names);
+
 // The bindings of a module, every scope included
 struct ModuleNames {
     // how many times a name is bound in the module, in any scope: assignments, deletions, for
     // targets, defs, classes, imports, parameters, except ... as, match captures, := ... A
     // global / nonlocal declaration counts twice (the name can be rebound from anywhere)
-    std::unordered_map<std::string, int> bindings;
+    std::unordered_map<NameId, int> bindings;
     // names whose attributes are assigned or deleted somewhere (f.__defaults__ = ...)
-    std::unordered_set<std::string> mutated;
+    std::unordered_set<NameId> mutated;
     // the module can change its globals or the builtins in a way the analysis does not see:
     // globals(), vars(), locals(), exec, eval, __builtins__, __import__, import builtins,
     // from m import *. Then no name is resolved at compile time
@@ -40,25 +46,28 @@ struct ModuleNames {
 
     void analyse(Module* mod);
 
-    int count(std::string const& name) const {
+    int count(NameId name) const {
         auto it = bindings.find(name);
         return it == bindings.end() ? 0 : it->second;
     }
     // `name` is the builtin wherever the module uses it
-    bool is_builtin(std::string const& name) const { return !dynamic && count(name) == 0; }
-    // `name` is bound once and never changed: by `stmt` only
-    bool bound_once(std::string const& name) const {
-        return !dynamic && count(name) == 1 && mutated.count(name) == 0;
-    }
+    bool is_builtin(NameId name) const { return !dynamic && count(name) == 0; }
+    // `name` is bound once and its attributes are never set
+    bool bound_once(NameId name) const { return !dynamic && count(name) == 1 && mutated.count(name) == 0; }
+
+    int  count(std::string const& name) const { return count(name_id(name)); }
+    bool is_builtin(std::string const& name) const { return is_builtin(name_id(name)); }
+    bool bound_once(std::string const& name) const { return bound_once(name_id(name)); }
 };
 
 // the builtins whose calls (and values) are pure when their arguments are builtin values
 // (len, abs, min, max, int, str, tuple, sorted, isinstance, ...)
+bool is_pure_builtin(NameId name);
 bool is_pure_builtin(std::string const& name);
 
 // the attributes the folding reads on builtin values: the methods and the data attributes of
 // the builtin types (str.upper, int.bit_length, complex.real, ...), never a `_` name
-bool is_pure_attribute(std::string const& name);
+bool is_pure_attribute(StringRef const& name);
 
 // `annotation` is typing.Final (Final, Final[T], typing.Final, typing.Final[T])
 bool is_final_annotation(ExprNode const* annotation);
@@ -73,9 +82,8 @@ bool is_final_annotation(ExprNode const* annotation);
 // global, nonlocal, import, del, yield, await.
 struct FunctionPurity {
     // why the function is not pure (empty when it is)
-    static std::string check(FunctionDef*                                   def,
-                             ModuleNames const&                             names,
-                             std::function<bool(std::string const&)> const& global_ok);
+    static std::string
+    check(FunctionDef* def, ModuleNames const& names, std::function<bool(NameId)> const& global_ok);
 };
 
 }  // namespace comptime

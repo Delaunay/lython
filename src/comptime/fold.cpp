@@ -65,11 +65,11 @@ bool has_scope_effect(ExprNode* e) {
 
 // the names an expression reads
 struct ReadNames: public Walk {
-    std::vector<std::string> names;
+    std::vector<NameId> names;
 
     void expr(ExprNode*& slot) override {
         if (Name* n = cast<Name>(slot)) {
-            names.push_back(to_std(n->id));
+            names.push_back(name_id(n->id));
             return;
         }
         children(slot);
@@ -93,11 +93,11 @@ struct Folder: public Walk {
     int64_t                   steps_left = 0;
 
     // the Final constants met so far (module level, in the order of the module)
-    std::unordered_map<std::string, ExprNode*> finals;
+    std::unordered_map<NameId, std::pair<StringRef, ExprNode*>> finals;
     // the pure user functions met so far, in the order of the module, the first `defined` ones
     // are defined in the VM
     std::vector<FunctionDef*>               functions;
-    std::unordered_map<std::string, size_t> function_index;
+    std::unordered_map<NameId, size_t>      function_index;
     size_t                                  defined = 0;
 
     std::unordered_map<ExprNode*, bool> memo;
@@ -111,8 +111,8 @@ struct Folder: public Walk {
 
     // Analysis
     // --------
-    bool final_name(std::string const& id) const { return finals.count(id) > 0; }
-    bool pure_function(std::string const& id) const { return function_index.count(id) > 0; }
+    bool final_name(NameId id) const { return finals.count(id) > 0; }
+    bool pure_function(NameId id) const { return function_index.count(id) > 0; }
 
     bool evaluable(ExprNode* e) {
         if (e == nullptr) {
@@ -156,7 +156,7 @@ struct Folder: public Walk {
         switch (e->kind) {
         case NodeKind::Constant: return true;
         case NodeKind::Name: {
-            std::string id = to_std(cast<Name>(e)->id);
+            NameId id = name_id(cast<Name>(e)->id);
             return final_name(id) || (names.is_builtin(id) && is_pure_builtin(id)) ||
                    (options.user_functions && pure_function(id));
         }
@@ -191,7 +191,7 @@ struct Folder: public Walk {
         }
         case NodeKind::Attribute: {
             Attribute* n = cast<Attribute>(e);
-            return is_pure_attribute(to_std(n->attr)) && evaluable(n->value);
+            return is_pure_attribute(n->attr) && evaluable(n->value);
         }
         case NodeKind::Call: {
             Call* n = cast<Call>(e);
@@ -208,6 +208,32 @@ struct Folder: public Walk {
         case NodeKind::JoinedStr: return fstring(cast<JoinedStr>(e));
         default: return false;
         }
+    }
+
+    // Skip the roots whose value is known not to convert back to a constant
+    // (a range, a list, an exception, a bound method...): evaluating them is wasted
+    // work, their parts are still folded
+    static bool worth_evaluating(ExprNode* e) {
+        if (e->kind == NodeKind::Attribute) {
+            static std::unordered_set<NameId> const numeric =
+                name_set({"real", "imag", "numerator", "denominator"});
+            return numeric.count(name_id(cast<Attribute>(e)->attr)) > 0;
+        }
+        if (e->kind == NodeKind::Call) {
+            ExprNode* func = cast<Call>(e)->func;
+            if (func != nullptr && func->kind == NodeKind::Name) {
+                static std::unordered_set<NameId> const mutable_results = name_set({
+                    "range", "object", "list", "dict", "set", "iter", "map", "filter", "zip",
+                    "enumerate", "reversed", "slice", "type", "sorted", "BaseException",
+                    "Exception", "ArithmeticError", "AssertionError", "AttributeError",
+                    "IndexError", "KeyError", "LookupError", "NameError", "NotImplementedError",
+                    "OverflowError", "RuntimeError", "StopIteration", "TypeError", "ValueError",
+                    "ZeroDivisionError",
+                });
+                return mutable_results.count(name_id(cast<Name>(func)->id)) == 0;
+            }
+        }
+        return true;
     }
 
     // The VM
@@ -238,15 +264,15 @@ struct Folder: public Walk {
         cmod = vm->new_module("__comptime__");
         pin_module.reset(new rvm::Pin(*vm, {rvm::TValue::object(cmod)}));
         for (auto const& final: finals) {
-            define_final(final.first, final.second);
+            define_final(final.second.first, final.second.second);
         }
         return true;
     }
 
-    void define_final(std::string const& name, ExprNode* value) {
+    void define_final(StringRef const& name, ExprNode* value) {
         rvm::TValue v;
         if (to_value(*vm, value, v)) {
-            cmod->globals->table.set(vm->str(name), v);
+            cmod->globals->table.set(vm->str(to_std(name)), v);
         }
     }
 
@@ -328,7 +354,7 @@ struct Folder: public Walk {
                 functions.resize(defined);
                 function_index.clear();
                 for (std::size_t i = 0; i < functions.size(); i++) {
-                    function_index[to_std(functions[i]->name)] = i;
+                    function_index[name_id(functions[i]->name)] = i;
                 }
                 memo.clear();
                 return false;
@@ -387,7 +413,7 @@ struct Folder: public Walk {
         }
         ReadNames read;
         read.expr(e);
-        for (std::string const& id: read.names) {
+        for (NameId id: read.names) {
             if (pure_function(id) && !define_functions()) {
                 return nullptr;
             }
@@ -424,9 +450,9 @@ struct Folder: public Walk {
         case NodeKind::Constant: return;
         case NodeKind::Name: {
             // a Final name is its constant, the other names are not values to fold
-            auto it = finals.find(to_std(cast<Name>(e)->id));
+            auto it = finals.find(name_id(cast<Name>(e)->id));
             if (it != finals.end()) {
-                replace(slot, copy_constant(it->second, mod));
+                replace(slot, copy_constant(it->second.second, mod));
             }
             return;
         }
@@ -443,7 +469,7 @@ struct Folder: public Walk {
         case NodeKind::GeneratorExp:
         case NodeKind::XML: break;
         default:
-            if (!is_constant(e) && evaluable(e)) {
+            if (!is_constant(e) && worth_evaluating(e) && evaluable(e)) {
                 if (ExprNode* folded = evaluate(e)) {
                     replace(slot, folded);
                     return;
@@ -530,13 +556,13 @@ struct Folder: public Walk {
                 !is_final_annotation(n->annotation)) {
                 return;
             }
-            std::string id    = to_std(target->id);
-            ExprNode*   value = n->value.value();
+            NameId    id    = name_id(target->id);
+            ExprNode* value = n->value.value();
             if (names.bound_once(id) && is_identity_free(value)) {
-                finals[id] = value;
+                finals[id] = {target->id, value};
                 stats.finals += 1;
                 if (vm != nullptr) {
-                    define_final(id, value);
+                    define_final(target->id, value);
                 }
             }
             return;
@@ -545,8 +571,8 @@ struct Folder: public Walk {
             if (!options.user_functions) {
                 return;
             }
-            std::string id     = to_std(def->name);
-            std::string reason = FunctionPurity::check(def, names, [&](std::string const& name) {
+            NameId      id     = name_id(def->name);
+            std::string reason = FunctionPurity::check(def, names, [&](NameId name) {
                 return name == id || final_name(name) || pure_function(name);
             });
             if (reason.empty()) {

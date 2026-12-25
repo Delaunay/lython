@@ -309,7 +309,7 @@ TEST_CASE("COMPTIME_function_purity") {
         }
         REQUIRE(def != nullptr);
         std::string reason =
-            comptime::FunctionPurity::check(def, names, [&](std::string const& name) { return name == "f"; });
+            comptime::FunctionPurity::check(def, names, [&](comptime::NameId name) { return name == comptime::name_id("f"); });
         INFO(reason);
         REQUIRE(reason.empty() == c.pure);
     }

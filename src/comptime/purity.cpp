@@ -13,13 +13,23 @@ std::string to_std(StringRef const& ref) {
     return std::string(view.data(), view.size());
 }
 
+NameId name_id(std::string const& name) { return StringRef(String(name.data(), name.size())).__id__(); }
+
+std::unordered_set<NameId> name_set(std::initializer_list<const char*> names) {
+    std::unordered_set<NameId> ids;
+    for (const char* name: names) {
+        ids.insert(name_id(std::string(name)));
+    }
+    return ids;
+}
+
 namespace {
 
 // the names that let a module change its namespace or the builtins
-bool is_dynamic_name(std::string const& name) {
-    static const std::set<std::string> names = {
+bool is_dynamic_name(NameId name) {
+    static const std::unordered_set<NameId> names = name_set({
         "globals", "vars", "locals", "exec", "eval", "__builtins__", "__import__", "__dict__",
-    };
+    });
     return names.count(name) > 0;
 }
 
@@ -28,17 +38,17 @@ struct Bindings: public Walk {
 
     Bindings(ModuleNames& n): names(n) {}
 
-    void bind(StringRef const& name, bool declared) override { names.bindings[to_std(name)] += declared ? 2 : 1; }
+    void bind(StringRef const& name, bool declared) override { names.bindings[name_id(name)] += declared ? 2 : 1; }
 
     void target(ExprNode*& slot) override {
         ExprNode* e = slot;
         if (Name* n = cast<Name>(e)) {
-            names.bindings[to_std(n->id)] += 1;
+            names.bindings[name_id(n->id)] += 1;
             return;
         }
         if (Attribute* attr = cast<Attribute>(e)) {
             if (Name* owner = cast<Name>(attr->value)) {
-                names.mutated.insert(to_std(owner->id));
+                names.mutated.insert(name_id(owner->id));
             }
         }
         target_loads(e);
@@ -50,7 +60,7 @@ struct Bindings: public Walk {
             return;
         }
         if (Name* n = cast<Name>(e)) {
-            if (is_dynamic_name(to_std(n->id))) {
+            if (is_dynamic_name(name_id(n->id))) {
                 names.dynamic = true;
             }
             return;
@@ -82,13 +92,13 @@ struct Bindings: public Walk {
 
 // The names a function binds (its locals: no global / nonlocal is allowed in a pure function)
 struct Locals: public Walk {
-    std::unordered_set<std::string> names;
+    std::unordered_set<NameId> names;
 
-    void bind(StringRef const& name, bool) override { names.insert(to_std(name)); }
+    void bind(StringRef const& name, bool) override { names.insert(name_id(name)); }
 
     void target(ExprNode*& slot) override {
         if (Name* n = cast<Name>(slot)) {
-            names.insert(to_std(n->id));
+            names.insert(name_id(n->id));
             return;
         }
         target_loads(slot);
@@ -102,14 +112,12 @@ struct Locals: public Walk {
 };
 
 struct PureBody: public Walk {
-    ModuleNames const&                             names;
-    std::function<bool(std::string const&)> const& global_ok;
-    std::unordered_set<std::string> const&         locals;
-    std::string                                    reason;
+    ModuleNames const&                 names;
+    std::function<bool(NameId)> const& global_ok;
+    std::unordered_set<NameId> const&  locals;
+    std::string                        reason;
 
-    PureBody(ModuleNames const&                             n,
-             std::function<bool(std::string const&)> const& ok,
-             std::unordered_set<std::string> const&         l):
+    PureBody(ModuleNames const& n, std::function<bool(NameId)> const& ok, std::unordered_set<NameId> const& l):
         names(n),
         global_ok(ok), locals(l) {}
 
@@ -121,7 +129,7 @@ struct PureBody: public Walk {
 
     bool local_name(ExprNode* e) {
         Name* n = cast<Name>(e);
-        return n != nullptr && locals.count(to_std(n->id)) > 0;
+        return n != nullptr && locals.count(name_id(n->id)) > 0;
     }
 
     void bind(StringRef const& name, bool) override { fail("binds " + to_std(name)); }
@@ -159,7 +167,7 @@ struct PureBody: public Walk {
         switch (e->kind) {
         case NodeKind::Constant: return;
         case NodeKind::Name: {
-            std::string id = to_std(cast<Name>(e)->id);
+            NameId id = name_id(cast<Name>(e)->id);
             if (locals.count(id)) {
                 return;
             } else if (names.is_builtin(id) && is_pure_builtin(id)) {
@@ -167,12 +175,12 @@ struct PureBody: public Walk {
             } else if (global_ok(id)) {
                 return;
             }
-            fail("reads " + id);
+            fail("reads " + to_std(cast<Name>(e)->id));
             return;
         }
         case NodeKind::Attribute: {
             Attribute* attr = cast<Attribute>(e);
-            if (!is_pure_attribute(to_std(attr->attr))) {
+            if (!is_pure_attribute(attr->attr)) {
                 fail("reads the attribute " + to_std(attr->attr));
             }
             children(e);
@@ -245,8 +253,10 @@ void ModuleNames::analyse(Module* mod) {
     walk.body(mod->body);
 }
 
-bool is_pure_builtin(std::string const& name) {
-    static const std::set<std::string> pure = {
+bool is_pure_builtin(std::string const& name) { return is_pure_builtin(name_id(name)); }
+
+bool is_pure_builtin(NameId name) {
+    static const std::unordered_set<NameId> pure = name_set({
         // functions
         "abs", "all", "any", "ascii", "bin", "callable", "chr", "divmod", "enumerate", "filter", "format",
         "hex", "isinstance", "issubclass", "iter", "len", "map", "max", "min", "next", "oct", "ord", "pow",
@@ -260,11 +270,14 @@ bool is_pure_builtin(std::string const& name) {
         "ZeroDivisionError",
         // values
         "Ellipsis", "NotImplemented",
-    };
+    });
     return pure.count(name) > 0;
 }
 
-bool is_pure_attribute(std::string const& name) { return !name.empty() && name[0] != '_'; }
+bool is_pure_attribute(StringRef const& name) {
+    StringView view = name;
+    return !view.empty() && view[0] != '_';
+}
 
 bool is_final_annotation(ExprNode const* annotation) {
     if (Subscript const* sub = cast<Subscript>(annotation)) {
@@ -280,9 +293,8 @@ bool is_final_annotation(ExprNode const* annotation) {
     return false;
 }
 
-std::string FunctionPurity::check(FunctionDef*                                   def,
-                                  ModuleNames const&                             names,
-                                  std::function<bool(std::string const&)> const& global_ok) {
+std::string
+FunctionPurity::check(FunctionDef* def, ModuleNames const& names, std::function<bool(NameId)> const& global_ok) {
     if (def->async) {
         return "async";
     }
@@ -292,7 +304,7 @@ std::string FunctionPurity::check(FunctionDef*                                  
     if (!def->type_params.empty()) {
         return "generic";
     }
-    if (!names.bound_once(to_std(def->name))) {
+    if (!names.bound_once(name_id(def->name))) {
         return "rebound";
     }
     for (ExprNode* value: def->args.defaults) {
