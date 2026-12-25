@@ -38,6 +38,11 @@ struct Error {
     bool        recursion = false;
 };
 
+// true when the C stack of the current thread is about to run out: the parser recurses once per
+// nested container, a document nested deeper than the stack allows is a recursion error (a
+// debug or sanitizer build has large frames, a fixed depth limit is not enough)
+bool stack_exhausted();
+
 // what parse() throws
 struct ParseError: public std::runtime_error {
     ParseError(Error err);

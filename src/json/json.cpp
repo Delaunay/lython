@@ -8,8 +8,53 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__EMSCRIPTEN__)
+#    include <emscripten/stack.h>
+#elif defined(__linux__)
+#    include <pthread.h>
+#endif
+
 namespace lython {
 namespace json {
+
+// what is kept for the frames of the parser and of the error handling
+static constexpr std::size_t stack_margin = 256 * 1024;
+
+bool stack_exhausted() {
+    // the lowest usable address of the thread's stack (it grows down), 0 when unknown
+    static thread_local std::uintptr_t low = []() -> std::uintptr_t {
+#if defined(__EMSCRIPTEN__)
+        return reinterpret_cast<std::uintptr_t>(emscripten_stack_get_end());
+#elif defined(__linux__)
+        std::uintptr_t result = 0;
+        pthread_attr_t attr;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            void*       addr = nullptr;
+            std::size_t size = 0;
+            if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
+                result = reinterpret_cast<std::uintptr_t>(addr);
+            }
+            pthread_attr_destroy(&attr);
+        }
+        return result;
+#else
+        return 0;
+#endif
+    }();
+    if (low == 0) {
+        return false;
+    }
+    // the frame address is on the real stack (under ASan the locals may live on a fake stack)
+#if defined(__EMSCRIPTEN__)
+    std::uintptr_t here = static_cast<std::uintptr_t>(emscripten_stack_get_current());
+#elif defined(__GNUC__) || defined(__clang__)
+    std::uintptr_t here = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+#else
+    char           marker = 0;
+    std::uintptr_t here   = reinterpret_cast<std::uintptr_t>(&marker);
+#endif
+    return here < low + stack_margin;
+}
 
 namespace {
 

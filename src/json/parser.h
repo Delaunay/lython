@@ -175,7 +175,7 @@ class Parser {
     }
 
     bool too_deep(Error& err, std::size_t pos, bool object) {
-        if (depth < max_depth) {
+        if (depth < max_depth && !stack_exhausted()) {
             return false;
         }
         err.message   = object ? "maximum recursion depth exceeded while decoding a JSON object from a unicode string"
