@@ -884,7 +884,25 @@ struct VM {
     Frame*                   traceback_frame = nullptr;  // the frame of the first entry of `traceback`
     TValue                   last_exception = TValue::undef();
     std::vector<Proto*>      protos;  // compiled prototypes (rooted)
-    std::unordered_map<std::string_view, String*> strings;
+    // the interned strings by their text, weak: the collector removes the strings it frees
+    struct StringTable {
+        String* find(std::string_view text, std::size_t hash) const;
+        void    insert(String* str, std::size_t hash);
+        void    erase(String* str);  // when it is the interned string of its text
+
+    private:
+        struct Slot {
+            std::size_t hash = 0;
+            String*     str  = nullptr;  // null: empty, removed(): an erased string
+        };
+        static String* removed() { return reinterpret_cast<String*>(uintptr_t(1)); }
+        void           resize(std::size_t size);
+
+        std::vector<Slot> slots;
+        std::size_t       live = 0;
+        std::size_t       used = 0;  // live + removed
+    };
+    StringTable strings;
 
     GCObject*   gc_objects   = nullptr;
     std::size_t gc_count     = 0;

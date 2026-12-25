@@ -154,10 +154,75 @@ void VM::budget_exhausted() {
     raise(b.RuntimeError, "the compile time evaluation exceeded its step budget");
 }
 
+String* VM::StringTable::find(std::string_view text, std::size_t hash) const {
+    if (slots.empty()) {
+        return nullptr;
+    }
+    std::size_t mask = slots.size() - 1;
+    for (std::size_t i = hash & mask;; i = (i + 1) & mask) {
+        String* str = slots[i].str;
+        if (str == nullptr) {
+            return nullptr;
+        }
+        if (str != removed() && slots[i].hash == hash && std::string_view(str->data) == text) {
+            return str;
+        }
+    }
+}
+
+void VM::StringTable::resize(std::size_t size) {
+    std::vector<Slot> old = std::move(slots);
+    slots.assign(size, Slot());
+    std::size_t mask = size - 1;
+    for (Slot const& slot: old) {
+        if (slot.str != nullptr && slot.str != removed()) {
+            std::size_t i = slot.hash & mask;
+            while (slots[i].str != nullptr) {
+                i = (i + 1) & mask;
+            }
+            slots[i] = slot;
+        }
+    }
+    used = live;
+}
+
+void VM::StringTable::insert(String* str, std::size_t hash) {
+    if ((used + 1) * 4 > slots.size() * 3) {
+        std::size_t size = 64;
+        while (size < (live + 1) * 2) {
+            size <<= 1;
+        }
+        resize(size);
+    }
+    std::size_t mask = slots.size() - 1;
+    std::size_t i    = hash & mask;
+    // the text is absent: the first removed slot can be reused
+    while (slots[i].str != nullptr && slots[i].str != removed()) {
+        i = (i + 1) & mask;
+    }
+    used += slots[i].str == nullptr ? 1 : 0;
+    slots[i] = Slot{hash, str};
+    live += 1;
+}
+
+void VM::StringTable::erase(String* str) {
+    if (slots.empty()) {
+        return;
+    }
+    std::size_t mask = slots.size() - 1;
+    for (std::size_t i = std::hash<std::string_view>()(str->data) & mask; slots[i].str != nullptr; i = (i + 1) & mask) {
+        if (slots[i].str == str) {
+            slots[i].str = removed();
+            live -= 1;
+            return;
+        }
+    }
+}
+
 String* VM::intern(std::string_view text) {
-    auto it = strings.find(text);
-    if (it != strings.end()) {
-        return it->second;
+    std::size_t text_hash = std::hash<std::string_view>()(text);
+    if (String* found = strings.find(text, text_hash)) {
+        return found;
     }
     check_size(text.size());
 
@@ -179,7 +244,7 @@ String* VM::intern(std::string_view text) {
     s->ascii  = ascii;
     s->hash   = str_hash(s->data, ascii);
 
-    strings.emplace(std::string_view(s->data), s);
+    strings.insert(s, text_hash);
     return s;
 }
 
@@ -4312,11 +4377,21 @@ void VM::collect() {
     // next safe point) and survive this collection with everything they reference. The objects
     // no other one of them references first (python's reference counting finalizes an object
     // before the objects it owns), then by age (the cycles: like python's collector)
+    // the unreachable objects the sweep must look at first (generators, memory views, classes),
+    // found by the same walk of the objects
+    std::vector<GCObject*> unreachable_special;
     {
         std::vector<GCObject*> found;
         for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
-            if (!obj->marked && !obj->finalized && needs_finalizer(obj)) {
+            if (obj->marked) {
+                continue;
+            }
+            if (!obj->finalized && needs_finalizer(obj)) {
                 found.push_back(obj);
+            }
+            ObjType kind = obj->kind;
+            if (kind == ObjType::Generator || kind == ObjType::MemoryView || kind == ObjType::Class) {
+                unreachable_special.push_back(obj);
             }
         }
         if (!found.empty()) {
@@ -4370,7 +4445,8 @@ void VM::collect() {
         }
     }
 
-    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+    // (the finalizers made some of them reachable again)
+    for (GCObject* obj: unreachable_special) {
         if (obj->marked) {
             continue;
         }
@@ -4414,16 +4490,7 @@ void VM::collect() {
         }
     }
 
-    // Weak string table
-    for (auto it = strings.begin(); it != strings.end();) {
-        if (!it->second->marked) {
-            it = strings.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
-    // Sweep
+    // Sweep (the string table is weak: the freed strings leave it)
     std::size_t alive  = 0;
     GCObject**  cursor = &gc_objects;
     while (*cursor != nullptr) {
@@ -4434,6 +4501,9 @@ void VM::collect() {
             alive += 1;
         } else {
             *cursor = obj->gcnext;
+            if (obj->kind == ObjType::String && obj->subclass == nullptr) {
+                strings.erase(static_cast<String*>(obj));
+            }
             delete obj;
             stats.freed += 1;
         }
