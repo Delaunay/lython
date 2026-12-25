@@ -44,20 +44,34 @@ class Optional {
         return *this;
     }
 
+    // assigning an empty optional empties this one
     Optional& operator=(Optional const& opt) {
+        if (this == &opt) {
+            return *this;
+        }
         if (opt._has_data) {
             set_data(opt.holder.data.value);
+        } else {
+            reset();
         }
         return *this;
     }
 
+    // two empty optionals are equal, an empty optional differs from any value
     bool operator==(Optional const& opt) const {
-        if (opt.has_value() == has_value()) {
-            if (opt.has_value()) {
-                return opt.value() == value();
-            }
+        if (opt.has_value() != has_value()) {
+            return false;
         }
-        return false;
+        return !has_value() || opt.value() == value();
+    }
+
+    bool operator!=(Optional const& opt) const { return !(*this == opt); }
+
+    void reset() {
+        if (_has_data) {
+            holder.data.value.~T();
+            _has_data = false;
+        }
     }
 
     ~Optional() {

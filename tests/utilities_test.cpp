@@ -1,5 +1,7 @@
 #include <catch2/catch_all.hpp>
 
+#include "utilities/names.h"
+#include "utilities/optional.h"
 #include "utilities/recursion.h"
 #include "utilities/strings.h"
 
@@ -30,6 +32,56 @@ TEST_CASE("strings") {
         REQUIRE(split('.', "..") == Array<String>{"", "", ""});
         REQUIRE(split('.', "") == Array<String>{""});
     }
+}
+
+TEST_CASE("optional") {
+    SECTION("equality") {
+        // two empty optionals are equal (`import a` has no asname on both sides)
+        REQUIRE(Optional<int>() == Optional<int>());
+        REQUIRE_FALSE(Optional<int>() != Optional<int>());
+        REQUIRE(Optional<int>(1) == Optional<int>(1));
+        REQUIRE(Optional<int>(1) != Optional<int>(2));
+        REQUIRE(Optional<int>(1) != Optional<int>());
+        REQUIRE(Optional<int>() != Optional<int>(1));
+        REQUIRE(none<String>() == none<String>());
+        REQUIRE(some<String>("a") == some<String>("a"));
+    }
+
+    SECTION("pointers: nullptr is empty") {
+        int x = 0;
+        REQUIRE(Optional<int*>(nullptr) == Optional<int*>());
+        REQUIRE(Optional<int*>(&x) == Optional<int*>(&x));
+        REQUIRE_FALSE(Optional<int*>(nullptr).has_value());
+    }
+
+    SECTION("assigning an empty optional empties") {
+        Optional<String> a = String("value");
+        Optional<String> b;
+        a = b;
+        REQUIRE_FALSE(a.has_value());
+        REQUIRE(a == b);
+
+        Optional<String> c(String("other"));
+        a = c;
+        REQUIRE(a.has_value());
+        REQUIRE(a.value() == "other");
+        a = a;
+        REQUIRE(a.value() == "other");
+    }
+}
+
+TEST_CASE("string_ref") {
+    // copies are the id, the text is read without the lock
+    StringRef a("string_ref_test");
+    StringRef b = a;
+    StringRef c;
+    c = b;
+    REQUIRE(a == c);
+    REQUIRE(str(c) == "string_ref_test");
+    REQUIRE(StringView(c) == "string_ref_test");
+    REQUIRE(StringRef("string_ref_test") == a);
+    REQUIRE(StringRef("string_ref_other") != a);
+    REQUIRE(str(StringRef()) == "");
 }
 
 // The stack left is measured on the real stack: under ASan (detect_stack_use_after_return) the
