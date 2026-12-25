@@ -646,6 +646,16 @@ TEST_CASE("SEMA_Soundness") {
          "    __init__ = init\n"
          "print(P(1), DC(1).a)\n",
          {}},
+        // a walrus in a comprehension binds the name in the enclosing scope (PEP 572)
+        {"comprehension_walrus",
+         "xs = [1, 2, 3]\n"
+         "ys = [y := x * 2 for x in xs]\n"
+         "print(ys, y + 1)\n"
+         "def g():\n"
+         "    pairs = [[(last := a * b) for b in xs] for a in xs if (w := a) > 1]\n"
+         "    return last, w, pairs\n"
+         "print({k: (v := k * 3) for k in xs}, v, sum(s := x for x in xs), s)\n",
+         {}},
         // __getattribute__ gives any attribute
         {"getattribute_class",
          "class S:\n"

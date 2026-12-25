@@ -55,4 +55,3 @@ type_params
 typing_module
 unbound
 union_type
-walrus_comprehension

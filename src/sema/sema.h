@@ -413,6 +413,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `global` declarations of its functions): a function body can use them before they are
     // bound, they are bound when the function runs
     Array<StringRef> module_names;
+    // the targets of the walrus of the comprehensions being analysed, and their types: bound in
+    // the enclosing scope when the outermost comprehension closes
+    Array<std::pair<ExprNode*, TypeExpr*>> comprehension_walrus;
+    void bind_comprehension_walrus(std::size_t mark);
     // attributes python lets any code create: the names stored or deleted on any object of the
     // module (`obj.x = 1`, `setattr(obj, "x", 1)`), reading them is not checked;
     // dynamic_attributes: the module writes attributes sema cannot name (`setattr(o, name, v)`,

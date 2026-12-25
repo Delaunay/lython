@@ -630,7 +630,23 @@ TypeExpr* SemanticAnalyser::namedexpr(NamedExpr* n, int depth) {
     check_namedexpr(n);
     auto* value_t = exec(n->value, depth);
     add_name(n->target, n->value, value_t);
+    // in a comprehension the name is bound in the enclosing scope (PEP 572): it outlives the
+    // scope of the comprehension (bound again when the comprehension closes)
+    if (block_kind() == CodeBlock::Comprehension || block_kind() == CodeBlock::GeneratorExp) {
+        comprehension_walrus.push_back({n->target, value_t});
+    }
     return value_t;
+}
+
+void SemanticAnalyser::bind_comprehension_walrus(std::size_t mark) {
+    // still in a comprehension: the enclosing one binds them when it closes
+    if (block_kind() == CodeBlock::Comprehension || block_kind() == CodeBlock::GeneratorExp) {
+        return;
+    }
+    for (std::size_t i = mark; i < comprehension_walrus.size(); i++) {
+        add_name(comprehension_walrus[i].first, nullptr, comprehension_walrus[i].second);
+    }
+    comprehension_walrus.resize(mark);
 }
 
 TypeExpr* SemanticAnalyser::resolve_variable(ExprNode* node) {
@@ -1164,50 +1180,74 @@ void SemanticAnalyser::close_comprehension(ExprNode* n) {
 }
 
 TypeExpr* SemanticAnalyser::listcomp(ListComp* n, int depth) {
-    Scope scope(bindings);
-    exec_generators(n->generators, depth, n);
+    std::size_t walrus = comprehension_walrus.size();
+    TypeExpr*   result = nullptr;
+    {
+        Scope scope(bindings);
+        exec_generators(n->generators, depth, n);
 
-    auto* val_type = exec(n->elt, depth);
+        auto* val_type = exec(n->elt, depth);
 
-    auto* type  = n->new_object<ArrayType>();
-    type->value = val_type;
-    close_comprehension(n);
-    return type;
+        auto* type  = n->new_object<ArrayType>();
+        type->value = val_type;
+        close_comprehension(n);
+        result = type;
+    }
+    bind_comprehension_walrus(walrus);
+    return result;
 }
 TypeExpr* SemanticAnalyser::generateexpr(GeneratorExp* n, int depth) {
-    Scope scope(bindings);
-    exec_generators(n->generators, depth, n);
+    std::size_t walrus = comprehension_walrus.size();
+    TypeExpr*   result = nullptr;
+    {
+        Scope scope(bindings);
+        exec_generators(n->generators, depth, n);
 
-    auto* val_type = exec(n->elt, depth);
-    auto* type     = n->new_object<ArrayType>();
-    type->value    = val_type;
-    close_comprehension(n);
-    return type;
+        auto* val_type = exec(n->elt, depth);
+        auto* type     = n->new_object<ArrayType>();
+        type->value    = val_type;
+        close_comprehension(n);
+        result = type;
+    }
+    bind_comprehension_walrus(walrus);
+    return result;
 }
 TypeExpr* SemanticAnalyser::setcomp(SetComp* n, int depth) {
-    Scope scope(bindings);
-    exec_generators(n->generators, depth, n);
+    std::size_t walrus = comprehension_walrus.size();
+    TypeExpr*   result = nullptr;
+    {
+        Scope scope(bindings);
+        exec_generators(n->generators, depth, n);
 
-    auto* val_type = exec(n->elt, depth);
+        auto* val_type = exec(n->elt, depth);
 
-    auto* type  = n->new_object<SetType>();
-    type->value = val_type;
-    close_comprehension(n);
-    return type;
+        auto* type  = n->new_object<SetType>();
+        type->value = val_type;
+        close_comprehension(n);
+        result = type;
+    }
+    bind_comprehension_walrus(walrus);
+    return result;
 }
 
 TypeExpr* SemanticAnalyser::dictcomp(DictComp* n, int depth) {
-    Scope scope(bindings);
-    exec_generators(n->generators, depth, n);
+    std::size_t walrus = comprehension_walrus.size();
+    TypeExpr*   result = nullptr;
+    {
+        Scope scope(bindings);
+        exec_generators(n->generators, depth, n);
 
-    auto* key_type = exec(n->key, depth);
-    auto* val_type = exec(n->value, depth);
+        auto* key_type = exec(n->key, depth);
+        auto* val_type = exec(n->value, depth);
 
-    auto* type  = n->new_object<DictType>();
-    type->key   = key_type;
-    type->value = val_type;
-    close_comprehension(n);
-    return type;
+        auto* type  = n->new_object<DictType>();
+        type->key   = key_type;
+        type->value = val_type;
+        close_comprehension(n);
+        result = type;
+    }
+    bind_comprehension_walrus(walrus);
+    return result;
 }
 TypeExpr* SemanticAnalyser::await(Await* n, int depth) {
     switch (block_kind()) {
@@ -3200,6 +3240,27 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     if (n->type && !eager) {
         kwinfo(semalog, "Send cached type {}", str(n->type));
         return n->type;
+    }
+
+    // a lowered comprehension assigning `y := ...` (`nonlocal y` binding the enclosing scope):
+    // y is a local of the enclosing function
+    if (block_kind() == CodeBlock::Function) {
+        for (StmtNode* inner: n->body) {
+            Nonlocal* decl = cast<Nonlocal>(inner);
+            if (decl == nullptr || !decl->binds_enclosing) {
+                continue;
+            }
+            int start = function_scopes.empty() ? 0 : function_scopes[function_scopes.size() - 1];
+            for (Identifier const& name: decl->names) {
+                bool local = false;
+                for (int i = int(bindings.bindings.size()) - 1; i >= start && !local; i--) {
+                    local = bindings.bindings[i].name == name;
+                }
+                if (!local) {
+                    bindings.add(name, nullptr, nullptr);
+                }
+            }
+        }
     }
 
     // Methods are inserted with their class namespace (Point.__init__),
