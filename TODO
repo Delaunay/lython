@@ -5,8 +5,6 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] A chain of thousands of comparisons (`a < b < ...`) is parsed in quadratic time (30000
-      terms: 4s, 100000: 45s)
 * [ ] `1 is not not 2` is accepted (python: invalid syntax)
 * [ ] `with a as f(): pass`, `x = yield = 1` and an await / yield in a type alias are rejected
       with "SyntaxError: Parsing error messages (1)" instead of python's message (cannot assign

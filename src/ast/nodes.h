@@ -580,17 +580,12 @@ struct Compare: public ExprNode {
     Array<StmtNode*> resolved_operator;
     Array<Function>  native_operator;
 
+    // the operand parsed after an operator is a new node (or the comparison itself when the
+    // chain continued): no search of the comparators, a chain of n terms is linear
     bool safe_comparator_add(ExprNode* comp) {
         if (comp == this) {
             return false;
         }
-
-        for (auto& expr: comparators) {
-            if (comp == expr) {
-                return false;
-            }
-        }
-
         comparators.push_back(comp);
         return true;
     }
