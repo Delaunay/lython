@@ -41,6 +41,7 @@ Execution execute(std::string const& code, std::string const& filename = "<strin
 
     Execution exec;
     exec.result = vm.run_source(code, filename);
+    vm.shutdown();  // atexit, the finalizers left
     exec.output = out.str();
     return exec;
 }

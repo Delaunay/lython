@@ -50,6 +50,12 @@ int main(int argc, const char* argv[]) {
     if (!result.ok) {
         std::cerr << result.error;
         std::cerr.flush();
+    }
+    // atexit and the finalizers of the objects left, after the traceback (like python)
+    vm.shutdown();
+    std::cout.flush();
+    std::cerr.flush();
+    if (!result.ok) {
         return result.exited ? result.exit_code : 1;
     }
     return 0;

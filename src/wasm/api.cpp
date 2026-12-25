@@ -384,6 +384,8 @@ class Session {
         running = this;
         try {
             result = vm.run_source(code, file);
+            // atexit, the finalizers of the objects left (their output is part of the run)
+            vm.shutdown();
         } catch (...) {
             running = nullptr;
             throw;

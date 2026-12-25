@@ -100,6 +100,12 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     if (!result.ok) {
         std::cerr << result.error;
         std::cerr.flush();
+    }
+    // atexit and the finalizers of the objects left, after the traceback (like python)
+    vm.shutdown();
+    std::cout.flush();
+    std::cerr.flush();
+    if (!result.ok) {
         // SystemExit: its code is the exit status
         return result.exited ? result.exit_code : 1;
     }

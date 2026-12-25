@@ -326,6 +326,13 @@ struct Proto: public GCObject {
     // are not marked by the collector, see VM::mark_frame): the frame of a call, a suspended
     // generator, or a safe point is at the instruction pc - 1
     std::vector<uint16_t> live;
+    // the registers of the temporaries of the lowering, [temp_base, temp_base + temp_count): named
+    // registers reused by the temporaries of the statements, live only between their assignment
+    // and their last use. temp_live: the temporaries live at each instruction (a bitset of
+    // ceil(temp_count / 64) words per instruction, see compute_temp_liveness in compiler.cpp)
+    int                   temp_base  = 0;
+    int                   temp_count = 0;
+    std::vector<uint64_t> temp_live;
     std::vector<TValue>   k;
     std::vector<Proto*>   protos;
     std::vector<UpvalDesc> upvals;

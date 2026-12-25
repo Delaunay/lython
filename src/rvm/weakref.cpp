@@ -338,7 +338,10 @@ bool VM::weakrefable(TValue v) {
 
 TValue VM::new_weakref(Class* cls, TValue target, TValue callback) {
     if (!weakrefable(target)) {
-        raise(b.TypeError, "cannot create weak reference to '" + type_name(target) + "' object");
+        // python names its builtin types with their module (weakref.ReferenceType)
+        std::string name = target.is<WeakRef>() && target.o->subclass == nullptr ? "weakref.ReferenceType"
+                                                                                 : type_name(target);
+        raise(b.TypeError, "cannot create weak reference to '" + name + "' object");
     }
     std::vector<WeakRef*>& refs = weakrefs[target.o];
     // python shares the plain reference without callback
@@ -745,6 +748,26 @@ TValue gc_set_debug(VM& vm, TValue, CallArgs const& args) {
     return TValue::none();
 }
 
+TValue gc_debug_roots(VM& vm, TValue, CallArgs const& args) {
+    GCObject* target = args[0].o;
+    auto check = [&](TValue v, std::string what) {
+        if (v.is_obj() && v.o == target) {
+            std::fprintf(stderr, "ROOT %s\n", what.c_str());
+        }
+    };
+    for (std::size_t i = 0; i < vm.pins.size(); i++) check(vm.pins[i], "pin " + std::to_string(i));
+    for (auto* pv: vm.pinned_vectors) for (auto& v: *pv) check(v, "pinned vector");
+    for (std::size_t f = 0; f < vm.frames.size(); f++) {
+        Frame* fr = vm.frames[f];
+        std::size_t live = fr->pc > 0 && std::size_t(fr->pc) <= fr->proto->live.size() ? fr->proto->live[fr->pc - 1] : 9999;
+        for (std::size_t r = 0; r < fr->regs.size(); r++) check(fr->regs[r], "frame " + std::to_string(f) + " " + fr->proto->name + " reg " + std::to_string(r) + " live " + std::to_string(live) + " pc " + std::to_string(fr->pc));
+    }
+    check(vm.last_exception, "last_exception");
+    check(vm.traceback, "traceback");
+    for (auto* o: vm.permanent) check(TValue::object(o), "permanent");
+    return TValue::none();
+}
+
 TValue gc_noop(VM& vm, TValue, CallArgs const& args) { return TValue::none(); }
 TValue gc_zero(VM& vm, TValue, CallArgs const& args) { return TValue::integer(0); }
 
@@ -769,6 +792,7 @@ TValue module_gc(VM& vm, TValue, CallArgs const&) {
     def("get_debug", gc_get_debug);
     def("set_debug", gc_set_debug);
     def("freeze", gc_noop);
+    def("_debug_roots", gc_debug_roots);
     def("unfreeze", gc_noop);
     def("get_freeze_count", gc_zero);
     g->table.set(vm.str("garbage"), obj(vm.new_list()));

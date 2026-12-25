@@ -1,0 +1,73 @@
+True True True
+True 1
+True True
+None True
+True True None
+2 2
+True
+[True] None None 0
+[]
+[0, 1, 2]
+True True False True True
+1 True
+True False True
+TypeError: weak object has gone away
+True NotImplemented
+True True
+True
+int TypeError: cannot create weak reference to 'int' object
+float TypeError: cannot create weak reference to 'float' object
+str TypeError: cannot create weak reference to 'str' object
+tuple TypeError: cannot create weak reference to 'tuple' object
+list TypeError: cannot create weak reference to 'list' object
+dict TypeError: cannot create weak reference to 'dict' object
+NoneType TypeError: cannot create weak reference to 'NoneType' object
+object TypeError: cannot create weak reference to 'object' object
+bytes TypeError: cannot create weak reference to 'bytes' object
+bytearray TypeError: cannot create weak reference to 'bytearray' object
+Exception TypeError: cannot create weak reference to 'Exception' object
+range TypeError: cannot create weak reference to 'range' object
+C ok
+function ok
+generator ok
+set ok
+frozenset ok
+type ok
+builtin_function_or_method ok
+method ok
+module ok
+Slots TypeError: cannot create weak reference to 'Slots' object
+SlotsWeak ok
+L ok
+D ok
+I TypeError: cannot create weak reference to 'I' object
+T TypeError: cannot create weak reference to 'T' object
+S ok
+E ok
+ReferenceType TypeError: cannot create weak reference to 'weakref.ReferenceType' object
+TypeError: __weakref__ slot disallowed: we already got one
+Keyed True the key True True
+['the key'] None
+p method of p True
+q C(q) True
+3 3 [1, 2, 3] True [3, 1, 2] [3, 1, 2, 4]
+True None
+ReferenceError: weakly-referenced object no longer exists
+['ProxyType']
+2 ['x', 'y'] True True
+1 ['y'] None False
+KeyError: 'x'
+[('y', C(y))] True 0
+2 1 True
+1 [2] ['k2']
+3 True
+2 ['m1', 'm3']
+1 [C(m3)]
+method of wm True True
+None
+True True True
+['finalized'] False None
+True False
+None None ((1, 2), {'x': 3})
+end
+finalize at exit

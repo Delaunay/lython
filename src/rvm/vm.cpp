@@ -3475,14 +3475,32 @@ void VM::mark_table(HashTable& table, std::vector<GCObject*>& gray) {
 void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
     mark_object(frame->closure, gray);
     mark_object(frame->proto, gray);
-    // the live registers at the instruction of the frame (a call, a yield, a safe point: pc - 1),
-    // the stale temporaries above them are not marked (Proto::live)
+    // the live registers at the instruction of the frame (a call, a yield, a safe point: pc - 1):
+    // the scratch registers below Proto::live, the temporaries of Proto::temp_live, the named
+    // variables. The dead ones are cleared (their objects may be freed)
+    Proto*      proto = frame->proto;
     std::size_t nregs = frame->regs.size();
-    if (frame->pc > 0 && frame->proto != nullptr && std::size_t(frame->pc) <= frame->proto->live.size()) {
-        nregs = std::min<std::size_t>(nregs, frame->proto->live[std::size_t(frame->pc) - 1]);
+    std::size_t limit = nregs;
+    std::size_t at    = std::size_t(frame->pc) - 1;
+    bool        known = frame->pc > 0 && proto != nullptr && at < proto->live.size();
+    if (known) {
+        limit = std::min<std::size_t>(nregs, proto->live[at]);
     }
+    std::size_t     tbase = known ? std::size_t(proto->temp_base) : 0;
+    std::size_t     tend  = known && !proto->temp_live.empty() ? tbase + std::size_t(proto->temp_count) : 0;
+    std::size_t     words = known ? std::size_t(proto->temp_count + 63) / 64 : 0;
+    uint64_t const* tlive = tend > 0 ? &proto->temp_live[at * words] : nullptr;
     for (std::size_t r = 0; r < nregs; r++) {
-        mark_value(frame->regs[r], gray);
+        bool live = r < limit;
+        if (live && r >= tbase && r < tend) {
+            std::size_t t = r - tbase;
+            live          = (tlive[t / 64] >> (t % 64)) & 1;
+        }
+        if (live) {
+            mark_value(frame->regs[r], gray);
+        } else {
+            frame->regs[r] = TValue::undef();
+        }
     }
     mark_object(frame->ns, gray);
     mark_object(frame->locals, gray);

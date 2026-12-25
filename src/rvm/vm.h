@@ -419,7 +419,8 @@ struct VM {
     // the builtin types whose values can carry a user subclass (class S(str))
     bool is_subclassable(Class* c) const {
         return c == b.list || c == b.dict || c == b.set || c == b.tuple || c == b.integer || c == b.str ||
-               c == b.bytes || c == b.floating || c == b.complex || c == b.frozenset || c == b.bytearray;
+               c == b.bytes || c == b.floating || c == b.complex || c == b.frozenset || c == b.bytearray ||
+               c == b.weakref;
     }
     // an exception instance has its args, like BaseException.__new__
     TValue   new_instance(Class* cls, CallArgs const& args);

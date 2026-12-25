@@ -1061,11 +1061,289 @@ std::string Compiler::qualify(std::string const& name) const {
     return parent->qualname + ".<locals>." + name;
 }
 
+// The temporaries live at each instruction (Proto::temp_live): a backward data flow over the
+// instructions, with the registers each one reads and writes. It errs on the side of liveness:
+// an unknown instruction reads every temporary, the temporaries live at the entry of an
+// exception handler are live everywhere (an instruction may raise before it writes its result),
+// the instructions but jumps, returns and raises fall through
+static void compute_temp_liveness(Proto* proto) {
+    int const   base  = proto->temp_base;
+    int const   count = proto->temp_count;
+    std::size_t n     = proto->code.size();
+    proto->temp_live.clear();
+    if (count == 0 || n == 0) {
+        return;
+    }
+    std::size_t const     words = std::size_t(count + 63) / 64;
+    std::vector<uint64_t> use(n * words, 0);
+    std::vector<uint64_t> def(n * words, 0);
+    std::vector<int>      succ1(n, -1);
+    std::vector<int>      succ2(n, -1);
+    std::vector<int>      handlers;
+
+    for (std::size_t pc = 0; pc < n; pc++) {
+        Instruction i  = proto->code[pc];
+        OpCode      op = get_op(i);
+        int         a  = get_A(i);
+        int         b  = get_B(i);
+        int         c  = get_C(i);
+        uint64_t*   u  = &use[pc * words];
+        uint64_t*   d  = &def[pc * words];
+        auto        in = [&](int r) { return r >= base && r < base + count; };
+        auto        rd = [&](int r) {
+            if (in(r)) {
+                u[std::size_t(r - base) / 64] |= uint64_t(1) << ((r - base) % 64);
+            }
+        };
+        auto rd_range = [&](int first, int n_) {
+            for (int r = first; r < first + n_; r++) {
+                rd(r);
+            }
+        };
+        auto wr = [&](int r) {
+            if (in(r)) {
+                d[std::size_t(r - base) / 64] |= uint64_t(1) << ((r - base) % 64);
+            }
+        };
+        auto all = [&]() {
+            for (std::size_t w = 0; w < words; w++) {
+                u[w] = ~uint64_t(0);
+            }
+        };
+
+        int next = int(pc) + 1 < int(n) ? int(pc) + 1 : -1;
+        succ1[pc] = next;
+        switch (op) {
+        case OpCode::MOVE: rd(b); wr(a); break;
+        case OpCode::LOADK:
+        case OpCode::LOADUNDEF:
+        case OpCode::GETUPVAL:
+        case OpCode::GETGLOBAL:
+        case OpCode::GETNAME:
+        case OpCode::CLOSURE:
+        case OpCode::LOADLOCALS:
+        case OpCode::IMPORT: wr(a); break;
+        case OpCode::LOADBOOL:
+            wr(a);
+            if (c != 0) {
+                succ1[pc] = int(pc) + 2 < int(n) ? int(pc) + 2 : -1;
+            }
+            break;
+        case OpCode::LOADNONE:
+            for (int r = a; r <= a + b; r++) {
+                wr(r);
+            }
+            break;
+        case OpCode::CHECKBOUND:
+        case OpCode::CLOSE:
+        case OpCode::SETUPVAL:
+        case OpCode::SETGLOBAL:
+        case OpCode::SETNAME:
+        case OpCode::CLASSCELL:
+        case OpCode::IMPORTSTAR:
+        case OpCode::PUSHEXCINFO:
+        case OpCode::ENDASYNCFOR: rd(a); break;
+        case OpCode::TEST:
+            rd(a);
+            succ2[pc] = int(pc) + 2 < int(n) ? int(pc) + 2 : -1;
+            break;
+        case OpCode::DELGLOBAL:
+        case OpCode::DELNAME:
+        case OpCode::POPEXCINFO:
+        case OpCode::POPEXCEPT:
+        case OpCode::NOP: break;
+        case OpCode::EXTRAARG:
+            // the operands of the CALLKW before it (a call suspended after reading it)
+            if (pc > 0) {
+                for (std::size_t w = 0; w < words; w++) {
+                    u[w] = use[(pc - 1) * words + w];
+                }
+            }
+            break;
+        case OpCode::GETATTR:
+        case OpCode::UNM:
+        case OpCode::UPLUS:
+        case OpCode::NOT:
+        case OpCode::INVERT:
+        case OpCode::LISTCONVERT:
+        case OpCode::GETITER:
+        case OpCode::GETAWAITABLE:
+        case OpCode::GETAITER:
+        case OpCode::GETANEXT:
+        case OpCode::CONVERT:
+        case OpCode::IMPORTFROM:
+        case OpCode::SUPER: rd(b); wr(a); break;
+        case OpCode::GETATTRR:
+        case OpCode::GETITEM:
+        case OpCode::ADD:
+        case OpCode::SUB:
+        case OpCode::MUL:
+        case OpCode::DIV:
+        case OpCode::IDIV:
+        case OpCode::MOD:
+        case OpCode::POW:
+        case OpCode::MATMUL:
+        case OpCode::SHL:
+        case OpCode::SHR:
+        case OpCode::BAND:
+        case OpCode::BOR:
+        case OpCode::BXOR:
+        case OpCode::EQ:
+        case OpCode::NE:
+        case OpCode::LT:
+        case OpCode::LE:
+        case OpCode::GT:
+        case OpCode::GE:
+        case OpCode::IS:
+        case OpCode::ISNOT:
+        case OpCode::IN:
+        case OpCode::NOTIN:
+        case OpCode::EXCMATCH: rd(b); rd(c); wr(a); break;
+        case OpCode::FORMAT:
+            rd(b);
+            if (c != NO_REG) {
+                rd(c);
+            }
+            wr(a);
+            break;
+        case OpCode::SETATTR: rd(a); rd(c); break;
+        case OpCode::SETATTRR:
+        case OpCode::SETITEM: rd(a); rd(b); rd(c); break;
+        case OpCode::DELATTR:
+        case OpCode::DELITEM:
+        case OpCode::LISTAPPEND:
+        case OpCode::LISTEXTEND:
+        case OpCode::ANNOTATIONS: rd(a); rd(b); break;
+        case OpCode::DICTUPDATE:
+            rd(a);
+            rd(b);
+            if (c == 2) {
+                rd(a - 2);
+            }
+            break;
+        case OpCode::DEFAULTS:
+            rd(a);
+            rd(b);
+            if (c != 0) {
+                rd(b + 1);
+            }
+            break;
+        case OpCode::AUG: rd(a); rd(b); wr(a); break;
+        case OpCode::JMP: succ1[pc] = int(pc) + 1 + get_sBx(i); break;
+        case OpCode::CALL: rd_range(a, b + 1); wr(a); break;
+        case OpCode::CALLKW: rd_range(a, b + c + 1); wr(a); break;
+        case OpCode::CALLEX:
+            rd(a);
+            rd(a + 1);
+            if (b != 0) {
+                rd(a + 2);
+            }
+            wr(a);
+            break;
+        case OpCode::RETURN:
+            if (b != 0) {
+                rd(a);
+            }
+            succ1[pc] = -1;
+            break;
+        case OpCode::NEWLIST:
+        case OpCode::NEWTUPLE:
+        case OpCode::NEWSET:
+        case OpCode::BUILDSTRING: rd_range(b, c); wr(a); break;
+        case OpCode::NEWDICT: rd_range(b, 2 * c); wr(a); break;
+        case OpCode::FORITER:
+            rd(a);
+            wr(b);
+            succ2[pc] = int(pc) + 2 < int(n) ? int(pc) + 2 : -1;
+            break;
+        case OpCode::SEND:
+            rd(b);
+            rd(c);
+            wr(a);
+            succ2[pc] = int(pc) + 2 < int(n) ? int(pc) + 2 : -1;
+            break;
+        case OpCode::YIELD: rd(b); wr(a); break;
+        case OpCode::ASYNCWITH: rd(b); wr(a); wr(a + 1); break;
+        case OpCode::SETUPEXCEPT: {
+            int handler = int(pc) + 1 + get_sBx(i);
+            handlers.push_back(handler);
+            succ2[pc] = handler;
+            break;
+        }
+        case OpCode::RAISE:
+            rd(a);
+            if (b != 0) {
+                rd(c);
+            }
+            succ1[pc] = -1;
+            break;
+        case OpCode::RERAISE:
+            rd(a);
+            succ1[pc] = -1;
+            break;
+        case OpCode::EGMATCH: rd(b); rd(c); wr(a); break;
+        case OpCode::EGRERAISE: rd(b); rd_range(c, 3); wr(a); break;
+        case OpCode::PREPCLASS: rd_range(a, 3); break;
+        case OpCode::BUILDCLASS:
+            rd_range(a, 5);
+            rd(c);
+            wr(a);
+            break;
+        default: all(); break;
+        }
+        if (succ1[pc] >= int(n)) {
+            succ1[pc] = -1;
+        }
+        if (succ2[pc] >= int(n)) {
+            succ2[pc] = -1;
+        }
+    }
+
+    std::vector<uint64_t> live(n * words, 0);
+    std::vector<uint64_t> always(words, 0);  // live at the entry of a handler
+    for (bool outer = true; outer;) {
+        outer = false;
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::size_t pc = n; pc-- > 0;) {
+                for (std::size_t w = 0; w < words; w++) {
+                    uint64_t out = always[w];
+                    if (succ1[pc] >= 0) {
+                        out |= live[std::size_t(succ1[pc]) * words + w];
+                    }
+                    if (succ2[pc] >= 0) {
+                        out |= live[std::size_t(succ2[pc]) * words + w];
+                    }
+                    uint64_t value = use[pc * words + w] | (out & ~def[pc * words + w]) | always[w];
+                    if (value != live[pc * words + w]) {
+                        live[pc * words + w] = value;
+                        changed              = true;
+                    }
+                }
+            }
+        }
+        for (int handler: handlers) {
+            if (handler < 0 || handler >= int(n)) {
+                continue;
+            }
+            for (std::size_t w = 0; w < words; w++) {
+                uint64_t value = always[w] | live[std::size_t(handler) * words + w];
+                if (value != always[w]) {
+                    always[w] = value;
+                    outer     = true;
+                }
+            }
+        }
+    }
+    proto->temp_live = std::move(live);
+}
+
 void Compiler::close_function(FuncState& state) {
     Proto* proto = state.proto;
     proto->lines.resize(proto->code.size(), -1);
     proto->positions.resize(proto->code.size(), Position::no_position);
     proto->live.resize(proto->code.size(), uint16_t(std::min(proto->maxstack, 65535)));
+    compute_temp_liveness(proto);
     if (proto->maxstack > MAX_REGISTERS) {
         fail("function '" + proto->name + "' needs too many registers (" + std::to_string(proto->maxstack) + ")");
     }
@@ -1144,6 +1422,8 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
         }
         fs->locals[item.first] = item.second;
     }
+    proto->temp_base  = next;
+    proto->temp_count = used;
     next += used;
 
     if (int(proto->regnames.size()) < next) {
