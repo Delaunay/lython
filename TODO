@@ -272,7 +272,7 @@ Register VM (src/rvm)
       `asyncio` / `_loop` (see asyncio below) and `abc` (python code like _py_abc, without the deprecated
       abstractclassmethod / abstractstaticmethod / abstractproperty), `_weakref` (weakref.ref,
       getweakrefcount, getweakrefs: rvm/weakref.cpp), `gc` and `atexit` (see Garbage collection).
-      The frozen modules are python code compiled on first import (src/rvm/lib/*.py, embedded at build time):
+      The frozen modules are python code compiled on first import (lib/*.py, embedded at build time):
       - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,
         partial is a python class
       - `itertools`: its iterators are python generators (slower than python's, type(chain())

@@ -104,14 +104,14 @@ ADD_CUSTOM_COMMAND(
     DEPENDS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${AST_HEADERS}
 )
 
-# the python modules of the register VM (src/rvm/lib/*.py) embedded into the binary
-FILE(GLOB_RECURSE RVM_PYTHON_LIB CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/rvm/lib/*.py)
+# the python modules of the register VM (lib/*.py) embedded into the binary
+FILE(GLOB_RECURSE RVM_PYTHON_LIB CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/lib/*.py)
 
 ADD_CUSTOM_COMMAND(
     OUTPUT frozen_modules.cpp
     COMMAND Python::Interpreter
     ARGS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py modules frozen_modules.cpp
-         ${CMAKE_SOURCE_DIR}/src/rvm/lib ${RVM_PYTHON_LIB}
+         ${CMAKE_SOURCE_DIR}/lib ${RVM_PYTHON_LIB}
     DEPENDS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py ${RVM_PYTHON_LIB}
 )
 

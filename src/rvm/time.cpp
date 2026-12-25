@@ -1,6 +1,6 @@
 //
 // _time: the clocks, sleep and the calendar conversions of the C library, the native part of
-// the time module (src/rvm/lib/time.py)
+// the time module (lib/time.py)
 //
 
 #include "rvm/loop.h"

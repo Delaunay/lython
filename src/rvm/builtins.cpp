@@ -7840,7 +7840,7 @@ static TValue typevar_repr(VM& vm, TValue bound, CallArgs const& args) {
 // attributes are the ones of the origin (VM::try_getattr). int | None is a types.UnionType
 // (__args__, __parameters__).
 //
-// The rest is python code, the frozen typing module (src/rvm/lib/typing.py, CPython's typing.py),
+// The rest is python code, the frozen typing module (lib/typing.py, CPython's typing.py),
 // which the natives call like CPython's typevarobject.c does (typing_call): C[int] of a generic
 // class (Generic.__class_getitem__: typing._generic_class_getitem, a typing._GenericAlias), the
 // type parameters of a generic class (Generic.__init_subclass__), T | None (typing._make_union:

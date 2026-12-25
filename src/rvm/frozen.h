@@ -1,9 +1,9 @@
 #pragma once
 
-// The stdlib modules written in python: the files of src/rvm/lib, embedded into the binary at
+// The stdlib modules written in python: the files of lib, embedded into the binary at
 // build time (scripts/embed_python.py generates the table) and compiled to bytecode by the VM
 // that first imports them (VM::import), each VM has its own module objects.
-// Python code goes in src/rvm/lib as real .py files, never in C++ strings.
+// Python code goes in lib as real .py files, never in C++ strings.
 
 #include <cstddef>
 #include <string>
@@ -27,7 +27,7 @@ char const* frozen_source(std::string const& name);
 // `__native_module_<name>`); sema binds them as modules it cannot read (ImportLib::runtime_module)
 bool provides_module(std::string const& name);
 
-// the table generated from src/rvm/lib (frozen_modules.cpp in the build directory)
+// the table generated from lib (frozen_modules.cpp in the build directory)
 extern FrozenModule const frozen_modules[];
 extern std::size_t const  frozen_module_count;
 

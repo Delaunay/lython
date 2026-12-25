@@ -1,5 +1,5 @@
 //
-// _json: the native part of the json module (src/rvm/lib/json), python's _json on the scanner
+// _json: the native part of the json module (lib/json), python's _json on the scanner
 // and the writer of src/json
 //
 //   encode_basestring(s), encode_basestring_ascii(s)

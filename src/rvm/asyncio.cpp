@@ -1,5 +1,5 @@
 //
-// asyncio: the python code of the module (src/rvm/lib/asyncio.py), compiled when it is first
+// asyncio: the python code of the module (lib/asyncio.py), compiled when it is first
 // imported (like abc)
 //
 // The coroutines are driven by tasks (Task._step sends to the coroutine, a Future it awaits

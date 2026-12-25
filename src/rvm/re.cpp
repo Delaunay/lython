@@ -1,5 +1,5 @@
 //
-// _regex: the native part of the re module (src/rvm/lib/re), the engine of src/regex
+// _regex: the native part of the re module (lib/re), the engine of src/regex
 //
 //   compile(pattern, flags, error) -> (code, flags, groups, ((name, index), ...))
 //   match(code, string, pos, endpos, mode, must_advance) -> None | (spans, lastindex, pos, endpos)

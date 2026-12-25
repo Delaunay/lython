@@ -1,5 +1,5 @@
 //
-// _os: the native part of the os module (src/rvm/lib/os.py), python's posix module on the
+// _os: the native part of the os module (lib/os.py), python's posix module on the
 // standalone functions of src/files (files.h)
 //
 // The capabilities of the VM (capabilities.h) gate the access to the host:
