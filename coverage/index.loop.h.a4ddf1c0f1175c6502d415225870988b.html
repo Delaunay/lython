@@ -74,7 +74,7 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L142">lython::rvm::LoopBackend::drain(std::vector&lt;long, std::allocator&lt;long&gt; &gt;&amp;) (src/rvm/loop.h:142)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="77212">called 77212 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="67984">called 67984 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">50.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">78.0%</div>
@@ -88,28 +88,28 @@
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L99">lython::rvm::LoopBackend::~LoopBackend() (src/rvm/loop.h:99)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="160">called 160 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="177">called 177 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L161">lython::rvm::LoopHost::busy() (src/rvm/loop.h:161)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="70513">called 70513 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="61169">called 61169 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L153">lython::rvm::LoopHost::~LoopHost() (src/rvm/loop.h:153)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="1">called 1 time</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="6">called 6 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L81">lython::rvm::LoopInbox::post(long) (src/rvm/loop.h:81)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="2088">called 2088 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="2085">called 2085 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">85.0%</div>
@@ -509,14 +509,14 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">//  host       the portable timers, the waits are done by the host of the process (LoopHost):</span></td>
+        <td class="src"><span class="c1">//  host       the portable timers, the waits are done by the host of the VM (LoopHost,</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L54" href="#L54">54</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">//             listed when one is set. The JSPI bundle of WebAssembly (lython-jspi.js,</span></td>
+        <td class="src"><span class="c1">//             VM::loop_host): listed for a VM that has one. The JSPI bundle of WebAssembly (lython-jspi.js,</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L55" href="#L55">55</a></td>
@@ -704,7 +704,7 @@
         <td class="text-right src linenos"><a class="normal" id="L81" href="#L81">81</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2088</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2085</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">post</span><span class="p">(</span><span class="kt">int64_t</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
@@ -713,12 +713,12 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 2088 times.</div>
+              <div class="color-taken-branch">&check; Branch 1 taken 2085 times.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">2088</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">2085</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">std</span><span class="o">::</span><span class="n">lock_guard</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">mutex</span><span class="o">&gt;</span><span class="w"> </span><span class="n">lock</span><span class="p">(</span><span class="n">mutex</span><span class="p">);</span></td>
       </tr>
       <tr>
@@ -728,11 +728,11 @@
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="color-taken-branch">&check; Branch 1 taken 2 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 2086 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 2083 times.</div>
             </div>
           </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2088</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2085</td>
         <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">wake</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
@@ -755,12 +755,12 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 2086 times.</div>
+              <div class="color-taken-branch">&check; Branch 1 taken 2083 times.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">2086</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">2083</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">posted</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="n">id</span><span class="p">);</span></td>
       </tr>
       <tr>
@@ -769,26 +769,26 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 2086 times.</div>
+              <div class="color-taken-branch">&check; Branch 1 taken 2083 times.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">2086</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">2083</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">wake</span><span class="p">();</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L88" href="#L88">88</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2086</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2083</td>
         <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="nb">true</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L89" href="#L89">89</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2088</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">2085</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="p">}</span></td>
       </tr>
       <tr>
@@ -858,7 +858,7 @@
         <td class="text-right src linenos"><a class="normal" id="L99" href="#L99">99</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">160</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">177</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="o">~</span><span class="n">LoopBackend</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">default</span><span class="p">;</span></td>
       </tr>
       <tr>
@@ -1159,7 +1159,7 @@
         <td class="text-right src linenos"><a class="normal" id="L142" href="#L142">142</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">77212</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">67984</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="kt">void</span><span class="w"> </span><span class="nf">drain</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="kt">int64_t</span><span class="o">&gt;&amp;</span><span class="w"> </span><span class="n">out</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
@@ -1168,12 +1168,12 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 77212 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 67984 times.</div>
               <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">77212</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">67984</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">std</span><span class="o">::</span><span class="n">lock_guard</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">mutex</span><span class="o">&gt;</span><span class="w"> </span><span class="n">lock</span><span class="p">(</span><span class="n">inbox_</span><span class="o">-&gt;</span><span class="n">mutex</span><span class="p">);</span></td>
       </tr>
       <tr>
@@ -1182,26 +1182,26 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 7 taken 77212 times.</div>
+              <div class="color-taken-branch">&check; Branch 7 taken 67984 times.</div>
               <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">77212</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">67984</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">out</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="n">out</span><span class="p">.</span><span class="n">end</span><span class="p">(),</span><span class="w"> </span><span class="n">inbox_</span><span class="o">-&gt;</span><span class="n">posted</span><span class="p">.</span><span class="n">begin</span><span class="p">(),</span><span class="w"> </span><span class="n">inbox_</span><span class="o">-&gt;</span><span class="n">posted</span><span class="p">.</span><span class="n">end</span><span class="p">());</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L145" href="#L145">145</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">77212</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">67984</td>
         <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">inbox_</span><span class="o">-&gt;</span><span class="n">posted</span><span class="p">.</span><span class="n">clear</span><span class="p">();</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L146" href="#L146">146</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">77212</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">67984</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="p">}</span></td>
       </tr>
       <tr>
@@ -1250,7 +1250,7 @@
         <td class="text-right src linenos"><a class="normal" id="L153" href="#L153">153</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">1</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">6</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="o">~</span><span class="n">LoopHost</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">default</span><span class="p">;</span></td>
       </tr>
       <tr>
@@ -1306,7 +1306,7 @@
         <td class="text-right src linenos"><a class="normal" id="L161" href="#L161">161</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">70513</td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">61169</td>
         <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="n">busy</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span><span class="w"> </span><span class="p">}</span></td>
       </tr>
       <tr>
@@ -1349,70 +1349,70 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// set by the embedder before the VMs run (null: none, the backend "host" is not available); one</span></td>
+        <td class="src"><span class="c1">// The host of a VM (VM::loop_host), set by the embedder before the VM runs (null: none, the</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L168" href="#L168">168</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// per process, used from the thread of the VMs (meant for a build without threads)</span></td>
+        <td class="src"><span class="c1">// backend "host" is not available): each VM has its own (the state of loop_yield is the VM's),</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L169" href="#L169">169</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="kt">void</span><span class="w">      </span><span class="nf">set_loop_host</span><span class="p">(</span><span class="n">LoopHost</span><span class="o">*</span><span class="w"> </span><span class="n">host</span><span class="p">);</span></td>
+        <td class="src"><span class="c1">// a host given to several VMs is waited on from the threads that run them. The VMs of</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L170" href="#L170">170</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">LoopHost</span><span class="o">*</span><span class="w"> </span><span class="nf">loop_host</span><span class="p">();</span></td>
+        <td class="src"><span class="c1">// threads.Thread have none (a thread cannot suspend the host of the VM that started it): their</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L171" href="#L171">171</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// backend "host" is the default one</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L172" href="#L172">172</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the waits of time.sleep: the host's when there is one, else the thread sleeps</span></td>
+        <td class="src"><span class="k">struct</span><span class="w"> </span><span class="nc">VMLoopHost</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L173" href="#L173">173</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="kt">void</span><span class="w"> </span><span class="nf">loop_sleep</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">,</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">seconds</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="n">LoopHost</span><span class="o">*</span><span class="w"> </span><span class="n">host</span><span class="w">       </span><span class="o">=</span><span class="w"> </span><span class="nb">nullptr</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L174" href="#L174">174</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="w">    </span><span class="kt">double</span><span class="w">    </span><span class="n">last_yield</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span><span class="w">  </span><span class="c1">// the clock of the last wait (seconds, &lt; 0: none yet)</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L175" href="#L175">175</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// lets the host run when the VM did not yield for LoopHost::slice seconds (no-op without host)</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">unsigned</span><span class="w">  </span><span class="n">calls</span><span class="w">      </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">   </span><span class="c1">// the calls of loop_yield (the clock is read every 16)</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L176" href="#L176">176</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="kt">void</span><span class="w"> </span><span class="nf">loop_yield</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">);</span></td>
+        <td class="src"><span class="p">};</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L177" href="#L177">177</a></td>
@@ -1426,63 +1426,63 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the loop of `vm`, made with its backend (VM::loop_backend) when it has none (ImportError when</span></td>
+        <td class="src"><span class="c1">// the waits of time.sleep: the host's when there is one, else the thread sleeps</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L179" href="#L179">179</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the backend is unknown)</span></td>
+        <td class="src"><span class="kt">void</span><span class="w"> </span><span class="nf">loop_sleep</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">,</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">seconds</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L180" href="#L180">180</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">LoopBackend</span><span class="o">&amp;</span><span class="w"> </span><span class="nf">loop_of</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">);</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L181" href="#L181">181</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// lets the host run when the VM did not yield for LoopHost::slice seconds (no-op without host)</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L182" href="#L182">182</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// false in a build without threads (WebAssembly without pthreads)</span></td>
+        <td class="src"><span class="kt">void</span><span class="w"> </span><span class="nf">loop_yield</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L183" href="#L183">183</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="kt">bool</span><span class="w"> </span><span class="nf">loop_has_threads</span><span class="p">();</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L184" href="#L184">184</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// the loop of `vm`, made with its backend (VM::loop_backend) when it has none (ImportError when</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L185" href="#L185">185</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the backends lython was built with ("libuv" first when it is available)</span></td>
+        <td class="src"><span class="c1">// the backend is unknown)</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L186" href="#L186">186</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="w"> </span><span class="n">loop_backends</span><span class="p">();</span></td>
+        <td class="src"><span class="n">LoopBackend</span><span class="o">&amp;</span><span class="w"> </span><span class="nf">loop_of</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L187" href="#L187">187</a></td>
@@ -1496,80 +1496,129 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the backend `name` ("": the default one), null when it is unknown or not built; `vm` is the VM</span></td>
+        <td class="src"><span class="c1">// false in a build without threads (WebAssembly without pthreads)</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L189" href="#L189">189</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the loop is for (the "host" backend needs it)</span></td>
+        <td class="src"><span class="kt">bool</span><span class="w"> </span><span class="nf">loop_has_threads</span><span class="p">();</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L190" href="#L190">190</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_loop_backend</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">VM</span><span class="o">*</span><span class="w"> </span><span class="n">vm</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">nullptr</span><span class="p">);</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L191" href="#L191">191</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// the backends lython was built with ("libuv" first when it is available), and "host" when</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L192" href="#L192">192</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// the backends (uvloop.cpp, loop.cpp); make_libuv_loop is null without libuv</span></td>
+        <td class="src"><span class="c1">// `vm` has a host</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L193" href="#L193">193</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_libuv_loop</span><span class="p">();</span></td>
+        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="w"> </span><span class="n">loop_backends</span><span class="p">(</span><span class="n">VM</span><span class="w"> </span><span class="k">const</span><span class="o">*</span><span class="w"> </span><span class="n">vm</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">nullptr</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L194" href="#L194">194</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_portable_loop</span><span class="p">();</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L195" href="#L195">195</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_host_loop</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">);</span></td>
+        <td class="src"><span class="c1">// the backend `name` ("": the default one), null when it is unknown or not built; `vm` is the VM</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L196" href="#L196">196</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// the loop is for (the "host" backend needs it)</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L197" href="#L197">197</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace rvm</span></td>
+        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_loop_backend</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">VM</span><span class="o">*</span><span class="w"> </span><span class="n">vm</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">nullptr</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L198" href="#L198">198</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L199" href="#L199">199</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="c1">// the backends (uvloop.cpp, loop.cpp); make_libuv_loop is null without libuv</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L200" href="#L200">200</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_libuv_loop</span><span class="p">();</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L201" href="#L201">201</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_portable_loop</span><span class="p">();</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L202" href="#L202">202</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="n">std</span><span class="o">::</span><span class="n">unique_ptr</span><span class="o">&lt;</span><span class="n">LoopBackend</span><span class="o">&gt;</span><span class="w"> </span><span class="n">make_host_loop</span><span class="p">(</span><span class="n">VM</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vm</span><span class="p">);</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L203" href="#L203">203</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L204" href="#L204">204</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace rvm</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L205" href="#L205">205</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L206" href="#L206">206</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
@@ -1582,7 +1631,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-25 12:55:19+00:00
+          at 2026-12-25 14:01:27+00:00
         </footer>
       </div>
     </div>
