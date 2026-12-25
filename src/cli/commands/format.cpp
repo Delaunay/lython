@@ -7,7 +7,9 @@
 #include "utilities/recursion.h"
 
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <system_error>
 
 namespace fs = std::filesystem;
 
@@ -22,7 +24,7 @@ argparse::ArgumentParser* FormatCmd::parser() {
     p->add_argument("--inplace")
         .default_value(false)
         .implicit_value(true)
-        .help("Reformat files inplace");
+        .help("Write the reformatted code back to the files (only the ones without errors)");
 
     // the AST reformat is the default, --tokens selects the token based one
     p->add_argument("--ast")   //
@@ -64,7 +66,7 @@ void find_regular_files(std::string const&              path,
                         std::vector<std::string> const& extensions,
                         Array<fs::path>&                out);
 bool has_extension(fs::path const& file, std::vector<std::string> const& extensions);
-int  ast_reformat_file(fs::path const& file, bool _ = false);
+int  ast_reformat_file(fs::path const& file, bool dump = false, bool inplace = false);
 int  tok_reformat_file(fs::path const& file, bool _ = false);
 
 int FormatCmd::main(argparse::ArgumentParser const& args) {
@@ -95,6 +97,12 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
         std::cout << "--dump and --no-dump cannot be used together" << std::endl;
         return -1;
     }
+    bool inplace = args.get<bool>("--inplace");
+    if (inplace && (!ast || args.get<bool>("--fuzz"))) {
+        std::cout << "--inplace reformats files with the AST (not with --tokens or --fuzz)"
+                  << std::endl;
+        return -1;
+    }
     if (args.get<bool>("--fuzz")) {
         if (ast) {
             return ast_reformat_file("/dev/stdin", dump);
@@ -107,7 +115,7 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
 
     for (auto const& path: regular_files) {
         if (ast) {
-            result += ast_reformat_file(path, dump);
+            result += ast_reformat_file(path, dump, inplace);
         } else {
             result += tok_reformat_file(path);
         }
@@ -163,7 +171,39 @@ int tok_reformat_file(fs::path const& file, bool) {
     return 0;
 }
 
-int ast_reformat_file(fs::path const& file, bool dump) {
+// replace the content of `file`: the code is written to a temporary file of the same directory
+// renamed over it (a reader sees the old or the new content, never a part of it)
+static bool write_atomically(fs::path const& file, String const& content) {
+    fs::path tmp = file;
+    tmp.replace_filename("." + file.filename().string() + ".lython-fmt.tmp");
+
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), std::streamsize(content.size()));
+        out.close();
+        if (!out) {
+            std::cout << "error: could not write " << tmp << std::endl;
+            std::error_code ignored;
+            fs::remove(tmp, ignored);
+            return false;
+        }
+    }
+
+    // the file keeps its permissions
+    std::error_code err;
+    fs::permissions(tmp, fs::status(file, err).permissions(), err);
+
+    fs::rename(tmp, file, err);
+    if (err) {
+        std::cout << "error: could not replace " << file << ": " << err.message() << std::endl;
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
+        return false;
+    }
+    return true;
+}
+
+int ast_reformat_file(fs::path const& file, bool dump, bool inplace) {
     std::cout << "reformat: " << file << std::endl;
 
     String file_str = file.generic_string().c_str();
@@ -182,6 +222,29 @@ int ast_reformat_file(fs::path const& file, bool dump) {
 
     if (parser.has_errors() && !dump) {
         return ec;
+    }
+
+    // a file with errors is left as it is (its diagnostics were printed)
+    if (inplace) {
+        if (parser.has_errors()) {
+            return ec;
+        }
+        StringStream ss;
+        try {
+            print(static_cast<Node const*>(mod), ss);
+        } catch (RecursionDepthError const& err) {
+            std::cout << "RecursionError: " << err.what() << "\n";
+            return -1;
+        }
+        // one newline at the end of the file
+        String code = ss.str();
+        while (!code.empty() && code.back() == '\n') {
+            code.pop_back();
+        }
+        if (!code.empty()) {
+            code += "\n";
+        }
+        return write_atomically(file, code) ? 0 : -1;
     }
 
     if ((parser.has_errors() && dump) || !parser.has_errors()) {

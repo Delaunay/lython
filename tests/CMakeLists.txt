@@ -222,6 +222,25 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_fmt_comments PROPERTIES
   PASS_REGULAR_EXPRESSION "f\\(\n    a,  # why\n    b,\n\\)")
 
+# fmt --inplace writes the reformatted code back to the file (fmt prints nothing of it), the
+# file prints the same again; a file with a syntax error is left as it is
+ADD_TEST(
+  NAME lython_fmt_inplace
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cp \"$1\" fmt_inplace.ly && \"$0\" fmt --inplace fmt_inplace.ly > fmt_inplace.out && ! grep -q 'a,  # why' fmt_inplace.out && cp fmt_inplace.ly fmt_inplace.1.ly && \"$0\" fmt --inplace fmt_inplace.ly > /dev/null && cmp fmt_inplace.ly fmt_inplace.1.ly && cat fmt_inplace.ly"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/fmt_comments.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_inplace PROPERTIES
+  PASS_REGULAR_EXPRESSION "^f\\(\n    a,  # why\n    b,\n\\)\n$")
+ADD_TEST(
+  NAME lython_fmt_inplace_error
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cp \"$1\" fmt_inplace_error.ly && \"$0\" fmt --inplace fmt_inplace_error.ly; cmp fmt_inplace_error.ly \"$1\" && echo unchanged"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_inplace_error PROPERTIES
+  PASS_REGULAR_EXPRESSION "SyntaxError.*unchanged")
+
 # fmt --fuzz reformats stdin
 ADD_TEST(
   NAME lython_fmt_fuzz

@@ -21,7 +21,6 @@ Lexer / Parser
       a parenthesized expression, a `for` / `with` target) they become comment lines before
       their statement, or at the start of the body of a compound statement (its header); in
       an f-string replacement field they are comment lines too
-* [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)
 * [ ] Speed of a -O0 debug build (the tests run one): the parser still copies every token
       into the line kept for the error messages (TokenBuffer, the slots are reused), every
       identifier is interned (StringDatabase) and the operators are looked up by their text
