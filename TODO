@@ -215,6 +215,37 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
       from the submodule, cmake/ConfigureWasm.cmake); the old embind DOM bindings
       (src/wasm/interface.cpp, ext.cpp) are not built and do not compile anymore: port or delete
 
+Comptime (src/comptime, docs/comptime.rst)
+------------------------------------------
+
+Done: the constant folding (SEMA -> FOLD -> LOWERING, `lython rvm --no-fold` / `--folded`):
+value <-> AST constants (int, big int, float, complex, str, bytes, bool, None, Ellipsis, tuple,
+frozenset), the bindings of a module, the pure builtins / methods / Final constants / user
+functions, a compile time VM per host VM with a step budget and a size limit
+(VM::max_object_size, step_budget, warnings_raise).
+
+* [ ] quote / unquote: the AST as values of the VM (any node, not only constants), the API of
+      the macros and of the code generation
+* [ ] macros: a pass between sema and the folding expanding the calls of `@macro` functions
+      (pure functions from trees to a tree), sema again on the expansion
+* [ ] code generation / `comptime` blocks: run module code in the compile time VM with the
+      declarations of the module as values, splice the result in the tree
+* [ ] Fold more: the locals assigned once (constant propagation), the module constants that are
+      not Final when the module can not be patched, the pure functions of the imported modules
+      (a purity summary per module), `x in {1, 2}` as a frozenset constant, the dead branches of
+      `if` statements (keeping the names they bind local, the yields that make a generator)
+* [ ] The shadowing of the builtins is module wide: a parameter named `len` anywhere turns off
+      the folding of `len(...)` in the whole module (resolve per scope)
+* [ ] Assumed, not checked: the builtins are not patched by another module (`builtins.len = f`),
+      a Final / pure function is not rebound from another module (`m.X = 4`, `m.f.__code__`); a
+      pure function folded at compile time does not see the depth of the stack of its caller
+      (a RecursionError at runtime can become a constant)
+* [ ] The natives are not interrupted by the step budget: a quadratic native on inputs below
+      the size limit (`s.count(t)`, int <-> str of a 1 MiB int) can take long
+* [ ] The cost of the folding: each evaluation lowers and compiles its expression (~0.1 ms in a
+      Debug build); batch the evaluations of a module in one prototype, skip the expressions that
+      the fast paths (unary operators on numbers) do not cover only when they fail
+
 Register VM (src/rvm)
 ---------------------
 * [ ] bytes: only utf-8, ascii and latin-1 codecs; bytes has no __bytes__ / __getnewargs__;

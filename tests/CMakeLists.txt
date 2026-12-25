@@ -330,9 +330,11 @@ SET(PARSER_STACK "MemoryError: Parser stack overflowed - Python source too compl
 # a sum of thousands of terms (python compiles up to ~10000)
 DEEP_INPUT_TEST(rvm_sum sum 3000 "^3000\nstatus=0" rvm --file FILE)
 DEEP_INPUT_TEST(rvm_sum_too_deep sum 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
-# `and` chains are lowered to nested ifs
+# `and` chains are lowered to nested ifs (without the constant folding: it reduces `1 and 1 and
+# ...` to 1, the lowering never sees the chain)
 DEEP_INPUT_TEST(rvm_and and 1000 "^1\\nstatus=0" rvm --file FILE)
-DEEP_INPUT_TEST(rvm_and_too_deep and 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
+DEEP_INPUT_TEST(rvm_and_too_deep and 100000 "${TOO_DEEP}\nstatus=1" rvm --no-fold --file FILE)
+DEEP_INPUT_TEST(rvm_and_folded and 100000 "^1\\nstatus=0" rvm --file FILE)
 DEEP_INPUT_TEST(rvm_attr_too_deep attr 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
 DEEP_INPUT_TEST(fmt_sum_too_deep sum 100000 "${TOO_DEEP}" fmt FILE)
 DEEP_INPUT_TEST(lint_sum_too_deep sum 100000 "${TOO_DEEP}" lint FILE)

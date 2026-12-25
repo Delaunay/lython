@@ -45,8 +45,10 @@ struct FoldOptions {
     std::size_t max_object_size = 1 << 20;
     // the depth of the python calls of an evaluation
     int max_depth = 200;
-    // the largest constants put in the tree
-    ConstantLimits limits;
+    // the largest constants put in the tree. No int above 64 bits: sema types a big int
+    // constant as `bigint`, its operators do not accept it yet (the result of 2 ** 100 is left
+    // to the program)
+    ConstantLimits limits = {4096, 63, 256};
 };
 
 struct FoldStats {
