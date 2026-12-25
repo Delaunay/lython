@@ -61,6 +61,28 @@ TEST_CASE("SEMA_Builtin_Stub") {
     REQUIRE(sema.bindings.find(StringRef("list")) == nullptr);
 }
 
+// the report goes to the given stream, with the line of the expression it shows
+TEST_CASE("SEMA_Show_Diagnostic") {
+    StringBuffer reader(String("x = 1\nprint(undefined)\n"));
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    StringStream ss;
+    {
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        REQUIRE(sema.errors.size() == 1);
+        sema.show_diagnostic(ss, &lex);
+    }
+    String report = ss.str();
+    INFO(report);
+    REQUIRE(report.find("line 2, in <module>") != String::npos);
+    REQUIRE(report.find("NameError: name 'undefined' is not defined") != String::npos);
+    delete mod;
+}
+
 TEST_CASE("SEMA_ClassDef_Attribute") {
     run_testcase("sema", "ClassDef_3", get_test_cases("cases", "ClassDef_03"));
 }

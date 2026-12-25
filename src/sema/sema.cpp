@@ -3671,12 +3671,12 @@ TypeExpr* SemanticAnalyser::expression(Expression* n, int depth) { return exec(n
 
 bool SemanticAnalyser::has_errors() const { return !errors.empty(); }
 void SemanticAnalyser::show_diagnostic(std::ostream& out, class AbstractLexer* lexer) {
-    SemaErrorPrinter printer(std::cout, lexer);
+    SemaErrorPrinter printer(out, lexer);
 
     for (auto& diag: errors) {
-        std::cout << "  ";
+        out << "  ";
         printer.print(*diag.get());
-        std::cout << "\n";
+        out << "\n";
     }
 }
 }  // namespace lython

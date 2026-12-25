@@ -50,10 +50,13 @@ check("format", r.ok && r.output.startsWith("x = [1, 2, 3]"), r);
 r = await handle(ly, { op: "format", code: "x = (\n" });
 check("format_error", !r.ok && r.output.startsWith("SyntaxError"), r);
 
-for (const op of ["tokens", "lowered", "disassemble"]) {
+for (const op of ["tokens", "lowered", "sema", "disassemble"]) {
     r = await handle(ly, { op, code: "a = 1\nprint(a + 2)\n" });
     check(op, r.ok && r.output.length > 0, r);
 }
+
+r = await handle(ly, { op: "sema", code: "x = 1\nprint(undefined)\n" });
+check("sema_error", !r.ok && r.status === 1 && r.output.includes("NameError: name 'undefined' is not defined"), r);
 
 r = await handle(ly, { op: "nope" });
 check("unknown", !r.ok, r);

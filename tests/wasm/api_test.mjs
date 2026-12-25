@@ -1,5 +1,5 @@
 // The JS API of the wasm bundles (lython.js and lython-jspi.js, src/wasm/api.cpp) in node:
-// Session (files, run, capabilities), format, tokens, lowered, disassemble; with JSPI the
+// Session (files, run, capabilities), format, tokens, lowered, sema, disassemble; with JSPI the
 // program's waits suspend the VM: the JS event loop runs meanwhile, the output is streamed
 //
 //   node [--experimental-wasm-jspi] api_test.mjs <lython.js | lython-jspi.js>
@@ -46,6 +46,20 @@ check("api_tokens", tok.ok && tok.output.length > 0, JSON.stringify(tok));
 
 const low = ly.lowered("print(f(g(1)))\n");
 check("api_lowered", low.ok && low.output.length > 0, JSON.stringify(low));
+
+let sem = ly.sema("import sys, asyncio\nfrom dataclasses import dataclass\ndef f(a: int) -> int:\n    return a + 1\nprint(f(1))\n");
+check("api_sema", sem.ok && sem.output === "no errors\n" && sem.error === "", JSON.stringify(sem));
+
+sem = ly.sema("import nope\nprint(undefined)\nx: int = 's'\n");
+check("api_sema_errors",
+      !sem.ok && sem.error.startsWith("Semantic errors (3)") &&
+          sem.error.includes("ModuleNotFoundError: No module named 'nope'") &&
+          sem.error.includes("line 2, in <module>\n    |print(undefined)\n    |      ^^^^^^^^^\nNameError") &&
+          sem.error.includes("TypeError"),
+      JSON.stringify(sem));
+
+sem = ly.sema("def f(:\n");
+check("api_sema_syntax", !sem.ok && sem.error.startsWith("SyntaxError"), JSON.stringify(sem));
 
 const dis = ly.disassemble("print(1 + 2)\n");
 check("api_disassemble", dis.ok && dis.output.length > 0, JSON.stringify(dis));

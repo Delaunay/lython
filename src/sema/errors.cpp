@@ -106,6 +106,10 @@ void SemaErrorPrinter::print(SemaException const& err) {
     if (err.stmt != nullptr) {
         line = err.stmt->lineno;
     }
+    // the line that is printed below (an expression statement has no line of its own)
+    if (err.expr != nullptr && err.expr->lineno > 0) {
+        line = err.expr->lineno;
+    }
 
     firstline() << "File \"" << filename << "\", line " << line << ", in " << parent;
 

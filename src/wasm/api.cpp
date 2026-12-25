@@ -22,6 +22,7 @@
 //   ly.format(code)       // {ok, output, error}  the code printed back from its AST
 //   ly.tokens(code)       // {ok, output, error}  the tokens of the lexer
 //   ly.lowered(code)      // {ok, output, error}  the A-normal form the compiler gets
+//   ly.sema(code)         // {ok, output, error}  the errors of the semantic analysis (types, names)
 //   ly.disassemble(code)  // {ok, output, error}  the bytecode of the register VM
 //   ly.capabilities()     // the names of the capabilities a Session can grant
 //
@@ -52,10 +53,12 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 #include "rvm/compiler.h"
+#include "rvm/frozen.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
+#include "sema/sema.h"
 #include "utilities/printing.h"
 #include "utilities/recursion.h"
 #include "utilities/strings.h"
@@ -508,6 +511,42 @@ val lowered(std::string const& code) {
     return text_result(ok, output, error);
 }
 
+// the semantic analysis (names, types): not ok when it finds errors, `error` has all of them.
+// The VM does not need it, a program with errors can still run
+val sema(std::string const& code) {
+    quiet();
+    // the modules of the VM have no source sema can read
+    ImportLib::instance()->runtime_module = [](lython::String const& name) {
+        return (LY_WASM_JSPI && name == "js") || rvm::provides_module(std::string(name.c_str()));
+    };
+
+    // the lexer is kept: the errors show its source lines
+    StringBuffer    reader(lython::String(code.c_str()), lython::String("<playground>"));
+    Lexer           lex(reader);
+    Parser          parser(lex);
+    lython::Module* mod = parser.parse_module();
+    StringStream    ss;
+    std::string     error;
+    if (parser.has_errors()) {
+        parser.show_diagnostics(ss);
+        error = std::string("SyntaxError: ") + ss.str().c_str();
+    } else {
+        try {
+            SemanticAnalyser analyser;
+            analyser.exec(mod, 0);
+            if (analyser.has_errors()) {
+                ss << "Semantic errors (" << analyser.errors.size() << ")\n";
+                analyser.show_diagnostic(ss, &lex);
+                error = ss.str().c_str();
+            }
+        } catch (RecursionDepthError const& err) {
+            error = std::string("RecursionError: ") + err.what();
+        }
+    }
+    delete mod;
+    return text_result(error.empty(), error.empty() ? "no errors\n" : "", error);
+}
+
 // the bytecode of the register VM
 val disassemble(std::string const& code) {
     quiet();
@@ -553,6 +592,7 @@ EMSCRIPTEN_BINDINGS(lython) {
     emscripten::function("format", &format);
     emscripten::function("tokens", &tokens);
     emscripten::function("lowered", &lowered);
+    emscripten::function("sema", &sema);
     emscripten::function("disassemble", &disassemble);
     emscripten::function("capabilities", &capability_list);
     emscripten::constant("suspending", bool(LY_WASM_JSPI));

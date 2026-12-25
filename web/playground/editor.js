@@ -1,24 +1,41 @@
-// The code editor of the page: a textarea, replaced by Monaco (Python highlighting, line numbers)
-// once it is loaded from the CDN. Without the network the page keeps the textarea
+// The code of the page, in Monaco (Python highlighting, line numbers) once it is loaded from the
+// CDN: the editor and the Python outputs. Without the network the page keeps a textarea and a pre
 const version = "0.58.0";
 const base = `https://cdn.jsdelivr.net/npm/monaco-editor@${version}/min/vs`;
 // of loader.js: to update with the version
 const integrity = "sha384-jwxunh5pHKFzi60XobDcwOM7qnk4lSGpdBU/hNn9pUGp+ZUpaHJqadNLRF2k+jPu";
 
-function loadMonaco() {
-    return new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = `${base}/loader.js`;
-        script.integrity = integrity;
-        script.crossOrigin = "anonymous";
-        script.onerror = () => reject(new Error(`cannot load ${script.src}`));
-        script.onload = () => {
-            window.require.config({ paths: { vs: base } });
-            window.require(["vs/editor/editor.main"], () => resolve(window.monaco), reject);
-        };
-        document.head.append(script);
-    });
+const loading = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `${base}/loader.js`;
+    script.integrity = integrity;
+    script.crossOrigin = "anonymous";
+    script.onerror = () => reject(new Error(`cannot load ${script.src}`));
+    script.onload = () => {
+        window.require.config({ paths: { vs: base } });
+        window.require(["vs/editor/editor.main"], () => resolve(window.monaco), reject);
+    };
+    document.head.append(script);
+});
+
+const dark = window.matchMedia("(prefers-color-scheme: dark)");
+const theme = () => (dark.matches ? "vs-dark" : "vs");
+
+// what the editor and the outputs have in common
+function options() {
+    return {
+        language: "python",
+        theme: theme(),
+        automaticLayout: true,
+        fontSize: 14,
+        minimap: { enabled: false },
+        scrollBeyondLastLine: false,
+    };
 }
+
+loading.then(
+    (monaco) => dark.addEventListener("change", () => monaco.editor.setTheme(theme())),
+    (e) => console.warn("no Monaco editor, using plain text:", e));
 
 function textareaEditor(textarea, onRun) {
     textarea.addEventListener("keydown", (event) => {
@@ -38,27 +55,19 @@ function textareaEditor(textarea, onRun) {
 }
 
 function monacoEditor(monaco, textarea, onRun) {
-    const dark = window.matchMedia("(prefers-color-scheme: dark)");
-    const theme = () => (dark.matches ? "vs-dark" : "vs");
     const focused = document.activeElement === textarea;
     const { selectionStart, selectionEnd } = textarea;
 
     const editor = monaco.editor.create(textarea.parentElement, {
+        ...options(),
         value: textarea.value,
-        language: "python",
-        theme: theme(),
         ariaLabel: "code",
-        automaticLayout: true,
-        fontSize: 14,
         insertSpaces: true,
         tabSize: 4,
-        minimap: { enabled: false },
-        scrollBeyondLastLine: false,
     });
     const model = editor.getModel();
     // the same line endings as the textarea, whatever the platform
     model.setEOL(monaco.editor.EndOfLineSequence.LF);
-    dark.addEventListener("change", () => monaco.editor.setTheme(theme()));
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, onRun);
 
     // what was being typed goes on in the new editor
@@ -83,11 +92,41 @@ function monacoEditor(monaco, textarea, onRun) {
 export function createEditor(textarea, code, onRun) {
     textarea.value = code;
     let current = textareaEditor(textarea, onRun);
-    loadMonaco().then(
-        (monaco) => { current = monacoEditor(monaco, textarea, onRun); },
-    ).catch((e) => console.warn("no Monaco editor, using a textarea:", e));
+    loading.then((monaco) => { current = monacoEditor(monaco, textarea, onRun); }, () => {});
     return {
         getValue: () => current.getValue(),
         setValue: (value) => current.setValue(value),
+    };
+}
+
+// The output in the place of `pre`: text, or Python code in a read only Monaco
+export function createOutput(pre) {
+    const host = document.createElement("div");
+    host.className = "code";
+    host.hidden = true;
+    pre.after(host);
+    let monaco = null;
+    let view = null;
+    loading.then((m) => { monaco = m; }, () => {});
+
+    function showText(text, error = false) {
+        host.hidden = true;
+        pre.hidden = false;
+        pre.textContent = text;
+        pre.classList.toggle("error", error);
+    }
+    return {
+        showText,
+        append: (text) => { pre.textContent += text; },
+        showCode: (code) => {
+            if (!monaco) {
+                showText(code);
+                return;
+            }
+            pre.hidden = true;
+            host.hidden = false;
+            view ??= monaco.editor.create(host, { ...options(), ariaLabel: "output", readOnly: true });
+            view.setValue(code);
+        },
     };
 }
