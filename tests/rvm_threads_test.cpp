@@ -167,8 +167,13 @@ TEST_CASE("RVM_portable_values") {
             "value = {'a': [1, 2.5, (3, None)], 2: {1, 2}, 'b': b'x', 'big': 10**30, 'c': 1j,\n"
             "         'f': frozenset({4}), 'e': ..., 't': (True, False), 'ba': bytearray(b'y')}\n");
         REQUIRE(result.ok);
+        // the host looks up the tables of the VM outside of a call: the keys hash through
+        // current_vm()
+        rvm::VM* previous  = rvm::current_vm();
+        rvm::current_vm()  = &vm;
         rvm::TValue* value = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>()->globals->table.find(
             vm.str("value"));
+        rvm::current_vm() = previous;
         REQUIRE(value != nullptr);
         portable = rvm::to_portable(vm, *value);
     }

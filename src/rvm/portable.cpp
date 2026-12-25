@@ -13,6 +13,16 @@
 namespace lython {
 namespace rvm {
 
+namespace {
+// the conversions are entry points of the host: the dicts and sets they fill hash through
+// current_vm(), `vm` is made current for their duration
+struct CurrentVM {
+    CurrentVM(VM& vm): previous(current_vm()) { current_vm() = &vm; }
+    ~CurrentVM() { current_vm() = previous; }
+    VM* previous;
+};
+}  // namespace
+
 // =============================================================================
 // Shared memory
 // =============================================================================
@@ -179,7 +189,8 @@ struct Copier {
 }  // namespace
 
 Portable to_portable(VM& vm, TValue value) {
-    Copier copier{vm, {}};
+    CurrentVM current(vm);
+    Copier    copier{vm, {}};
     return copier.copy(value);
 }
 
@@ -273,6 +284,7 @@ TValue make(VM& vm, Portable const& p) {
 }  // namespace
 
 TValue from_portable(VM& vm, Portable const& value) {
+    CurrentVM current(vm);
     // the values made are held by C++ code until they are in their containers
     NoGC guard(vm);
     return make(vm, value);
@@ -421,7 +433,8 @@ PortableException to_portable_exception(VM& vm, TValue exc) {
 }
 
 TValue from_portable_exception(VM& vm, PortableException const& exc) {
-    NoGC   guard(vm);
+    CurrentVM current(vm);
+    NoGC      guard(vm);
     Class* cls = find_class(vm, exc.module, exc.qualname);
     if (cls != nullptr && vm.issubclass(cls, vm.b.BaseException)) {
         try {
