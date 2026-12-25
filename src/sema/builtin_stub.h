@@ -10,11 +10,12 @@ namespace lython {
 // builtin types (list, str, int, ...), the exception classes.
 //
 // The stub is embedded in the binary and analysed once per process, by the first
-// SemanticAnalyser of the process, lazily. It costs what analysing an 800 line module costs
-// (about 0.2 s in an unoptimized -O0 debug build, half parsing half sema): only the commands
-// that run sema (lint, the tree VM, the tests) pay it, the register VM never does. Generating
-// C++ from the stub at build time would need an AST serializer and a second loader to keep in
-// sync with the parser; if the cost ever matters, speeding up the parser helps every module.
+// SemanticAnalyser of the process, lazily. It costs what analysing an 850 line module costs:
+// about 5 ms in an optimized build, 35 ms in an unoptimized -O0 debug build (two thirds
+// parsing); every command that runs sema pays it, the register VM included (`lython rvm`
+// analyses its modules). Generating C++ from the stub at build time would need an AST
+// serializer and a second loader to keep in sync with the parser: speeding up the parser and
+// sema helps every module.
 
 // A parameter of a declaration, `type` is nullptr when it is not checked (Any, no annotation)
 struct StubParam {

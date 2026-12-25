@@ -453,6 +453,7 @@ TEST_CASE("SEMA_rvm_programs") {
 
             // as the register VM runs it (rvm::compile_code): the calls are not rewritten
             std::vector<std::string> stub_before = stub_snapshot();
+            REQUIRE(stub_before.size() > 1000);  // the nodes of the stub are its children
             SemanticAnalyser sema;
             sema.rewrite_calls = false;
             sema.exec(mod, 0);

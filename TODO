@@ -25,6 +25,10 @@ Lexer / Parser
       half-converted to Sexp return types (106 compile errors) and its `out` member is never
       initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
       or delete it
+* [ ] Speed of a -O0 debug build (the tests run one): the parser copies every token twice
+      (Parser::next_token: the line kept for the error messages, `_last_token`), the lexer looks
+      every identifier up in two String keyed tables (default_precedence, keywords), every
+      allocation updates the statistics of its type (utilities/allocator.h)
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
       errors; a yield / await / := nested in the value of a type alias or in a bound is not
       rejected (only at its top)
@@ -42,12 +46,17 @@ reports errors for.
       diagnostics do not (python raises them at runtime, programs catch them: native_keywords,
       the *_errors programs). A strict mode (`lython rvm --strict`) could make them fatal once
       tests/sema/rvm_failures.txt only lists programs that expect runtime errors
-* [ ] The register VM process pays for the analysis of builtins.pyi (about 0.2 s in a debug build)
-      even for `print(1)`; the stub and its SemanticAnalyser are shared by the threads of the VM
-      (read only after loading: the nodes are `GCObject::shared`, what sema makes from them belongs
-      to the module it analyses (`GCObject::shared_owner`); name()/lookup() and attribute_assign
-      skip shared nodes, the constructor type of a stub class is not cached. Still to audit: the
-      other writes of sema into the nodes it reads (a write into a stub node races between VMs)
+* [ ] builtins.pyi is analysed by every process that runs sema (`lython rvm print(1)` included):
+      about 5 ms in an optimized build, 35 ms in a -O0 debug build (two thirds parsing; it was
+      35 ms / 100+ ms before the lock free StringRef and the lazy log arguments). Further cuts:
+      a lazy analysis of the classes of the stub on their first lookup (the methods of the
+      builtin types are half of the declarations; the stub is shared by the threads: a once
+      per class), a parser faster at -O0 (see Lexer / Parser), or a binary AST generated at
+      build time. The stub is read only after loading (nodes `GCObject::shared`, what sema
+      makes from them belongs to the module it analyses); SEMA_rvm_programs checks that the
+      analysis of every tests/rvm program leaves the bytes of its nodes and the attribute tables
+      of its classes unchanged; writes into the elements of their other arrays (the arguments of
+      a FunctionDef, ...) are not covered
 * [ ] Compile time SyntaxErrors are sema's (the lowering and the register VM compiler assert
       them, EXPECT_VALID in src/rvm/compiler.cpp). Gaps: `def f(*args: *Ts)` is rejected (can't
       use starred expression here, python accepts it); the "here. Maybe you meant '==' instead
@@ -141,8 +150,6 @@ Values / meta
 -------------
 * [ ] getattr always copies the attribute, getattrref returns a pointer; the VM does not use
       references yet so `p.inner.x = 1` cannot mutate `p`
-* [ ] `Optional::operator==` (utilities/optional.h) is false when both sides are empty; the AST
-      equality of aliases worked around it, audit the other users
 
 Tests / CI
 ----------
