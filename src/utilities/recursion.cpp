@@ -39,6 +39,20 @@ struct StackBounds {
 #endif
     }
 };
+
+// An address in the current frame of the real stack. Not the address of a local: under ASan with
+// detect_stack_use_after_return the locals live in a "fake stack" on the heap, far from the
+// bounds of the thread's stack
+inline std::uintptr_t current_stack_address() {
+#if defined(__EMSCRIPTEN__)
+    return static_cast<std::uintptr_t>(emscripten_stack_get_current());
+#elif defined(__GNUC__) || defined(__clang__)
+    return reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+#else
+    char marker = 0;
+    return reinterpret_cast<std::uintptr_t>(&marker);
+#endif
+}
 }  // namespace
 
 std::size_t stack_remaining() {
@@ -46,8 +60,7 @@ std::size_t stack_remaining() {
     if (!bounds.known) {
         return std::size_t(-1);
     }
-    char           marker = 0;
-    std::uintptr_t here   = reinterpret_cast<std::uintptr_t>(&marker);
+    std::uintptr_t here = current_stack_address();
     return here > bounds.low ? std::size_t(here - bounds.low) : 0;
 }
 
