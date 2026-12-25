@@ -367,6 +367,9 @@ struct VM {
     //                   after that): the evaluation is bounded and deterministic
     // fold the constants of the code it compiles (comptime/fold.h), `lython rvm --no-fold`
     bool                     fold_constants  = true;
+    // the diagnostics of sema (NameError, TypeError, ... that python raises at runtime) stop
+    // the compilation of the modules of the program, `lython rvm --strict`
+    bool                     strict_sema     = false;
     // the VM of the constant folding (Capabilities::comptime()), made when first needed
     std::unique_ptr<VM>      comptime_vm;
     std::size_t              max_object_size = 0;

@@ -34,6 +34,10 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .help("do not fold the constant expressions at compile time")
         .default_value(false)
         .implicit_value(true);
+    p->add_argument("--strict")
+        .help("the sema diagnostics are errors: the program does not run when sema reports one")
+        .default_value(false)
+        .implicit_value(true);
     p->add_argument("--stats").help("print execution statistics").default_value(false).implicit_value(true);
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
@@ -66,6 +70,7 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
 
     rvm::VM vm;
     vm.fold_constants = !args.get<bool>("--no-fold");
+    vm.strict_sema  = args.get<bool>("--strict");
     vm.trace        = args.get<bool>("--trace");
     vm.loop_backend = args.get<std::string>("--loop");
     if (args.get<bool>("--no-stdlib")) {

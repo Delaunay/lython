@@ -3267,6 +3267,34 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
             }
             return nullptr;
         }
+
+        // `lython rvm --strict`: the diagnostics of sema stop the compilation of the program
+        // files (not the standard library, whose modules are dynamic on purpose, nor the code
+        // given to exec / eval / compile, whose namespace sema does not know)
+        bool library = !vm.library_dir().empty() && filename.rfind(vm.library_dir(), 0) == 0;
+        bool source  = !filename.empty() && filename.front() == '<' && filename.back() == '>';
+        if (vm.strict_sema && !library && !source && !sema.errors.empty()) {
+            std::string all;
+            for (auto& err: sema.errors) {
+                CommonAttributes const* where = err->expr;
+                if (where == nullptr || where->lineno <= 0) {
+                    where = err->stmt;
+                }
+                all += filename;
+                if (where != nullptr && where->lineno > 0) {
+                    all += ":" + std::to_string(where->lineno);
+                }
+                all += ": " + std::string(err->what()) + "\n";
+            }
+            auto&                   first = sema.errors[0];
+            CommonAttributes const* where = first->expr;
+            if (where == nullptr || where->lineno <= 0) {
+                where = first->stmt;
+            }
+            invalid("strict mode: " + std::string(first->what()), where);
+            error.formatted = all + std::to_string(sema.errors.size()) + " error(s) (--strict)";
+            return nullptr;
+        }
     }
 
     // eval: a single expression, the module returns its value

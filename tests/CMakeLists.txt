@@ -244,6 +244,16 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_rvm_syntax_error PROPERTIES
   PASS_REGULAR_EXPRESSION "SyntaxError[^\n]*\n  File \"[^\"]*tests/cli/syntax_error.ly\", line 2"
   FAIL_REGULAR_EXPRESSION "c\\+\\+ string")
+# --strict: the sema diagnostics stop the program (without it, the NameError is caught at runtime)
+ADD_TEST(
+  NAME lython_rvm_strict
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\"; \"$0\" rvm --strict --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
+  PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error\\(s\\) \\(--strict\\)\nstatus=1"
+  FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught

@@ -1462,3 +1462,45 @@ TEST_CASE("RVM_loop_backend_inbox") {
         REQUIRE(inbox->posted.empty());
     }
 }
+
+// VM::strict_sema (`lython rvm --strict`): the diagnostics of sema stop the program before it
+// runs; the code given to exec / eval is not checked (sema does not know its namespace)
+TEST_CASE("RVM_strict_sema") {
+    outlog().disable_all();
+    std::string code = "print('ran')\n"
+                       "try:\n"
+                       "    undefined_name\n"
+                       "except NameError:\n"
+                       "    print('caught')\n";
+    {
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source(code, "strict.py");
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "ran\ncaught\n");
+    }
+    {
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(code, "strict.py");
+        REQUIRE(!r.ok);
+        REQUIRE(out.str().empty());
+        INFO(r.error);
+        REQUIRE(r.error.find("strict.py:3: NameError: name 'undefined_name' is not defined") != std::string::npos);
+        REQUIRE(r.error.find("1 error(s) (--strict)") != std::string::npos);
+    }
+    {
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("try:\n    eval('undefined_name')\nexcept NameError:\n    print('caught')\n",
+                                         "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "caught\n");
+    }
+}
