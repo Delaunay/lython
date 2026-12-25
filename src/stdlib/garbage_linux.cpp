@@ -77,7 +77,20 @@ void BoehmGarbageCollector::mark_stack(GCGen gen) {
     pthread_attr_destroy(&attr);
 }
 
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+// the data and bss sections of the executable (GNU ld / lld): the end of the bss is an anonymous
+// mapping, /proc/self/maps gives it no path (the loop below skips it)
+extern "C" char __data_start[];
+extern "C" char _end[];
+#endif
+
 void BoehmGarbageCollector::mark_globals(GCGen gen) {
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    for (void** current = (void**)__data_start; current < (void**)_end; ++current) {
+        possible_pointer(gen, current, Mark::Global);
+    }
+#endif
+
     FILE *maps = fopen("/proc/self/maps", "r");
     if (!maps) {
         kwdebug(outlog(), "could not open file to scan for globals");
