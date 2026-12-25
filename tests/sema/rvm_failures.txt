@@ -43,6 +43,7 @@ memoryview_views
 metaclass
 name_mangling
 namespace_packages
+native_keyword_params
 native_keywords
 number_methods
 numbers_ext

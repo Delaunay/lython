@@ -559,7 +559,7 @@ TValue namespace_ctor(VM& vm, TValue, CallArgs const& args) {
     Instance* ns = vm.alloc<Instance>();
     ns->cls      = vm.b.simplenamespace;
     for (int i = 0; i < args.nkw; i++) {
-        ns->attrs().set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        ns->attrs().set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
     return obj(ns);
 }

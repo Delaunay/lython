@@ -67,7 +67,7 @@ struct Params {
 
     TValue arg(int i, const char* key, TValue def = TValue::undef()) const {
         if (i < n) {
-            return pos[i];
+            return pos[i].is_undef() ? def : pos[i];  // undef: skipped by keywords (VM::check_keywords)
         }
         if (TValue const* v = raw.keyword(key)) {
             return *v;
@@ -408,7 +408,7 @@ static TValue view_source(TValue v) { return v.is<MemoryView>() ? v.as<MemoryVie
 // Constructors
 // =============================================================================
 
-std::string encode_text(VM& vm, std::string const& text, std::string encoding);
+std::string encode_text(VM& vm, std::string const& text, std::string encoding, std::string const& errors);
 
 TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
     if (args.npos > 3) {
@@ -426,7 +426,8 @@ TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
     TValue errors = get(2, "errors");
     if (source.is_undef()) {
         if (!enc.is_undef() || !errors.is_undef()) {
-            vm.raise(vm.b.TypeError, "encoding or errors without sequence argument");
+            vm.raise(vm.b.TypeError, !enc.is_undef() ? "encoding without a string argument"
+                                                     : "errors without a string argument");
         }
         return vm.new_bytes("");
     }
@@ -434,7 +435,8 @@ TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
         if (enc.is_undef()) {
             vm.raise(vm.b.TypeError, "string argument without an encoding");
         }
-        return vm.new_bytes(encode_text(vm, source.as<String>()->data, text_arg(vm, enc, "bytes", "encoding")));
+        return vm.new_bytes(encode_text(vm, source.as<String>()->data, text_arg(vm, enc, "bytes", "encoding"),
+                                        errors.is_undef() ? "strict" : text_arg(vm, errors, "bytes", "errors")));
     }
     if (!enc.is_undef()) {
         vm.raise(vm.b.TypeError, "encoding without a string argument");
@@ -492,7 +494,8 @@ static std::string bytearray_content(VM& vm, CallArgs const& args, TValue const*
     TValue errors = get(2, "errors");
     if (source.is_undef()) {
         if (!enc.is_undef() || !errors.is_undef()) {
-            vm.raise(vm.b.TypeError, "encoding or errors without sequence argument");
+            vm.raise(vm.b.TypeError, !enc.is_undef() ? "encoding without a string argument"
+                                                     : "errors without a string argument");
         }
         return std::string();
     }
@@ -500,7 +503,8 @@ static std::string bytearray_content(VM& vm, CallArgs const& args, TValue const*
         if (enc.is_undef()) {
             vm.raise(vm.b.TypeError, "string argument without an encoding");
         }
-        return encode_text(vm, source.as<String>()->data, text_arg(vm, enc, "bytearray", "encoding"));
+        return encode_text(vm, source.as<String>()->data, text_arg(vm, enc, "bytearray", "encoding"),
+                           errors.is_undef() ? "strict" : text_arg(vm, errors, "bytearray", "errors"));
     }
     if (!enc.is_undef()) {
         vm.raise(vm.b.TypeError, "encoding without a string argument");
@@ -994,9 +998,9 @@ void def_common(VM& vm, Class* cls) {
     vm.def(cls, "count", C::count);
     vm.def(cls, "startswith", C::template affix<false>);
     vm.def(cls, "endswith", C::template affix<true>);
-    vm.def(cls, "split", C::template split<false>, "sep maxsplit");
-    vm.def(cls, "rsplit", C::template split<true>, "sep maxsplit");
-    vm.def(cls, "splitlines", C::splitlines, "keepends");
+    vm.def(cls, "split", C::template split<false>, "sep= maxsplit=|");
+    vm.def(cls, "rsplit", C::template split<true>, "sep= maxsplit=|");
+    vm.def(cls, "splitlines", C::splitlines, "keepends=|");
     vm.def(cls, "partition", C::template partition<false>);
     vm.def(cls, "rpartition", C::template partition<true>);
     vm.def(cls, "join", C::join);
@@ -1023,10 +1027,10 @@ void def_common(VM& vm, Class* cls) {
     vm.def(cls, "ljust", C::template justify<1>);
     vm.def(cls, "rjust", C::template justify<2>);
     vm.def(cls, "zfill", C::zfill);
-    vm.def(cls, "expandtabs", C::expandtabs, "tabsize");
-    vm.def(cls, "translate", C::translate, "delete");
-    vm.def(cls, "hex", C::hex, "sep bytes_per_sep");
-    vm.def(cls, "decode", C::decode, "encoding errors");
+    vm.def(cls, "expandtabs", C::expandtabs, "tabsize=|");
+    vm.def(cls, "translate", C::translate, "table / delete=|");
+    vm.def(cls, "hex", C::hex, "sep= bytes_per_sep=|");
+    vm.def(cls, "decode", C::decode, "encoding= errors=|");
 
     ClassMethod* fromhex = vm.alloc<ClassMethod>();
     Native*      native  = vm.new_native("fromhex", bytes_fromhex);
@@ -1586,7 +1590,7 @@ void VM::init_bytes() {
     def_common<false>(*this, b.bytes);
     def_common<true>(*this, b.bytearray);
 
-    def(b.bytearray, "__init__", bytearray_init, "source encoding errors");
+    def(b.bytearray, "__init__", bytearray_init, "source= encoding= errors=|");
     def(b.bytearray, "append", bytearray_append);
     def(b.bytearray, "extend", bytearray_extend);
     def(b.bytearray, "insert", bytearray_insert);
@@ -1598,10 +1602,10 @@ void VM::init_bytes() {
     def(b.bytearray, "__alloc__", bytearray_alloc);
 
     def(b.memoryview, "tolist", memoryview_tolist);
-    def(b.memoryview, "tobytes", memoryview_tobytes, "order");
-    def(b.memoryview, "hex", memoryview_hex, "sep bytes_per_sep");
+    def(b.memoryview, "tobytes", memoryview_tobytes, "order=|");
+    def(b.memoryview, "hex", memoryview_hex, "sep= bytes_per_sep=|");
     def(b.memoryview, "release", memoryview_release);
-    def(b.memoryview, "cast", memoryview_cast, "format shape");
+    def(b.memoryview, "cast", memoryview_cast, "format shape=|");
     def(b.memoryview, "toreadonly", memoryview_toreadonly);
     def(b.memoryview, "__enter__", memoryview_enter);
     def(b.memoryview, "__exit__", memoryview_exit);

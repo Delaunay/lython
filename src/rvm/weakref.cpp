@@ -822,7 +822,7 @@ TValue atexit_register(VM& vm, TValue, CallArgs const& args) {
         Dict* d = vm.new_dict();
         pin.add(obj(d));
         for (int i = 0; i < args.nkw; i++) {
-            d->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+            d->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
         }
         kwargs = obj(d);
     }

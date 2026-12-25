@@ -350,11 +350,12 @@ Register VM (src/rvm)
       does not check its depth)
 * [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
       accepts any mapping, a NotImplementedError here)
-* [ ] Natives only accept the keywords they implement (Native::keywords): `zip(strict=)`,
-      `pow(base=, exp=, mod=)`, `enumerate(iterable=)`, `round(number=)`,
-      `bytes(errors=)`, `property(doc=)`, `encode(errors=)` are rejected (python accepts them);
-      frozenset methods are named `set.` in the errors
-      and their reprs (`<method 'copy' of 'set' objects>`)
+* [ ] Native keywords (Native::keywords declares python's parameter names, VM::check_keywords):
+      the exceptions take no keyword but their own (`NameError(name=)`, `AttributeError(name=,
+      obj=)` are rejected, NameError / AttributeError have no `name` / `obj` attributes);
+      exec / eval accept `globals=` / `locals=` (python 3.13, 3.12 rejects them); `open()` is
+      python code (its keyword error is `got an unexpected keyword argument`); the
+      'namereplace' encode handler is a NotImplementedError (no unicode names)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
       the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
       DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),

@@ -1863,7 +1863,7 @@ TValue const* CallArgs::keyword(const char* name) const {
         return nullptr;
     }
     for (int i = 0; i < nkw; i++) {
-        if (kwnames->items[i].as<String>()->data == name) {
+        if (kwnames[i].as<String>()->data == name) {
             return &kw[i];
         }
     }
@@ -4910,9 +4910,26 @@ bool VM::next(TValue itv, TValue& out) {
             std::vector<TValue> items;
             PinVector           pin(*this, items);  // the next sub may collect
             items.reserve(it->subs.size());
-            for (TValue& sub: it->subs) {
+            for (std::size_t i = 0; i < it->subs.size(); i++) {
                 TValue v;
-                if (!next(sub, v)) {
+                if (!next(it->subs[i], v)) {
+                    if (it->stop == 0) {
+                        return false;
+                    }
+                    // zip(strict=True): python's messages
+                    auto plural = [](std::size_t n) {
+                        return n == 1 ? std::string("argument 1") : "arguments 1-" + std::to_string(n);
+                    };
+                    if (i > 0) {
+                        raise(b.ValueError, "zip() argument " + std::to_string(i + 1) + " is shorter than " +
+                                                plural(i));
+                    }
+                    for (std::size_t j = 1; j < it->subs.size(); j++) {
+                        if (next(it->subs[j], v)) {
+                            raise(b.ValueError, "zip() argument " + std::to_string(j + 1) + " is longer than " +
+                                                    plural(j));
+                        }
+                    }
                     return false;
                 }
                 items.push_back(v);

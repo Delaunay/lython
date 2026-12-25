@@ -386,8 +386,15 @@ void VM::def(Dict* dict, const char* name, NativeFn fn, const char* keywords) {
     dict->table.set(str(name), TValue::object(native));
 }
 
+// the spec of the keywords a native accepts (Native::keywords): "[shown:] [params |] keywords"
+//   shown: the name of the errors (`sort: key reverse` for sorted)
+//   params: python's positional-or-keyword parameters in order, `name=` has a default
+//           (`base exp mod=|`): given by keyword, they are moved to their position (a missing
+//           optional one before is undef, Fn::get / Params::get return their default); the
+//           names before a `/` are positional-only (`iterable / start=|` for sum)
+//   keywords: the keyword-only parameters the native looks up (CallArgs::keyword), `*`: any
 void VM::check_keywords(const char* keywords, std::string const& owner, std::string const& name,
-                        CallArgs const& args) {
+                        CallArgs& args, std::vector<TValue>& storage, int offset) {
     if (args.nkw <= 0 || (keywords != nullptr && std::strcmp(keywords, "*") == 0)) {
         return;
     }
@@ -400,20 +407,128 @@ void VM::check_keywords(const char* keywords, std::string const& owner, std::str
         shown = spec.substr(0, colon);
         spec  = spec.substr(colon + 1);
     }
-    for (int k = 0; k < args.nkw; k++) {
-        std::string const& kw    = args.kwnames->items[std::size_t(k)].as<String>()->data;
-        bool               found = false;
-        std::size_t        pos   = 0;
-        while (pos < spec.size() && !found) {
-            std::size_t end = spec.find(' ', pos);
+    auto words = [](std::string_view text) {
+        std::vector<std::string_view> out;
+        std::size_t                   pos = 0;
+        while (pos < text.size()) {
+            std::size_t end = text.find(' ', pos);
             if (end == std::string_view::npos) {
-                end = spec.size();
+                end = text.size();
             }
-            found = spec.substr(pos, end - pos) == kw;
-            pos   = end + 1;
+            if (end > pos) {
+                out.push_back(text.substr(pos, end - pos));
+            }
+            pos = end + 1;
+        }
+        return out;
+    };
+    std::vector<std::string_view> params;
+    int                           posonly = 0;  // the positional-only parameters
+    if (std::size_t bar = spec.find('|'); bar != std::string_view::npos) {
+        params = words(spec.substr(0, bar));
+        spec   = spec.substr(bar + 1);
+        for (std::size_t i = 0; i < params.size(); i++) {
+            if (params[i] == "/") {
+                posonly = int(i);
+                params.erase(params.begin() + std::ptrdiff_t(i));
+                break;
+            }
+        }
+    }
+    std::vector<std::string_view> kwonly = words(spec);
+    bool                          any    = kwonly.size() == 1 && kwonly[0] == "*";
+    std::string                   fname  = std::string(shown) + "()";
+
+    auto param_name = [](std::string_view p) { return p.back() == '=' ? p.substr(0, p.size() - 1) : p; };
+    auto kw_index   = [&](std::string_view word) {
+        for (int k = 0; k < args.nkw; k++) {
+            if (args.kwnames[k].as<String>()->data == word) {
+                return k;
+            }
+        }
+        return -1;
+    };
+
+    // the positional-or-keyword parameters (python's argument clinic)
+    std::vector<bool> used(std::size_t(args.nkw), false);
+    if (!params.empty()) {
+        int nparams = int(params.size());
+        int given   = args.npos - offset;  // the positional arguments after self
+        if (given + args.nkw > nparams && kwonly.empty()) {
+            raise(b.TypeError, fname + " takes at most " + std::to_string(nparams) + " argument" +
+                                   (nparams == 1 ? "" : "s") + " (" + std::to_string(given + args.nkw) +
+                                   " given)");
+        }
+        int required = 0;  // the required positional-only parameters
+        while (required < posonly && params[std::size_t(required)].back() != '=') {
+            required++;
+        }
+        if (given < required) {
+            raise(b.TypeError, fname + " takes at least " + std::to_string(required) + " positional argument" +
+                                   (required == 1 ? "" : "s") + " (" + std::to_string(given) + " given)");
+        }
+        int last = -1;  // the last parameter given by keyword
+        std::vector<int> found(params.size(), -1);
+        for (int i = std::max(given, posonly); i < nparams; i++) {
+            found[std::size_t(i)] = kw_index(param_name(params[std::size_t(i)]));
+            if (found[std::size_t(i)] >= 0) {
+                last = i;
+            }
+        }
+        for (int i = given; i < nparams; i++) {
+            std::string_view p = params[std::size_t(i)];
+            if (found[std::size_t(i)] < 0 && p.back() != '=') {
+                raise(b.TypeError, fname + " missing required argument '" + std::string(p) + "' (pos " +
+                                       std::to_string(i + 1) + ")");
+            }
+        }
+        if (last >= 0) {
+            // [positional..., remaining keyword values..., remaining keyword names...]
+            storage.assign(args.pos, args.pos + args.npos);
+            for (int i = given; i <= last; i++) {
+                int k = found[std::size_t(i)];
+                storage.push_back(k >= 0 ? args.kw[k] : TValue::undef());
+                if (k >= 0) {
+                    used[std::size_t(k)] = true;
+                }
+            }
+            int npos = offset + last + 1;
+            for (int k = 0; k < args.nkw; k++) {
+                if (!used[std::size_t(k)]) {
+                    storage.push_back(args.kw[k]);
+                }
+            }
+            for (int k = 0; k < args.nkw; k++) {
+                if (!used[std::size_t(k)]) {
+                    storage.push_back(args.kwnames[k]);
+                }
+            }
+            int nkw   = int(storage.size() - std::size_t(npos)) / 2;
+            args.pos  = storage.data();
+            args.npos = npos;
+            args.kw   = storage.data() + npos;
+            args.kwnames = storage.data() + npos + nkw;
+            args.nkw  = nkw;
+            used.assign(std::size_t(nkw), false);
+        }
+    }
+    if (any) {
+        return;
+    }
+    for (int k = 0; k < args.nkw; k++) {
+        std::string const& kw    = args.kwnames[k].as<String>()->data;
+        bool               found = false;
+        for (std::string_view word: kwonly) {
+            found = found || word == kw;
         }
         if (!found) {
-            raise(b.TypeError, "'" + kw + "' is an invalid keyword argument for " + std::string(shown) + "()");
+            for (int i = posonly; i < int(params.size()); i++) {
+                if (param_name(params[std::size_t(i)]) == kw) {
+                    raise(b.TypeError, "argument for " + fname + " given by name ('" + kw + "') and position (" +
+                                           std::to_string(i + 1) + ")");
+                }
+            }
+            raise(b.TypeError, "'" + kw + "' is an invalid keyword argument for " + fname);
         }
     }
 }
@@ -488,7 +603,7 @@ void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
         CallArgs args;
         args.pos     = pos.data();
         args.npos    = int(pos.size());
-        args.kwnames = kwnames;
+        args.kwnames = kwnames->items.data();
         args.kw      = values.data();
         args.nkw     = int(values.size());
         call(fn, args);
@@ -655,7 +770,7 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
 
     // keywords (python checks them before the number of positional arguments)
     for (int k = 0; k < args.nkw; k++) {
-        String* name  = args.kwnames->items[std::size_t(k)].as<String>();
+        String* name  = args.kwnames[std::size_t(k)].as<String>();
         int     found = -1;
         for (int i = p->nposonly; i < nparams; i++) {
             if (p->params[std::size_t(i)] == name) {
@@ -673,7 +788,7 @@ void VM::bind_args(Frame* frame, Closure* cl, CallArgs const& args) {
             std::string posonly;
             for (int i = 0; i < p->nposonly; i++) {
                 for (int j = 0; j < args.nkw; j++) {
-                    if (args.kwnames->items[std::size_t(j)].as<String>() == p->params[std::size_t(i)]) {
+                    if (args.kwnames[std::size_t(j)].as<String>() == p->params[std::size_t(i)]) {
                         posonly += (posonly.empty() ? "" : ", ") + p->params[std::size_t(i)]->data;
                     }
                 }
@@ -885,7 +1000,19 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         switch (fn.o->kind) {
         case ObjType::Native: {
             Native* native = fn.as<Native>();
-            check_keywords(native->keywords, native->owner, native->name, args);
+            if (args.nkw > 0) {
+                CallArgs            call = args;
+                std::vector<TValue> storage;
+                // a method called unbound (str.encode(s, ...)) or a classmethod: self is pos[0]
+                int self = (native->kind != Native::Kind::Function || native->class_first) && native->self.is_undef()
+                               ? 1
+                               : 0;
+                check_keywords(native->keywords, native->owner, native->name, call, storage, self);
+                NoGC guard(*this);
+                result = native->fn(*this, native->self, call);
+                done   = true;
+                return nullptr;
+            }
             NoGC    guard(*this);
             result = native->fn(*this, native->self, args);
             done   = true;
@@ -962,9 +1089,11 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
                 }
                 bool subclass = c != cls && is_subclassable(c);
                 if (!subclass) {
-                    check_keywords(c->ctor_keywords, "", c->name, args);
+                    CallArgs            call = args;
+                    std::vector<TValue> storage;
+                    check_keywords(c->ctor_keywords, "", c->name, call, storage);
                     NoGC guard(*this);
-                    result = c->ctor(*this, fn, args);
+                    result = c->ctor(*this, fn, call);
                     done   = true;
                     return nullptr;
                 }
@@ -997,11 +1126,13 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
                         call(*init, ia);
                     }
                 } else {
+                    CallArgs            call = args;
+                    std::vector<TValue> storage;
                     if (!user_init) {
-                        check_keywords(c->ctor_keywords, "", c->name, args);
+                        check_keywords(c->ctor_keywords, "", c->name, call, storage);
                     }
                     CallArgs none;
-                    value = new_builtin_subclass(c, cls, user_init && mutable_ ? none : args);
+                    value = new_builtin_subclass(c, cls, user_init && mutable_ ? none : call);
                     if (c == b.reversed && !isinstance(value, cls)) {
                         result = value;  // the __reversed__ of the argument: no __init__
                         done   = true;
@@ -1083,7 +1214,9 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
             if (init != nullptr) {
                 // a native __init__ (exceptions): `E(x=1)` names the class
                 if (init->is<Native>()) {
-                    check_keywords(init->as<Native>()->keywords, "", cls->name, args);
+                    CallArgs            call = args;
+                    std::vector<TValue> storage;
+                    check_keywords(init->as<Native>()->keywords, "", cls->name, call, storage);
                 }
                 std::vector<TValue> values = prepend(instance, args);
                 CallArgs            a      = args;
@@ -1388,7 +1521,7 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
     if (args.nkw > 0) {
         kwargs = new_dict();
         for (int i = 0; i < args.nkw; i++) {
-            kwargs->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+            kwargs->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
         }
     }
     update_hooks(cls);
@@ -1450,7 +1583,7 @@ TValue VM::call_kwargs(TValue fn, std::vector<TValue> pos, Dict* kwargs) {
     }
     a.pos     = pos.data();
     a.npos    = npos;
-    a.kwnames = kwnames;
+    a.kwnames = kwnames != nullptr ? kwnames->items.data() : nullptr;
     a.kw      = pos.data() + npos;
     a.nkw     = int(pos.size()) - npos;
     return call(fn, a);
@@ -2053,7 +2186,7 @@ VM::Status VM::run(std::size_t base) {
                         args.npos         = get_B(i);
                         args.kw           = &R[a + 1 + get_B(i)];
                         args.nkw          = get_C(i);
-                        args.kwnames      = K[get_Ax(extra)].as<Tuple>();
+                        args.kwnames      = K[get_Ax(extra)].as<Tuple>()->items.data();
                     } else {
                         expanded = to_vector(R[a + 1]);
                         pin_expanded.pin(*this, expanded);
@@ -2079,7 +2212,7 @@ VM::Status VM::run(std::size_t base) {
                             pin_kwvalues.pin(*this, kwvalues);
                             kwnames = new_tuple(std::move(keys));
                             R[a + 2] = TValue::object(kwnames);  // keep it alive
-                            args.kwnames = kwnames;
+                            args.kwnames = kwnames->items.data();
                             args.kw      = kwvalues.data();
                             args.nkw     = int(kwvalues.size());
                         }

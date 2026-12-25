@@ -1015,7 +1015,7 @@ TValue fn_spawn(VM& vm, TValue, CallArgs const& args) {
     Dict* kwargs = vm.new_dict();
     pin.add(obj(kwargs));
     for (int i = 0; i < args.nkw; i++) {
-        kwargs->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        kwargs->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
     TValue   values[] = {args.pos[0], obj(targs), obj(kwargs)};
     CallArgs ctor;
@@ -1085,7 +1085,7 @@ TValue fn_run_thread(VM& vm, TValue, CallArgs const&) {
         CallArgs call;
         call.pos     = fargs.as<Tuple>()->items.data();
         call.npos    = int(fargs.as<Tuple>()->items.size());
-        call.kwnames = names;
+        call.kwnames = names->items.data();
         call.kw      = kwvalues.data();
         call.nkw     = int(kwvalues.size());
         TValue result = vm.call_rooted(fn, call);

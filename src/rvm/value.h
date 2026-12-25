@@ -404,7 +404,7 @@ struct Closure: public GCObject {
 struct CallArgs {
     TValue const* pos     = nullptr;
     int           npos    = 0;
-    Tuple const*  kwnames = nullptr;  // tuple of interned strings
+    TValue const* kwnames = nullptr;  // the names (interned strings) of the nkw keywords
     TValue const* kw      = nullptr;
     int           nkw     = 0;
 
@@ -426,7 +426,10 @@ struct Native: public GCObject {
 
     // the keyword arguments the native accepts, checked before it is called:
     // nullptr: none, "*": any, else the names separated by spaces ("sep end file flush");
-    // a "name:" prefix is the name the error message uses ("sort: key reverse" for sorted)
+    // a "name:" prefix is the name the error message uses ("sort: key reverse" for sorted);
+    // python's positional-or-keyword parameters come first, up to a `|` ("base exp mod=|":
+    // `=` has a default, the names before a `/` are positional-only): given by keyword, they
+    // are moved to their position before the call (VM::check_keywords)
     const char* keywords = nullptr;
     std::string owner;  // the class or module of a method, for the error messages (list.append)
     // a method of a builtin class (def(Class*)): python's method_descriptor or, for the type
@@ -437,6 +440,8 @@ struct Native: public GCObject {
     // bound to the value itself (the methods of object), not to the builtin value of an
     // instance of a user subclass of str, int... (VM::plain)
     bool raw_self = false;
+    // the native of a classmethod: the class is its first argument (VM::check_keywords)
+    bool class_first = false;
 };
 
 struct BoundMethod: public GCObject {

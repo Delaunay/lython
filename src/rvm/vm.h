@@ -673,9 +673,10 @@ struct VM {
     void def(const char* name, NativeFn fn, const char* keywords = nullptr) { def(builtins, name, fn, keywords); }
 
     // raise the TypeError of a call to `name` (qualified: `owner.name`) with keyword arguments
-    // it does not accept
+    // it does not accept; the keywords naming positional parameters of the spec are moved to
+    // their position: `args` then points into `storage` (see VM::check_keywords)
     void check_keywords(const char* keywords, std::string const& owner, std::string const& name,
-                        CallArgs const& args);
+                        CallArgs& args, std::vector<TValue>& storage, int offset = 0);
 
     // Module import
     TValue import(std::string const& name, Dict* globals);

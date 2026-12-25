@@ -43,14 +43,15 @@ struct Params {
     TValue operator[](int i) const { return pos[i]; }
     int    size() const { return n; }
 
-    TValue get(int i, TValue def = TValue::none()) const { return i < n ? pos[i] : def; }
+    // a hole (undef): an optional parameter skipped by keywords (VM::check_keywords)
+    TValue get(int i, TValue def = TValue::none()) const { return i < n && !pos[i].is_undef() ? pos[i] : def; }
 
     TValue const* kw(const char* key) const { return raw.keyword(key); }
 
     // positional or keyword
     TValue arg(int i, const char* key, TValue def = TValue::none()) const {
         if (i < n) {
-            return pos[i];
+            return pos[i].is_undef() ? def : pos[i];
         }
         if (TValue const* v = kw(key)) {
             return *v;
@@ -85,13 +86,15 @@ struct Fn {
 
     TValue operator[](int i) const { return raw.pos[i]; }
     int    size() const { return raw.npos; }
-    TValue get(int i, TValue def = TValue::none()) const { return i < raw.npos ? raw.pos[i] : def; }
+    TValue get(int i, TValue def = TValue::none()) const {
+        return i < raw.npos && !raw.pos[i].is_undef() ? raw.pos[i] : def;
+    }
 
     TValue const* kw(const char* key) const { return raw.keyword(key); }
 
     TValue arg(int i, const char* key, TValue def = TValue::none()) const {
         if (i < raw.npos) {
-            return raw.pos[i];
+            return raw.pos[i].is_undef() ? def : raw.pos[i];
         }
         if (TValue const* v = kw(key)) {
             return *v;
@@ -877,6 +880,9 @@ static TValue ctor_int(VM& vm, TValue cls, CallArgs const& args) {
         return TValue::integer(0);
     }
     TValue v = a[0];
+    if (v.is_undef()) {
+        vm.raise(vm.b.TypeError, "int() missing string argument");  // int(base=2)
+    }
     if (a.size() == 2 || a.kw("base")) {
         int base = int(a.arg(1, "base", TValue::integer(10)).as_int());
         return parse_int(vm, str_arg(vm, v, "int")->data, base);
@@ -1206,7 +1212,7 @@ static TValue ctor_dict(VM& vm, TValue cls, CallArgs const& args) {
         dict_update(vm, dict, a[0]);
     }
     for (int i = 0; i < args.nkw; i++) {
-        dict->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        dict->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
     return obj(dict);
 }
@@ -1979,13 +1985,37 @@ static TValue fn_all(VM& vm, TValue, CallArgs const& args) {
     return TValue::boolean(true);
 }
 
+// enumerate(iterable, start=0): python's vectorcall checks the keywords by their order
 static TValue fn_enumerate(VM& vm, TValue, CallArgs const& args) {
-    Fn a(vm, args, "enumerate");
-    a.count(1, 2);
+    int  n       = args.npos + args.nkw;
+    auto keyword = [&](int k, const char* expected) {
+        std::string const& name = args.kwnames[k].as<String>()->data;
+        if (name != expected) {
+            vm.raise(vm.b.TypeError, "'" + name + "' is an invalid keyword argument for enumerate()");
+        }
+        return args.kw[k];
+    };
+    TValue iterable;
+    TValue start = TValue::integer(0);
+    if (n == 2 && args.nkw == 2) {
+        // enumerate(start=1, iterable=x)
+        int first = args.kwnames[0].as<String>()->data == "start" ? 1 : 0;
+        iterable  = keyword(first, "iterable");
+        start     = keyword(1 - first, "start");
+    } else if (n == 2) {
+        iterable = args.npos > 0 ? args.pos[0] : keyword(0, "iterable");
+        start    = args.npos > 1 ? args.pos[1] : keyword(0, "start");
+    } else if (n == 1) {
+        iterable = args.npos > 0 ? args.pos[0] : keyword(0, "iterable");
+    } else if (args.npos == 0) {
+        vm.raise(vm.b.TypeError, "enumerate() missing required argument 'iterable'");
+    } else {
+        vm.raise(vm.b.TypeError, "enumerate() takes at most 2 arguments (" + std::to_string(n) + " given)");
+    }
     Iterator* it  = vm.alloc<Iterator>();
     it->iter_kind = IterKind::Enumerate;
-    it->subs.push_back(vm.iter(a[0]));
-    it->index = int_arg(vm, a.arg(1, "start", TValue::integer(0)), "enumerate");
+    it->subs.push_back(vm.iter(iterable));
+    it->index = int_arg(vm, start, "enumerate");
     return obj(it);
 }
 
@@ -1995,6 +2025,10 @@ static TValue fn_zip(VM& vm, TValue, CallArgs const& args) {
     it->iter_kind = IterKind::Zip;
     for (int i = 0; i < a.size(); i++) {
         it->subs.push_back(vm.iter(a[i]));
+    }
+    // zip(strict=True): the iterables of different lengths are a ValueError
+    if (TValue const* strict = a.kw("strict")) {
+        it->stop = vm.truthy(*strict) ? 1 : 0;
     }
     return obj(it);
 }
@@ -2057,7 +2091,15 @@ static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool rev
 static TValue fn_sorted(VM& vm, TValue, CallArgs const& args) {
     GCSafe safe(vm);
     Fn     a(vm, args, "sorted");
-    a.count(1, 1);
+    if (args.npos != 1) {
+        vm.raise(vm.b.TypeError, "sorted expected 1 argument, got " + std::to_string(args.npos));
+    }
+    {
+        // python checks the keywords after the iterable, as those of list.sort
+        CallArgs            call = args;
+        std::vector<TValue> storage;
+        vm.check_keywords("sort: key reverse", "", "sorted", call, storage);
+    }
     std::vector<TValue> items = vm.to_vector(a[0]);
     PinVector           pin(vm, items);
     TValue const* key     = a.kw("key");
@@ -3022,8 +3064,9 @@ METHOD(builtin_new) {
     if (base == vm.b.list || base == vm.b.dict || base == vm.b.set || base == vm.b.bytearray) {
         return vm.new_builtin_subclass(base, cls, CallArgs());
     }
+    std::vector<TValue> storage;
     if (cls == base) {
-        vm.check_keywords(base->ctor_keywords, "", base->name, rest);
+        vm.check_keywords(base->ctor_keywords, "", base->name, rest, storage);
     }
     return vm.new_builtin_subclass(base, cls, rest);
 }
@@ -3621,8 +3664,7 @@ METHOD(str_split) {
                 break;
             }
             if (maxsplit >= 0 && int64_t(parts.size()) >= maxsplit) {
-                std::string rest = trim(s.substr(i), whitespace, false, true);
-                parts.push_back(vm.str(rest));
+                parts.push_back(vm.str(s.substr(i)));  // the rest keeps its trailing whitespace
                 break;
             }
             std::size_t j = i;
@@ -3660,11 +3702,43 @@ METHOD(str_rsplit) {
     std::string const& s        = str_arg(vm, p.self, "rsplit")->data;
     TValue             sep      = p.arg(0, "sep");
     int64_t            maxsplit = p.arg(1, "maxsplit", TValue::integer(-1)).as_int();
-    if (sep.is_none() || maxsplit < 0) {
+    if (maxsplit < 0) {
         return str_split(vm, bound, args);
     }
-    std::string const&       d = str_arg(vm, sep, "rsplit")->data;
     std::vector<std::string> parts;
+    if (sep.is_none()) {
+        // the runs of whitespace from the right
+        auto        space = [&](char c) { return whitespace.find(c) != std::string::npos; };
+        std::size_t j     = s.size();
+        while (true) {
+            while (j > 0 && space(s[j - 1])) {
+                j--;
+            }
+            if (j == 0) {
+                break;
+            }
+            if (int64_t(parts.size()) >= maxsplit) {
+                parts.push_back(s.substr(0, j));  // the rest keeps its leading whitespace
+                break;
+            }
+            std::size_t i = j;
+            while (i > 0 && !space(s[i - 1])) {
+                i--;
+            }
+            parts.push_back(s.substr(i, j - i));
+            j = i;
+        }
+        std::reverse(parts.begin(), parts.end());
+        std::vector<TValue> values;
+        for (auto& part: parts) {
+            values.push_back(vm.str(part));
+        }
+        return obj(vm.new_list(std::move(values)));
+    }
+    std::string const& d = str_arg(vm, sep, "rsplit")->data;
+    if (d.empty()) {
+        vm.raise(vm.b.ValueError, "empty separator");
+    }
     std::size_t              end = s.size();
     while (int64_t(parts.size()) < maxsplit) {
         std::size_t pos = end >= d.size() ? s.rfind(d, end - d.size()) : std::string::npos;
@@ -4478,8 +4552,14 @@ std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args) {
     vm.raise_value(vm.call(obj(cls), call));
 }
 
-// utf-8 text to bytes in the given encoding
 std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
+    return encode_text(vm, text, std::move(encoding), "strict");
+}
+
+// utf-8 text to bytes in the given encoding; errors is the python error handler (strict,
+// ignore, replace, backslashreplace, xmlcharrefreplace), looked up only when a character can
+// not be encoded (like python)
+std::string encode_text(VM& vm, std::string const& text, std::string encoding, std::string const& errors) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
     std::replace(encoding.begin(), encoding.end(), '_', '-');
     if (encoding == "utf-8" || encoding == "utf8") {
@@ -4493,7 +4573,21 @@ std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
         auto        chars = utf8_chars(text);
         for (auto it = chars.begin(); it != chars.end(); ++it, ++pos) {
             uint32_t cp = utf8_decode(*it);
-            if (cp >= limit) {
+            if (cp < limit) {
+                out += char(cp);
+                continue;
+            }
+            char buf[24];
+            if (errors == "ignore") {
+            } else if (errors == "replace") {
+                out += '?';
+            } else if (errors == "backslashreplace") {
+                snprintf(buf, sizeof(buf), cp < 0x100 ? "\\x%02x" : (cp < 0x10000 ? "\\u%04x" : "\\U%08x"), cp);
+                out += buf;
+            } else if (errors == "xmlcharrefreplace") {
+                snprintf(buf, sizeof(buf), "&#%u;", cp);
+                out += buf;
+            } else if (errors == "strict" || errors == "surrogateescape" || errors == "surrogatepass") {
                 // the run of characters the codec can not encode
                 std::size_t end = pos + 1;
                 for (auto next = std::next(it); next != chars.end() && utf8_decode(*next) >= limit; ++next) {
@@ -4501,8 +4595,11 @@ std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
                 }
                 raise_unicode_error(vm, vm.b.UnicodeEncodeError, ascii ? "ascii" : "latin-1", vm.str(text), pos, end,
                                     ascii ? "ordinal not in range(128)" : "ordinal not in range(256)");
+            } else if (errors == "namereplace") {
+                vm.raise(vm.b.NotImplementedError, "the 'namereplace' error handler is not supported");
+            } else {
+                vm.raise(vm.b.LookupError, "unknown error handler name '" + errors + "'");
             }
-            out += char(cp);
         }
         return out;
     }
@@ -4599,8 +4696,10 @@ std::string decode_bytes(VM& vm, std::string const& data, std::string encoding) 
 METHOD(str_encode) {
     Params p(vm, bound, args, "encode");
     p.count(0, 2);
-    TValue enc = p.arg(0, "encoding", vm.str("utf-8"));
-    return vm.new_bytes(encode_text(vm, str_arg(vm, p.self, "encode")->data, str_arg(vm, enc, "encode")->data));
+    TValue enc    = p.get(0, vm.str("utf-8"));
+    TValue errors = p.get(1, vm.str("strict"));
+    return vm.new_bytes(encode_text(vm, str_arg(vm, p.self, "encode")->data, str_arg(vm, enc, "encode")->data,
+                                    str_arg(vm, errors, "encode")->data));
 }
 
 // complex
@@ -4705,6 +4804,9 @@ METHOD(list_count) {
 METHOD(list_sort) {
     GCSafe        safe(vm);  // see sort_values
     Params        p(vm, bound, args, "sort");
+    if (p.size() > 0) {
+        vm.raise(vm.b.TypeError, "sort() takes no positional arguments");
+    }
     TValue const* key     = p.kw("key");
     TValue const* reverse = p.kw("reverse");
     // sort a copy: the comparison may call script code that observes the list
@@ -5104,7 +5206,7 @@ METHOD(dict_init) {
         dict_update(vm, d, p[0]);
     }
     for (int i = 0; i < args.nkw; i++) {
-        d->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        d->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
     return TValue::none();
 }
@@ -5141,7 +5243,7 @@ METHOD(dict_update) {
         dict_update(vm, d, p[0]);
     }
     for (int i = 0; i < args.nkw; i++) {
-        d->table.set(args.kwnames->items[std::size_t(i)], args.kw[i]);
+        d->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
     return TValue::none();
 }
@@ -5222,6 +5324,10 @@ METHOD(set_clear) {
 METHOD(set_copy) {
     Params p(vm, bound, args, "copy");
     Set*   self = set_self(vm, p);
+    if (p.size() > 0) {
+        vm.raise(vm.b.TypeError, std::string(self->frozen ? "frozenset" : "set") + ".copy() takes no arguments (" +
+                                     std::to_string(p.size()) + " given)");
+    }
     if (self->frozen) {
         return p.self;  // immutable, the copy is itself
     }
@@ -8812,21 +8918,22 @@ void VM::init_builtins() {
     b.frozenset    = type("frozenset", ctor_frozenset);
     b.enumerate    = type("enumerate", fn_enumerate);
     b.zip          = type("zip", fn_zip);
+    b.zip->ctor_keywords = "strict";
     b.map          = type("map", fn_map);
     b.filter       = type("filter", fn_filter);
     b.reversed     = type("reversed", fn_reversed);
 
     // the keyword arguments of the constructors (none by default)
     b.type->ctor_keywords     = "*";  // type(name, bases, ns, **kwargs) for __init_subclass__
-    b.integer->ctor_keywords  = "base";
-    b.str->ctor_keywords      = "object encoding errors";
+    b.integer->ctor_keywords  = "x= / base=|";
+    b.str->ctor_keywords      = "object= encoding= errors=|";
     b.dict->ctor_keywords     = "*";
     b.property->ctor_keywords = "fget fset fdel doc";
-    b.complex->ctor_keywords  = "real imag";
-    b.bytes->ctor_keywords    = "source encoding errors";
-    b.bytearray->ctor_keywords = "source encoding errors";
+    b.complex->ctor_keywords  = "real= imag=|";
+    b.bytes->ctor_keywords    = "source= encoding= errors=|";
+    b.bytearray->ctor_keywords = "source= encoding= errors=|";
     b.memoryview->ctor_keywords = "object";
-    b.enumerate->ctor_keywords = "start";
+    b.enumerate->ctor_keywords = "*";  // checked by fn_enumerate
 
     auto internal = [&](const char* name) {
         Class* cls      = new_class(name, {});
@@ -9080,13 +9187,13 @@ void VM::init_builtins() {
     def("abs", fn_abs);
     def("min", fn_min, "key default");
     def("max", fn_max, "key default");
-    def("sum", fn_sum, "start");
+    def("sum", fn_sum, "iterable / start=|");
     def("any", fn_any);
     def("all", fn_all);
-    def("sorted", fn_sorted, "sort: key reverse");
-    def("round", fn_round, "ndigits");
+    def("sorted", fn_sorted, "*");  // checked by fn_sorted
+    def("round", fn_round, "number ndigits=|");
     def("divmod", fn_divmod);
-    def("pow", fn_pow);
+    def("pow", fn_pow, "base exp mod=|");
     def("hash", fn_hash);
     def("id", fn_id);
     def("chr", fn_chr);
@@ -9129,7 +9236,7 @@ void VM::init_builtins() {
     def("__native_module_importlib", module_importlib);
     def("__native_module_sys", module_sys);
     def("__native_module_builtins", module_builtins);
-    def("__import__", fn_import, "globals locals fromlist level");
+    def("__import__", fn_import, "name globals= locals= fromlist= level=|");
     import_native = *builtins->table.find(str("__import__"));
     permanent.push_back(import_native.o);
 
@@ -9137,9 +9244,9 @@ void VM::init_builtins() {
 
     // Methods
     def(b.str, "join", str_join);
-    def(b.str, "split", str_split, "sep maxsplit");
-    def(b.str, "rsplit", str_rsplit, "sep maxsplit");
-    def(b.str, "splitlines", str_splitlines, "keepends");
+    def(b.str, "split", str_split, "sep= maxsplit=|");
+    def(b.str, "rsplit", str_rsplit, "sep= maxsplit=|");
+    def(b.str, "splitlines", str_splitlines, "keepends=|");
     def(b.str, "strip", str_strip);
     def(b.str, "lstrip", str_lstrip);
     def(b.str, "rstrip", str_rstrip);
@@ -9174,7 +9281,7 @@ void VM::init_builtins() {
     def(b.str, "istitle", str_istitle);
     def(b.str, "swapcase", str_swapcase);
     def(b.str, "casefold", str_casefold);
-    def(b.str, "expandtabs", str_expandtabs, "tabsize");
+    def(b.str, "expandtabs", str_expandtabs, "tabsize=|");
     def(b.str, "format_map", str_format_map);
     def(b.str, "translate", str_translate);
     {
@@ -9188,7 +9295,7 @@ void VM::init_builtins() {
     def(b.str, "ljust", str_ljust);
     def(b.str, "rjust", str_rjust);
     def(b.str, "zfill", str_zfill);
-    def(b.str, "encode", str_encode, "encoding");
+    def(b.str, "encode", str_encode, "encoding= errors=|");
 
     def(b.list, "append", list_append);
     def(b.list, "extend", list_extend);
@@ -9386,7 +9493,7 @@ void VM::init_builtins() {
     }
     def(b.integer, "__index__", builtin_int);
     for (Class* cls: {b.integer, b.floating}) {
-        def(cls, "__round__", number_round, "ndigits");
+        def(cls, "__round__", number_round);
         def(cls, "__trunc__", number_rounding<0>);
         def(cls, "__floor__", number_rounding<1>);
         def(cls, "__ceil__", number_rounding<2>);
@@ -9459,7 +9566,9 @@ void VM::init_builtins() {
     for (const char* name: {"copy", "union", "intersection", "difference", "symmetric_difference",
                             "issubset", "issuperset", "isdisjoint"}) {
         if (TValue* found = b.set->dict.find(str(name))) {
-            b.frozenset->dict.set(str(name), *found);
+            // a native of its own: named frozenset.copy in the errors and the reprs
+            Native* method = found->as<Native>();
+            def(b.frozenset, name, method->fn, method->keywords);
         }
     }
 
@@ -9468,7 +9577,7 @@ void VM::init_builtins() {
     def(b.integer, "conjugate", int_self);
     def(b.integer, "as_integer_ratio", int_as_integer_ratio);
     def(b.integer, "is_integer", int_is_integer);
-    def(b.integer, "to_bytes", int_to_bytes, "length byteorder signed");
+    def(b.integer, "to_bytes", int_to_bytes, "length= byteorder=| signed");
     def(b.floating, "conjugate", float_self);
     def(b.floating, "as_integer_ratio", float_as_integer_ratio);
     def(b.floating, "hex", float_hex);
@@ -9597,12 +9706,13 @@ void VM::init_builtins() {
     auto def_classmethod = [&](Class* cls, const char* name, NativeFn fn, const char* keywords) {
         Native* native   = new_native(name, fn);
         native->owner    = cls->name;
-        native->keywords = keywords;
+        native->keywords    = keywords;
+        native->class_first = true;
         ClassMethod* method = alloc<ClassMethod>();
         method->fn          = obj(native);
         cls->dict.set(str(name), obj(method));
     };
-    def_classmethod(b.integer, "from_bytes", int_from_bytes, "bytes byteorder signed");
+    def_classmethod(b.integer, "from_bytes", int_from_bytes, "bytes byteorder=| signed");
     def_classmethod(b.floating, "fromhex", float_fromhex, nullptr);
     for (Class* cls: {b.list, b.dict, b.tuple, b.set, b.frozenset, b.enumerate}) {
         def_classmethod(cls, "__class_getitem__", class_getitem, nullptr);

@@ -73,6 +73,7 @@ uint64_t    memoryview_hash(VM& vm, TValue obj);
 bool        buffer_next(VM& vm, Iterator* it, TValue& out);
 // the codecs (builtins.cpp): utf-8 text to bytes, bytes to utf-8 text (errors: the handler)
 std::string encode_text(VM& vm, std::string const& text, std::string encoding);
+std::string encode_text(VM& vm, std::string const& text, std::string encoding, std::string const& errors);
 std::string decode_bytes(VM& vm, std::string const& data, std::string encoding);
 std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors);
 std::string bytes_percent_format(VM& vm, std::string const& fmt, TValue args);

@@ -1,0 +1,95 @@
+pow kw -> 1024
+pow mod -> 2
+pow exp mod -> 1
+pow missing exp TypeError: pow() missing required argument 'exp' (pos 2)
+pow missing base TypeError: pow() missing required argument 'base' (pos 1)
+pow both TypeError: argument for pow() given by name ('base') and position (1)
+pow too many TypeError: pow() takes at most 3 arguments (4 given)
+round -> 2.6
+round missing TypeError: round() missing required argument 'number' (pos 1)
+round both TypeError: argument for round() given by name ('number') and position (1)
+sum start -> 13
+sum iterable TypeError: sum() takes at least 1 positional argument (0 given)
+sum too many TypeError: sum() takes at most 2 arguments (3 given)
+int base -> 255
+int x TypeError: 'x' is an invalid keyword argument for int()
+int base only TypeError: int() missing string argument
+int too many TypeError: int() takes at most 2 arguments (3 given)
+complex -> (1+2j)
+complex both TypeError: argument for complex() given by name ('real') and position (1)
+str -> 'x'
+str both TypeError: argument for str() given by name ('encoding') and position (2)
+enumerate -> [(3, 'a'), (4, 'b')]
+enumerate iterable -> [(0, 'a'), (1, 'b')]
+enumerate start only TypeError: 'start' is an invalid keyword argument for enumerate()
+enumerate twice TypeError: 'iterable' is an invalid keyword argument for enumerate()
+enumerate order -> [(1, 2)]
+enumerate none TypeError: enumerate() missing required argument 'iterable'
+enumerate 3 TypeError: enumerate() takes at most 2 arguments (3 given)
+zip -> [(1, 3, 5), (2, 4, 6)]
+zip not strict -> [(1, 3)]
+zip shorter ValueError: zip() argument 2 is shorter than argument 1
+zip longer ValueError: zip() argument 2 is longer than argument 1
+zip longer 3 ValueError: zip() argument 3 is longer than arguments 1-2
+zip shorter 3 ValueError: zip() argument 3 is shorter than arguments 1-2
+zip empty -> []
+zip foo TypeError: 'foo' is an invalid keyword argument for zip()
+('a', 'a')
+zip next ValueError: zip() argument 2 is shorter than argument 1
+split -> ['a', 'b c']
+rsplit -> ['a b', 'c']
+rsplit ws -> ['  a  b', 'c']
+split ws rest -> [['a', 'b  '], ['a'], ['a b  ']]
+rsplit ws rest -> [['  a', 'b'], ['a'], ['  a b']]
+rsplit sep -> ['a,b', 'c']
+rsplit empty ValueError: empty separator
+split too many TypeError: split() takes at most 2 arguments (3 given)
+split both TypeError: argument for split() given by name ('sep') and position (1)
+str.split unbound -> ['a', 'b']
+splitlines -> ['a\n', 'b']
+splitlines too many TypeError: splitlines() takes at most 1 argument (2 given)
+bytes rsplit -> [b'a', b'b']
+bytes hex -> '616263'
+bytes hex sep -> '61:6263'
+bytes translate TypeError: translate() takes at least 1 positional argument (0 given)
+bytes translate delete -> b'bc'
+decode -> 'ab'
+to_bytes -> b'\x01'
+to_bytes both TypeError: argument for to_bytes() given by name ('length') and position (1)
+from_bytes -> 1
+from_bytes both TypeError: argument for from_bytes() given by name ('byteorder') and position (2)
+from_bytes missing TypeError: from_bytes() missing required argument 'bytes' (pos 1)
+cast -> [[97, 98], [99, 100]]
+sorted iterable TypeError: sorted expected 1 argument, got 0
+sorted 2 TypeError: sorted expected 1 argument, got 2
+sorted key -> [3, 2, 1]
+sort positional TypeError: sort() takes no positional arguments
+float.__round__ TypeError: float.__round__() takes no keyword arguments
+int.__round__ TypeError: int.__round__() takes no keyword arguments
+ascii strict UnicodeEncodeError: 'ascii' codec can't encode characters in position 1-3: ordinal not in range(128)
+latin-1 strict UnicodeEncodeError: 'latin-1' codec can't encode characters in position 2-3: ordinal not in range(256)
+ascii ignore -> b'ab'
+latin-1 ignore -> b'a\xe9b'
+ascii replace -> b'a???b'
+latin-1 replace -> b'a\xe9??b'
+ascii backslashreplace -> b'a\\xe9\\u20ac\\U0001f600b'
+latin-1 backslashreplace -> b'a\xe9\\u20ac\\U0001f600b'
+ascii xmlcharrefreplace -> b'a&#233;&#8364;&#128512;b'
+latin-1 xmlcharrefreplace -> b'a\xe9&#8364;&#128512;b'
+ascii bogus LookupError: unknown error handler name 'bogus'
+latin-1 bogus LookupError: unknown error handler name 'bogus'
+utf-8 bogus -> b'a\xc3\xa9'
+ascii bogus unused -> b'a'
+encode both TypeError: encode() takes at most 2 arguments (3 given)
+encode foo TypeError: 'foo' is an invalid keyword argument for encode()
+str.encode unbound -> b'?'
+bytes errors -> b'?'
+bytes errors kw -> b'&#233;'
+bytes errors only TypeError: string argument without an encoding
+bytes no source TypeError: errors without a string argument
+bytearray errors -> bytearray(b'')
+property doc -> 'x'
+frozenset.copy -> <method 'copy' of 'frozenset' objects>
+frozenset.union -> <method 'union' of 'frozenset' objects>
+frozenset union kw TypeError: frozenset.union() takes no keyword arguments
+frozenset copy -> frozenset({1})
