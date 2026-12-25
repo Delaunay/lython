@@ -53,8 +53,12 @@ OPTION(NO_LLVM "Disable LLVM" OFF)
 
 # Sanitizers (gcc/clang): -DLY_SANITIZE=address,undefined. A report stops the program (UBSan
 # included: -fno-sanitize-recover), the leaks are reported at exit (LeakSanitizer, part of
-# address). The tests run clean with the default options (CI: the sanitizers job)
-SET(LY_SANITIZE "" CACHE STRING "Build with -fsanitize=<value> (e.g. address,undefined)")
+# address). The tests run clean with the default options (CI: the sanitizers job).
+# -DLY_SANITIZE=thread: ThreadSanitizer (not with address), a program with a data race exits
+# with 66 (CI: the tsan job). On kernels with 32 bits of mmap randomization (ubuntu 24.04) the
+# TSan of gcc 13 aborts at startup ("unexpected memory mapping"): run the tests with the
+# randomization off (`setarch $(uname -m) -R ctest`) or `sysctl vm.mmap_rnd_bits=28`
+SET(LY_SANITIZE "" CACHE STRING "Build with -fsanitize=<value> (address,undefined or thread)")
 IF(LY_SANITIZE)
     MESSAGE(STATUS "Sanitizers: ${LY_SANITIZE}")
     ADD_COMPILE_OPTIONS(-fsanitize=${LY_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)

@@ -158,13 +158,17 @@ Tests / CI
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes
       are rejected
-* [ ] The `rvm` and `rvm_threads` ctests take 35-45s in the coverage build of the tests job
-      whose per-test timeout is 60s: a slow runner times them out (seen once, 2026-12-25);
-      split them (like rvm.<program>) or give them a longer timeout
-* [ ] Sanitizers: CI runs ASan + UBSan (+ LeakSanitizer) only (-DLY_SANITIZE=address,undefined,
-      the `sanitizers` job); the multithreaded runtime (rvm_threads, threads_* programs) is not
-      run under ThreadSanitizer, and nothing runs under MemorySanitizer (needs clang and
-      instrumented dependencies)
+* [ ] The test cases split in parts (tests/CMakeLists.txt TEST_PARTS: rvm.RVM_<case>.<section>,
+      rvm_threads.RVM_concurrent_vms*.part<i>) name their sections twice, in the test and in
+      CMake; the numbered ones check their count, a renamed asyncio section would not run
+* [ ] Sanitizers: nothing runs under MemorySanitizer (needs clang and instrumented
+      dependencies). The tsan job of CI runs the ctests labelled `threads` only (the whole suite
+      takes ~40 min under TSan, it was clean on 2026-12-25): a new test that starts threads
+      needs the label. libuv (conan) is not instrumented: TSan does not see its internal
+      synchronization (none of our data crosses threads through it, LoopInbox has its mutex)
+* [ ] The loop host (rvm/loop.cpp set_loop_host: the_host, last_yield, the counter of
+      loop_yield) is process global, unsynchronized: fine for the single threaded wasm bundle,
+      a race if a host is set while VMs run on several threads
 * [ ] The conservative collector prototype (src/stdlib/garbage.*) scans the C stack between the
       frame address and the stack's end: under ASan with detect_stack_use_after_return=1 the
       locals live on a heap "fake stack" it does not scan (garbage_test passes with the default
