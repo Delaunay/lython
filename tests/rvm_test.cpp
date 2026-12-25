@@ -176,6 +176,14 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(execute("break\n").result.error == "SyntaxError: 'break' outside loop (line 1)\n");
     REQUIRE(execute("x = 1\nreturn 1\n").result.error == "SyntaxError: 'return' outside function (line 2)\n");
 
+    // found by sema (SEMA -> LOWERING -> VM), the program does not start
+    REQUIRE(execute("print(1)\ndef f(x):\n    global x\n").result.error ==
+            "SyntaxError: name 'x' is parameter and global (line 3)\n");
+    REQUIRE(execute("def f():\n    print(y)\n    global y\n").result.error ==
+            "SyntaxError: name 'y' is used prior to global declaration (line 3)\n");
+    // the other diagnostics of sema are runtime errors
+    REQUIRE(execute("try:\n    len(1)\nexcept TypeError:\n    print('ok')\n").result.ok);
+
     // async: await / async for / async with need an async function (like CPython's compiler)
     auto error = [](std::string const& code) { return execute(code).result.error; };
     REQUIRE(error("await x\n") == "SyntaxError: 'await' outside function (line 1)\n");

@@ -117,6 +117,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     ImportLib*                            importsys = nullptr;
     Array<Exported*>                      exported_stack;
     bool                                  eager        = false;
+    // calls of the functions of the program get their keywords moved to positions (for the
+    // tree evaluator). Off for the register VM: it would change the evaluation order
+    bool                                  rewrite_calls = true;
     ExprContext                           expr_context = ExprContext::Load;
 
     Logger& semalog = lython::outlog();

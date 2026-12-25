@@ -1,8 +1,21 @@
 Semantic analysis
 =================
 
-Sema (``src/sema``) checks a module and deduces the types of its expressions. It runs before the
-tree evaluator and the code generators; the register VM runs programs without it.
+Sema (``src/sema``) checks a module and deduces the types of its expressions. Every program goes
+SEMA -> LOWERING -> VM: the tree evaluator, the code generators and the register VM
+(``rvm::compile_code``: files, imports, ``exec`` / ``eval`` / ``compile``, the wasm API).
+
+Pipeline
+--------
+
+In front of the register VM the errors python reports when it compiles stop the compilation (a
+``SyntaxError``): ``return`` / ``yield`` outside a function, ``break`` / ``continue`` outside a
+loop, ``global`` / ``nonlocal`` misuse, jumps out of ``except*``. The other diagnostics
+(``NameError``, ``TypeError``, ``AttributeError``, ...) are runtime errors in python: the program
+still runs and raises them where they happen (a ``try`` can expect them), ``lython lint`` shows
+them. The imports are not followed (each module is analysed when it is compiled) and sema does not
+rewrite the calls (the keyword arguments of the tree evaluator would change the evaluation order).
+The lowering does not copy the types sema puts on the names.
 
 Types
 -----

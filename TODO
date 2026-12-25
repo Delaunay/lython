@@ -33,6 +33,17 @@ The builtins are declared in src/sema/builtins.pyi (docs/sema.rst); `int` is pyt
 `float` is f64. Progress: tests/sema/rvm_failures.txt lists the tests/rvm programs sema still
 reports errors for.
 
+* [ ] SEMA -> LOWERING -> VM: in front of the register VM only the compile time errors of python
+      (SemaSyntaxError, except top level `await`) stop the program; the type / name / attribute
+      diagnostics do not (python raises them at runtime, programs catch them: native_keywords,
+      the *_errors programs). A strict mode (`lython rvm --strict`) could make them fatal once
+      tests/sema/rvm_failures.txt only lists programs that expect runtime errors
+* [ ] The register VM process pays for the analysis of builtins.pyi (about 0.2 s in a debug build)
+      even for `print(1)`; the stub and its SemanticAnalyser are shared by the threads of the VM
+      (read only after loading: audit it, e.g. the ClassDef attribute caches)
+* [ ] The compiler of the register VM still checks what sema reports first (`break` outside a
+      loop, `return` outside a function, nonlocal / global misuse, except* jumps): its checks could
+      become assertions; the lowering can assume names are bound in their scope
 * [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
       is unknown; dict views, `range` and the other iterators are `Iterable[T]` / `Iterator[T]` /
       `list[int]`; `Callable[..., R]` is unknown; the classes sema does not model (type, super,

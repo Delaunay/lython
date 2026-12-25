@@ -742,6 +742,15 @@ ExprRet ANF::compare(Compare_t* n, int depth) {
     return load(result);
 }
 
+// a name: the type sema found for it (Name::type) is not copied, it is not code (the copy
+// would lower it as an expression) and the lowered code is analysed again
+ExprRet ANF::name(Name_t* n, int depth) {
+    Name_st cpy = new_from(n, depth);
+    cpy->id     = n->id;
+    cpy->ctx    = n->ctx;
+    return cpy;
+}
+
 // (a := value)  =>  a = value; a
 ExprRet ANF::namedexpr(NamedExpr_t* n, int depth) {
     Name* target = cast<Name>(n->target);

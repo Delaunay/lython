@@ -1007,7 +1007,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                 got->returns = arrow->returns;
                 SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
             }
-        } else if (!method && entry != nullptr && !args.star && !args.kwstar) {
+        } else if (rewrite_calls && !method && entry != nullptr && !args.star && !args.kwstar) {
             // positional arguments in the order of the declaration (tree evaluator)
             reorder_arguments(n, def);
         }

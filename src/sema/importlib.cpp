@@ -168,6 +168,9 @@ String ImportLib::lookup_module(StringRef const& module_path, Array<String> cons
 }
 
 ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
+    if (!read_files) {
+        return nullptr;
+    }
 
     ImportedLib& importedlib = imported[modulepath];
 

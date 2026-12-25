@@ -10,6 +10,8 @@
 #include "lexer/lexer.h"
 #include "lowering/anf.h"
 #include "parser/parser.h"
+#include "sema/importlib.h"
+#include "sema/sema.h"
 
 #include <cctype>
 #include <unordered_set>
@@ -2977,6 +2979,49 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
         error.formatted = "SyntaxError: " + msg;
         return nullptr;
     };
+
+    // SEMA -> LOWERING -> VM. The errors python reports when it compiles (`return` outside a
+    // function, `break` outside a loop, global / nonlocal misuse, ...) stop the compilation.
+    // The other diagnostics (NameError, TypeError, AttributeError, ...) are runtime errors in
+    // python, the program still runs (a `try` can expect them): `lython lint` shows them.
+    // The imports are not followed: every module is analysed when it is compiled.
+    {
+        ImportLib imports;
+        imports.read_files     = false;
+        imports.runtime_module = [](lython::String const&) { return true; };
+
+        SemanticAnalyser sema(&imports);
+        sema.rewrite_calls = false;
+        try {
+            sema.exec(mod.get(), 0);
+        } catch (RecursionDepthError const&) {
+            // too deep for sema: the lowering and the compiler report it
+        }
+        for (auto& err: sema.errors) {
+            SemaSyntaxError const* syntax = dynamic_cast<SemaSyntaxError const*>(err.get());
+            if (syntax == nullptr) {
+                continue;
+            }
+            std::string message = err->what();
+            if (message.rfind("SyntaxError: ", 0) == 0) {
+                message = message.substr(13);
+            }
+            // top level await: the asyncio REPL and compile flags allow it
+            if (message == "'await' outside async function") {
+                continue;
+            }
+            CommonAttributes const* where = err->stmt;
+            if (where == nullptr || where->lineno <= 0) {
+                where = err->expr;
+            }
+            invalid(message, where);
+            // the format of the errors of the compiler (Compiler::fail)
+            if (error.lineno > 0) {
+                error.formatted += " (line " + std::to_string(error.lineno) + ")";
+            }
+            return nullptr;
+        }
+    }
 
     // eval: a single expression, the module returns its value
     if (options.mode == CompileMode::Eval) {

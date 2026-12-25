@@ -978,11 +978,20 @@ TypeExpr* SemanticAnalyser::unaryop(UnaryOp* n, int depth) {
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
-    Scope scope(bindings);
+    // a lambda is a function: `yield` makes it a generator, its body runs when it is called
+    // (it can use the module names bound later), loops around it cannot be broken from it
+    Scope    scope(bindings);
+    PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+    PopGuard ctx(semactx, SemaContext());
+    PopGuard returns(return_types, Array<TypeExpr*>());
+    PopGuard loops(loop_depth, 0);
+    PopGuard stars(except_star_depth, 0);
+
     auto* funtype = n->new_object<Arrow>();
+    PopGuard funtypes(function_types, funtype);
     add_arguments(n->args, funtype, nullptr, depth);
     auto* type       = exec(n->body, depth);
-    funtype->returns = type;
+    funtype->returns = get_context().yield ? nullptr : type;
     return funtype;
 }
 TypeExpr* SemanticAnalyser::ifexp(IfExp* n, int depth) {

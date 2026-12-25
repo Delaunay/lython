@@ -48,6 +48,10 @@ public:
 
     bool is_runtime_module(StringRef const& name) const;
 
+    // false: the imports are not read from the disk (the modules are bound with unknown
+    // content). The register VM analyses each module when it compiles it
+    bool read_files = true;
+
 private:
 
     String lookup_module(StringRef const& module_path, Array<String> const& paths);

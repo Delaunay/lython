@@ -144,6 +144,7 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     ExprRet binop(BinOp_t* n, int depth) override;
     ExprRet unaryop(UnaryOp_t* n, int depth) override;
     ExprRet namedexpr(NamedExpr_t* n, int depth) override;
+    ExprRet name(Name_t* n, int depth) override;
     ExprRet ifexp(IfExp_t* n, int depth) override;
     ExprRet lambda(Lambda_t* n, int depth) override;
     ExprRet call(Call_t* n, int depth) override;
