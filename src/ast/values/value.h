@@ -288,7 +288,16 @@ T Getter<T>::get(Value& v, GetterError& err) {
     using NoPointer = std::remove_const_t<std::remove_pointer_t<NoConst>>;  // T const* => T
 
     if constexpr (std::is_reference<T>::value) {
-        return *v.as<NoConst*>(err);
+        NoConst* ptr = v.as<NoConst*>(err);
+        if constexpr (std::is_default_constructible_v<NoConst> && std::is_move_assignable_v<NoConst>) {
+            // the wrong type (err is set): a reference to a default value, not to null
+            if (ptr == nullptr) {
+                static thread_local NoConst fallback{};
+                fallback = NoConst{};
+                return fallback;
+            }
+        }
+        return *ptr;
     } else {
         // Storing int, we want int
         if (v.tag == meta::type_id<NoConst>()) {
