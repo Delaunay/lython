@@ -151,9 +151,8 @@ int ast_reformat_file(fs::path const& file, bool dump) {
     Unique<AbstractBuffer> reader = std::make_unique<FileBuffer>(file_str);
     Lexer                  lex(*reader.get());
     Parser                 parser(lex);
-    Module*                mod = nullptr;
-
-    mod = parser.parse_module();
+    std::unique_ptr<Module> owner(parser.parse_module());
+    Module*                 mod = owner.get();
     parser.show_diagnostics(std::cout);
     int ec = 0;
 

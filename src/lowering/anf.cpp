@@ -130,10 +130,19 @@ ANF::ModRet ANF::module(Module_t* n, int depth) {
 
     Module_st cpy  = new_from(n, depth);
     cpy->docstring = n->docstring;
+
+    // every node of the pass is a child of the lowered module: when the pass fails (the
+    // module nests too deeply: RecursionDepthError) the module is freed with them
+    struct FreeOnError {
+        Module* mod;
+        ~FreeOnError() { delete mod; }
+    } on_error{cpy};
+
     lower_body(cpy->body, n->body, depth);
 
     // nested statements created by the pass (bodies of the generated ifs, ...)
     fill_locations(cpy->body, nullptr);
+    on_error.mod = nullptr;
     return cpy;
 }
 
