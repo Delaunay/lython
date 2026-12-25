@@ -7,3 +7,4 @@ shutil_module works with the disk (FileRead / FileWrite): the playground's VM ha
 glob_module works with the disk (FileRead / FileWrite): the playground's VM has none
 pathlib_module works with the disk (FileRead / FileWrite): the playground's VM has none
 inspect_module reads its own source (getsource, FileRead): the playground's VM has no disk
+finalizers_stdlib works with the disk (io, tempfile): the playground's VM has none
