@@ -1,0 +1,319 @@
+#include "comptime/purity.h"
+
+#include "comptime/constant.h"
+#include "comptime/walk.h"
+
+#include <set>
+
+namespace lython {
+namespace comptime {
+
+std::string to_std(StringRef const& ref) {
+    StringView view = ref;
+    return std::string(view.data(), view.size());
+}
+
+namespace {
+
+// the names that let a module change its namespace or the builtins
+bool is_dynamic_name(std::string const& name) {
+    static const std::set<std::string> names = {
+        "globals", "vars", "locals", "exec", "eval", "__builtins__", "__import__", "__dict__",
+    };
+    return names.count(name) > 0;
+}
+
+struct Bindings: public Walk {
+    ModuleNames& names;
+
+    Bindings(ModuleNames& n): names(n) {}
+
+    void bind(StringRef const& name, bool declared) override { names.bindings[to_std(name)] += declared ? 2 : 1; }
+
+    void target(ExprNode*& slot) override {
+        ExprNode* e = slot;
+        if (Name* n = cast<Name>(e)) {
+            names.bindings[to_std(n->id)] += 1;
+            return;
+        }
+        if (Attribute* attr = cast<Attribute>(e)) {
+            if (Name* owner = cast<Name>(attr->value)) {
+                names.mutated.insert(to_std(owner->id));
+            }
+        }
+        target_loads(e);
+    }
+
+    void expr(ExprNode*& slot) override {
+        ExprNode* e = slot;
+        if (e == nullptr) {
+            return;
+        }
+        if (Name* n = cast<Name>(e)) {
+            if (is_dynamic_name(to_std(n->id))) {
+                names.dynamic = true;
+            }
+            return;
+        }
+        children(e);
+    }
+
+    void stmt(StmtNode* s) override {
+        if (Import* imp = cast<Import>(s)) {
+            for (Alias& alias: imp->names) {
+                if (to_std(alias.name) == "builtins") {
+                    names.dynamic = true;
+                }
+            }
+        }
+        if (ImportFrom* imp = cast<ImportFrom>(s)) {
+            if (imp->module.has_value() && to_std(imp->module.value()) == "builtins") {
+                names.dynamic = true;
+            }
+            for (Alias& alias: imp->names) {
+                if (to_std(alias.name) == "*") {
+                    names.dynamic = true;
+                }
+            }
+        }
+        stmt_children(s);
+    }
+};
+
+// The names a function binds (its locals: no global / nonlocal is allowed in a pure function)
+struct Locals: public Walk {
+    std::unordered_set<std::string> names;
+
+    void bind(StringRef const& name, bool) override { names.insert(to_std(name)); }
+
+    void target(ExprNode*& slot) override {
+        if (Name* n = cast<Name>(slot)) {
+            names.insert(to_std(n->id));
+            return;
+        }
+        target_loads(slot);
+    }
+
+    void expr(ExprNode*& slot) override {
+        if (cast<Name>(slot) == nullptr) {
+            children(slot);
+        }
+    }
+};
+
+struct PureBody: public Walk {
+    ModuleNames const&                             names;
+    std::function<bool(std::string const&)> const& global_ok;
+    std::unordered_set<std::string> const&         locals;
+    std::string                                    reason;
+
+    PureBody(ModuleNames const&                             n,
+             std::function<bool(std::string const&)> const& ok,
+             std::unordered_set<std::string> const&         l):
+        names(n),
+        global_ok(ok), locals(l) {}
+
+    void fail(std::string const& why) {
+        if (reason.empty()) {
+            reason = why;
+        }
+    }
+
+    bool local_name(ExprNode* e) {
+        Name* n = cast<Name>(e);
+        return n != nullptr && locals.count(to_std(n->id)) > 0;
+    }
+
+    void bind(StringRef const& name, bool) override { fail("binds " + to_std(name)); }
+
+    void scope_begin(Node*) override { fail("has a nested scope"); }
+
+    // the targets: the locals, the items of the values the locals hold
+    void target(ExprNode*& slot) override {
+        ExprNode* e = slot;
+        if (e == nullptr || !reason.empty()) {
+            return;
+        }
+        switch (e->kind) {
+        case NodeKind::Name: return;
+        case NodeKind::Attribute: fail("sets an attribute"); return;
+        case NodeKind::Subscript:
+            if (!local_name(cast<Subscript>(e)->value)) {
+                fail("sets an item of a value it does not own");
+                return;
+            }
+            target_loads(e);
+            return;
+        case NodeKind::TupleExpr:
+        case NodeKind::ListExpr:
+        case NodeKind::Starred: target_loads(e); return;
+        default: fail("assigns an expression the folding does not evaluate"); return;
+        }
+    }
+
+    void expr(ExprNode*& slot) override {
+        ExprNode* e = slot;
+        if (e == nullptr || !reason.empty()) {
+            return;
+        }
+        switch (e->kind) {
+        case NodeKind::Constant: return;
+        case NodeKind::Name: {
+            std::string id = to_std(cast<Name>(e)->id);
+            if (locals.count(id)) {
+                return;
+            } else if (names.is_builtin(id) && is_pure_builtin(id)) {
+                return;
+            } else if (global_ok(id)) {
+                return;
+            }
+            fail("reads " + id);
+            return;
+        }
+        case NodeKind::Attribute: {
+            Attribute* attr = cast<Attribute>(e);
+            if (!is_pure_attribute(to_std(attr->attr))) {
+                fail("reads the attribute " + to_std(attr->attr));
+            }
+            children(e);
+            return;
+        }
+        case NodeKind::Subscript: children(e); return;
+        case NodeKind::BoolOp:
+        case NodeKind::NamedExpr:
+        case NodeKind::BinOp:
+        case NodeKind::UnaryOp:
+        case NodeKind::IfExp:
+        case NodeKind::DictExpr:
+        case NodeKind::SetExpr:
+        case NodeKind::ListComp:
+        case NodeKind::GeneratorExp:
+        case NodeKind::SetComp:
+        case NodeKind::DictComp:
+        case NodeKind::Compare:
+        case NodeKind::Call:
+        case NodeKind::JoinedStr:
+        case NodeKind::FormattedValue:
+        case NodeKind::Starred:
+        case NodeKind::ListExpr:
+        case NodeKind::TupleExpr:
+        case NodeKind::Slice: children(e); return;
+        default: fail("uses an expression the folding does not evaluate"); return;
+        }
+    }
+
+    void stmt(StmtNode* s) override {
+        if (!reason.empty()) {
+            return;
+        }
+        switch (s->kind) {
+        case NodeKind::Expr:
+        case NodeKind::Assign:
+        case NodeKind::AugAssign:
+        case NodeKind::Return:
+        case NodeKind::If:
+        case NodeKind::While:
+        case NodeKind::Break:
+        case NodeKind::Continue:
+        case NodeKind::Pass:
+        case NodeKind::Assert:
+        case NodeKind::Raise: stmt_children(s); return;
+        case NodeKind::AnnAssign:
+            // the annotation of a local variable is not evaluated
+            if (cast<Name>(cast<AnnAssign>(s)->target) == nullptr) {
+                fail("annotates an attribute or an item");
+                return;
+            }
+            stmt_children(s);
+            return;
+        case NodeKind::For:
+            if (cast<For>(s)->async) {
+                fail("has an async for");
+                return;
+            }
+            stmt_children(s);
+            return;
+        default: fail("has a statement the folding does not evaluate"); return;
+        }
+    }
+};
+
+}  // namespace
+
+void ModuleNames::analyse(Module* mod) {
+    Bindings walk(*this);
+    walk.body(mod->body);
+}
+
+bool is_pure_builtin(std::string const& name) {
+    static const std::set<std::string> pure = {
+        // functions
+        "abs", "all", "any", "ascii", "bin", "callable", "chr", "divmod", "enumerate", "filter", "format",
+        "hex", "isinstance", "issubclass", "iter", "len", "map", "max", "min", "next", "oct", "ord", "pow",
+        "repr", "reversed", "round", "sorted", "sum", "zip",
+        // types
+        "bool", "bytes", "complex", "dict", "float", "frozenset", "int", "list", "object", "range", "set",
+        "slice", "str", "tuple", "type",
+        // exceptions (a pure function can raise)
+        "ArithmeticError", "AssertionError", "Exception", "IndexError", "KeyError", "LookupError",
+        "NotImplementedError", "OverflowError", "RuntimeError", "StopIteration", "TypeError", "ValueError",
+        "ZeroDivisionError",
+        // values
+        "Ellipsis", "NotImplemented",
+    };
+    return pure.count(name) > 0;
+}
+
+bool is_pure_attribute(std::string const& name) { return !name.empty() && name[0] != '_'; }
+
+bool is_final_annotation(ExprNode const* annotation) {
+    if (Subscript const* sub = cast<Subscript>(annotation)) {
+        annotation = sub->value;
+    }
+    if (Name const* n = cast<Name>(annotation)) {
+        return to_std(n->id) == "Final";
+    }
+    if (Attribute const* attr = cast<Attribute>(annotation)) {
+        Name const* owner = cast<Name>(attr->value);
+        return owner != nullptr && to_std(owner->id) == "typing" && to_std(attr->attr) == "Final";
+    }
+    return false;
+}
+
+std::string FunctionPurity::check(FunctionDef*                                   def,
+                                  ModuleNames const&                             names,
+                                  std::function<bool(std::string const&)> const& global_ok) {
+    if (def->async) {
+        return "async";
+    }
+    if (!def->decorator_list.empty()) {
+        return "decorated";
+    }
+    if (!def->type_params.empty()) {
+        return "generic";
+    }
+    if (!names.bound_once(to_std(def->name))) {
+        return "rebound";
+    }
+    for (ExprNode* value: def->args.defaults) {
+        if (!is_constant(value)) {
+            return "a default value is not a constant";
+        }
+    }
+    for (ExprNode* value: def->args.kw_defaults) {
+        if (value != nullptr && !is_constant(value)) {
+            return "a default value is not a constant";
+        }
+    }
+
+    Locals locals;
+    locals.parameters(def->args);
+    locals.body(def->body);
+
+    PureBody pure(names, global_ok, locals.names);
+    pure.body(def->body);
+    return pure.reason;
+}
+
+}  // namespace comptime
+}  // namespace lython

@@ -75,6 +75,8 @@ struct CompileOptions {
     // record the source for the lines of the tracebacks (VM::sources), unless the file name
     // is a `<...>` pseudo file
     bool register_source = true;
+    // fold the constant expressions (comptime/fold.h) when the VM does (VM::fold_constants)
+    bool fold = true;
 };
 
 // why the source could not be compiled
@@ -355,6 +357,12 @@ struct Compiler {
 // The module prototype is run by calling a closure of it made with the globals
 // (VM::new_closure), with the namespace dict as only argument when options.namespace_scope.
 Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error);
+
+// The front of compile_code: parse, check (sema: the compile time errors), adapt to the mode and
+// fold the constants (options.fold): the tree compile_code lowers and compiles, nullptr when the
+// source is invalid (`error`)
+std::unique_ptr<lython::Module>
+analyse_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error);
 
 // parse, lower and compile a module, returns nullptr on error (see error: the formatted
 // diagnostic)

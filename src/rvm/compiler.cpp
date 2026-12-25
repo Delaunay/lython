@@ -3193,7 +3193,7 @@ int Compiler::constant_node(ExprNode* node) {
         return constant(vm.make_int(value.as<lython::BigInt>()));
     }
     if (value.is_type<Imaginary>()) {
-        return constant(vm.new_complex(0.0, value.as<Imaginary>().imag));
+        return constant(vm.new_complex(value.as<Imaginary>().real, value.as<Imaginary>().imag));
     }
     if (value.is_type<lython::Bytes>()) {
         lython::String data = value.as<lython::Bytes>().data;

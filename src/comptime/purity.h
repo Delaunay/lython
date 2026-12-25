@@ -1,0 +1,82 @@
+#pragma once
+
+// What the compile time evaluation may compute (see docs/comptime.rst)
+//
+// An expression is pure when evaluating it has no effect but its value (or its exception) and
+// its value only depends on the program text. The folding (fold.h) evaluates the pure
+// expressions whose leaves are constants:
+//
+//  * the operators on the builtin values (the operands are values of builtin types: no user
+//    __dunder__ method can run)
+//  * the pure builtins (is_pure_builtin), when the module does not rebind their name
+//  * the attributes and methods of the builtin values (is_pure_attribute)
+//  * the module level `X: Final = <constant>` (ModuleNames::final_name)
+//  * the calls of the pure user functions (FunctionPurity)
+
+#include "ast/nodes.h"
+
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lython {
+namespace comptime {
+
+std::string to_std(StringRef const& ref);
+
+// The bindings of a module, every scope included
+struct ModuleNames {
+    // how many times a name is bound in the module, in any scope: assignments, deletions, for
+    // targets, defs, classes, imports, parameters, except ... as, match captures, := ... A
+    // global / nonlocal declaration counts twice (the name can be rebound from anywhere)
+    std::unordered_map<std::string, int> bindings;
+    // names whose attributes are assigned or deleted somewhere (f.__defaults__ = ...)
+    std::unordered_set<std::string> mutated;
+    // the module can change its globals or the builtins in a way the analysis does not see:
+    // globals(), vars(), locals(), exec, eval, __builtins__, __import__, import builtins,
+    // from m import *. Then no name is resolved at compile time
+    bool dynamic = false;
+
+    void analyse(Module* mod);
+
+    int count(std::string const& name) const {
+        auto it = bindings.find(name);
+        return it == bindings.end() ? 0 : it->second;
+    }
+    // `name` is the builtin wherever the module uses it
+    bool is_builtin(std::string const& name) const { return !dynamic && count(name) == 0; }
+    // `name` is bound once and never changed: by `stmt` only
+    bool bound_once(std::string const& name) const {
+        return !dynamic && count(name) == 1 && mutated.count(name) == 0;
+    }
+};
+
+// the builtins whose calls (and values) are pure when their arguments are builtin values
+// (len, abs, min, max, int, str, tuple, sorted, isinstance, ...)
+bool is_pure_builtin(std::string const& name);
+
+// the attributes the folding reads on builtin values: the methods and the data attributes of
+// the builtin types (str.upper, int.bit_length, complex.real, ...), never a `_` name
+bool is_pure_attribute(std::string const& name);
+
+// `annotation` is typing.Final (Final, Final[T], typing.Final, typing.Final[T])
+bool is_final_annotation(ExprNode const* annotation);
+
+// A user function the folding may call: a module level `def` without decorators, not async,
+// not a generator, bound once (ModuleNames::bound_once), with constant default values, whose
+// body only computes: assignments of its local variables (and of the items of the values they
+// hold), if / while / for / break / continue / return / assert / raise, the pure operations;
+// the names it reads are its locals, the pure builtins, and the globals `global_ok` accepts
+// (the Final constants and the pure functions defined before it, itself). No try / with (an
+// exception of the evaluation limits must not be caught), no nested function, class, lambda,
+// global, nonlocal, import, del, yield, await.
+struct FunctionPurity {
+    // why the function is not pure (empty when it is)
+    static std::string check(FunctionDef*                                   def,
+                             ModuleNames const&                             names,
+                             std::function<bool(std::string const&)> const& global_ok);
+};
+
+}  // namespace comptime
+}  // namespace lython

@@ -520,9 +520,15 @@ Range* VM::new_range(BigInt const& start, BigInt const& stop, BigInt const& step
         r->start = start.to_int64();
         r->stop  = stop.to_int64();
         r->step  = step.to_int64();
+        if (max_object_size != 0 && std::size_t(r->length()) > max_object_size) {
+            size_exceeded();
+        }
         return r;
     }
     r->big = std::make_unique<BigRange>(BigRange{start, stop, step, range_length(start, stop, step)});
+    if (max_object_size != 0 && (!r->big->length.fits_int64() || r->big->length.to_int64() > int64_t(max_object_size))) {
+        size_exceeded();
+    }
     return r;
 }
 
@@ -872,6 +878,13 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
             }
             vm.raise(vm.b.OverflowError, "exponent too large");
         }
+        if (vm.max_object_size != 0 && x.bit_length() > 1) {
+            // the size of the result before computing it
+            unsigned __int128 bits = (unsigned __int128)(x.bit_length() - 1) * uint64_t(y.to_int64());
+            if (bits / 8 > vm.max_object_size) {
+                vm.size_exceeded();
+            }
+        }
         return vm.make_int(x.pow(uint64_t(y.to_int64())));
     }
     case OpCode::SHL:
@@ -886,6 +899,9 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
             vm.raise(vm.b.OverflowError, "too many digits in integer");
         }
         uint64_t n = uint64_t(y.to_int64());
+        if (op == OpCode::SHL) {
+            vm.check_size(std::size_t(n / 8));
+        }
         return vm.make_int(op == OpCode::SHL ? x.shl(n) : x.shr(n));
     }
     case OpCode::BAND: return vm.make_int(x & y);
@@ -2349,6 +2365,7 @@ static std::size_t repeat_size(VM& vm, std::size_t unit, int64_t n, std::size_t 
     if (__builtin_mul_overflow(unit, std::size_t(n), &total) || total > max) {
         vm.raise(vm.b.MemoryError, "");
     }
+    vm.check_size(total);
     return total;
 }
 

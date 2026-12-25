@@ -357,6 +357,32 @@ struct VM {
     // the file descriptors opened by os.open (rvm/os.cpp): closed with the VM
     std::shared_ptr<struct OpenFiles> open_files;
     int                      max_depth = 1000;
+    // Limits of the compile time VMs (comptime/fold.h), off by default
+    //  max_object_size  the largest str / bytes (bytes), tuple / list (items), int (bits / 8) or
+    //                   range (items) a native builds: a MemoryError above it (0: no limit).
+    //                   Checked before the allocation where the size is known (repetition, int
+    //                   `**` and `<<`, padding, range) and after it otherwise (intern, make_int)
+    //  step_limited     every safe point (call, backward jump) uses one step of step_budget, a
+    //                   RuntimeError once it is exhausted (raised again at every safe point
+    //                   after that): the evaluation is bounded and deterministic
+    // fold the constants of the code it compiles (comptime/fold.h), `lython rvm --no-fold`
+    bool                     fold_constants  = true;
+    // the VM of the constant folding (Capabilities::comptime()), made when first needed
+    std::unique_ptr<VM>      comptime_vm;
+    std::size_t              max_object_size = 0;
+    // the warnings of the VM (VM::warn) are raised as exceptions, whatever the filters of the
+    // warnings module: an evaluation at compile time that warns is left to the program
+    bool                     warnings_raise  = false;
+    bool                     step_limited    = false;
+    int64_t                  step_budget     = 0;
+    // a MemoryError when `size` is above max_object_size
+    void check_size(std::size_t size) {
+        if (max_object_size != 0 && size > max_object_size) {
+            size_exceeded();
+        }
+    }
+    [[noreturn]] void size_exceeded();
+    [[noreturn]] void budget_exhausted();
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;
     bool                     trace     = false;  // print executed instructions
@@ -776,6 +802,11 @@ struct VM {
         std::size_t collections = 0;
         std::size_t freed       = 0;
         std::size_t instructions = 0;
+        // the constant folding of the modules compiled by this VM (comptime/fold.h)
+        std::size_t folded           = 0;  // expressions replaced by their constant
+        std::size_t fold_evaluations = 0;  // evaluations in a compile time VM
+        std::size_t fold_vms         = 0;  // compile time VMs made
+        double      fold_seconds     = 0;
     } stats;
 
     std::size_t object_count() const { return gc_count; }

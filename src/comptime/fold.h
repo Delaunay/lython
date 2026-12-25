@@ -1,0 +1,69 @@
+#pragma once
+
+// Constant folding: the compile time evaluation of the pure expressions (docs/comptime.rst)
+//
+//      SEMA -> FOLD -> LOWERING -> VM
+//
+// The pass runs on the tree sema checked. An expression whose value only depends on constants
+// (purity.h) is evaluated by a register VM made for it (Capabilities::comptime(): no I/O, no
+// clock, no randomness, a budget of steps and a size limit) and replaced by the constant of its
+// value (constant.h). The program is observably the same:
+//
+//  * an evaluation that raises (1 / 0), writes something (a warning) or goes over the limits is
+//    not folded: the expression raises or runs when the program runs, where it is
+//  * only the values without identity of their own are folded into the uses of a variable
+//    (a Final name), a tuple / big int / bytes still has the identity of the variable
+//  * the folded expressions have no side effect, the evaluation order of the others is kept
+//  * the location of a folded expression is the location of the constant
+//
+// The folded tree is valid input for sema, the lowering and the compiler.
+
+#include "ast/nodes.h"
+#include "comptime/constant.h"
+
+#include <cstdint>
+
+namespace lython {
+
+namespace rvm {
+struct VM;
+}
+
+namespace comptime {
+
+struct FoldOptions {
+    // fold the calls of the pure user functions with constant arguments
+    bool user_functions = true;
+    // fold the uses of the module level `X: Final = <constant>`
+    bool final_names = true;
+
+    // the safe points (calls, backward jumps) one evaluation may pass
+    int64_t steps = 100000;
+    // the safe points of all the evaluations of a module
+    int64_t total_steps = 2000000;
+    // the largest str / bytes / int / tuple / range the evaluation may make (bytes or items)
+    std::size_t max_object_size = 1 << 20;
+    // the depth of the python calls of an evaluation
+    int max_depth = 200;
+    // the largest constants put in the tree
+    ConstantLimits limits;
+};
+
+struct FoldStats {
+    int    folded      = 0;  // expressions replaced by a constant
+    int    evaluations = 0;  // evaluations in the VM
+    int    failures    = 0;  // evaluations that raised, wrote, exceeded a limit or made a value
+                             // without a constant form
+    int    functions   = 0;  // pure user functions found
+    int    finals      = 0;  // Final constants found
+    bool   vm          = false;  // a VM was made
+    double seconds     = 0;
+};
+
+// Fold the constant expressions of `mod`. The evaluations run in the comptime VM of `host`
+// (VM::comptime_vm, made when first needed and kept for the next modules the host compiles), or
+// in a VM of their own without a host
+FoldStats fold_module(Module* mod, FoldOptions const& options = FoldOptions(), rvm::VM* host = nullptr);
+
+}  // namespace comptime
+}  // namespace lython

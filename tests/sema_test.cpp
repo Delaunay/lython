@@ -14,6 +14,7 @@
 #include "utilities/strings.h"
 #include "logging/logging.h"
 #include "lowering/anf.h"
+#include "comptime/fold.h"
 #include "rvm/library.h"
 
 // Test
@@ -151,6 +152,28 @@ static Array<String> lowered_sema_errors(Module* lowered) {
     for (auto& err: sema.errors) {
         errors.push_back(err->what());
     }
+    return errors;
+}
+
+// The sema errors of a module printed and parsed again (SEMA -> FOLD -> SEMA)
+static Array<String> printed_sema_errors(Module* mod) {
+    String        text = str(mod);
+    StringBuffer  reader(text);
+    Lexer         lex(reader);
+    Parser        parser(lex);
+    Module*       printed = parser.parse_module();
+    Array<String> errors;
+    if (parser.has_errors()) {
+        errors.push_back("the printed program does not parse");
+    } else {
+        SemanticAnalyser sema;
+        sema.rewrite_calls = false;
+        sema.exec(printed, 0);
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+    }
+    delete printed;
     return errors;
 }
 
@@ -494,6 +517,36 @@ TEST_CASE("SEMA_rvm_programs") {
                 std::string changes = stub_changes(stub_before, stub_snapshot());
                 INFO(name << ": the sema of the lowered program wrote into builtins.pyi: " << changes);
                 CHECK(changes.empty());
+
+                // SEMA -> FOLD -> SEMA: the folded program is valid, printed and parsed again
+                // (when the printer prints the program before the folding back as valid code)
+                bool printable = printed_sema_errors(mod).empty();
+                comptime::fold_module(mod);
+                if (printable) {
+                    Array<String>     folded_errors = printed_sema_errors(mod);
+                    std::stringstream folded_shown;
+                    for (std::size_t i = 0; i < folded_errors.size() && i < 20; i++) {
+                        folded_shown << "  " << folded_errors[i] << "\n";
+                    }
+                    INFO(name << ": the folded program has sema errors\n" << folded_shown.str());
+                    CHECK(folded_errors.empty());
+                }
+
+                // SEMA -> FOLD -> LOWERING -> SEMA
+                ANormalForm   folded_anf;
+                Module*       folded_lowered = cast<Module>(folded_anf.module(mod, 0));
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                std::stringstream folded_lowered_shown;
+                for (std::size_t i = 0; i < folded_lowered_errors.size() && i < 20; i++) {
+                    folded_lowered_shown << "  " << folded_lowered_errors[i] << "\n";
+                }
+                INFO(name << ": the lowered folded program has sema errors\n" << folded_lowered_shown.str());
+                CHECK(folded_lowered_errors.empty());
+                delete folded_lowered;
+
+                std::string folded_changes = stub_changes(stub_before, stub_snapshot());
+                INFO(name << ": the sema of the folded program wrote into builtins.pyi: " << folded_changes);
+                CHECK(folded_changes.empty());
             }
             delete mod;
         }

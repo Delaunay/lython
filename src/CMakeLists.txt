@@ -152,6 +152,9 @@ SET(ADD_SOURCE
     lexer/literals.cpp
     lowering/lowering.cpp
     lowering/anf.cpp
+    comptime/constant.cpp
+    comptime/purity.cpp
+    comptime/fold.cpp
     parser/parser.cpp
     parser/parser_ext.cpp
     parser/parser_xml.cpp

@@ -462,6 +462,7 @@ TValue ctor_bytes(VM& vm, TValue cls, CallArgs const& args) {
         if (n < 0) {
             vm.raise(vm.b.ValueError, "negative count");
         }
+        vm.check_size(std::size_t(n));
         return vm.new_bytes(std::string(std::size_t(n), '\0'));
     }
     TValue iter_method;
@@ -512,6 +513,7 @@ static std::string bytearray_content(VM& vm, CallArgs const& args, TValue const*
         if (n < 0) {
             vm.raise(vm.b.ValueError, "negative count");
         }
+        vm.check_size(std::size_t(n));
         return std::string(std::size_t(n), '\0');
     }
     BytesArg arg;
@@ -1069,6 +1071,9 @@ TValue bytes_binop(VM& vm, OpCode op, TValue a, TValue b) {
         return like(vm, a, bytes_percent_format(vm, std::string(s), b));
     }
     if (op == OpCode::MUL && b.is_integral()) {
+        if (b.as_int() > 0) {
+            vm.check_size(s.size() * std::size_t(std::min<int64_t>(b.as_int(), int64_t(1) << 40)));
+        }
         return like(vm, a, guard(vm, [&] { return ops::repeat(s, b.as_int()); }));
     }
     return TValue::undef();

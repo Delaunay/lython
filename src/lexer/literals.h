@@ -17,10 +17,12 @@ struct _Ellipsis {
     bool operator==(_Ellipsis const&) const { return true; }
 };
 
-// imaginary literal `2j` (there is no complex type yet, `1 + 2j` is a BinOp)
+// imaginary literal `2j` (`1 + 2j` is a BinOp). The constant folding (comptime/fold.h) also
+// makes complex constants with a real part: `real` is 0 for the parsed literals
 struct Imaginary {
     float64 imag = 0;
-    bool    operator==(Imaginary const& other) const { return imag == other.imag; }
+    float64 real = 0;
+    bool    operator==(Imaginary const& other) const { return imag == other.imag && real == other.real; }
 };
 
 // bytes literal `b"..."`, the data holds the decoded bytes
@@ -35,6 +37,8 @@ std::ostream& operator<<(std::ostream& out, Bytes const& v);
 
 Value make_ellipsis();
 Value make_imaginary(float64 imag);
+// a complex constant (made by the constant folding, the parser only makes imaginary literals)
+Value make_complex(float64 real, float64 imag);
 Value make_bytes(String const& data);
 
 // integer literal that does not fit in 64 bits

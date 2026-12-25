@@ -249,6 +249,7 @@ static FormatSpec parse_spec(VM& vm, std::string const& spec) {
     if (i != spec.size()) {
         vm.raise(vm.b.ValueError, "Invalid format specifier '" + spec + "'");
     }
+    vm.check_size(std::size_t(std::max(0, int(s.width))) + std::size_t(std::max(0, int(s.precision))));
     return s;
 }
 
@@ -635,6 +636,7 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentH
         while (i < fmt.size() && std::strchr("hlL", fmt[i])) {
             i++;
         }
+        vm.check_size(std::size_t(std::max(0, int(spec.width))) + std::size_t(std::max(0, int(spec.precision))));
         if (i >= fmt.size()) {
             vm.raise(vm.b.ValueError, "incomplete format");
         }
@@ -4359,6 +4361,7 @@ static TValue justify(VM& vm, TValue bound, CallArgs const& args, char align, co
     Params      p(vm, bound, args, name);
     String*     s = str_arg(vm, p.self, name);
     FormatSpec  spec;
+    vm.check_size(std::size_t(std::max<int64_t>(0, p[0].as_int())));
     spec.width = int(p[0].as_int());
     spec.align = align;
     if (p.size() > 1) {
@@ -4378,6 +4381,7 @@ METHOD(str_zfill) {
     if (int64_t(s.size()) >= width) {
         return p.self;
     }
+    vm.check_size(std::size_t(width));
     std::string sign;
     if (!s.empty() && (s[0] == '-' || s[0] == '+')) {
         sign = s.substr(0, 1);

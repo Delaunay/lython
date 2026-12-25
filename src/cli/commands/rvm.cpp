@@ -26,6 +26,14 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
     p->add_argument("--file").help("file to execute").required();
     p->add_argument("--dis").help("print the bytecode").default_value(false).implicit_value(true);
     p->add_argument("--lowered").help("print the lowered code").default_value(false).implicit_value(true);
+    p->add_argument("--folded")
+        .help("print the code after the constant folding (before the lowering)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("--no-fold")
+        .help("do not fold the constant expressions at compile time")
+        .default_value(false)
+        .implicit_value(true);
     p->add_argument("--stats").help("print execution statistics").default_value(false).implicit_value(true);
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
@@ -57,6 +65,7 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     std::string code = buffer.str();
 
     rvm::VM vm;
+    vm.fold_constants = !args.get<bool>("--no-fold");
     vm.trace        = args.get<bool>("--trace");
     vm.loop_backend = args.get<std::string>("--loop");
     if (args.get<bool>("--no-stdlib")) {
@@ -71,27 +80,29 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         }
     }
 
-    if (args.get<bool>("--lowered")) {
-        // SEMA -> LOWERING: the lowering assumes the code has no SyntaxError
-        std::string error;
-        if (rvm::compile_source(vm, code, file, error) == nullptr) {
-            std::cerr << error << "\n";
+    if (args.get<bool>("--lowered") || args.get<bool>("--folded")) {
+        // SEMA -> FOLD (-> LOWERING): the tree compile_code compiles
+        rvm::CompileOptions  options;
+        rvm::SyntaxErrorInfo error;
+        options.filename                    = file;
+        std::unique_ptr<lython::Module> mod = rvm::analyse_code(vm, code, options, error);
+        if (mod == nullptr) {
+            std::cerr << error.formatted << "\n";
             return 1;
         }
-        StringBuffer reader(String(code.c_str()));
-        Lexer        lex(reader);
-        Parser       parser(lex);
-        Module*      mod = parser.parse_module();
-
-        ANormalForm anf;
-        try {
-            Module* lowered = cast<Module>(anf.module(mod, 0));
-            std::cout << str(lowered) << "\n";
-            delete lowered;
-        } catch (RecursionDepthError const& err) {
-            std::cerr << "RecursionError: " << err.what() << "\n";
+        if (args.get<bool>("--folded")) {
+            std::cout << str(mod.get()) << "\n";
         }
-        delete mod;
+        if (args.get<bool>("--lowered")) {
+            ANormalForm anf;
+            try {
+                Module* lowered = cast<Module>(anf.module(mod.get(), 0));
+                std::cout << str(lowered) << "\n";
+                delete lowered;
+            } catch (RecursionDepthError const& err) {
+                std::cerr << "RecursionError: " << err.what() << "\n";
+            }
+        }
     }
 
     if (args.get<bool>("--dis")) {
@@ -112,7 +123,9 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         std::cerr << "instructions: " << vm.stats.instructions << "\n"
                   << "collections:  " << vm.stats.collections << "\n"
                   << "freed:        " << vm.stats.freed << "\n"
-                  << "objects:      " << vm.object_count() << "\n";
+                  << "objects:      " << vm.object_count() << "\n"
+                  << "folded:       " << vm.stats.folded << " (" << vm.stats.fold_evaluations << " evaluations, "
+                  << vm.stats.fold_vms << " vms, " << vm.stats.fold_seconds * 1000 << " ms)\n";
     }
 
     if (!result.ok) {

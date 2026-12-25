@@ -1,4 +1,5 @@
 #include "rvm/vm.h"
+#include "comptime/fold.h"
 #include "rvm/compiler.h"
 #include "rvm/frozen.h"
 #include "rvm/library.h"
@@ -146,11 +147,19 @@ void VM::require(Capability cap, std::string const& what) {
 // Allocation
 // =============================================================================
 
+void VM::size_exceeded() { raise(b.MemoryError, "the object is larger than the limit of the compile time VM"); }
+
+void VM::budget_exhausted() {
+    step_budget = 0;
+    raise(b.RuntimeError, "the compile time evaluation exceeded its step budget");
+}
+
 String* VM::intern(std::string_view text) {
     auto it = strings.find(text);
     if (it != strings.end()) {
         return it->second;
     }
+    check_size(text.size());
 
     String* s = alloc<String>();
     s->data   = std::string(text);
@@ -266,6 +275,7 @@ TValue VM::new_complex(double real, double imag) {
 }
 
 TValue VM::new_bytes(std::string data) {
+    check_size(data.size());
     Bytes* bytes = alloc<Bytes>();
     bytes->data  = std::move(data);
     return TValue::object(bytes);
@@ -274,6 +284,9 @@ TValue VM::new_bytes(std::string data) {
 TValue VM::make_int(lython::BigInt const& value) {
     if (value.fits_int64()) {
         return TValue::integer(value.to_int64());
+    }
+    if (max_object_size != 0) {
+        check_size((value.bit_length() + 7) / 8);
     }
     Long* l  = alloc<Long>();
     l->value = value;
@@ -1757,6 +1770,9 @@ VM::Status VM::run(std::size_t base) {
             run_finalizers();                  \
             RVM_LOAD_FRAME();                  \
         }                                      \
+    }                                          \
+    if (step_limited && step_budget-- <= 0) {  \
+        budget_exhausted();                    \
     }
 
             for (;;) {
@@ -2957,7 +2973,8 @@ static void print_expressions(lython::Module* mod, Array<StmtNode*>& body) {
     }
 }
 
-Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error) {
+std::unique_ptr<lython::Module>
+analyse_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error) {
     std::string const& filename = options.filename;
     error.filename              = filename;
 
@@ -3096,6 +3113,31 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
         }
         print_expressions(mod.get(), mod->body);
     }
+
+    // SEMA -> FOLD -> LOWERING: the pure expressions of constants are evaluated
+    if (options.fold && vm.fold_constants) {
+        comptime::FoldStats folding = comptime::fold_module(mod.get(), comptime::FoldOptions(), &vm);
+        vm.stats.folded += std::size_t(folding.folded);
+        vm.stats.fold_evaluations += std::size_t(folding.evaluations);
+        vm.stats.fold_vms += folding.vm ? 1 : 0;
+        vm.stats.fold_seconds += folding.seconds;
+    }
+    return mod;
+}
+
+Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error) {
+    std::string const&              filename = options.filename;
+    std::unique_ptr<lython::Module> mod      = analyse_code(vm, code, options, error);
+    if (mod == nullptr) {
+        return nullptr;
+    }
+
+    // too deeply nested for the lowering or the compiler (python fails in its compiler too)
+    auto too_deep = [&]() {
+        error.kind      = "RecursionError";
+        error.msg       = "maximum recursion depth exceeded during compilation";
+        error.formatted = "RecursionError: " + error.msg;
+    };
 
     ANormalForm                     anf;
     std::unique_ptr<lython::Module> lowered;

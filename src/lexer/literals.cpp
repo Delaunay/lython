@@ -13,12 +13,20 @@ namespace lython {
 std::ostream& operator<<(std::ostream& out, _Ellipsis const& v) { return out << "..."; }
 
 std::ostream& operator<<(std::ostream& out, Imaginary const& v) {
-    // repr(2j) == '2j', repr(1.5j) == '1.5j'
-    String num = float_repr(v.imag);
-    if (num.size() > 2 && num.substr(num.size() - 2) == ".0") {
-        num = num.substr(0, num.size() - 2);
+    // repr(2j) == '2j', repr(1.5j) == '1.5j', repr(1+2j) == '(1+2j)'
+    auto number = [](float64 x) {
+        String num = float_repr(x);
+        if (num.size() > 2 && num.substr(num.size() - 2) == ".0") {
+            num = num.substr(0, num.size() - 2);
+        }
+        return num;
+    };
+    if (v.real == 0 && !std::signbit(v.real)) {
+        return out << number(v.imag) << "j";
     }
-    return out << num << "j";
+    String imag = number(v.imag);
+    String sign = (imag[0] == '-' || imag[0] == '+') ? "" : "+";
+    return out << "(" << number(v.real) << sign << imag << "j)";
 }
 
 std::ostream& operator<<(std::ostream& out, Bytes const& v) { return out << bytes_repr(v.data); }
@@ -38,6 +46,14 @@ Value make_bigint(BigInt const& value) {
 Value make_ellipsis() {
     register_value<_Ellipsis>();
     return make_value<_Ellipsis>();
+}
+
+Value make_complex(float64 real, float64 imag) {
+    register_value<Imaginary>();
+    Imaginary value;
+    value.imag = imag;
+    value.real = real;
+    return make_value<Imaginary>(value);
 }
 
 Value make_imaginary(float64 imag) {

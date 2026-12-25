@@ -85,6 +85,7 @@ TEST_MACRO(trie .)
 # sema over every tests/rvm program is a ctest of its own: sema.<name> (SEMA_rvm_programs)
 TEST_MACRO(sema . "~SEMA_rvm_programs")
 TEST_MACRO(anf .)
+TEST_MACRO(comptime .)
 TEST_MACRO(lexer .)
 TEST_MACRO(parser .)
 TEST_MACRO(equality .)
@@ -92,11 +93,11 @@ TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
 TEST_MACRO(vm .)
-# every tests/rvm/<name>.py program is two ctests of its own (each ctest has the 60s timeout of
-# CI): rvm.<name> and rvm_gc_stress.<name> run one section (-c) of RVM_programs /
-# RVM_programs_gc_stress; `rvm` runs the other test cases. `rvm_test RVM_programs` still runs
-# all the programs at once.
-TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress" "~[parts]")
+# every tests/rvm/<name>.py program is three ctests of its own (each ctest has the 60s timeout
+# of CI): rvm.<name>, rvm_gc_stress.<name> and rvm_no_fold.<name> run one section (-c) of
+# RVM_programs / RVM_programs_gc_stress / RVM_programs_no_fold (without the constant folding);
+# `rvm` runs the other test cases. `rvm_test RVM_programs` still runs all the programs at once.
+TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress" "~RVM_programs_no_fold" "~[parts]")
 TEST_PARTS(rvm RVM_gc_in_native_callbacks part0 part1 part2)
 TEST_PARTS(rvm RVM_asyncio_loop_backends
   asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio errors)
@@ -111,8 +112,12 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
     NAME rvm_gc_stress.${RVM_PROGRAM_NAME}
     WORKING_DIRECTORY .
     COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs_gc_stress" -c ${RVM_PROGRAM_NAME})
-  SET_TESTS_PROPERTIES(rvm.${RVM_PROGRAM_NAME} rvm_gc_stress.${RVM_PROGRAM_NAME} PROPERTIES
-    LABELS rvm_programs)
+  ADD_TEST(
+    NAME rvm_no_fold.${RVM_PROGRAM_NAME}
+    WORKING_DIRECTORY .
+    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs_no_fold" -c ${RVM_PROGRAM_NAME})
+  SET_TESTS_PROPERTIES(rvm.${RVM_PROGRAM_NAME} rvm_gc_stress.${RVM_PROGRAM_NAME}
+    rvm_no_fold.${RVM_PROGRAM_NAME} PROPERTIES LABELS rvm_programs)
   ADD_TEST(
     NAME sema.${RVM_PROGRAM_NAME}
     WORKING_DIRECTORY .
@@ -128,7 +133,7 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
   # the programs that start threads or wake event loops from other threads
   IF(RVM_PROGRAM_NAME MATCHES "^(threads_|asyncio_)")
     SET_PROPERTY(TEST rvm.${RVM_PROGRAM_NAME} rvm_gc_stress.${RVM_PROGRAM_NAME}
-      rvm_core.${RVM_PROGRAM_NAME} APPEND PROPERTY LABELS threads)
+      rvm_no_fold.${RVM_PROGRAM_NAME} rvm_core.${RVM_PROGRAM_NAME} APPEND PROPERTY LABELS threads)
   ENDIF()
 ENDFOREACH()
 TEST_MACRO(rvm_library . "~RVM_programs_without_library")

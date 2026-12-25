@@ -1164,6 +1164,9 @@ void VM::prepare_sys() {
 // warnings.warn(message, category, stacklevel); without the standard library (no warnings
 // module), the C fallback of CPython: `file:line: Category: message` on sys.stderr
 void VM::warn(Class* category, std::string const& message, int stacklevel) {
+    if (warnings_raise) {
+        raise(category, message);
+    }
     TValue warnings = TValue::none();
     try {
         warnings = import("warnings", nullptr);
