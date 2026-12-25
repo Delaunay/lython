@@ -43,8 +43,10 @@ The builtin functions, the exception classes and the methods of the builtin type
 
    class ValueError(Exception): ...
 
-The file is compiled into the binary and analysed once, by the first ``SemanticAnalyser`` of the
-process (``builtin_stub.cpp``). It costs what analysing an 800 line module costs (about 0.2 s in an
+The file is part of the core (it describes the builtins the VM implements, not the optional python
+library): ``scripts/embed_python.py symbol`` compiles it into the binary at build time, so sema
+works without a file system (wasm, embedding), and it is analysed once, by the first
+``SemanticAnalyser`` of the process (``builtin_stub.cpp``). It costs what analysing an 800 line module costs (about 0.2 s in an
 unoptimized debug build) and only the commands that run sema pay for it, the register VM never
 does; generating C++ from the stub at build time would need an AST serializer and a second loader
 to keep in sync with the parser.

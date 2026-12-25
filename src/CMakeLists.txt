@@ -155,7 +155,7 @@ SET(ADD_SOURCE
     sema/importlib.cpp
     sema/builtin_stub.cpp
     sema/sema_call.cpp
-    ${CMAKE_CURRENT_BINARY_DIR}/sema/builtins_stub.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/sema_builtins_stub.cpp
     vm/tree.cpp
     vm/vm.cpp
     rvm/vm.cpp
@@ -239,13 +239,14 @@ ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
 ADD_SUBDIRECTORY(files)
 
-# the builtin declarations of sema (sema/builtins.pyi) compiled into the binary
+# the builtin declarations of sema (sema/builtins.pyi, a core file: it describes the builtins of
+# the VM, not the optional python library) compiled into the binary
 ADD_CUSTOM_COMMAND(
-    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/sema/builtins_stub.cpp
-    COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/sema/builtins.pyi
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sema/builtins_stub.cpp
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/sema/embed_stub.cmake
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/sema/builtins.pyi ${CMAKE_CURRENT_SOURCE_DIR}/sema/embed_stub.cmake
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/sema_builtins_stub.cpp
+    COMMAND Python::Interpreter
+    ARGS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py symbol ${CMAKE_CURRENT_BINARY_DIR}/sema_builtins_stub.cpp
+         lython::builtin_stub_source ${CMAKE_CURRENT_SOURCE_DIR}/sema/builtins.pyi
+    DEPENDS ${CMAKE_SOURCE_DIR}/scripts/embed_python.py ${CMAKE_CURRENT_SOURCE_DIR}/sema/builtins.pyi
     COMMENT "Embedding sema/builtins.pyi")
 
 # Core language libraries

@@ -82,7 +82,7 @@ struct BuiltinStub {
 BuiltinStub const& builtin_stub();
 
 // the content of builtins.pyi (generated: builtins_stub.cpp)
-extern const char* const builtin_stub_source;
+extern char const builtin_stub_source[];
 
 // Replace the type parameters by their binding in `type` (`Any` and unbound parameters
 // become unknown: nullptr), `parent` owns the new nodes. Returns `type` when nothing changes
