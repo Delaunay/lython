@@ -47,8 +47,8 @@
       </div>
       <div class="d-flex">
         <div class="mr-2">Branches:</div>
-        <div class="mr-2" style="margin: auto;">334 / 540</div>
-        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">61.9%</span></div>
+        <div class="mr-2" style="margin: auto;">341 / 552</div>
+        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">61.8%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Functions:</div>
@@ -154,7 +154,7 @@
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="3">called 3 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">38.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">54.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L59">lython::json::Parser&lt;(anonymous namespace)::Counter&gt;::value(unsigned long, unsigned long&amp;, lython::json::Error&amp;) (src/json/parser.h:59)</a>    </div>
@@ -252,7 +252,7 @@
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="10013">called 10013 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">88.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">92.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L59">lython::json::Parser&lt;lython::json::(anonymous namespace)::DocumentBuilder&gt;::value(unsigned long, unsigned long&amp;, lython::json::Error&amp;) (src/json/parser.h:59)</a>    </div>
@@ -349,8 +349,8 @@
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L177">lython::json::Parser&lt;lython::rvm::(anonymous namespace)::Builder&gt;::too_deep(lython::json::Error&amp;, unsigned long, bool) (src/json/parser.h:177)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="17204">called 17204 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">42.9%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">25.0%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">38.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">37.5%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">54.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L59">lython::json::Parser&lt;lython::rvm::(anonymous namespace)::Builder&gt;::value(unsigned long, unsigned long&amp;, lython::json::Error&amp;) (src/json/parser.h:59)</a>    </div>
@@ -2182,22 +2182,34 @@
         <td class="text-right src linenos"><a class="normal" id="L178" href="#L178">178</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>4/6</summary>
+            <summary>11/18</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="style-function-name">lython::json::Parser&lt;(anonymous namespace)::Counter&gt;::too_deep(lython::json::Error&amp;, unsigned long, bool):</div>
               <div class="color-taken-branch">&check; Branch 0 taken 3 times.</div>
               <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 3 times.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 3 times.</div>
+              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
               <div class="style-function-name">lython::json::Parser&lt;lython::json::(anonymous namespace)::DocumentBuilder&gt;::too_deep(lython::json::Error&amp;, unsigned long, bool):</div>
               <div class="color-taken-branch">&check; Branch 0 taken 10012 times.</div>
               <div class="color-taken-branch">&check; Branch 1 taken 1 time.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 10012 times.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 10012 times.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 1 time.</div>
               <div class="style-function-name">lython::json::Parser&lt;lython::rvm::(anonymous namespace)::Builder&gt;::too_deep(lython::json::Error&amp;, unsigned long, bool):</div>
               <div class="color-taken-branch">&check; Branch 0 taken 17204 times.</div>
               <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 17204 times.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 17204 times.</div>
+              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
             </div>
           </details>
         </td>
         <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">27220</td>
-        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">depth</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">max_depth</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">depth</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">max_depth</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">!</span><span class="n">stack_exhausted</span><span class="p">())</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L179" href="#L179">179</a></td>
@@ -3389,7 +3401,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-25 07:32:03+00:00
+          at 2026-12-25 08:15:00+00:00
         </footer>
       </div>
     </div>
