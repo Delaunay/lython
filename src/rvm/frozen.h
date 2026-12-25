@@ -32,6 +32,8 @@ extern char const* const frozen_collections_abc;
 extern char const* const frozen_collections;
 extern char const* const frozen__collections_abc;
 extern char const* const frozen_keyword;
+extern char const* const frozen_weakref;
+extern char const* const frozen__weakrefset;
 extern char const* const frozen_bisect;
 extern char const* const frozen_heapq;
 extern char const* const frozen_copy;

@@ -155,6 +155,7 @@ SET(ADD_SOURCE
     rvm/asyncio.cpp
     rvm/random.cpp
     rvm/time.cpp
+    rvm/weakref.cpp
     rvm/json.cpp
     rvm/re.cpp
     rvm/frozen.cpp
@@ -170,6 +171,8 @@ SET(ADD_SOURCE
     rvm/frozen_collections.cpp
     rvm/frozen__collections_abc.cpp
     rvm/frozen_keyword.cpp
+    rvm/frozen_weakref.cpp
+    rvm/frozen__weakrefset.cpp
     rvm/frozen_bisect.cpp
     rvm/frozen_heapq.cpp
     rvm/frozen_copy.cpp

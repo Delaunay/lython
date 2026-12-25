@@ -145,12 +145,16 @@ enum class ObjType : uint8_t
     Member,
     ByteArray,
     MemoryView,
+    WeakRef,
 };
 
 struct GCObject {
     ObjType   kind;
     bool      marked = false;
-    GCObject* gcnext = nullptr;
+    // its finalizer (__del__, the close() of a suspended generator) ran or is queued: it is never
+    // called again, even when the object was resurrected (PEP 442)
+    bool      finalized = false;
+    GCObject* gcnext    = nullptr;
 
     // instances of a user subclass of a builtin type (class Stack(list)): the builtin
     // value with the user class and its attributes (self.x = ...)
@@ -318,6 +322,10 @@ struct Proto: public GCObject {
     // the columns of the expression of each instruction (python's co_positions), packed by
     // Position::pack (no_position when unknown)
     std::vector<uint32_t> positions;
+    // the registers live at each instruction (the temporaries above are dead: their stale values
+    // are not marked by the collector, see VM::mark_frame): the frame of a call, a suspended
+    // generator, or a safe point is at the instruction pc - 1
+    std::vector<uint16_t> live;
     std::vector<TValue>   k;
     std::vector<Proto*>   protos;
     std::vector<UpvalDesc> upvals;
@@ -459,6 +467,14 @@ struct Class: public GCObject {
     bool   has_weakref = true;
     int    nslots      = 0;
     Class* slot_base   = nullptr;
+
+    // the class or a base defines __del__ (computed by the collector, valid while del_epoch is
+    // VM::del_epoch)
+    bool     has_del   = false;
+    uint32_t del_epoch = 0;
+    // __subclasses__(): the classes having this one as a direct base, held weakly (not traced:
+    // the collector removes the subclasses it frees)
+    std::vector<Class*> subclasses;
 };
 
 // The C++ state of an instance of a class implemented by a native module (threads.Channel,
@@ -755,6 +771,18 @@ struct MemoryView: public GCObject {
 
     buffer::MemoryView view;
     TValue             obj = TValue::none();
+};
+
+// weakref.ref(obj, callback): `referent` is not traced, the collector sets it to null when the
+// object is freed (VM::weakrefs lists the references of each object) and queues the callback
+// (called with the reference at the next safe point, when the reference itself is alive)
+struct WeakRef: public GCObject {
+    RVM_OBJECT(WeakRef)
+
+    GCObject* referent = nullptr;  // null: dead
+    TValue    callback = TValue::none();
+    int64_t   hash     = 0;  // hash(ref): the hash of the referent, kept after its death
+    bool      hashed   = false;
 };
 
 // arbitrary precision int, its class is `int`

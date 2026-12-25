@@ -54,6 +54,7 @@ struct RunResult {
 // Interned names used by the runtime
 #define RVM_NAMES(X)          \
     X(__init__)               \
+    X(__del__)                \
     X(__new__)                \
     X(__classcell__)          \
     X(__call__)               \
@@ -207,7 +208,8 @@ struct Names {
     X(memoryview)           \
     X(memory_iterator)      \
     X(ellipsis)             \
-    X(notimplemented_type)
+    X(notimplemented_type)  \
+    X(weakref)
 
 #define RVM_BUILTIN_EXCEPTIONS(X) \
     X(BaseException)        \
@@ -260,6 +262,7 @@ struct Names {
     X(ProcessLookupError)   \
     X(TimeoutError)         \
     X(BufferError)          \
+    X(ReferenceError)       \
     X(SyntaxError)          \
     X(IndentationError)     \
     X(TabError)
@@ -365,7 +368,7 @@ struct VM {
         obj->gcnext = gc_objects;
         gc_objects  = obj;
         gc_count += 1;
-        if (gc_count >= gc_threshold) {
+        if (gc_count >= gc_threshold && gc_enabled) {
             gc_requested = true;
         }
         return obj;
@@ -698,6 +701,59 @@ struct VM {
         }
         return call(fn, args);
     }
+
+    // Weak references and finalizers (weakref.cpp)
+    // -------------------------------------------
+    // The collector does not run python code: after marking, the unreachable objects with a
+    // finalizer (Class::has_del, a suspended generator) are queued in `finalize_queue` and
+    // resurrected with what they reach (freed by a later collection if the finalizer did not
+    // make them reachable again; GCObject::finalized: a finalizer runs once, PEP 442), then the
+    // weak references to the objects that stay unreachable are cleared and their callbacks
+    // queued in `weak_callbacks`. run_finalizers() calls them at the next safe point
+    // (RVM_SAFEPOINT, gc.collect(), shutdown()), on the thread of the VM.
+    std::unordered_map<GCObject*, std::vector<WeakRef*>> weakrefs;  // referent -> its references
+    std::vector<TValue> finalize_queue;  // rooted
+    std::vector<TValue> weak_callbacks;  // (callback, reference) pairs, rooted
+    bool                finalizing = false;  // run_finalizers() is running
+    uint32_t            del_epoch  = 1;      // Class::del_epoch: bumped when a __del__ changes
+    bool                gc_enabled = true;   // gc.disable(): no automatic collection
+    std::size_t         gc_alive   = 0;      // the objects left by the last collection
+    int64_t             gc_thresholds[3] = {700, 10, 10};  // gc.set_threshold (not used)
+    int64_t             gc_debug   = 0;
+    void                init_weakref();  // weakref.cpp: weakref.ref, _weakref, gc, atexit
+    // the functions registered with atexit (tuples (func, args, kwargs)), run by shutdown()
+    List*               atexit_handlers = nullptr;  // permanent
+    bool                shut_down = false;
+
+    bool has_pending_finalizers() const { return !finalize_queue.empty() || !weak_callbacks.empty(); }
+    // calls the queued finalizers and weak reference callbacks (nothing when nogc > 0 or when
+    // they are already running): their exceptions are printed like CPython's unraisable ones
+    void run_finalizers();
+    // gc.collect(): collections until the finalizers queued by a collection ran and the objects
+    // they did not resurrect were freed; the number of objects freed
+    std::size_t full_collect();
+    // the end of the program (python's Py_FinalizeEx): the atexit functions (last registered
+    // first), the garbage, then the finalizers of the objects still alive (the referrers before
+    // the objects they reference). Called by the hosts after the main module (and after printing
+    // its error), else by ~VM; once
+    void shutdown();
+    // "Exception ignored in: <repr of obj>" and the traceback of exc on sys.stderr (python's
+    // PyErr_WriteUnraisable); `where` replaces the default "Exception ignored in" prefix
+    void write_unraisable(TValue exc, TValue obj, std::string const& where = "Exception ignored in");
+    // the class whose __del__ applies to obj: an instance's class, the user subclass of a builtin
+    // value, the metaclass of a class (null when there is none)
+    Class* finalizer_class(GCObject* obj);
+    bool   class_has_del(Class* cls);
+    // the object needs its finalizer called before it is freed
+    bool   needs_finalizer(GCObject* obj);
+    // weakref.ref(obj) is allowed (else the TypeError "cannot create weak reference to 'X' object")
+    bool   weakrefable(TValue obj);
+    // weakref.ref(obj, callback) of class `cls` (weakref or a subclass): the plain reference
+    // without callback is shared
+    TValue new_weakref(Class* cls, TValue obj, TValue callback);
+    // the direct subclasses of a class are kept up to date (Class::subclasses)
+    void   link_subclass(Class* cls);
+    void   unlink_subclass(Class* cls);
 
     struct Stats {
         std::size_t collections = 0;

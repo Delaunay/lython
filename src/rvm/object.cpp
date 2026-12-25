@@ -298,6 +298,7 @@ Class* VM::class_of(TValue v) {
     case ObjType::Bytes: return b.bytes;
     case ObjType::ByteArray: return b.bytearray;
     case ObjType::MemoryView: return b.memoryview;
+    case ObjType::WeakRef: return b.weakref;
     case ObjType::Long: return b.integer;
     case ObjType::BoxedFloat: return b.floating;
     case ObjType::Ellipsis: return b.ellipsis;
@@ -1225,6 +1226,21 @@ std::string VM::repr(TValue v) {
     case ObjType::Ellipsis: return "Ellipsis";
     case ObjType::Member:
         return "<member '" + v.as<Member>()->name->data + "' of '" + v.as<Member>()->owner->name + "' objects>";
+    case ObjType::WeakRef: {
+        // <weakref at 0x...; to 'C' at 0x... (name)>, <weakref at 0x...; dead>
+        WeakRef*    ref  = v.as<WeakRef>();
+        std::string text = "<weakref at " + address(v.o) + "; ";
+        if (ref->referent == nullptr) {
+            return text + "dead>";
+        }
+        TValue target = TValue::object(ref->referent);
+        text += "to '" + class_of(target)->name + "' at " + address(ref->referent);
+        TValue name;
+        if (try_getattr(target, names.__name__, name) && name.is<String>()) {
+            text += " (" + name.as<String>()->data + ")";
+        }
+        return text + ">";
+    }
     }
     return "<object>";
 }
@@ -1515,6 +1531,18 @@ uint64_t VM::hash(TValue v) {
     case ObjType::Bytes: return std::hash<std::string>()(v.as<Bytes>()->data);
     case ObjType::ByteArray: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
     case ObjType::MemoryView: return memoryview_hash(*this, v);
+    case ObjType::WeakRef: {
+        // the hash of the referent, kept once computed (a dead reference never hashed: TypeError)
+        WeakRef* ref = v.as<WeakRef>();
+        if (!ref->hashed) {
+            if (ref->referent == nullptr) {
+                raise(b.TypeError, "weak object has gone away");
+            }
+            ref->hash   = int64_t(hash(TValue::object(ref->referent)));
+            ref->hashed = true;
+        }
+        return uint64_t(ref->hash);
+    }
     case ObjType::Complex: {
         Complex* c = v.as<Complex>();
         uint64_t h = uint64_t(hash_double(c->real)) + 1000003 * uint64_t(hash_double(c->imag));
@@ -1608,6 +1636,16 @@ bool VM::builtin_equal(TValue a, TValue b_) {
     }
     if (a.o == b_.o) {
         return true;
+    }
+
+    // two live weak references compare their referents, else they are compared by identity
+    if (a.is<WeakRef>() || b_.is<WeakRef>()) {
+        if (a.is<WeakRef>() && b_.is<WeakRef>() && a.as<WeakRef>()->referent != nullptr &&
+            b_.as<WeakRef>()->referent != nullptr) {
+            Pin pin(*this, {TValue::object(a.as<WeakRef>()->referent), TValue::object(b_.as<WeakRef>()->referent)});
+            return equal(pin[0], pin[1]);
+        }
+        return false;
     }
 
     // keys and items views compare like sets (with sets and other views)
@@ -2909,14 +2947,18 @@ void VM::set_bases(Class* cls, TValue value) {
     }
     std::vector<Class*> saved_bases = cls->bases;
     std::vector<Class*> saved_mro   = cls->mro;
+    unlink_subclass(cls);
     cls->bases = bases;
     try {
         build_mro(cls);
     } catch (ScriptError&) {
         cls->bases = saved_bases;
         cls->mro   = saved_mro;
+        link_subclass(cls);
         throw;
     }
+    link_subclass(cls);
+    del_epoch += 1;  // the inherited __del__ may change
     // the subclasses, the shallower first (their mro holds the classes before them)
     std::vector<Class*> affected;
     for (GCObject* o = gc_objects; o != nullptr; o = o->gcnext) {
@@ -2941,6 +2983,10 @@ void VM::set_bases(Class* cls, TValue value) {
 
 void VM::class_hook_assigned(String* name) {
     std::string const& n = name->data;
+    if (n == "__del__") {
+        del_epoch += 1;  // the classes recompute Class::has_del
+        return;
+    }
     if (n != "__getattribute__" && n != "__setattr__" && n != "__delattr__") {
         return;
     }

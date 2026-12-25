@@ -98,6 +98,7 @@ VM::VM(Capabilities caps): capabilities(caps) {
 
 VM::~VM() {
     ActiveVM active(this);
+    shutdown();
     // the threads the VM started end first
     host_resources.clear();
     loop.reset();
@@ -198,6 +199,7 @@ Class* VM::new_class(std::string const& name, std::vector<Class*> bases) {
     }
     cls->bases = std::move(bases);
     build_mro(cls);
+    link_subclass(cls);
     return cls;
 }
 
@@ -750,6 +752,13 @@ static std::vector<TValue> prepend(TValue self, CallArgs const& args) {
 
 TValue VM::new_builtin_subclass(Class* base, Class* cls, CallArgs const& args) {
     NoGC   guard(*this);
+    if (base == b.weakref) {
+        // a subclass never shares the plain reference
+        if (args.npos < 1 || args.npos > 2 || args.nkw > 0) {
+            raise(b.TypeError, "__new__ expected at most 2 arguments, got " + std::to_string(args.npos + args.nkw));
+        }
+        return new_weakref(cls, args[0], args.npos > 1 ? args[1] : TValue::none());
+    }
     TValue value = base->ctor(*this, TValue::object(base), args);
     if (cls == base) {
         return value;
@@ -885,6 +894,23 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         }
 
         case ObjType::StaticMethod: return prepare_call(fn.as<StaticMethod>()->fn, args, result, done);
+
+        case ObjType::WeakRef: {
+            // ref(): the object, None once it was freed (a subclass may define __call__)
+            if (fn.o->subclass != nullptr) {
+                TValue method;
+                if (user_special(fn, names.__call__, method)) {
+                    return prepare_call(method, args, result, done);
+                }
+            }
+            if (args.npos != 0 || args.nkw != 0) {
+                raise(b.TypeError, "weakref() takes no arguments" );
+            }
+            WeakRef* ref = fn.as<WeakRef>();
+            result       = ref->referent != nullptr ? TValue::object(ref->referent) : TValue::none();
+            done         = true;
+            return nullptr;
+        }
 
         default: break;
         }
@@ -1708,6 +1734,10 @@ VM::Status VM::run(std::size_t base) {
 #define RVM_SAFEPOINT()                        \
     if (gc_requested && nogc == 0) {           \
         collect();                             \
+        if (has_pending_finalizers()) {        \
+            run_finalizers();                  \
+            RVM_LOAD_FRAME();                  \
+        }                                      \
     }
 
             for (;;) {
@@ -1948,10 +1978,11 @@ VM::Status VM::run(std::size_t base) {
 
                 case OpCode::JMP: {
                     int offset = get_sBx(i);
-                    frame->pc += offset;
+                    // the safe point is at the jump (Proto::live of pc - 1)
                     if (offset < 0) {
                         RVM_SAFEPOINT();
                     }
+                    frame->pc += offset;
                     break;
                 }
 
@@ -3444,8 +3475,14 @@ void VM::mark_table(HashTable& table, std::vector<GCObject*>& gray) {
 void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
     mark_object(frame->closure, gray);
     mark_object(frame->proto, gray);
-    for (TValue const& v: frame->regs) {
-        mark_value(v, gray);
+    // the live registers at the instruction of the frame (a call, a yield, a safe point: pc - 1),
+    // the stale temporaries above them are not marked (Proto::live)
+    std::size_t nregs = frame->regs.size();
+    if (frame->pc > 0 && frame->proto != nullptr && std::size_t(frame->pc) <= frame->proto->live.size()) {
+        nregs = std::min<std::size_t>(nregs, frame->proto->live[std::size_t(frame->pc) - 1]);
+    }
+    for (std::size_t r = 0; r < nregs; r++) {
+        mark_value(frame->regs[r], gray);
     }
     mark_object(frame->ns, gray);
     mark_object(frame->locals, gray);
@@ -3619,6 +3656,8 @@ void VM::traverse(GCObject* obj, std::vector<GCObject*>& gray) {
         mark_value(sup->self, gray);
         break;
     }
+    // the referent is not traced (see collect)
+    case ObjType::WeakRef: mark_value(static_cast<WeakRef*>(obj)->callback, gray); break;
     }
 }
 
@@ -3657,6 +3696,12 @@ void VM::mark_reachable() {
     for (GCObject* obj: permanent) {
         mark_object(obj, gray);
     }
+    for (TValue const& v: finalize_queue) {
+        mark_value(v, gray);
+    }
+    for (TValue const& v: weak_callbacks) {
+        mark_value(v, gray);
+    }
 
     // Propagate
     while (!gray.empty()) {
@@ -3684,12 +3729,59 @@ void VM::release_unreachable_views(GCObject* exporter) {
 void VM::collect() {
     mark_reachable();
 
-    // Unreachable generators: close the upvalues still referenced by live closures
+    // Finalizers: the unreachable objects whose finalizer did not run are queued (run at the
+    // next safe point) and survive this collection with everything they reference
+    {
+        std::vector<GCObject*> gray;
+        for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+            if (!obj->marked && !obj->finalized && needs_finalizer(obj)) {
+                obj->finalized = true;
+                finalize_queue.push_back(TValue::object(obj));
+                mark_object(obj, gray);
+            }
+        }
+        while (!gray.empty()) {
+            GCObject* obj = gray.back();
+            gray.pop_back();
+            traverse(obj, gray);
+        }
+    }
+
+    // Weak references: the references to the objects freed now are cleared, the callbacks of
+    // the references that stay alive are queued; the references freed now are forgotten
+    for (auto it = weakrefs.begin(); it != weakrefs.end();) {
+        std::vector<WeakRef*>& refs = it->second;
+        if (!it->first->marked) {
+            for (WeakRef* ref: refs) {
+                ref->referent = nullptr;
+                if (ref->marked && !ref->callback.is_none()) {
+                    weak_callbacks.push_back(ref->callback);
+                    weak_callbacks.push_back(TValue::object(ref));
+                }
+                ref->callback = TValue::none();
+            }
+            it = weakrefs.erase(it);
+            continue;
+        }
+        refs.erase(std::remove_if(refs.begin(), refs.end(), [](WeakRef* ref) { return !ref->marked; }),
+                   refs.end());
+        if (refs.empty()) {
+            it = weakrefs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
-        if (!obj->marked && obj->kind == ObjType::Generator) {
+        if (obj->marked) {
+            continue;
+        }
+        switch (obj->kind) {
+        case ObjType::Generator: {
+            // close the upvalues still referenced by live closures
             Generator* gen = static_cast<Generator*>(obj);
             if (!gen->frame) {
-                continue;
+                break;
             }
             for (UpVal* uv = gen->frame->open_upvals; uv != nullptr; uv = uv->next_open) {
                 if (uv->marked) {
@@ -3698,6 +3790,29 @@ void VM::collect() {
                 }
             }
             gen->frame->open_upvals = nullptr;
+            break;
+        }
+        case ObjType::MemoryView: {
+            // a view of an unreachable object: the exporter is freed with it (in any order),
+            // forget it; the views of a live object release their export when they are deleted
+            MemoryView* mv = static_cast<MemoryView*>(obj);
+            if (mv->obj.is_obj() && !mv->obj.o->marked) {
+                mv->view.detach();
+            }
+            break;
+        }
+        case ObjType::Class: {
+            // the live bases forget their freed subclass (__subclasses__)
+            Class* cls = static_cast<Class*>(obj);
+            for (Class* base: cls->bases) {
+                if (base->marked) {
+                    auto& subs = base->subclasses;
+                    subs.erase(std::remove(subs.begin(), subs.end(), cls), subs.end());
+                }
+            }
+            break;
+        }
+        default: break;
         }
     }
 
@@ -3707,17 +3822,6 @@ void VM::collect() {
             it = strings.erase(it);
         } else {
             ++it;
-        }
-    }
-
-    // Unreachable memoryviews of unreachable objects: the exporter is freed with them (in any
-    // order), forget it; the views of a live object release their export when they are deleted
-    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
-        if (!obj->marked && obj->kind == ObjType::MemoryView) {
-            MemoryView* mv = static_cast<MemoryView*>(obj);
-            if (mv->obj.is_obj() && !mv->obj.o->marked) {
-                mv->view.detach();
-            }
         }
     }
 
@@ -3738,6 +3842,7 @@ void VM::collect() {
     }
 
     gc_count     = alive;
+    gc_alive     = alive;
     gc_threshold = gc_stress > 0 ? alive + gc_stress : std::max<std::size_t>(1 << 16, alive * 2);
     gc_requested = false;
     stats.collections += 1;

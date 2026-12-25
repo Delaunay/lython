@@ -1065,6 +1065,7 @@ void Compiler::close_function(FuncState& state) {
     Proto* proto = state.proto;
     proto->lines.resize(proto->code.size(), -1);
     proto->positions.resize(proto->code.size(), Position::no_position);
+    proto->live.resize(proto->code.size(), uint16_t(std::min(proto->maxstack, 65535)));
     if (proto->maxstack > MAX_REGISTERS) {
         fail("function '" + proto->name + "' needs too many registers (" + std::to_string(proto->maxstack) + ")");
     }
@@ -1160,6 +1161,23 @@ void Compiler::allocate_variables(ScopeAnalysis& scope, std::vector<std::string>
 
 int Compiler::emit(Instruction i) {
     Proto* proto = fs->proto;
+    // the live registers (Proto::live): the allocated ones, and the operands of the instruction
+    int    live = fs->freereg;
+    OpCode op   = get_op(i);
+    if (op == OpCode::EXTRAARG) {
+        live = proto->live.empty() ? live : std::max<int>(live, proto->live.back());
+    } else if (op != OpCode::JMP && op != OpCode::NOP) {
+        int a = get_A(i);
+        live  = std::max(live, a + 1);
+        if (op == OpCode::CALL) {
+            live = std::max(live, a + 1 + get_B(i));
+        } else if (op == OpCode::CALLKW) {
+            live = std::max(live, a + 1 + get_B(i) + get_C(i));
+        } else if (op == OpCode::CALLEX) {
+            live = std::max(live, a + 3);
+        }
+    }
+    proto->live.push_back(uint16_t(std::min(live, 65535)));
     proto->code.push_back(i);
     proto->lines.push_back(fs->line);
     proto->positions.push_back(Position::pack(fs->line, fs->col, fs->end_line, fs->end_col));

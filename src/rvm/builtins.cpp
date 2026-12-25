@@ -2278,6 +2278,7 @@ static TValue fn_callable(VM& vm, TValue, CallArgs const& args) {
     case ObjType::Closure:
     case ObjType::Native:
     case ObjType::BoundMethod:
+    case ObjType::WeakRef:
     case ObjType::Class: return TValue::boolean(true);
     case ObjType::Instance: return TValue::boolean(vm.lookup(v.as<Instance>()->cls, vm.names.__call__) != nullptr);
     default: return TValue::boolean(false);
@@ -9044,6 +9045,7 @@ void VM::init_builtins() {
     b.ConnectionResetError   = exception("ConnectionResetError", b.ConnectionError);
     b.ProcessLookupError     = exception("ProcessLookupError", b.OSError);
     b.BufferError     = exception("BufferError", b.Exception);
+    b.ReferenceError  = exception("ReferenceError", b.Exception);
     b.SyntaxError      = exception("SyntaxError", b.Exception);
     b.IndentationError = exception("IndentationError", b.SyntaxError);
     b.TabError         = exception("TabError", b.IndentationError);
@@ -9302,8 +9304,10 @@ void VM::init_builtins() {
         def(cls, "__ne__", view_equal<false>);
     }
     def(b.dict, "__ior__", builtin_inplace<OpCode::BOR>);
+    // weakref.ref (weakref.cpp)
+    init_weakref();
     for (Class* cls: {b.list, b.dict, b.set, b.frozenset, b.tuple, b.integer, b.str, b.bytes, b.floating,
-                      b.complex, b.bytearray}) {
+                      b.complex, b.bytearray, b.weakref}) {
         def_new(cls, builtin_new);
     }
     // bytearray and memoryview (their methods: bytes.cpp)

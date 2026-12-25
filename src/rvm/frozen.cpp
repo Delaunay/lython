@@ -19,6 +19,8 @@ static FrozenModule const frozen_modules[] = {
     {"collections", frozen_collections, true},
     {"_collections_abc", frozen__collections_abc, false},
     {"keyword", frozen_keyword, false},
+    {"weakref", frozen_weakref, false},
+    {"_weakrefset", frozen__weakrefset, false},
     {"bisect", frozen_bisect, false},
     {"heapq", frozen_heapq, false},
     {"copy", frozen_copy, false},
