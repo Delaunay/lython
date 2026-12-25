@@ -31,8 +31,6 @@ Lexer / Parser
       errors (like python 3.12). The yield / await / := of a type alias value or a bound are
       rejected by the parser (annotation_scope_error), not by sema (it does not analyse the
       value): its error points at the end of the statement, not at the expression
-* [ ] `x = (yield) = 1`: python says "cannot assign to yield expression" (parenthesized), sema
-      says "assignment to yield expression not possible" (the AST does not keep parentheses)
 
 
 Sema
@@ -70,8 +68,9 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Compile time SyntaxErrors are sema's (the lowering and the register VM compiler assert
       them, EXPECT_VALID in src/rvm/compiler.cpp). Gaps: `def f(*args: *Ts)` is rejected (can't
       use starred expression here, python accepts it); the "here. Maybe you meant '==' instead
-      of '='?" of an invalid target approximates python's parser rule (the AST does not know the
-      parentheses: `(a, f()) = x` gets the suggestion); `__debug__` can be assigned
+      of '='?" of an invalid target approximates python's parser rule (the AST knows only the
+      parentheses of a yield: `(a, f()) = x` gets the suggestion, `(a if b else c) = 1` does
+      not); `__debug__` can be assigned
 * [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
       is unknown; range, generator[T], coroutine[T], dict_keys / dict_values / dict_items and
       ellipsis are object types of the stub (not bound as names), the other iterators are

@@ -3984,9 +3984,11 @@ TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
     if (TupleExpr* tuple = cast<TupleExpr>(first)) {
         first = tuple->elts.empty() ? nullptr : tuple->elts[0];
     }
+    // only a single target: `x = f() = 1` is "cannot assign to function call"
     bool operand_value = first != nullptr && is_operand(first);
+    bool single        = n->targets.size() == 1;
     for (int i = 0; i < int(n->targets.size()); i++) {
-        check_target(n->targets[i], TargetUse::Assign, operand_value && i + 1 == int(n->targets.size()));
+        check_target(n->targets[i], TargetUse::Assign, operand_value && single);
     }
     auto* type = exec(n->value, depth);
 
@@ -4481,10 +4483,11 @@ static bool is_operand(ExprNode* e) {
     case NodeKind::BoolOp:
     case NodeKind::IfExp:
     case NodeKind::Lambda:
-    case NodeKind::Yield:
-    case NodeKind::YieldFrom:
     case NodeKind::NamedExpr:
     case NodeKind::Starred: return false;
+    // `(yield)` is an atom (the AST knows only the parentheses of a yield)
+    case NodeKind::Yield: return cast<Yield>(e)->parenthesized;
+    case NodeKind::YieldFrom: return cast<YieldFrom>(e)->parenthesized;
     case NodeKind::UnaryOp: return cast<UnaryOp>(e)->op != UnaryOperator::Not;
     case NodeKind::Constant: {
         Constant* cst = cast<Constant>(e);
@@ -4582,7 +4585,16 @@ bool SemanticAnalyser::check_target(ExprNode* target, TargetUse use, bool last) 
         if (TupleExpr* tuple = cast<TupleExpr>(target)) {
             operand_last = !tuple->elts.empty() && tuple->elts[tuple->elts.size() - 1] == invalid;
         }
-        if (invalid->kind == NodeKind::Yield || invalid->kind == NodeKind::YieldFrom) {
+        // `x = yield = 1` (python's parser has a rule for it), `x = (yield) = 1` is the
+        // usual "cannot assign to yield expression"
+        bool parenthesized = false;
+        if (Yield* yield = cast<Yield>(invalid)) {
+            parenthesized = yield->parenthesized;
+        } else if (YieldFrom* yield = cast<YieldFrom>(invalid)) {
+            parenthesized = yield->parenthesized;
+        }
+        if ((invalid->kind == NodeKind::Yield || invalid->kind == NodeKind::YieldFrom) &&
+            !parenthesized) {
             SEMA_ERROR(invalid, SemaSyntaxError, "assignment to yield expression not possible");
         } else if (use == TargetUse::Assign && last && operand_last && is_operand(invalid)) {
             SEMA_ERROR(invalid,

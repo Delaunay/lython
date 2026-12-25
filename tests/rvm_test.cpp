@@ -279,6 +279,19 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(error("with a as b + 1:\n    pass\n") == "SyntaxError: cannot assign to expression (line 1)\n");
     REQUIRE(error("def f():\n    x = yield = 1\n") ==
             "SyntaxError: assignment to yield expression not possible (line 2)\n");
+    // python 3.12: a parenthesized yield is an atom, `==` is suggested for a single target only
+    REQUIRE(error("def f():\n    x = (yield) = 1\n") ==
+            "SyntaxError: cannot assign to yield expression (line 2)\n");
+    REQUIRE(error("def f():\n    x = (yield from y) = 1\n") ==
+            "SyntaxError: cannot assign to yield expression (line 2)\n");
+    REQUIRE(error("def f():\n    (yield) = 1\n") ==
+            "SyntaxError: cannot assign to yield expression here. Maybe you meant '==' instead of '='? (line 2)\n");
+    REQUIRE(error("def f():\n    [(yield)] = 1\n") ==
+            "SyntaxError: cannot assign to yield expression (line 2)\n");
+    REQUIRE(error("def f():\n    for (yield) in x:\n        pass\n") ==
+            "SyntaxError: cannot assign to yield expression (line 2)\n");
+    REQUIRE(error("x = f() = 1\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = x = 1\n") == "SyntaxError: cannot assign to function call (line 1)\n");
     REQUIRE(error("1 is not not 2\n").find("SyntaxError: invalid syntax") != std::string::npos);
     REQUIRE(error("type X = [await y]\n").find("SyntaxError: await expression cannot be used within a type alias") !=
             std::string::npos);

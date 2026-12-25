@@ -712,12 +712,15 @@ struct Await: public ExprNode {
 #undef Yield
 struct Yield: public ExprNode {
     Optional<ExprNode*> value;
+    // `(yield)`: python's message for an assignment to it is not the one of `x = yield = 1`
+    bool parenthesized = false;
 
     Yield(): ExprNode(NodeKind::Yield) {}
 };
 
 struct YieldFrom: public ExprNode {
     ExprNode* value = nullptr;
+    bool      parenthesized = false;  // (yield from x)
 
     YieldFrom(): ExprNode(NodeKind::YieldFrom) {}
 };
