@@ -47,9 +47,9 @@ The builtin functions, the exception classes and the methods of the builtin type
    def len(obj: Sized, /) -> int: ...
 
    @overload
-   def range(stop: int, /) -> list[int]: ...
+   def range(stop: int, /) -> range: ...
    @overload
-   def range(start: int, stop: int, step: int = 1, /) -> list[int]: ...
+   def range(start: int, stop: int, step: int = 1, /) -> range: ...
 
    class list[T]:
        def append(self, object: T, /) -> None: ...
@@ -73,6 +73,39 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+The objects python creates without a name for their class (``range``, ``generator[T]``,
+``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
+declared as classes of the stub too, but are not bound as names: they type the values
+(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack. The
+classes of the stub inherit the methods of ``object`` (unless the class declares the attribute,
+``__hash__: None``).
+
+Soundness
+---------
+
+Sema never reports an error on code python runs: when it cannot know, the type is unknown (``Any``).
+
+* the modules the register VM provides (``rvm::provides_module``: json, pathlib, typing, ...)
+  and the optional python library are bound with unknown content
+* an attribute stored anywhere in the module (``o.x = v``, ``setattr(o, "x", v)``) may exist on
+  any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned
+  later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has
+  every attribute
+* ``exec``, ``globals()``, ``vars()``, ``builtins.x = v`` or ``from m import *`` of an unknown
+  module make every name possible; the names of a class body with a ``metaclass=`` too
+  (``__prepare__``)
+* ``sys.modules``, ``sys.meta_path``, ``sys.path`` or ``builtins.__import__ = hook`` make every
+  import possible; so does ``if TYPE_CHECKING:``
+* the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
+* an unknown operand gives an unknown result; a variable assigned values of different types
+  without annotation is unknown afterwards
+
+The annotations are the exception: an annotated variable keeps its type and a function its return
+type, as a type checker would (python ignores them).
+
+``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
+its files (not in the standard library, nor in the code given to exec / eval / compile).
+
 Measuring
 ---------
 
@@ -80,4 +113,6 @@ Measuring
 program: they are valid python that the register VM runs. The programs sema still reports errors
 for are listed in ``tests/sema/rvm_failures.txt``; a program that is not listed must have no
 error and a listed program sema accepts fails its test (remove it from the list). The length of
-the list is the metric of the progress of sema.
+the list is the metric of the progress of sema. It only lists the programs that raise the
+errors on purpose (they catch them) and those that violate their annotations; every other program
+runs under ``--strict``.

@@ -38,14 +38,23 @@ Sema
 ----
 
 The builtins are declared in src/sema/builtins.pyi (docs/sema.rst); `int` is python's integer,
-`float` is f64. Progress: tests/sema/rvm_failures.txt lists the tests/rvm programs sema still
-reports errors for.
+`float` is f64. tests/sema/rvm_failures.txt lists the tests/rvm programs sema reports errors
+for: only the intentional runtime errors and the annotation violations (python ignores them).
 
-* [ ] SEMA -> LOWERING -> VM: in front of the register VM only the compile time errors of python
-      (SemaSyntaxError, except top level `await`) stop the program; the type / name / attribute
-      diagnostics do not (python raises them at runtime, programs catch them: native_keywords,
-      the *_errors programs). A strict mode (`lython rvm --strict`) could make them fatal once
-      tests/sema/rvm_failures.txt only lists programs that expect runtime errors
+* [ ] `lython rvm --strict` (VM::strict_sema) makes the sema diagnostics fatal for the files of
+      the program, not for the standard library (lib/ is not analysed by the corpus test, its
+      modules are dynamic on purpose) nor for exec / eval / compile strings. The VM's sema
+      treats every import as a runtime module (unknown content): a missing module is not
+      reported, even with --strict
+* [ ] Soundness rules are module wide and coarse: an attribute stored anywhere (`o.x = v`,
+      setattr(o, "x", v)) may exist on every class; `__dict__`, vars(o), a non literal setattr,
+      or a `__getattr__` assigned later make every attribute possible; exec / globals() / vars()
+      / `builtins.x = v` / `from m import *` (unknown m) make every name possible;
+      sys.modules / sys.meta_path / sys.path / `builtins.__import__ = hook` make every import
+      possible; `f.__defaults__ = ...` disables the missing-argument checks of the user
+      functions. A per class / per object analysis would keep more checks
+* [ ] Annotated variables keep their type (`match: int = 6; match = [1]` is a TypeError, python
+      accepts it): soft_keywords, annotations and union_type stay in rvm_failures.txt for it
 * [ ] builtins.pyi is analysed by every process that runs sema (`lython rvm print(1)` included):
       about 5 ms in an optimized build, 35 ms in a -O0 debug build (two thirds parsing; it was
       35 ms / 100+ ms before the lock free StringRef and the lazy log arguments). Further cuts:
@@ -63,16 +72,17 @@ reports errors for.
       of '='?" of an invalid target approximates python's parser rule (the AST does not know the
       parentheses: `(a, f()) = x` gets the suggestion); `__debug__` can be assigned
 * [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
-      is unknown; dict views, `range` and the other iterators are `Iterable[T]` / `Iterator[T]` /
-      `list[int]`; `Callable[..., R]` is unknown; the classes sema does not model (type, super,
-      bytearray, memoryview, property, ...) have unknown attributes (`__getattr__ -> Any`)
+      is unknown; range, generator[T], coroutine[T], dict_keys / dict_values / dict_items and
+      ellipsis are object types of the stub (not bound as names), the other iterators are
+      `Iterable[T]` / `Iterator[T]`; `Callable[..., R]` is unknown; the classes sema does not
+      model (type, super, property, ...) have unknown attributes (`__getattr__ -> Any`)
 * [ ] The modules of the register VM (rvm::provides_module) are bound with unknown content: sema
       could analyse the modules of the standard library (lib/, rvm/library.h); relative imports
-      and `from m import *` bind nothing sema can check
-* [ ] The type parameters of generic classes are erased (`Box[i32]` is `Box`)
-* [ ] Class bodies: only `name = value` / `name: T` and nested classes become class attributes,
-      the names bound by `for`, `with`, `a, b = ...` or imports in a class body are visible to
-      the body but are not attributes of the class
+      bind nothing sema can check
+* [ ] Generics are erased: a type parameter (`def f[T]`, `class C[T]`) is an unknown type in the
+      annotations, `Box[i32]` is `Box`
+* [ ] Class bodies: the names bound by `for`, `with`, `a, b = ...` or imports in a class body are
+      class attributes of unknown type
 * [ ] Calls of the functions of the program are checked without changing the AST, then
       reorder_arguments still rewrites the call (keywords to positional) for the tree evaluator
 * [ ] lython: a class with annotated fields and no `__init__` is built from its fields
@@ -102,8 +112,8 @@ reports errors for.
       union would be reported at every use; the termination analysis does not know NoReturn
       functions (sys.exit) or exhaustive matches
 * [ ] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
-      call is `Iterator[T]` once the body of the generator was analysed, `T` before;
-      GeneratorExp is typed as an Array
+      call is `generator[T]` once the body of the generator was analysed, `T` before;
+      GeneratorExp is `generator[T]`, an async def call `coroutine[R]`
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Forward references: only the bodies of module level functions with a return annotation
@@ -134,7 +144,9 @@ Lowering (src/lowering/anf.*)
 * [ ] Lowering pass (src/lowering/lowering.*): operators to calls, methods to functions (decide if it hides types from sema)
 * [ ] SEMA -> LOWERING -> SEMA: the helpers of the lowered code are declared `Any` in
       builtins.pyi (`__builtin_getattr(a, "x")` is not typed like `a.x`), so the second sema
-      checks the structure (names, scopes, arity) more than the types
+      checks the structure (names, scopes, arity) more than the types. The sema pre-pass
+      recognises the lowered `__builtin_getattr / setattr / delattr(o, "x")` like `o.x`, and the
+      function of a type alias value (`__builtin_typealias("X", LY_0)`) as lazy (no NameError)
 
 Tree VM (src/vm)
 ----------------
