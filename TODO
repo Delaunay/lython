@@ -153,6 +153,9 @@ Tests / CI
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes
       are rejected
+* [ ] The `rvm` and `rvm_threads` ctests take 35-45s in the coverage build of the tests job
+      whose per-test timeout is 60s: a slow runner times them out (seen once, 2026-12-25);
+      split them (like rvm.<program>) or give them a longer timeout
 * [ ] Sanitizers: CI runs ASan + UBSan (+ LeakSanitizer) only (-DLY_SANITIZE=address,undefined,
       the `sanitizers` job); the multithreaded runtime (rvm_threads, threads_* programs) is not
       run under ThreadSanitizer, and nothing runs under MemorySanitizer (needs clang and
