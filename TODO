@@ -73,8 +73,15 @@ reports errors for.
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again
       where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`)
-* [ ] Decorated functions keep their own type (not the type the decorator returns);
-      `Callable[..., R]` is not checked; keyword calls through a Callable are not checked
+* [ ] Decorated functions: a decorator sema does not know (or that is not a typed function)
+      makes the function unknown (no call check); the decorators that keep the function
+      (staticmethod, classmethod, property, abstractmethod, overload, wraps(f), ...) are a fixed
+      list of names (transparent_decorators), not declared in builtins.pyi; descriptors: any
+      attribute whose class defines __get__ / __set__ (class or instance attribute) is read as
+      what __get__ returns and assigned without check.
+      `Callable[..., R]` is not checked; keyword calls through a Callable are not checked; the
+      arrow of a function value knows its optional arguments and *args (Arrow::defaults), not
+      the required keyword only arguments
 * [ ] Unannotated functions whose returns disagree (`return 1` / `return None`) return an unknown
       type, not a union: sema does not narrow (`if x is not None`), the members of an inferred
       union would be reported at every use; the termination analysis does not know NoReturn

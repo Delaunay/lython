@@ -191,3 +191,49 @@ def ident[T: i32, *Ts, **P](x: T) -> T:
     y: T = x
     return y
 # <<
+
+
+# > sema: a decorated function is what the decorator returns (a wrapper taking *args)
+# >> code
+def deco(fn):
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+    return wrapper
+
+@deco
+def greet(name):
+    return "hi " + name
+
+def counter():
+    def inc(step=1):
+        return step
+    return inc
+
+class Temperature:
+    def __init__(self):
+        self._c = 0
+
+    @property
+    def celsius(self) -> i32:
+        return self._c
+
+    @celsius.setter
+    def celsius(self, value):
+        self._c = value
+
+    @deco
+    def scaled(self, k):
+        return k
+
+g = greet("bob", "extra")
+c = counter()
+c()
+c(5)
+c(1, 2)
+t = Temperature()
+t.celsius = 25
+d: i32 = t.celsius
+s = t.scaled(1, 2, 3)
+# <<
+
+# >> error:: TypeError: c() takes 1 positional argument but 2 were given

@@ -123,6 +123,7 @@ void write_fuzz_file(String const& name, String const& code) {
 // The sema errors of a lowered module (SEMA -> LOWERING -> SEMA)
 static Array<String> lowered_sema_errors(Module* lowered) {
     SemanticAnalyser sema;
+    sema.rewrite_calls = false;
     sema.exec(lowered, 0);
     Array<String> errors;
     for (auto& err: sema.errors) {
@@ -367,7 +368,9 @@ TEST_CASE("SEMA_rvm_programs") {
             Module*      mod = parser.parse_module();
             REQUIRE(!parser.has_errors());
 
+            // as the register VM runs it (rvm::compile_code): the calls are not rewritten
             SemanticAnalyser sema;
+            sema.rewrite_calls = false;
             sema.exec(mod, 0);
 
             std::stringstream errors;

@@ -1020,6 +1020,11 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         }
     }
 
+    // f = deco(f): the call is checked against what the decorator returns (below)
+    if (def != nullptr && !transparent_decorators(def)) {
+        def = nullptr;
+    }
+
     if (def != nullptr && stub.function(def) == nullptr) {
         Arrow* arrow = def->type;
         if (arrow == nullptr) {
@@ -1097,14 +1102,23 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     // a function value (an argument, a variable, a lambda): Callable[[A, B], R]
     if (Arrow* arrow = cast<Arrow>(type)) {
         bool positional = args.keywords.empty() && !args.star && !args.kwstar;
-        if (positional && int(args.positional.size()) != arrow->arg_count()) {
+        // the arrows of the functions of the program know their optional arguments and
+        // whether they take *args (Arrow::defaults)
+        int  given    = int(args.positional.size());
+        int  required = 0;
+        for (int i = 0; i < arrow->arg_count(); i++) {
+            bool optional = i < int(arrow->names.size()) && arrow->defaults.count(arrow->names[i]) > 0;
+            required += optional ? 0 : 1;
+        }
+        bool variadic = arrow->defaults.count(StringRef("*")) > 0;
+        if (positional && (given < required || (!variadic && given > arrow->arg_count()))) {
             SEMA_ERROR(n,
                        TypeError,
                        fmtstr("TypeError: {}() takes {} but {} {} given",
                                    str(n->func), plural(arrow->arg_count(), "positional argument"),
                                    args.positional.size(), args.positional.size() == 1 ? "was" : "were"));
         } else if (positional) {
-            for (std::size_t i = 0; i < args.positional.size(); i++) {
+            for (std::size_t i = 0; i < args.positional.size() && int(i) < arrow->arg_count(); i++) {
                 if (!accepts(arrow->args[i], args.positional[i].type)) {
                     Arrow* got = n->new_object<Arrow>();
                     for (CallArg const& arg: args.positional) {

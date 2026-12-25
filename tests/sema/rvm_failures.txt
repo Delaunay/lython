@@ -13,7 +13,6 @@ contextlib_module
 coroutines
 dataclasses_module
 descriptor_methods
-descriptors
 dict_views
 dir
 dunder_new
@@ -26,8 +25,6 @@ exec_eval
 finalizers
 function_attributes
 function_qualname
-functions
-functools_module
 future_annotations
 gc_builtins
 gc_native_callbacks

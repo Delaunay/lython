@@ -2034,10 +2034,28 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         }
     }
 
+    // a descriptor (its class defines __get__): the value __get__ returns
+    if (FunctionDef* get = descriptor_method(attr.type, "__get__")) {
+        n->resolved = nullptr;
+        return get->type != nullptr ? get->type->returns : nullptr;
+    }
+
     if (attr.type != nullptr && is_type(attr.type, depth, LOC)) {
         return attr.type;
     }
     return nullptr;
+}
+
+FunctionDef* SemanticAnalyser::descriptor_method(TypeExpr* attr_t, const char* name) {
+    if (attr_t == nullptr) {
+        return nullptr;
+    }
+    ClassDef* cls = find_class(attr_t);
+    if (cls == nullptr || builtin_stub().regular_class(cls) != nullptr) {
+        return nullptr;
+    }
+    int id = cls->get_attribute(StringRef(name));
+    return id != -1 ? cast<FunctionDef>(cls->attributes[id].stmt) : nullptr;
 }
 
 TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* expected) {
@@ -2073,6 +2091,18 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
 
     // Update attribute type when we are in an assignment
     ClassDef::Attr& attr = class_t->attributes[n->attrid];
+
+    // obj.prop = value: the setter receives the value (not checked)
+    if (FunctionDef* fun = cast<FunctionDef>(attr.stmt)) {
+        if (is_property(fun)) {
+            return nullptr;
+        }
+    }
+    // a descriptor: __set__ receives the value, without it the instance gets the attribute
+    if (descriptor_method(attr.type, "__get__") != nullptr ||
+        descriptor_method(attr.type, "__set__") != nullptr) {
+        return nullptr;
+    }
     if (n->attrid > 0 && attr.type == nullptr) {
         attr.type = expected;
     }
@@ -2497,6 +2527,33 @@ TypeExpr* SemanticAnalyser::slice(Slice* n, int depth) {
 
 bool is_staticmethod(FunctionDef* def) { return has_decorator(def, "staticmethod"); }
 
+bool transparent_decorators(FunctionDef* def) {
+    static const char* names[] = {"staticmethod", "classmethod", "property", "cached_property",
+                                  "abstractmethod", "overload", "override", "final",
+                                  "setter", "getter", "deleter", "wraps"};
+    for (Decorator const& deco: def->decorator_list) {
+        ExprNode* expr = deco.expr;
+        // @functools.wraps(fn)
+        if (Call* call = cast<Call>(expr)) {
+            expr = call->func;
+        }
+        String id;
+        if (Name* name = cast<Name>(expr)) {
+            id = str(name->id);
+        } else if (Attribute* attr = cast<Attribute>(expr)) {
+            id = str(attr->attr);
+        }
+        bool known = false;
+        for (const char* name: names) {
+            known = known || id == name;
+        }
+        if (!known) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool is_classmethod(FunctionDef* def) {
     String name = str(def->name);
     return has_decorator(def, "classmethod") || name == "__init_subclass__" ||
@@ -2536,6 +2593,10 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
             }
 
             add_name(iter.arg.arg, nullptr, arg_t);
+            // the arrow takes any number of positional (`*`) or keyword (`**`) arguments
+            if (arrow != nullptr) {
+                arrow->defaults[StringRef(iter.kind == ArgumentKind::VarArg ? "*" : "**")] = true;
+            }
             return;
         }
 
@@ -2576,6 +2637,10 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
 
         if (arrow != nullptr) {
             arrow->names.push_back(iter.arg.arg);
+            // optional in a call: a default value, or given by keyword only
+            if (iter.value != nullptr || iter.kind == ArgumentKind::KwOnly) {
+                arrow->defaults[iter.arg.arg] = true;
+            }
 
             if (!arrow->add_arg_type(arg_t)) {
                 SEMA_ERROR(
@@ -2921,6 +2986,15 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
     Arrow* fun_type = nullptr;
     {
+        // the body of a method does not see the names of the class body
+        ClassDef* class_names = decorator_class;
+        decorator_class       = nullptr;
+        struct RestoreClass {
+            ClassDef*& slot;
+            ClassDef*  saved;
+            ~RestoreClass() { slot = saved; }
+        } restore_class{decorator_class, class_names};
+
         // Enter function context
         Scope scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
@@ -2959,17 +3033,30 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     }
 
     // Decorators are evaluated in the enclosing scope, they cannot see the arguments
-    // TODO: check the decorator signature
-    check_decorators(n->decorator_list, fun_type, depth);
+    TypeExpr* decorated_t = check_decorators(n->decorator_list, fun_type, depth);
+
+    // f = deco(f): the name is bound to what the decorator returns
+    if (!transparent_decorators(n)) {
+        bindings.set_type(funname, decorated_t);
+    }
     return fun_type;
 }
 
 // @a @b def f: f = a(b(f)), the decorators are applied from the bottom.
 // Each decorator must be callable with one argument accepting the decorated value
-void SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeExpr* value_t, int depth) {
+TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeExpr* value_t, int depth) {
     Array<TypeExpr*> types;
-    for (auto& decorator: decorators) {
-        types.push_back(exec(decorator.expr, depth));
+    {
+        // in a class body: its names (@prop.setter)
+        Scope body(bindings);
+        if (decorator_class != nullptr) {
+            for (ClassDef::Attr const& attr: decorator_class->attributes) {
+                bindings.add(attr.name, attr.stmt, attr.type);
+            }
+        }
+        for (auto& decorator: decorators) {
+            types.push_back(exec(decorator.expr, depth));
+        }
     }
 
     for (int i = int(decorators.size()) - 1; i >= 0; i--) {
@@ -2997,6 +3084,7 @@ void SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeExpr* 
         }
         value_t = deco_t->returns;
     }
+    return value_t;
 }
 
 void SemanticAnalyser::record_attributes(ClassDef*               n,
@@ -3251,11 +3339,14 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     bool has_new  = false;
 
     // Process the remaining methods;
+    ClassDef* outer_class = decorator_class;
     for (auto& stmt: methods) {
 
         // fun_t is the arrow that is saved in the context populate self type
-        auto* fun   = cast<FunctionDef>(stmt);
-        auto* fun_t = cast<Arrow>(exec(stmt, depth));
+        auto* fun       = cast<FunctionDef>(stmt);
+        decorator_class = n;
+        auto* fun_t     = cast<Arrow>(exec(stmt, depth));
+        decorator_class = outer_class;
 
         // For native, the type should be set by something else
         if (fun->native == nullptr && !is_staticmethod(fun) && !is_classmethod(fun)) {
@@ -3265,7 +3356,8 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
         }
 
         // the method type is known now (it was not when the attributes were recorded)
-        n->insert_method(fun->name, fun, fun_t);
+        // a decorated method (@functools.cache, ...): what the decorator returns is unknown
+        n->insert_method(fun->name, fun, transparent_decorators(fun) ? fun_t : nullptr);
     }
 
     // ----

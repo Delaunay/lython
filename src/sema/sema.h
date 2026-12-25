@@ -101,6 +101,9 @@ bool has_decorator(FunctionDef* def, const char* name);
 // staticmethod / classmethod (explicit, or the implicit ones: __new__, __init_subclass__, ...)
 bool is_staticmethod(FunctionDef* def);
 bool is_classmethod(FunctionDef* def);
+// the decorators keep the function as it is for sema (staticmethod, classmethod, property,
+// abstractmethod, overload, functools.wraps(...), ...): its signature is checked
+bool transparent_decorators(FunctionDef* def);
 
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
     Bindings bindings;  // This should be outside of sema so it can live on after sema
@@ -316,7 +319,15 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     void check_yielded(ExprNode* value, TypeExpr* value_t);
 
-    void check_decorators(Array<Decorator>& decorators, TypeExpr* value_t, int depth);
+    // the type of the decorated value (nullptr: unknown)
+    TypeExpr* check_decorators(Array<Decorator>& decorators, TypeExpr* value_t, int depth);
+
+    // the class whose body is analysed: the decorators of its methods see the names of the
+    // class body (@prop.setter, @dispatch.register), the bodies of the methods do not
+    ClassDef* decorator_class = nullptr;
+
+    // the method `name` (__get__, __set__) of the class of a class attribute: a descriptor
+    FunctionDef* descriptor_method(TypeExpr* attr_t, const char* name);
 
     TypeExpr* operator_method(
         TypeExpr* self_t, String const& method, TypeExpr* other_t, bool& found, bool& accepted);
