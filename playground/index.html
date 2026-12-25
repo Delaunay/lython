@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lython Playground</title>
 <!--
-  Everything runs in the browser (lython.js + lython.wasm, built by scripts/build_wasm.sh which
-  copies this directory and the bundle into <build>/playground). Serve it over http, a module
+  Everything runs in the browser (lython-jspi.js + lython-jspi.wasm when the browser has JSPI,
+  else lython.js + lython.wasm: built by scripts/build_wasm.sh which copies this directory and
+  the bundles into <build>/playground). Serve it over http, a module
   worker does not load from file://:
       python3 -m http.server -d build-wasm/playground
 -->
