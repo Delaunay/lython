@@ -363,6 +363,61 @@ static std::set<std::string> sema_rvm_failures() {
     return names;
 }
 
+// The declarations of builtins.pyi are shared by every analysis of the process (and the
+// threads of the VM): sema reads them, never writes into them. The bytes of their nodes (and of
+// the attribute tables of their classes) are compared before and after the analysis of a program
+static std::size_t node_size(NodeKind kind) {
+    switch (kind) {
+#define X(name, _)
+#define NODE_SECTION(name)
+#define NODE(name, _) \
+    case NodeKind::name: return sizeof(name);
+        NODEKIND_ENUM(X, NODE_SECTION, NODE, NODE, NODE, NODE, NODE)
+#undef X
+#undef NODE_SECTION
+#undef NODE
+    default: return 0;
+    }
+}
+
+static std::vector<std::string> stub_snapshot() {
+    std::vector<std::string>     snapshot;
+    std::vector<GCObject const*> stack{builtin_stub().module};
+    while (!stack.empty()) {
+        GCObject const* obj = stack.back();
+        stack.pop_back();
+        for (GCObject const* child: obj->get_children()) {
+            stack.push_back(child);
+        }
+        Node const* node = dynamic_cast<Node const*>(obj);
+        if (node == nullptr) {
+            continue;
+        }
+        std::string bytes(reinterpret_cast<char const*>(node), node_size(node->kind));
+        if (ClassDef const* cls = cast<ClassDef>(const_cast<Node*>(node))) {
+            for (ClassDef::Attr const& attr: cls->attributes) {
+                bytes.append(reinterpret_cast<char const*>(&attr), sizeof(attr));
+            }
+        }
+        snapshot.push_back(str(node->kind).c_str() + std::string(": ") + bytes);
+    }
+    return snapshot;
+}
+
+static std::string stub_changes(std::vector<std::string> const& before,
+                                std::vector<std::string> const& after) {
+    if (before.size() != after.size()) {
+        return "the number of nodes changed";
+    }
+    std::string changed;
+    for (std::size_t i = 0; i < before.size(); i++) {
+        if (before[i] != after[i]) {
+            changed += before[i].substr(0, before[i].find(':')) + " ";
+        }
+    }
+    return changed;
+}
+
 TEST_CASE("SEMA_rvm_programs") {
     std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
 
@@ -397,9 +452,16 @@ TEST_CASE("SEMA_rvm_programs") {
             REQUIRE(!parser.has_errors());
 
             // as the register VM runs it (rvm::compile_code): the calls are not rewritten
+            std::vector<std::string> stub_before = stub_snapshot();
             SemanticAnalyser sema;
             sema.rewrite_calls = false;
             sema.exec(mod, 0);
+
+            {
+                std::string changes = stub_changes(stub_before, stub_snapshot());
+                INFO(name << ": sema wrote into the nodes of builtins.pyi: " << changes);
+                CHECK(changes.empty());
+            }
 
             std::stringstream errors;
             for (std::size_t i = 0; i < sema.errors.size() && i < 20; i++) {
@@ -427,6 +489,10 @@ TEST_CASE("SEMA_rvm_programs") {
                 INFO(name << ": the lowered program has sema errors\n" << shown.str());
                 CHECK(lowered_errors.empty());
                 delete lowered;
+
+                std::string changes = stub_changes(stub_before, stub_snapshot());
+                INFO(name << ": the sema of the lowered program wrote into builtins.pyi: " << changes);
+                CHECK(changes.empty());
             }
             delete mod;
         }
