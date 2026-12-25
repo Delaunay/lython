@@ -185,7 +185,10 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
             prev     = stmt;
 
             out << indent(level);
+            int saved_level       = stmt_level;
+            stmt_level            = level;
             bool printed_new_line = exec(stmt, depth, out, level);
+            stmt_level            = saved_level;
 
             if (stmt->has_inline_comment()) {
                 maybe_inline_comment(stmt->comment, depth, out, level, LOC);
@@ -230,6 +233,73 @@ struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
         maybe_inline_comment(self.comment, depth, out, level, LOC);
         out << "\n";
         return print_body(self.body, depth, out, level + 1);
+    }
+
+    // the indentation of the statement being printed and the number of the brackets printed
+    // one element per line around the current position
+    int stmt_level    = 0;
+    int bracket_level = 0;
+
+    // the elements of a bracketed list, `print(i)` prints element `i`. Without comments:
+    // `a, b`. With comments (Comment::element): one element per line, each comment after its
+    // element, the closing bracket on a line of its own:
+    //
+    //      f(  # -1
+    //          a,  # 0
+    //          # 0
+    //          b,
+    //      )
+    //
+    // `trailing`: a comma after the last element too (not for `x[a]`, `(a)`)
+    template <typename Fun>
+    void elements(std::ostream&          out,
+                  int                    depth,
+                  int                    n,
+                  Array<Comment*> const& comments,
+                  bool                   trailing,
+                  Fun                    print) {
+        if (comments.empty()) {
+            for (int i = 0; i < n; i++) {
+                if (i > 0) {
+                    out << ", ";
+                }
+                print(i);
+            }
+            return;
+        }
+
+        bracket_level += 1;
+        int  inner         = stmt_level + bracket_level;
+        auto comments_after = [&](int element) {
+            bool first = true;
+            for (Comment const* com: comments) {
+                // a pass changed the elements (sema reorders the arguments)
+                int at = std::min(com->element, n - 1);
+                if (at != element) {
+                    continue;
+                }
+                if (first && !com->own_line) {
+                    out << "  ";
+                } else {
+                    out << "\n" << indent(inner);
+                }
+                exec(com, depth, out, 0);
+                first = false;
+            }
+        };
+
+        comments_after(-1);
+        for (int i = 0; i < n; i++) {
+            out << "\n" << indent(inner);
+            print(i);
+            if (i + 1 < n || trailing) {
+                out << ",";
+            }
+            comments_after(i);
+        }
+
+        bracket_level -= 1;
+        out << "\n" << indent(stmt_level + bracket_level);
     }
 
     void arguments(Arguments const& self, int depth, std::ostream& out, int level);
@@ -396,19 +466,21 @@ ReturnType Printer::importfrom(ImportFrom const* self, int depth, std::ostream& 
     }
     out << " import ";
 
-    int i = 0;
-    for (auto const& alias: self->names) {
+    bool parens = !self->comments.empty();
+    if (parens) {
+        out << "(";
+    }
+    elements(out, depth, int(self->names.size()), self->comments, true, [&](int i) {
+        Alias const& alias = self->names[i];
         out << alias.name;
 
         if (alias.asname.has_value()) {
             out << " as ";
             out << alias.asname.value();
         }
-
-        if (i + 1 < self->names.size()) {
-            out << ", ";
-        }
-        i += 1;
+    });
+    if (parens) {
+        out << ")";
     }
     return false;
 }
@@ -434,18 +506,28 @@ ReturnType Printer::slice(Slice const* self, int depth, std::ostream& out, int l
 
 ReturnType Printer::tupleexpr(TupleExpr const* self, int depth, std::ostream& out, int level) {
     // (a,) needs a trailing comma, () needs its parenthesis
-    String trailing = self->elts.size() == 1 ? "," : "";
+    int  n        = int(self->elts.size());
+    bool trailing = n == 1;
+    // with comments the tuple spans lines: it needs its parentheses
+    bool parens = level != -1 || self->elts.empty() || !self->comments.empty();
 
-    if (level == -1 && !self->elts.empty()) {
-        out << join<ExprNode*>(", ", self->elts) << trailing;
-    } else {
-        out << "(" << join<ExprNode*>(", ", self->elts) << trailing << ")";
+    out << (parens ? "(" : "");
+    elements(out, depth, n, self->comments, true, [&](int i) {
+        exec(self->elts[i], depth, out, 0);
+    });
+    if (trailing && self->comments.empty()) {
+        out << ",";
     }
+    out << (parens ? ")" : "");
     return false;
 }
 
 ReturnType Printer::listexpr(ListExpr const* self, int depth, std::ostream& out, int level) {
-    out << "[" << join<ExprNode*>(", ", self->elts) << "]";
+    out << "[";
+    elements(out, depth, int(self->elts.size()), self->comments, true, [&](int i) {
+        exec(self->elts[i], depth, out, 0);
+    });
+    out << "]";
     return false;
 }
 
@@ -490,26 +572,31 @@ ReturnType Printer::xml(XML const* self, int depth, std::ostream& out, int level
 }
 
 ReturnType Printer::setexpr(SetExpr const* self, int depth, std::ostream& out, int level) {
-    out << "{" << join<ExprNode*>(", ", self->elts) << "}";
+    out << "{";
+    elements(out, depth, int(self->elts.size()), self->comments, true, [&](int i) {
+        exec(self->elts[i], depth, out, 0);
+    });
+    out << "}";
     return false;
 }
 
 ReturnType Printer::dictexpr(DictExpr const* self, int depth, std::ostream& out, int level) {
-    Array<String> strs;
-    strs.reserve(self->keys.size());
-
-    for (int i = 0; i < self->keys.size(); i++) {
+    out << "{";
+    elements(out, depth, int(self->keys.size()), self->comments, true, [&](int i) {
         // {**a}
         if (self->keys[i] == nullptr) {
             // {**(a or b)}: the operand is an `|` expression
             bool parens = get_precedence(self->values[i]) < 7;
-            strs.push_back(fmtstr(parens ? "**({})" : "**{}", str(self->values[i])));
-            continue;
+            out << (parens ? "**(" : "**");
+            exec(self->values[i], depth, out, 0);
+            out << (parens ? ")" : "");
+            return;
         }
-        strs.push_back(fmtstr("{}: {}", str(self->keys[i]), str(self->values[i])));
-    }
-
-    out << "{" << join(", ", strs) << "}";
+        exec(self->keys[i], depth, out, 0);
+        out << ": ";
+        exec(self->values[i], depth, out, 0);
+    });
+    out << "}";
     return false;
 }
 
@@ -764,36 +851,27 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
 
     PRINT_OPERAND(self->func, get_precedence(self->func) < 1000);
     out << "(";
-    int k = 0;
 
-    for (int i = 0; i < self->args.size(); i++) {
-        if (k > 0) {
-            out << ", ";
+    int nargs    = int(self->args.size());
+    int nvarargs = int(self->varargs.size());
+    int n        = nargs + nvarargs + int(self->keywords.size());
+
+    elements(out, depth, n, self->comments, true, [&](int i) {
+        if (i < nargs) {
+            // never top level: f((a, b)), f(x := 1)
+            exec_bare(self->args[i], depth, out, 0, Bare::NamedExpr);
+            return;
         }
-        exec_bare(self->args[i], depth, out, 0, Bare::NamedExpr);  // never top level: f((a, b)), f(x := 1)
-        k += 1;
-    }
-
-
-    for (int i = 0; i < self->varargs.size(); i++) {
-        if (k > 0) {
-            out << ", ";
-        }
-        exec_bare(self->varargs[i], depth, out, 0, Bare::NamedExpr);
-        k += 1;
-    }
-
-
-    for (int i = 0; i < self->keywords.size(); i++) {
-        if (k > 0) {
-            out << ", ";
+        if (i < nargs + nvarargs) {
+            exec_bare(self->varargs[i - nargs], depth, out, 0, Bare::NamedExpr);
+            return;
         }
 
-        auto const& key = self->keywords[i];
+        auto const& key = self->keywords[i - nargs - nvarargs];
 
         // f(**kwargs) has no name
-        if (self->keywords[i].arg) {
-            out << self->keywords[i].arg;
+        if (key.arg) {
+            out << key.arg;
             out << "=";
         } else {
             out << "**";
@@ -801,8 +879,7 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
 
         // f(a=(x := 1)), f(**(x := 1))
         exec(key.value, depth, out, 0);
-        k += 1;
-    }
+    });
 
     out << ")";
     return false;
@@ -896,31 +973,29 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
 
     out << "class " << self->name;
     type_params(self->type_params, depth, out);
-    if (self->bases.size() + size_t(!self->keywords.empty())) {
+    int  nbases = int(self->bases.size());
+    int  n      = nbases + int(self->keywords.size());
+    bool parens = n > 0 || !self->comments.empty();
+    if (parens) {
         out << '(';
     }
 
-    out << join<ExprNode*>(", ", self->bases);
-
-    if (!self->bases.empty() && !self->keywords.empty()) {
-        out << ", ";
-    }
-
-    Array<String> kwd;
-    kwd.reserve(self->keywords.size());
-
-    for (auto const& kw: self->keywords) {
-        // class C(**kwargs) has no name
-        if (kw.arg) {
-            kwd.push_back(fmtstr("{}={}", str(kw.arg), str(kw.value)));
-        } else {
-            kwd.push_back(fmtstr("**{}", str(kw.value)));
+    elements(out, depth, n, self->comments, true, [&](int i) {
+        if (i < nbases) {
+            exec(self->bases[i], depth, out, 0);
+            return;
         }
-    }
+        // class C(**kwargs) has no name
+        Keyword const& kw = self->keywords[i - nbases];
+        if (kw.arg) {
+            out << kw.arg << "=";
+        } else {
+            out << "**";
+        }
+        exec(kw.value, depth, out, 0);
+    });
 
-    out << join(", ", kwd);
-
-    if (self->bases.size() + self->keywords.size() > 0) {
+    if (parens) {
         out << ')';
     }
 
@@ -1638,58 +1713,68 @@ void Printer::type_params(Array<TypeParam> const& params, int depth, std::ostrea
 }
 
 void Printer::arguments(Arguments const& self, int depth, std::ostream& out, int level) {
-    int i = 0;
-    ArgumentKind prev = ArgumentKind::None;
+    // the elements: the arguments and the markers `/` and `*` (nullptr)
+    struct Element {
+        Arg const*      arg   = nullptr;
+        ArgumentKind    kind  = ArgumentKind::None;
+        ExprNode const* value = nullptr;
+        char const*     marker = nullptr;
+    };
+    Array<Element> items;
+    ArgumentKind   prev = ArgumentKind::None;
 
-    self.visit([&](ArgumentIter<true> const& iter){
-        Arg const&      arg   = iter.arg;
-        ArgumentKind    kind  = iter.kind;
-        ExprNode const* value = iter.value;
-
-        if (i != 0) {
-            out << ", ";
-        }
+    self.visit([&](ArgumentIter<true> const& iter) {
+        ArgumentKind kind = iter.kind;
 
         if (prev == ArgumentKind::PosOnly && kind != ArgumentKind::PosOnly) {
-            out << "/, ";
+            items.push_back(Element{nullptr, ArgumentKind::None, nullptr, "/"});
             prev = ArgumentKind::None;
         }
 
         // keyword only arguments without a *args: def f(a, *, c)
         if (kind == ArgumentKind::KwOnly && prev != ArgumentKind::VarArg &&
             prev != ArgumentKind::KwOnly) {
-            out << "*, ";
+            items.push_back(Element{nullptr, ArgumentKind::None, nullptr, "*"});
         }
 
-        if (kind == ArgumentKind::VarArg) {
-            out << "*";
-        } else if (kind == ArgumentKind::KwArg) {
-            out << "**";
-        }
-
-        out << arg.arg;
-        if (arg.annotation.has_value()) {
-            out << ": "; 
-            exec(arg.annotation.value(), depth, out, level);
-        }
-
-        if (value) {
-            if (arg.annotation.has_value()) {
-                out << " = ";
-            } else {
-                out << "=";
-            }
-            exec(value, depth, out, level);
-        }
-
-        i += 1;
+        items.push_back(Element{&iter.arg, kind, iter.value, nullptr});
         prev = kind;
     });
 
     // only positional only arguments: def f(a, /)
     if (prev == ArgumentKind::PosOnly) {
-        out << ", /";
+        items.push_back(Element{nullptr, ArgumentKind::None, nullptr, "/"});
     }
+
+    elements(out, depth, int(items.size()), self.comments, true, [&](int i) {
+        Element const& item = items[i];
+        if (item.marker != nullptr) {
+            out << item.marker;
+            return;
+        }
+        Arg const& arg = *item.arg;
+
+        if (item.kind == ArgumentKind::VarArg) {
+            out << "*";
+        } else if (item.kind == ArgumentKind::KwArg) {
+            out << "**";
+        }
+
+        out << arg.arg;
+        if (arg.annotation.has_value()) {
+            out << ": ";
+            exec(arg.annotation.value(), depth, out, level);
+        }
+
+        if (item.value) {
+            if (arg.annotation.has_value()) {
+                out << " = ";
+            } else {
+                out << "=";
+            }
+            exec(item.value, depth, out, level);
+        }
+    });
 }
 
 // Python precedence, higher binds tighter (see lexer.cpp)

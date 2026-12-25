@@ -15,8 +15,12 @@ Lexer / Parser
       RecursionError in a -O0 build), the other visitors (equality, context, circle, the clang / llvm codegen)
 * [ ] `lython vm` (tree evaluator) crashes on any call of a builtin: `print(1)` is a SIGSEGV in
       VMExec::call (cast<VMNativeFunction> of a bad pointer, vm.cpp:783)
-* [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
-      them (`f(a,  # why\n  b)` is printed `f(a, b)`)
+* [ ] Comments inside brackets: the elements of a call, a list / tuple / set / dict display, a
+      `from m import (...)`, the bases of a class and the parameters of a def keep them
+      (Comment::element, printed one element per line). Elsewhere (a subscript, a comprehension,
+      a parenthesized expression, a `for` / `with` target) they become comment lines before
+      their statement, or at the start of the body of a compound statement (its header); in
+      an f-string replacement field they are comment lines too
 * [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)
 * [ ] Speed of a -O0 debug build (the tests run one): the parser still copies every token
       into the line kept for the error messages (TokenBuffer, the slots are reused), every

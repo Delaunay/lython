@@ -1283,24 +1283,84 @@ TEST_CASE("Parser_ImportFrom") {
     REQUIRE(!parser.has_errors());
 }
 
-// Comments inside brackets are allowed (python), they are not kept
+// Comments inside brackets are kept (Comment::element): the elements of a call, a display, an
+// import, the bases of a class and the parameters of a def are printed one per line, each
+// comment after its element. The other comments inside brackets are comment lines before
+// their statement. The printed code parses back to the same tree and prints the same
+static void check_bracket_comments(String const& code, String const& expected, bool same_tree) {
+    INFO(code);
+    auto parse = [](String const& text, Module& mod) {
+        StringBuffer reader(text);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        parser.parse_to_module(&mod);
+        return !parser.has_errors();
+    };
+
+    Module mod;
+    REQUIRE(parse(code, mod));
+    String printed = str(&mod);
+    CHECK(strip(printed) == expected);
+
+    Module mod2;
+    REQUIRE(parse(printed, mod2));
+    CHECK(str(&mod2) == printed);
+    // the comment lines made of the comments of an expression are statements of their own
+    if (same_tree) {
+        CHECK(equal(&mod, &mod2));
+    }
+}
+
 TEST_CASE("Parser_Comment_In_Brackets") {
     auto check = [](String const& code, String const& expected) {
-        INFO(code);
-        REQUIRE(strip(parse_it(code)) == expected);
+        check_bracket_comments(code, expected, true);
     };
-    check("print(1 # c\n)", "print(1)");
-    check("[1, # a\n 2]", "[1, 2]");
-    check("x = {  # a\n    # b\n    1: 2,  # c\n    3: 4,\n}", "x = {1: 2, 3: 4}");
-    check("x = {1,  # a\n     2}", "x = {1, 2}");
-    check("x = (  # a\n    1,\n)", "x = 1,");
-    check("f(a,  # a\n  b=1,  # b\n  *c,  # c\n  **d)", "f(a, *c, b=1, **d)");
-    check("x[  # a\n    1:  # b\n    2]", "x[1:2]");
-    check("from m import (  # a\n    b,  # b\n    # c\n    d,\n)", "from m import b, d");
-    check("[i  # a\n for i in y  # b\n if i]", "[i for i in y if i]");
+    check("print(1 # c\n)", "print(\n    1,  # c\n)");
+    check("f(a,  # why\n  b)", "f(\n    a,  # why\n    b,\n)");
+    check("[1, # a\n 2]", "[\n    1,  # a\n    2,\n]");
+    check("x = {  # a\n    # b\n    1: 2,  # c\n    3: 4,\n}",
+          "x = {  # a\n    # b\n    1: 2,  # c\n    3: 4,\n}");
+    check("x = {1,  # a\n     2}", "x = {\n    1,  # a\n    2,\n}");
+    check("x = {**a,  # a\n     'b': 2}", "x = {\n    **a,  # a\n    'b': 2,\n}");
+    check("x = (  # a\n    1,\n)", "x = (  # a\n    1,\n)");
+    check("x = (1,  # a\n     2)", "x = (\n    1,  # a\n    2,\n)");
+    check("x = [  # a\n]", "x = [  # a\n]");
+    check("x = {  # a\n}", "x = {  # a\n}");
+    check("x = (  # a\n)", "x = (  # a\n)");
+    // the order of the arguments is printed: positional, then keywords
+    check("f(a,  # a\n  b=1,  # b\n  *c,  # c\n  **d)",
+          "f(\n    a,  # a\n    *c,  # c\n    b=1,  # b\n    **d,\n)");
+    check("f(a, b,  # b\n  c)", "f(\n    a,\n    b,  # b\n    c,\n)");
+    check("f(\n    # first\n    a,\n)", "f(\n    # first\n    a,\n)");
+    check("from m import (  # a\n    b,  # b\n    # c\n    d,\n)",
+          "from m import (  # a\n    b,  # b\n    # c\n    d,\n)");
     check("def f(a,  # a\n      b=2,  # b\n      ):  # c\n    pass",
-          "def f(a, b=2):  # c\n    pass");
-    check("class C(  # a\n    B,\n):\n    pass", "class C(B):\n    pass");
+          "def f(\n    a,  # a\n    b=2,  # b\n):  # c\n    pass");
+    check("def f(a, /,  # p\n      b, *,  # k\n      c):\n    pass",
+          "def f(\n    a,\n    /,  # p\n    b,\n    *,  # k\n    c,\n):\n    pass");
+    check("class C(  # a\n    B,\n):\n    pass", "class C(  # a\n    B,\n):\n    pass");
+    check("class C(B,  # b\n        metaclass=M):\n    pass",
+          "class C(\n    B,  # b\n    metaclass=M,\n):\n    pass");
+    // nested brackets: the comment belongs to the innermost list, indented with it
+    check("if a:\n    x = f(g(1,  # one\n          2), 3)",
+          "if a:\n    x = f(g(\n        1,  # one\n        2,\n    ), 3)");
+    check("x = [[1,  # a\n      2],  # b\n     3]",
+          "x = [\n    [\n        1,  # a\n        2,\n    ],  # b\n    3,\n]");
+    // a tuple with comments keeps its parentheses
+    check("for x in (1,  # a\n          2):\n    pass",
+          "for x in (\n    1,  # a\n    2,\n):\n    pass");
+
+    auto line = [](String const& code, String const& expected) {
+        check_bracket_comments(code, expected, false);
+    };
+    // inside an expression, a subscript, a comprehension: comment lines before the statement
+    line("x = (a +  # a\n     b)\ny = 1", "# a\nx = a + b\ny = 1");
+    line("x[  # a\n    1:  # b\n    2]", "# a\n# b\nx[1:2]");
+    line("[i  # a\n for i in y  # b\n if i]", "# a\n# b\n[i for i in y if i]");
+    line("def f():\n    return (a  # a\n    )", "def f():\n    # a\n    return a");
+    // the comments of the header of a compound statement start its body
+    line("if (a and  # a\n        b):\n    pass", "if a and b:\n    # a\n    pass");
+    line("if (a  # a\n): pass", "# a\nif a:\n    pass");
 }
 
 // The printer keeps the parentheses the grammar needs around yield, await, :=, lambda,

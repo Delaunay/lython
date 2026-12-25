@@ -303,6 +303,9 @@ struct Arguments {
     Optional<Arg>    kwarg;  // **kwargs    -> This could be resolved at the call site
     Array<ExprNode*> defaults;
 
+    // the comments inside the parentheses of a def, the markers `/` and `*` are elements
+    Array<struct Comment*> comments;
+
     // we should probably have some structure to record the resolved variadic arguments
     // could be a superset here
     // or maybe generate some code for a subset at the call site
@@ -452,6 +455,11 @@ struct Comment: public ExprNode {
     Comment(): ExprNode(NodeKind::Comment) {}
 
     String comment;
+
+    // a comment inside brackets (`f(a,  # why\n  b)`): the index of the element it follows,
+    // in the order the elements are printed (-1: right after the opening bracket)
+    int32 element = -1;
+    bool  own_line = false;  // printed on a line of its own, not after its element
 };
 
 // Inline XML/HTML element (lython extension, JSX like)
@@ -641,15 +649,21 @@ struct IfExp: public ExprNode {
     IfExp(): ExprNode(NodeKind::IfExp) {}
 };
 
+// the comments inside the brackets of a call, a display, an import, a class or a function
+// definition (Comment::element): the container is printed one element per line
+using BracketComments = Array<Comment*>;
+
 struct DictExpr: public ExprNode {
     Array<ExprNode*> keys;
     Array<ExprNode*> values;
+    BracketComments  comments;
 
     DictExpr(): ExprNode(NodeKind::DictExpr) {}
 };
 
 struct SetExpr: public ExprNode {
     Array<ExprNode*> elts;
+    BracketComments  comments;
     // the iterable of a for / comprehension: python folds a constant one into a frozenset
     // (the other constant displays are merged into a new set, see rvm NEWSET)
     bool iterated = false;
@@ -713,6 +727,7 @@ struct Call: public ExprNode {
     Array<ExprNode*> args;
     Array<Keyword>   keywords;
     Array<ExprNode*> varargs;
+    BracketComments  comments;  // printed order: args, varargs, keywords
 
     int jump_id = -1;
 
@@ -792,6 +807,7 @@ struct Name: public ExprNode {
 struct ListExpr: public ExprNode {
     Array<ExprNode*> elts;
     ExprContext      ctx;
+    BracketComments  comments;
 
     ListExpr(): ExprNode(NodeKind::ListExpr) {}
 };
@@ -799,6 +815,7 @@ struct ListExpr: public ExprNode {
 struct TupleExpr: public ExprNode {
     Array<ExprNode*> elts;
     ExprContext      ctx;
+    BracketComments  comments;
 
     struct TupleType* type = nullptr;
 
@@ -933,6 +950,7 @@ struct ClassDef: public StmtNode {
     Array<TypeParam>    type_params;  // class C[T]
     Array<ExprNode*>    bases;
     Array<Keyword>      keywords;
+    Array<Comment*>     comments;  // inside the parentheses of the bases and keywords
     Array<StmtNode*>    body;
     Array<Decorator>    decorator_list = {};
     Optional<Docstring> docstring;
@@ -1230,6 +1248,7 @@ struct Import: public StmtNode {
 struct ImportFrom: public StmtNode {
     Optional<Identifier> module;
     Array<Alias>         names;
+    Array<Comment*>      comments;  // inside the parentheses of the names
     Optional<int>        level;
 
     ImportFrom(): StmtNode(NodeKind::ImportFrom) {}

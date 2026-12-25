@@ -117,7 +117,7 @@ class Parser {
 
     Token  parse_body(Node* parent, Array<StmtNode*>& out, int depth);
     Token  parse_except_handler(Try* parent, Array<ExceptHandler>& out, int depth);
-    void   parse_alias(Node* parent, Array<Alias>& out, int depth);
+    void   parse_alias(Node* parent, Array<Alias>& out, int depth, Array<int>* lines = nullptr);
     Token  parse_match_case(Node* parent, Array<MatchCase>& out, int depth);
     String parse_module_path(Node* parent, int& level, int depth);
 
@@ -208,8 +208,12 @@ class Parser {
 
     void      parse_comprehension(Node* parent, Array<Comprehension>& out, char kind, int depth);
     Arguments parse_arguments(Node* parent, char kind, int depth);
-    Token
-         parse_call_args(Node* parent, Array<ExprNode*>& args, Array<Keyword>& keywords, int depth);
+    // `comments`: the comments inside the parentheses (Call::comments, ClassDef::comments)
+    Token parse_call_args(Node*             parent,
+                          Array<ExprNode*>& args,
+                          Array<Keyword>&   keywords,
+                          int               depth,
+                          Array<Comment*>*  comments = nullptr);
     void parse_withitem(Node* parent, Array<WithItem>& out, int depth);
     ExprNode* parse_star_targets(Node* parent, int depth);
 
@@ -267,6 +271,25 @@ class Parser {
     OpConfig const& get_operator_config(Token const& tok) const;
 
     bool is_binary_operator_family(OpConfig const& conf);
+
+    // the first line of an element of a bracketed list (its parentheses included)
+    int start_line(CommonAttributes const* node) const;
+
+    // the comments read inside the brackets opened on `open_line`, before the current token
+    // (the closing bracket) are attached to their container: a comment follows the element
+    // starting last on or before its line (`starts`: the first line of each element, in the
+    // printed order), -1 when it is before the first one
+    void take_bracket_comments(Node*             owner,
+                               int               open_line,
+                               Array<int> const& starts,
+                               Array<Comment*>&  out);
+
+    // the comments inside brackets no container took (`(a +  # c\n b)`) become comment
+    // lines: the ones read before the current statement (the header of a compound statement)
+    // are pending, they start its body (all of them at the end of the file)
+    void flush_bracket_comments(Node* parent, int col, bool all);
+    // the ones of the statement just parsed: comment lines before it
+    void statement_bracket_comments(Node* parent, int col, Array<StmtNode*>& out);
 
     void add_inline_comment(StmtNode* stmt, int depth) {
         //

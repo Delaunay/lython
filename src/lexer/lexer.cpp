@@ -828,6 +828,8 @@ Token const& Lexer::next_token() {
     if (c == tok_comment) {
         String comment;
         comment.reserve(128);
+        int32 comment_line = line();
+        int32 comment_col  = col();
 
         // eat the comment token
         c = nextc();
@@ -846,9 +848,11 @@ Token const& Lexer::next_token() {
             return _token;
         }
 
-        // inside ( [ { the comment is dropped like the newline after it, the parser only
-        // keeps the comments between statements: `f(1,  # c\n 2)`
+        // inside ( [ { the comment is not a token, it is dropped like the newline after it
+        // (`f(1,  # c\n 2)`): the parser takes it from `bracket_comments`
         if (_nesting > 0) {
+            // `_token` is the token before the comment
+            add_bracket_comment(comment_line, comment_col, comment, _token.line() < comment_line);
             return next_token();
         }
 

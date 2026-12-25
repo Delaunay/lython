@@ -499,8 +499,22 @@ TEST_CASE("Lexer_Unlex_Comments") {
     check("# c\nx = 1\n");
 }
 
-// Inside brackets a comment is dropped like the newline after it (python)
+// Inside brackets a comment is dropped like the newline after it (python), the lexer keeps it
+// aside for the parser (bracket_comments)
 TEST_CASE("Lexer_Comment_In_Brackets") {
+    {
+        StringBuffer reader(String("f(a,  # why\n  # own\n  b)  # stmt\n"));
+        Lexer        lex(reader);
+        lex.extract_token();
+        REQUIRE(lex.bracket_comments.size() == 2);
+        CHECK(lex.bracket_comments[0].text == " why");
+        CHECK(lex.bracket_comments[0].line == 1);
+        CHECK(!lex.bracket_comments[0].own_line);
+        CHECK(lex.bracket_comments[1].text == " own");
+        CHECK(lex.bracket_comments[1].line == 2);
+        CHECK(lex.bracket_comments[1].own_line);
+    }
+
     auto types = [](String code) {
         Array<int> out;
         for (Token const& tok: tokens_of(code)) {

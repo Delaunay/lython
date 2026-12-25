@@ -213,6 +213,15 @@ SET_TESTS_PROPERTIES(lython_fmt PROPERTIES
   PASS_REGULAR_EXPRESSION "x = 1\nprint\\(x\\)"
   FAIL_REGULAR_EXPRESSION "y = 2")
 
+# fmt keeps the comments inside brackets: the call is printed one argument per line
+ADD_TEST(
+  NAME lython_fmt_comments
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython fmt ${CMAKE_SOURCE_DIR}/tests/cli/fmt_comments.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_comments PROPERTIES
+  PASS_REGULAR_EXPRESSION "f\\(\n    a,  # why\n    b,\n\\)")
+
 # fmt --fuzz reformats stdin
 ADD_TEST(
   NAME lython_fmt_fuzz

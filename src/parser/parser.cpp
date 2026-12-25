@@ -35,8 +35,10 @@ struct ParserDepthGuard {
 
 // Reduce the number of dynamic alloc
 // but debug info is not kept for the nodes
+// `open_line`: the line of the opening bracket (-1: `a, b` without brackets)
 template <typename Literal>
-ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind, int depth);
+ExprNode* parse_literal(
+    Parser* parser, Node* parent, ExprNode* child, char kind, int depth, int open_line = -1);
 
 template <typename Comp>
 ExprNode* parse_comprehension(Parser* parser, Node* parent, ExprNode* child, char kind, int depth);
@@ -91,6 +93,113 @@ void Parser::end_from(CommonAttributes* target, CommonAttributes const* node) {
 void Parser::set_parenthesized(CommonAttributes const* node, Token const& open) {
     // called after the closing parenthesis was consumed: ((a)) keeps the outer ones
     _parens[node] = Extent{open.line(), open.begin_col(), _last_token.line(), _last_token.end_col()};
+}
+
+int Parser::start_line(CommonAttributes const* node) const {
+    if (node == nullptr) {
+        return -1;
+    }
+    auto it = _parens.find(node);
+    if (it != _parens.end()) {
+        return it->second.lineno;
+    }
+    return node->lineno;
+}
+
+static Comment* new_bracket_comment(Node* owner, AbstractLexer::BracketComment const& cmt) {
+    Comment* com        = owner->new_object<Comment>();
+    com->comment        = cmt.text;
+    com->lineno         = cmt.line;
+    com->col_offset     = cmt.col;
+    com->end_lineno     = cmt.line;
+    com->end_col_offset = cmt.col + 1 + int(cmt.text.size());
+    com->own_line       = cmt.own_line;
+    return com;
+}
+
+void Parser::take_bracket_comments(Node*             owner,
+                                   int               open_line,
+                                   Array<int> const& starts,
+                                   Array<Comment*>&  out) {
+    auto& pending = _lex.bracket_comments;
+    // the replacement fields of an f-string are printed on one line: their comments become
+    // comment lines
+    if (pending.empty() || open_line < 0 || !fstring_fields.empty()) {
+        return;
+    }
+
+    // a comment ends its line: the ones before the current token are on an earlier line, the
+    // ones on the line of the opening bracket are after it
+    int  end_line = token().line();
+    auto keep     = pending.begin();
+    for (auto it = pending.begin(); it != pending.end(); ++it) {
+        if (it->line < open_line || it->line >= end_line) {
+            if (keep != it) {
+                *keep = std::move(*it);
+            }
+            ++keep;
+            continue;
+        }
+
+        // the element starting last before the comment (the printed order can differ from
+        // the source: `f(a=1, *b)` prints `*b` first)
+        int element = -1;
+        int best    = -1;
+        for (int i = 0; i < int(starts.size()); i++) {
+            if (starts[i] >= 0 && starts[i] <= it->line && starts[i] >= best) {
+                best    = starts[i];
+                element = i;
+            }
+        }
+
+        Comment* com = new_bracket_comment(owner, *it);
+        com->element = element;
+        out.push_back(com);
+    }
+    pending.erase(keep, pending.end());
+}
+
+void Parser::statement_bracket_comments(Node* parent, int col, Array<StmtNode*>& out) {
+    auto& pending = _lex.bracket_comments;
+    int   line    = token().line();
+
+    while (!pending.empty() && pending.front().line < line) {
+        Expr* stmt           = parent->new_object<Expr>();
+        Comment* com         = new_bracket_comment(stmt, pending.front());
+        stmt->value          = com;
+        stmt->lineno         = com->lineno;
+        stmt->col_offset     = col;
+        stmt->end_lineno     = com->end_lineno;
+        stmt->end_col_offset = com->end_col_offset;
+        com->col_offset      = col;
+        pending.erase(pending.begin());
+        out.push_back(stmt);
+    }
+}
+
+void Parser::flush_bracket_comments(Node* parent, int col, bool all) {
+    auto& pending = _lex.bracket_comments;
+    int   line    = token().line();
+
+    while (!pending.empty() && (all || pending.front().line < line)) {
+        Expr* stmt          = parent->new_object<Expr>();
+        Comment* com        = new_bracket_comment(stmt, pending.front());
+        stmt->value         = com;
+        stmt->lineno        = com->lineno;
+        stmt->col_offset    = col;
+        stmt->end_lineno    = com->end_lineno;
+        stmt->end_col_offset = com->end_col_offset;
+        com->col_offset     = col;
+        pending.erase(pending.begin());
+
+        // in the order of the source, with the comment lines read before the statement
+        auto pos = std::upper_bound(
+            _pending_comments.begin(),
+            _pending_comments.end(),
+            stmt,
+            [](StmtNode const* a, StmtNode const* b) { return a->lineno < b->lineno; });
+        _pending_comments.insert(pos, stmt);
+    }
 }
 
 #define PARSER_THROW(T, err) throw T(err.message)
@@ -491,7 +600,12 @@ Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
             break;
         }
 
+        flush_bracket_comments(parent, std::max(indent, 0), false);
+
         if (StmtNode* stmt = parse_one(parent, depth)) {
+            // `x = (a +  # c\n b)`: the comments no bracket took are written before
+            statement_bracket_comments(parent, std::max(indent, 0), out);
+
             // `a; b` is a list of statements in the block (like python's AST),
             // so `def f():\n    "doc"; return 1` has a docstring
             if (Inline* inlinestmt = cast<Inline>(stmt)) {
@@ -521,6 +635,7 @@ Token Parser::parse_body(Node* parent, Array<StmtNode*>& out, int depth) {
     }
 
     auto last = token();
+    flush_bracket_comments(parent, std::max(indent, 0), last.type() == tok_eof);
 
     // the comments read before the end of a block are pending (they attach to the next
     // statement, in the enclosing block); the ones indented like the block stay in it:
@@ -737,7 +852,7 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
     // Parse bases
     if (token().type() == tok_parens) {
         next_token();
-        parse_call_args(stmt, stmt->bases, stmt->keywords, depth + 1);
+        parse_call_args(stmt, stmt->bases, stmt->keywords, depth + 1, &stmt->comments);
     }
 
     expect_token(':', true, stmt, LOC);
@@ -1926,11 +2041,14 @@ String Parser::parse_module_path(Node* parent, int& level, int depth) {
     return join(".", path);
 }
 
-void Parser::parse_alias(Node* parent, Array<Alias>& out, int depth) {
+void Parser::parse_alias(Node* parent, Array<Alias>& out, int depth, Array<int>* lines) {
     TRACE_START();
 
     while (!is_tok_simple_statement_ender()) {
         Alias alias;
+        if (lines != nullptr) {
+            lines->push_back(token().line());
+        }
 
         int level  = 0;
         alias.name = parse_module_path(parent, level, depth);
@@ -2013,7 +2131,10 @@ StmtNode* Parser::parse_import_from(Node* parent, int depth) {
     } else if (token().type() == tok_parens) {
         // from module import (a, b,)
         next_token();
-        parse_alias(stmt, stmt->names, depth + 1);
+        int        open_line = _last_token.line();
+        Array<int> starts;
+        parse_alias(stmt, stmt->names, depth + 1, &starts);
+        take_bracket_comments(stmt, open_line, starts, stmt->comments);
         expect_token(')', true, stmt, LOC);
     } else {
         parse_alias(stmt, stmt->names, depth + 1);
@@ -2657,6 +2778,10 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
 
     bool keywords = false;
 
+    // def f(...): the first line of each element (the markers `/` and `*` included)
+    int        open_line = kind == ')' ? _last_token.line() : -1;
+    Array<int> starts;
+
     while (token().type() != kind) {
         ExprNode* value = nullptr;
 
@@ -2673,6 +2798,8 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
         if (token().type() == kind) {
             break;
         }
+
+        starts.push_back(token().line());
 
         if (token().type() == tok_operator && token().identifier() == "/") {
             args.posonlyargs = args.args;
@@ -2730,7 +2857,7 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
         }
     }
 
-    //
+    take_bracket_comments(parent, open_line, starts, args.comments);
     expect_token(kind, true, parent, LOC);
     return args;
 }
@@ -2821,7 +2948,8 @@ ExprNode* parse_dictcomprehension(
 }
 
 template <typename Literal>
-ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind, int depth) {
+ExprNode*
+parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind, int depth, int open_line) {
     // TRACE_START2(parser->token());
 
     // This is a tuple
@@ -2859,6 +2987,12 @@ ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind
     }
 
     if (kind) {
+        Array<int> starts;
+        starts.reserve(expr->elts.size());
+        for (ExprNode const* elt: expr->elts) {
+            starts.push_back(parser->start_line(elt));
+        }
+        parser->take_bracket_comments(expr, open_line, starts, expr->comments);
         parser->expect_token(kind, true, expr, LOC);
     }
 
@@ -2867,8 +3001,13 @@ ExprNode* parse_literal(Parser* parser, Node* parent, ExprNode* child, char kind
     return expr;
 }
 
-ExprNode* parse_dictliteral(
-    Parser* parser, Node* parent, ExprNode* key, ExprNode* value, char kind, int depth) {
+ExprNode* parse_dictliteral(Parser*   parser,
+                            Node*     parent,
+                            ExprNode* key,
+                            ExprNode* value,
+                            char      kind,
+                            int       depth,
+                            int       open_line) {
     // This is a tuple
     auto expr = parent->new_object<DictExpr>();
     expr->keys.push_back(key);
@@ -2895,6 +3034,15 @@ ExprNode* parse_dictliteral(
         }
     }
 
+    // {**a}: the element starts at its value
+    Array<int> starts;
+    starts.reserve(expr->keys.size());
+    for (int i = 0; i < int(expr->keys.size()); i++) {
+        ExprNode const* first = expr->keys[i] != nullptr ? expr->keys[i] : expr->values[i];
+        starts.push_back(parser->start_line(first));
+    }
+    parser->take_bracket_comments(expr, open_line, starts, expr->comments);
+
     parser->expect_token(kind, true, expr, LOC);
     parser->end_code_loc(expr);
     return expr;
@@ -2911,10 +3059,16 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
     // Empty literal: () [] {}
     if (parser->token().type() == kind) {
         ExprNode* empty = nullptr;
+        // `[  # c\n]`
+        Array<int> none;
         if (tok == '{') {
-            empty = parent->new_object<DictExpr>();  // {} is a dict
+            DictExpr* dict = parent->new_object<DictExpr>();  // {} is a dict
+            parser->take_bracket_comments(dict, start_tok.line(), none, dict->comments);
+            empty = dict;
         } else {
-            empty = parent->new_object<Literal>();
+            Literal* literal = parent->new_object<Literal>();
+            parser->take_bracket_comments(literal, start_tok.line(), none, literal->comments);
+            empty = literal;
         }
         parser->start_code_loc(empty, start_tok);
         parser->end_code_loc(empty, parser->token());
@@ -2930,7 +3084,8 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
         if (parser->token().type() == ',') {
             parser->next_token();
         }
-        ExprNode* dict = parse_dictliteral(parser, parent, nullptr, unpacked, kind, depth);
+        ExprNode* dict =
+            parse_dictliteral(parser, parent, nullptr, unpacked, kind, depth, start_tok.line());
         parser->start_code_loc(dict, start_tok);
         return dict;
     }
@@ -2967,9 +3122,9 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
         }
 
         if (dictionary) {
-            expr = parse_dictliteral(parser, parent, child, value, kind, depth);
+            expr = parse_dictliteral(parser, parent, child, value, kind, depth, start_tok.line());
         } else {
-            expr = parse_literal<Literal>(parser, parent, child, kind, depth);
+            expr = parse_literal<Literal>(parser, parent, child, kind, depth, start_tok.line());
         }
     } else {
         // This is not a literal nor a list-comprehension
@@ -3149,8 +3304,10 @@ ExprNode* Parser::parse_prefix_unary(Node* parent, int depth) {
 Token Parser::parse_call_args(Node*             expr,
                               Array<ExprNode*>& args,
                               Array<Keyword>&   keywords,
-                              int               depth) {
+                              int               depth,
+                              Array<Comment*>*  comments) {
     TRACE_START();
+    int open_line = _last_token.line();  // the `(` was eaten
 
     bool keyword = false;
     while (token().type() != ')') {
@@ -3167,8 +3324,9 @@ Token Parser::parse_call_args(Node*             expr,
 
         // f(**kwargs)
         if (is_starstar(token())) {
+            auto kwarg = Keyword();
+            start_code_loc(&kwarg, token());
             next_token();
-            auto kwarg  = Keyword();
             kwarg.value = parse_expression(expr, depth + 1);
             keywords.push_back(kwarg);
             keyword = true;
@@ -3196,6 +3354,7 @@ Token Parser::parse_call_args(Node*             expr,
             args.push_back(arg);
         } else {
             auto kwarg = Keyword();
+            start_code_loc(&kwarg, token());
             kwarg.arg  = get_identifier();  // <= NB: this checks for tok_identifier
                                             // if not returns a dummy identifier
             expect_token(tok_identifier, true, expr, LOC);
@@ -3210,6 +3369,19 @@ Token Parser::parse_call_args(Node*             expr,
         } else {
             break;
         }
+    }
+
+    if (comments != nullptr) {
+        // the printed order: the positional arguments then the keywords
+        Array<int> starts;
+        starts.reserve(args.size() + keywords.size());
+        for (ExprNode const* arg: args) {
+            starts.push_back(start_line(arg));
+        }
+        for (Keyword const& kw: keywords) {
+            starts.push_back(kw.lineno);
+        }
+        take_bracket_comments(expr, open_line, starts, *comments);
     }
 
     auto last = token();
@@ -3229,7 +3401,7 @@ ExprNode* Parser::parse_call(Node* parent, ExprNode* primary, int depth) {
 
     // [x for x in f(a if b else c)]: the context of the brackets does not reach the arguments
     PopGuard _(parsing_context, ParsingContext::None);
-    parse_call_args(expr, expr->args, expr->keywords, depth + 1);
+    parse_call_args(expr, expr->args, expr->keywords, depth + 1, &expr->comments);
     end_code_loc(expr);
 
     // f(x for x in y): the generator spans the parentheses of the call (like python)

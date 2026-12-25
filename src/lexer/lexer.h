@@ -100,6 +100,26 @@ class AbstractLexer {
     virtual void begin_lookahead() = 0;
     virtual void end_lookahead()   = 0;
 
+    // the comments inside ( [ { are not tokens (they are dropped like the newlines of the
+    // implicit line joining): they are kept here in the order of the source, the parser
+    // attaches them to the elements of the brackets (Parser::take_bracket_comments)
+    struct BracketComment {
+        int32  line = 0;
+        int32  col  = 0;  // column of the `#`
+        String text;      // without the `#`
+        bool   own_line = false;  // no token before it on its line
+    };
+    Array<BracketComment> bracket_comments;
+    int32                 bracket_comments_line = 0;  // line of the last one (lookahead reads again)
+
+    void add_bracket_comment(int32 line, int32 col, String const& text, bool own_line) {
+        if (line <= bracket_comments_line) {
+            return;
+        }
+        bracket_comments_line = line;
+        bracket_comments.push_back(BracketComment{line, col, text, own_line});
+    }
+
     // print tokens with their info
     ::std::ostream& debug_print(::std::ostream& out);
 
