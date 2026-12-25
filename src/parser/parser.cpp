@@ -122,6 +122,13 @@ void Parser::show_diagnostics(std::ostream& out) {
 }
 
 void Parser::expect_token(int expected, bool eat, Node* wip_expression, CodeLocation const& loc) {
+    // the common case allocates nothing
+    if (token().type() == expected) {
+        if (eat) {
+            next_token();
+        }
+        return;
+    }
     return expect_tokens(Array<int>{expected}, eat, wip_expression, loc);
 }
 

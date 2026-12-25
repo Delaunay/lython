@@ -145,7 +145,7 @@ Name* SemanticAnalyser::make_ref(Node* parent, String const& name, ExprNode* typ
 bool SemanticAnalyser::typecheck(
     ExprNode* lhs, TypeExpr* lhs_t, ExprNode* rhs, TypeExpr* rhs_t, CodeLocation const& loc) {
 
-    if (lhs_t != nullptr && rhs_t != nullptr) {
+    if (lhs_t != nullptr && rhs_t != nullptr && semalog.is_enabled(LogLevel::Debug)) {
         semalog.debug(loc,
                       "lhs_t: `{}` kind `{}` rhs_t: `{}` kind:{}",
                       str(lhs_t),

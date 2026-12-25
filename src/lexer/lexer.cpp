@@ -560,7 +560,6 @@ Token const& Lexer::next_token() {
             }
 
             if (prev->leaf()) {
-                op          = strip(op);
                 auto result = default_precedence().find(op);
                 if (result != default_precedence().end()) {
                     OpConfig const& conf = result->second;

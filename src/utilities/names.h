@@ -57,45 +57,38 @@ class StringDatabase {
 
     struct StringEntry {
         String data;
-        int    count  = 1;
-        int    copy   = 0;
-        int    in_use = 0;
+        int    count = 1;  // lookups (StringDatabase::string), for the report
     };
 
     private:
     StringRef lookup_or_insert_string(String const& name);
     StringRef insert_string(String const& name);
 
-    std::size_t inc(std::size_t i);
+    // the references are not counted: copying or destroying a StringRef costs nothing,
+    // inc only checks the id
+    std::size_t inc(std::size_t i) const;
 
-    std::size_t dec(std::size_t n);
-
-    std::size_t count() const { return size; }
+    std::size_t count() const { return size.load(std::memory_order_acquire); }
 
     Array<StringEntry>& newblock();
     Array<StringEntry>& current_block();
 
-    StringEntry& get(std::size_t i) {
-        size_t block = i / block_size;
-        size_t entry = i % block_size;
-
-        if (block < reverse.size()){
-            return (*reverse[block])[entry];
-        }
-        return (*reverse[0])[0];
-    }
-
+    // the entries never move (blocks of block_size reserved entries, the table of the blocks
+    // has a fixed capacity): the ids below `size` are read without the lock
     StringEntry const& get(std::size_t i) const {
         size_t block = i / block_size;
         size_t entry = i % block_size;
-        return (*reverse[block])[entry];
+        return (*blocks[block].load(std::memory_order_acquire))[entry];
     }
 
-// Array<StringEntry>            strings; // String storage
+    StringEntry& get(std::size_t i) {
+        return const_cast<StringEntry&>(static_cast<StringDatabase const*>(this)->get(i));
+    }
+
+    // insertions (lookup_or_insert_string) are serialized
 #if !BUILD_WEBASSEMBLY
     mutable std::recursive_mutex mu;
 #endif
-    mutable double wait_time;
 
     friend class StringRef;
     friend bool _metadata_init_names();
@@ -104,12 +97,15 @@ class StringDatabase {
     Dict<StringView, std::size_t> defined;
 
     // Allocates strings in block to avoid reallocation
-    int         block_size = 1024;
-    // read without the lock (inc, count): the ids below it are valid
+    static constexpr std::size_t block_size = 1024;
+    static constexpr std::size_t max_blocks = 1 << 16;  // 64M strings
+
+    // published (release) once the entry is constructed: the ids below it are valid
     std::atomic<std::size_t> size{0};
 
-    List<Array<StringEntry>>   memory_blocks;
-    Array<Array<StringEntry>*> reverse;
+    List<Array<StringEntry>>                             memory_blocks;
+    std::unique_ptr<std::atomic<Array<StringEntry>*>[]> blocks;
+    std::size_t                                          block_count = 0;
 
     friend bool _metadata_init_names();
 };
@@ -137,35 +133,24 @@ class StringRef {
         STRING_VIEW(debug_view = StringDatabase::instance()[ref]);
     }
 
-    StringRef(StringRef const& name): ref(StringDatabase::instance().inc(name.ref)) {
-        lyassert(ref < StringDatabase::instance().count(), "StringRef is valid");
-        STRING_VIEW(debug_view = StringDatabase::instance()[ref]);
-    }
-
-    StringRef(StringRef const&& name): ref(StringDatabase::instance().inc(name.ref)) {
-        lyassert(ref < StringDatabase::instance().count(), "StringRef is valid");
-        STRING_VIEW(debug_view = StringDatabase::instance()[ref]);
-    }
+    // a copy is the id (and the view of the debugger)
+    StringRef(StringRef const& name) = default;
 
     bool operator==(StringRef const& b) const { return ref == b.ref; }
 
     bool operator!=(StringRef const& b) const { return ref != b.ref; }
 
     StringRef& operator=(String const& name) {
-        StringDatabase::instance().dec(ref);
         ref = StringDatabase::instance().string(name).ref;
         STRING_VIEW(debug_view = StringDatabase::instance()[ref]);
         return *this;
     }
 
-    StringRef operator=(StringRef const& name) {
-        StringDatabase::instance().dec(ref);
-        ref = StringDatabase::instance().inc(name.ref);
-        STRING_VIEW(debug_view = StringDatabase::instance()[ref]);
+    StringRef& operator=(StringRef const& name) {
+        ref = name.ref;
+        STRING_VIEW(debug_view = name.debug_view);
         return *this;
     }
-
-    ~StringRef();
 
     void print(std::ostream& out) const;
 
@@ -181,6 +166,12 @@ class StringRef {
 };
 
 std::ostream& operator<<(std::ostream& out, StringRef ref);
+
+// the generic str() goes through a stringstream (a locale, an allocation): 1us per name
+inline String str(StringRef const& ref) {
+    StringView view = ref;
+    return String(view.data(), view.size());
+}
 
 String join(String const& sep, Array<StringRef> const& strs);
 

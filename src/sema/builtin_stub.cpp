@@ -30,7 +30,7 @@ static bool is_type_class(String const& name) {
 // the protocols of the stub (classes deriving from Protocol)
 static const char* const protocol_names[] = {"Iterable", "Iterator", "Sized", "Hashable"};
 
-static bool is_protocol(String const& name) {
+static bool is_protocol(StringView name) {
     for (const char* n: protocol_names) {
         if (name == n) {
             return true;
@@ -44,9 +44,9 @@ String protocol_name(TypeExpr* type) {
         type = sub->value;
     }
     if (Name* name = cast<Name>(type)) {
-        String id = str(name->id);
+        StringView id = name->id;
         if (is_protocol(id)) {
-            return id;
+            return String(id);
         }
     }
     return String();
@@ -141,7 +141,7 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
         if (lookup_param(params, name->id, bound)) {
             return bound;
         }
-        if (str(name->id) == "Any") {
+        if (StringView(name->id) == "Any") {
             return nullptr;
         }
         return type;
@@ -554,11 +554,11 @@ static void load(BuiltinStub& stub) {
 
     // the declarations of the methods (the classes do not move anymore)
     for (auto const& cls: stub.classes) {
-        for (auto const& method: cls.second.methods) {
-            for (StmtNode* stmt: cls.second.def->body) {
-                FunctionDef* def = cast<FunctionDef>(stmt);
-                if (def != nullptr && str(def->name) == method.first) {
-                    stub.method_defs[def] = &method.second;
+        for (StmtNode* stmt: cls.second.def->body) {
+            if (FunctionDef* def = cast<FunctionDef>(stmt)) {
+                auto method = cls.second.methods.find(str(def->name));
+                if (method != cls.second.methods.end()) {
+                    stub.method_defs[def] = &method->second;
                 }
             }
         }

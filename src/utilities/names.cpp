@@ -15,46 +15,25 @@ void StringRef::print(std::ostream& out) const {
 
 StringRef::operator StringView() const { return StringDatabase::instance()[ref]; }
 
-StringRef::~StringRef() { StringDatabase::instance().dec(ref); }
-
 std::ostream& StringDatabase::report(std::ostream& out) const {
-    std::size_t saved    = 0;
-    std::size_t saved_up = 0;
-    std::size_t size     = 9;
+    std::size_t size  = 0;
+    std::size_t saved = 0;
 
-    out << fmt::format(
-        "| {:30} | {:4} | {:4} | {:4} | {:4} | {:4} |\n", "str", "#", "use", "cpy", "low", "upp");
+    out << fmt::format("| {:30} | {:6} |\n", "str", "#");
 
     for (auto& strings: memory_blocks) {
         for (auto& entry: strings) {
             size += entry.data.size();
-            auto lower = entry.data.size() * (entry.count - 1);
-            auto upper = entry.data.size() * (entry.copy - 1);
-            saved += lower;
-            saved_up += upper;
+            saved += entry.data.size() * std::size_t(entry.count > 1 ? entry.count - 1 : 0);
 
-            if (entry.count == 1 && entry.in_use == 0) {
+            if (entry.count <= 1) {
                 continue;
             }
-
-            out << fmt::format("| {:30} | {:4} | {:4} | {:4} | {:4} | {:4} |\n",
-                               entry.data,
-                               entry.count,
-                               entry.in_use,
-                               entry.copy,
-                               lower,
-                               upper);
+            out << fmt::format("| {:30} | {:6} |\n", entry.data, entry.count);
         }
     }
 
-    out << fmt::format("Size {}: {} < Saved < {} bytes (x{:6.2f} - {:6.2f})\n",
-                       size,
-                       saved,
-                       saved_up,
-                       float(size + saved) / float(size),
-                       float(size + saved_up) / float(size));
-    out << fmt::format("Spent {} ms waiting on lock\n", wait_time);
-
+    out << fmt::format("Size {}: Saved {} bytes\n", size, saved);
     return out;
 }
 
@@ -64,63 +43,21 @@ StringDatabase& StringDatabase::instance() {
 }
 
 StringView StringDatabase::operator[](std::size_t i) const {
-// we need to lock here in case the array gets reallocated
-// during a parallel insert
-#if !BUILD_WEBASSEMBLY
-    StopWatch<>                           timer;
-    std::lock_guard<std::recursive_mutex> guard(mu);
-    wait_time += timer.stop();
-#endif
-
-    lyassert(i < size, "array out of bound");
-
-    if (i < size) {
+    // lock free: the entries never move and `size` is published after the entry is written
+    if (i < count()) {
         [[likely]] return get(i).data;
     }
-
+    lyassert(false, "array out of bound");
     [[unlikely]] return StringView();
 }
 
-std::size_t StringDatabase::dec(std::size_t n) {
-    if (n == 0) {
-        return n;
-    }
-
-#if !BUILD_WEBASSEMBLY
-    // we need to lock here in case the array gets reallocated during a parallel insert
-    StopWatch<>                           timer;
-    std::lock_guard<std::recursive_mutex> guard(mu);
-    wait_time += timer.stop();
-#endif
-
-    // Easiest way to keep track of every StringRef in the code
-    auto& entry = get(n);
-    entry.in_use -= 1;
-    entry.copy += 1;
-
-    return n;
-}
-
-std::size_t StringDatabase::inc(std::size_t i) {
-    if (i == 0) {
-        return i;
-    }
-
-    if (i >= size) {
-        kwdebug(outlog(), "Critical error {} < {}", i, size.load());
+std::size_t StringDatabase::inc(std::size_t i) const {
+    if (i >= count()) {
+        kwdebug(outlog(), "Critical error {} < {}", i, count());
         return 0;
     }
-
-#if !BUILD_WEBASSEMBLY
-    // we need to lock here in case the array gets reallocated during a parallel insert
-    StopWatch<>                           timer;
-    std::lock_guard<std::recursive_mutex> guard(mu);
-    wait_time += timer.stop();
-#endif
-
-    get(i).in_use += 1;
     return i;
-};
+}
 
 Array<StringDatabase::StringEntry>& StringDatabase::current_block() {
     Array<StringEntry>& last = *memory_blocks.rbegin();
@@ -146,11 +83,11 @@ StringRef StringDatabase::insert_string(String const& name) {
     auto&       strings = current_block();
     std::size_t n       = strings.size();
 
-    strings.push_back({name, 1, 0, 1});
+    strings.push_back({name, 1});
     StringView str = strings[n].data;
 
     defined[str] = {id};
-    size += 1;
+    size.store(id + 1, std::memory_order_release);
 
     COZ_PROGRESS_NAMED("StringDatabase::insert");
     COZ_END("T::StringDatabase::insert");
@@ -160,9 +97,7 @@ StringRef StringDatabase::insert_string(String const& name) {
 StringRef StringDatabase::lookup_or_insert_string(String const& name) {
 
 #if !BUILD_WEBASSEMBLY
-    StopWatch<>                           timer;
     std::lock_guard<std::recursive_mutex> guard(mu);
-    wait_time += timer.stop();
 #endif
 
     auto val = defined.find(name);
@@ -174,7 +109,6 @@ StringRef StringDatabase::lookup_or_insert_string(String const& name) {
     auto  ref   = val->second;
     auto& entry = get(ref);
     entry.count += 1;
-    entry.in_use += 1;
 
     return StringRef(ref);
 }
@@ -183,18 +117,25 @@ Array<StringDatabase::StringEntry>& StringDatabase::newblock() {
     memory_blocks.push_back(Array<StringEntry>());
     Array<StringEntry>& last = *memory_blocks.rbegin();
     last.reserve(block_size);
-    reverse.push_back(&last);
+    if (block_count >= max_blocks) {
+        throw NameTaken("StringDatabase: too many strings");
+    }
+    blocks[block_count].store(&last, std::memory_order_release);
+    block_count += 1;
     return last;
 }
 
-StringDatabase::StringDatabase() {
+StringDatabase::StringDatabase(): blocks(new std::atomic<Array<StringEntry>*>[max_blocks]) {
+    for (std::size_t i = 0; i < max_blocks; i++) {
+        blocks[i].store(nullptr, std::memory_order_relaxed);
+    }
 
     auto& block = newblock();
-    block.push_back({"", 0, 0});
+    block.push_back({"", 0});
     StringView str = block[0].data;
 
     defined[str] = {0};
-    size         = 1;
+    size.store(1, std::memory_order_release);
 }
 
 }  // namespace lython
