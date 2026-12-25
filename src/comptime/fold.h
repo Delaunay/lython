@@ -32,6 +32,9 @@ struct VM;
 namespace comptime {
 
 struct FoldOptions {
+    // resolve the names: the builtins, the Final constants, the pure user functions. Off for
+    // the code that runs with globals (and builtins) given when it runs: exec, eval, compile()
+    bool names = true;
     // fold the calls of the pure user functions with constant arguments
     bool user_functions = true;
     // fold the uses of the module level `X: Final = <constant>`

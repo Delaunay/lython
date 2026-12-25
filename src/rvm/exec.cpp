@@ -73,6 +73,7 @@ Proto* code_arg(VM& vm, TValue source, const char* fname, CompileMode mode) {
     options.filename        = "<string>";
     options.mode            = mode;
     options.namespace_scope = true;
+    options.fold_names      = false;  // the globals and the builtins are given when it runs
     return compile_or_raise(vm, text, options);
 }
 
@@ -223,6 +224,7 @@ TValue fn_compile(VM& vm, TValue, CallArgs const& args) {
     }
     std::string const& mode_name = mode_arg.as<String>()->data;
     CompileOptions     options;
+    options.fold_names = false;  // run by exec / eval with any globals
     if (mode_name == "exec") {
         options.mode = CompileMode::Exec;
     } else if (mode_name == "eval") {

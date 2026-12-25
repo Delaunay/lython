@@ -856,7 +856,8 @@ TValue importlib_reload(VM& vm, TValue, CallArgs const& args) {
     }
     // the SyntaxError of the source (a RecursionError when it is nested too deeply)
     CompileOptions options;
-    options.filename = path;
+    options.filename   = path;
+    options.fold_names = false;  // run in the globals of the previous version of the module
     SyntaxErrorInfo error;
     Proto*          proto = compile_code(vm, code, options, error);
     if (proto == nullptr) {

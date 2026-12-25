@@ -559,6 +559,9 @@ struct Folder: public Walk {
 
     void fold() {
         names.analyse(mod);
+        if (!options.names) {
+            names.dynamic = true;  // no name is resolved
+        }
         for (StmtNode* s: mod->body) {
             stmt(s);
             top_level(s);

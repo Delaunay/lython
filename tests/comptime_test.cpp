@@ -567,4 +567,17 @@ TEST_CASE("COMPTIME_pipeline") {
         REQUIRE(r.error.find("ZeroDivisionError") != std::string::npos);
         REQUIRE((vm.stats.folded > 0) == fold);
     }
+
+    // the code of exec / eval / compile() runs with globals given when it runs: its names are
+    // not resolved at compile time
+    rvm::VM           vm;
+    std::stringstream out;
+    vm.out           = &out;
+    rvm::RunResult r = vm.run_source("exec('print(len(\"abc\"), 1 + 1)', {'len': lambda s: 42})\n"
+                                     "print(eval('abs(-1)', {'abs': lambda x: 'mine'}))\n"
+                                     "code = compile('print(max(1, 2))', '<s>', 'exec')\n"
+                                     "exec(code, {'max': min})\n");
+    INFO(r.error);
+    REQUIRE(r.ok);
+    REQUIRE(out.str() == "42 2\nmine\n1\n");
 }

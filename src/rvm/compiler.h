@@ -77,6 +77,10 @@ struct CompileOptions {
     bool register_source = true;
     // fold the constant expressions (comptime/fold.h) when the VM does (VM::fold_constants)
     bool fold = true;
+    // the folding resolves the names of the builtins, the Final constants and the pure functions
+    // of the code: false for the code that can run with globals given when it runs (exec, eval,
+    // compile(), a reloaded module: `exec("len(x)", {"len": f})`)
+    bool fold_names = true;
 };
 
 // why the source could not be compiled

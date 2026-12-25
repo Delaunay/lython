@@ -3116,7 +3116,9 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
 
     // SEMA -> FOLD -> LOWERING: the pure expressions of constants are evaluated
     if (options.fold && vm.fold_constants) {
-        comptime::FoldStats folding = comptime::fold_module(mod.get(), comptime::FoldOptions(), &vm);
+        comptime::FoldOptions fold_options;
+        fold_options.names          = options.fold_names;
+        comptime::FoldStats folding = comptime::fold_module(mod.get(), fold_options, &vm);
         vm.stats.folded += std::size_t(folding.folded);
         vm.stats.fold_evaluations += std::size_t(folding.evaluations);
         vm.stats.fold_vms += folding.vm ? 1 : 0;
