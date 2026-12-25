@@ -541,8 +541,15 @@ struct VM {
     TValue getattr(TValue obj, String* name);
     bool   try_getattr(TValue obj, String* name, TValue& out);
     // obj.name(...) (SELF): true when obj.name is a method of the class of obj that getattr would
-    // bind to obj (a user function, a native method of a builtin value), `fn` is the function
-    bool   method_lookup(TValue obj, String* name, TValue& fn);
+    // bind to obj (a user function, a native method of a builtin value), `fn` is the function;
+    // fills the inline cache of the instruction (null: none)
+    bool   method_lookup(TValue obj, String* name, TValue& fn, AttrCache* cache);
+    // Inline caches (AttrCache): what getattr / setattr found for an attribute of an instance
+    void   fill_getattr_cache(Instance* inst, String* name, AttrCache& cache);
+    void   fill_setattr_cache(Instance* inst, String* name, AttrCache& cache);
+    // the version tag of a class (Class::version_tag), the classes of its mro get one
+    uint64_t class_tag(Class* cls);
+    uint64_t next_class_tag = 1;
     // the call of the native method `fn` bound to self (VM::bind) without the bound native
     TValue call_native_method(Native* fn, TValue self, CallArgs const& args);
     void   setattr(TValue obj, String* name, TValue value);

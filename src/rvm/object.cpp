@@ -1940,6 +1940,31 @@ inline bool never_equal(TValue const& a, TValue const& b) {
 }
 }  // namespace
 
+void class_changed(Class* cls) {
+    // a subclass of a class without a tag has none (VM::class_tag tags the whole mro)
+    if (cls->version_tag == 0) {
+        return;
+    }
+    cls->version_tag = 0;
+    for (Class* sub: cls->subclasses) {
+        class_changed(sub);
+    }
+}
+
+uint64_t VM::class_tag(Class* cls) {
+    if (cls->version_tag == 0) {
+        for (Class* c: cls->mro) {
+            if (c->version_tag == 0) {
+                c->version_tag = next_class_tag++;
+            }
+        }
+        if (cls->version_tag == 0) {
+            cls->version_tag = next_class_tag++;
+        }
+    }
+    return cls->version_tag;
+}
+
 long HashTable::dict_lookup(TValue const& key, uint64_t hash, std::size_t& slot) {
 restart:
     if (index.empty()) {
@@ -2043,6 +2068,9 @@ void HashTable::set(TValue const& key, TValue const& value) {
     uint64_t    hash = table_hash(key);
     std::size_t slot;
     long        ix = live == 0 ? -1 : dict_lookup(key, hash, slot);
+    if (owner.cls != nullptr) {
+        class_changed(owner.cls);
+    }
     if (ix >= 0) {
         entries[std::size_t(ix)].value = value;
         return;
@@ -2062,6 +2090,9 @@ bool HashTable::erase(TValue const& key) {
     if (ix < 0) {
         return false;
     }
+    if (owner.cls != nullptr) {
+        class_changed(owner.cls);
+    }
     index[slot] = dummy_slot;
     Entry& e    = entries[std::size_t(ix)];
     e.alive     = false;
@@ -2077,6 +2108,9 @@ bool HashTable::erase(TValue const& key) {
 }
 
 void HashTable::clear() {
+    if (owner.cls != nullptr) {
+        class_changed(owner.cls);
+    }
     entries.clear();
     index.clear();
     hashes.clear();
@@ -3589,7 +3623,7 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
     return generic_getattr(obj, name, out, true);
 }
 
-bool VM::method_lookup(TValue obj, String* name, TValue& fn) {
+bool VM::method_lookup(TValue obj, String* name, TValue& fn, AttrCache* cache) {
     if (name == names.__class__) {
         return false;
     }
@@ -3605,26 +3639,26 @@ bool VM::method_lookup(TValue obj, String* name, TValue& fn) {
                 return false;
             }
             TValue* attr = lookup(cls, name);
-            if (attr == nullptr || !attr->is<Closure>() || inst->attrs().find_str(name) != nullptr) {
+            if (attr == nullptr || !attr->is<Closure>()) {
+                return false;
+            }
+            if (cache != nullptr) {
+                cache->cls  = cls;
+                cache->tag  = class_tag(cls);
+                cache->attr = *attr;
+                cache->kind = AttrCache::Method;
+            }
+            if (inst->attrs().find_str(name) != nullptr) {
                 return false;
             }
             fn = *attr;
             return true;
         }
-        // the builtin values without attributes of their own (generic_getattr): the natives of
-        // their class
-        case ObjType::String:
-        case ObjType::List:
-        case ObjType::Tuple:
-        case ObjType::Dict:
-        case ObjType::Set:
-        case ObjType::Bytes:
-        case ObjType::ByteArray:
-            if (obj.o->subclass != nullptr) {
+        default:
+            if (!is_plain_builtin(obj)) {
                 return false;
             }
             break;
-        default: return false;
         }
     } else if (obj.is_undef()) {
         return false;
@@ -3634,8 +3668,71 @@ bool VM::method_lookup(TValue obj, String* name, TValue& fn) {
     if (attr == nullptr || !attr->is<Native>() || !attr->as<Native>()->self.is_undef()) {
         return false;
     }
+    if (cache != nullptr) {
+        cache->cls  = cls;
+        cache->tag  = class_tag(cls);
+        cache->attr = *attr;
+        cache->kind = AttrCache::Native;
+    }
     fn = *attr;
     return true;
+}
+
+void VM::fill_getattr_cache(Instance* inst, String* name, AttrCache& cache) {
+    // generic_getattr of an instance, without __getattribute__
+    Class* cls = inst->cls;
+    cache.kind = AttrCache::Empty;
+    if ((cls->hooks & Class::HookGetattribute) != 0 || cls == b.genericalias || name == names.__class__ ||
+        name == names.__dict__) {
+        return;
+    }
+    TValue*         attr = lookup(cls, name);
+    AttrCache::Kind kind = AttrCache::ClassValue;
+    if (attr == nullptr) {
+        kind = AttrCache::Absent;
+    } else if (attr->is_obj()) {
+        switch (attr->o->kind) {
+        case ObjType::Closure: kind = AttrCache::Method; break;
+        case ObjType::Property:
+        case ObjType::Member: kind = AttrCache::Descriptor; break;
+        // bound or descriptors (__get__)
+        case ObjType::Native:
+        case ObjType::StaticMethod:
+        case ObjType::ClassMethod:
+        case ObjType::Instance: return;
+        default: break;
+        }
+    }
+    cache.cls  = cls;
+    cache.tag  = class_tag(cls);
+    cache.attr = attr != nullptr ? *attr : TValue::undef();
+    cache.kind = kind;
+}
+
+void VM::fill_setattr_cache(Instance* inst, String* name, AttrCache& cache) {
+    // generic_setattr of an instance, without __setattr__
+    Class* cls = inst->cls;
+    cache.kind = AttrCache::Empty;
+    if ((cls->hooks & Class::HookSetattr) != 0 || name == names.__class__ || name == names.__dict__ ||
+        cls == b.genericalias || cls == b.uniontype || cls == b.typealias) {
+        return;
+    }
+    TValue*         attr = lookup(cls, name);
+    AttrCache::Kind kind = AttrCache::ClassValue;
+    if (attr == nullptr) {
+        kind = AttrCache::Absent;
+    } else if (attr->is<Member>()) {
+        kind = AttrCache::Descriptor;
+    } else if (attr->is<Property>() || attr->is<Instance>()) {
+        return;
+    }
+    if (kind != AttrCache::Descriptor && !cls->has_dict) {
+        return;
+    }
+    cache.cls  = cls;
+    cache.tag  = class_tag(cls);
+    cache.attr = attr != nullptr ? *attr : TValue::undef();
+    cache.kind = kind;
 }
 
 bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {

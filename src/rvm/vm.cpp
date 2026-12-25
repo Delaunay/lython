@@ -336,6 +336,7 @@ void VM::build_mro(Class* cls) {
         }
     }
     cls->mro = std::move(mro);
+    class_changed(cls);
 }
 
 // the dunders implemented by a slot of the CPython type objects (their methods are
@@ -572,6 +573,7 @@ void VM::class_created(Class* cls, Dict* ns, Dict* kwargs) {
             *own                 = TValue::object(method);
         }
     }
+    class_changed(cls);  // written in place
 
     // a class defining __eq__ without __hash__ has unhashable instances
     if (cls->dict.find_str(names.__eq__) != nullptr && cls->dict.find_str(names.__hash__) == nullptr) {
@@ -2068,7 +2070,50 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
 
-                case OpCode::GETATTR: R[a] = getattr(R[get_B(i)], K[get_C(i)].as<String>()); break;
+                case OpCode::GETATTR: {
+                    TValue  obj  = R[get_B(i)];
+                    String* name = K[get_C(i)].as<String>();
+                    int     slot = get_cache(i);
+                    if (slot == 0 || !obj.is<Instance>()) {
+                        R[a] = getattr(obj, name);
+                        break;
+                    }
+                    // the inline cache of the instruction (AttrCache)
+                    Instance*  inst  = obj.as<Instance>();
+                    AttrCache& cache = p->caches[std::size_t(slot - 1)];
+                    if (inst->cls == cache.cls && cache.tag == cache.cls->version_tag) {
+                        switch (cache.kind) {
+                        case AttrCache::Absent:
+                            if (TValue* v = inst->attrs().find_str(name)) {
+                                R[a] = *v;
+                                goto dispatched;
+                            }
+                            break;
+                        case AttrCache::ClassValue: {
+                            TValue* v = inst->attrs().find_str(name);
+                            R[a]      = v != nullptr ? *v : cache.attr;
+                            goto dispatched;
+                        }
+                        case AttrCache::Method: {
+                            if (TValue* v = inst->attrs().find_str(name)) {
+                                R[a] = *v;
+                                goto dispatched;
+                            }
+                            BoundMethod* m = alloc<BoundMethod>();
+                            m->self        = obj;
+                            m->func        = cache.attr;
+                            R[a]           = TValue::object(m);
+                            goto dispatched;
+                        }
+                        case AttrCache::Descriptor: R[a] = bind(cache.attr, obj, inst->cls); goto dispatched;
+                        default: break;
+                        }
+                    }
+                    TValue value = getattr(obj, name);
+                    R[a]         = value;
+                    fill_getattr_cache(inst, name, cache);
+                    break;
+                }
                 case OpCode::GETATTRR: {
                     TValue name = R[get_C(i)];
                     if (!name.is<String>()) {
@@ -2077,7 +2122,30 @@ VM::Status VM::run(std::size_t base) {
                     R[a] = getattr(R[get_B(i)], name.as<String>());
                     break;
                 }
-                case OpCode::SETATTR: setattr(R[a], K[get_B(i)].as<String>(), R[get_C(i)]); break;
+                case OpCode::SETATTR: {
+                    TValue  obj  = R[a];
+                    String* name = K[get_B(i)].as<String>();
+                    int     slot = get_cache(i);
+                    if (slot == 0 || !obj.is<Instance>()) {
+                        setattr(obj, name, R[get_C(i)]);
+                        break;
+                    }
+                    Instance*  inst  = obj.as<Instance>();
+                    AttrCache& cache = p->caches[std::size_t(slot - 1)];
+                    if (inst->cls == cache.cls && cache.tag == cache.cls->version_tag) {
+                        if (cache.kind == AttrCache::Absent || cache.kind == AttrCache::ClassValue) {
+                            inst->attrs().set(TValue::object(name), R[get_C(i)]);
+                            goto dispatched;
+                        }
+                        if (cache.kind == AttrCache::Descriptor) {
+                            member_set(cache.attr.as<Member>(), obj, R[get_C(i)]);
+                            goto dispatched;
+                        }
+                    }
+                    setattr(obj, name, R[get_C(i)]);
+                    fill_setattr_cache(inst, name, cache);
+                    break;
+                }
                 case OpCode::SETATTRR: {
                     TValue name = R[get_B(i)];
                     if (!name.is<String>()) {
@@ -2283,8 +2351,27 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::SELF: {
                     TValue  obj  = R[get_B(i)];
                     String* name = K[get_C(i)].as<String>();
-                    TValue  fn;
-                    if (method_lookup(obj, name, fn)) {
+                    int     slot = get_cache(i);
+                    AttrCache* cache = slot != 0 ? &p->caches[std::size_t(slot - 1)] : nullptr;
+                    // the inline cache: a function of the class of the instance (unless the
+                    // instance has an attribute of its name), a native of the builtin class (the
+                    // class is compared first: a cached class may be freed)
+                    if (cache != nullptr && cache->kind == AttrCache::Method && obj.is<Instance>()) {
+                        Instance* inst = obj.as<Instance>();
+                        if (inst->cls == cache->cls && cache->tag == cache->cls->version_tag &&
+                            inst->attrs().find_str(name) == nullptr) {
+                            R[a]     = cache->attr;
+                            R[a + 1] = obj;
+                            goto dispatched;
+                        }
+                    } else if (cache != nullptr && cache->kind == AttrCache::Native && is_plain_builtin(obj) &&
+                               class_of(obj) == cache->cls && cache->tag == cache->cls->version_tag) {
+                        R[a]     = cache->attr;
+                        R[a + 1] = obj;
+                        goto dispatched;
+                    }
+                    TValue fn;
+                    if (method_lookup(obj, name, fn, cache)) {
                         R[a]     = fn;
                         R[a + 1] = obj;
                     } else {
@@ -2834,7 +2921,7 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::NOP:
                 case OpCode::Count: break;
                 }
-
+            dispatched:
                 stats.instructions += 1;
             }
 #undef RVM_LOAD_FRAME

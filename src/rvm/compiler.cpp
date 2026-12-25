@@ -1478,6 +1478,12 @@ int Compiler::emit(Instruction i) {
         }
     }
     proto->live.push_back(uint16_t(std::min(live, 65535)));
+    // the attribute instructions have an inline cache (the first max_caches of the function)
+    if ((op == OpCode::GETATTR || op == OpCode::SETATTR || op == OpCode::SELF) &&
+        proto->caches.size() < std::size_t(max_caches)) {
+        proto->caches.emplace_back();
+        i = set_cache(i, int(proto->caches.size()));
+    }
     proto->code.push_back(i);
     proto->lines.push_back(fs->line);
     proto->positions.push_back(Position::pack(fs->line, fs->col, fs->end_line, fs->end_col));

@@ -217,6 +217,10 @@ struct Tuple: public GCObject {
     std::vector<TValue> items;
 };
 
+// the namespace of the class changed: its inline caches and the ones of its subclasses are
+// invalid (Class::version_tag)
+void class_changed(struct Class* cls);
+
 // Insertion ordered hash table used by dict, set, instances and classes
 struct HashTable {
     struct Entry {
@@ -227,6 +231,18 @@ struct HashTable {
 
     HashTable() = default;
     explicit HashTable(bool python_set): python_set(python_set) {}
+
+    // the namespace of a class: a change of its keys or values invalidates the inline caches
+    // of the attributes of the class and of its subclasses (Class::version_tag)
+    struct Owner {
+        struct Class* cls = nullptr;
+        Owner()           = default;
+        explicit Owner(struct Class* cls): cls(cls) {}
+        Owner(Owner const&) {}                                  // a copy is a plain table
+        Owner& operator=(Owner const&) { return *this; }        // the table keeps its owner
+    };
+    explicit HashTable(Owner owner): owner(owner) {}
+    Owner owner;
 
     std::vector<Entry> entries;
     // the tables of the dicts are python's compact dict: `entries` in insertion order (the dead
@@ -349,6 +365,26 @@ struct CompLocal {
     int         slot  = 0;
 };
 
+// The inline cache of an attribute instruction (GETATTR, SETATTR, SELF; Proto::caches): what the
+// lookup of the attribute found in the class `cls` while its version_tag was `tag`
+struct AttrCache {
+    enum Kind : uint8_t
+    {
+        Empty,
+        Absent,      // not in the class: the attribute of the instance (getattr), stored in the
+                     // instance (setattr)
+        ClassValue,  // a class attribute that is not a descriptor: the instance attribute first
+        Method,      // a function of the class: bound to the instance, unless the instance has
+                     // an attribute of this name
+        Descriptor,  // a property or a slot (data descriptors): VM::bind / member_set
+        Native,      // a native method of a builtin class (SELF)
+    };
+    struct Class* cls  = nullptr;
+    uint64_t      tag  = 0;
+    TValue        attr = TValue::undef();
+    Kind          kind = Empty;
+};
+
 struct Proto: public GCObject {
     RVM_OBJECT(Proto)
 
@@ -403,6 +439,8 @@ struct Proto: public GCObject {
     std::vector<std::string> regnames;
     // the variables of the inlined comprehensions, named while the comprehension runs
     std::vector<CompLocal> comp_locals;
+    // the inline caches of the instructions numbered by the compiler (get_cache)
+    std::vector<AttrCache> caches;
 };
 
 struct UpVal: public GCObject {
@@ -499,7 +537,7 @@ struct Class: public GCObject {
     std::string         qualname;  // __qualname__, empty: the name
     std::vector<Class*> bases;
     std::vector<Class*> mro;
-    HashTable           dict;
+    HashTable           dict{HashTable::Owner(this)};
 
     // builtin types: constructor used when the class is called
     NativeFn    ctor          = nullptr;
@@ -528,6 +566,10 @@ struct Class: public GCObject {
     // __subclasses__(): the classes having this one as a direct base, held weakly (not traced:
     // the collector removes the subclasses it frees)
     std::vector<Class*> subclasses;
+    // the inline caches of the attributes (AttrCache) are valid while version_tag is the tag
+    // they saw; 0: invalid, a change of the namespace of the class or of a class of its mro
+    // makes it 0 (with the tags of its subclasses), VM::class_tag gives it a new one
+    uint64_t version_tag = 0;
 };
 
 // The C++ state of an instance of a class implemented by a native module (threads.Channel,
@@ -861,6 +903,27 @@ struct BoxedFloat: public GCObject {
 struct Ellipsis: public GCObject {
     RVM_OBJECT(Ellipsis)
 };
+
+// a builtin value without attributes of its own (generic_getattr): its attributes are the
+// natives of its class (VM::method_lookup)
+inline bool is_plain_builtin(TValue const& v) {
+    if (!v.is_obj()) {
+        return !v.is_undef();
+    }
+    if (v.o->subclass != nullptr) {
+        return false;
+    }
+    switch (v.o->kind) {
+    case ObjType::String:
+    case ObjType::List:
+    case ObjType::Tuple:
+    case ObjType::Dict:
+    case ObjType::Set:
+    case ObjType::Bytes:
+    case ObjType::ByteArray: return true;
+    default: return false;
+    }
+}
 
 inline HashTable& Instance::attrs() { return dict != nullptr ? dict->table : attrs_; }
 inline HashTable& MappingProxy::table() { return cls != nullptr ? cls->dict : dict->table; }

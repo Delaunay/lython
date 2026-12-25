@@ -196,6 +196,12 @@ inline Instruction make_ABx(OpCode op, int a, int bx) {
 inline Instruction make_AsBx(OpCode op, int a, int sbx) { return make_ABx(op, a, sbx + MAXARG_sBx); }
 inline Instruction make_Ax(OpCode op, int ax) { return uint64_t(op) | (uint64_t(uint32_t(ax)) << 8); }
 
+// the inline cache of an attribute instruction (GETATTR, SETATTR, SELF): the 8 unused bits of
+// the instruction, 1 + its index in Proto::caches (0: none, a function has at most max_caches)
+constexpr int max_caches = 0xFF;
+inline int         get_cache(Instruction i) { return int(i >> 56); }
+inline Instruction set_cache(Instruction i, int cache) { return (i & 0x00FFFFFFFFFFFFFFull) | (uint64_t(cache) << 56); }
+
 inline Instruction set_sBx(Instruction i, int sbx) {
     return (i & 0xFFFFFF) | (uint64_t(uint32_t(sbx + MAXARG_sBx)) << 24);
 }
