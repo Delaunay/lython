@@ -8592,10 +8592,13 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
     return obj(mod);
 }
 
-// the abc module, a python module compiled when first imported (like python's _py_abc, without
-// weak references): ABCMeta, ABC, abstractmethod; a class whose __abstractmethods__ is not
-// empty can not be instantiated (Class::is_abstract)
+// the abc module, a python module compiled when first imported (python's _py_abc: weak sets of
+// the registered / cached classes, the subclasses of type.__subclasses__()): ABCMeta, ABC,
+// abstractmethod; a class whose __abstractmethods__ is not empty can not be instantiated
+// (Class::is_abstract)
 static const char* const abc_source = R"PY("""Abstract Base Classes (ABCs) according to PEP 3119."""
+
+from _weakrefset import WeakSet
 
 
 def abstractmethod(funcobj):
@@ -8619,14 +8622,10 @@ class ABCMeta(type):
                 if getattr(value, "__isabstractmethod__", False):
                     abstracts.add(key)
         cls.__abstractmethods__ = frozenset(abstracts)
-        cls._abc_registry = set()
-        cls._abc_cache = set()
-        cls._abc_negative_cache = set()
+        cls._abc_registry = WeakSet()
+        cls._abc_cache = WeakSet()
+        cls._abc_negative_cache = WeakSet()
         cls._abc_negative_cache_version = ABCMeta._abc_invalidation_counter
-        cls._abc_subclasses = []
-        for base in bases:
-            if isinstance(base, ABCMeta):
-                base._abc_subclasses.append(cls)
         return cls
 
     def register(cls, subclass):
@@ -8639,6 +8638,23 @@ class ABCMeta(type):
         cls._abc_registry.add(subclass)
         ABCMeta._abc_invalidation_counter += 1
         return subclass
+
+    def _dump_registry(cls, file=None):
+        print(f"Class: {cls.__module__}.{cls.__qualname__}", file=file)
+        print(f"Inv. counter: {get_cache_token()}", file=file)
+        for name in cls.__dict__:
+            if name.startswith("_abc_"):
+                value = getattr(cls, name)
+                if isinstance(value, WeakSet):
+                    value = set(value)
+                print(f"{name}: {value!r}", file=file)
+
+    def _abc_registry_clear(cls):
+        cls._abc_registry.clear()
+
+    def _abc_caches_clear(cls):
+        cls._abc_cache.clear()
+        cls._abc_negative_cache.clear()
 
     def __instancecheck__(cls, instance):
         subclass = instance.__class__
@@ -8658,7 +8674,7 @@ class ABCMeta(type):
         if subclass in cls._abc_cache:
             return True
         if cls._abc_negative_cache_version < ABCMeta._abc_invalidation_counter:
-            cls._abc_negative_cache = set()
+            cls._abc_negative_cache = WeakSet()
             cls._abc_negative_cache_version = ABCMeta._abc_invalidation_counter
         elif subclass in cls._abc_negative_cache:
             return False
@@ -8677,7 +8693,7 @@ class ABCMeta(type):
             if issubclass(subclass, rcls):
                 cls._abc_cache.add(subclass)
                 return True
-        for scls in cls._abc_subclasses:
+        for scls in cls.__subclasses__():
             if issubclass(subclass, scls):
                 cls._abc_cache.add(subclass)
                 return True

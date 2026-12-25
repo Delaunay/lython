@@ -188,8 +188,9 @@ Register VM (src/rvm)
       loop goes on), TCP streams (open_connection / start_server: StreamReader, StreamWriter,
       Server; libuv only, the Network capability); no subprocesses, no unix sockets / UDP /
       SSL, no loop.create_connection / protocols / transports (the StreamWriter is its own
-      transport), no contextvars (the context= arguments are ignored); no "coroutine was never awaited" nor "Task exception was never retrieved"
-      warnings (no finalizers); the default exception handler prints on stderr without the
+      transport), no contextvars (the context= arguments are ignored); no "Task was destroyed
+      but it is pending!" (the finalizers report "Task exception was never retrieved" and the
+      coroutines never awaited); the default exception handler prints on stderr without the
       source location of the callback (python: "at file:line") and not through logging;
       run_in_executor only takes the default executor (None: a VM thread per call, like
       to_thread); to_thread / run_in_executor run the function in a new VM (threads.spawn): it
@@ -197,12 +198,14 @@ Register VM (src/rvm)
       result are copied, the function does not see the globals of the caller's VM (python: a
       thread of the same interpreter), and without threads (WebAssembly) it runs in the loop's
       thread, blocking it; asyncio.run does not finalize the async generators
-      (shutdown_asyncgens); types.coroutine (generator based coroutines) is missing; coroutines
+      (shutdown_asyncgens, no sys.set_asyncgen_hooks: an async generator nobody closed is not
+      finalized); types.coroutine (generator based coroutines) is missing; coroutines
       have no cr_frame / cr_code / cr_origin (like gi_frame)
 * [ ] Event loop backends (src/rvm/loop.h): timers, the inbox (ids posted from any thread) and
       TCP streams on libuv (the host names are resolved synchronously, "localhost" is
-      127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes stays open until
-      its VM is destroyed (no finalizers); the portable backend has no I/O (NotImplementedError)
+      127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes is closed by the
+      finalizer of its StreamWriter (no ResourceWarning); a Server nobody closes stays open until
+      its VM is destroyed; the portable backend has no I/O (NotImplementedError)
       and blocks its thread while it waits (wasm: lython-jspi.js uses the "host" backend, the
       VM suspended on the JS event loop); a wakeup from another thread does not end a wait of
       the host; without threads a loop whose tasks only wait for channels / threads raises
@@ -248,7 +251,7 @@ Register VM (src/rvm)
 * [ ] __slots__: the slots of an instance of a user subclass of a builtin type (class S(list))
       are kept in its attribute dict (keyed by the member descriptor: a subclass with a
       __dict__ shows them in vars()); `__weakref__` / `__dict__` slots add no descriptor to the
-      class namespace (there are no weak references)
+      class namespace (`C.__weakref__` is an AttributeError)
 * [ ] The hash of a frozenset is not cached (python caches it): nesting frozensets hashes the
       inner ones again (quadratic) and a chain deeper than max_native_depth (8000, vm.h) is a
       RecursionError; the hash of a tuple nested deeper than that is a RecursionError too (python
@@ -263,8 +266,9 @@ Register VM (src/rvm)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
       the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
       DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),
-      `asyncio` / `_loop` (see asyncio below) and `abc` (python code like _py_abc, without weak
-      references nor the deprecated abstractclassmethod / abstractstaticmethod / abstractproperty).
+      `asyncio` / `_loop` (see asyncio below) and `abc` (python code like _py_abc, without the deprecated
+      abstractclassmethod / abstractstaticmethod / abstractproperty), `_weakref` (weakref.ref,
+      getweakrefcount, getweakrefs: rvm/weakref.cpp), `gc` and `atexit` (see Garbage collection).
       The frozen modules are python code compiled on first import (src/rvm/frozen.cpp):
       - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,
         partial is a python class
@@ -329,9 +333,10 @@ Register VM (src/rvm)
         listdir use utf-8 without surrogateescape (not supported by the codecs)
       - `io` / builtin `open()`: CPython's _pyio (FileIO on `_os`, the Buffered* classes,
         TextIOWrapper, BytesIO) with its own StringIO (python code with the C StringIO's
-        behavior, not a TextIOWrapper on a BytesIO). No finalizers in the VM: the files opened
-        for writing flush every write (a syscall per write, an unclosed file keeps its data),
-        the descriptors a VM did not close are closed with it; the locks are no-ops; the locale
+        behavior, not a TextIOWrapper on a BytesIO). An unclosed file is flushed and closed by its
+        finalizer when a collection frees it or at the end of the program (like pypy, not when
+        its last reference goes away: `open(p, 'w').write(s)` without close() writes nothing
+        until then), the descriptors a VM did not close are closed with it; the locks are no-ops; the locale
         encoding is UTF-8; no EncodingWarning / ResourceWarning; text files are slower than
         python's C io (the decoding, the newline translation and the tell() cookies are python
         code); `open` is a native forwarding to io.open until io is imported (then io.open);
@@ -349,10 +354,13 @@ Register VM (src/rvm)
         file system needs FileRead / FileWrite: Path.exists() raises the PermissionError like
         python's for an inaccessible path); as_uri() quotes with a local quote_from_bytes (no
         urllib); no owner() / group() (no pwd / grp)
-      - `tempfile`: CPython's module without weakref / _thread: the locks are no-ops (a VM runs
-        one thread), TemporaryDirectory's finalizer runs when called (cleanup(), the end of the
-        with block) and a NamedTemporaryFile is removed when closed: a temporary file or
-        directory never closed stays on the disk (no finalizers in the VM)
+      - `tempfile`: CPython's module without _thread: the locks are no-ops (a VM runs one
+        thread); a temporary file or directory never closed is removed by its finalizer (a
+        collection or the end of the program)
+      - `weakref`, `_weakrefset`: CPython's modules on the native _weakref; ProxyType /
+        CallableProxyType are python classes forwarding to the object (proxy(obj) is not
+        shared, isinstance(proxy, C) is False, getweakrefs(obj) lists the proxy's reference,
+        not the proxy); finalize's exit function prints the exceptions without sys.excepthook
       - `shutil`: CPython's module on os: rmtree is the "unsafe" version (no fd functions: the
         error handler is called for the scandir and the rmdir of a missing directory, python's
         linux rmtree calls it once for the lstat), no sendfile fast copies, no chown, no
@@ -380,7 +388,7 @@ Register VM (src/rvm)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules:
-      datetime, math extras (fractions, decimal, statistics), threading, weakref, ast, dis,
+      datetime, math extras (fractions, decimal, statistics), threading, ast, dis,
       tokenize,
       urllib, tarfile / zipfile / zlib, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
@@ -433,9 +441,25 @@ Register VM (src/rvm)
       __next__ / __getattr__ called by the interpreter, __init_subclass__ / __set_name__, the
       % format hooks, a user __eq__ called by `x in big_list`, list.index / count / remove, or
       a dict display / set operator; a long allocating loop in one of them grows memory
+* [ ] Garbage collection (rvm/weakref.cpp, VM::collect): a tracing collector, not reference
+      counting: an object is freed, its weak references cleared and its finalizer (__del__, the
+      close() of a suspended generator, the RuntimeWarning of a coroutine never awaited) called
+      by a collection (gc.collect(), or automatic after enough allocations), not when its last
+      reference goes away (like pypy); the finalizers and weak reference callbacks run at the
+      next safe point after the collection (a call, a loop's back jump), on the VM's thread. The
+      finalizers of one collection run the referrers first, then the oldest first (python: the
+      order the references are dropped: the items of a list from the last one); at the end of
+      the program (VM::shutdown, after atexit) every object left with a finalizer is finalized,
+      by rounds (the objects no other one references first: python clears the module dicts). The
+      registers are live from their assignment to their last use (Proto::live / temp_live, a
+      data flow over the bytecode): a value in a dead register is not kept alive (python's
+      stack). gc: no generations (collect(generation) collects everything, get_count /
+      get_threshold / set_threshold / freeze are not used by the collector), gc.callbacks are
+      never called, gc.garbage stays empty (every cycle is collected), get_referrers /
+      get_objects skip the internal objects (strings, code, cells), gc.collect() called below a
+      native that is not GC safe only requests a collection
 * [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
       fib(27) takes 0.48s in a debug build vs 0.04s for CPython
-* [ ] Classes have no `__subclasses__()` (python keeps weak references to the subclasses)
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
       None
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python

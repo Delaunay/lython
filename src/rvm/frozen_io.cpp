@@ -5,10 +5,10 @@
 // BufferedWriter / BufferedRandom / BufferedRWPair, TextIOWrapper on the codecs module, BytesIO.
 // The builtin open() is io.open. Differences: the classes say they are `_io` classes (like
 // CPython's C ones); StringIO is its own python class (python's _pyio makes it a TextIOWrapper
-// on a BytesIO) with the C StringIO's behavior; there are no finalizers in the VM, so the files
-// opened for writing flush every write (an unclosed file keeps its data) and the descriptors
-// a VM did not close are closed with the VM; the locks are no-ops (the objects of a VM are not
-// shared between threads); the locale encoding is UTF-8; no warnings (EncodingWarning,
+// on a BytesIO) with the C StringIO's behavior; an unclosed file is closed (and flushed) by its
+// finalizer (IOBase.__del__) when the collector frees it or at the end of the program, the
+// descriptors a VM did not close are closed with the VM; the locks are no-ops (the objects of a
+// VM are not shared between threads); the locale encoding is UTF-8; no warnings (EncodingWarning,
 // ResourceWarning).
 //
 
@@ -126,8 +126,6 @@ def open(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None,
         else:
             raise ValueError('unknown mode: %r' % mode)
         result = buffer
-        if not reading or updating:
-            buffer._autoflush = True
         if binary:
             return result
         encoding = text_encoding(encoding)
@@ -711,7 +709,6 @@ class BufferedWriter(_BufferedIOMixin):
         self.buffer_size = buffer_size
         self._write_buf = bytearray()
         self._write_lock = Lock()
-    _autoflush = False
 
     def writable(self):
         return self.raw.writable()
@@ -727,7 +724,7 @@ class BufferedWriter(_BufferedIOMixin):
             before = len(self._write_buf)
             self._write_buf.extend(b)
             written = len(self._write_buf) - before
-            if len(self._write_buf) > self.buffer_size or self._autoflush:
+            if len(self._write_buf) > self.buffer_size:
                 try:
                     self._flush_unlocked()
                 except BlockingIOError as e:

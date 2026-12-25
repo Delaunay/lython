@@ -398,6 +398,8 @@ def get_event_loop():
 
 class Future:
     _asyncio_future_blocking = False
+    # an exception nobody retrieved is reported when the future is finalized
+    _log_traceback = False
 
     def __init__(self, *, loop=None):
         self._loop = loop if loop is not None else get_event_loop()
@@ -448,6 +450,7 @@ class Future:
             raise self._make_cancelled_error()
         if self._state != _FINISHED:
             raise InvalidStateError("Result is not ready.")
+        self._log_traceback = False
         if self._exception is not None:
             raise self._exception
         return self._result
@@ -457,6 +460,7 @@ class Future:
             raise self._make_cancelled_error()
         if self._state != _FINISHED:
             raise InvalidStateError("Exception is not set.")
+        self._log_traceback = False
         return self._exception
 
     def add_done_callback(self, fn, *, context=None):
@@ -488,6 +492,16 @@ class Future:
         self._exception = exception
         self._state = _FINISHED
         self._schedule_callbacks()
+        self._log_traceback = True
+
+    def __del__(self):
+        if not self._log_traceback:
+            return
+        self._loop.call_exception_handler({
+            "message": f"{self.__class__.__name__} exception was never retrieved",
+            "exception": self._exception,
+            "future": self,
+        })
 
     def __await__(self):
         if not self.done():
@@ -1566,6 +1580,12 @@ class StreamWriter:
         if not self._closing:
             self._closing = True
             _loop.io_close(self._handle)
+
+    def __del__(self):
+        # a connection nobody closed is closed when the writer is finalized (python also emits
+        # a ResourceWarning, ignored by default)
+        if not self._closing:
+            self.close()
 
     async def wait_closed(self):
         while _loop.io_write_pending(self._handle) > 0:

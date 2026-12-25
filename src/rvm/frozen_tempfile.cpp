@@ -1,10 +1,9 @@
 //
 // tempfile: python code compiled when the module is first imported (frozen.h),
-// CPython's Lib/tempfile.py (3.12) without docstrings. No weakref / _thread: the locks are
-// no-ops (a VM runs one thread) and TemporaryDirectory's finalizer only runs when called
-// (cleanup(), the end of the with block): a TemporaryDirectory or NamedTemporaryFile that is
-// not closed is not removed (no finalizers in the VM). Without the Environment capability the
-// random names do not mix the pid in.
+// CPython's Lib/tempfile.py (3.12) without docstrings. No _thread: the locks are no-ops (a VM
+// runs one thread). A TemporaryDirectory or NamedTemporaryFile that is not closed is removed by
+// its finalizer when the collector frees it or at the end of the program. Without the
+// Environment capability the random names do not mix the pid in.
 //
 
 #include "rvm/frozen.h"
@@ -185,30 +184,7 @@ class _Lock:
 _allocate_lock = _Lock
 
 
-class _finalize:
-    # weakref.finalize without weak references nor finalizers: the callback runs when the
-    # finalizer is called (cleanup(), the end of a with block), not when the object dies
-    def __init__(self, obj, func, /, *args, **kwargs):
-        self._call = (func, args, kwargs)
-
-    def __call__(self, _=None):
-        call, self._call = self._call, None
-        if call is not None:
-            func, args, kwargs = call
-            return func(*args, **kwargs)
-
-    def detach(self):
-        call, self._call = self._call, None
-        if call is not None:
-            return (None, call[0], call[1], call[2])
-
-    @property
-    def alive(self):
-        return self._call is not None
-
-
-class _weakref:
-    finalize = _finalize
+import weakref as _weakref
 
 _text_openflags = _os.O_RDWR | _os.O_CREAT | _os.O_EXCL
 if hasattr(_os, 'O_NOFOLLOW'):

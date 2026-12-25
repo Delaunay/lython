@@ -71,7 +71,11 @@ bool VM::needs_finalizer(GCObject* o) {
     if (o->kind == ObjType::Generator) {
         // a generator suspended in a try / with block: close() runs its finally blocks (the
         // async generators are finalized by their event loop: asyncio's shutdown_asyncgens)
+        // a coroutine never awaited: python warns (RuntimeWarning)
         Generator* gen = static_cast<Generator*>(o);
+        if (gen->gen_kind == GenKind::Coroutine && !gen->started && !gen->finished) {
+            return true;
+        }
         return gen->gen_kind != GenKind::AsyncGenerator && gen->started && !gen->finished && !gen->running &&
                gen->frame && (!gen->frame->handlers.empty() || !gen->yieldfrom.is_undef());
     }
@@ -136,8 +140,16 @@ void VM::run_finalizers() {
 
         for (TValue const& o: objects) {
             if (o.is<Generator>()) {
+                Generator* gen = o.as<Generator>();
                 try {
-                    gen_close(*this, o.as<Generator>());
+                    if (gen->gen_kind == GenKind::Coroutine && !gen->started) {
+                        gen->finished   = true;
+                        TValue qualname = gen->qualname.is<String>() ? gen->qualname : gen->name;
+                        warn(b.RuntimeWarning, "coroutine '" + (qualname.is<String>() ? qualname.as<String>()->data : std::string("?")) +
+                                                   "' was never awaited");
+                    } else {
+                        gen_close(*this, gen);
+                    }
                 } catch (ScriptError& e) {
                     write_unraisable(e.exception, o);
                 }
@@ -751,26 +763,6 @@ TValue gc_set_debug(VM& vm, TValue, CallArgs const& args) {
     return TValue::none();
 }
 
-TValue gc_debug_roots(VM& vm, TValue, CallArgs const& args) {
-    GCObject* target = args[0].o;
-    auto check = [&](TValue v, std::string what) {
-        if (v.is_obj() && v.o == target) {
-            std::fprintf(stderr, "ROOT %s\n", what.c_str());
-        }
-    };
-    for (std::size_t i = 0; i < vm.pins.size(); i++) check(vm.pins[i], "pin " + std::to_string(i));
-    for (auto* pv: vm.pinned_vectors) for (auto& v: *pv) check(v, "pinned vector");
-    for (std::size_t f = 0; f < vm.frames.size(); f++) {
-        Frame* fr = vm.frames[f];
-        std::size_t live = fr->pc > 0 && std::size_t(fr->pc) <= fr->proto->live.size() ? fr->proto->live[fr->pc - 1] : 9999;
-        for (std::size_t r = 0; r < fr->regs.size(); r++) check(fr->regs[r], "frame " + std::to_string(f) + " " + fr->proto->name + " reg " + std::to_string(r) + " live " + std::to_string(live) + " pc " + std::to_string(fr->pc));
-    }
-    check(vm.last_exception, "last_exception");
-    check(vm.traceback, "traceback");
-    for (auto* o: vm.permanent) check(TValue::object(o), "permanent");
-    return TValue::none();
-}
-
 TValue gc_noop(VM& vm, TValue, CallArgs const& args) { return TValue::none(); }
 TValue gc_zero(VM& vm, TValue, CallArgs const& args) { return TValue::integer(0); }
 
@@ -795,7 +787,6 @@ TValue module_gc(VM& vm, TValue, CallArgs const&) {
     def("get_debug", gc_get_debug);
     def("set_debug", gc_set_debug);
     def("freeze", gc_noop);
-    def("_debug_roots", gc_debug_roots);
     def("unfreeze", gc_noop);
     def("get_freeze_count", gc_zero);
     g->table.set(vm.str("garbage"), obj(vm.new_list()));
