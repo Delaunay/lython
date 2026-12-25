@@ -1246,6 +1246,8 @@ static void compute_temp_liveness(Proto* proto) {
         case OpCode::JMP: succ1[pc] = int(pc) + 1 + get_sBx(i); break;
         case OpCode::CALL: rd_range(a, b + 1); wr(a); break;
         case OpCode::CALLKW: rd_range(a, b + c + 1); wr(a); break;
+        case OpCode::SELF: rd(b); wr(a); wr(a + 1); break;
+        case OpCode::CALLSELF: rd_range(a, b + c + 2); wr(a); break;
         case OpCode::CALLEX:
             rd(a);
             rd(a + 1);
@@ -1469,6 +1471,10 @@ int Compiler::emit(Instruction i) {
             live = std::max(live, a + 1 + get_B(i) + get_C(i));
         } else if (op == OpCode::CALLEX) {
             live = std::max(live, a + 3);
+        } else if (op == OpCode::SELF) {
+            live = std::max(live, a + 2);
+        } else if (op == OpCode::CALLSELF) {
+            live = std::max(live, a + 2 + get_B(i) + get_C(i));
         }
     }
     proto->live.push_back(uint16_t(std::min(live, 65535)));
@@ -3773,6 +3779,15 @@ void Compiler::compile_inlined(FunctionDef* def, Call* call, int target) {
     free_to(save);
 }
 
+// the constant tuple of the keyword names of a call (the EXTRAARG of CALLKW / CALLSELF)
+int Compiler::keyword_names(Call* call) {
+    std::vector<TValue> names;
+    for (Keyword& kw: call->keywords) {
+        names.push_back(vm.str(ident(kw.arg)));
+    }
+    return constant(TValue::object(vm.new_tuple(std::move(names))));
+}
+
 void Compiler::compile_call(Call* call, int target, bool discard) {
     if (Name* fn = cast<Name>(call->func)) {
         auto def = inline_defs.find(name_id(fn->id));
@@ -3844,6 +3859,36 @@ void Compiler::compile_call(Call* call, int target, bool discard) {
         return;
     }
 
+    // obj.name(...): a method call, the method is not bound (SELF / CALLSELF)
+    Attribute* method = cast<Attribute>(call->func);
+    int        method_k = method != nullptr ? constant_str(name_id(method->attr)) : 0;
+    if (method != nullptr && method_k <= MAXARG_C) {
+        int base = in_place ? target : alloc_reg();
+        alloc_reg(1 + npos + nkw);
+        {
+            LocationScope attr_location(fs, *method);
+            int           s   = fs->freereg;
+            int           obj = operand(method->value);
+            emit_ABC(OpCode::SELF, base, obj, method_k);
+            free_to(s);
+        }
+        for (int i = 0; i < npos; i++) {
+            compile_expr(call->args[std::size_t(i)], base + 2 + i);
+        }
+        for (int i = 0; i < nkw; i++) {
+            compile_expr(call->keywords[std::size_t(i)].value, base + 2 + npos + i);
+        }
+        emit_ABC(OpCode::CALLSELF, base, npos, nkw);
+        if (nkw > 0) {
+            emit(make_Ax(OpCode::EXTRAARG, keyword_names(call)));
+        }
+        if (base != target) {
+            emit_ABC(OpCode::MOVE, target, base, 0);
+        }
+        free_to(save);
+        return;
+    }
+
     int base = in_place ? target : alloc_reg();
     alloc_reg(npos + nkw);
 
@@ -3856,13 +3901,8 @@ void Compiler::compile_call(Call* call, int target, bool discard) {
     }
 
     if (nkw > 0) {
-        std::vector<TValue> names;
-        for (Keyword& kw: call->keywords) {
-            names.push_back(vm.str(ident(kw.arg)));
-        }
-        int k = constant(TValue::object(vm.new_tuple(std::move(names))));
         emit_ABC(OpCode::CALLKW, base, npos, nkw);
-        emit(make_Ax(OpCode::EXTRAARG, k));
+        emit(make_Ax(OpCode::EXTRAARG, keyword_names(call)));
     } else {
         emit_ABC(OpCode::CALL, base, npos, 0);
     }

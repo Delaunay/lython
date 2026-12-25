@@ -540,6 +540,11 @@ struct VM {
 
     TValue getattr(TValue obj, String* name);
     bool   try_getattr(TValue obj, String* name, TValue& out);
+    // obj.name(...) (SELF): true when obj.name is a method of the class of obj that getattr would
+    // bind to obj (a user function, a native method of a builtin value), `fn` is the function
+    bool   method_lookup(TValue obj, String* name, TValue& fn);
+    // the call of the native method `fn` bound to self (VM::bind) without the bound native
+    TValue call_native_method(Native* fn, TValue self, CallArgs const& args);
     void   setattr(TValue obj, String* name, TValue value);
     void   delattr(TValue obj, String* name);
     // the attribute access without the user __getattribute__ / __setattr__ / __delattr__

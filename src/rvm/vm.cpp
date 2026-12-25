@@ -1101,6 +1101,20 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
     raise(b.TypeError, "'" + type_name(fn) + "' object is not callable");
 }
 
+TValue VM::call_native_method(Native* native, TValue self, CallArgs const& args) {
+    // the bound native of VM::bind: bound to the builtin value, keywords checked as a bound call
+    TValue bound = native->raw_self ? self : plain(self);
+    if (args.nkw > 0) {
+        CallArgs            call = args;
+        std::vector<TValue> storage;
+        check_keywords(native->keywords, native->owner, native->name, call, storage, 0);
+        NoGC guard(*this);
+        return native->fn(*this, bound, call);
+    }
+    NoGC guard(*this);
+    return native->fn(*this, bound, args);
+}
+
 // type.__call__: the instance is made by __new__, then __init__ runs
 Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bool& done) {
     done       = false;
@@ -2256,6 +2270,60 @@ VM::Status VM::run(std::size_t base) {
                     TValue result;
                     bool   done     = false;
                     Frame* callee   = prepare_call(R[a], args, result, done);
+                    if (done) {
+                        R[a] = result;
+                        break;
+                    }
+                    callee->ret_reg = a;
+                    push_frame(callee);
+                    RVM_LOAD_FRAME();
+                    break;
+                }
+
+                case OpCode::SELF: {
+                    TValue  obj  = R[get_B(i)];
+                    String* name = K[get_C(i)].as<String>();
+                    TValue  fn;
+                    if (method_lookup(obj, name, fn)) {
+                        R[a]     = fn;
+                        R[a + 1] = obj;
+                    } else {
+                        R[a]     = getattr(obj, name);
+                        R[a + 1] = TValue::undef();
+                    }
+                    break;
+                }
+
+                case OpCode::CALLSELF: {
+                    RVM_SAFEPOINT();
+
+                    CallArgs args;
+                    int      nargs = get_B(i);
+                    if (get_C(i) > 0) {
+                        Instruction extra = code[frame->pc++];
+                        args.kw           = &R[a + 2 + nargs];
+                        args.nkw          = get_C(i);
+                        args.kwnames      = K[get_Ax(extra)].as<Tuple>()->items.data();
+                    }
+                    TValue self = R[a + 1];
+                    if (self.is_undef()) {
+                        args.pos  = &R[a + 2];
+                        args.npos = nargs;
+                    } else if (R[a].is<Native>()) {
+                        args.pos  = &R[a + 2];
+                        args.npos = nargs;
+                        TValue result = call_native_method(R[a].as<Native>(), self, args);
+                        R[a] = result;
+                        break;
+                    } else {
+                        // the function of the method, self is its first argument
+                        args.pos  = &R[a + 1];
+                        args.npos = nargs + 1;
+                    }
+
+                    TValue result;
+                    bool   done   = false;
+                    Frame* callee = prepare_call(R[a], args, result, done);
                     if (done) {
                         R[a] = result;
                         break;
@@ -4342,7 +4410,8 @@ void VM::disassemble(Proto* proto, std::ostream& os, int depth) {
         case OpCode::DELNAME:
         case OpCode::IMPORT: os << "\t; " << repr(proto->k[std::size_t(get_Bx(i))]); break;
         case OpCode::IMPORTFROM: os << "\t; " << repr(proto->k[std::size_t(get_C(i))]); break;
-        case OpCode::GETATTR: os << "\t; " << proto->k[std::size_t(get_C(i))].as<String>()->data; break;
+        case OpCode::GETATTR:
+        case OpCode::SELF: os << "\t; " << proto->k[std::size_t(get_C(i))].as<String>()->data; break;
         case OpCode::SETATTR: os << "\t; " << proto->k[std::size_t(get_B(i))].as<String>()->data; break;
         case OpCode::JMP:
         case OpCode::SETUPEXCEPT: os << "\t; to " << (int(pc) + 1 + get_sBx(i)); break;

@@ -3589,6 +3589,55 @@ bool VM::try_getattr(TValue obj, String* name, TValue& out) {
     return generic_getattr(obj, name, out, true);
 }
 
+bool VM::method_lookup(TValue obj, String* name, TValue& fn) {
+    if (name == names.__class__) {
+        return false;
+    }
+    Class* cls = nullptr;
+    if (obj.is_obj()) {
+        switch (obj.o->kind) {
+        case ObjType::Instance: {
+            // generic_getattr: a function of the class is a non data descriptor, an attribute
+            // of the instance wins over it
+            Instance* inst = obj.as<Instance>();
+            cls            = inst->cls;
+            if ((cls->hooks & Class::HookGetattribute) != 0 || cls == b.genericalias) {
+                return false;
+            }
+            TValue* attr = lookup(cls, name);
+            if (attr == nullptr || !attr->is<Closure>() || inst->attrs().find_str(name) != nullptr) {
+                return false;
+            }
+            fn = *attr;
+            return true;
+        }
+        // the builtin values without attributes of their own (generic_getattr): the natives of
+        // their class
+        case ObjType::String:
+        case ObjType::List:
+        case ObjType::Tuple:
+        case ObjType::Dict:
+        case ObjType::Set:
+        case ObjType::Bytes:
+        case ObjType::ByteArray:
+            if (obj.o->subclass != nullptr) {
+                return false;
+            }
+            break;
+        default: return false;
+        }
+    } else if (obj.is_undef()) {
+        return false;
+    }
+    cls          = class_of(obj);
+    TValue* attr = lookup(cls, name);
+    if (attr == nullptr || !attr->is<Native>() || !attr->as<Native>()->self.is_undef()) {
+        return false;
+    }
+    fn = *attr;
+    return true;
+}
+
 bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
     if (name == names.__class__) {
         out = TValue::object(class_of(obj));

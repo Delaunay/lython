@@ -82,6 +82,10 @@ namespace rvm {
     X(CALLKW,      ABC)   /* R[A] = R[A](R[A+1] .. R[A+B], kw=R[A+B+1] .. R[A+B+C])         */ \
                           /*   followed by EXTRAARG Ax: K[Ax] tuple of keyword names        */ \
     X(CALLEX,      ABC)   /* R[A] = R[A](*R[A+1], **R[A+2] if B)                            */ \
+    X(SELF,        ABC)   /* method call: R[A] = R[B].K[C]; R[A+1] = undef, or when it is a */ \
+                          /*   method of the class of R[B]: R[A] = the function, R[A+1] = R[B] */ \
+    X(CALLSELF,    ABC)   /* after SELF A: R[A] = R[A](R[A+1] if bound, R[A+2] .. R[A+B+1], */ \
+                          /*   kw=R[A+B+2] .. R[A+B+C+1]), C > 0: followed by EXTRAARG (CALLKW) */ \
     X(RETURN,      ABC)   /* return R[A] if B else None                                     */ \
     X(CLOSURE,     ABx)   /* R[A] = closure(PROTO[Bx])                                      */ \
     X(DEFAULTS,    ABC)   /* R[A].defaults = R[B] (tuple); if C: R[A].kwdefaults = R[B+1]   */ \

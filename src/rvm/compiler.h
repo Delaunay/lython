@@ -341,6 +341,7 @@ struct Compiler {
     void compile_annotation(ExprNode* expr, int target);
     int  operand(ExprNode* expr);  // register holding the value of expr (may allocate)
     void compile_call(Call* call, int target, bool discard);
+    int  keyword_names(Call* call);
     // the call of an inlined comprehension (see is_inlined_comprehension)
     void compile_inlined(FunctionDef* def, Call* call, int target);
     // the keywords of a call (kind 2) or a class statement (kind 1) into the dict R[dict]
