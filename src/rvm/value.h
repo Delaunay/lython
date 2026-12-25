@@ -217,14 +217,6 @@ struct Tuple: public GCObject {
     std::vector<TValue> items;
 };
 
-// hashing & equality using python semantics (defined in object.cpp)
-struct KeyHash {
-    std::size_t operator()(TValue const& v) const;
-};
-struct KeyEq {
-    bool operator()(TValue const& a, TValue const& b) const;
-};
-
 // Insertion ordered hash table used by dict, set, instances and classes
 struct HashTable {
     struct Entry {
@@ -236,9 +228,16 @@ struct HashTable {
     HashTable() = default;
     explicit HashTable(bool python_set): python_set(python_set) {}
 
-    std::vector<Entry>                                    entries;
-    std::unordered_map<TValue, uint32_t, KeyHash, KeyEq> index;
-    std::size_t                                           live = 0;
+    std::vector<Entry> entries;
+    // the tables of the dicts are python's compact dict: `entries` in insertion order (the dead
+    // ones are erased keys, dropped by compact()), hashes[i] the hash of entries[i].key, and
+    // `index` an open addressing table (python's probing) of 2^n slots holding the position of
+    // an entry, empty_slot or dummy_slot (an erased key); empty until the first key
+    std::vector<uint32_t> index;
+    std::size_t           index_fill = 0;  // the slots of index used: live keys + dummies
+    std::size_t           live       = 0;
+    static constexpr uint32_t empty_slot = 0xFFFFFFFFu;
+    static constexpr uint32_t dummy_slot = 0xFFFFFFFEu;
 
     // the tables of the sets are python's set table (Objects/setobject.c): entries[i] is the
     // slot i (the iteration order of python, the dead entries are the empty and the dummy
@@ -248,6 +247,9 @@ struct HashTable {
     std::vector<int64_t> hashes;
     std::size_t          fill   = 0;  // the slots used: live keys + dummies
     std::size_t          finger = 0;  // where set.pop() starts
+    // bumped when the keys change (a key added or removed, the entries moved): a user __eq__
+    // called by a lookup that changes the table restarts it
+    uint32_t             mutations = 0;
 
     TValue* find(TValue const& key);
     void    set(TValue const& key, TValue const& value);
@@ -270,6 +272,13 @@ struct HashTable {
 private:
     void set_alloc(std::size_t size);
     void set_insert_clean(TValue const& key, int64_t hash, TValue const& value);
+
+    // dict tables: the entry of the key (-1: absent), `slot` its slot in index
+    long dict_lookup(TValue const& key, uint64_t hash, std::size_t& slot);
+    // a key known to be absent
+    void dict_insert(TValue const& key, uint64_t hash, TValue const& value);
+    // index made again for the live entries (and `extra` more keys)
+    void dict_reindex(std::size_t extra);
 public:
 
     // Lookup by interned string, fast path for attributes

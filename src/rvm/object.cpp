@@ -1911,26 +1911,128 @@ bool VM::builtin_equal(TValue a, TValue b_) {
     }
 }
 
-std::size_t KeyHash::operator()(TValue const& v) const { return current_vm()->hash(v); }
-
-bool KeyEq::operator()(TValue const& a, TValue const& b) const {
-    return a.same(b) || current_vm()->equal(a, b);
-}
-
 // =============================================================================
 // Hash table
 // =============================================================================
+
+namespace {
+constexpr int dict_perturb_shift = 5;
+
+// the python hash of a key: interned strings and ints without the VM
+inline uint64_t table_hash(TValue const& key) {
+    if (key.type == VType::Obj && key.o->kind == ObjType::String && key.o->subclass == nullptr) {
+        return static_cast<String*>(key.o)->hash;
+    }
+    if (key.type == VType::Int) {
+        return hash_int(key.i);
+    }
+    return current_vm()->hash(key);
+}
+
+// two keys that are not the same value and can not be equal: strings are interned (equal plain
+// strings are the same object), ints are compared by value
+inline bool never_equal(TValue const& a, TValue const& b) {
+    if (a.type == VType::Obj && b.type == VType::Obj) {
+        return a.o->kind == ObjType::String && b.o->kind == ObjType::String && a.o->subclass == nullptr &&
+               b.o->subclass == nullptr;
+    }
+    return a.type == VType::Int && b.type == VType::Int;
+}
+}  // namespace
+
+long HashTable::dict_lookup(TValue const& key, uint64_t hash, std::size_t& slot) {
+restart:
+    if (index.empty()) {
+        return -1;
+    }
+    std::size_t mask    = index.size() - 1;
+    std::size_t i       = std::size_t(hash) & mask;
+    uint64_t    perturb = hash;
+    while (true) {
+        uint32_t ix = index[i];
+        if (ix == empty_slot) {
+            return -1;
+        }
+        if (ix != dummy_slot) {
+            TValue const& start = entries[ix].key;
+            if (start.same(key)) {
+                slot = i;
+                return long(ix);
+            }
+            if (uint64_t(hashes[ix]) == hash && !never_equal(start, key)) {
+                uint32_t before = mutations;
+                bool     eq     = current_vm()->equal(TValue(start), key);
+                // the __eq__ changed the keys: python starts again
+                if (mutations != before) {
+                    goto restart;
+                }
+                if (eq) {
+                    slot = i;
+                    return long(ix);
+                }
+            }
+        }
+        perturb >>= dict_perturb_shift;
+        i = (i * 5 + 1 + std::size_t(perturb)) & mask;
+    }
+}
+
+void HashTable::dict_reindex(std::size_t extra) {
+    std::size_t size = 8;
+    while (size < (live + extra) * 3) {
+        size <<= 1;
+    }
+    index.assign(size, empty_slot);
+    std::size_t mask = size - 1;
+    for (std::size_t j = 0; j < entries.size(); j++) {
+        if (!entries[j].alive) {
+            continue;
+        }
+        uint64_t    perturb = uint64_t(hashes[j]);
+        std::size_t i       = std::size_t(perturb) & mask;
+        while (index[i] != empty_slot) {
+            perturb >>= dict_perturb_shift;
+            i = (i * 5 + 1 + std::size_t(perturb)) & mask;
+        }
+        index[i] = uint32_t(j);
+    }
+    index_fill = live;
+    mutations += 1;
+}
+
+void HashTable::dict_insert(TValue const& key, uint64_t hash, TValue const& value) {
+    if ((index_fill + 1) * 3 > index.size() * 2) {
+        dict_reindex(1);
+    }
+    std::size_t mask    = index.size() - 1;
+    std::size_t i       = std::size_t(hash) & mask;
+    uint64_t    perturb = hash;
+    // the key is absent: the first dummy of its probe sequence can be reused
+    while (index[i] != empty_slot && index[i] != dummy_slot) {
+        perturb >>= dict_perturb_shift;
+        i = (i * 5 + 1 + std::size_t(perturb)) & mask;
+    }
+    if (index[i] == empty_slot) {
+        index_fill += 1;
+    }
+    index[i] = uint32_t(entries.size());
+    entries.push_back({key, value, true});
+    hashes.push_back(int64_t(hash));
+    live += 1;
+    mutations += 1;
+}
 
 TValue* HashTable::find(TValue const& key) {
     if (python_set) {
         long slot = set_lookup(key, int64_t(current_vm()->hash(key)));
         return slot < 0 ? nullptr : &entries[std::size_t(slot)].value;
     }
-    auto it = index.find(key);
-    if (it == index.end()) {
+    if (live == 0) {
         return nullptr;
     }
-    return &entries[it->second].value;
+    std::size_t slot;
+    long        ix = dict_lookup(key, table_hash(key), slot);
+    return ix < 0 ? nullptr : &entries[std::size_t(ix)].value;
 }
 
 void HashTable::set(TValue const& key, TValue const& value) {
@@ -1938,30 +2040,35 @@ void HashTable::set(TValue const& key, TValue const& value) {
         set_add(key, int64_t(current_vm()->hash(key)), value);
         return;
     }
-    auto it = index.find(key);
-    if (it != index.end()) {
-        entries[it->second].value = value;
+    uint64_t    hash = table_hash(key);
+    std::size_t slot;
+    long        ix = live == 0 ? -1 : dict_lookup(key, hash, slot);
+    if (ix >= 0) {
+        entries[std::size_t(ix)].value = value;
         return;
     }
-    index.emplace(key, uint32_t(entries.size()));
-    entries.push_back({key, value, true});
-    live += 1;
+    dict_insert(key, hash, value);
 }
 
 bool HashTable::erase(TValue const& key) {
     if (python_set) {
         return set_discard(key, int64_t(current_vm()->hash(key)));
     }
-    auto it = index.find(key);
-    if (it == index.end()) {
+    if (live == 0) {
         return false;
     }
-    Entry& e = entries[it->second];
-    e.alive  = false;
-    e.key    = TValue();
-    e.value  = TValue();
-    index.erase(it);
+    std::size_t slot;
+    long        ix = dict_lookup(key, table_hash(key), slot);
+    if (ix < 0) {
+        return false;
+    }
+    index[slot] = dummy_slot;
+    Entry& e    = entries[std::size_t(ix)];
+    e.alive     = false;
+    e.key       = TValue();
+    e.value     = TValue();
     live -= 1;
+    mutations += 1;
 
     if (entries.size() > 16 && live < entries.size() / 2) {
         compact();
@@ -1973,23 +2080,26 @@ void HashTable::clear() {
     entries.clear();
     index.clear();
     hashes.clear();
-    live = 0;
-    fill = 0;
+    live       = 0;
+    fill       = 0;
+    index_fill = 0;
+    mutations += 1;
 }
 
 void HashTable::compact() {
-    std::vector<Entry> alive;
+    std::vector<Entry>   alive;
+    std::vector<int64_t> alive_hashes;
     alive.reserve(live);
-    for (Entry& e: entries) {
-        if (e.alive) {
-            alive.push_back(e);
+    alive_hashes.reserve(live);
+    for (std::size_t j = 0; j < entries.size(); j++) {
+        if (entries[j].alive) {
+            alive.push_back(entries[j]);
+            alive_hashes.push_back(hashes[j]);
         }
     }
     entries = std::move(alive);
-    index.clear();
-    for (std::size_t i = 0; i < entries.size(); i++) {
-        index.emplace(entries[i].key, uint32_t(i));
-    }
+    hashes  = std::move(alive_hashes);
+    dict_reindex(0);
 }
 
 // =============================================================================
