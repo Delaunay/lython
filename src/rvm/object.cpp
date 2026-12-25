@@ -1985,7 +1985,7 @@ restart:
                 return long(ix);
             }
             if (uint64_t(hashes[ix]) == hash && !never_equal(start, key)) {
-                uint32_t before = mutations;
+                uint32_t before = mutations.value;
                 bool     eq     = current_vm()->equal(TValue(start), key);
                 // the __eq__ changed the keys: python starts again
                 if (mutations != before) {
@@ -2041,6 +2041,11 @@ void HashTable::dict_insert(TValue const& key, uint64_t hash, TValue const& valu
         index_fill += 1;
     }
     index[i] = uint32_t(entries.size());
+    if (entries.capacity() == 0) {
+        // most dicts and instances have a few keys: one allocation for them
+        entries.reserve(4);
+        hashes.reserve(4);
+    }
     entries.push_back({key, value, true});
     hashes.push_back(int64_t(hash));
     live += 1;
@@ -2058,6 +2063,14 @@ TValue* HashTable::find(TValue const& key) {
     std::size_t slot;
     long        ix = dict_lookup(key, table_hash(key), slot);
     return ix < 0 ? nullptr : &entries[std::size_t(ix)].value;
+}
+
+long HashTable::index_of(TValue const& key) {
+    if (python_set || live == 0) {
+        return -1;
+    }
+    std::size_t slot;
+    return dict_lookup(key, table_hash(key), slot);
 }
 
 void HashTable::set(TValue const& key, TValue const& value) {

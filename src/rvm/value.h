@@ -12,6 +12,7 @@
 #include "buffer/memoryview.h"
 #include "utilities/bigint.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -265,9 +266,27 @@ struct HashTable {
     std::size_t          finger = 0;  // where set.pop() starts
     // bumped when the keys change (a key added or removed, the entries moved): a user __eq__
     // called by a lookup that changes the table restarts it
-    uint32_t             mutations = 0;
+    // (an assigned table counts as a change: the inline caches of GETGLOBAL see it)
+    struct Mutations {
+        uint32_t value = 0;
+        Mutations()    = default;
+        Mutations(Mutations const& other): value(other.value) {}
+        Mutations& operator=(Mutations const& other) {
+            value = std::max(value, other.value) + 1;
+            return *this;
+        }
+        Mutations& operator+=(uint32_t n) {
+            value += n;
+            return *this;
+        }
+        bool operator!=(uint32_t other) const { return value != other; }
+        bool operator==(uint32_t other) const { return value == other; }
+    };
+    Mutations            mutations;
 
     TValue* find(TValue const& key);
+    // dicts: the position of the key in entries, -1 when absent (or a set)
+    long    index_of(TValue const& key);
     void    set(TValue const& key, TValue const& value);
     bool    erase(TValue const& key);
     void    clear();
@@ -305,6 +324,8 @@ struct Dict: public GCObject {
     RVM_OBJECT(Dict)
 
     HashTable table;
+    // unique in its VM (VM::new_dict): the dict of an inline cache of GETGLOBAL is recognized by it
+    uint64_t  serial = 0;
 };
 
 struct Set: public GCObject {
@@ -385,6 +406,16 @@ struct AttrCache {
     Kind          kind = Empty;
 };
 
+// The inline cache of GETGLOBAL / SETGLOBAL (Proto::global_caches): the position of the name in
+// the entries of the globals (the dict whose serial is `globals`), or in the builtins (`builtins`)
+// while the keys of the globals are the ones seen (version: HashTable::mutations)
+struct GlobalCache {
+    uint64_t globals  = 0;
+    uint64_t builtins = 0;  // 0: the name is a global
+    uint32_t version  = 0;
+    uint32_t index    = 0;
+};
+
 struct Proto: public GCObject {
     RVM_OBJECT(Proto)
 
@@ -441,6 +472,7 @@ struct Proto: public GCObject {
     std::vector<CompLocal> comp_locals;
     // the inline caches of the instructions numbered by the compiler (get_cache)
     std::vector<AttrCache> caches;
+    std::vector<GlobalCache> global_caches;
 };
 
 struct UpVal: public GCObject {

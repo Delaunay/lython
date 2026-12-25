@@ -1494,6 +1494,10 @@ int Compiler::emit(Instruction i) {
         proto->caches.size() < std::size_t(max_caches)) {
         proto->caches.emplace_back();
         i = set_cache(i, int(proto->caches.size()));
+    } else if ((op == OpCode::GETGLOBAL || op == OpCode::SETGLOBAL) &&
+               proto->global_caches.size() < std::size_t(max_caches)) {
+        proto->global_caches.emplace_back();
+        i = set_cache(i, int(proto->global_caches.size()));
     }
     proto->code.push_back(i);
     proto->lines.push_back(fs->line);

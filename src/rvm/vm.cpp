@@ -260,7 +260,11 @@ Tuple* VM::new_tuple(std::vector<TValue> items) {
     return tuple;
 }
 
-Dict* VM::new_dict() { return alloc<Dict>(); }
+Dict* VM::new_dict() {
+    Dict* dict   = alloc<Dict>();
+    dict->serial = next_dict_serial++;
+    return dict;
+}
 Set*  VM::new_set() { return alloc<Set>(); }
 
 Native* VM::new_native(std::string const& name, NativeFn fn, TValue self) {
@@ -2065,17 +2069,73 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::SETUPVAL: *cl->upvals[std::size_t(get_B(i))]->v = R[a]; break;
 
                 case OpCode::GETGLOBAL: {
-                    TValue key = K[get_Bx(i)];
-                    if (TValue* v = frame->globals->table.find(key)) {
-                        R[a] = *v;
-                    } else if (TValue* v = builtins->table.find(key)) {
-                        R[a] = *v;
+                    TValue     key     = K[get_Bx(i)];
+                    HashTable& globals = frame->globals->table;
+                    int        slot    = get_cache(i);
+                    if (slot != 0) {
+                        // the inline cache: the entry of the name in the globals, or in the
+                        // builtins while the keys of the globals did not change
+                        GlobalCache& cache = p->global_caches[std::size_t(slot - 1)];
+                        if (cache.globals == frame->globals->serial) {
+                            HashTable& table = cache.builtins == 0 ? globals : builtins->table;
+                            if ((cache.builtins == 0 ||
+                                 (cache.builtins == builtins->serial && globals.mutations == cache.version)) &&
+                                cache.index < table.entries.size()) {
+                                HashTable::Entry& e = table.entries[cache.index];
+                                if (e.alive && e.key.type == VType::Obj && e.key.o == key.o) {
+                                    R[a] = e.value;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (long index = globals.index_of(key); index >= 0) {
+                        R[a] = globals.entries[std::size_t(index)].value;
+                        if (slot != 0) {
+                            GlobalCache& cache = p->global_caches[std::size_t(slot - 1)];
+                            cache.globals      = frame->globals->serial;
+                            cache.builtins     = 0;
+                            cache.index        = uint32_t(index);
+                        }
+                    } else if (long index = builtins->table.index_of(key); index >= 0) {
+                        R[a] = builtins->table.entries[std::size_t(index)].value;
+                        if (slot != 0) {
+                            GlobalCache& cache = p->global_caches[std::size_t(slot - 1)];
+                            cache.globals      = frame->globals->serial;
+                            cache.builtins     = builtins->serial;
+                            cache.version      = globals.mutations.value;
+                            cache.index        = uint32_t(index);
+                        }
                     } else {
                         raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
                     }
                     break;
                 }
-                case OpCode::SETGLOBAL: frame->globals->table.set(K[get_Bx(i)], R[a]); break;
+                case OpCode::SETGLOBAL: {
+                    TValue     key     = K[get_Bx(i)];
+                    HashTable& globals = frame->globals->table;
+                    int        slot    = get_cache(i);
+                    if (slot != 0) {
+                        GlobalCache& cache = p->global_caches[std::size_t(slot - 1)];
+                        if (cache.globals == frame->globals->serial && cache.index < globals.entries.size()) {
+                            HashTable::Entry& e = globals.entries[cache.index];
+                            if (e.alive && e.key.type == VType::Obj && e.key.o == key.o) {
+                                e.value = R[a];
+                                break;
+                            }
+                        }
+                    }
+                    globals.set(key, R[a]);
+                    if (slot != 0) {
+                        if (long index = globals.index_of(key); index >= 0) {
+                            GlobalCache& cache = p->global_caches[std::size_t(slot - 1)];
+                            cache.globals      = frame->globals->serial;
+                            cache.builtins     = 0;
+                            cache.index        = uint32_t(index);
+                        }
+                    }
+                    break;
+                }
                 case OpCode::DELGLOBAL: {
                     TValue key = K[get_Bx(i)];
                     if (!frame->globals->table.erase(key)) {

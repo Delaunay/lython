@@ -550,6 +550,7 @@ struct VM {
     // the version tag of a class (Class::version_tag), the classes of its mro get one
     uint64_t class_tag(Class* cls);
     uint64_t next_class_tag = 1;
+    uint64_t next_dict_serial = 1;  // Dict::serial
     // the call of the native method `fn` bound to self (VM::bind) without the bound native
     TValue call_native_method(Native* fn, TValue self, CallArgs const& args);
     void   setattr(TValue obj, String* name, TValue value);
