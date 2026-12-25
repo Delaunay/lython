@@ -145,7 +145,6 @@ Modularity
   * Parser
 
 * Codegen
-  * lisp
   * C
   * C++
 

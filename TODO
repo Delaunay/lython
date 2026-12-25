@@ -18,10 +18,6 @@ Lexer / Parser
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)
-* [ ] The lisp printer (src/ast/ops/lisp.cpp) is not built: it is not in src/CMakeLists.txt, it is
-      half-converted to Sexp return types (106 compile errors) and its `out` member is never
-      initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
-      or delete it
 * [ ] Speed of a -O0 debug build (the tests run one): the parser copies every token twice
       (Parser::next_token: the line kept for the error messages, `_last_token`), the lexer looks
       every identifier up in two String keyed tables (default_precedence, keywords), every

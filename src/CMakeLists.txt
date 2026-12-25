@@ -95,6 +95,9 @@ SET(ADD_HEADERS
 FIND_PACKAGE(Python)
 
 FILE(GLOB_RECURSE AST_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/ast/*.h)
+# the list of the headers: a header removed (or added) regenerates generated.cpp, the file is
+# only written when the list changes
+FILE(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ast_headers.txt CONTENT "${AST_HEADERS}")
 
 ADD_CUSTOM_COMMAND(
     OUTPUT generated.cpp
@@ -102,7 +105,7 @@ ADD_CUSTOM_COMMAND(
     COMMAND Python::Interpreter
     ARGS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${CMAKE_SOURCE_DIR}/src/ast generated.cpp
     # regenerate when the AST headers change (otherwise a stale generated.cpp breaks the build)
-    DEPENDS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${AST_HEADERS}
+    DEPENDS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${AST_HEADERS} ${CMAKE_CURRENT_BINARY_DIR}/ast_headers.txt
 )
 
 # The standard library (lib/*.py, library.h) is optional: the VM finds it on the disk (the
