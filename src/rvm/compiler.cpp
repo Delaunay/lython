@@ -4,6 +4,7 @@
 #include "ast/ops.h"
 #include "lowering/anf.h"
 #include "lexer/literals.h"
+#include "logging/macros.h"
 #include "utilities/recursion.h"
 
 #include <algorithm>
@@ -955,6 +956,18 @@ Compiler::Compiler(VM& vm, std::string source): vm(vm), source(std::move(source)
 
 Compiler::~Compiler() {}
 
+// SEMA -> LOWERING -> VM: sema reports the SyntaxErrors of python's compiler (`break` outside a
+// loop, `return` outside a function, nonlocal misuse, `await` outside an async function, ...),
+// the compiler only sees valid code. A broken invariant is a bug of sema or of the lowering:
+// an assertion in debug builds, an internal error otherwise
+#define EXPECT_VALID(cond, what)                                   \
+    do {                                                           \
+        if (!(cond)) {                                             \
+            kwassert(false, std::string(what).c_str());            \
+            fail(std::string("internal error: ") + (what));        \
+        }                                                          \
+    } while (0)
+
 void Compiler::fail(std::string const& message) {
     CompileError err;
     err.message = message;
@@ -1649,9 +1662,7 @@ Compiler::Var Compiler::resolve(std::string const& id) {
         return var;
     }
 
-    if (fs->nonlocals.count(name)) {
-        fail("no binding for nonlocal '" + name + "' found");
-    }
+    EXPECT_VALID(fs->nonlocals.count(name) == 0, "sema checks the bindings of nonlocal names");
     var.kind = fs->kind == ScopeKind::Class && !class_comp ? VarKind::Name : VarKind::Global;
     return var;
 }
@@ -2041,22 +2052,6 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         int         level  = n->level.has_value() ? n->level.value() : 0;
         std::string module = std::string(std::size_t(std::max(level, 0)), '.') +
                              (n->module.has_value() ? ident(n->module.value()) : "");
-        if (module == "__future__") {
-            static const char* const features[] = {
-                "nested_scopes", "generators", "division", "absolute_import", "with_statement",
-                "print_function", "unicode_literals", "barry_as_FLUFL", "generator_stop",
-                "annotations"};
-            for (Alias& alias: n->names) {
-                std::string feature = ident(alias.name);
-                if (feature == "braces") {
-                    fail("not a chance");
-                }
-                if (std::find(std::begin(features), std::end(features), feature) ==
-                    std::end(features)) {
-                    fail("future feature " + feature + " is not defined");
-                }
-            }
-        }
         std::vector<TValue> fromlist;
         for (Alias& alias: n->names) {
             fromlist.push_back(vm.str(name_id(alias.name)));
@@ -2068,9 +2063,7 @@ void Compiler::compile_stmt(StmtNode* stmt) {
         for (Alias& alias: n->names) {
             std::string name = name_id(alias.name);
             if (name == "*") {
-                if (fs->kind != ScopeKind::Module) {
-                    fail("import * only allowed at module level");
-                }
+                EXPECT_VALID(fs->kind == ScopeKind::Module, "sema rejects import * outside of a module");
                 emit_ABC(OpCode::IMPORTSTAR, mod, 0, 0);
                 continue;
             }
@@ -2320,22 +2313,18 @@ void Compiler::unwind_blocks(int level) {
     }
 }
 
-#define EXCEPT_STAR_JUMP "'break', 'continue' and 'return' cannot appear in an except* block"
 
 void Compiler::compile_jump_out(bool is_break) {
     int loop = -1;
     for (int i = int(fs->blocks.size()) - 1; i >= 0; i--) {
-        if (fs->blocks[std::size_t(i)].kind == Block::StarHandler) {
-            fail(EXCEPT_STAR_JUMP);
-        }
+        EXPECT_VALID(fs->blocks[std::size_t(i)].kind != Block::StarHandler,
+                     "sema rejects the jumps out of an except* block");
         if (fs->blocks[std::size_t(i)].kind == Block::Loop) {
             loop = i;
             break;
         }
     }
-    if (loop < 0) {
-        fail(is_break ? "'break' outside loop" : "'continue' not properly in loop");
-    }
+    EXPECT_VALID(loop >= 0, "sema rejects break / continue outside of a loop");
 
     unwind_blocks(loop + 1);
 
@@ -2349,16 +2338,10 @@ void Compiler::compile_jump_out(bool is_break) {
 void Compiler::compile_return(StmtNode* n, ExprNode* value) {
     // eval code: the module returns the value of its expression (see compile_code)
     bool eval = mode == CompileMode::Eval && fs->kind == ScopeKind::Module;
-    if (fs->kind != ScopeKind::Function && !eval) {
-        fail("'return' outside function");
-    }
-    if (fs->async_gen && value != nullptr) {
-        fail("'return' with value in async generator");
-    }
+    EXPECT_VALID(fs->kind == ScopeKind::Function || eval, "sema rejects return outside of a function");
+    EXPECT_VALID(!fs->async_gen || value == nullptr, "sema rejects return with a value in an async generator");
     for (Block const& block: fs->blocks) {
-        if (block.kind == Block::StarHandler) {
-            fail(EXCEPT_STAR_JUMP);
-        }
+        EXPECT_VALID(block.kind != Block::StarHandler, "sema rejects the jumps out of an except* block");
     }
 
     bool has_cleanup = false;
@@ -2687,13 +2670,8 @@ void Compiler::compile_with(With* n, int item_index) {
 }
 
 void Compiler::check_async(const char* what) {
-    bool await = std::string(what) == "'await'";
-    if (fs->kind != ScopeKind::Function && await) {
-        fail("'await' outside function");
-    }
-    if (fs->kind != ScopeKind::Function || !fs->is_async) {
-        fail(std::string(what) + " outside async function");
-    }
+    EXPECT_VALID(fs->kind == ScopeKind::Function && fs->is_async,
+                 std::string("sema rejects ") + what + " outside of an async function");
 }
 
 //  loop: SEND value, it, sent      the awaitable iterator yields: pc++
@@ -2847,13 +2825,6 @@ void Compiler::compile_async_with(With* n, int item_index) {
 }
 
 void Compiler::compile_function(FunctionDef* n) {
-    if (n->async && n->display_name != nullptr && !(fs->kind == ScopeKind::Function && fs->is_async)) {
-        std::string display = n->display_name;
-        if (display == "<listcomp>" || display == "<setcomp>" || display == "<dictcomp>") {
-            fail("asynchronous comprehension outside of an asynchronous function");
-        }
-    }
-
     if (is_inlined_comprehension(n)) {
         inline_defs[name_id(n->name)] = n;
         return;
@@ -2912,9 +2883,7 @@ void Compiler::compile_function(FunctionDef* n) {
 
     allocate_variables(scope, params);
     for (std::string const& nonlocal: state.nonlocals) {
-        if (upvalue_index(fs, nonlocal) < 0) {
-            fail("no binding for nonlocal '" + nonlocal + "' found");
-        }
+        EXPECT_VALID(upvalue_index(fs, nonlocal) >= 0, "sema checks the bindings of nonlocal names");
     }
     compile_body(n->body);
     emit_ABC(OpCode::RETURN, 0, 0, 0);
@@ -3427,31 +3396,6 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
         break;
     }
 
-    //  it = iter(value)
-    //  loop: FORITER it, item
-    //        JMP exit
-    //        YIELD _, item
-    //        JMP loop
-    //  exit: target = None
-    case NodeKind::YieldFrom: {
-        YieldFrom* n     = cast<YieldFrom>(expr);
-        if (fs->is_async) {
-            fail("'yield from' inside async function");
-        }
-        int        value = operand(n->value);
-        int        it    = alloc_reg();
-        int        item  = alloc_reg();
-        emit_ABC(OpCode::GETITER, it, value, 0);
-        int loop = here();
-        emit_ABC(OpCode::FORITER, it, item, 0);
-        int exit = emit_jump();
-        emit_ABC(OpCode::YIELD, item, item, 0);
-        patch(emit_jump(), loop);
-        patch_here(exit);
-        emit_ABC(OpCode::LOADNONE, target, 0, 0);
-        break;
-    }
-
     case NodeKind::JoinedStr: compile_fstring(cast<JoinedStr>(expr), target); break;
 
     case NodeKind::Comment: emit_ABC(OpCode::LOADNONE, target, 0, 0); break;
@@ -3465,11 +3409,11 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
         break;
     }
 
-    case NodeKind::Starred: fail("can't use starred expression here");
 
     case NodeKind::BoolOp:
     case NodeKind::IfExp:
     case NodeKind::NamedExpr:
+    case NodeKind::YieldFrom:
     case NodeKind::Lambda:
     case NodeKind::ListComp:
     case NodeKind::SetComp:

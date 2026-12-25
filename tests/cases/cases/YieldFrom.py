@@ -20,3 +20,12 @@ def bad() -> str:
 # <<
 
 # >> error:: TypeError: expression `[1, 2]` of type `i32` is not compatible with type `str`
+
+
+# > sema: yield from in an async function
+# >> code
+async def fun(xs):
+    yield from xs
+# <<
+
+# >> error:: SyntaxError: 'yield from' inside async function

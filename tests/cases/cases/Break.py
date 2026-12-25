@@ -21,3 +21,13 @@ def fun():
 # <<
 
 # >> error:: SyntaxError: 'break' outside loop
+
+
+# > sema: a class body cannot leave the loop around it
+# >> code
+for x in [1]:
+    class A:
+        break
+# <<
+
+# >> error:: SyntaxError: 'break' outside loop

@@ -43,7 +43,10 @@ struct Equality {
     }
 
     bool exec(Alias const& a, Alias const& b, int depth) {
-        return a.asname == b.asname && a.name == b.name;
+        // (Optional::operator== is false when both are empty: `import a` has no asname)
+        bool same_asname = a.asname.has_value() == b.asname.has_value() &&
+                           (!a.asname.has_value() || a.asname.value() == b.asname.value());
+        return same_asname && a.name == b.name;
     }
 
     bool exec(Arg const& a, Arg const& b, int depth) {

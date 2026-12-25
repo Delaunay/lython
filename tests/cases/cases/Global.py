@@ -90,3 +90,37 @@ def broken():
 
 # >> error:: SyntaxError: name 'x' is parameter and global
 # >> error:: NameError: name 'missing_name' is not defined
+
+
+# > sema: global and nonlocal
+# >> code
+def fun():
+    x = 1
+    def g():
+        global x
+        nonlocal x
+# <<
+
+# >> error:: SyntaxError: name 'x' is nonlocal and global
+
+
+# > sema: an annotated name cannot be global
+# >> code
+x = 1
+def fun():
+    global x
+    x: int = 2
+# <<
+
+# >> error:: SyntaxError: annotated name 'x' can't be global
+
+
+# > sema: global after an annotation
+# >> code
+x = 1
+def fun():
+    x: int = 2
+    global x
+# <<
+
+# >> error:: SyntaxError: annotated name 'x' can't be global

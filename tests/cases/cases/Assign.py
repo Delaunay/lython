@@ -213,3 +213,38 @@ class A:
 # <<
 
 # >> error:: TypeError: incompatible types in assignment: `x` has type `i32`, got `str`
+
+
+# > sema: cannot assign to a call
+# >> code
+def fun(f):
+    f() = 1
+# <<
+
+# >> error:: SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='?
+
+
+# > sema: cannot assign to a literal in a list
+# >> code
+def fun(a, x):
+    [a, 1] = x
+# <<
+
+# >> error:: SyntaxError: cannot assign to literal
+
+
+# > sema: cannot assign to None
+# >> code
+None = 1
+# <<
+
+# >> error:: SyntaxError: cannot assign to None
+
+
+# > sema: cannot assign to a conditional expression
+# >> code
+def fun(a, b, c):
+    a if b else c = 1
+# <<
+
+# >> error:: SyntaxError: cannot assign to conditional expression

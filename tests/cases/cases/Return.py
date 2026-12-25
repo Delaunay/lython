@@ -131,3 +131,31 @@ d: i32 = passthrough(1)
 
 # >> error:: TypeError: missing return statement in missing (declared to return `i32`)
 # >> error:: TypeError: missing return statement in loop_break (declared to return `i32`)
+
+
+# > sema: return in a class body
+# >> code
+def fun():
+    class A:
+        return 1
+# <<
+
+# >> error:: SyntaxError: 'return' outside function
+
+
+# > sema: return with a value in an async generator
+# >> code
+async def fun():
+    return 2
+    yield 1
+# <<
+
+# >> error:: SyntaxError: 'return' with value in async generator
+
+
+# > sema: bare return in an async generator
+# >> code
+async def fun():
+    yield 1
+    return
+# <<

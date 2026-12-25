@@ -134,3 +134,12 @@ bad5 = f(1, 2, c=3, b=4)
 # >> error:: TypeError: g() got an unexpected keyword argument 'a'
 # >> error:: TypeError: g() takes 2 positional arguments but 3 were given
 # >> error:: TypeError: f() got multiple values for argument 'b'
+
+
+# > sema: keyword argument repeated
+# >> code
+def fun(f):
+    return f(a=1, a=2)
+# <<
+
+# >> error:: SyntaxError: keyword argument repeated: a

@@ -8,6 +8,7 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 #include "revision_data.h"
+#include "sema/sema.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
@@ -18,6 +19,28 @@ using namespace lython;
 
 // Plain copy of the tree, used to check TreeWalk copies every field
 struct CopyWalk: public TreeWalk<CopyWalk, false, ANFVisitorTrait> {};
+
+// sema finds a SyntaxError of python's compiler in the module (imports are not followed)
+static bool has_syntax_errors(Module* mod) {
+    ImportLib imports;
+    imports.read_files     = false;
+    imports.runtime_module = [](String const&) { return true; };
+
+    SemanticAnalyser sema(&imports);
+    sema.rewrite_calls = false;
+    try {
+        sema.exec(mod, 0);
+    } catch (RecursionDepthError const&) {
+        return true;
+    }
+    for (auto& err: sema.errors) {
+        if (dynamic_cast<SemaSyntaxError const*>(err.get()) != nullptr ||
+            dynamic_cast<RecursionError const*>(err.get()) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
 
 Module* parse_case(String const& code, bool& ok) {
     StringBuffer reader(code);
@@ -117,6 +140,11 @@ TEST_CASE("ANF_Pipeline_Inputs") {
 
         // parse failures are reported by Parser_Pipeline_Inputs
         if (!ok) {
+            continue;
+        }
+
+        // SEMA -> LOWERING: the lowering assumes the code has no SyntaxError (sema reports them)
+        if (has_syntax_errors(mod.get())) {
             continue;
         }
 

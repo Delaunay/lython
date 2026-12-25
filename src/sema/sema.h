@@ -363,7 +363,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     void bind_target(ExprNode* target, ExprNode* value, TypeExpr* type, int depth);
 
     // Analyse the `for x in iter if cond` clauses of a comprehension
-    void exec_generators(Array<Comprehension>& generators, int depth);
+    void exec_generators(Array<Comprehension>& generators, int depth, ExprNode* comprehension);
 
     // Return types of the functions being analysed (innermost last)
     Array<Array<TypeExpr*>> return_types;
@@ -380,6 +380,28 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         Array<StringRef> nonlocals;
         Array<StringRef> used;      // names read so far
         Array<StringRef> assigned;  // names assigned so far
+        Array<StringRef> annotated; // names with an annotation (`x: int`)
+        Array<StmtNode*> directives; // the global / nonlocal statements
+
+        // the first global / nonlocal statement declaring `name`
+        StmtNode* directive(StringRef name, StmtNode* otherwise) const {
+            for (StmtNode* stmt: directives) {
+                Array<Identifier> const* names = nullptr;
+                if (Global* g = cast<Global>(stmt)) {
+                    names = &g->names;
+                } else if (Nonlocal* nl = cast<Nonlocal>(stmt)) {
+                    names = &nl->names;
+                }
+                if (names != nullptr) {
+                    for (Identifier const& id: *names) {
+                        if (id == name) {
+                            return stmt;
+                        }
+                    }
+                }
+            }
+            return otherwise;
+        }
     };
     Array<ScopeDeclarations> scope_declarations;
 
@@ -398,11 +420,70 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
+    int           nonlocal_end() const;
 
     BindingEntry const* scope_binding(StringRef name);
     int                 module_start          = 0;  // first binding of the module (after the builtins)
     int                 comprehension_targets = 0;
     void          check_declared_before_use(StmtNode* n, StringRef name, const char* kind);
+
+    // The code blocks enclosing the node being analysed (python's symbol table blocks): where
+    // `await`, `yield`, `async for`, `return`, `import *`, `:=` ... are allowed. Empty: a module
+    struct CodeBlock {
+        enum Kind
+        {
+            Module,
+            Class,
+            Function,       // def and lambda
+            Comprehension,  // list, set and dict comprehensions
+            GeneratorExp,
+        };
+        Kind kind  = Module;
+        bool async = false;  // async def, or a comprehension using await / async for
+
+        Node*  node          = nullptr;  // the function, class or comprehension
+        int    binding_start = 0;        // the first binding of a class body (nonlocal lookups)
+        Return* value_return = nullptr;  // the first `return value` of a function (async generators)
+        int    iter_expr     = 0;        // analysing the iterable of a comprehension (walrus)
+        Array<StringRef> targets;        // the iteration variables of a comprehension
+    };
+    Array<CodeBlock> code_blocks;
+
+    CodeBlock::Kind block_kind() const {
+        return code_blocks.empty() ? CodeBlock::Module : code_blocks[code_blocks.size() - 1].kind;
+    }
+    CodeBlock* current_block() {
+        return code_blocks.empty() ? nullptr : &code_blocks[code_blocks.size() - 1];
+    }
+
+    // a comprehension: its first iterable is analysed in the enclosing block, the rest in the
+    // block of the comprehension (pushed by exec_generators, popped by close_comprehension)
+    void close_comprehension(ExprNode* n);
+    bool check_yield_block(ExprNode* n);
+    void check_async_statement(StmtNode* n, const char* what);
+    void check_namedexpr(NamedExpr* n);
+
+    // SyntaxErrors of the targets python's parser rejects (`f() = 1`, `del 1`, `(a.b := 1)`)
+    enum class TargetUse
+    {
+        Assign,     // the target of `=`
+        Store,      // for, with, comprehension targets, the elements of a target
+        Delete,
+        AugAssign,
+        AnnAssign,
+    };
+    // `last`: an Assign target followed by an operand (`f() = 1`: python suggests `==`)
+    bool check_target(ExprNode* target, TargetUse use, bool last = true);
+    void check_unique_arguments(Arguments const& args, Node* n);
+    void check_unique_type_params(Array<TypeParam> const& params, Node* n);
+
+    // the Starred node an expression list allows (`[*a]`, `f(*a)`, `class A(*b)`); anywhere
+    // else `*a` is "can't use starred expression here"
+    ExprNode* allowed_starred = nullptr;
+    TypeExpr* exec_element(ExprNode* elt, int depth);
+
+    // the `from __future__ import` at the top of the module (where they are allowed)
+    Array<StmtNode*> future_imports;
 
     // Number of loops we are inside of in the current function (break/continue check)
     Array<int> loop_depth = Array<int>(1, 0);

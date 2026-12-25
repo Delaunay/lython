@@ -237,3 +237,21 @@ s = t.scaled(1, 2, 3)
 # <<
 
 # >> error:: TypeError: c() takes 1 positional argument but 2 were given
+
+
+# > sema: duplicate argument
+# >> code
+def fun(a, b, *, a):
+    pass
+# <<
+
+# >> error:: SyntaxError: duplicate argument 'a' in function definition
+
+
+# > sema: duplicate type parameter
+# >> code
+def fun[T, T](a: T) -> T:
+    return a
+# <<
+
+# >> error:: SyntaxError: duplicate type parameter 'T'

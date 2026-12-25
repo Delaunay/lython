@@ -764,7 +764,7 @@ ExprRet ANF::name(Name_t* n, int depth) {
 ExprRet ANF::namedexpr(NamedExpr_t* n, int depth) {
     Name* target = cast<Name>(n->target);
     if (target == nullptr) {
-        kwerror(outlog(), "NamedExpr target must be a name");
+        kwassert(false, "sema rejects a walrus whose target is not a name");
         return simple(n->value, depth);
     }
 
@@ -913,16 +913,55 @@ static bool uses_zero_arg_super(ExprNode* e) {
 }
 
 // Does the expression await (not inside a lambda)
+static bool comprehension_is_async(ExprNode* elt, ExprNode* value, Array<Comprehension>& generators);
+
+// `e` makes the code block it is in asynchronous (python 3.12 symtable): an await, or a list, set
+// or dict comprehension that is asynchronous itself. A lambda is a block of its own, a generator
+// expression is an asynchronous generator (only its first iterable is evaluated in `e`'s block)
 static bool contains_await(ExprNode* e) {
     if (e == nullptr || e->kind == NodeKind::Lambda) {
         return false;
     }
-    if (e->kind == NodeKind::Await) {
-        return true;
+    switch (e->kind) {
+    case NodeKind::Await: return true;
+    case NodeKind::GeneratorExp: {
+        GeneratorExp* comp = cast<GeneratorExp>(e);
+        return !comp->generators.empty() && contains_await(comp->generators[0].iter);
+    }
+    case NodeKind::ListComp: {
+        ListComp* comp = cast<ListComp>(e);
+        return comprehension_is_async(comp->elt, nullptr, comp->generators) ||
+               (!comp->generators.empty() && contains_await(comp->generators[0].iter));
+    }
+    case NodeKind::SetComp: {
+        SetComp* comp = cast<SetComp>(e);
+        return comprehension_is_async(comp->elt, nullptr, comp->generators) ||
+               (!comp->generators.empty() && contains_await(comp->generators[0].iter));
+    }
+    case NodeKind::DictComp: {
+        DictComp* comp = cast<DictComp>(e);
+        return comprehension_is_async(comp->key, comp->value, comp->generators) ||
+               (!comp->generators.empty() && contains_await(comp->generators[0].iter));
+    }
+    default: break;
     }
     bool found = false;
     for_each_child(e, [&](ExprNode* child) { found = found || contains_await(child); });
     return found;
+}
+
+// [x async for x in y] or [await f(x) for x in y]: the function of the comprehension is async
+// (PEP 530), its first iterable is evaluated by the enclosing code
+static bool comprehension_is_async(ExprNode* elt, ExprNode* value, Array<Comprehension>& generators) {
+    bool is_async = contains_await(elt) || contains_await(value);
+    for (int i = 0; i < generators.size(); i++) {
+        is_async = is_async || generators[i].is_async;
+        is_async = is_async || (i > 0 && contains_await(generators[i].iter));
+        for (ExprNode* cond: generators[i].ifs) {
+            is_async = is_async || contains_await(cond);
+        }
+    }
+    return is_async;
 }
 
 // [elt for target in iter if cond ...]
@@ -943,7 +982,7 @@ ExprNode* ANF::lower_comprehension(
     NodeKind kind, ExprNode* elt, ExprNode* value, Array<Comprehension>& generators, int depth) {
 
     if (generators.empty()) {
-        kwerror(outlog(), "Comprehension without generators");
+        kwassert(false, "the parser rejects a comprehension without generators");
         return const_none();
     }
 
@@ -956,16 +995,7 @@ ExprNode* ANF::lower_comprehension(
     default: def->display_name = "<genexpr>"; break;
     }
 
-    // [x async for x in y] or [await f(x) for x in y]: the function is async (PEP 530)
-    bool is_async = contains_await(elt) || contains_await(value);
-    for (int i = 0; i < generators.size(); i++) {
-        is_async = is_async || generators[i].is_async;
-        is_async = is_async || (i > 0 && contains_await(generators[i].iter));
-        for (ExprNode* cond: generators[i].ifs) {
-            is_async = is_async || contains_await(cond);
-        }
-    }
-    def->async = is_async;
+    def->async = comprehension_is_async(elt, value, generators);
 
     // [super().f(x) for x in xs]: the comprehension function has neither __class__ nor self,
     // super() is evaluated by the enclosing method (nested comprehensions share it)
@@ -1079,10 +1109,8 @@ ExprNode* ANF::lower_comprehension(
     Array<StringRef> walrus;
     collect_walrus(elt, walrus);
     collect_walrus(value, walrus);
+    // (sema rejects a walrus in the iterables of a comprehension)
     for (int i = 0; i < generators.size(); i++) {
-        if (i > 0) {
-            collect_walrus(generators[i].iter, walrus);
-        }
         for (ExprNode* cond: generators[i].ifs) {
             collect_walrus(cond, walrus);
         }
@@ -1106,7 +1134,8 @@ ExprNode* ANF::lower_comprehension(
             nonlocal->binds_enclosing = owner == int(scopes.size()) - 1;
             decl                      = nonlocal;
         }
-        // in a class body the walrus is a SyntaxError in python, it stays local
+        // sema rejects the walrus of a comprehension in a class body
+        kwassert(decl != nullptr, "sema rejects the walrus of a comprehension in a class body");
         if (decl != nullptr) {
             def->body.insert(def->body.begin(), decl);
             for (StringRef name: walrus) {
@@ -1127,7 +1156,7 @@ ExprNode* ANF::lower_comprehension(
 
     // an async list / set / dict comprehension is awaited where it is written,
     // an async generator expression gives the async generator
-    if (is_async && kind != NodeKind::GeneratorExp) {
+    if (def->async && kind != NodeKind::GeneratorExp) {
         Await* wait = new_object<Await>();
         wait->value = call;
         return simple(wait, depth);
@@ -1298,12 +1327,6 @@ ExprRet ANF::yield(Yield_t* n, int depth) {
 // sub iterator; the VM forwards throw() and close() of the generator to the sub iterator
 // while it is suspended in the loop (PEP 380, see gen_throw in src/rvm/builtins.cpp)
 ExprRet ANF::yieldfrom(YieldFrom_t* n, int depth) {
-    if (!scopes.empty() && scopes.back().async) {
-        // a SyntaxError of the compiler: kept as it is
-        YieldFrom* kept = new_object<YieldFrom>();
-        kept->value     = atom(n->value, depth);
-        return kept;
-    }
     StringRef it   = assign_temp_id(builtin_call("iter", {atom(n->value, depth)}));
     StringRef sent = new_temp();
     StringRef step = new_temp();
@@ -1440,7 +1463,7 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
     default: break;
     }
 
-    kwerror(outlog(), "Unsupported assignment target {}", str(target->kind));
+    kwassert(false, "sema rejects the invalid assignment targets");
 }
 
 // a, *b, c = value
@@ -1612,7 +1635,7 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
     default: break;
     }
 
-    kwerror(outlog(), "Unsupported augmented assignment target {}", str(n->target->kind));
+    kwassert(false, "sema rejects the invalid augmented assignment targets");
     return Super::augassign(n, depth);
 }
 
@@ -1676,7 +1699,7 @@ void ANF::delete_target(ExprNode* target, int depth) {
     default: break;
     }
 
-    kwerror(outlog(), "Unsupported delete target {}", str(target->kind));
+    kwassert(false, "sema rejects the invalid delete targets");
 }
 
 StmtRet ANF::deletestmt(Delete_t* n, int depth) {
@@ -2317,7 +2340,7 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
     StringRef super_temp    = comprehension ? pending_super_temp : StringRef();
     pending_comprehension   = nullptr;
     pending_super_temp      = StringRef();
-    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension, super_temp, n->async});
+    PopGuard _scope(scopes, LoweredScope{NodeKind::FunctionDef, comprehension, super_temp});
 
     FunctionDef_st def  = new_from(n, depth);
     def->name           = n->name;

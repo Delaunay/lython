@@ -31,3 +31,12 @@ def fun(c: i32):
 # >> call
 fun()# <<
 
+
+
+# > sema: the target of a walrus is a name
+# >> code
+def fun(a):
+    return (a.b := 1)
+# <<
+
+# >> error:: SyntaxError: cannot use assignment expressions with attribute

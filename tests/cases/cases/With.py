@@ -87,3 +87,13 @@ def use(a: Ctx, b: NoExit, c: BadExit):
 # >> error:: TypeError: expression `y` of type `str` is not compatible with expression `x` of type `i32`
 # >> error:: TypeError: 'NoExit' object does not support the context manager protocol
 # >> error:: TypeError: BadExit.__exit__() takes 1 positional arguments but 4 were given
+
+
+# > sema: async with outside of an async function
+# >> code
+def fun(a):
+    async with a:
+        pass
+# <<
+
+# >> error:: SyntaxError: 'async with' outside async function

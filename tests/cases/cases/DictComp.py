@@ -17,3 +17,12 @@ def fun(b: i32):
 # >> call
 fun(2)# <<
 
+
+
+# > sema: yield inside a dict comprehension
+# >> code
+def fun(xs):
+    return {x: (yield x) for x in xs}
+# <<
+
+# >> error:: SyntaxError: 'yield' inside dict comprehension

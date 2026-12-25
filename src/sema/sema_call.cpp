@@ -53,7 +53,14 @@ SemanticAnalyser::CallArgs SemanticAnalyser::call_arguments(Call* n, int depth) 
         }
         args.positional.push_back({arg, exec(arg, depth), StringRef()});
     }
+    Array<StringRef> given;
     for (Keyword& kw: n->keywords) {
+        if (kw.arg != StringRef()) {
+            if (contains(given, kw.arg)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("keyword argument repeated: {}", str(kw.arg)));
+            }
+            given.push_back(kw.arg);
+        }
         TypeExpr* type = exec(kw.value, depth);
         if (kw.arg == StringRef()) {
             args.kwstar = true;  // **kwargs

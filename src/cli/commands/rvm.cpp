@@ -72,6 +72,12 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     }
 
     if (args.get<bool>("--lowered")) {
+        // SEMA -> LOWERING: the lowering assumes the code has no SyntaxError
+        std::string error;
+        if (rvm::compile_source(vm, code, file, error) == nullptr) {
+            std::cerr << error << "\n";
+            return 1;
+        }
         StringBuffer reader(String(code.c_str()));
         Lexer        lex(reader);
         Parser       parser(lex);

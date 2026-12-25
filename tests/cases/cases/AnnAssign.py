@@ -98,3 +98,12 @@ e: f32 = c
 # <<
 
 # >> error:: TypeError: expression `e` of type `f32` is not compatible with expression `c` of type `f64`
+
+
+# > sema: annotation of a tuple
+# >> code
+def fun(a, b):
+    (a, b): int = 1
+# <<
+
+# >> error:: SyntaxError: only single target (not tuple) can be annotated

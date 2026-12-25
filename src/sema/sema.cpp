@@ -50,7 +50,7 @@ BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
         end = function_scopes[0];
     } else if (contains(decl.nonlocals, name)) {
         start = function_scopes[0];
-        end   = function_scopes[function_scopes.size() - 1];
+        end   = nonlocal_end();
     } else {
         return nullptr;
     }
@@ -627,6 +627,7 @@ TypeExpr* SemanticAnalyser::boolop(BoolOp* n, int depth) {
     return result;
 }
 TypeExpr* SemanticAnalyser::namedexpr(NamedExpr* n, int depth) {
+    check_namedexpr(n);
     auto* value_t = exec(n->value, depth);
     add_name(n->target, n->value, value_t);
     return value_t;
@@ -1017,7 +1018,13 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
 
     auto* funtype = n->new_object<Arrow>();
     PopGuard funtypes(function_types, funtype);
+    check_unique_arguments(n->args, n);
     add_arguments(n->args, funtype, nullptr, depth);
+
+    CodeBlock block;
+    block.kind = CodeBlock::Function;
+    block.node = n;
+    PopGuard blocks(code_blocks, block);
     auto* type       = exec(n->body, depth);
     funtype->returns = get_context().yield ? nullptr : type;
     return funtype;
@@ -1085,17 +1092,42 @@ TypeExpr* SemanticAnalyser::dictexpr(DictExpr* n, int depth) {
 TypeExpr* SemanticAnalyser::setexpr(SetExpr* n, int depth) {
     ElementJoin values;
     for (int i = 0; i < n->elts.size(); i++) {
-        values.add(*this, exec(n->elts[i], depth));
+        values.add(*this, exec_element(n->elts[i], depth));
     }
 
     SetType* type = n->new_object<SetType>();
     type->value   = values.type;
     return type;
 }
-void SemanticAnalyser::exec_generators(Array<Comprehension>& generators, int depth) {
-    for (auto& gen: generators) {
-        // the iterable is evaluated before the target is bound
+static void collect_target_names(ExprNode* target, Array<StringRef>& out);
+
+void SemanticAnalyser::exec_generators(Array<Comprehension>& generators, int depth, ExprNode* comprehension) {
+    CodeBlock block;
+    block.kind = comprehension->kind == NodeKind::GeneratorExp ? CodeBlock::GeneratorExp : CodeBlock::Comprehension;
+    block.node = comprehension;
+
+    for (int i = 0; i < int(generators.size()); i++) {
+        Comprehension& gen = generators[i];
+        // the iterable is evaluated before the target is bound, the first one in the
+        // enclosing block (python evaluates it before calling the comprehension)
+        // (an index: the blocks pushed while the iterable is analysed can move the array)
+        int iter_block = int(code_blocks.size()) - 1;
+        if (iter_block >= 0) {
+            code_blocks[iter_block].iter_expr += 1;
+        }
         TypeExpr* iter_t = exec(gen.iter, depth);
+        if (iter_block >= 0) {
+            code_blocks[iter_block].iter_expr -= 1;
+        }
+        if (i == 0) {
+            code_blocks.push_back(block);
+        }
+        if (gen.is_async) {
+            current_block()->async = true;
+        }
+        collect_target_names(gen.target, current_block()->targets);
+        check_target(gen.target, TargetUse::Store);
+
         // the comprehension variables have their own scope
         comprehension_targets += 1;
         bind_target(gen.target, nullptr, iterated_type(gen.iter, iter_t, depth), depth);
@@ -1105,41 +1137,68 @@ void SemanticAnalyser::exec_generators(Array<Comprehension>& generators, int dep
             exec(if_, depth);
         }
     }
+    if (generators.empty()) {
+        code_blocks.push_back(block);
+    }
+}
+
+// python 3.12: a list, set or dict comprehension using `await` / `async for` is an asynchronous
+// comprehension, it is only allowed in an async function or another comprehension (which
+// becomes asynchronous); a generator expression is an asynchronous generator anywhere
+void SemanticAnalyser::close_comprehension(ExprNode* n) {
+    CodeBlock block = code_blocks[code_blocks.size() - 1];
+    code_blocks.pop_back();
+
+    if (!block.async || block.kind == CodeBlock::GeneratorExp) {
+        return;
+    }
+    CodeBlock* enclosing = current_block();
+    if (enclosing != nullptr && (enclosing->kind == CodeBlock::Comprehension ||
+                                 enclosing->kind == CodeBlock::GeneratorExp)) {
+        enclosing->async = true;
+        return;
+    }
+    if (enclosing == nullptr || enclosing->kind != CodeBlock::Function || !enclosing->async) {
+        SEMA_ERROR(n, SemaSyntaxError, "asynchronous comprehension outside of an asynchronous function");
+    }
 }
 
 TypeExpr* SemanticAnalyser::listcomp(ListComp* n, int depth) {
     Scope scope(bindings);
-    exec_generators(n->generators, depth);
+    exec_generators(n->generators, depth, n);
 
     auto* val_type = exec(n->elt, depth);
 
     auto* type  = n->new_object<ArrayType>();
     type->value = val_type;
+    close_comprehension(n);
     return type;
 }
 TypeExpr* SemanticAnalyser::generateexpr(GeneratorExp* n, int depth) {
     Scope scope(bindings);
-    exec_generators(n->generators, depth);
+    exec_generators(n->generators, depth, n);
 
     auto* val_type = exec(n->elt, depth);
     auto* type     = n->new_object<ArrayType>();
     type->value    = val_type;
+    close_comprehension(n);
     return type;
 }
 TypeExpr* SemanticAnalyser::setcomp(SetComp* n, int depth) {
     Scope scope(bindings);
-    exec_generators(n->generators, depth);
+    exec_generators(n->generators, depth, n);
 
     auto* val_type = exec(n->elt, depth);
 
     auto* type  = n->new_object<SetType>();
     type->value = val_type;
+    close_comprehension(n);
     return type;
 }
 
 TypeExpr* SemanticAnalyser::dictcomp(DictComp* n, int depth) {
     Scope scope(bindings);
-    exec_generators(n->generators, depth);
+    exec_generators(n->generators, depth, n);
 
     auto* key_type = exec(n->key, depth);
     auto* val_type = exec(n->value, depth);
@@ -1147,16 +1206,47 @@ TypeExpr* SemanticAnalyser::dictcomp(DictComp* n, int depth) {
     auto* type  = n->new_object<DictType>();
     type->key   = key_type;
     type->value = val_type;
+    close_comprehension(n);
     return type;
 }
 TypeExpr* SemanticAnalyser::await(Await* n, int depth) {
-    // the innermost function or class must be an async function
-    StmtNode* scope = current_namespace();
-    FunctionDef* fun = cast<FunctionDef>(scope);
-    if (fun == nullptr || !fun->async) {
-        SEMA_ERROR(n, SemaSyntaxError, "'await' outside async function");
+    switch (block_kind()) {
+    // the comprehension becomes asynchronous (checked when it is closed)
+    case CodeBlock::Comprehension:
+    case CodeBlock::GeneratorExp: current_block()->async = true; break;
+    case CodeBlock::Module:
+    case CodeBlock::Class: SEMA_ERROR(n, SemaSyntaxError, "'await' outside function"); break;
+    case CodeBlock::Function:
+        if (!current_block()->async) {
+            SEMA_ERROR(n, SemaSyntaxError, "'await' outside async function");
+        }
+        break;
     }
     return exec(n->value, depth);
+}
+
+// `yield` / `yield from` must be in a function, not in a comprehension
+bool SemanticAnalyser::check_yield_block(ExprNode* n) {
+    switch (block_kind()) {
+    case CodeBlock::Module:
+    case CodeBlock::Class: SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function"); return false;
+    case CodeBlock::Comprehension: {
+        const char* what = "list comprehension";
+        Node*       comp = current_block()->node;
+        if (comp != nullptr && comp->kind == NodeKind::SetComp) {
+            what = "set comprehension";
+        } else if (comp != nullptr && comp->kind == NodeKind::DictComp) {
+            what = "dict comprehension";
+        }
+        SEMA_ERROR(n, SemaSyntaxError, fmt::format("'yield' inside {}", what));
+        return false;
+    }
+    case CodeBlock::GeneratorExp:
+        SEMA_ERROR(n, SemaSyntaxError, "'yield' inside generator expression");
+        return false;
+    case CodeBlock::Function: break;
+    }
+    return true;
 }
 
 // `def gen() -> T` yields values of type T
@@ -1171,10 +1261,9 @@ void SemanticAnalyser::check_yielded(ExprNode* value, TypeExpr* value_t) {
 }
 
 TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
-    if (return_types.size() == 0) {
-        SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function");
+    if (check_yield_block(n)) {
+        get_context().yield = true;
     }
-    get_context().yield = true;
 
     auto r = exec<TypeExpr*>(n->value, depth);
     if (r.has_value()) {
@@ -1185,10 +1274,12 @@ TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
     return nullptr;
 }
 TypeExpr* SemanticAnalyser::yieldfrom(YieldFrom* n, int depth) {
-    if (return_types.size() == 0) {
-        SEMA_ERROR(n, SemaSyntaxError, "'yield' outside function");
+    if (check_yield_block(n)) {
+        if (current_block() != nullptr && current_block()->async) {
+            SEMA_ERROR(n, SemaSyntaxError, "'yield from' inside async function");
+        }
+        get_context().yield = true;
     }
-    get_context().yield = true;
 
     // the elements of the iterable are yielded
     check_yielded(n->value, element_type(exec(n->value, depth)));
@@ -2243,7 +2334,19 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
 TypeExpr* SemanticAnalyser::starred(Starred* n, int depth) {
     // value should be of an expandable type,
     // *a expands to the elements of a, the container type is forwarded
+    if (allowed_starred != n) {
+        SEMA_ERROR(n, SemaSyntaxError, "can't use starred expression here");
+    }
+    allowed_starred = nullptr;
     return exec(n->value, depth);
+}
+
+// an element of a tuple, list, set or of the bases of a class: `*a` is allowed there
+TypeExpr* SemanticAnalyser::exec_element(ExprNode* elt, int depth) {
+    if (elt != nullptr && elt->kind == NodeKind::Starred) {
+        allowed_starred = elt;
+    }
+    return exec(elt, depth);
 }
 // The names a target binds: a, (a, b), [a, *b]
 static void collect_target_names(ExprNode* target, Array<StringRef>& out) {
@@ -2497,7 +2600,7 @@ TypeExpr* SemanticAnalyser::xml(XML* n, int depth) {
 TypeExpr* SemanticAnalyser::listexpr(ListExpr* n, int depth) {
     ElementJoin values;
     for (int i = 0; i < n->elts.size(); i++) {
-        TypeExpr* val_type = exec(n->elts[i], depth);
+        TypeExpr* val_type = exec_element(n->elts[i], depth);
         if (val_type != nullptr && is_type(val_type, depth, LOC)) {
             values.add(*this, val_type);
         }
@@ -2512,7 +2615,7 @@ TypeExpr* SemanticAnalyser::tupleexpr(TupleExpr* n, int depth) {
     type->types.reserve(n->elts.size());
 
     for (int i = 0; i < n->elts.size(); i++) {
-        TypeExpr* val_t = exec(n->elts[i], depth);
+        TypeExpr* val_t = exec_element(n->elts[i], depth);
 
         if (val_t == nullptr) {
             // FIXME Could not find tyep for n->elts[i]
@@ -2873,7 +2976,17 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     PopGuard loops(loop_depth, 0);
     PopGuard stars(except_star_depth, 0);
 
+    CodeBlock block;
+    block.kind  = CodeBlock::Function;
+    block.async = n->async;
+    block.node  = n;
+    PopGuard blocks(code_blocks, block);
+
     exec_body(n->body, depth);
+
+    if (n->async && get_context().yield && current_block()->value_return != nullptr) {
+        SEMA_ERROR(current_block()->value_return, SemaSyntaxError, "'return' with value in async generator");
+    }
 
     // The end of the body is reachable: the function can return None
     bool falls_through = !get_context().yield && n->native == nullptr &&
@@ -2995,6 +3108,9 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
     PopGuard  _(namespaces, str(n->name));
     PopGuard  nested_stmt(nested, (StmtNode*)n);
     StmtNode* lst = nested_stmt.last(1, nullptr);
+
+    check_unique_arguments(n->args, n);
+    check_unique_type_params(n->type_params, n);
 
     // Insert the function into the global context
     // the arrow type is not created right away to prevent
@@ -3287,6 +3403,7 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     // class C[T]: the type parameters are visible from the bases and the body
     // TODO: they stay bound after the class (the scope of the class body is not popped),
     //       as types without being a TypeVar
+    check_unique_type_params(n->type_params, n);
     for (TypeParam const& param: n->type_params) {
         bindings.add(param.name, nullptr, Type_t());
     }
@@ -3294,8 +3411,8 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     // the attributes and methods of the bases are visible from the class,
     // they are looked up in the method resolution order
     for (auto* base: n->bases) {
-        // an undefined base was already reported
-        exec(base, depth);
+        // an undefined base was already reported (class A(*bases) is allowed)
+        exec_element(base, depth);
     }
     Array<ClassDef*> mro;
     if (!class_mro(n, mro)) {
@@ -3335,6 +3452,16 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     // Do a first pass to look for special methods such as __init__
     // the attributes here are also static
     // the names of the class body are visible to the body, not to the methods
+    CodeBlock block;
+    block.kind          = CodeBlock::Class;
+    block.node          = n;
+    block.binding_start = int(bindings.bindings.size());
+    PopGuard blocks(code_blocks, block);
+    // global / nonlocal declarations of the class body
+    PopGuard cdecl(scope_declarations, ScopeDeclarations());
+    // a loop around the class cannot be left from its body
+    PopGuard loops(loop_depth, 0);
+    PopGuard stars(except_star_depth, 0);
     {
         Scope body(bindings);
         bindings.add(StringRef("__qualname__"), nullptr, make_ref(n, "str", Type_t()));
@@ -3396,9 +3523,13 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
         return_t = exec(n->value.value(), depth);
     }
 
-    if (return_types.size() == 0) {
+    if (block_kind() != CodeBlock::Function || return_types.size() == 0) {
         SEMA_ERROR(n, SemaSyntaxError, "'return' outside function");
         return return_t;
+    }
+    // `return value` in an async generator is an error (checked at the end of the function)
+    if (n->value.has_value() && current_block()->value_return == nullptr) {
+        current_block()->value_return = n;
     }
     if (except_star_depth[except_star_depth.size() - 1] > 0) {
         SEMA_ERROR(n, SemaSyntaxError, EXCEPT_STAR_JUMP);
@@ -3418,11 +3549,25 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
 }
 TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
     for (auto* target: n->targets) {
+        if (!check_target(target, TargetUse::Delete)) {
+            continue;
+        }
         exec(target, depth);
     }
     return nullptr;
 }
+static bool is_operand(ExprNode* e);
+
 TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
+    // `f() = x`: python suggests `==` when an operand follows the `=`
+    ExprNode* first = n->value;
+    if (TupleExpr* tuple = cast<TupleExpr>(first)) {
+        first = tuple->elts.empty() ? nullptr : tuple->elts[0];
+    }
+    bool operand_value = first != nullptr && is_operand(first);
+    for (int i = 0; i < int(n->targets.size()); i++) {
+        check_target(n->targets[i], TargetUse::Assign, operand_value && i + 1 == int(n->targets.size()));
+    }
     auto* type = exec(n->value, depth);
 
     // a = b = value  => targets: [a, b]
@@ -3434,6 +3579,10 @@ TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
     return type;
 }
 TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
+    if (!check_target(n->target, TargetUse::AugAssign)) {
+        exec(n->value, depth);
+        return nullptr;
+    }
     // Aug expects loading first then storing
     // LLVM needs to know that so we can get a loadable and writable address
     auto* expected_type = exec_with_ctx(ExprContext::LoadStore, n->target, depth);
@@ -3494,6 +3643,18 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
 //! Annotation takes priority over the deduced type
 //! this enbles users to use annotation to debug
 TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
+    check_target(n->target, TargetUse::AnnAssign);
+    if (Name* name = cast<Name>(n->target)) {
+        if (!scope_declarations.empty()) {
+            ScopeDeclarations& decl = scope_declarations[scope_declarations.size() - 1];
+            if (contains(decl.globals, name->id)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("annotated name '{}' can't be global", str(name->id)));
+            } else if (contains(decl.nonlocals, name->id)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("annotated name '{}' can't be nonlocal", str(name->id)));
+            }
+            decl.annotated.push_back(name->id);
+        }
+    }
     TypeExpr* constraint = resolve_type(n->annotation, depth);
     bool      ann_valid  = is_type(constraint, depth, LOC);
 
@@ -3554,7 +3715,19 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
 
     return constraint;
 }
+// `async for` / `async with` need an async function
+void SemanticAnalyser::check_async_statement(StmtNode* n, const char* what) {
+    if (block_kind() != CodeBlock::Function || !current_block()->async) {
+        SEMA_ERROR(n, SemaSyntaxError, fmt::format("{} outside async function", what));
+    }
+}
+
 TypeExpr* SemanticAnalyser::forstmt(For* n, int depth) {
+    if (n->async) {
+        check_async_statement(n, "'async for'");
+    }
+    check_target(n->target, TargetUse::Store);
+
     // This assume a function call
     // type could be an object with a __iter__ + __next__
     auto* iter_t = exec(n->iter, depth);
@@ -3593,7 +3766,13 @@ TypeExpr* SemanticAnalyser::ifstmt(If* n, int depth) {
     return oneof(types);
 }
 TypeExpr* SemanticAnalyser::with(With* n, int depth) {
+    if (n->async) {
+        check_async_statement(n, "'async with'");
+    }
     for (auto& item: n->items) {
+        if (item.optional_vars.has_value()) {
+            check_target(item.optional_vars.value(), TargetUse::Store);
+        }
         auto* type = exec(item.context_expr, depth);
 
         // user classes must implement the protocol: __enter__(self), __exit__(self, type, value, tb)
@@ -3754,20 +3933,288 @@ static bool is_parameter(Arguments const& args, StringRef name) {
            (args.kwarg.has_value() && args.kwarg.value().arg == name);
 }
 
+// The name python gives to an expression in its SyntaxErrors (_PyPegen_get_expr_name)
+static const char* expr_name(ExprNode* e) {
+    switch (e->kind) {
+    case NodeKind::Attribute: return "attribute";
+    case NodeKind::Subscript: return "subscript";
+    case NodeKind::Starred: return "starred";
+    case NodeKind::Name: return "name";
+    case NodeKind::ListExpr: return "list";
+    case NodeKind::TupleExpr: return "tuple";
+    case NodeKind::Lambda: return "lambda";
+    case NodeKind::Call: return "function call";
+    case NodeKind::BoolOp:
+    case NodeKind::BinOp:
+    case NodeKind::UnaryOp: return "expression";
+    case NodeKind::GeneratorExp: return "generator expression";
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom: return "yield expression";
+    case NodeKind::Await: return "await expression";
+    case NodeKind::ListComp: return "list comprehension";
+    case NodeKind::SetComp: return "set comprehension";
+    case NodeKind::DictComp: return "dict comprehension";
+    case NodeKind::DictExpr: return "dict literal";
+    case NodeKind::SetExpr: return "set display";
+    case NodeKind::JoinedStr:
+    case NodeKind::FormattedValue: return "f-string expression";
+    case NodeKind::Compare: return "comparison";
+    case NodeKind::IfExp: return "conditional expression";
+    case NodeKind::NamedExpr: return "named expression";
+    case NodeKind::Constant: {
+        Constant* cst = cast<Constant>(e);
+        if (cst->value.is_type<_None>()) {
+            return "None";
+        }
+        if (cst->value.is_type<bool>()) {
+            return cst->value.as<bool>() ? "True" : "False";
+        }
+        if (cst->value.is_type<_Ellipsis>()) {
+            return "ellipsis";
+        }
+        return "literal";
+    }
+    default: return "expression";
+    }
+}
+
+// python's parser names the invalid target with "here. Maybe you meant '==' instead of '='?"
+// when the target is an operand (a bitwise_or) followed by `=` and another operand
+static bool is_operand(ExprNode* e) {
+    switch (e->kind) {
+    case NodeKind::ListExpr:
+    case NodeKind::TupleExpr:
+    case NodeKind::GeneratorExp:
+    case NodeKind::Compare:
+    case NodeKind::BoolOp:
+    case NodeKind::IfExp:
+    case NodeKind::Lambda:
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom:
+    case NodeKind::NamedExpr:
+    case NodeKind::Starred: return false;
+    case NodeKind::UnaryOp: return cast<UnaryOp>(e)->op != UnaryOperator::Not;
+    case NodeKind::Constant: {
+        Constant* cst = cast<Constant>(e);
+        return !cst->value.is_type<_None>() && !cst->value.is_type<bool>();
+    }
+    default: return true;
+    }
+}
+
+// The first target python rejects in a target (nullptr: valid)
+static ExprNode* invalid_target(ExprNode* target, bool del) {
+    switch (target->kind) {
+    case NodeKind::Name:
+    case NodeKind::Attribute:
+    case NodeKind::Subscript: return nullptr;
+    case NodeKind::Starred: return del ? target : invalid_target(cast<Starred>(target)->value, del);
+    case NodeKind::TupleExpr:
+    case NodeKind::ListExpr: {
+        Array<ExprNode*>& elts = target->kind == NodeKind::TupleExpr ? cast<TupleExpr>(target)->elts
+                                                                     : cast<ListExpr>(target)->elts;
+        for (ExprNode* elt: elts) {
+            if (ExprNode* invalid = invalid_target(elt, del)) {
+                return invalid;
+            }
+        }
+        return nullptr;
+    }
+    default: return target;
+    }
+}
+
+// starred targets: `*a = x` and `a, *b, *c = x` (the compiler of python reports them)
+static const char* starred_target_error(ExprNode* target, bool top) {
+    if (target->kind == NodeKind::Starred) {
+        return top ? "starred assignment target must be in a list or tuple" : nullptr;
+    }
+    if (target->kind != NodeKind::TupleExpr && target->kind != NodeKind::ListExpr) {
+        return nullptr;
+    }
+    Array<ExprNode*>& elts = target->kind == NodeKind::TupleExpr ? cast<TupleExpr>(target)->elts
+                                                                 : cast<ListExpr>(target)->elts;
+    int starred = 0;
+    for (ExprNode* elt: elts) {
+        ExprNode* inner = elt;
+        if (elt->kind == NodeKind::Starred) {
+            starred += 1;
+            inner = cast<Starred>(elt)->value;
+        }
+        if (const char* error = starred_target_error(inner, false)) {
+            return error;
+        }
+    }
+    return starred > 1 ? "multiple starred expressions in assignment" : nullptr;
+}
+
+bool SemanticAnalyser::check_target(ExprNode* target, TargetUse use, bool last) {
+    switch (use) {
+    case TargetUse::AugAssign:
+        if (in(target->kind, NodeKind::Name, NodeKind::Attribute, NodeKind::Subscript)) {
+            return true;
+        }
+        SEMA_ERROR(target,
+                   SemaSyntaxError,
+                   fmt::format("'{}' is an illegal expression for augmented assignment", expr_name(target)));
+        return false;
+
+    case TargetUse::AnnAssign:
+        if (in(target->kind, NodeKind::Name, NodeKind::Attribute, NodeKind::Subscript)) {
+            return true;
+        }
+        if (target->kind == NodeKind::TupleExpr || target->kind == NodeKind::ListExpr) {
+            SEMA_ERROR(target,
+                       SemaSyntaxError,
+                       fmt::format("only single target (not {}) can be annotated",
+                                   target->kind == NodeKind::TupleExpr ? "tuple" : "list"));
+        } else {
+            SEMA_ERROR(target, SemaSyntaxError, "illegal target for annotation");
+        }
+        return false;
+
+    case TargetUse::Delete:
+        if (ExprNode* invalid = invalid_target(target, true)) {
+            SEMA_ERROR(invalid, SemaSyntaxError, fmt::format("cannot delete {}", expr_name(invalid)));
+            return false;
+        }
+        return true;
+
+    case TargetUse::Assign:
+    case TargetUse::Store: break;
+    }
+
+    if (ExprNode* invalid = invalid_target(target, false)) {
+        // `f() = 1`, `a, f() = x`: python's parser suggests `==`
+        bool operand_last = invalid == target;
+        if (TupleExpr* tuple = cast<TupleExpr>(target)) {
+            operand_last = !tuple->elts.empty() && tuple->elts[tuple->elts.size() - 1] == invalid;
+        }
+        if (invalid->kind == NodeKind::Yield || invalid->kind == NodeKind::YieldFrom) {
+            SEMA_ERROR(invalid, SemaSyntaxError, "assignment to yield expression not possible");
+        } else if (use == TargetUse::Assign && last && operand_last && is_operand(invalid)) {
+            SEMA_ERROR(invalid,
+                       SemaSyntaxError,
+                       fmt::format("cannot assign to {} here. Maybe you meant '==' instead of '='?",
+                                   expr_name(invalid)));
+        } else {
+            SEMA_ERROR(invalid, SemaSyntaxError, fmt::format("cannot assign to {}", expr_name(invalid)));
+        }
+        return false;
+    }
+    if (const char* error = starred_target_error(target, true)) {
+        SEMA_ERROR(target, SemaSyntaxError, error);
+        return false;
+    }
+    return true;
+}
+
+void SemanticAnalyser::check_unique_arguments(Arguments const& args, Node* n) {
+    Array<StringRef> names;
+    auto add = [&](Arg const& arg) {
+        if (contains(names, arg.arg)) {
+            SEMA_ERROR(n,
+                       SemaSyntaxError,
+                       fmt::format("duplicate argument '{}' in function definition", str(arg.arg)));
+        }
+        names.push_back(arg.arg);
+    };
+    for (Arg const& arg: args.posonlyargs) {
+        add(arg);
+    }
+    for (Arg const& arg: args.args) {
+        add(arg);
+    }
+    if (args.vararg.has_value()) {
+        add(args.vararg.value());
+    }
+    for (Arg const& arg: args.kwonlyargs) {
+        add(arg);
+    }
+    if (args.kwarg.has_value()) {
+        add(args.kwarg.value());
+    }
+}
+
+void SemanticAnalyser::check_unique_type_params(Array<TypeParam> const& params, Node* n) {
+    Array<StringRef> names;
+    for (TypeParam const& param: params) {
+        if (contains(names, param.name)) {
+            SEMA_ERROR(n, SemaSyntaxError, fmt::format("duplicate type parameter '{}'", str(param.name)));
+        }
+        names.push_back(param.name);
+    }
+}
+
+// (x := value): x is a name, a comprehension binds it in the enclosing function
+void SemanticAnalyser::check_namedexpr(NamedExpr* n) {
+    Name* target = cast<Name>(n->target);
+    if (target == nullptr) {
+        SEMA_ERROR(n,
+                   SemaSyntaxError,
+                   fmt::format("cannot use assignment expressions with {}", expr_name(n->target)));
+        return;
+    }
+    CodeBlock* block = current_block();
+    if (block != nullptr && block->iter_expr > 0) {
+        SEMA_ERROR(n, SemaSyntaxError, "assignment expression cannot be used in a comprehension iterable expression");
+        return;
+    }
+    for (int i = int(code_blocks.size()) - 1; i >= 0; i--) {
+        CodeBlock const& outer = code_blocks[i];
+        if (outer.kind == CodeBlock::Comprehension || outer.kind == CodeBlock::GeneratorExp) {
+            if (contains(outer.targets, target->id)) {
+                SEMA_ERROR(n,
+                           SemaSyntaxError,
+                           fmt::format("assignment expression cannot rebind comprehension iteration variable '{}'",
+                                       str(target->id)));
+                return;
+            }
+            continue;
+        }
+        if (outer.kind == CodeBlock::Class && i + 1 < int(code_blocks.size())) {
+            SEMA_ERROR(n,
+                       SemaSyntaxError,
+                       "assignment expression within a comprehension cannot be used in a class body");
+        }
+        return;
+    }
+}
+
 TypeExpr* SemanticAnalyser::global(Global* n, int depth) {
     // module level `global x` does nothing
     if (!scope_declarations.empty()) {
-        FunctionDef* fun = cast<FunctionDef>(current_namespace());
+        FunctionDef* fun = block_kind() == CodeBlock::Function ? cast<FunctionDef>(current_block()->node) : nullptr;
+        ScopeDeclarations& decl = scope_declarations[scope_declarations.size() - 1];
         for (auto& name: n->names) {
             if (fun != nullptr && is_parameter(fun->args, name)) {
                 SEMA_ERROR(n, SemaSyntaxError, fmt::format("name '{}' is parameter and global", str(name)));
                 continue;
             }
+            if (contains(decl.nonlocals, name)) {
+                // python reports the first declaration of the name
+                SEMA_ERROR(decl.directive(name, n), SemaSyntaxError, fmt::format("name '{}' is nonlocal and global", str(name)));
+                continue;
+            }
+            if (contains(decl.annotated, name)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("annotated name '{}' can't be global", str(name)));
+                continue;
+            }
             check_declared_before_use(n, name, "global");
-            scope_declarations[scope_declarations.size() - 1].globals.push_back(name);
+            decl.globals.push_back(name);
+            decl.directives.push_back(n);
         }
     }
     return nullptr;
+}
+
+// the end of the bindings `nonlocal` can see: the enclosing functions, not the current one
+// (or, in a class body, the function enclosing the class)
+int SemanticAnalyser::nonlocal_end() const {
+    if (block_kind() == CodeBlock::Class) {
+        return code_blocks[code_blocks.size() - 1].binding_start;
+    }
+    return function_scopes[function_scopes.size() - 1];
 }
 
 // type X[T] = value: the value is evaluated lazily (it can reference names defined later)
@@ -3778,29 +4225,49 @@ TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
 }
 
 TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {
-    if (function_scopes.size() == 0) {
+    if (block_kind() == CodeBlock::Module) {
         SEMA_ERROR(n, SemaSyntaxError, "nonlocal declaration not allowed at module level");
         return nullptr;
     }
 
-    // the name must be bound by one of the enclosing functions,
-    // the module scope and the current function do not count
-    int start = function_scopes[0];
-    int end   = function_scopes[function_scopes.size() - 1];
-
+    FunctionDef* fun = block_kind() == CodeBlock::Function ? cast<FunctionDef>(current_block()->node) : nullptr;
     for (auto& name: n->names) {
+        if (fun != nullptr && is_parameter(fun->args, name)) {
+            SEMA_ERROR(n, SemaSyntaxError, fmt::format("name '{}' is parameter and nonlocal", str(name)));
+            continue;
+        }
+        if (!scope_declarations.empty()) {
+            ScopeDeclarations const& decl = scope_declarations[scope_declarations.size() - 1];
+            if (contains(decl.globals, name)) {
+                // python reports the first declaration of the name
+                SEMA_ERROR(decl.directive(name, n), SemaSyntaxError, fmt::format("name '{}' is nonlocal and global", str(name)));
+                continue;
+            }
+            if (contains(decl.annotated, name)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("annotated name '{}' can't be nonlocal", str(name)));
+                continue;
+            }
+        }
         check_declared_before_use(n, name, "nonlocal");
+
+        // the name must be bound by one of the enclosing functions,
+        // the module scope and the current function do not count
         bool found = false;
-        for (int i = end - 1; i >= start; i--) {
-            if (bindings.bindings[i].name == name) {
-                found = true;
-                break;
+        if (function_scopes.size() > 0) {
+            int start = function_scopes[0];
+            int end   = nonlocal_end();
+            for (int i = end - 1; i >= start; i--) {
+                if (bindings.bindings[i].name == name) {
+                    found = true;
+                    break;
+                }
             }
         }
         if (!found) {
             SEMA_ERROR(n, SemaSyntaxError, fmt::format("no binding for nonlocal '{}' found", str(name)));
         } else if (!scope_declarations.empty()) {
             scope_declarations[scope_declarations.size() - 1].nonlocals.push_back(name);
+            scope_declarations[scope_declarations.size() - 1].directives.push_back(n);
         }
     }
     return nullptr;
@@ -4029,6 +4496,42 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         OwnerGuard(GCObject* owner): previous(GCObject::shared_owner()) { GCObject::shared_owner() = owner; }
         ~OwnerGuard() { GCObject::shared_owner() = previous; }
     } owner_guard(stmt);
+
+    // the module block, its `from __future__` imports (at the top of the module)
+    CodeBlock module_block;
+    module_block.kind = CodeBlock::Module;
+    module_block.node = stmt;
+    PopGuard         blocks(code_blocks, module_block);
+    Array<StmtNode*> old_future_imports = future_imports;
+    future_imports.clear();
+    {
+        bool first = true;
+        for (StmtNode* top: stmt->body) {
+            if (Expr* e = cast<Expr>(top)) {
+                if (e->value != nullptr && e->value->kind == NodeKind::Comment) {
+                    continue;
+                }
+                Constant* cst = cast<Constant>(e->value);
+                if (first && cst != nullptr && cst->value.is_type<String>()) {
+                    first = false;
+                    continue;  // the docstring
+                }
+                break;
+            }
+            first           = false;
+            ImportFrom* imp = cast<ImportFrom>(top);
+            if (imp == nullptr || !imp->module.has_value() || str(imp->module.value()) != "__future__" ||
+                (imp->level.has_value() && imp->level.value() > 0)) {
+                break;
+            }
+            future_imports.push_back(top);
+        }
+    }
+    struct RestoreFuture {
+        Array<StmtNode*>& slot;
+        Array<StmtNode*>  saved;
+        ~RestoreFuture() { slot = saved; }
+    } restore_future{future_imports, old_future_imports};
 
     Array<StringRef> old_module_names = module_names;
     Array<StringRef> old_global_names = global_names;

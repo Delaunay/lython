@@ -229,6 +229,31 @@ TEST_CASE("RVM_compile_errors") {
                 .result.error.find("cannot have both 'except' and 'except*' on the same 'try'") != std::string::npos);
     REQUIRE(execute("def f():\n    nonlocal x\n").result.error.find("no binding for nonlocal 'x'") !=
             std::string::npos);
+
+    // sema owns these checks (the lowering and the compiler assume valid code): the program
+    // does not start, the line is the one of the rejected expression or statement
+    REQUIRE(error("print(1)\nf() = 1\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 2)\n");
+    REQUIRE(error("del f()\n") == "SyntaxError: cannot delete function call (line 1)\n");
+    REQUIRE(error("f() += 1\n") == "SyntaxError: 'function call' is an illegal expression for augmented assignment (line 1)\n");
+    REQUIRE(error("(a.b := 1)\n") == "SyntaxError: cannot use assignment expressions with attribute (line 1)\n");
+    REQUIRE(error("*a = 1\n") == "SyntaxError: starred assignment target must be in a list or tuple (line 1)\n");
+    REQUIRE(error("print(*a)\n*a\n") == "SyntaxError: can't use starred expression here (line 2)\n");
+    REQUIRE(error("def f():\n    from os import *\n") == "SyntaxError: import * only allowed at module level (line 2)\n");
+    REQUIRE(error("from __future__ import braces\n") == "SyntaxError: not a chance (line 1)\n");
+    REQUIRE(error("from __future__ import nope\n") == "SyntaxError: future feature nope is not defined (line 1)\n");
+    REQUIRE(error("x = 1\nfrom __future__ import annotations\n") ==
+            "SyntaxError: from __future__ imports must occur at the beginning of the file (line 2)\n");
+    REQUIRE(error("def f(a, a):\n    pass\n") == "SyntaxError: duplicate argument 'a' in function definition (line 1)\n");
+    REQUIRE(error("f(a=1, a=2)\n") == "SyntaxError: keyword argument repeated: a (line 1)\n");
+    REQUIRE(error("def f(x):\n    return [(yield) for y in x]\n") == "SyntaxError: 'yield' inside list comprehension (line 2)\n");
+    REQUIRE(error("for x in y:\n    class A:\n        break\n") == "SyntaxError: 'break' outside loop (line 3)\n");
+    REQUIRE(error("class A:\n    [(y := x) for x in z]\n") ==
+            "SyntaxError: assignment expression within a comprehension cannot be used in a class body (line 2)\n");
+    // an asynchronous comprehension makes the enclosing generator expression asynchronous
+    REQUIRE(execute("def f():\n    return ([x async for x in y] for z in w)\n").result.ok);
+    REQUIRE(execute("def f():\n    return [(await x for x in y) for z in w]\n").result.ok);
+    REQUIRE(error("def f():\n    return [[await x for x in y] for z in w]\n") == async_comp + " (line 2)\n");
     REQUIRE(execute("match {}:\n    case {'a': 1, 'a': 2}:\n        pass\n")
                 .result.error.find("mapping pattern checks duplicate key ('a')") != std::string::npos);
 

@@ -2981,8 +2981,16 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
         return nullptr;
     };
 
+    // too deeply nested for sema, the lowering or the compiler (python fails in its compiler too)
+    auto too_deep = [&]() {
+        error.kind      = "RecursionError";
+        error.msg       = "maximum recursion depth exceeded during compilation";
+        error.formatted = "RecursionError: " + error.msg;
+    };
+
     // SEMA -> LOWERING -> VM. The errors python reports when it compiles (`return` outside a
-    // function, `break` outside a loop, global / nonlocal misuse, ...) stop the compilation.
+    // function, `break` outside a loop, global / nonlocal misuse, ...) stop the compilation:
+    // sema is the only pass that checks them, the lowering and the compiler assume valid code.
     // The other diagnostics (NameError, TypeError, AttributeError, ...) are runtime errors in
     // python, the program still runs (a `try` can expect them): `lython lint` shows them.
     // The imports are not followed: every module is analysed when it is compiled.
@@ -3004,7 +3012,15 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
         try {
             sema.exec(mod.get(), 0);
         } catch (RecursionDepthError const&) {
-            // too deep for sema: the lowering and the compiler report it
+            too_deep();
+            return nullptr;
+        }
+        for (auto& err: sema.errors) {
+            // a module too deep for sema was not checked entirely
+            if (dynamic_cast<RecursionError const*>(err.get()) != nullptr) {
+                too_deep();
+                return nullptr;
+            }
         }
         for (auto& err: sema.errors) {
             SemaSyntaxError const* syntax = dynamic_cast<SemaSyntaxError const*>(err.get());
@@ -3015,13 +3031,10 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
             if (message.rfind("SyntaxError: ", 0) == 0) {
                 message = message.substr(13);
             }
-            // top level await: the asyncio REPL and compile flags allow it
-            if (message == "'await' outside async function") {
-                continue;
-            }
-            CommonAttributes const* where = err->stmt;
+            // python reports the expression it rejects, or the statement
+            CommonAttributes const* where = err->expr;
             if (where == nullptr || where->lineno <= 0) {
-                where = err->expr;
+                where = err->stmt;
             }
             invalid(message, where);
             // the format of the errors of the compiler (Compiler::fail)
@@ -3071,13 +3084,6 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
         }
         print_expressions(mod.get(), mod->body);
     }
-
-    // too deeply nested for the lowering or the compiler (python fails in its compiler too)
-    auto too_deep = [&]() {
-        error.kind      = "RecursionError";
-        error.msg       = "maximum recursion depth exceeded during compilation";
-        error.formatted = "RecursionError: " + error.msg;
-    };
 
     ANormalForm                     anf;
     std::unique_ptr<lython::Module> lowered;

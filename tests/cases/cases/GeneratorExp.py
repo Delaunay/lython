@@ -16,3 +16,20 @@ def fun(b: i32) -> list[i32]:
 # >> call
 fun(2)# <<
 
+
+
+# > sema: yield inside a generator expression
+# >> code
+def fun(xs):
+    return ((yield x) for x in xs)
+# <<
+
+# >> error:: SyntaxError: 'yield' inside generator expression
+
+
+# > sema: asynchronous generator expression at module level
+# >> code
+async def agen():
+    yield 1
+xs = (x async for x in agen())
+# <<

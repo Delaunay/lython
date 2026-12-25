@@ -62,3 +62,13 @@ def gen() -> i32:
 # <<
 
 # >> error:: TypeError: expression `"s"` of type `str` is not compatible with type `i32`
+
+
+# > sema: yield in a class body
+# >> code
+def fun():
+    class A:
+        yield 1
+# <<
+
+# >> error:: SyntaxError: 'yield' outside function

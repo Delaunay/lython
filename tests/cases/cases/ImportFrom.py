@@ -26,3 +26,45 @@ from import_test import cls as Klass, fun as Fun, ann as Ann, var as Var# <<
 # >> call
 fun()# <<
 
+
+
+# > sema: import * in a function
+# >> code
+def fun():
+    from import_test import *
+# <<
+
+# >> error:: SyntaxError: import * only allowed at module level
+
+
+# > sema: from __future__ import braces
+# >> code
+from __future__ import braces
+# <<
+
+# >> error:: SyntaxError: not a chance
+
+
+# > sema: unknown future feature
+# >> code
+from __future__ import nope
+# <<
+
+# >> error:: SyntaxError: future feature nope is not defined
+
+
+# > sema: future imports come first
+# >> code
+x = 1
+from __future__ import annotations
+# <<
+
+# >> error:: SyntaxError: from __future__ imports must occur at the beginning of the file
+
+
+# > sema: future imports at the top of the module
+# >> code
+from __future__ import annotations
+from __future__ import generator_stop
+x = 1
+# <<

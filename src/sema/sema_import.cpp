@@ -110,6 +110,12 @@ StmtNode* find(Array<StmtNode*> const& body, StringRef const& name) {
 }
 
 TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
+    for (auto& name: n->names) {
+        if (str(name.name) == "*" && block_kind() != CodeBlock::Module) {
+            SEMA_ERROR(n, SemaSyntaxError, "import * only allowed at module level");
+        }
+    }
+
     // the names of a module sema cannot read are bound with an unknown type
     auto bind_unknown = [&]() {
         for (auto& name: n->names) {
@@ -134,8 +140,30 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
     // from __future__ import annotations (PEP 563): the annotations are strings, never evaluated
     if (str(n->module.value()) == "__future__") {
+        // the features of python 3.12
+        static const char* const features[] = {"nested_scopes",
+                                               "generators",
+                                               "division",
+                                               "absolute_import",
+                                               "with_statement",
+                                               "print_function",
+                                               "unicode_literals",
+                                               "barry_as_FLUFL",
+                                               "generator_stop",
+                                               "annotations"};
+        if (!contains(future_imports, (StmtNode*)n)) {
+            SEMA_ERROR(n, SemaSyntaxError, "from __future__ imports must occur at the beginning of the file");
+        }
         for (auto& name: n->names) {
-            if (str(name.name) == "annotations") {
+            String feature = str(name.name);
+            if (feature == "braces") {
+                SEMA_ERROR(n, SemaSyntaxError, "not a chance");
+            } else if (std::find_if(std::begin(features), std::end(features), [&](const char* f) {
+                           return feature == f;
+                       }) == std::end(features)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("future feature {} is not defined", feature));
+            }
+            if (feature == "annotations") {
                 lazy_annotations = true;
             }
         }

@@ -256,10 +256,15 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             std::tie(deduced_type, errors) = sema_it(code, "", mod);
 
-            ANormalForm anf;
-            Module* anf_mod = cast<Module>(anf.module(mod, 0));
-
             REQUIRE(errors == expected_errors);
+
+            // SEMA -> LOWERING: the lowering assumes the code has no SyntaxError
+            bool syntax_error = false;
+            for (String const& error: errors) {
+                syntax_error = syntax_error || error.rfind("SyntaxError", 0) == 0;
+            }
+            ANormalForm anf;
+            Module*     anf_mod = syntax_error ? nullptr : cast<Module>(anf.module(mod, 0));
 
             // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
             if (errors.empty()) {

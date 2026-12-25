@@ -84,3 +84,23 @@ def fun() -> i32:
 
 # >> call
 fun()# <<
+
+
+# > sema: async for outside of an async function
+# >> code
+def fun(xs):
+    async for x in xs:
+        pass
+# <<
+
+# >> error:: SyntaxError: 'async for' outside async function
+
+
+# > sema: cannot assign to a call in a for target
+# >> code
+def fun(xs, f):
+    for f() in xs:
+        pass
+# <<
+
+# >> error:: SyntaxError: cannot assign to function call
