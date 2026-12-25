@@ -1,0 +1,156 @@
+Standard library (lib/, optional: docs/stdlib.rst)
+==================================================
+
+The python modules shipped in lib/ and the native modules they sit on. They are not part of
+the core (lython runs without them: `lython rvm --no-stdlib`, the rvm_core.<name> ctests);
+the core language / VM items stay in the TODO at the root.
+
+Modules
+-------
+* [ ] What each module lacks compared to CPython:
+      - `abc`: python code like _py_abc, without the deprecated abstractclassmethod /
+        abstractstaticmethod / abstractproperty
+      - `asyncio`: python code on the native `_loop` (see asyncio below)
+      - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,
+        partial is a python class
+      - `itertools`: its iterators are python generators (slower than python's, type(chain())
+        is the generator type)
+      - `operator`: CPython's pure python module, its functions are python functions
+      - `copy`: an instance without its own __reduce_ex__ / __reduce__ is copied by
+        cls.__new__(cls) and its state, not by the pickle protocol
+      - `collections`: CPython's module with python versions of deque (a ring buffer, ~40x
+        slower than python's C deque), defaultdict and OrderedDict (a dict subclass: move_to_end
+        to the front is O(n), no OrderedDict views)
+      - `collections.abc` / `_collections_abc`: CPython's module
+      - `heapq`, `bisect`, `keyword`: CPython's pure python modules
+      - `dataclasses`: __init__ is generated with exec like python, the other generated methods
+        (__repr__, __eq__, order, __hash__, frozen __setattr__) are closures over the fields
+        (python execs them too: same behavior, other __code__)
+      - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,
+        the same sequences as python for the same seeds)
+      - `string`: CPython's module without re: Template only knows its default placeholders
+        ($$, $identifier, ${identifier} with the class delimiter; a custom pattern, idpattern or
+        flags is ignored): it can now use CPython's version on `re`
+      - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
+        C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
+      - `enum`: CPython's module (with the DynamicClassAttribute of types.py)
+      - `json`: CPython's package on the native `_json` (rvm/json.cpp on src/json: the scanner,
+        the string escaping and the encoder in C++). No python scanner / encoder functions
+        (py_scanstring, JSONObject, JSONArray, decoder.parse_object / parse_array / parse_string,
+        py_encode_basestring(_ascii)); the native encoder also writes the indented documents
+        (python's python encoder: its RecursionError has no "while encoding a JSON object");
+        the bytes of loads() in utf-16 / utf-32 are a LookupError (no such codecs); no json.tool;
+        the natives are not GC safe (nothing is collected during a loads / dumps, the hooks
+        included)
+      - `typing`: CPython's module (without docstrings) on the builtin `_typing` (TypeVar,
+        ParamSpec, TypeVarTuple, ParamSpecArgs / Kwargs, TypeAliasType, Generic: the classes of
+        the VM, which call back into typing like CPython's C code); Protocol's isinstance uses a
+        small getattr_static (no inspect), no pickling (copyreg), no typing.io / typing.re; `TypeVar(name=...)` (the name as a keyword) is not accepted
+      - `__future__`: CPython's module; `from __future__ import annotations` (PEP 563) stores
+        the annotations as their source text, printed by the lython printer (python unparses
+        its ast: the same text but for the numbers, written as in the source: `0x10`, python
+        writes `16`); the future features of the code calling compile() / exec() are not
+        inherited (no compiler flags, dont_inherit is ignored); a future import after another
+        statement is not a SyntaxError
+      - `re`: CPython's functions, flags, caches and error on the native `_regex` (rvm/re.cpp on
+        src/regex: python's parser with its messages, a backtracking matcher). Pattern / Match /
+        the scanner are python classes (`re.Pattern` and `re.Match` are not the types of _sre:
+        no `re._parser` / `re._compiler` / `sre_compile`, no DEBUG dump, no copyreg pickling);
+        \N{name} escapes are errors (no unicodedata); the warnings of python's parser
+        (FutureWarning for possible nested sets / set operations) are not emitted; IGNORECASE
+        compares lower() and upper() of the str simple case mapping (python also folds through
+        its _casefix table: the same for the common scripts); LOCALE is ASCII; the unicode
+        classes of \w \d \s follow str.isalnum / isdecimal / isspace of the VM; the group
+        nesting limit is a fixed 450 (python: its recursion limit); a Match is a python object
+        (slower to make than python's C one: a tokenizer loop of match() calls pays for it)
+      - `os`: CPython's os.py for posix on the native `_os` (rvm/os.cpp on src/files, the
+        file descriptors / file system / environment of the host as plain C++ functions), with
+        `posixpath` (os.path), `genericpath`, `stat` (CPython's modules) and a native `errno`.
+        stat_result is a tuple subclass (python: a structseq, `os.stat_result(...)` is not
+        accepted with keywords); scandir / DirEntry are python code on listdir and lstat; no
+        dir_fd / fd= / follow_symlinks= but on stat / chmod / utime (supports_dir_fd & co are
+        empty), no fwalk, chdir, chown, umask, uname, times, statvfs, process functions (fork,
+        exec*, spawn*, system, popen, kill, wait*), environb / getenvb; fsencode / fsdecode / the names of
+        listdir use utf-8 without surrogateescape (not supported by the codecs)
+      - `io` / builtin `open()`: CPython's _pyio (FileIO on `_os`, the Buffered* classes,
+        TextIOWrapper, BytesIO) with its own StringIO (python code with the C StringIO's
+        behavior, not a TextIOWrapper on a BytesIO). An unclosed file is flushed and closed by its
+        finalizer when a collection frees it or at the end of the program (like pypy, not when
+        its last reference goes away: `open(p, 'w').write(s)` without close() writes nothing
+        until then), the descriptors a VM did not close are closed with it; the locks are no-ops; the locale
+        encoding is UTF-8; no EncodingWarning / ResourceWarning; text files are slower than
+        python's C io (the decoding, the newline translation and the tell() cookies are python
+        code); `open` is a native forwarding to io.open until io is imported (then io.open);
+        sys.stdin / sys.stdout / sys.stderr are not io objects (see sys)
+      - `codecs`: the registry of the codecs of the VM (utf-8, ascii, latin-1) with CPython's
+        classes (CodecInfo, incremental encoders / decoders, StreamReader / Writer), not
+        CPython's codecs.py on _codecs: no other codec (utf-16, utf-32, cp1252, ...), the error
+        handlers of str.encode / bytes.decode only (ascii / latin-1 encoding knows strict
+        only; namereplace, surrogateescape and surrogatepass are not supported), no
+        codecs.open on a StreamReaderWriter (it returns io objects), no EncodedFile
+      - `contextlib`, `fnmatch`, `textwrap`, `pprint`: CPython's modules (pprint's dataclass
+        support relies on the `__create_fn__` qualname of the generated __repr__, set by
+        dataclasses like python's exec'd functions)
+      - `pathlib` (with `ntpath` for PureWindowsPath), `glob`: CPython's modules on os (the
+        file system needs FileRead / FileWrite: Path.exists() raises the PermissionError like
+        python's for an inaccessible path); as_uri() quotes with a local quote_from_bytes (no
+        urllib); no owner() / group() (no pwd / grp)
+      - `tempfile`: CPython's module without _thread: the locks are no-ops (a VM runs one
+        thread); a temporary file or directory never closed is removed by its finalizer (a
+        collection or the end of the program)
+      - `weakref`, `_weakrefset`: CPython's modules on the native _weakref; ProxyType /
+        CallableProxyType are python classes forwarding to the object (proxy(obj) is not
+        shared, isinstance(proxy, C) is False, getweakrefs(obj) lists the proxy's reference,
+        not the proxy); finalize's exit function prints the exceptions without sys.excepthook
+      - `shutil`: CPython's module on os: rmtree is the "unsafe" version (no fd functions: the
+        error handler is called for the scandir and the rmdir of a missing directory, python's
+        linux rmtree calls it once for the lstat), no sendfile fast copies, no chown, no
+        extended attributes, no archives (no zlib / bz2 / lzma / tarfile / zipfile), no
+        disk_usage (no os.statvfs)
+      - `inspect`: CPython's module without ast / dis / tokenize / importlib.machinery: the
+        CO_* flags are constants, findsource() finds a class by the indentation of the def /
+        class lines and getblock() ends a block at the first line indented like its header
+        (python tokenizes: a line continued by a string or a bracket in an odd place can end it
+        early), the frames have no code positions (getframeinfo().positions only has the
+        line), the builtins have no __text_signature__ (their signature() is a ValueError, but
+        object's); the code objects have co_argcount / co_posonlyargcount / co_kwonlyargcount /
+        co_varnames (the parameters, then the named registers) / co_nlocals / co_freevars, no
+        co_cellvars / co_names / co_consts / co_code; gi_frame / cr_frame / ag_frame of a
+        suspended generator is a snapshot (a new frame object at each access, f_back None);
+        getattr_static reads type's __mro__ / __dict__ with type.__getattribute__ (they are not
+        descriptors in type.__dict__); isabstract() looks at __abstractmethods__ (no __flags__)
+      - `linecache`: CPython's module reading the files as utf-8 (no tokenize: no coding
+        cookie), the frozen modules (LY_EMBED_STDLIB) have no source lines (python: `<frozen x>`
+        neither); the modules of the library directory have their file
+      - `warnings`: CPython's python implementation (no native _warnings; its default filters
+        are the ones of _warnings). The VM warns through it (VM::warn): bool(NotImplemented)
+        only, printed on stderr without the library; the library modules warn like python's (ByteString, TypedDict keywords, enum, re
+        deprecations). The SyntaxWarnings of the compiler (invalid escape sequences, `is` with a
+        literal, ...) are not emitted, no -W option / PYTHONWARNINGS (sys.warnoptions is empty)
+      Missing stdlib modules:
+      datetime, math extras (fractions, decimal, statistics), threading, ast, dis,
+      tokenize,
+      urllib, tarfile / zipfile / zlib, ...
+
+asyncio
+-------
+* [ ] asyncio (python code on the event loop of the VM, src/rvm/asyncio.cpp): run, sleep, gather,
+      create_task, Task / Future, wait_for, shield, wait, as_completed, timeout / timeout_at,
+      to_thread, TaskGroup, Event, Lock, Semaphore, Queue, iscoroutinefunction, the exception
+      handler of the loop (call_exception_handler: a callback raising is reported on stderr, the
+      loop goes on), TCP streams (open_connection / start_server: StreamReader, StreamWriter,
+      Server; libuv only, the Network capability); no subprocesses, no unix sockets / UDP /
+      SSL, no loop.create_connection / protocols / transports (the StreamWriter is its own
+      transport), no contextvars (the context= arguments are ignored); no "Task was destroyed
+      but it is pending!" (the finalizers report "Task exception was never retrieved" and the
+      coroutines never awaited); the default exception handler prints on stderr without the
+      source location of the callback (python: "at file:line") and not through logging;
+      run_in_executor only takes the default executor (None: a VM thread per call, like
+      to_thread); to_thread / run_in_executor run the function in a new VM (threads.spawn): it
+      crosses by name (a function defined at the top level of a module), the arguments and the
+      result are copied, the function does not see the globals of the caller's VM (python: a
+      thread of the same interpreter), and without threads (WebAssembly) it runs in the loop's
+      thread, blocking it; asyncio.run does not finalize the async generators
+      (shutdown_asyncgens, no sys.set_asyncgen_hooks: an async generator nobody closed is not
+      finalized); types.coroutine (generator based coroutines) is missing; coroutines
+      have no cr_frame / cr_code / cr_origin (like gi_frame)
