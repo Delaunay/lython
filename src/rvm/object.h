@@ -70,6 +70,9 @@ void        buffer_setitem(VM& vm, TValue obj, TValue key, TValue value);
 void        buffer_delitem(VM& vm, TValue obj, TValue key);
 int64_t     buffer_len(VM& vm, TValue obj);
 uint64_t    memoryview_hash(VM& vm, TValue obj);
+// python's hashes of bytes and str (PYTHONHASHSEED=0)
+uint64_t    bytes_hash(std::string_view data);
+uint64_t    str_hash(std::string_view utf8, bool ascii);
 bool        buffer_next(VM& vm, Iterator* it, TValue& out);
 // the codecs (builtins.cpp): utf-8 text to bytes, bytes to utf-8 text (errors: the handler)
 std::string encode_text(VM& vm, std::string const& text, std::string encoding);

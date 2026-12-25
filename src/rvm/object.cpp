@@ -1407,6 +1407,84 @@ static uint64_t hash_combine(uint64_t seed, uint64_t value) {
     return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
 }
 
+// CPython's hash of bytes and str: siphash13 with the key of PYTHONHASHSEED=0 (zero), the hash
+// of the empty string is 0 (Python/pyhash.c)
+static uint64_t siphash13(const uint8_t* in, std::size_t size) {
+    auto rotate = [](uint64_t x, int b) { return (x << b) | (x >> (64 - b)); };
+    uint64_t b  = uint64_t(size) << 56;
+    uint64_t v0 = 0x736f6d6570736575ULL;
+    uint64_t v1 = 0x646f72616e646f6dULL;
+    uint64_t v2 = 0x6c7967656e657261ULL;
+    uint64_t v3 = 0x7465646279746573ULL;
+    auto     round = [&]() {
+        v0 += v1;
+        v2 += v3;
+        v1 = rotate(v1, 13) ^ v0;
+        v3 = rotate(v3, 16) ^ v2;
+        v0 = rotate(v0, 32);
+        v2 += v1;
+        v0 += v3;
+        v1 = rotate(v1, 17) ^ v2;
+        v3 = rotate(v3, 21) ^ v0;
+        v2 = rotate(v2, 32);
+    };
+    auto load = [](const uint8_t* p, std::size_t n) {
+        uint64_t t = 0;
+        for (std::size_t i = 0; i < n; i++) {
+            t |= uint64_t(p[i]) << (8 * i);  // little endian
+        }
+        return t;
+    };
+    while (size >= 8) {
+        uint64_t mi = load(in, 8);
+        in += 8;
+        size -= 8;
+        v3 ^= mi;
+        round();
+        v0 ^= mi;
+    }
+    b |= load(in, size);
+    v3 ^= b;
+    round();
+    v0 ^= b;
+    v2 ^= 0xff;
+    round();
+    round();
+    round();
+    return (v0 ^ v1) ^ (v2 ^ v3);
+}
+
+uint64_t bytes_hash(std::string_view data) {
+    if (data.empty()) {
+        return 0;
+    }
+    uint64_t h = siphash13(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    return int64_t(h) == -1 ? uint64_t(-2) : h;
+}
+
+// python hashes the code points in the narrowest of latin-1, UCS-2 and UCS-4 (PEP 393)
+uint64_t str_hash(std::string_view utf8, bool ascii) {
+    if (ascii) {
+        return bytes_hash(utf8);
+    }
+    std::vector<uint32_t> points;
+    uint32_t              top = 0;
+    for (std::string_view c: utf8_chars(utf8)) {
+        points.push_back(utf8_decode(c));
+        top = std::max(top, points.back());
+    }
+    std::size_t          width = top < 0x100 ? 1 : (top < 0x10000 ? 2 : 4);
+    std::vector<uint8_t> units;
+    units.reserve(points.size() * width);
+    for (uint32_t cp: points) {
+        for (std::size_t i = 0; i < width; i++) {
+            units.push_back(uint8_t(cp >> (8 * i)));
+        }
+    }
+    uint64_t h = siphash13(units.data(), units.size());
+    return int64_t(h) == -1 ? uint64_t(-2) : h;
+}
+
 // the result of a python __hash__ method
 uint64_t VM::user_hash(TValue method) {
     TValue r = call_dunder(method, {});
@@ -1463,7 +1541,7 @@ static uint64_t hash_double(double v) {
 uint64_t VM::hash(TValue v) {
     switch (v.type) {
     case VType::Undef:
-    case VType::None: return 0x5bd1e995;
+    case VType::None: return 0xFCA86420;  // python 3.12's constant hash of None
     case VType::Bool:
     case VType::Int: return hash_int(v.as_int());
     case VType::Float: return hash_double(v.f);
@@ -1495,27 +1573,70 @@ uint64_t VM::hash(TValue v) {
     switch (v.o->kind) {
     case ObjType::String: return v.as<String>()->hash;
     case ObjType::Tuple: {
-        NativeRecursion depth(*this, " while hashing");
-        uint64_t h = 0x345678;
-        for (TValue const& item: v.as<Tuple>()->items) {
-            h = hash_combine(h, hash(item));
+        // CPython's xxHash based tuple hash (Objects/tupleobject.c); the nested tuples are
+        // hashed with a stack of their own (python does not limit their depth)
+        struct Level {
+            Tuple*      tuple;
+            std::size_t next;
+            uint64_t    acc;
+        };
+        constexpr uint64_t prime1 = 11400714785074694791ULL;
+        constexpr uint64_t prime2 = 14029467366897019727ULL;
+        constexpr uint64_t prime5 = 2870177450012600261ULL;
+        std::vector<Level> stack{{v.as<Tuple>(), 0, prime5}};
+        while (true) {
+            Level& top = stack.back();
+            if (top.next == top.tuple->items.size()) {
+                uint64_t acc = top.acc + (top.tuple->items.size() ^ (prime5 ^ 3527539UL));
+                acc          = int64_t(acc) == -1 ? 1546275796 : acc;
+                stack.pop_back();
+                if (stack.empty()) {
+                    return acc;
+                }
+                Level& parent = stack.back();
+                parent.acc += acc * prime2;
+                parent.acc = ((parent.acc << 31) | (parent.acc >> 33)) * prime1;
+                parent.next += 1;
+                continue;
+            }
+            TValue item = top.tuple->items[top.next];
+            if (item.is<Tuple>() && item.o->subclass == nullptr) {
+                stack.push_back({item.as<Tuple>(), 0, prime5});
+                continue;
+            }
+            uint64_t lane = hash(item);
+            Level&   cur  = stack.back();  // hash() does not touch the stack
+            cur.acc += lane * prime2;
+            cur.acc = ((cur.acc << 31) | (cur.acc >> 33)) * prime1;
+            cur.next += 1;
         }
-        return h;
     }
     case ObjType::Set: {
         if (!v.as<Set>()->frozen) {
             raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
         }
-        // independent of the order of the elements
-        NativeRecursion depth(*this, " while hashing");
-        uint64_t h = 0x1f3d5b79;
-        for (auto& e: v.as<Set>()->table.entries) {
-            if (e.alive) {
-                uint64_t x = hash(e.key);
-                h ^= (x ^ (x << 16) ^ 89869747) * 3644798167u;
+        // python's frozenset hash (independent of the order of the keys) from the hashes
+        // kept in the slots, computed once
+        Set* set = v.as<Set>();
+        if (!set->hashed) {
+            HashTable const& t    = set->table;
+            uint64_t         h    = 0;
+            auto             bits = [](uint64_t x) { return ((x ^ 89869747ULL) ^ (x << 16)) * 3644798167ULL; };
+            for (std::size_t j = 0; j < t.entries.size(); j++) {
+                if (t.entries[j].alive) {
+                    h ^= bits(uint64_t(t.hashes[j]));
+                }
             }
+            h ^= (uint64_t(t.size()) + 1) * 1927868237ULL;
+            h ^= (h >> 11) ^ (h >> 25);
+            h = h * 69069U + 907133923ULL;
+            if (int64_t(h) == -1) {
+                h = 590923713ULL;
+            }
+            set->hash   = h;
+            set->hashed = true;
         }
-        return h;
+        return set->hash;
     }
     case ObjType::List:
     case ObjType::Dict: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
@@ -1544,7 +1665,7 @@ uint64_t VM::hash(TValue v) {
         return h;
     }
     case ObjType::Long: return v.as<Long>()->value.hash();
-    case ObjType::Bytes: return std::hash<std::string>()(v.as<Bytes>()->data);
+    case ObjType::Bytes: return bytes_hash(v.as<Bytes>()->data);
     case ObjType::ByteArray: raise(b.TypeError, "unhashable type: '" + type_name(v) + "'");
     case ObjType::MemoryView: return memoryview_hash(*this, v);
     case ObjType::WeakRef: {
@@ -1801,6 +1922,10 @@ bool KeyEq::operator()(TValue const& a, TValue const& b) const {
 // =============================================================================
 
 TValue* HashTable::find(TValue const& key) {
+    if (python_set) {
+        long slot = set_lookup(key, int64_t(current_vm()->hash(key)));
+        return slot < 0 ? nullptr : &entries[std::size_t(slot)].value;
+    }
     auto it = index.find(key);
     if (it == index.end()) {
         return nullptr;
@@ -1809,6 +1934,10 @@ TValue* HashTable::find(TValue const& key) {
 }
 
 void HashTable::set(TValue const& key, TValue const& value) {
+    if (python_set) {
+        set_add(key, int64_t(current_vm()->hash(key)), value);
+        return;
+    }
     auto it = index.find(key);
     if (it != index.end()) {
         entries[it->second].value = value;
@@ -1820,6 +1949,9 @@ void HashTable::set(TValue const& key, TValue const& value) {
 }
 
 bool HashTable::erase(TValue const& key) {
+    if (python_set) {
+        return set_discard(key, int64_t(current_vm()->hash(key)));
+    }
     auto it = index.find(key);
     if (it == index.end()) {
         return false;
@@ -1840,7 +1972,9 @@ bool HashTable::erase(TValue const& key) {
 void HashTable::clear() {
     entries.clear();
     index.clear();
+    hashes.clear();
     live = 0;
+    fill = 0;
 }
 
 void HashTable::compact() {
@@ -1855,6 +1989,244 @@ void HashTable::compact() {
     index.clear();
     for (std::size_t i = 0; i < entries.size(); i++) {
         index.emplace(entries[i].key, uint32_t(i));
+    }
+}
+
+// =============================================================================
+// Python's set table (Objects/setobject.c): the slots of a set are its entries
+// =============================================================================
+
+namespace {
+constexpr std::size_t set_min_size     = 8;
+constexpr std::size_t set_linear_probes = 9;
+constexpr int         set_perturb_shift = 5;
+}  // namespace
+
+void HashTable::set_alloc(std::size_t size) {
+    entries.assign(size, Entry{TValue(), TValue(), false});
+    hashes.assign(size, 0);
+}
+
+// the slot of the key, -1 when absent (set_lookkey)
+long HashTable::set_lookup(TValue const& key, int64_t hash) {
+restart:
+    if (entries.empty()) {
+        return -1;
+    }
+    std::size_t mask    = entries.size() - 1;
+    std::size_t i       = std::size_t(hash) & mask;
+    uint64_t    perturb = uint64_t(hash);
+    while (true) {
+        std::size_t probes = i + set_linear_probes <= mask ? set_linear_probes : 0;
+        std::size_t j      = i;
+        do {
+            Entry& e = entries[j];
+            if (!e.alive && hashes[j] == 0) {
+                return -1;
+            }
+            if (e.alive && hashes[j] == hash) {
+                TValue start = e.key;
+                if (start.same(key)) {
+                    return long(j);
+                }
+                std::size_t size = entries.size();
+                bool        eq   = current_vm()->equal(start, key);
+                // the __eq__ changed the set: python starts again
+                if (entries.size() != size || !entries[j].alive || !entries[j].key.same(start)) {
+                    goto restart;
+                }
+                if (eq) {
+                    return long(j);
+                }
+            }
+            j++;
+        } while (probes-- > 0);
+        perturb >>= set_perturb_shift;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+}
+
+// a key known to be absent, in a table without dummies (set_insert_clean)
+void HashTable::set_insert_clean(TValue const& key, int64_t hash, TValue const& value) {
+    std::size_t mask    = entries.size() - 1;
+    std::size_t i       = std::size_t(hash) & mask;
+    uint64_t    perturb = uint64_t(hash);
+    while (true) {
+        if (!entries[i].alive) {
+            break;
+        }
+        bool found = false;
+        if (i + set_linear_probes <= mask) {
+            for (std::size_t j = 0; j < set_linear_probes; j++) {
+                if (!entries[i + j + 1].alive) {
+                    i     = i + j + 1;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (found) {
+            break;
+        }
+        perturb >>= set_perturb_shift;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+    entries[i] = Entry{key, value, true};
+    hashes[i]  = hash;
+}
+
+// set_table_resize: the smallest power of 2 above minused, the dummies are dropped
+void HashTable::set_resize(std::size_t minused) {
+    std::size_t size = set_min_size;
+    while (size <= minused) {
+        size <<= 1;
+    }
+    if (size == set_min_size && set_slots() == set_min_size && fill == live) {
+        return;  // no dummies to purge
+    }
+    std::vector<Entry>   old        = std::move(entries);
+    std::vector<int64_t> old_hashes = std::move(hashes);
+    set_alloc(size);
+    for (std::size_t j = 0; j < old.size(); j++) {
+        if (old[j].alive) {
+            set_insert_clean(old[j].key, old_hashes[j], old[j].value);
+        }
+    }
+    fill = live;
+}
+
+// set_add_entry: true when the key is new (an existing key keeps its key, its value is set)
+bool HashTable::set_add(TValue const& key, int64_t hash, TValue const& value) {
+restart:
+    if (entries.empty()) {
+        set_alloc(set_min_size);
+    }
+    std::size_t mask     = entries.size() - 1;
+    std::size_t i        = std::size_t(hash) & mask;
+    uint64_t    perturb  = uint64_t(hash);
+    long        freeslot = -1;
+    std::size_t j        = 0;
+    while (true) {
+        std::size_t probes = i + set_linear_probes <= mask ? set_linear_probes : 0;
+        j                  = i;
+        do {
+            Entry& e = entries[j];
+            if (!e.alive && hashes[j] == 0) {
+                goto unused_or_dummy;
+            }
+            if (e.alive && hashes[j] == hash) {
+                TValue start = e.key;
+                bool   eq    = start.same(key);
+                if (!eq) {
+                    std::size_t size = entries.size();
+                    eq               = current_vm()->equal(start, key);
+                    if (entries.size() != size || !entries[j].alive || !entries[j].key.same(start)) {
+                        goto restart;
+                    }
+                }
+                if (eq) {
+                    entries[j].value = value;
+                    return false;
+                }
+            } else if (!e.alive && hashes[j] == -1) {
+                freeslot = long(j);
+            }
+            j++;
+        } while (probes-- > 0);
+        perturb >>= set_perturb_shift;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+unused_or_dummy:
+    live += 1;
+    if (freeslot >= 0) {
+        entries[std::size_t(freeslot)] = Entry{key, value, true};
+        hashes[std::size_t(freeslot)]  = hash;
+        return true;
+    }
+    fill += 1;
+    entries[j] = Entry{key, value, true};
+    hashes[j]  = hash;
+    if (fill * 5 >= mask * 3) {
+        set_resize(live > 50000 ? live * 2 : live * 4);
+    }
+    return true;
+}
+
+// set_discard_entry: the slot becomes a dummy
+bool HashTable::set_discard(TValue const& key, int64_t hash) {
+    long j = set_lookup(key, hash);
+    if (j < 0) {
+        return false;
+    }
+    entries[std::size_t(j)] = Entry{TValue(), TValue(), false};
+    hashes[std::size_t(j)]  = -1;
+    live -= 1;
+    return true;
+}
+
+// set_pop: from the finger, the slot after the last one popped
+bool HashTable::set_pop(TValue& out) {
+    if (live == 0) {
+        return false;
+    }
+    std::size_t mask = entries.size() - 1;
+    std::size_t j    = finger & mask;
+    while (!entries[j].alive) {
+        j = j + 1 > mask ? 0 : j + 1;
+    }
+    out        = entries[j].key;
+    entries[j] = Entry{TValue(), TValue(), false};
+    hashes[j]  = -1;
+    live -= 1;
+    finger = j + 1;
+    return true;
+}
+
+// one resize before adding about `count` keys (set_merge, set_update_internal of a dict)
+void HashTable::set_reserve(std::size_t count) {
+    if ((fill + count) * 5 >= (set_slots() - 1) * 3) {
+        set_resize((live + count) * 2);
+    }
+}
+
+// set_merge: the keys of another set (its slot order), copied as they are into an empty
+// table of the same size
+void HashTable::set_merge(HashTable const& other) {
+    if (&other == this || other.live == 0) {
+        return;
+    }
+    set_reserve(other.live);
+    if (fill == 0 && set_slots() == other.set_slots() && other.fill == other.live) {
+        entries = other.entries;
+        hashes  = other.hashes;
+        fill    = other.fill;
+        live    = other.live;
+        return;
+    }
+    if (fill == 0) {
+        if (entries.empty()) {
+            set_alloc(set_min_size);
+        }
+        for (std::size_t j = 0; j < other.entries.size(); j++) {
+            if (other.entries[j].alive) {
+                set_insert_clean(other.entries[j].key, other.hashes[j], other.entries[j].value);
+            }
+        }
+        fill = live = other.live;
+        return;
+    }
+    // the other set may change (a user __eq__): its keys are copied (and pinned)
+    std::vector<TValue>  keys;
+    std::vector<int64_t> key_hashes;
+    for (std::size_t j = 0; j < other.entries.size(); j++) {
+        if (other.entries[j].alive) {
+            keys.push_back(other.entries[j].key);
+            key_hashes.push_back(other.hashes[j]);
+        }
+    }
+    PinVector pin(*current_vm(), keys);
+    for (std::size_t j = 0; j < keys.size(); j++) {
+        set_add(keys[j], key_hashes[j], TValue::none());
     }
 }
 
@@ -2610,49 +2982,20 @@ TValue VM::builtin_binop(OpCode op, TValue a, TValue b_, bool inplace) {
             if (!b_.is<Set>()) {
                 break;
             }
-            HashTable& ta  = a.as<Set>()->table;
-            HashTable& tb  = b_.as<Set>()->table;
-            Set*       out = new_set();
-            out->frozen    = a.as<Set>()->frozen;  // the type of the left operand
+            // python's algorithms, the result is of the type of the left operand
+            Set* sa = a.as<Set>();
             switch (op) {
-            case OpCode::BOR:
-                for (auto& e: ta.entries) {
-                    if (e.alive) {
-                        out->table.set(e.key, TValue());
-                    }
-                }
-                for (auto& e: tb.entries) {
-                    if (e.alive) {
-                        out->table.set(e.key, TValue());
-                    }
+            case OpCode::BOR: {
+                Set* out = copy_set(sa);
+                Pin  pin(*this, {TValue::object(out)});
+                if (b_.as<Set>() != sa) {
+                    update_set(out, b_);
                 }
                 return TValue::object(out);
-            case OpCode::BAND:
-                for (auto& e: ta.entries) {
-                    if (e.alive && tb.find(e.key)) {
-                        out->table.set(e.key, TValue());
-                    }
-                }
-                return TValue::object(out);
-            case OpCode::SUB:
-                for (auto& e: ta.entries) {
-                    if (e.alive && !tb.find(e.key)) {
-                        out->table.set(e.key, TValue());
-                    }
-                }
-                return TValue::object(out);
-            case OpCode::BXOR:
-                for (auto& e: ta.entries) {
-                    if (e.alive && !tb.find(e.key)) {
-                        out->table.set(e.key, TValue());
-                    }
-                }
-                for (auto& e: tb.entries) {
-                    if (e.alive && !ta.find(e.key)) {
-                        out->table.set(e.key, TValue());
-                    }
-                }
-                return TValue::object(out);
+            }
+            case OpCode::BAND: return TValue::object(intersect_sets(sa, b_));
+            case OpCode::SUB: return TValue::object(subtract_sets(sa, b_));
+            case OpCode::BXOR: return TValue::object(xor_sets(sa, b_));
             default: break;
             }
             break;
@@ -2758,9 +3101,21 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
             return r;
         }
     }
-    if (a.is<Set>() && b_.is<Set>() && !a.as<Set>()->frozen) {
-        TValue result      = binop(op, a, b_);
-        a.as<Set>()->table = result.as<Set>()->table;
+    if (a.is<Set>() && b_.is<Set>() && !a.as<Set>()->frozen &&
+        (op == OpCode::BOR || op == OpCode::BAND || op == OpCode::SUB || op == OpCode::BXOR)) {
+        Set* sa = a.as<Set>();
+        switch (op) {
+        case OpCode::BOR: update_set(sa, b_); break;
+        case OpCode::SUB: subtract_from_set(sa, b_); break;
+        case OpCode::BXOR: xor_into_set(sa, b_); break;
+        default: {
+            // python swaps the bodies of the set and of the intersection
+            Set* result = intersect_sets(sa, b_);
+            sa->table   = std::move(result->table);
+            result->table.clear();
+            break;
+        }
+        }
         return a;
     }
     if (a.is<MappingProxy>() && op == OpCode::BOR) {
@@ -5021,14 +5376,194 @@ bool VM::next(TValue itv, TValue& out) {
 }
 
 Set* VM::to_set(TValue iterable) {
-    std::vector<TValue> items = to_vector(iterable);  // before the set: it may collect
-    PinVector           pin_items(*this, items);
-    Set*                out = new_set();
-    Pin                 pin(*this, {TValue::object(out)});  // a user __hash__ may collect (DunderGC)
-    for (TValue const& v: items) {
-        out->table.set(v, TValue());
-    }
+    Set* out = new_set();
+    Pin  pin(*this, {TValue::object(out)});  // a user __hash__ may collect (DunderGC)
+    update_set(out, iterable);
     return out;
+}
+
+// the live keys of a set and their hashes (a user __eq__ / __hash__ may change the set)
+static void set_keys(HashTable const& t, std::vector<TValue>& keys, std::vector<int64_t>& hashes) {
+    for (std::size_t j = 0; j < t.entries.size(); j++) {
+        if (t.entries[j].alive) {
+            keys.push_back(t.entries[j].key);
+            hashes.push_back(t.hashes[j]);
+        }
+    }
+}
+
+static bool is_exact_dict(TValue v) { return v.is<Dict>() && v.o->subclass == nullptr; }
+
+Set* VM::copy_set(Set* so) {
+    Set* out    = new_set();
+    out->frozen = so->frozen;
+    out->table.set_merge(so->table);
+    return out;
+}
+
+void VM::update_set(Set* so, TValue other) {
+    if (other.is<Set>()) {
+        so->table.set_merge(other.as<Set>()->table);
+        return;
+    }
+    std::vector<TValue> items;
+    PinVector           pin(*this, items);
+    if (is_exact_dict(other)) {
+        HashTable const& d = other.as<Dict>()->table;
+        so->table.set_reserve(d.size());
+        for (auto const& e: d.entries) {
+            if (e.alive) {
+                items.push_back(e.key);
+            }
+        }
+    } else {
+        items = to_vector(other);
+    }
+    for (TValue const& v: items) {
+        so->table.set_add(v, int64_t(hash(v)), TValue::none());
+    }
+}
+
+Set* VM::intersect_sets(Set* so, TValue other) {
+    if (other.is<Set>() && other.as<Set>() == so) {
+        return copy_set(so);
+    }
+    Set* result    = new_set();
+    result->frozen = so->frozen;
+    Pin pin(*this, {TValue::object(result)});
+    std::vector<TValue>  keys;
+    std::vector<int64_t> hashes;
+    PinVector            pin_keys(*this, keys);
+    if (other.is<Set>()) {
+        // the keys of the smaller set found in the larger one
+        Set* big   = so;
+        Set* small = other.as<Set>();
+        if (small->table.size() > big->table.size()) {
+            std::swap(big, small);
+        }
+        Pin pin_sets(*this, {TValue::object(big), TValue::object(small)});
+        set_keys(small->table, keys, hashes);
+        for (std::size_t i = 0; i < keys.size(); i++) {
+            if (big->table.set_lookup(keys[i], hashes[i]) >= 0) {
+                result->table.set_add(keys[i], hashes[i], TValue::none());
+            }
+        }
+        return result;
+    }
+    keys = to_vector(other);
+    for (TValue const& key: keys) {
+        int64_t h = int64_t(hash(key));
+        if (so->table.set_lookup(key, h) >= 0) {
+            result->table.set_add(key, h, TValue::none());
+            if (result->table.size() >= so->table.size()) {
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+void VM::subtract_from_set(Set* so, TValue other) {
+    if (other.is<Set>() && other.as<Set>() == so) {
+        so->table.clear();
+        return;
+    }
+    std::vector<TValue>  keys;
+    std::vector<int64_t> hashes;
+    PinVector            pin_keys(*this, keys);
+    if (other.is<Set>()) {
+        Set* source = other.as<Set>();
+        // much larger: its intersection with the set
+        if ((source->table.size() >> 3) > so->table.size()) {
+            source = intersect_sets(so, other);
+        }
+        set_keys(source->table, keys, hashes);
+        for (std::size_t i = 0; i < keys.size(); i++) {
+            so->table.set_discard(keys[i], hashes[i]);
+        }
+    } else {
+        keys = to_vector(other);
+        for (TValue const& key: keys) {
+            so->table.set_discard(key, int64_t(hash(key)));
+        }
+    }
+    // more than a quarter of dummies: resized away
+    HashTable& t = so->table;
+    if (t.fill - t.size() > (t.set_slots() - 1) / 4) {
+        t.set_resize(t.size() > 50000 ? t.size() * 2 : t.size() * 4);
+    }
+}
+
+Set* VM::subtract_sets(Set* so, TValue other) {
+    std::size_t other_size = 0;
+    if (other.is<Set>()) {
+        other_size = other.as<Set>()->table.size();
+    } else if (is_exact_dict(other)) {
+        other_size = other.as<Dict>()->table.size();
+    }
+    if ((!other.is<Set>() && !is_exact_dict(other)) || (so->table.size() >> 2) > other_size) {
+        Set* result = copy_set(so);
+        Pin  pin(*this, {TValue::object(result)});
+        subtract_from_set(result, other);
+        return result;
+    }
+    Set* result    = new_set();
+    result->frozen = so->frozen;
+    Pin                  pin(*this, {TValue::object(result)});
+    std::vector<TValue>  keys;
+    std::vector<int64_t> hashes;
+    PinVector            pin_keys(*this, keys);
+    set_keys(so->table, keys, hashes);
+    for (std::size_t i = 0; i < keys.size(); i++) {
+        bool found = other.is<Set>() ? other.as<Set>()->table.set_lookup(keys[i], hashes[i]) >= 0
+                                     : other.as<Dict>()->table.find(keys[i]) != nullptr;
+        if (!found) {
+            result->table.set_add(keys[i], hashes[i], TValue::none());
+        }
+    }
+    return result;
+}
+
+void VM::xor_into_set(Set* so, TValue other) {
+    if (other.is<Set>() && other.as<Set>() == so) {
+        so->table.clear();
+        return;
+    }
+    std::vector<TValue>  keys;
+    std::vector<int64_t> hashes;
+    PinVector            pin_keys(*this, keys);
+    Pin                  pin(*this, {other});
+    if (is_exact_dict(other)) {
+        for (auto const& e: other.as<Dict>()->table.entries) {
+            if (e.alive) {
+                keys.push_back(e.key);
+                hashes.push_back(int64_t(hash(e.key)));
+            }
+        }
+    } else {
+        if (!other.is<Set>()) {
+            Set* items    = new_set();
+            items->frozen = so->frozen;
+            pin.add(TValue::object(items));
+            update_set(items, other);
+            other = TValue::object(items);
+        }
+        set_keys(other.as<Set>()->table, keys, hashes);
+    }
+    for (std::size_t i = 0; i < keys.size(); i++) {
+        if (!so->table.set_discard(keys[i], hashes[i])) {
+            so->table.set_add(keys[i], hashes[i], TValue::none());
+        }
+    }
+}
+
+Set* VM::xor_sets(Set* so, TValue other) {
+    Set* result    = new_set();
+    result->frozen = so->frozen;
+    Pin pin(*this, {TValue::object(result)});
+    update_set(result, other);
+    xor_into_set(result, TValue::object(so));
+    return result;
 }
 
 std::vector<TValue> VM::to_vector(TValue iterable) {

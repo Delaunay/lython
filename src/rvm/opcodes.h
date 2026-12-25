@@ -88,7 +88,7 @@ namespace rvm {
     X(ANNOTATIONS, ABC)   /* R[A].__annotations__ = R[B] (dict)                             */ \
     X(NEWLIST,     ABC)   /* R[A] = [R[B] .. R[B+C-1]]                                      */ \
     X(NEWTUPLE,    ABC)   /* R[A] = (R[B] .. R[B+C-1])                                      */ \
-    X(NEWSET,      ABC)   /* R[A] = {R[B] .. R[B+C-1]}                                      */ \
+    X(NEWSET,      ABC)   /* R[A] = {R[B] .. R[B+C-1]}, C & newset_constant: a constant display */ \
     X(NEWDICT,     ABC)   /* R[A] = {R[B]: R[B+1], ...} C pairs                             */ \
     X(LISTAPPEND,  ABC)   /* R[A].append(R[B])                                              */ \
     X(LISTEXTEND,  ABC)   /* R[A].extend(R[B])                                              */ \
@@ -165,6 +165,8 @@ using Instruction = uint64_t;
 constexpr int MAXARG_A   = 0xFFFF;
 constexpr int MAXARG_B   = 0xFFFF;
 constexpr int MAXARG_C   = 0xFFFF;
+// NEWSET: the items are the constants of a display (python merges the frozenset it folds)
+constexpr int newset_constant = 0x8000;
 constexpr int MAXARG_Bx  = 0x7FFFFFFF;
 constexpr int MAXARG_sBx = MAXARG_Bx >> 1;
 constexpr int MAXARG_Ax  = 0x7FFFFFFF;

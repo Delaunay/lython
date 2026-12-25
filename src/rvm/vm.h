@@ -581,6 +581,15 @@ struct VM {
     // collect an iterable into a vector
     std::vector<TValue> to_vector(TValue iterable);
     Set*                to_set(TValue iterable);  // a new set of the items
+    // python's set algorithms (Objects/setobject.c: the order of the slots follows python's),
+    // the new sets are of the kind of `so` (set or frozenset)
+    Set* copy_set(Set* so);
+    void update_set(Set* so, TValue other);  // set_update_internal: a set, a dict, an iterable
+    Set* intersect_sets(Set* so, TValue other);
+    Set* subtract_sets(Set* so, TValue other);
+    void subtract_from_set(Set* so, TValue other);
+    Set* xor_sets(Set* so, TValue other);
+    void xor_into_set(Set* so, TValue other);
 
     // Exceptions
     // ----------
@@ -675,6 +684,8 @@ struct VM {
     // raise the TypeError of a call to `name` (qualified: `owner.name`) with keyword arguments
     // it does not accept; the keywords naming positional parameters of the spec are moved to
     // their position: `args` then points into `storage` (see VM::check_keywords)
+    // the unbound call of a method of a builtin class: self (args[0]) is an instance of it
+    void check_self(Native* native, CallArgs const& args);
     void check_keywords(const char* keywords, std::string const& owner, std::string const& name,
                         CallArgs& args, std::vector<TValue>& storage, int offset = 0);
 

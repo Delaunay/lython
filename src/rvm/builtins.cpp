@@ -1221,14 +1221,11 @@ static TValue ctor_set(VM& vm, TValue cls, CallArgs const& args) {
     GCSafe safe(vm);
     Fn     a(vm, args, "set");
     a.count(0, 1);
-    // to_vector may collect: before the set is made
-    std::vector<TValue> items = a.size() == 1 ? vm.to_vector(a[0]) : std::vector<TValue>();
-    PinVector           pin_items(vm, items);
-    Set*                set = vm.new_set();
-    Pin                 pin(vm, {obj(set)});
-    DunderGC            dunder_gc(vm);  // the user __hash__ / __eq__ calls collect
-    for (TValue const& v: items) {
-        set->table.set(v, TValue::none());
+    Set*     set = vm.new_set();
+    Pin      pin(vm, {obj(set)});
+    DunderGC dunder_gc(vm);  // the user __hash__ / __eq__ calls collect
+    if (a.size() == 1) {
+        vm.update_set(set, a[0]);
     }
     return obj(set);
 }
@@ -1240,14 +1237,12 @@ static TValue ctor_frozenset(VM& vm, TValue cls, CallArgs const& args) {
     if (a.size() == 1 && a[0].is<Set>() && a[0].as<Set>()->frozen && a[0].as<Set>()->subclass == nullptr) {
         return a[0];
     }
-    std::vector<TValue> items = a.size() == 1 ? vm.to_vector(a[0]) : std::vector<TValue>();
-    PinVector           pin_items(vm, items);
-    Set*                set = vm.new_set();
-    Pin                 pin(vm, {obj(set)});
-    DunderGC            dunder_gc(vm);
+    Set*     set = vm.new_set();
+    Pin      pin(vm, {obj(set)});
+    DunderGC dunder_gc(vm);
     set->frozen = true;
-    for (TValue const& v: items) {
-        set->table.set(v, TValue::none());
+    if (a.size() == 1) {
+        vm.update_set(set, a[0]);
     }
     return obj(set);
 }
@@ -1632,6 +1627,9 @@ TValue frame_locals(VM& vm, Frame* frame) {
                 active.push_back(&c);
             }
         }
+    }
+    if (!frame->ns_mapping.is_undef() && active.empty()) {
+        return frame->ns_mapping;  // the mapping of a __prepare__
     }
     Dict* ns = frame->ns;
     if (ns == nullptr && frame->proto != nullptr && frame->proto->is_module) {
@@ -5227,11 +5225,9 @@ METHOD(set_init) {
     if (!p.self.is<Set>()) {
         vm.raise(vm.b.TypeError, "descriptor '__init__' requires a 'set' object");
     }
-    p.self.as<Set>()->table = HashTable();
+    p.self.as<Set>()->table.clear();
     if (p.size() > 0) {
-        for (TValue const& v: vm.to_vector(p[0])) {
-            p.self.as<Set>()->table.set(v, TValue::none());
-        }
+        vm.update_set(p.self.as<Set>(), p[0]);
     }
     return TValue::none();
 }
@@ -5305,14 +5301,11 @@ METHOD(set_discard) {
 METHOD(set_pop) {
     Params p(vm, bound, args, "pop");
     Set*   s = set_self(vm, p);
-    for (auto& e: s->table.entries) {
-        if (e.alive) {
-            TValue key = e.key;
-            s->table.erase(key);
-            return key;
-        }
+    TValue key;
+    if (!s->table.set_pop(key)) {
+        vm.raise(vm.b.KeyError, "pop from an empty set");
     }
-    vm.raise(vm.b.KeyError, "pop from an empty set");
+    return key;
 }
 
 METHOD(set_clear) {
@@ -5328,38 +5321,84 @@ METHOD(set_copy) {
         vm.raise(vm.b.TypeError, std::string(self->frozen ? "frozenset" : "set") + ".copy() takes no arguments (" +
                                      std::to_string(p.size()) + " given)");
     }
-    if (self->frozen) {
+    if (self->frozen && p.self.o->subclass == nullptr) {
         return p.self;  // immutable, the copy is itself
     }
-    Set* s   = vm.new_set();
-    s->table = self->table;
-    return obj(s);
+    return obj(vm.copy_set(self));
 }
 
 METHOD(set_update) {
     Params p(vm, bound, args, "update");
     Set*   s = set_self(vm, p);
     for (int i = 0; i < p.size(); i++) {
-        for (TValue const& v: vm.to_vector(p[i])) {
-            s->table.set(v, TValue::none());
-        }
+        vm.update_set(s, p[i]);
     }
     return TValue::none();
 }
 
+// set.intersection_update / difference_update (python swaps the bodies of the set and of the
+// result) / symmetric_difference_update
+METHOD(set_intersection_update) {
+    Params p(vm, bound, args, "intersection_update");
+    Set*   s      = set_self(vm, p);
+    TValue result = obj(s);
+    Pin    pin(vm, {result});
+    for (int i = 0; i < p.size(); i++) {
+        pin[0] = obj(vm.intersect_sets(pin[0].as<Set>(), p[i]));
+    }
+    if (pin[0].as<Set>() != s) {
+        s->table = pin[0].as<Set>()->table;
+    }
+    return TValue::none();
+}
+
+METHOD(set_difference_update) {
+    Params p(vm, bound, args, "difference_update");
+    Set*   s = set_self(vm, p);
+    for (int i = 0; i < p.size(); i++) {
+        vm.subtract_from_set(s, p[i]);
+    }
+    return TValue::none();
+}
+
+METHOD(set_symmetric_difference_update) {
+    Params p(vm, bound, args, "symmetric_difference_update");
+    p.count(1, 1);
+    vm.xor_into_set(set_self(vm, p), p[0]);
+    return TValue::none();
+}
+
+// the methods taking any iterables (python's set_union, set_intersection_multi,
+// set_difference_multi, set_symmetric_difference)
 static TValue set_binop(VM& vm, TValue bound, CallArgs const& args, OpCode op, const char* name) {
     Params p(vm, bound, args, name);
-    TValue result = obj(vm.new_set());
-    result.as<Set>()->table  = set_self(vm, p)->table;
-    result.as<Set>()->frozen = set_self(vm, p)->frozen;
-    for (int i = 0; i < p.size(); i++) {
-        Set* other = vm.new_set();
-        for (TValue const& v: vm.to_vector(p[i])) {
-            other->table.set(v, TValue::none());
-        }
-        result = vm.binop(op, result, obj(other));
+    Set*   so = set_self(vm, p);
+    if (op == OpCode::BXOR) {
+        p.count(1, 1);
+        return obj(vm.xor_sets(so, p[0]));
     }
-    return result;
+    if (p.size() == 0 || op == OpCode::BOR) {
+        Set* result = vm.copy_set(so);
+        Pin  pin(vm, {obj(result)});
+        for (int i = 0; op == OpCode::BOR && i < p.size(); i++) {
+            if (!(p[i].is<Set>() && p[i].as<Set>() == so)) {
+                vm.update_set(result, p[i]);
+            }
+        }
+        return obj(result);
+    }
+    Pin pin(vm, {obj(so)});
+    for (int i = 0; i < p.size(); i++) {
+        Set* current = pin[0].as<Set>();
+        if (op == OpCode::BAND) {
+            pin[0] = obj(vm.intersect_sets(current, p[i]));
+        } else if (i == 0) {
+            pin[0] = obj(vm.subtract_sets(current, p[i]));
+        } else {
+            vm.subtract_from_set(current, p[i]);
+        }
+    }
+    return pin[0];
 }
 
 METHOD(set_union) { return set_binop(vm, bound, args, OpCode::BOR, "union"); }
@@ -5371,11 +5410,7 @@ static TValue to_set(VM& vm, TValue v) {
     if (v.is<Set>()) {
         return v;
     }
-    Set* s = vm.new_set();
-    for (TValue const& item: vm.to_vector(v)) {
-        s->table.set(item, TValue::none());
-    }
-    return obj(s);
+    return obj(vm.to_set(v));
 }
 
 METHOD(set_issubset) {
@@ -9555,6 +9590,9 @@ void VM::init_builtins() {
     def(b.set, "clear", set_clear);
     def(b.set, "copy", set_copy);
     def(b.set, "update", set_update);
+    def(b.set, "intersection_update", set_intersection_update);
+    def(b.set, "difference_update", set_difference_update);
+    def(b.set, "symmetric_difference_update", set_symmetric_difference_update);
     def(b.set, "union", set_union);
     def(b.set, "intersection", set_intersection);
     def(b.set, "difference", set_difference);

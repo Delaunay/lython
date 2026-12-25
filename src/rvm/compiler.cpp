@@ -1260,9 +1260,9 @@ static void compute_temp_liveness(Proto* proto) {
             }
             succ1[pc] = -1;
             break;
+        case OpCode::NEWSET: rd_range(b, c & ~newset_constant); wr(a); break;
         case OpCode::NEWLIST:
         case OpCode::NEWTUPLE:
-        case OpCode::NEWSET:
         case OpCode::BUILDSTRING: rd_range(b, c); wr(a); break;
         case OpCode::NEWDICT: rd_range(b, 2 * c); wr(a); break;
         case OpCode::FORITER:
@@ -3494,7 +3494,13 @@ void Compiler::compile_sequence(ExprNode* expr, int target) {
         for (std::size_t i = 0; i < elts->size(); i++) {
             compile_expr((*elts)[i], window + int(i));
         }
-        emit_ABC(op, target, window, int(elts->size()));
+        int count = int(elts->size());
+        // python folds a display of more than 2 constants into a frozenset merged into the
+        // new set: its slots follow (NEWSET's constant flag)
+        if (op == OpCode::NEWSET && count > 2 && cast<SetExpr>(expr)->constant && !cast<SetExpr>(expr)->iterated) {
+            count |= newset_constant;
+        }
+        emit_ABC(op, target, window, count);
         return;
     }
 

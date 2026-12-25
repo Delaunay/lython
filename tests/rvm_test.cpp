@@ -195,8 +195,8 @@ TEST_CASE("RVM_uncaught_exception") {
     REQUIRE(exec.result.error.find("IndexError: list index out of range") != std::string::npos);
 }
 
-// metaclasses: a conflict is a TypeError; a __prepare__ returning a mapping that is not a dict
-// (or a dict subclass) is not supported
+// metaclasses: a conflict is a TypeError; a __prepare__ can return any mapping, the class body
+// stores its names with its __setitem__
 TEST_CASE("RVM_metaclass_limits") {
     Execution exec = execute("class M1(type):\n    pass\n\nclass M2(type):\n    pass\n\n"
                              "class A(metaclass=M1):\n    pass\n\nclass B(A, metaclass=M2):\n    pass\n");
@@ -207,7 +207,8 @@ TEST_CASE("RVM_metaclass_limits") {
                    "class M(type):\n    @classmethod\n    def __prepare__(mcs, name, bases):\n"
                    "        return Mapping()\n\nclass A(metaclass=M):\n    pass\n");
     REQUIRE(!exec.result.ok);
-    REQUIRE(exec.result.error.find("NotImplementedError: M.__prepare__() returned a 'Mapping'") != std::string::npos);
+    REQUIRE(exec.result.error.find("TypeError: 'Mapping' object does not support item assignment") !=
+            std::string::npos);
 }
 
 TEST_CASE("RVM_compile_errors") {

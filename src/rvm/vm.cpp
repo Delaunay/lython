@@ -163,7 +163,6 @@ String* VM::intern(std::string_view text) {
 
     String* s = alloc<String>();
     s->data   = std::string(text);
-    s->hash   = std::hash<std::string_view>()(s->data);
 
     int64_t length = 0;
     bool    ascii  = true;
@@ -178,6 +177,7 @@ String* VM::intern(std::string_view text) {
     }
     s->length = length;
     s->ascii  = ascii;
+    s->hash   = str_hash(s->data, ascii);
 
     strings.emplace(std::string_view(s->data), s);
     return s;
@@ -371,7 +371,27 @@ void VM::def(Class* cls, const char* name, NativeFn fn, const char* keywords) {
     native->keywords = keywords;
     native->owner    = cls->name;
     native->kind     = is_type_slot(cls->name, name) ? Native::Kind::Slot : Native::Kind::Method;
+    if (std::strcmp(name, "__new__") != 0) {
+        native->owner_class = cls;
+    }
     cls->dict.set(str(name), TValue::object(native));
+}
+
+void VM::check_self(Native* native, CallArgs const& args) {
+    Class* cls  = native->owner_class;
+    bool   slot = native->kind == Native::Kind::Slot;
+    if (args.npos == 0) {
+        raise(b.TypeError, slot ? "descriptor '" + native->name + "' of '" + cls->name + "' object needs an argument"
+                                : "unbound method " + cls->name + "." + native->name + "() needs an argument");
+    }
+    TValue self = args.pos[0];
+    if (class_of(self) == cls || isinstance(self, cls)) {
+        return;
+    }
+    raise(b.TypeError, slot ? "descriptor '" + native->name + "' requires a '" + cls->name +
+                                  "' object but received a '" + type_name(self) + "'"
+                            : "descriptor '" + native->name + "' for '" + cls->name +
+                                  "' objects doesn't apply to a '" + type_name(self) + "' object");
 }
 
 void VM::def(Dict* dict, const char* name, NativeFn fn, const char* keywords) {
@@ -633,6 +653,7 @@ Frame* VM::new_frame(Closure* cl) {
     frame->handling.clear();
     frame->open_upvals = nullptr;
     frame->ns          = nullptr;
+    frame->ns_mapping  = TValue::undef();
     frame->locals      = nullptr;
     frame->globals     = cl->globals;
     frame->ret_reg     = -1;
@@ -965,8 +986,12 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         Closure* cl    = fn.as<Closure>();
         Frame*   frame = new_frame(cl);
         if (cl->proto->is_class_body) {
-            // the class statement passes the namespace PREPCLASS made (a dict or a dict subclass)
+            // the class statement passes the namespace PREPCLASS made (a dict, a dict subclass
+            // or any mapping)
             frame->ns = args.npos == 1 && args[0].is<Dict>() ? args[0].as<Dict>() : new_dict();
+            if (args.npos == 1 && !args[0].is<Dict>()) {
+                frame->ns_mapping = args[0];
+            }
             return frame;
         }
         if (cl->proto->uses_ns) {
@@ -1000,6 +1025,9 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         switch (fn.o->kind) {
         case ObjType::Native: {
             Native* native = fn.as<Native>();
+            if (native->owner_class != nullptr && native->self.is_undef()) {
+                check_self(native, args);
+            }
             if (args.nkw > 0) {
                 CallArgs            call = args;
                 std::vector<TValue> storage;
@@ -1850,14 +1878,14 @@ static TValue exception_value(VM& vm, TValue exc) {
     return exc;
 }
 
-// the class body namespace is a dict subclass (made by __prepare__): name lookups go through its
-// __getitem__ (del through __delitem__), false when it raises KeyError
-static bool namespace_get(VM& vm, Dict* ns, TValue key, TValue& out, bool del = false) {
+// the class body namespace is a dict subclass or a mapping (made by __prepare__): name lookups
+// go through its __getitem__ (del through __delitem__), false when it raises KeyError
+static bool namespace_get(VM& vm, TValue ns, TValue key, TValue& out, bool del = false) {
     try {
         if (del) {
-            vm.delitem(TValue::object(ns), key);
+            vm.delitem(ns, key);
         } else {
-            out = vm.getitem(TValue::object(ns), key);
+            out = vm.getitem(ns, key);
         }
         return true;
     } catch (ScriptError& err) {
@@ -1976,16 +2004,18 @@ VM::Status VM::run(std::size_t base) {
                 }
 
                 case OpCode::GETNAME: {
-                    TValue key = K[get_Bx(i)];
-                    if (frame->ns->subclass != nullptr) {
-                        // a dict subclass made by __prepare__: its __getitem__
+                    TValue key    = K[get_Bx(i)];
+                    bool   mapped = frame->ns->subclass != nullptr || !frame->ns_mapping.is_undef();
+                    if (mapped) {
+                        // a dict subclass or a mapping made by __prepare__: its __getitem__
                         TValue found;
-                        if (namespace_get(*this, frame->ns, key, found)) {
+                        TValue ns = frame->ns_mapping.is_undef() ? TValue::object(frame->ns) : frame->ns_mapping;
+                        if (namespace_get(*this, ns, key, found)) {
                             R[a] = found;
                             break;
                         }
                     }
-                    TValue* own = frame->ns->subclass == nullptr ? frame->ns->table.find(key) : nullptr;
+                    TValue* own = !mapped ? frame->ns->table.find(key) : nullptr;
                     if (own != nullptr) {
                         R[a] = *own;
                     } else if (TValue* v = frame->globals->table.find(key)) {
@@ -1998,6 +2028,10 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
                 case OpCode::SETNAME:
+                    if (!frame->ns_mapping.is_undef()) {
+                        setitem(frame->ns_mapping, K[get_Bx(i)], R[a]);
+                        break;
+                    }
                     if (frame->ns->subclass != nullptr) {
                         setitem(TValue::object(frame->ns), K[get_Bx(i)], R[a]);  // its __setitem__
                         break;
@@ -2006,9 +2040,10 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 case OpCode::DELNAME: {
                     TValue key = K[get_Bx(i)];
-                    if (frame->ns->subclass != nullptr) {
+                    if (frame->ns->subclass != nullptr || !frame->ns_mapping.is_undef()) {
                         TValue ignored;
-                        if (namespace_get(*this, frame->ns, key, ignored, true)) {
+                        TValue ns = frame->ns_mapping.is_undef() ? TValue::object(frame->ns) : frame->ns_mapping;
+                        if (namespace_get(*this, ns, key, ignored, true)) {
                             break;
                         }
                         raise(b.NameError, "name '" + key.as<String>()->data + "' is not defined");
@@ -2294,10 +2329,19 @@ VM::Status VM::run(std::size_t base) {
                 }
                 case OpCode::NEWSET: {
                     int  b_  = get_B(i);
-                    int  n   = get_C(i);
+                    int  n   = get_C(i) & ~newset_constant;
                     Set* set = new_set();
-                    for (int j = 0; j < n; j++) {
-                        set->table.set(R[b_ + j], TValue::none());
+                    if (get_C(i) & newset_constant) {
+                        // python's folded frozenset merged into the new set
+                        HashTable folded(true);
+                        for (int j = 0; j < n; j++) {
+                            folded.set(R[b_ + j], TValue::none());
+                        }
+                        set->table.set_merge(folded);
+                    } else {
+                        for (int j = 0; j < n; j++) {
+                            set->table.set(R[b_ + j], TValue::none());
+                        }
                     }
                     R[a] = TValue::object(set);
                     break;
@@ -2565,14 +2609,13 @@ VM::Status VM::run(std::size_t base) {
                     } else if (try_getattr(meta, names.__prepare__, prepare)) {
                         ns = call_kwargs(prepare, {name, R[a + 4]}, kwargs);
                         if (!ns.is<Dict>()) {
+                            // any mapping (python's PyMapping_Check: a __getitem__)
                             std::string owner = is_class ? meta.as<Class>()->name : "<metaclass>";
                             TValue      ignored;
                             if (!ns.is<Instance>() || !special(ns, names.__getitem__, ignored)) {
                                 raise(b.TypeError,
                                       owner + ".__prepare__() must return a mapping, not " + type_name(ns));
                             }
-                            raise(b.NotImplementedError, owner + ".__prepare__() returned a '" + type_name(ns) +
-                                                             "': the class namespace must be a dict or a dict subclass");
                         }
                     } else {
                         ns = TValue::object(new_dict());
@@ -2588,15 +2631,27 @@ VM::Status VM::run(std::size_t base) {
                     TValue bases  = R[a + 4];
                     TValue ns     = R[get_C(i)];
                     Dict*  kwargs = R[a + 2].is<Dict>() ? R[a + 2].as<Dict>() : nullptr;
-                    Dict*  table  = ns.as<Dict>();
-                    if (!bases.same(R[a + 1])) {
-                        table->table.set(TValue::object(intern("__orig_bases__")), R[a + 1]);
-                    }
-                    // the __class__ cell of the methods (zero argument super()): type.__new__
-                    // sets it to the class
-                    UpVal* cell = nullptr;
-                    if (TValue* found = table->table.find_str(names.__classcell__); found != nullptr && found->is<UpVal>()) {
-                        cell = found->as<UpVal>();
+                    UpVal* cell   = nullptr;
+                    if (ns.is<Dict>()) {
+                        Dict* table = ns.as<Dict>();
+                        if (!bases.same(R[a + 1])) {
+                            table->table.set(TValue::object(intern("__orig_bases__")), R[a + 1]);
+                        }
+                        // the __class__ cell of the methods (zero argument super()): type.__new__
+                        // sets it to the class
+                        if (TValue* found = table->table.find_str(names.__classcell__);
+                            found != nullptr && found->is<UpVal>()) {
+                            cell = found->as<UpVal>();
+                        }
+                    } else {
+                        // a mapping made by __prepare__
+                        if (!bases.same(R[a + 1])) {
+                            setitem(ns, TValue::object(intern("__orig_bases__")), R[a + 1]);
+                        }
+                        TValue found;
+                        if (namespace_get(*this, ns, TValue::object(names.__classcell__), found) && found.is<UpVal>()) {
+                            cell = found.as<UpVal>();
+                        }
                     }
 
                     TValue cls;
@@ -2621,9 +2676,16 @@ VM::Status VM::run(std::size_t base) {
                     break;
                 }
 
-                case OpCode::LOADLOCALS: R[a] = TValue::object(frame->ns); break;
+                case OpCode::LOADLOCALS:
+                    R[a] = frame->ns_mapping.is_undef() ? TValue::object(frame->ns) : frame->ns_mapping;
+                    break;
 
                 case OpCode::CLASSCELL:
+                    if (!frame->ns_mapping.is_undef()) {
+                        setitem(frame->ns_mapping, TValue::object(names.__classcell__),
+                                TValue::object(find_upval(frame, a)));
+                        break;
+                    }
                     frame->ns->table.set(TValue::object(names.__classcell__),
                                          TValue::object(find_upval(frame, a)));
                     break;
@@ -3394,7 +3456,9 @@ TValue VM::import_statement(Tuple* spec, Frame* frame) {
     }
     std::string name   = requested.substr(level);
     TValue      locals = TValue::none();
-    if (frame->ns != nullptr) {
+    if (!frame->ns_mapping.is_undef()) {
+        locals = frame->ns_mapping;
+    } else if (frame->ns != nullptr) {
         locals = TValue::object(frame->ns);
     } else if (frame->proto != nullptr && frame->proto->is_module && globals != nullptr) {
         locals = TValue::object(globals);
@@ -3816,6 +3880,7 @@ void VM::mark_frame(Frame* frame, std::vector<GCObject*>& gray) {
         }
     }
     mark_object(frame->ns, gray);
+    mark_value(frame->ns_mapping, gray);
     mark_object(frame->locals, gray);
     mark_object(frame->globals, gray);
     mark_value(frame->ctor_self, gray);

@@ -233,9 +233,21 @@ struct HashTable {
         bool   alive = true;
     };
 
+    HashTable() = default;
+    explicit HashTable(bool python_set): python_set(python_set) {}
+
     std::vector<Entry>                                    entries;
     std::unordered_map<TValue, uint32_t, KeyHash, KeyEq> index;
     std::size_t                                           live = 0;
+
+    // the tables of the sets are python's set table (Objects/setobject.c): entries[i] is the
+    // slot i (the iteration order of python, the dead entries are the empty and the dummy
+    // slots), hashes[i] the hash of its key (0 and -1 for the empty and dummy slots), the
+    // keys are found by python's probing (no index); no slot yet: 8 empty slots
+    bool                 python_set = false;
+    std::vector<int64_t> hashes;
+    std::size_t          fill   = 0;  // the slots used: live keys + dummies
+    std::size_t          finger = 0;  // where set.pop() starts
 
     TValue* find(TValue const& key);
     void    set(TValue const& key, TValue const& value);
@@ -244,6 +256,21 @@ struct HashTable {
     void    compact();
 
     std::size_t size() const { return live; }
+
+    // python's set operations (python_set), hash: the python hash of the key
+    long        set_lookup(TValue const& key, int64_t hash);  // the slot, -1: absent
+    bool        set_add(TValue const& key, int64_t hash, TValue const& value);  // false: already in
+    bool        set_discard(TValue const& key, int64_t hash);
+    bool        set_pop(TValue& out);
+    void        set_resize(std::size_t minused);
+    void        set_reserve(std::size_t count);  // one resize before adding count keys
+    void        set_merge(HashTable const& other);
+    std::size_t set_slots() const { return entries.empty() ? 8 : entries.size(); }
+
+private:
+    void set_alloc(std::size_t size);
+    void set_insert_clean(TValue const& key, int64_t hash, TValue const& value);
+public:
 
     // Lookup by interned string, fast path for attributes
     TValue* find_str(String* key) { return find(TValue::object(key)); }
@@ -258,8 +285,10 @@ struct Dict: public GCObject {
 struct Set: public GCObject {
     RVM_OBJECT(Set)
 
-    HashTable table;
+    HashTable table{true};
     bool      frozen = false;  // frozenset: immutable and hashable
+    bool      hashed = false;  // the hash of a frozenset, computed once
+    uint64_t  hash   = 0;
 };
 
 struct UpvalDesc {
@@ -442,6 +471,9 @@ struct Native: public GCObject {
     bool raw_self = false;
     // the native of a classmethod: the class is its first argument (VM::check_keywords)
     bool class_first = false;
+    // a method of a builtin class (def(Class*)): an unbound call checks the type of self
+    // (`str.upper(1)` is a TypeError, VM::check_self)
+    struct Class* owner_class = nullptr;
 };
 
 struct BoundMethod: public GCObject {
@@ -554,6 +586,9 @@ struct Frame {
     std::vector<TValue>  handling;
     UpVal*               open_upvals = nullptr;
     Dict*                ns          = nullptr;  // class body namespace
+    // the namespace returned by a __prepare__ when it is not a dict (any mapping: the names
+    // go through its __getitem__ / __setitem__ / __delitem__, ns is an unused dict)
+    TValue               ns_mapping  = TValue::undef();
     Dict*                globals     = nullptr;
     int                  ret_reg     = -1;       // destination register in the caller
     TValue               ctor_self   = TValue::undef();  // __init__ frames return self

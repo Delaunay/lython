@@ -376,7 +376,7 @@ TEST_CASE("COMPTIME_fold") {
         {"x = sorted('cba')", "x = sorted('cba')"},
         {"x = tuple(sorted('cba'))", "x = \"a\", \"b\", \"c\""},
         {"x = 3 in {1, 2, 3}", "x = True"},
-        {"x = frozenset({2, 1})", "x = frozenset((2, 1))"},
+        {"x = frozenset({2, 1})", "x = frozenset((1, 2))"},
         {"x = 1 + 2j", "x = (1+2j)"},
         {"x = b'ab' + b'c'", "x = b'abc'"},
         {"x = f'{1 + 1} and {\"x\"!r:>5}'", "x = \"2 and   'x'\""},

@@ -331,25 +331,24 @@ Register VM (src/rvm)
       parsed / analysed modules (sema of two threads importing the same module share its AST),
       the builtin type nodes of sema/builtin.cpp are shared static nodes
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
-* [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
-* [ ] Sets iterate in insertion order (CPython iterates in hash order)
+* [ ] Sets iterate in python's order (HashTable::python_set: CPython's set table) when their keys
+      hash like python's: int, float, complex, bool, None, str / bytes (siphash13 with the key
+      of PYTHONHASHSEED=0: the tests/rvm .out printing sets of strings are made with
+      `PYTHONHASHSEED=0 python3.12`), tuple, frozenset; range hashes differently, the objects
+      hash by address (python too); without the comptime folding, a set display of constant
+      expressions (`{1 + 1, 2, 3}`) is not merged like python's folded frozenset
+* [ ] A call in a class body whose namespace is a mapping (`__prepare__`) looks the callee name
+      up after the arguments (python: before)
 * [ ] The iterator classes (list_iterator, enumerate, ...) have no `__reduce__` / `__setstate__`
 * [ ] Builtin methods: object.__new__, bytes.fromhex and dict.fromkeys print as
       `<built-in function ...>` (python: `<built-in method fromkeys of type object at 0x...>`);
       int.real / numerator / ..., the attributes of the exceptions (args, __cause__, ...,
       BaseExceptionGroup.message), traceback.tb_* and code.co_* are properties (python:
-      getset_descriptor / member_descriptor, `<attribute 'real' of 'int' objects>`); the unbound methods do not check the type of self (`str.upper(1)`: python
-      says descriptor 'upper' for 'str' objects doesn't apply to a 'int' object)
+      getset_descriptor / member_descriptor, `<attribute 'real' of 'int' objects>`)
 * [ ] __slots__: the slots of an instance of a user subclass of a builtin type (class S(list))
       are kept in its attribute dict (keyed by the member descriptor: a subclass with a
       __dict__ shows them in vars()); `__weakref__` / `__dict__` slots add no descriptor to the
       class namespace (`C.__weakref__` is an AttributeError)
-* [ ] The hash of a frozenset is not cached (python caches it): nesting frozensets hashes the
-      inner ones again (quadratic) and a chain deeper than max_native_depth (8000, vm.h) is a
-      RecursionError; the hash of a tuple nested deeper than that is a RecursionError too (python
-      does not check its depth)
-* [ ] Metaclasses: the namespace returned by `__prepare__` must be a dict or a dict subclass (python
-      accepts any mapping, a NotImplementedError here)
 * [ ] Native keywords (Native::keywords declares python's parameter names, VM::check_keywords):
       the exceptions take no keyword but their own (`NameError(name=)`, `AttributeError(name=,
       obj=)` are rejected, NameError / AttributeError have no `name` / `obj` attributes);

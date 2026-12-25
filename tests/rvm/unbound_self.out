@@ -1,0 +1,31 @@
+str.upper(1) TypeError: descriptor 'upper' for 'str' objects doesn't apply to a 'int' object
+str.upper() TypeError: unbound method str.upper() needs an argument
+str.upper(S) -> 'AB'
+list.append(tuple) TypeError: descriptor 'append' for 'list' objects doesn't apply to a 'tuple' object
+int.bit_length(str) TypeError: descriptor 'bit_length' for 'int' objects doesn't apply to a 'str' object
+int.bit_length(bool) -> 1
+dict.get(list) TypeError: descriptor 'get' for 'dict' objects doesn't apply to a 'list' object
+dict.keys(int) TypeError: descriptor 'keys' for 'dict' objects doesn't apply to a 'int' object
+str.__add__(int) TypeError: descriptor '__add__' requires a 'str' object but received a 'int'
+str.__len__(int) TypeError: descriptor '__len__' requires a 'str' object but received a 'int'
+list.__len__(tuple) TypeError: descriptor '__len__' requires a 'list' object but received a 'tuple'
+str.__getitem__(int) TypeError: descriptor '__getitem__' requires a 'str' object but received a 'int'
+object.__init__() TypeError: descriptor '__init__' of 'object' object needs an argument
+object.__repr__(1) -> '<int object '
+set.add(frozenset) TypeError: descriptor 'add' for 'set' objects doesn't apply to a 'frozenset' object
+frozenset.union(set) TypeError: descriptor 'union' for 'frozenset' objects doesn't apply to a 'set' object
+set.union(frozenset) TypeError: descriptor 'union' for 'set' objects doesn't apply to a 'frozenset' object
+str.join(bytes) TypeError: descriptor 'join' for 'str' objects doesn't apply to a 'bytes' object
+float.hex(int) TypeError: descriptor 'hex' for 'float' objects doesn't apply to a 'int' object
+bytes.hex(str) TypeError: descriptor 'hex' for 'bytes' objects doesn't apply to a 'str' object
+bytearray.hex(bytes) TypeError: descriptor 'hex' for 'bytearray' objects doesn't apply to a 'bytes' object
+tuple.index(list) TypeError: descriptor 'index' for 'tuple' objects doesn't apply to a 'list' object
+type.mro(int) TypeError: descriptor 'mro' for 'type' objects doesn't apply to a 'int' object
+BaseException.with_traceback(1) TypeError: descriptor 'with_traceback' for 'BaseException' objects doesn't apply to a 'int' object
+int.__new__ -> 5
+int.from_bytes -> 1
+dict.fromkeys -> {'a': None, 'b': None}
+str.maketrans -> 1
+list.__init__(int) TypeError: descriptor '__init__' requires a 'list' object but received a 'int'
+map -> ['A', 'B']
+map bad TypeError: descriptor 'upper' for 'str' objects doesn't apply to a 'int' object

@@ -1,0 +1,6 @@
+namespace: Recorder
+log: [('set', 'a'), ('get', 'a'), ('set', 'b'), ('get', 'x'), ('set', 'c'), ('set', 'tmp'), ('del', 'tmp'), ('set', 'method'), ('set', 'kind')]
+Recorder 1 2 10 False C ['a', 'b', 'c', 'method']
+TypeError: Bad.__prepare__() must return a mapping, not int
+TypeError: type.__new__() argument 3 must be dict, not Recorder
+13

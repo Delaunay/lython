@@ -655,6 +655,11 @@ struct DictExpr: public ExprNode {
 
 struct SetExpr: public ExprNode {
     Array<ExprNode*> elts;
+    // the iterable of a for / comprehension: python folds a constant one into a frozenset
+    // (the other constant displays are merged into a new set, see rvm NEWSET)
+    bool iterated = false;
+    // every item is a constant (python's folding), set by the lowering
+    bool constant = false;
 
     SetExpr(): ExprNode(NodeKind::SetExpr) {}
 };

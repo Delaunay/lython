@@ -986,6 +986,13 @@ ExprNode* ANF::lower_comprehension(
         return const_none();
     }
 
+    // python folds the constant set displays iterated into frozensets
+    for (Comprehension& gen: generators) {
+        if (SetExpr* set = cast<SetExpr>(gen.iter)) {
+            set->iterated = true;
+        }
+    }
+
     FunctionDef* def = new_object<FunctionDef>();
     def->name        = new_temp();
     switch (kind) {
@@ -1271,9 +1278,32 @@ ExprRet ANF::tupleexpr(TupleExpr_t* n, int depth) {
     return tuple;
 }
 
+// a constant for python's folding: a literal, -literal, a tuple of constants
+static bool folded_constant(ExprNode* e) {
+    if (UnaryOp* unary = cast<UnaryOp>(e)) {
+        return (unary->op == UnaryOperator::USub || unary->op == UnaryOperator::UAdd) &&
+               unary->operand->kind == NodeKind::Constant;
+    }
+    if (TupleExpr* tuple = cast<TupleExpr>(e)) {
+        for (ExprNode* elt: tuple->elts) {
+            if (!folded_constant(elt)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return e->kind == NodeKind::Constant;
+}
+
 ExprRet ANF::setexpr(SetExpr_t* n, int depth) {
-    SetExpr* set = new_object<SetExpr>();
-    set->elts    = operands(n->elts, depth);
+    bool constant = true;
+    for (ExprNode* elt: n->elts) {
+        constant = constant && folded_constant(elt);
+    }
+    SetExpr* set  = new_object<SetExpr>();
+    set->constant = constant;
+    set->elts     = operands(n->elts, depth);
+    set->iterated = n->iterated;
     return set;
 }
 
@@ -2128,8 +2158,11 @@ StmtRet ANF::whilestmt(While_t* n, int depth) {
 //                              ...
 //                              body
 StmtRet ANF::forstmt(For_t* n, int depth) {
-    For* loop          = new_object<For>();
-    loop->async        = n->async;
+    For* loop   = new_object<For>();
+    loop->async = n->async;
+    if (SetExpr* set = cast<SetExpr>(n->iter)) {
+        set->iterated = true;
+    }
     loop->iter         = atom(n->iter, depth);
     loop->type_comment = n->type_comment;
     loop->else_comment = n->else_comment;
