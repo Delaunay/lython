@@ -656,6 +656,39 @@ TEST_CASE("SEMA_Soundness") {
          "    return last, w, pairs\n"
          "print({k: (v := k * 3) for k in xs}, v, sum(s := x for x in xs), s)\n",
          {}},
+        // string annotations are forward references (unknown types), the annotations of the
+        // local variables are never evaluated, @no_type_check functions are not typed
+        {"annotations",
+         "from typing import no_type_check\n"
+         "class A:\n"
+         "    x: int = 0\n"
+         "    me: 'Self'\n"
+         "    def f(self, b: 'list[int]' = None) -> 'Dict[str, int]':\n"
+         "        n: undefined_name = 1\n"
+         "        return {}\n"
+         "class B(A):\n"
+         "    pass\n"
+         "print(B().__annotations__)\n"
+         "@no_type_check\n"
+         "def untyped(x: int) -> str:\n"
+         "    return x\n",
+         {}},
+        // the imports of `if TYPE_CHECKING:` never run; @dataclass adds __match_args__
+        {"type_checking_imports",
+         "from typing import TYPE_CHECKING\n"
+         "from dataclasses import dataclass\n"
+         "if TYPE_CHECKING:\n"
+         "    import does_not_exist\n"
+         "    from nowhere import thing\n"
+         "@dataclass\n"
+         "class Point:\n"
+         "    x: int\n"
+         "    y: int\n"
+         "match Point(1, 2):\n"
+         "    case Point(a, b):\n"
+         "        print(a, b)\n",
+         {}},
+        {"module_annotation_evaluated", "x: undefined_name = 1\n", {"NameError: name 'undefined_name' is not defined"}},
         // __getattribute__ gives any attribute
         {"getattribute_class",
          "class S:\n"

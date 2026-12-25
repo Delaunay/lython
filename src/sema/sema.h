@@ -412,6 +412,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the names the current module binds somewhere (assignments, definitions, imports, the
     // `global` declarations of its functions): a function body can use them before they are
     // bound, they are bound when the function runs
+    // analysing the body of `if TYPE_CHECKING:` (never run: its imports are not reported)
+    int type_checking_only = 0;
+    // the annotations of a @no_type_check function are not types
+    bool ignore_annotations = false;
+    // resolving the annotation of a local variable (python does not evaluate it)
+    bool unevaluated_annotation = false;
     Array<StringRef> module_names;
     // the targets of the walrus of the comprehensions being analysed, and their types: bound in
     // the enclosing scope when the outermost comprehension closes

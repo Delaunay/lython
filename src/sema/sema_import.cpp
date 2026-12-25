@@ -41,7 +41,7 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         auto*  imported = importsys->importfile(name.name);
         Module* mod     = imported != nullptr ? imported->mod : nullptr;
 
-        if (mod == nullptr && !runtime_module(importsys, full)) {
+        if (mod == nullptr && !runtime_module(importsys, full) && type_checking_only == 0) {
             SEMA_ERROR(n, ModuleNotFoundError, name.name);
         }
 
@@ -175,7 +175,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     ImportLib::ImportedLib* imported = importsys->importfile(n->module.value());
 
     if (imported == nullptr || imported->mod == nullptr) {
-        if (!runtime_module(importsys, str(n->module.value()))) {
+        if (!runtime_module(importsys, str(n->module.value())) && type_checking_only == 0) {
             SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
         }
         bind_unknown();

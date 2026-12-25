@@ -9,7 +9,6 @@ collections_module
 comprehension_inlined
 contextlib_module
 coroutines
-dataclasses_module
 dict_views
 dir
 duplicate_keywords
@@ -30,7 +29,6 @@ import_error_attrs
 import_errors
 import_hook
 imports
-inspect_module
 int_true_division
 json_module
 match_checks
@@ -52,6 +50,5 @@ str_decode
 str_subclass
 type_alias
 type_params
-typing_module
 unbound
 union_type

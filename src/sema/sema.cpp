@@ -208,9 +208,20 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return nullptr;
     }
 
+    if (ignore_annotations) {
+        return nullptr;
+    }
+    // "Point": a forward reference (python keeps the string), not resolved: an unknown type
+    if (Constant* cst = cast<Constant>(annotation)) {
+        if (cst->value.is_type<String>()) {
+            return nullptr;
+        }
+    }
+
     // from __future__ import annotations: python never evaluates them, an annotation sema
-    // cannot use (an undefined name, a value) is an unknown type, not an error
-    if (lazy_annotations && !resolving_lazy) {
+    // cannot use (an undefined name, a value) is an unknown type, not an error; the same for
+    // the annotations of the local variables (python never evaluates them either)
+    if ((lazy_annotations || unevaluated_annotation) && !resolving_lazy) {
         std::size_t before = errors.size();
         resolving_lazy     = true;
         TypeExpr* type     = resolve_type(annotation, depth);
@@ -2198,6 +2209,11 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
 }
 
 bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
+    // __annotations__: an instance reads the one of the first class of its mro that has
+    // annotations (python creates it for the annotated classes)
+    if (str(name) == "__annotations__") {
+        return true;
+    }
     return dynamic_attributes || contains(stored_attributes, name);
 }
 
@@ -2920,8 +2936,33 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
     });
 }
 
+// @no_type_check / @typing.no_type_check: the annotations are not types
+static bool no_type_check(FunctionDef* def) {
+    for (Decorator const& deco: def->decorator_list) {
+        ExprNode* expr = deco.expr;
+        if (Name* name = cast<Name>(expr)) {
+            if (str(name->id) == "no_type_check") {
+                return true;
+            }
+        } else if (Attribute* attr = cast<Attribute>(expr)) {
+            if (str(attr->attr) == "no_type_check") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, int depth) {
     Arrow* type = n->new_object<Arrow>();
+
+    bool old_ignore    = ignore_annotations;
+    ignore_annotations = no_type_check(n);
+    struct RestoreIgnore {
+        bool& slot;
+        bool  saved;
+        ~RestoreIgnore() { slot = saved; }
+    } restore_ignore{ignore_annotations, old_ignore};
 
     {
         PopGuard ctx(semactx, SemaContext{false, true});
@@ -3825,8 +3866,12 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
             decl.annotated.push_back(name->id);
         }
     }
-    TypeExpr* constraint = resolve_type(n->annotation, depth);
-    bool      ann_valid  = is_type(constraint, depth, LOC);
+    // the annotation of a local variable is never evaluated
+    bool old_unevaluated   = unevaluated_annotation;
+    unevaluated_annotation = block_kind() == CodeBlock::Function;
+    TypeExpr* constraint   = resolve_type(n->annotation, depth);
+    unevaluated_annotation = old_unevaluated;
+    bool      ann_valid    = constraint != nullptr && is_type(constraint, depth, LOC);
 
     ExprNode* value   = n->value.fold(nullptr);
     TypeExpr* value_t = exec<TypeExpr*>(n->value, depth).fold(nullptr);
@@ -3924,9 +3969,24 @@ TypeExpr* SemanticAnalyser::whilestmt(While* n, int depth) {
     auto types = exec<TypeExpr*>(n->orelse, depth);
     return oneof(types);
 }
+// `if TYPE_CHECKING:` / `if typing.TYPE_CHECKING:` (false when the program runs)
+static bool type_checking_test(ExprNode* test) {
+    if (Name* name = cast<Name>(test)) {
+        return str(name->id) == "TYPE_CHECKING";
+    }
+    if (Attribute* attr = cast<Attribute>(test)) {
+        return str(attr->attr) == "TYPE_CHECKING";
+    }
+    return false;
+}
+
 TypeExpr* SemanticAnalyser::ifstmt(If* n, int depth) {
     exec(n->test, depth);
+    // the imports of a TYPE_CHECKING block are for the type checkers, python never runs them
+    bool checking = type_checking_test(n->test);
+    type_checking_only += int(checking);
     auto types = exec<TypeExpr*>(n->body, depth);
+    type_checking_only -= int(checking);
 
     for (int i = 0; i < n->tests.size(); i++) {
         exec(n->tests[i], depth);
@@ -4581,7 +4641,10 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
     };
 
     Array<StringRef> names;
-    bool             known = cls != nullptr && match_args(cls, names);
+    // a class sema cannot see through (a decorator like @dataclass adds __match_args__, a
+    // metaclass, unknown bases) or whose __match_args__ is stored later: not checked
+    bool known = cls != nullptr && !open_class(cls) && !attribute_may_exist(StringRef("__match_args__")) &&
+                 match_args(cls, names);
 
     if (known && n->patterns.size() > names.size()) {
         SEMA_ERROR(n,
