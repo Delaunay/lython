@@ -51,6 +51,16 @@ OPTION(WITH_LOG "Enable compiler log" ON)
 OPTION(WITH_COZ "Enable coz profiler" OFF)
 OPTION(NO_LLVM "Disable LLVM" OFF)
 
+# Sanitizers (gcc/clang): -DLY_SANITIZE=address,undefined. A report stops the program (UBSan
+# included: -fno-sanitize-recover), the leaks are reported at exit (LeakSanitizer, part of
+# address). The tests run clean with the default options (CI: the sanitizers job)
+SET(LY_SANITIZE "" CACHE STRING "Build with -fsanitize=<value> (e.g. address,undefined)")
+IF(LY_SANITIZE)
+    MESSAGE(STATUS "Sanitizers: ${LY_SANITIZE}")
+    ADD_COMPILE_OPTIONS(-fsanitize=${LY_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    ADD_LINK_OPTIONS(-fsanitize=${LY_SANITIZE})
+ENDIF()
+
 IF(BUILD_USING_CLANG)
     IF(WITH_COVERAGE)
         ADD_COMPILE_OPTIONS(-fprofile-instr-generate -fcoverage-mapping)

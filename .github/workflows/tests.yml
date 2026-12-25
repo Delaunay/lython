@@ -6,8 +6,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Every push / PR: the tests (Debug, coverage) and the shipped builds (release-build.yml: linux
-# Release without LLVM, the wasm bundle) in parallel. On master the builds become the rolling
+# Every push / PR: the tests (Debug, coverage), the tests under the sanitizers (sanitizers) and
+# the shipped builds (release-build.yml: linux Release without LLVM, the wasm bundle) in parallel. On master the builds become the rolling
 # `nightly` pre-release (publish-nightly) and the coverage report + playground the GitHub Pages
 # site (pages).
 
@@ -135,6 +135,73 @@ jobs:
           name: coverage
           path: coverage
           retention-days: 2
+
+  # The test suite under AddressSanitizer (+ LeakSanitizer) and UndefinedBehaviorSanitizer:
+  # Debug, no LLVM. A report fails its test (UBSan does not recover: -fno-sanitize-recover, a
+  # leak makes the program exit 1). The sanitized tests run 2-5x slower: the longest (rvm,
+  # rvm_threads, rvm_core.gc_builtins) take a few minutes, hence the longer per-test timeout.
+  sanitizers:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Submodules
+        run: git submodule update --init --depth 1 dependencies/xxHash
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install python tools
+        run: |
+          pip install conan libclang==18.1.1 argklass
+          conan profile detect --force
+
+      - name: Cache conan packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ runner.os }}-debug-${{ hashFiles('.github/ci/conanfile.txt', 'conan/debug') }}
+
+      - name: Install dependencies
+        run: |
+          conan install .github/ci/conanfile.txt \
+              --output-folder=build --build=missing \
+              -pr:b ./conan/debug -pr:h ./conan/debug
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: linux-sanitizers
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/build/Debug -G Ninja                                        \
+              -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
+              -DCMAKE_BUILD_TYPE=Debug                                                    \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache                                          \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache                                        \
+              -DNO_LLVM=1                                                                 \
+              -DLY_SANITIZE=address,undefined                                             \
+              -DBUILD_TESTING=ON                                                          \
+              -DBUILD_BENCHMARKS=OFF                                                      \
+              -DWITH_COVERAGE=OFF
+
+      - name: Compile
+        run: cmake --build build/build/Debug --parallel
+
+      - name: Test
+        working-directory: build/build/Debug
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --output-on-failure --parallel 4 --timeout 600
 
   # linux x86_64 Release (NO_LLVM) + the wasm bundle, as `nightly`
   build:
