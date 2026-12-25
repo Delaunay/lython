@@ -11,9 +11,9 @@ namespace lython {
 ParsingError::ParsingError(Array<int> expected, Token token, Node* obj, CodeLocation loc):
     ParsingError(expected, token, loc) {
     switch (obj->family()) {
-    case NodeFamily::Expression: expr = (ExprNode*)obj;
-    case NodeFamily::Pattern: pat = (Pattern*)obj;
-    case NodeFamily::Statement: stmt = (StmtNode*)obj;
+    case NodeFamily::Expression: expr = (ExprNode*)obj; break;
+    case NodeFamily::Pattern: pat = (Pattern*)obj; break;
+    case NodeFamily::Statement: stmt = (StmtNode*)obj; break;
     default: break;
     }
 }
@@ -24,9 +24,9 @@ void add_wip_expr(ParsingError& err, ExprNode* expr) { err.expr = expr; }
 
 void add_wip_expr(ParsingError& err, Node* expr) {
     switch (expr->family()) {
-    case NodeFamily::Expression: err.expr = (ExprNode*)expr;
-    case NodeFamily::Pattern: err.pat = (Pattern*)expr;
-    case NodeFamily::Statement: err.stmt = (StmtNode*)expr;
+    case NodeFamily::Expression: err.expr = (ExprNode*)expr; break;
+    case NodeFamily::Pattern: err.pat = (Pattern*)expr; break;
+    case NodeFamily::Statement: err.stmt = (StmtNode*)expr; break;
     default: break;
     }
 }

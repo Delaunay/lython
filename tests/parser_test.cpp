@@ -122,6 +122,30 @@ TEST_CASE("Parser_ImplicitConcat") {
     REQUIRE(parse_fails("match a:\n    case \"a\" f\"b\":\n        pass\n"));
 }
 
+// A node given as a Node* is kept as the member of its family only (an expression is not also
+// recorded as a pattern and a statement: UBSan downcast errors, the wrong error location)
+TEST_CASE("Parser_ErrorNodeFamily") {
+    StringBuffer reader(String("x = 1\n"));
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module       mod;
+    parser.parse_to_module(&mod);
+    REQUIRE(!parser.has_errors());
+    Assign* assign = cast<Assign>(mod.body[0]);
+    REQUIRE(assign != nullptr);
+
+    ParsingError expr_err;
+    add_wip_expr(expr_err, (Node*)assign->value);
+    REQUIRE(expr_err.expr == assign->value);
+    REQUIRE(expr_err.pat == nullptr);
+    REQUIRE(expr_err.stmt == nullptr);
+
+    ParsingError stmt_err(Array<int>(), dummy(), (Node*)assign, LOC);
+    REQUIRE(stmt_err.stmt == assign);
+    REQUIRE(stmt_err.expr == nullptr);
+    REQUIRE(stmt_err.pat == nullptr);
+}
+
 // Any string literal starting a body is its docstring (not bytes, not f-strings)
 TEST_CASE("Parser_Docstring") {
     auto check = [](String const& code, bool is_doc, String const& value, std::size_t body) {
