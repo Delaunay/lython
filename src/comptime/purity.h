@@ -86,5 +86,43 @@ struct FunctionPurity {
     check(FunctionDef* def, ModuleNames const& names, std::function<bool(NameId)> const& global_ok);
 };
 
+// A compile time factory (docs/comptime.rst, "Compile time factories"): a module level `def`
+// whose calls make functions and classes. Its own body (what runs when it is called) follows the
+// rules of FunctionPurity, plus: it defines nested functions, lambdas and classes, sets the
+// attributes and items of any value, uses try / except, reads the attributes starting with `_`,
+// calls the builtins of is_factory_builtin (setattr, getattr, staticmethod, property, ...).
+// The nested functions run when they are called (at compile time when the factory or the code
+// folded calls them, else when the program runs): they may read anything but the names of
+// is_denied_name. Nowhere a global / nonlocal statement (the values captured by the functions
+// made must not change after the call), never async nor a generator.
+//
+// What the evaluation does to the values the compile time VM shares between evaluations (the
+// pure functions given as arguments) is checked after it (fold.cpp, Snapshot): the analysis
+// only keeps out the code whose result would depend on more than the program text.
+struct FactoryPurity {
+    static std::string
+    check(FunctionDef* def, ModuleNames const& names, std::function<bool(NameId)> const& global_ok);
+};
+
+// A module level def / class whose decorators run at compile time: its code (the body of a class,
+// the functions of the definition when the decorators call them) may read anything but the names
+// of is_denied_name, it has no global / nonlocal statement
+struct DefinitionPurity {
+    static std::string check(StmtNode* def, ModuleNames const& names);
+};
+
+// the builtins a factory calls besides the pure ones: setattr, getattr, hasattr, delattr,
+// staticmethod, classmethod, property, super
+bool is_factory_builtin(NameId name);
+
+// the names whose value depends on more than the program text, or that reach the namespaces of
+// the compile time VM: id, hash, globals, vars, locals, exec, eval, compile, __import__, input,
+// open, breakpoint. A factory never uses them, even in the functions it makes
+bool is_denied_name(NameId name);
+
+// the attributes reaching the namespaces or the frames of the compile time VM, or naming its
+// module (__globals__, __code__, __module__, f_locals, ...): a factory never reads them
+bool is_denied_attribute(NameId name);
+
 }  // namespace comptime
 }  // namespace lython

@@ -378,6 +378,9 @@ struct VM {
     bool                     warnings_raise  = false;
     bool                     step_limited    = false;
     int64_t                  step_budget     = 0;
+    // the limits the evaluation ran into (the step budget, max_object_size, max_depth): counted
+    // even when the evaluated code catches the exception, the evaluation is not used then
+    int64_t                  limits_hit      = 0;
     // a MemoryError when `size` is above max_object_size
     void check_size(std::size_t size) {
         if (max_object_size != 0 && size > max_object_size) {

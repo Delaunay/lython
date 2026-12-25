@@ -581,3 +581,266 @@ TEST_CASE("COMPTIME_pipeline") {
     REQUIRE(r.ok);
     REQUIRE(out.str() == "42 2\nmine\n1\n");
 }
+
+TEST_CASE("COMPTIME_factory_purity") {
+    struct Case {
+        const char* code;
+        bool        factory;
+    };
+    std::vector<Case> cases = {
+        {"def f(n):\n    def g(x):\n        return x + n\n    return g\n", true},
+        {"def f(n):\n    return lambda x: x * n\n", true},
+        {"def f(name, fields):\n    def init(self, *a):\n        for k, v in zip(fields, a):\n            setattr(self, k, v)\n"
+         "    return type(name, (), {'__init__': init})\n",
+         true},
+        {"def f(cls):\n    cls.x = 1\n    cls.__repr__ = lambda self: 'c'\n    return cls\n", true},
+        {"def f(n):\n    class C:\n        k = n\n        def m(self):\n            print(self)\n    return C\n", true},
+        {"def f(n):\n    try:\n        return 1 // n\n    except ZeroDivisionError:\n        return 0\n", true},
+        {"def f(f2):\n    def g(*a):\n        return f2(*a)\n    g.__name__ = f2.__name__\n    return g\n", true},
+        // the code made would depend on more than the program text, or change after the call
+        {"def f(n):\n    def g():\n        nonlocal n\n        n += 1\n        return n\n    return g\n", false},
+        {"def f(n):\n    def g():\n        global k\n        k = n\n    return g\n", false},
+        {"def f(n):\n    def g():\n        return id(n)\n    return g\n", false},
+        {"def f(n):\n    def g():\n        return globals()\n    return g\n", false},
+        {"def f(n):\n    return unknown(n)\n", false},
+        {"def f(n):\n    print(n)\n", false},
+        {"def f(n):\n    import math\n    return math\n", false},
+        {"def f(n):\n    yield n\n", false},
+        {"async def f(n):\n    return n\n", false},
+        {"@deco\ndef f(n):\n    return n\n", false},
+        {"def f(n, d=[]):\n    return n\n", false},
+    };
+    for (Case const& c: cases) {
+        INFO(c.code);
+        std::unique_ptr<Module> mod = parse(c.code);
+        comptime::ModuleNames   names;
+        names.analyse(mod.get());
+        FunctionDef* def = nullptr;
+        for (StmtNode* stmt: mod->body) {
+            if (cast<FunctionDef>(stmt) != nullptr) {
+                def = cast<FunctionDef>(stmt);
+            }
+        }
+        REQUIRE(def != nullptr);
+        std::string reason =
+            comptime::FactoryPurity::check(def, names, [&](comptime::NameId name) { return name == comptime::name_id("f"); });
+        INFO(reason);
+        REQUIRE(reason.empty() == c.factory);
+    }
+}
+
+TEST_CASE("COMPTIME_factories") {
+    // a function made by a factory: its captured values substituted, its names assigned
+    comptime::FoldStats stats;
+    std::string         result = folded("def make_adder(n):\n"
+                                        "    def add(x):\n"
+                                        "        return x + n\n"
+                                        "    return add\n"
+                                        "add3 = make_adder(3)\n"
+                                        "print(add3(4))\n",
+                                        &stats);
+    REQUIRE(stats.factories == 1);
+    REQUIRE(stats.definitions == 1);
+    REQUIRE(result.substr(result.find("def add3")) == "def add3(x):\n"
+                                                      "    return x + 3\n"
+                                                      "\n"
+                                                      "\n"
+                                                      "add3.__name__ = \"add\"\n"
+                                                      "add3.__qualname__ = \"make_adder.<locals>.add\"\n"
+                                                      "print(7)");
+
+    // a class: its methods, its attributes; a mutable captured value is defined once, by name
+    result = folded("def make(fields):\n"
+                    "    class C:\n"
+                    "        size = len(fields)\n"
+                    "        def names(self):\n"
+                    "            return fields\n"
+                    "        @staticmethod\n"
+                    "        def first():\n"
+                    "            return fields[0]\n"
+                    "    return C\n"
+                    "Rec = make(['a', 'b'])\n");
+    REQUIRE(result.substr(result.find("_ct_fields")) == "_ct_fields = [\"a\", \"b\"]\n"
+                                                        "\n"
+                                                        "\n"
+                                                        "class Rec:\n"
+                                                        "    size = 2\n"
+                                                        "\n"
+                                                        "    def names(self):\n"
+                                                        "        return _ct_fields\n"
+                                                        "\n"
+                                                        "    names.__qualname__ = \"make.<locals>.C.names\"\n"
+                                                        "\n"
+                                                        "    @staticmethod\n"
+                                                        "    def first():\n"
+                                                        "        return _ct_fields[0]\n"
+                                                        "\n"
+                                                        "    first.__func__.__qualname__ = \"make.<locals>.C.first\"\n"
+                                                        "\n"
+                                                        "\n"
+                                                        "Rec.__name__ = \"C\"\n"
+                                                        "Rec.__qualname__ = \"make.<locals>.C\"");
+
+    // a decorator: the decorated function is kept under a hidden name
+    result = folded("def trace(f):\n"
+                    "    def wrapper(x):\n"
+                    "        return ('traced', f(x))\n"
+                    "    return wrapper\n"
+                    "@trace\n"
+                    "def inc(x):\n"
+                    "    return x + 1\n");
+    REQUIRE(result.substr(result.find("def _ct_inc")) == "def _ct_inc(x):\n"
+                                                       "    return x + 1\n"
+                                                       "\n"
+                                                       "\n"
+                                                       "_ct_inc.__name__ = \"inc\"\n"
+                                                       "_ct_inc.__qualname__ = \"inc\"\n"
+                                                       "\n"
+                                                       "\n"
+                                                       "def inc(x):\n"
+                                                       "    return 'traced', _ct_inc(x)\n"
+                                                       "\n"
+                                                       "\n"
+                                                       "inc.__name__ = \"wrapper\"\n"
+                                                       "inc.__qualname__ = \"trace.<locals>.wrapper\"");
+}
+
+TEST_CASE("COMPTIME_factories_left_to_the_program") {
+    // the values without source form, the evaluations that fail or change the module: the
+    // statement runs when the program runs
+    std::vector<std::string> cases = {
+        // an instance of a user class
+        "class Box:\n    pass\ndef make():\n    return Box()\nX = make()\n",
+        // a raise, a print
+        "def make(n):\n    def g():\n        return n\n    if n:\n        raise ValueError(n)\n    return g\nX = make(1)\n",
+        // a function given as argument changed by the factory (the next evaluations would see it)
+        "def base(x):\n    return x\ndef make(f):\n    f.calls = 0\n    return f\nX = make(base)\n",
+        // an argument that is not a compile time value
+        "def make(n):\n    return lambda: n\nX = make(input())\n",
+        // a module that changes its namespace
+        "def make(n):\n    return lambda: n\nX = make(1)\nglobals()['Y'] = 2\n",
+        // a step budget exceeded, even when the code catches the exception
+        "def make():\n    try:\n        while True:\n            pass\n    except RuntimeError:\n        pass\n"
+        "    return lambda: 1\nX = make()\n",
+    };
+    for (std::string const& code: cases) {
+        INFO(code);
+        comptime::FoldOptions options;
+        options.steps = 10000;
+        std::unique_ptr<Module> mod   = parse(code);
+        comptime::FoldStats     stats = comptime::fold_module(mod.get(), options);
+        REQUIRE(stats.definitions == 0);
+        std::string text = strip(std::string(str(mod.get()).c_str()));
+        REQUIRE(text.find("X = make(") != std::string::npos);
+    }
+
+    // the first module runs again correctly after an evaluation changed a shared value
+    std::unique_ptr<Module> mod   = parse("def base(x):\n    return x * 2\n"
+                                          "def bad(f):\n    f.calls = 0\n    return lambda: 1\n"
+                                          "def make(f):\n    return lambda y: f(y) + 1\n"
+                                          "X = bad(base)\nY = make(base)\nprint(Y(1))\n");
+    comptime::FoldStats     stats = comptime::fold_module(mod.get());
+    REQUIRE(stats.definitions == 1);
+    std::string text = strip(std::string(str(mod.get()).c_str()));
+    REQUIRE(text.find("X = bad(base)") != std::string::npos);
+    REQUIRE(text.find("def Y(y):\n    return base(y) + 1") != std::string::npos);
+    REQUIRE(text.find("print(3)") != std::string::npos);
+}
+
+TEST_CASE("COMPTIME_splices") {
+    // statements and expressions made by the builders of the comptime module
+    comptime::FoldStats stats;
+    std::string         result = folded("import comptime as ct\n"
+                                        "from comptime import splice, Name, BinOp\n"
+                                        "def square(v):\n"
+                                        "    return BinOp(Name(v), '*', Name(v))\n"
+                                        "class C:\n"
+                                        "    splice(ct.FunctionDef('sq', ['x'], [ct.Return(square('x'))]))\n"
+                                        "y = splice(square('k')) + 1\n"
+                                        "splice([ct.Assign(Name('a'), 1), ct.Assign(Name('b'), ct.Tuple([1, 'z']))])\n",
+                                        &stats);
+    REQUIRE(stats.errors.empty());
+    REQUIRE(stats.splices == 3);
+    REQUIRE(result.substr(result.find("class C")) == "class C:\n"
+                                                     "    def sq(x):\n"
+                                                     "        return x * x\n"
+                                                     "\n"
+                                                     "\n"
+                                                     "y = k * k + 1\n"
+                                                     "a = 1\n"
+                                                     "b = 1, \"z\"");
+
+    // still expanded without the folding of the constants
+    comptime::FoldOptions   options;
+    options.constants = false;
+    options.factories = false;
+    std::unique_ptr<Module> mod = parse("from comptime import splice, Constant\n"
+                                        "def three():\n"
+                                        "    return Constant(1 + 2)\n"
+                                        "x = splice(three()) * (2 + 2)\n");
+    stats = comptime::fold_module(mod.get(), options);
+    REQUIRE(stats.splices == 1);
+    std::string text = strip(std::string(str(mod.get()).c_str()));
+    REQUIRE(text.substr(text.find("x = ")) == "x = 3 * (2 + 2)");
+
+    // the errors: the module does not compile
+    struct Case {
+        const char* code;
+        const char* error;
+    };
+    std::vector<Case> errors = {
+        {"from comptime import splice\ndef f(x):\n    return splice(x)\n", "not a value known at compile time"},
+        {"from comptime import splice\nsplice(1)\n", "a statement is a comptime node"},
+        {"import comptime as ct\nsplice = 1\nct.splice(ct.Name('not an identifier'))\n", "must be an identifier"},
+        {"import comptime as ct\nct.splice(ct.Name(1 // 0))\n", "ZeroDivisionError"},
+        {"import comptime as ct\nct.splice(ct.Return(1), 2)\n", "takes one argument"},
+        {"import comptime as ct\nx = ct.splice(ct.Pass())\n", "a Pass is a statement"},
+        {"import comptime as ct\nct.splice(ct.Expr(ct.Call(ct.Name('ct.splice'), [])))\n", "must be an identifier"},
+    };
+    for (Case const& c: errors) {
+        INFO(c.code);
+        std::unique_ptr<Module> m = parse(c.code);
+        comptime::FoldStats     s = comptime::fold_module(m.get());
+        REQUIRE(!s.errors.empty());
+        INFO(s.errors[0].message);
+        REQUIRE(s.errors[0].message.find(c.error) != std::string::npos);
+    }
+
+    // a splice making splices: bounded
+    std::unique_ptr<Module> loop = parse("import comptime as ct\n"
+                                         "def again():\n"
+                                         "    return ct.Expr(ct.Call(ct.Attribute(ct.Name('ct'), 'splice'), [ct.Call(ct.Name('again'))]))\n"
+                                         "ct.splice(again())\n");
+    stats = comptime::fold_module(loop.get());
+    REQUIRE(!stats.errors.empty());
+    REQUIRE(stats.errors[0].message.find("splices expanded") != std::string::npos);
+}
+
+TEST_CASE("COMPTIME_pipeline_generated") {
+    // the code made is checked by sema again: an error python reports when it compiles stops
+    // the compilation
+    rvm::VM           vm;
+    std::stringstream out;
+    vm.out           = &out;
+    rvm::RunResult r = vm.run_source("import comptime as ct\nct.splice(ct.Return(1))\n", "prog.py");
+    REQUIRE(!r.ok);
+    REQUIRE(r.error.find("in the code made at compile time") != std::string::npos);
+
+    // --strict judges the code made
+    rvm::VM strict;
+    strict.out         = &out;
+    strict.strict_sema = true;
+    r                  = strict.run_source("import comptime as ct\n"
+                                           "ct.splice(ct.Assign(ct.Name('a'), 1))\n"
+                                           "print(a)\n",
+                                           "prog.py");
+    INFO(r.error);
+    REQUIRE(r.ok);
+    r = strict.run_source("import comptime as ct\n"
+                          "ct.splice(ct.Assign(ct.Name('a'), 1))\n"
+                          "print(b)\n",
+                          "prog.py");
+    REQUIRE(!r.ok);
+    REQUIRE(r.error.find("strict") != std::string::npos);
+    REQUIRE(out.str() == "1\n");
+}

@@ -236,13 +236,33 @@ value <-> AST constants (int, big int, float, complex, str, bytes, bool, None, E
 frozenset), the bindings of a module, the pure builtins / methods / Final constants / user
 functions, a compile time VM per host VM with a step budget and a size limit
 (VM::max_object_size, step_budget, warnings_raise).
+Done: macros as plain code (no macro syntax): the compile time factories (`X = f(...)`,
+`a, b = f(...)`, decorated defs / classes at module level run in the compile time VM, the
+functions and classes made become code of the module: comptime/reify.h, FactoryPurity, the
+Snapshot of the shared values, VM::limits_hit) and the code builders (the native `comptime`
+module: node classes, splice(), gensym(); comptime/builders.h), FOLD -> SEMA on the code made,
+`--strict` after the splices (tests/rvm/comptime_*.py, comptime_test).
 
-* [ ] quote / unquote: the AST as values of the VM (any node, not only constants), the API of
-      the macros and of the code generation
-* [ ] macros: a pass between sema and the folding expanding the calls of `@macro` functions
-      (pure functions from trees to a tree), sema again on the expansion
-* [ ] code generation / `comptime` blocks: run module code in the compile time VM with the
-      declarations of the module as values, splice the result in the tree
+* [ ] The values made by a factory are not compile time values for the next statements
+      (`Y = extend(X)` with X made by a factory runs when the program runs): the classes are
+      mutable (`cls.count += 1` in a method), their attributes can not be folded; a function
+      made by a factory can capture mutable state. Track the values whose identity only the
+      code made can reach
+* [ ] Reading code: the builders of the source of a function of the module (`ct.source(f)`),
+      for the decorators that rewrite the function they decorate
+* [ ] Values without source form: the instances of user classes (a copyreg-like
+      reconstruction), the native functions of modules (`math.sqrt`: an import + attribute),
+      modules, the classes with a metaclass or type parameters, unions (`int | None`), the
+      functions made by other modules (their source is in another module)
+* [ ] The hidden names of the code made (`_ct_<name>`) are module globals: `dir(module)` shows
+      them. A function binding the variable it captures (or the name substituted for it) is not
+      converted; the order of the dunder entries of a class made by type() changes
+      (`__module__` first)
+* [ ] The splices are recognized by the module level imports of `comptime` (bound once): an
+      alias assigned later (`s = ct.splice`) is a call that raises a RuntimeError when it runs
+* [ ] Sema runs twice on a module that made code (SEMA, FOLD, SEMA): run the first one without
+      its diagnostics (only the errors python reports when it compiles) when the module imports
+      comptime
 * [ ] Fold more: the locals assigned once (constant propagation), the module constants that are
       not Final when the module can not be patched, the pure functions of the imported modules
       (a purity summary per module), `x in {1, 2}` as a frozenset constant, the dead branches of

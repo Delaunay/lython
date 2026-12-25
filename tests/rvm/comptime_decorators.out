@@ -1,0 +1,8 @@
+1548008755920 wrapper memoize.<locals>.wrapper 61
+['hello bob', 'hello bob', 'hello bob'] repeated
+['add', 'mul'] 5 6 True
+Vec(x=3, y=4.0, tags=()) 25.0 Vec(x=6, y=8.0, tags=()) True a vector ('x', 'y', 'tags')
+{'x': <class 'int'>, 'y': <class 'float'>, 'tags': tuple[str, ...]} record.<locals>.__init__ Vec.norm2
+match 3 4.0
+release settings
+<Named Named('x')> ('y',)

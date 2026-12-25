@@ -2,6 +2,7 @@
 // Builtin types, functions and modules
 //
 
+#include "comptime/builders.h"
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
 #include "rvm/object.h"
@@ -9268,6 +9269,7 @@ void VM::init_builtins() {
     def("__native_module__typing", module_typing_native);
     def("__native_module__regex", module_regex_native);
     def("__native_module_threads", module_threads);
+    def("__native_module_comptime", comptime::module_comptime);
     def("__native_module_importlib", module_importlib);
     def("__native_module_sys", module_sys);
     def("__native_module_builtins", module_builtins);

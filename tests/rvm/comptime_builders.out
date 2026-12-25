@@ -1,0 +1,13 @@
+1 2 3 6
+27 -8
+3072
+2 3 42
+KeyError 'pink'
+6:2
+hello bob hi ann
+(2, 1)
+42 True
+15 ['a', 'b']
+BinOp(left=Name(id='a'), op='+', right=1) + a ('left', 'op', 'right') True
+TypeError Name() missing required argument: 'id'
+RuntimeError comptime.splice() is replaced by its code when the module is compiled, it is never called

@@ -1,0 +1,17 @@
+7 1000000000000000000000000000001 hi!
+add make_adder.<locals>.add __main__
+36 18
+11 7 20 <lambda> (5,) {'shift': 1}
+13 0 {'value': <class 'int'>, 'return': <class 'int'>}
+3 3 2 2
+11 12 {'n': 12}
+1024 [0, 2, 4, 6, 8] make_range.<locals>.stepped
+Point(x=1, y=2) True False ('x', 'y') Point Point
+make_record.<locals>.__init__ None
+Shape(3) 12 4 sides Shape(1) 4 polygon a regular shape
+{'kind': <class 'str'>, 'names': <class 'list'>} make_shape.<locals>.Shape make_shape.<locals>.Shape.unit
+slots: AttributeError
+NotFound NotFound: missing 404 ValueError
+[2, 0, 0, 2, 6] 72
+3
+[0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100] {1: ['a'], 2: ['bb', 'cc'], 3: ['ddd']} False

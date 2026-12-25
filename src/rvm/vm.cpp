@@ -147,10 +147,14 @@ void VM::require(Capability cap, std::string const& what) {
 // Allocation
 // =============================================================================
 
-void VM::size_exceeded() { raise(b.MemoryError, "the object is larger than the limit of the compile time VM"); }
+void VM::size_exceeded() {
+    limits_hit += 1;
+    raise(b.MemoryError, "the object is larger than the limit of the compile time VM");
+}
 
 void VM::budget_exhausted() {
     step_budget = 0;
+    limits_hit += 1;
     raise(b.RuntimeError, "the compile time evaluation exceeded its step budget");
 }
 
@@ -751,6 +755,7 @@ void VM::push_frame(Frame* frame) {
         if (frame->generator == nullptr) {
             free_frame(frame);
         }
+        limits_hit += 1;
         raise(b.RecursionError, "maximum recursion depth exceeded");
     }
     frames.push_back(frame);
@@ -3492,6 +3497,48 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         error.formatted = "RecursionError: " + error.msg;
     };
 
+    // `lython rvm --strict`: the diagnostics of sema stop the compilation of the program
+    // files (not the standard library, whose modules are dynamic on purpose, nor the code
+    // given to exec / eval / compile, whose namespace sema does not know). A module importing
+    // the comptime module is judged once its code is made (after the folding)
+    bool library           = !vm.library_dir().empty() && filename.rfind(vm.library_dir(), 0) == 0;
+    bool source            = !filename.empty() && filename.front() == '<' && filename.back() == '>';
+    bool strict            = vm.strict_sema && !library && !source;
+    bool strict_after_fold = false;
+    if (strict) {
+        for (StmtNode* stmt: mod->body) {
+            if (Import* imp = cast<Import>(stmt)) {
+                for (Alias& alias: imp->names) {
+                    strict_after_fold = strict_after_fold || alias.name == StringRef("comptime");
+                }
+            }
+            if (ImportFrom* imp = cast<ImportFrom>(stmt)) {
+                strict_after_fold = strict_after_fold || (imp->module.has_value() && imp->module.value() == StringRef("comptime"));
+            }
+        }
+    }
+    auto report_strict = [&](auto& errors) {
+        std::string all;
+        for (auto& err: errors) {
+            CommonAttributes const* where = err->expr;
+            if (where == nullptr || where->lineno <= 0) {
+                where = err->stmt;
+            }
+            all += filename;
+            if (where != nullptr && where->lineno > 0) {
+                all += ":" + std::to_string(where->lineno);
+            }
+            all += ": " + std::string(err->what()) + "\n";
+        }
+        auto&                   first = errors[0];
+        CommonAttributes const* where = first->expr;
+        if (where == nullptr || where->lineno <= 0) {
+            where = first->stmt;
+        }
+        invalid("strict mode: " + std::string(first->what()), where);
+        error.formatted = all + std::to_string(errors.size()) + " error(s) (--strict)";
+    };
+
     // SEMA -> LOWERING -> VM. The errors python reports when it compiles (`return` outside a
     // function, `break` outside a loop, global / nonlocal misuse, ...) stop the compilation:
     // sema is the only pass that checks them, the lowering and the compiler assume valid code.
@@ -3548,35 +3595,11 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
             return nullptr;
         }
 
-        // `lython rvm --strict`: the diagnostics of sema stop the compilation of the program
-        // files (not the standard library, whose modules are dynamic on purpose, nor the code
-        // given to exec / eval / compile, whose namespace sema does not know)
-        bool library = !vm.library_dir().empty() && filename.rfind(vm.library_dir(), 0) == 0;
-        bool source  = !filename.empty() && filename.front() == '<' && filename.back() == '>';
-        if (vm.strict_sema && !library && !source && !sema.errors.empty()) {
-            std::string all;
-            for (auto& err: sema.errors) {
-                CommonAttributes const* where = err->expr;
-                if (where == nullptr || where->lineno <= 0) {
-                    where = err->stmt;
-                }
-                all += filename;
-                if (where != nullptr && where->lineno > 0) {
-                    all += ":" + std::to_string(where->lineno);
-                }
-                all += ": " + std::string(err->what()) + "\n";
-            }
-            auto&                   first = sema.errors[0];
-            CommonAttributes const* where = first->expr;
-            if (where == nullptr || where->lineno <= 0) {
-                where = first->stmt;
-            }
-            invalid("strict mode: " + std::string(first->what()), where);
-            error.formatted = all + std::to_string(sema.errors.size()) + " error(s) (--strict)";
+        if (strict && !strict_after_fold && !sema.errors.empty()) {
+            report_strict(sema.errors);
             return nullptr;
         }
     }
-
     // eval: a single expression, the module returns its value
     if (options.mode == CompileMode::Eval) {
         StmtNode* expr = nullptr;
@@ -3617,15 +3640,72 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         print_expressions(mod.get(), mod->body);
     }
 
-    // SEMA -> FOLD -> LOWERING: the pure expressions of constants are evaluated
-    if (options.fold && vm.fold_constants) {
+    // SEMA -> FOLD -> LOWERING: the pure expressions of constants are evaluated, the module level
+    // bindings made by factories become definitions, the splices of the comptime module are
+    // expanded (even without the folding: they are not an optimization)
+    if (options.fold) {
         comptime::FoldOptions fold_options;
         fold_options.names          = options.fold_names;
+        fold_options.constants      = vm.fold_constants;
+        fold_options.factories      = vm.fold_constants;
         comptime::FoldStats folding = comptime::fold_module(mod.get(), fold_options, &vm);
         vm.stats.folded += std::size_t(folding.folded);
         vm.stats.fold_evaluations += std::size_t(folding.evaluations);
         vm.stats.fold_vms += folding.vm ? 1 : 0;
         vm.stats.fold_seconds += folding.seconds;
+        if (!folding.errors.empty()) {
+            invalid(folding.errors[0].message, folding.errors[0].where);
+            if (error.lineno > 0) {
+                error.formatted += " (line " + std::to_string(error.lineno) + ")";
+            }
+            return nullptr;
+        }
+        // FOLD -> SEMA: the code made at compile time is checked like the code written (the
+        // errors python reports when it compiles stop the compilation)
+        if ((folding.generated() || strict_after_fold) && options.mode != CompileMode::Eval) {
+            ImportLib imports;
+            imports.read_files     = false;
+            imports.runtime_module = [](lython::String const&) { return true; };
+
+            lython::GCObject* previous_owner = lython::GCObject::shared_owner();
+            lython::GCObject::shared_owner() = mod.get();
+            struct Restore {
+                lython::GCObject* owner;
+                ~Restore() { lython::GCObject::shared_owner() = owner; }
+            } restore{previous_owner};
+
+            SemanticAnalyser sema(&imports);
+            sema.rewrite_calls = false;
+            try {
+                sema.exec(mod.get(), 0);
+            } catch (RecursionDepthError const&) {
+                too_deep();
+                return nullptr;
+            }
+            for (auto& err: sema.errors) {
+                SemaSyntaxError const* syntax = dynamic_cast<SemaSyntaxError const*>(err.get());
+                if (syntax == nullptr) {
+                    continue;
+                }
+                std::string message = err->what();
+                if (message.rfind("SyntaxError: ", 0) == 0) {
+                    message = message.substr(13);
+                }
+                CommonAttributes const* where = err->expr;
+                if (where == nullptr || where->lineno <= 0) {
+                    where = err->stmt;
+                }
+                invalid("in the code made at compile time: " + message, where);
+                if (error.lineno > 0) {
+                    error.formatted += " (line " + std::to_string(error.lineno) + ")";
+                }
+                return nullptr;
+            }
+            if (strict_after_fold && !sema.errors.empty()) {
+                report_strict(sema.errors);
+                return nullptr;
+            }
+        }
     }
     return mod;
 }

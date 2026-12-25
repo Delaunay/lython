@@ -158,6 +158,8 @@ SET(ADD_SOURCE
     comptime/constant.cpp
     comptime/purity.cpp
     comptime/fold.cpp
+    comptime/reify.cpp
+    comptime/builders.cpp
     parser/parser.cpp
     parser/parser_ext.cpp
     parser/parser_xml.cpp

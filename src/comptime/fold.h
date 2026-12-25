@@ -22,6 +22,8 @@
 #include "comptime/constant.h"
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace lython {
 
@@ -32,6 +34,19 @@ struct VM;
 namespace comptime {
 
 struct FoldOptions {
+    // fold the constant expressions (`lython rvm --no-fold` turns it off: the splices of the
+    // comptime module are still expanded, they are not an optimization)
+    bool constants = true;
+    // run the calls of the factories (and the decorators) of the module level bindings at compile
+    // time, their values become definitions (reify.h). An optimization: off with `constants`
+    bool factories = true;
+    // replace comptime.splice(code) by its code (builders.h)
+    bool splices = true;
+    // the splices expanded in a module at most (a splice making splices)
+    int max_expansions = 1000;
+    // the nodes of the definitions made for a module level binding at most (a larger value is
+    // left to the program: a list of a million items is better computed when it runs)
+    std::size_t max_definition_nodes = 20000;
     // resolve the names: the builtins, the Final constants, the pure user functions. Off for
     // the code that runs with globals (and builtins) given when it runs: exec, eval, compile()
     bool names = true;
@@ -61,8 +76,22 @@ struct FoldStats {
                              // without a constant form
     int    functions   = 0;  // pure user functions found
     int    finals      = 0;  // Final constants found
+    int    factories   = 0;  // factories found
+    int    definitions = 0;  // module level bindings computed at compile time (factories, decorators)
+    int    splices     = 0;  // splices expanded
     bool   vm          = false;  // a VM was made
     double seconds     = 0;
+
+    // the splices that could not be expanded (the module does not compile): the message and
+    // the node of the splice
+    struct Error {
+        std::string             message;
+        CommonAttributes const* where = nullptr;
+    };
+    std::vector<Error> errors;
+
+    // code was made by the compile time evaluation: sema checks the module again
+    bool generated() const { return definitions > 0 || splices > 0; }
 };
 
 // Fold the constant expressions of `mod`. The evaluations run in the comptime VM of `host`

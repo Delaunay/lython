@@ -90,6 +90,7 @@ std::string const& default_library_dir() {
 static const char* const native_modules[] = {
     "math",  "types",   "_loop",     "_random", "_time",    "_os", "errno",  "_json",
     "_typing", "_regex", "threads", "importlib", "sys",  "builtins", "_weakref", "gc", "atexit",
+    "comptime",
 };
 
 bool is_native_module(std::string const& name) {

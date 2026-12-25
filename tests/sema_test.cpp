@@ -493,15 +493,38 @@ TEST_CASE("SEMA_rvm_programs") {
             }
             INFO(name << ": " << sema.errors.size() << " sema errors\n" << errors.str());
 
+            // a program importing comptime is complete once its splices are expanded: sema
+            // judges the program the folding makes (SEMA -> FOLD -> SEMA)
+            bool generated = code.str().find("import comptime") != std::string::npos ||
+                             code.str().find("from comptime import") != std::string::npos;
             if (failures.count(name)) {
                 INFO("sema accepts the program now: remove it from tests/sema/rvm_failures.txt");
                 CHECK(!sema.errors.empty());
-            } else {
+            } else if (!generated) {
                 CHECK(sema.errors.empty());
             }
 
+            if (generated) {
+                comptime::FoldStats folding = comptime::fold_module(mod);
+                REQUIRE(folding.errors.empty());
+                Array<String>     folded_errors = printed_sema_errors(mod);
+                std::stringstream folded_shown;
+                for (std::size_t i = 0; i < folded_errors.size() && i < 20; i++) {
+                    folded_shown << "  " << folded_errors[i] << "\n";
+                }
+                INFO(name << ": the folded program has sema errors\n" << folded_shown.str());
+                CHECK(folded_errors.empty());
+
+                ANormalForm   folded_anf;
+                Module*       folded_lowered        = cast<Module>(folded_anf.module(mod, 0));
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                INFO(name << ": the lowered folded program has " << folded_lowered_errors.size() << " sema errors");
+                CHECK(folded_lowered_errors.empty());
+                delete folded_lowered;
+            }
+
             // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
-            if (sema.errors.empty()) {
+            if (sema.errors.empty() && !generated) {
                 ANormalForm anf;
                 Module*     lowered = cast<Module>(anf.module(mod, 0));
 

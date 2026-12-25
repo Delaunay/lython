@@ -249,7 +249,228 @@ struct PureBody: public Walk {
     }
 };
 
+// The names bound by the code of a factory itself (its parameters, assignments, the functions and
+// classes it defines), not by the scopes nested in it
+struct FactoryLocals: public Walk {
+    std::unordered_set<NameId> names;
+    int                        depth = 0;
+
+    void bind(StringRef const& name, bool) override {
+        if (depth == 0) {
+            names.insert(name_id(name));
+        }
+    }
+    void scope_begin(Node*) override { depth += 1; }
+    void scope_end(Node*) override { depth -= 1; }
+
+    void target(ExprNode*& slot) override {
+        if (Name* n = cast<Name>(slot)) {
+            if (depth == 0) {
+                names.insert(name_id(n->id));
+            }
+            return;
+        }
+        target_loads(slot);
+    }
+
+    void expr(ExprNode*& slot) override {
+        if (cast<Name>(slot) == nullptr) {
+            children(slot);
+        }
+    }
+    bool enter_operation(ExprNode*& slot) override { return true; }
+};
+
+struct FactoryBody: public Walk {
+    ModuleNames const&                 names;
+    std::function<bool(NameId)> const& global_ok;
+    std::unordered_set<NameId> const&  locals;
+    std::string                        reason;
+    int                                depth = 0;  // the nested scopes the walk is in
+
+    FactoryBody(ModuleNames const& n, std::function<bool(NameId)> const& ok, std::unordered_set<NameId> const& l):
+        names(n), global_ok(ok), locals(l) {}
+
+    void fail(std::string const& why) {
+        if (reason.empty()) {
+            reason = why;
+        }
+    }
+
+    void scope_begin(Node*) override { depth += 1; }
+    void scope_end(Node*) override { depth -= 1; }
+
+    void target(ExprNode*& slot) override {
+        ExprNode* e = slot;
+        if (e == nullptr || !reason.empty()) {
+            return;
+        }
+        if (depth > 0) {
+            target_loads(e);
+            return;
+        }
+        switch (e->kind) {
+        case NodeKind::Name: return;
+        case NodeKind::Attribute:
+        case NodeKind::Subscript:
+        case NodeKind::TupleExpr:
+        case NodeKind::ListExpr:
+        case NodeKind::Starred: target_loads(e); return;
+        default: fail("assigns an expression the folding does not evaluate"); return;
+        }
+    }
+
+    void expr(ExprNode*& slot) override {
+        ExprNode* e = slot;
+        if (e == nullptr || !reason.empty()) {
+            return;
+        }
+        if (Name* n = cast<Name>(e)) {
+            NameId id = name_id(n->id);
+            if (is_denied_name(id)) {
+                fail("reads " + to_std(n->id));
+                return;
+            }
+            // the nested functions read their names when they run
+            if (depth > 0 || locals.count(id)) {
+                return;
+            }
+            if (names.is_builtin(id) && (is_pure_builtin(id) || is_factory_builtin(id))) {
+                return;
+            }
+            if (global_ok(id)) {
+                return;
+            }
+            fail("reads " + to_std(n->id));
+            return;
+        }
+        if (Attribute* attr = cast<Attribute>(e)) {
+            if (is_denied_attribute(name_id(attr->attr))) {
+                fail("reads the attribute " + to_std(attr->attr));
+                return;
+            }
+        }
+        if (depth == 0) {
+            switch (e->kind) {
+            case NodeKind::Yield:
+            case NodeKind::YieldFrom:
+            case NodeKind::Await: fail("is a generator or a coroutine"); return;
+            default: break;
+            }
+        }
+        children(e);
+    }
+    bool enter_operation(ExprNode*& slot) override { return reason.empty(); }
+
+    void stmt(StmtNode* s) override {
+        if (!reason.empty()) {
+            return;
+        }
+        switch (s->kind) {
+        case NodeKind::Global:
+        case NodeKind::Nonlocal: fail("has a global or nonlocal statement"); return;
+        default: break;
+        }
+        if (depth > 0) {
+            stmt_children(s);
+            return;
+        }
+        switch (s->kind) {
+        case NodeKind::Expr:
+        case NodeKind::Assign:
+        case NodeKind::AugAssign:
+        case NodeKind::AnnAssign:
+        case NodeKind::Return:
+        case NodeKind::If:
+        case NodeKind::While:
+        case NodeKind::Break:
+        case NodeKind::Continue:
+        case NodeKind::Pass:
+        case NodeKind::Assert:
+        case NodeKind::Raise:
+        case NodeKind::Try:
+        case NodeKind::Delete:
+        case NodeKind::FunctionDef:
+        case NodeKind::ClassDef: stmt_children(s); return;
+        case NodeKind::For:
+            if (cast<For>(s)->async) {
+                fail("has an async for");
+                return;
+            }
+            stmt_children(s);
+            return;
+        default: fail("has a statement the folding does not evaluate"); return;
+        }
+    }
+};
+
 }  // namespace
+
+bool is_factory_builtin(NameId name) {
+    static const std::unordered_set<NameId> names = name_set({
+        "setattr", "getattr", "hasattr", "delattr", "staticmethod", "classmethod", "property", "super",
+    });
+    return names.count(name) > 0;
+}
+
+bool is_denied_attribute(NameId name) {
+    static const std::unordered_set<NameId> names = name_set({
+        "__globals__", "__code__", "__closure__", "__builtins__", "__module__", "__subclasses__",
+        "f_globals", "f_locals", "f_back", "f_builtins", "gi_frame", "cr_frame", "ag_frame", "tb_frame",
+    });
+    return names.count(name) > 0;
+}
+
+bool is_denied_name(NameId name) {
+    static const std::unordered_set<NameId> names = name_set({
+        "id", "hash", "globals", "vars", "locals", "exec", "eval", "compile", "__import__", "input", "open",
+        "breakpoint", "__builtins__",
+    });
+    return names.count(name) > 0;
+}
+
+std::string
+FactoryPurity::check(FunctionDef* def, ModuleNames const& names, std::function<bool(NameId)> const& global_ok) {
+    if (def->async) {
+        return "async";
+    }
+    if (!def->decorator_list.empty()) {
+        return "decorated";
+    }
+    if (!def->type_params.empty()) {
+        return "generic";
+    }
+    if (!names.bound_once(name_id(def->name))) {
+        return "rebound";
+    }
+    for (ExprNode* value: def->args.defaults) {
+        if (!is_constant(value)) {
+            return "a default value is not a constant";
+        }
+    }
+    for (ExprNode* value: def->args.kw_defaults) {
+        if (value != nullptr && !is_constant(value)) {
+            return "a default value is not a constant";
+        }
+    }
+
+    FactoryLocals locals;
+    locals.parameters(def->args);
+    locals.body(def->body);
+
+    FactoryBody body(names, global_ok, locals.names);
+    body.body(def->body);
+    return body.reason;
+}
+
+std::string DefinitionPurity::check(StmtNode* def, ModuleNames const& names) {
+    std::unordered_set<NameId>  locals;
+    std::function<bool(NameId)> none = [](NameId) { return false; };
+    FactoryBody                 body(names, none, locals);
+    body.depth = 1;  // the code runs when the definition is made or called: any name
+    body.stmt_children(def);
+    return body.reason;
+}
 
 void ModuleNames::analyse(Module* mod) {
     Bindings walk(*this);
