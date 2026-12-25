@@ -4,7 +4,9 @@
 //
 // The VM asks its loaders in order (VM::loaders), the first one finding the module wins:
 //
-//   FrozenLoader   the stdlib modules written in python compiled into the binary (frozen.h)
+//   FrozenLoader   the standard library compiled into the binary (frozen.h, LY_EMBED_STDLIB)
+//   LibraryLoader  the standard library on the disk (lib/ of the source tree, share/lython/lib
+//                  of an install: library.h), trusted like the binary: no capability needed
 //   PathLoader     the directories of sys.path in a FileSystem: `dir/a/b.py`, `dir/a/b.ly`,
 //                  `dir/a/b/__init__.py` (a package), the directories without __init__.py are
 //                  namespace packages (PEP 420)
@@ -96,6 +98,21 @@ struct PathLoader: Loader {
     bool     read_source(std::string const& file, std::string& out) override;
 
     std::shared_ptr<FileSystem> fs;
+};
+
+// The standard library directory (library.h): the modules of `dir` only, whatever sys.path is.
+// It is part of the installation, like the frozen modules: a VM without FileRead imports them
+// too, but it reads no other file through this loader
+struct LibraryLoader: Loader {
+    LibraryLoader(std::string dir): dir(std::move(dir)) {}
+
+    bool find(std::string const& name, std::vector<std::string> const& path, ModuleSource& out) override;
+    void namespace_portions(std::string const& name, std::vector<std::string> const& path,
+                            std::vector<std::string>& out) override;
+    bool read_source(std::string const& file, std::string& out) override;
+
+    std::string    dir;
+    DiskFileSystem disk;
 };
 
 // a loader of the sys.path directories of a memory file system

@@ -1,6 +1,7 @@
 #include "rvm/vm.h"
 #include "rvm/compiler.h"
 #include "rvm/frozen.h"
+#include "rvm/library.h"
 #include "rvm/loop.h"
 #include "rvm/object.h"
 
@@ -79,6 +80,9 @@ VM::VM(Capabilities caps): capabilities(caps) {
     }
 
     loaders.push_back(std::make_shared<FrozenLoader>());
+    if (!default_library_dir().empty()) {
+        loaders.push_back(std::make_shared<LibraryLoader>(default_library_dir()));
+    }
     loaders.push_back(std::make_shared<PathLoader>(std::make_shared<DiskFileSystem>()));
 
 #define X(name) names.name = intern(#name);
@@ -3293,22 +3297,24 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         return *mod;
     }
 
+    // the modules giving access to the host need a capability (capabilities.h): the native
+    // ones, asyncio of the standard library (on top of _loop)
+    static const std::pair<const char*, Capability> gated[] = {
+        {"_time", Capability::Clock},
+        {"_loop", Capability::EventLoop},
+        {"asyncio", Capability::EventLoop},
+    };
+    for (auto const& [module, cap]: gated) {
+        if (name == module && !allowed(cap)) {
+            raise_import(b.ImportError,
+                         "import of '" + name + "' is not allowed: the VM has no '" +
+                             capability_name(cap) + "' capability",
+                         name);
+        }
+    }
+
     // native modules
     if (TValue* factory = builtins->table.find(str("__native_module_" + name))) {
-        // the modules giving access to the host need a capability (capabilities.h)
-        static const std::pair<const char*, Capability> gated[] = {
-            {"_time", Capability::Clock},
-            {"_loop", Capability::EventLoop},
-            {"asyncio", Capability::EventLoop},
-        };
-        for (auto const& [module, cap]: gated) {
-            if (name == module && !allowed(cap)) {
-                raise_import(b.ImportError,
-                             "import of '" + name + "' is not allowed: the VM has no '" +
-                                 capability_name(cap) + "' capability",
-                             name);
-            }
-        }
         TValue mod = call(*factory, {});
         modules->table.set(str(name), mod);
         return mod;
@@ -3349,7 +3355,7 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         }
     }
 
-    // the loaders (loader.h): the frozen stdlib modules, sys.path on the disk, the hosts' ones;
+    // the loaders (loader.h): the standard library, sys.path on the disk, the hosts' ones;
     // the loaders needing a capability the VM does not have are skipped
     auto usable = [&](Loader const& loader) { return (loader.required() & ~capabilities.bits) == 0; };
 
@@ -3443,6 +3449,39 @@ TValue VM::import(std::string const& requested, Dict* globals) {
     }
 
     raise_import(b.ModuleNotFoundError, "No module named '" + name + "'", name);
+}
+
+void VM::set_library(std::string const& dir) {
+    loaders.erase(std::remove_if(loaders.begin(), loaders.end(),
+                                 [](std::shared_ptr<Loader> const& loader) {
+                                     return dynamic_cast<FrozenLoader*>(loader.get()) != nullptr ||
+                                            dynamic_cast<LibraryLoader*>(loader.get()) != nullptr;
+                                 }),
+                  loaders.end());
+    if (!dir.empty()) {
+        loaders.insert(loaders.begin(), std::make_shared<LibraryLoader>(dir));
+    }
+}
+
+bool VM::missing_module(TValue exception, std::string const& name) {
+    if (!isinstance(exception, b.ModuleNotFoundError) || !exception.is<Instance>()) {
+        return false;
+    }
+    TValue* missing = exception.as<Instance>()->attrs().find(str("name"));
+    return missing != nullptr && missing->is<String>() && missing->as<String>()->data == name;
+}
+
+TValue VM::import_library(std::string const& name, const char* feature) {
+    try {
+        return import(name, nullptr);
+    } catch (ScriptError& err) {
+        if (!missing_module(err.exception, name)) {
+            throw;
+        }
+    }
+    raise_import(b.ModuleNotFoundError,
+                 "No module named '" + name + "' (used by " + feature + "): the standard library is not available",
+                 name);
 }
 
 // =============================================================================

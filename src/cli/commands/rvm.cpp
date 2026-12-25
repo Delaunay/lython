@@ -30,6 +30,13 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
     p->add_argument("--loop").help("the event loop backend of asyncio: libuv or portable").default_value(std::string(""));
+    p->add_argument("--stdlib")
+        .help("the directory of the standard library (default: library.h, $LYTHONHOME)")
+        .default_value(std::string(""));
+    p->add_argument("--no-stdlib")
+        .help("run without the standard library: the VM core only")
+        .default_value(false)
+        .implicit_value(true);
     p->add_argument("args").help("the arguments of the program (sys.argv[1:])").remaining();
     return p;
 }
@@ -52,6 +59,11 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     rvm::VM vm;
     vm.trace        = args.get<bool>("--trace");
     vm.loop_backend = args.get<std::string>("--loop");
+    if (args.get<bool>("--no-stdlib")) {
+        vm.set_library("");
+    } else if (!args.get<std::string>("--stdlib").empty()) {
+        vm.set_library(args.get<std::string>("--stdlib"));
+    }
     vm.argv.push_back(file);
     if (args.is_used("args")) {
         for (std::string const& arg: args.get<std::vector<std::string>>("args")) {

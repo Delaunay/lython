@@ -38,7 +38,7 @@ reports errors for.
       `list[int]`; `Callable[..., R]` is unknown; the classes sema does not model (type, super,
       bytearray, memoryview, property, ...) have unknown attributes (`__getattr__ -> Any`)
 * [ ] The modules of the register VM (rvm::provides_module) are bound with unknown content: sema
-      could analyse the frozen modules (their python source is in the binary); relative imports
+      could analyse the modules of the standard library (lib/, rvm/library.h); relative imports
       and `from m import *` bind nothing sema can check
 * [ ] The type parameters of generic classes are erased (`Box[i32]` is `Box`)
 * [ ] Class bodies: only `name = value` / `name: T` and nested classes become class attributes,
@@ -278,10 +278,15 @@ Register VM (src/rvm)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
       the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
       DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),
-      `asyncio` / `_loop` (see asyncio below) and `abc` (python code like _py_abc, without the deprecated
-      abstractclassmethod / abstractstaticmethod / abstractproperty), `_weakref` (weakref.ref,
+      `_loop` (see asyncio below), `_weakref` (weakref.ref,
       getweakrefcount, getweakrefs: rvm/weakref.cpp), `gc` and `atexit` (see Garbage collection).
-      The frozen modules are python code compiled on first import (lib/*.py, embedded at build time):
+      The standard library is optional (docs/stdlib.rst, rvm/library.h): python code in lib/,
+      found on the disk (next to the executable, <prefix>/share/lython/lib, $LYTHONHOME, the source
+      tree) or compiled into the binary (LY_EMBED_STDLIB, WebAssembly), compiled on first import;
+      without it the core runs (`lython rvm --no-stdlib`, the rvm_core.<name> ctests):
+      - `abc`: python code like _py_abc, without the deprecated abstractclassmethod /
+        abstractstaticmethod / abstractproperty
+      - `asyncio`: python code on the native `_loop` (see asyncio below)
       - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,
         partial is a python class
       - `itertools`: its iterators are python generators (slower than python's, type(chain())
@@ -391,15 +396,17 @@ Register VM (src/rvm)
         getattr_static reads type's __mro__ / __dict__ with type.__getattribute__ (they are not
         descriptors in type.__dict__); isabstract() looks at __abstractmethods__ (no __flags__)
       - `linecache`: CPython's module reading the files as utf-8 (no tokenize: no coding
-        cookie), the frozen modules have no source lines (python: `<frozen x>` neither)
+        cookie), the frozen modules (LY_EMBED_STDLIB) have no source lines (python: `<frozen x>`
+        neither); the modules of the library directory have their file
       - `warnings`: CPython's python implementation (no native _warnings; its default filters
         are the ones of _warnings). The VM warns through it (VM::warn): bool(NotImplemented)
-        only; the frozen modules warn like python's (ByteString, TypedDict keywords, enum, re
+        only, printed on stderr without the library; the library modules warn like python's (ByteString, TypedDict keywords, enum, re
         deprecations). The SyntaxWarnings of the compiler (invalid escape sequences, `is` with a
         literal, ...) are not emitted, no -W option / PYTHONWARNINGS (sys.warnoptions is empty)
-      A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
-      rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
-      script directory first). Missing stdlib modules:
+      The standard library is found before sys.path (FrozenLoader / LibraryLoader are the first
+      of VM::loaders, rvm/loader.h, and work without FileRead): a `random.py` next to the script
+      does not shadow it (python searches the script directory first); the library directory is
+      not listed in sys.path. Missing stdlib modules:
       datetime, math extras (fractions, decimal, statistics), threading, ast, dis,
       tokenize,
       urllib, tarfile / zipfile / zlib, ...

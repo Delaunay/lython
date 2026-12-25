@@ -14,7 +14,7 @@
 #include "utilities/strings.h"
 #include "logging/logging.h"
 #include "lowering/anf.h"
-#include "rvm/frozen.h"
+#include "rvm/library.h"
 
 // Test
 #include "libtest.h"

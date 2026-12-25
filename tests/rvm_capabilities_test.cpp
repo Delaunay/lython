@@ -53,7 +53,7 @@ std::string error_line(Run const& r) {
 
 TEST_CASE("RVM_capabilities_pure_code") {
     outlog().disable_all();
-    // the frozen stdlib modules work without any capability
+    // the standard library (lib/, library.h) works without any capability
     Run r = run(Capabilities::comptime(),
                 "import math, functools, itertools, collections, operator, heapq, bisect, copy, string\n"
                 "import dataclasses, enum\n"

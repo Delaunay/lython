@@ -1,0 +1,226 @@
+#include <catch2/catch_all.hpp>
+
+#include "logging/logging.h"
+#include "revision_data.h"
+#include "rvm/library.h"
+#include "rvm/vm.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+// The standard library (lib/, rvm/library.h) is optional: the VM core runs the programs that do
+// not import it, the others fail with a ModuleNotFoundError of a library module
+
+using namespace lython;
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string read(fs::path const& path) {
+    std::ifstream     file(path);
+    std::stringstream ss;
+    ss << file.rdbuf();
+    return ss.str();
+}
+
+fs::path source_dir() { return fs::path(_SOURCE_DIRECTORY); }
+
+struct Run {
+    rvm::RunResult result;
+    std::string    out;
+    std::string    err;
+};
+
+// runs `code` in a VM without the standard library
+Run run_core(std::string const& code, std::string const& filename = "<string>") {
+    outlog().disable_all();
+    std::stringstream out;
+    std::stringstream err;
+    rvm::VM           vm;
+    vm.set_library("");
+    vm.out = &out;
+    vm.err = &err;
+    Run r;
+    r.result = vm.run_source(code, filename);
+    vm.shutdown();
+    r.out = out.str();
+    r.err = err.str();
+    return r;
+}
+
+// the last line of the traceback of a failed run
+std::string error_line(rvm::RunResult const& result) {
+    std::string text = result.error;
+    while (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+    }
+    return text.substr(text.rfind('\n') + 1);
+}
+
+// the module of `ModuleNotFoundError: No module named 'name'...`, empty for another error
+std::string missing_module(std::string const& line) {
+    std::string const prefix = "ModuleNotFoundError: No module named '";
+    if (line.compare(0, prefix.size(), prefix) != 0) {
+        return "";
+    }
+    std::size_t end = line.find('\'', prefix.size());
+    return end == std::string::npos ? "" : line.substr(prefix.size(), end - prefix.size());
+}
+
+// `name` (dotted) is a module of lib/
+bool library_module(std::string const& name) {
+    std::string top = name.substr(0, name.find('.'));
+    fs::path    lib = source_dir() / "lib";
+    return fs::exists(lib / (top + ".py")) || fs::exists(lib / top / "__init__.py");
+}
+
+}  // namespace
+
+// Every tests/rvm program without the library: it prints what CPython prints, or it stops on the
+// ModuleNotFoundError of a module of the library (no crash, no other error)
+TEST_CASE("RVM_programs_without_library") {
+    fs::path folder = source_dir() / "tests" / "rvm";
+
+    std::vector<fs::path> programs;
+    for (auto const& entry: fs::directory_iterator(folder)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+    REQUIRE(!programs.empty());
+
+    for (auto const& program: programs) {
+        SECTION(program.stem().string()) {
+            fs::path expected = program;
+            expected.replace_extension(".out");
+
+            Run r = run_core(read(program), program.string());
+            INFO(r.result.error);
+            if (r.result.ok) {
+                REQUIRE(r.out == read(expected));
+            } else {
+                std::string missing = missing_module(error_line(r.result));
+                INFO(missing);
+                REQUIRE(!missing.empty());
+                REQUIRE(library_module(missing));
+            }
+        }
+    }
+}
+
+// The programs that use the core only must run without the library
+TEST_CASE("RVM_core_programs") {
+    fs::path folder = source_dir() / "tests" / "rvm";
+    for (const char* name: {"basics", "classes", "containers", "generators", "exceptions", "closures",
+                            "comprehensions", "strings"}) {
+        fs::path program = folder / (std::string(name) + ".py");
+        if (!fs::exists(program)) {
+            continue;
+        }
+        SECTION(name) {
+            fs::path expected = program;
+            expected.replace_extension(".out");
+            Run r = run_core(read(program), program.string());
+            INFO(r.result.error);
+            REQUIRE(r.result.ok);
+            REQUIRE(r.out == read(expected));
+        }
+    }
+}
+
+TEST_CASE("RVM_without_library") {
+    SECTION("the modules of the library are not found") {
+        for (const char* module: {"json", "abc", "asyncio", "typing", "io", "os", "re", "collections",
+                                  "dataclasses", "enum", "functools", "warnings"}) {
+            INFO(module);
+            Run r = run_core(std::string("import ") + module + "\n");
+            REQUIRE(!r.result.ok);
+            REQUIRE(error_line(r.result) == std::string("ModuleNotFoundError: No module named '") + module + "'");
+        }
+        Run r = run_core("from json import dumps\n");
+        REQUIRE(error_line(r.result) == "ModuleNotFoundError: No module named 'json'");
+    }
+
+    SECTION("the program catches the ModuleNotFoundError") {
+        Run r = run_core("try:\n"
+                         "    import json\n"
+                         "except ImportError as e:\n"
+                         "    print(type(e).__name__, e.name)\n");
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "ModuleNotFoundError json\n");
+    }
+
+    SECTION("the native modules of the core") {
+        Run r = run_core("import math, sys, gc, types, errno, atexit, _weakref, builtins\n"
+                         "print(math.sqrt(16), type(sys.path).__name__, gc.isenabled())\n"
+                         "print(types.FunctionType.__name__, errno.ENOENT)\n"
+                         "print(list[int], int | None)\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "4.0 list True\nfunction 2\nlist[int] int | None\n");
+    }
+
+    SECTION("the features written with the library name it") {
+        Run r = run_core("open('x')\n");
+        REQUIRE(error_line(r.result) ==
+                "ModuleNotFoundError: No module named 'io' (used by open()): the standard library is not available");
+
+        r = run_core("class C[T]:\n    pass\n");
+        REQUIRE(error_line(r.result) ==
+                "ModuleNotFoundError: No module named 'typing' (used by type parameters): the standard "
+                "library is not available");
+    }
+
+    SECTION("the warnings of the VM are printed on stderr") {
+        // CPython's fallback without the warnings module: file:line: Category: message
+        Run r = run_core("x = 1\nprint(1 if NotImplemented else 2)\n", "prog.py");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "1\n");
+        REQUIRE(r.err == "prog.py:2: DeprecationWarning: NotImplemented should not be used in a boolean context\n");
+    }
+}
+
+TEST_CASE("RVM_library_directory") {
+    outlog().disable_all();
+
+    SECTION("a build tree finds the library of the source tree") {
+        REQUIRE(!rvm::default_library_dir().empty());
+        REQUIRE(fs::exists(fs::path(rvm::default_library_dir()) / "typing.py"));
+        REQUIRE(rvm::provides_module("json"));
+        REQUIRE(rvm::provides_module("json.decoder"));
+        REQUIRE(rvm::provides_module("math"));
+        REQUIRE(!rvm::provides_module("no_such_module"));
+    }
+
+    SECTION("the modules of the library have their file") {
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source("import abc, json\nprint(abc.__file__.endswith('/lib/abc.py'))\n"
+                                         "print(json.__file__.endswith('/lib/json/__init__.py'))\n");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "True\nTrue\n");
+    }
+
+    SECTION("a VM given another directory") {
+        fs::path dir = fs::temp_directory_path() / "lython_library_test";
+        fs::create_directories(dir);
+        std::ofstream(dir / "mylib.py") << "VALUE = 42\n";
+
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.set_library(dir.generic_string());
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source("import mylib\nprint(mylib.VALUE)\n"
+                                         "try:\n    import json\nexcept ImportError as e:\n    print(e)\n");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "42\nNo module named 'json'\n");
+        fs::remove_all(dir);
+    }
+}

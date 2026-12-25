@@ -5,7 +5,7 @@
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
-#include "rvm/frozen.h"
+#include "rvm/library.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
 

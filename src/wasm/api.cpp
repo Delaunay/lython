@@ -53,7 +53,7 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 #include "rvm/compiler.h"
-#include "rvm/frozen.h"
+#include "rvm/library.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
 #include "rvm/object.h"

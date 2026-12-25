@@ -64,7 +64,7 @@ struct Capabilities {
 
     // `lython rvm`, the repl
     static constexpr Capabilities all() { return Capabilities(~uint32_t(0)); }
-    // nothing but computation (and the frozen stdlib modules)
+    // nothing but computation (and the standard library: frozen or its directory, library.h)
     static constexpr Capabilities none() { return Capabilities(); }
     // the VMs running at compile time: deterministic, no access to the host
     static constexpr Capabilities comptime() { return none(); }

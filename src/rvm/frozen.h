@@ -1,9 +1,13 @@
 #pragma once
 
-// The stdlib modules written in python: the files of lib, embedded into the binary at
-// build time (scripts/embed_python.py generates the table) and compiled to bytecode by the VM
-// that first imports them (VM::import), each VM has its own module objects.
-// Python code goes in lib as real .py files, never in C++ strings.
+// The standard library compiled into the binary (CMake option LY_EMBED_STDLIB, ON for
+// WebAssembly which has no disk): the files of lib/ embedded at build time (scripts/embed_python.py
+// generates the table, empty without the option) and compiled to bytecode by the VM that first
+// imports them (VM::import, FrozenLoader), each VM has its own module objects.
+// Python code goes in lib/ as real .py files, never in C++ strings. See library.h for the
+// library on the disk.
+
+#include "rvm/library.h"  // provides_module
 
 #include <cstddef>
 #include <string>
@@ -20,14 +24,7 @@ struct FrozenModule {
 // the frozen module `name` (a dotted name for a submodule), null when there is none
 FrozenModule const* find_frozen(std::string const& name);
 
-// the source of the frozen module `name` (a native module built on python code: abc, asyncio)
-char const* frozen_source(std::string const& name);
-
-// a module the VM provides without a file: a frozen module or a native one (builtins.cpp
-// `__native_module_<name>`); sema binds them as modules it cannot read (ImportLib::runtime_module)
-bool provides_module(std::string const& name);
-
-// the table generated from lib (frozen_modules.cpp in the build directory)
+// the table generated from lib/ (frozen_modules.cpp in the build directory)
 extern FrozenModule const frozen_modules[];
 extern std::size_t const  frozen_module_count;
 

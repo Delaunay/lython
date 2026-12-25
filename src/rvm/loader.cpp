@@ -160,5 +160,28 @@ void PathLoader::namespace_portions(std::string const& name, std::vector<std::st
 
 bool PathLoader::read_source(std::string const& file, std::string& out) { return fs->read(file, out); }
 
+// The standard library
+// --------------------
+
+bool LibraryLoader::find(std::string const& name, std::vector<std::string> const&, ModuleSource& out) {
+    PathLoader lookup(std::shared_ptr<FileSystem>(&disk, [](FileSystem*) {}));
+    return lookup.find(name, {dir}, out);
+}
+
+void LibraryLoader::namespace_portions(std::string const& name, std::vector<std::string> const&,
+                                       std::vector<std::string>& out) {
+    PathLoader lookup(std::shared_ptr<FileSystem>(&disk, [](FileSystem*) {}));
+    lookup.namespace_portions(name, {dir}, out);
+}
+
+bool LibraryLoader::read_source(std::string const& file, std::string& out) {
+    // the files of the library only (the tracebacks through its modules)
+    std::string prefix = dir + "/";
+    if (file.compare(0, prefix.size(), prefix) != 0 || file.find("/../") != std::string::npos) {
+        return false;
+    }
+    return disk.read(file, out);
+}
+
 }  // namespace rvm
 }  // namespace lython

@@ -13,6 +13,7 @@
 #include <array>
 #include <cfloat>
 #include <climits>
+#include <cstdlib>
 #include <utility>
 #include <fstream>
 #include <iostream>
@@ -1112,6 +1113,19 @@ void VM::prepare_sys() {
         for (std::string const& dir: path) {
             items.push_back(str(dir));
         }
+        // LYTHONPATH: the directories of the modules of the user, like PYTHONPATH
+        char const* extra = allowed(Capability::Environment) ? std::getenv("LYTHONPATH") : nullptr;
+        if (extra != nullptr) {
+            std::string dirs = extra;
+            std::size_t start = 0;
+            while (start <= dirs.size()) {
+                std::size_t end = std::min(dirs.find(':', start), dirs.size());
+                if (end > start) {
+                    items.push_back(str(dirs.substr(start, end - start)));
+                }
+                start = end + 1;
+            }
+        }
         if (std::find(path.begin(), path.end(), ".") == path.end()) {
             items.push_back(str("."));
         }
@@ -1141,8 +1155,29 @@ void VM::prepare_sys() {
     }
 }
 
+// warnings.warn(message, category, stacklevel); without the standard library (no warnings
+// module), the C fallback of CPython: `file:line: Category: message` on sys.stderr
 void VM::warn(Class* category, std::string const& message, int stacklevel) {
-    TValue warnings = import("warnings", nullptr);
+    TValue warnings = TValue::none();
+    try {
+        warnings = import("warnings", nullptr);
+    } catch (ScriptError& err) {
+        if (!missing_module(err.exception, "warnings")) {
+            throw;
+        }
+        std::string where = "sys";
+        int         line  = 1;
+        std::size_t depth = std::size_t(std::max(stacklevel, 1));
+        if (depth <= frames.size()) {
+            Frame* frame = frames[frames.size() - depth];
+            int    lasti = 0;
+            where        = frame->proto->source;
+            line         = std::max(current_line(frame, lasti), 1);
+        }
+        write_to(sys_attr("stderr"),
+                 where + ":" + std::to_string(line) + ": " + category->name + ": " + message + "\n");
+        return;
+    }
     Pin    pin(*this, {warnings});
     TValue fn = getattr(warnings, intern("warn"));
     pin.add(fn);

@@ -299,7 +299,7 @@ int64_t watch_id(VM& vm, Method const& m) { return int_arg(vm, m.get(0, "id"), "
 
 // the coroutine asyncio.<helper>(*args): the awaitable methods are written in python
 TValue asyncio_helper(VM& vm, const char* helper, std::initializer_list<TValue> args) {
-    TValue mod = vm.import("asyncio", nullptr);
+    TValue mod = vm.import_library("asyncio", "the awaitables of threads");
     if (!mod.is<Module>()) {
         vm.raise(vm.b.ImportError, "cannot import asyncio");
     }

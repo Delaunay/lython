@@ -68,6 +68,7 @@ SET(ADD_HEADERS
     rvm/vm.h
     rvm/compiler.h
     rvm/frozen.h
+    rvm/library.h
     rvm/loader.h
     rvm/loop.h
     rvm/capabilities.h
@@ -104,8 +105,18 @@ ADD_CUSTOM_COMMAND(
     DEPENDS ${CMAKE_SOURCE_DIR}/lython/header/header.py ${AST_HEADERS}
 )
 
-# the python modules of the register VM (lib/*.py) embedded into the binary
-FILE(GLOB_RECURSE RVM_PYTHON_LIB CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/lib/*.py)
+# The standard library (lib/*.py, library.h) is optional: the VM finds it on the disk (the
+# source tree from a build tree, share/lython/lib once installed), or it is compiled into the
+# binary with LY_EMBED_STDLIB (the default of WebAssembly, which has no disk)
+IF(BUILD_WEBASSEMBLY)
+    OPTION(LY_EMBED_STDLIB "Compile the python standard library (lib/) into the binary" ON)
+ELSE()
+    OPTION(LY_EMBED_STDLIB "Compile the python standard library (lib/) into the binary" OFF)
+ENDIF()
+SET(RVM_PYTHON_LIB)
+IF(LY_EMBED_STDLIB)
+    FILE(GLOB_RECURSE RVM_PYTHON_LIB CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/lib/*.py)
+ENDIF()
 
 ADD_CUSTOM_COMMAND(
     OUTPUT frozen_modules.cpp
@@ -166,13 +177,13 @@ SET(ADD_SOURCE
     rvm/exec.cpp
     rvm/compiler.cpp
     rvm/uvloop.cpp
-    rvm/asyncio.cpp
     rvm/random.cpp
     rvm/time.cpp
     rvm/weakref.cpp
     rvm/json.cpp
     rvm/re.cpp
     rvm/frozen.cpp
+    rvm/library.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/frozen_modules.cpp
     rvm/loader.cpp
     rvm/loop.cpp
@@ -251,6 +262,10 @@ ADD_CUSTOM_COMMAND(
 
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
+# the last place the VM looks for the standard library: the source tree (a build tree runs
+# without installing, library.h)
+SET_SOURCE_FILES_PROPERTIES(rvm/library.cpp PROPERTIES
+    COMPILE_DEFINITIONS "LY_LIBRARY_DIR=\"${CMAKE_SOURCE_DIR}/lib\"")
 TARGET_LINK_LIBRARIES(liblython libbuffer libjson libregex libfiles ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
@@ -287,6 +302,11 @@ SET(ADD_CLI_SOURCE
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
 TARGET_LINK_LIBRARIES(lython liblython liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
+
+# cmake --install: <prefix>/bin/lython and its standard library <prefix>/share/lython/lib
+INSTALL(TARGETS lython RUNTIME DESTINATION bin)
+INSTALL(DIRECTORY ${CMAKE_SOURCE_DIR}/lib/ DESTINATION share/lython/lib
+        FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 
 SET_PROPERTY(TARGET lython PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 SET_PROPERTY(TARGET lython PROPERTY CMAKE_CXX_STANDARD ${LY_CXX_STANDARD})

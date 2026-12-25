@@ -71,6 +71,16 @@ Compiling
    GCOV=gcov-8 CC=gcc-8 CXX=g++-8 cmake -DCMAKE_BUILD_TYPE=Debug .. && make coverage -j 8
 
 
+Standard library
+----------------
+
+The python standard library of the register VM (``lib/``, CPython ports) is optional: the
+core runs without it. The VM finds it next to the executable (``lib/``), in
+``<prefix>/share/lython/lib`` once installed, in ``$LYTHONHOME``, or in the source tree;
+``lython rvm --no-stdlib`` runs the core only, ``-DLY_EMBED_STDLIB=ON`` compiles it into the
+binary (the default of WebAssembly). See docs/stdlib.rst.
+
+
 Libraries
 ---------
 

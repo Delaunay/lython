@@ -102,7 +102,15 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
     WORKING_DIRECTORY .
     COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/sema_test "SEMA_rvm_programs" -c ${RVM_PROGRAM_NAME})
   SET_TESTS_PROPERTIES(sema.${RVM_PROGRAM_NAME} PROPERTIES LABELS sema_programs)
+  # without the standard library (lib/): the output of CPython or a ModuleNotFoundError of a
+  # library module (rvm_library_test.cpp)
+  ADD_TEST(
+    NAME rvm_core.${RVM_PROGRAM_NAME}
+    WORKING_DIRECTORY .
+    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_library_test "RVM_programs_without_library" -c ${RVM_PROGRAM_NAME})
+  SET_TESTS_PROPERTIES(rvm_core.${RVM_PROGRAM_NAME} PROPERTIES LABELS rvm_core_programs)
 ENDFOREACH()
+TEST_MACRO(rvm_library . "~RVM_programs_without_library")
 TEST_MACRO(rvm_threads .)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(meta .)

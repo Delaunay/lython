@@ -2,7 +2,6 @@
 // Builtin types, functions and modules
 //
 
-#include "rvm/frozen.h"
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
 #include "rvm/object.h"
@@ -1404,9 +1403,10 @@ static TValue ctor_super(VM& vm, TValue cls, CallArgs const& args) {
 // Builtin functions
 // =============================================================================
 
-// open(file, mode='r', ...): io.open (the frozen io module, imported on first use)
+// open(file, mode='r', ...): io.open (the io module of the standard library, imported on first
+// use; without the library a ModuleNotFoundError)
 static TValue fn_open(VM& vm, TValue, CallArgs const& args) {
-    TValue io = vm.import("io", nullptr);
+    TValue io = vm.import_library("io", "open()");
     Pin    pin(vm, {io});
     TValue open = vm.getattr(io, vm.intern("open"));
     pin.add(open);
@@ -7840,7 +7840,7 @@ static TValue typevar_repr(VM& vm, TValue bound, CallArgs const& args) {
 // attributes are the ones of the origin (VM::try_getattr). int | None is a types.UnionType
 // (__args__, __parameters__).
 //
-// The rest is python code, the frozen typing module (lib/typing.py, CPython's typing.py),
+// The rest is python code, the typing module of the standard library (lib/typing.py, CPython's typing.py),
 // which the natives call like CPython's typevarobject.c does (typing_call): C[int] of a generic
 // class (Generic.__class_getitem__: typing._generic_class_getitem, a typing._GenericAlias), the
 // type parameters of a generic class (Generic.__init_subclass__), T | None (typing._make_union:
@@ -7877,7 +7877,7 @@ static bool optional_attr(VM& vm, TValue v, const char* name, TValue& out) {
 
 // typing.<name>(args...): the typing module is imported on first use
 static TValue typing_call(VM& vm, const char* name, CallArgs const& args) {
-    TValue mod = vm.import("typing", nullptr);
+    TValue mod = vm.import_library("typing", "type parameters");
     Pin    pin(vm, {mod});
     TValue fn = vm.getattr(mod, vm.intern(name));
     pin.add(fn);
@@ -8307,7 +8307,7 @@ static TValue fn_generic(VM& vm, TValue, CallArgs const& args) {
     PinVector           pins(vm, params);
     for (TValue& param: params) {
         if (is_a(param, vm.b.typevartuple)) {
-            TValue unpack = vm.getattr(vm.import("typing", nullptr), vm.intern("Unpack"));
+            TValue unpack = vm.getattr(vm.import_library("typing", "TypeVarTuple"), vm.intern("Unpack"));
             Pin    pin(vm, {unpack});
             param = vm.getitem(unpack, param);
         }
@@ -8458,7 +8458,7 @@ static TValue typevartuple_subst(VM& vm, TValue bound, CallArgs const& args) {
 // *Ts is typing.Unpack[Ts]
 static TValue typevartuple_iter(VM& vm, TValue bound, CallArgs const& args) {
     Params p(vm, bound, args, "__iter__");
-    TValue unpack = vm.getattr(vm.import("typing", nullptr), vm.intern("Unpack"));
+    TValue unpack = vm.getattr(vm.import_library("typing", "TypeVarTuple"), vm.intern("Unpack"));
     Pin    pin(vm, {unpack});
     TValue item = vm.getitem(unpack, p.self);
     pin.add(item);
@@ -8590,24 +8590,6 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
             g->table.set(vm.str(name), obj(cls));
         }
     }
-    return obj(mod);
-}
-
-// the abc module, a python module compiled when first imported (python's _py_abc: weak sets of
-// the registered / cached classes, the subclasses of type.__subclasses__()): ABCMeta, ABC,
-// abstractmethod; a class whose __abstractmethods__ is not empty can not be instantiated
-// (Class::is_abstract)
-
-static TValue module_abc(VM& vm, TValue, CallArgs const&) {
-    std::string error;
-    Proto*      proto = compile_source(vm, frozen_source("abc"), "<frozen abc>", error);
-    if (proto == nullptr) {
-        vm.raise(vm.b.ImportError, "cannot compile module 'abc': " + error);
-    }
-    vm.protos.push_back(proto);
-    Module* mod = vm.new_module("abc");
-    Pin     pin(vm, {obj(mod)});
-    vm.call(obj(vm.new_closure(proto, mod->globals)), {});
     return obj(mod);
 }
 
@@ -8940,7 +8922,7 @@ void VM::init_builtins() {
     b.IndentationError = exception("IndentationError", b.SyntaxError);
     b.TabError         = exception("TabError", b.IndentationError);
     b.TimeoutError = exception("TimeoutError", b.OSError);
-    // the warning categories (the VM warns with VM::warn: the frozen warnings module)
+    // the warning categories (the VM warns with VM::warn: the warnings module of the standard library, stderr without it)
     Class* warning = exception("Warning", b.Exception);
     b.Warning      = warning;
     for (const char* name: {"UserWarning", "DeprecationWarning", "PendingDeprecationWarning", "SyntaxWarning",
@@ -9018,11 +9000,10 @@ void VM::init_builtins() {
     def("__builtin_match_args", fn_match_args, "*");
     def("__builtin_check_keys", fn_check_keys, "*");
 
-    // the native modules: frozen.cpp lists their names for sema (provides_module)
+    // the native modules: library.cpp lists their names for sema (provides_module); abc,
+    // asyncio, typing... are modules of the standard library (lib/) on top of them
     def("__native_module_math", module_math);
     def("__native_module_types", module_types);
-    def("__native_module_abc", module_abc);
-    def("__native_module_asyncio", module_asyncio);
     def("__native_module__loop", module_loop);
     def("__native_module__random", module_random_native);
     def("__native_module__time", module_time_native);

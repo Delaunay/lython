@@ -180,7 +180,8 @@ jobs:
           notes="Automated nightly build of \`${short}\` ($(date -u +%Y-%m-%d)).
 
           These binaries are built from the latest master and are **not** a stable release.
-          The linux binary has no LLVM backend.
+          The linux binary has no LLVM backend; its python standard library is the lib/
+          directory next to it (the core runs without it: lython rvm --no-stdlib).
 
           \`\`\`
           tar xzf lython-nightly-linux-x86_64.tar.gz
