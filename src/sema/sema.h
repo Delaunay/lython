@@ -95,6 +95,13 @@ struct SemaContext {
  *      Raised when importing a statement that was not found from a module
  *
  */
+// @name def f(...): (a plain name decorator)
+bool has_decorator(FunctionDef* def, const char* name);
+
+// staticmethod / classmethod (explicit, or the implicit ones: __new__, __init_subclass__, ...)
+bool is_staticmethod(FunctionDef* def);
+bool is_classmethod(FunctionDef* def);
+
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
     Bindings bindings;  // This should be outside of sema so it can live on after sema
     bool     forwardpass = false;
@@ -288,6 +295,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the type a builtin class produces (list[T] -> Array[T])
     TypeExpr* stub_instance_type(String const& name, TypeParams const& params, Node* parent);
     TypeExpr* builtin_base(ClassDef* cls, int depth = 0);
+    bool      stub_binop(Node* n, String const& magic, String const& rmagic, TypeExpr* lhs_t,
+                         TypeExpr* rhs_t, TypeExpr*& result, int depth);
 
     // `actual` can be passed where `expected` is (protocols, unions, Callable, ...)
     bool accepts(TypeExpr* expected, TypeExpr* actual, int depth = 0);
@@ -367,6 +376,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `global` declarations of its functions): a function body can use them before they are
     // bound, they are bound when the function runs
     Array<StringRef> module_names;
+    Array<StringRef> global_names;  // the names of the `global` declarations of the module
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
     void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
@@ -385,7 +395,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // and return cannot leave them
     Array<int> except_star_depth = Array<int>(1, 0);
 
-    void add_arguments(Arguments& args, Arrow*, ClassDef* def, int);
+    void add_arguments(Arguments& args, Arrow*, ClassDef* def, int, bool first_is_class = false);
 
 #define FUNCTION_GEN(name, fun) virtual TypeExpr* fun(name* n, int depth);
 

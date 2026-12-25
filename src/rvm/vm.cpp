@@ -2990,6 +2990,14 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
         imports.read_files     = false;
         imports.runtime_module = [](lython::String const&) { return true; };
 
+        // what sema makes from the shared builtin types belongs to this module
+        lython::GCObject* previous_owner = lython::GCObject::shared_owner();
+        lython::GCObject::shared_owner() = mod.get();
+        struct Restore {
+            lython::GCObject* owner;
+            ~Restore() { lython::GCObject::shared_owner() = owner; }
+        } restore{previous_owner};
+
         SemanticAnalyser sema(&imports);
         sema.rewrite_calls = false;
         try {

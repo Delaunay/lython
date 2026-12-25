@@ -480,6 +480,14 @@ static void load_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* cls)
 }
 
 static void load(BuiltinStub& stub) {
+    // what the declarations make belongs to them, not to a module being analysed
+    GCObject* previous_owner     = GCObject::shared_owner();
+    GCObject::shared_owner()     = nullptr;
+    struct Restore {
+        GCObject* owner;
+        ~Restore() { GCObject::shared_owner() = owner; }
+    } restore{previous_owner};
+
     String       source(builtin_stub_source);
     StringBuffer reader(source);
     Lexer        lex(reader);
@@ -559,6 +567,10 @@ static void load(BuiltinStub& stub) {
     for (String const& message: stub.errors) {
         kwerror(outlog(), "{}", message);
     }
+
+    // every analysis of the process uses the declarations (from any thread): the types made
+    // from them belong to the module being analysed (GCObject::new_object)
+    stub.module->share_recursively();
 }
 
 BuiltinStub const& builtin_stub() {

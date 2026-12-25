@@ -161,3 +161,47 @@ def shout(n: Name) -> str:
 def double(m: Meters) -> f64:
     return m * 2
 # <<
+
+
+# > 
+# >> code
+class Counter:
+    count = 0
+
+    def __init__(self, start: i32):
+        self.start = start
+
+    @classmethod
+    def name(cls) -> str:
+        return cls.__name__
+
+    @staticmethod
+    def double(x: i32) -> i32:
+        return x * 2
+
+    def total(self) -> i32:
+        return self.start + Counter.double(self.start)
+
+def reset(c: Counter):
+    Counter.__init__(c, 0)
+
+nodes = [1]
+nodes.append(nodes)
+nodes[0] = "first"
+z = 1 + 2j
+w = 2j * 3
+# <<
+
+
+# > the type of an attribute set from `*args` in __init__ (it outlives the analysis of __init__)
+# >> code
+class Checks:
+    def __init__(self, *checks):
+        self.checks = checks
+
+    def first(self):
+        return self.checks[0]
+
+    def reset(self):
+        self.checks = []
+# <<

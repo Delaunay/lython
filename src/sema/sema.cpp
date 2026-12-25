@@ -517,7 +517,14 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
     case NodeKind::Subscript: {
         // a[i] = value: the value must match the element type
         TypeExpr* elt_t = exec_with_ctx(ExprContext::Store, target, depth);
-        if (elt_t != nullptr && type != nullptr) {
+
+        // xs = [1]; xs[0] = "a": the element type inferred for a variable without annotation
+        // does not restrict what is stored (python containers hold anything)
+        Name*               var   = cast<Name>(cast<Subscript>(target)->value);
+        BindingEntry const* entry = var != nullptr ? lookup(var) : nullptr;
+        bool                typed = entry != nullptr && entry->annotated;
+
+        if (typed && elt_t != nullptr && type != nullptr) {
             typecheck(target, elt_t, value, type, LOC);
         }
         return;
@@ -824,6 +831,10 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
 
     TypeExpr* result = builtin_binop_type(n, n->op, lhs_t, rhs_t);
     if (result == nullptr) {
+        TypeExpr* stub_result = nullptr;
+        if (stub_binop(n, binary_magic(n->op, false), binary_magic(n->op, true), lhs_t, rhs_t, stub_result, depth)) {
+            return stub_result;
+        }
         SEMA_ERROR(n, UnsupportedOperand, str(n->op), lhs_t, rhs_t);
         return nullptr;
     }
@@ -1187,8 +1198,11 @@ BindingEntry const* SemanticAnalyser::lookup(Name_t* n) {
     if (auto* found = bindings.find(n->id)) {
         //
         // n->ctx = ExprContext::Load;
-        n->store_id = found->store_id;
-        n->load_id  = len(bindings.bindings);
+        // (not the names of builtins.pyi: shared by the analyses running in other threads)
+        if (!n->shared) {
+            n->store_id = found->store_id;
+            n->load_id  = len(bindings.bindings);
+        }
 
 
 #if KW_SANITY_CHECK
@@ -1325,8 +1339,11 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         if (is_integer_type_name(e) && is_integer_type_name(a) && (e == "int" || a == "int" || a == "bool")) {
             return true;
         }
-        // an integer can be used where a float is expected
+        // an integer can be used where a float is expected, a number where a complex is
         if ((e == "f32" || e == "f64") && is_integer_type_name(a)) {
+            return true;
+        }
+        if (e == "complex" && (is_integer_type_name(a) || a == "f32" || a == "f64")) {
             return true;
         }
         // an instance of a subclass can be used where its base class is expected
@@ -1528,7 +1545,11 @@ Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, in
         }
     }
 
-    cls->ctor_t = ctor_t;
+    // a class of builtins.pyi is shared by the whole process: the type is allocated under the
+    // module being analysed (GCObject::shared_owner), caching it on the class would dangle
+    if (!cls->shared) {
+        cls->ctor_t = ctor_t;
+    }
     kwdebug(semalog, "Built constructor type {}", str(ctor_t));
     return ctor_t;
 }
@@ -2031,6 +2052,17 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
         return nullptr;
     }
 
+    // a class of builtins.pyi (object, Exception, ...): shared by every analysis of the process
+    // (and the threads of the VM), it is never changed (the types of this module would dangle
+    // once it is freed)
+    if (builtin_stub().regular_class(class_t) != nullptr) {
+        int attrid = class_t->get_attribute(n->attr);
+        if (attrid > 0 && class_t->attributes[attrid].type != nullptr) {
+            return class_t->attributes[attrid].type;
+        }
+        return nullptr;
+    }
+
     // python creates the attribute (classes have no fixed set of attributes)
     n->attrid = class_t->get_attribute(n->attr);
     if (n->attrid == -1) {
@@ -2190,7 +2222,8 @@ static void collect_target_names(ExprNode* target, Array<StringRef>& out) {
 
 // The names bound by statements; `scope` is false inside the functions and classes of the
 // module, only their `global` declarations bind module names there
-static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& out, bool scope) {
+static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& out, bool scope,
+                                Array<StringRef>& globals) {
     for (StmtNode* stmt: body) {
         if (stmt == nullptr) {
             continue;
@@ -2201,7 +2234,7 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
             if (scope) {
                 out.push_back(def->store_as != StringRef() ? def->store_as : def->name);
             }
-            collect_bound_names(def->body, out, false);
+            collect_bound_names(def->body, out, false, globals);
             break;
         }
         case NodeKind::ClassDef: {
@@ -2209,12 +2242,13 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
             if (scope) {
                 out.push_back(cls->store_as != StringRef() ? cls->store_as : cls->name);
             }
-            collect_bound_names(cls->body, out, false);
+            collect_bound_names(cls->body, out, false, globals);
             break;
         }
         case NodeKind::Global:
             for (Identifier const& name: cast<Global>(stmt)->names) {
                 out.push_back(name);
+                globals.push_back(name);
             }
             break;
         case NodeKind::Assign:
@@ -2264,21 +2298,21 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
             if (scope) {
                 collect_target_names(loop->target, out);
             }
-            collect_bound_names(loop->body, out, scope);
-            collect_bound_names(loop->orelse, out, scope);
+            collect_bound_names(loop->body, out, scope, globals);
+            collect_bound_names(loop->orelse, out, scope, globals);
             break;
         }
         case NodeKind::While:
-            collect_bound_names(cast<While>(stmt)->body, out, scope);
-            collect_bound_names(cast<While>(stmt)->orelse, out, scope);
+            collect_bound_names(cast<While>(stmt)->body, out, scope, globals);
+            collect_bound_names(cast<While>(stmt)->orelse, out, scope, globals);
             break;
         case NodeKind::If: {
             If* cond = cast<If>(stmt);
-            collect_bound_names(cond->body, out, scope);
+            collect_bound_names(cond->body, out, scope, globals);
             for (Array<StmtNode*> const& branch: cond->bodies) {
-                collect_bound_names(branch, out, scope);
+                collect_bound_names(branch, out, scope, globals);
             }
-            collect_bound_names(cond->orelse, out, scope);
+            collect_bound_names(cond->orelse, out, scope, globals);
             break;
         }
         case NodeKind::With: {
@@ -2290,25 +2324,25 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
                     }
                 }
             }
-            collect_bound_names(with->body, out, scope);
+            collect_bound_names(with->body, out, scope, globals);
             break;
         }
         case NodeKind::Try: {
             Try* block = cast<Try>(stmt);
-            collect_bound_names(block->body, out, scope);
+            collect_bound_names(block->body, out, scope, globals);
             for (ExceptHandler const& handler: block->handlers) {
                 if (scope && handler.name.has_value()) {
                     out.push_back(handler.name.value());
                 }
-                collect_bound_names(handler.body, out, scope);
+                collect_bound_names(handler.body, out, scope, globals);
             }
-            collect_bound_names(block->orelse, out, scope);
-            collect_bound_names(block->finalbody, out, scope);
+            collect_bound_names(block->orelse, out, scope, globals);
+            collect_bound_names(block->finalbody, out, scope, globals);
             break;
         }
         case NodeKind::Match:
             for (MatchCase const& branch: cast<Match>(stmt)->cases) {
-                collect_bound_names(branch.body, out, scope);
+                collect_bound_names(branch.body, out, scope, globals);
             }
             break;
         default: break;
@@ -2320,7 +2354,10 @@ bool SemanticAnalyser::is_module_name(StringRef name) const { return contains(mo
 
 TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     BindingEntry const* entry = lookup(n);
-    n->ctx                    = expr_context;
+    // the names of builtins.pyi are shared by every analysis (and thread): not written
+    if (!n->shared) {
+        n->ctx = expr_context;
+    }
 
     // remember the uses for `global x` / `nonlocal x` declared after them
     if (!scope_declarations.empty()) {
@@ -2328,11 +2365,13 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     }
 
     if (entry) {
-        n->type = entry->type;
+        if (!n->shared) {
+            n->type = entry->type;
+        }
         return entry->type;
     }
 
-    if (n->ctx == ExprContext::Store) {
+    if (expr_context == ExprContext::Store) {
         add_name(n, nullptr, nullptr);
         return nullptr;
     }
@@ -2343,8 +2382,9 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     }
 
     // a function using a module name bound later (a function or a class defined below it):
-    // the name is bound when the function runs
-    if (!function_scopes.empty() && is_module_name(n->id)) {
+    // the name is bound when the function runs. A name a `global` declaration binds is bound
+    // if the function (or class body) declaring it ran
+    if ((!function_scopes.empty() && is_module_name(n->id)) || contains(global_names, n->id)) {
         return nullptr;
     }
 
@@ -2455,11 +2495,20 @@ TypeExpr* SemanticAnalyser::slice(Slice* n, int depth) {
 
 // }
 
-void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* def, int depth) {
+bool is_staticmethod(FunctionDef* def) { return has_decorator(def, "staticmethod"); }
+
+bool is_classmethod(FunctionDef* def) {
+    String name = str(def->name);
+    return has_decorator(def, "classmethod") || name == "__init_subclass__" ||
+           name == "__class_getitem__";
+}
+
+void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* def, int depth, bool first_is_class) {
     int i = 0;
     TypeExpr* class_t = nullptr;
     if (def != nullptr) {
-        class_t = make_ref(arrow, str(def->name), Type_t());
+        // cls of a classmethod is the class (a type), self is an instance
+        class_t = first_is_class ? Type_t() : make_ref(arrow, str(def->name), Type_t());
     }
 
     args.visit([&](ArgumentIter<false> const& iter) {
@@ -2512,7 +2561,7 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
 
         // First argument might be self: cls
         if (def != nullptr && i == 0 && class_t) {
-            if (arg_t) {
+            if (arg_t && !first_is_class) {
                 typecheck(nullptr, arg_t, nullptr, class_t, LOC);
             }
             arg_t = class_t;
@@ -2521,6 +2570,9 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         // we could populate the default value here
         // but we would not want sema to think this is a constant
         add_name(iter.arg.arg, nullptr, arg_t);
+        if (ann_v) {
+            bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+        }
 
         if (arrow != nullptr) {
             arrow->names.push_back(iter.arg.arg);
@@ -2551,7 +2603,14 @@ Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, in
 
         // The arguments will be rolled back
 
-        add_arguments(n->args, type, cast<ClassDef>(class_t), depth);
+        ClassDef* cls       = cast<ClassDef>(class_t);
+        bool      first_cls = false;
+        if (cls != nullptr && is_staticmethod(n)) {
+            cls = nullptr;  // no self
+        } else if (cls != nullptr && is_classmethod(n)) {
+            first_cls = true;
+        }
+        add_arguments(n->args, type, cls, depth, first_cls);
         // --
     }
 
@@ -2800,8 +2859,15 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // the arguments with the types of the signature
+        Array<StringRef> annotated;
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                annotated.push_back(iter.arg.arg);
+            }
+        });
         for (int i = 0; i < int(fun_type->names.size()) && i < fun_type->arg_count(); i++) {
             bindings.add(fun_type->names[i], nullptr, fun_type->args[i]);
+            bindings.bindings[bindings.bindings.size() - 1].annotated = contains(annotated, fun_type->names[i]);
         }
 
         functiondef_body(n, fun_type, fun_type->returns, depth);
@@ -3033,11 +3099,13 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
     kwinfo(semalog, "Looking for attributes inside the ctor");
     auto self = ctor->args.args[0].arg;
 
-    // we need the arguments in the scope so we can look them up
-    Arrow arrow;
+    // we need the arguments in the scope so we can look them up. The types of the arguments
+    // (`*args`: a list) become the types of the attributes (`self.args = args`): the arrow
+    // must live as long as the class (a local arrow freed them on return)
+    Arrow* arrow = n->new_object<Arrow>();
 
     Scope _(bindings);
-    add_arguments(ctor->args, &arrow, n, depth);
+    add_arguments(ctor->args, arrow, n, depth);
 
     for (auto* stmt: ctor->body) {
         ExprNode* attr_expr = nullptr;
@@ -3190,7 +3258,7 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
         auto* fun_t = cast<Arrow>(exec(stmt, depth));
 
         // For native, the type should be set by something else
-        if (fun->native == nullptr) {
+        if (fun->native == nullptr && !is_staticmethod(fun) && !is_classmethod(fun)) {
             if (fun_t != nullptr && fun_t->arg_count() > 0) {
                 fun_t->set_arg_type(0, class_t);
             }
@@ -3302,6 +3370,10 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
     // x += v is x = x + v: the operation must exist and its result fit in x
     TypeExpr* result = builtin_binop_type(n, n->op, expected_type, type);
     if (result == nullptr) {
+        TypeExpr* stub_result = nullptr;
+        if (stub_binop(n, binary_magic(n->op, false), binary_magic(n->op, true), expected_type, type, stub_result, depth)) {
+            return stub_result;
+        }
         SEMA_ERROR(n, UnsupportedOperand, str(n->op), expected_type, type);
         return nullptr;
     }
@@ -3842,9 +3914,18 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     int old_module_start = module_start;
     module_start         = int(bindings.bindings.size());
 
+    // the types made from the builtin types and builtins.pyi belong to this module
+    struct OwnerGuard {
+        GCObject* previous;
+        OwnerGuard(GCObject* owner): previous(GCObject::shared_owner()) { GCObject::shared_owner() = owner; }
+        ~OwnerGuard() { GCObject::shared_owner() = previous; }
+    } owner_guard(stmt);
+
     Array<StringRef> old_module_names = module_names;
+    Array<StringRef> old_global_names = global_names;
     module_names.clear();
-    collect_bound_names(stmt->body, module_names, true);
+    global_names.clear();
+    collect_bound_names(stmt->body, module_names, true, global_names);
 
     // TODO: Add a forward pass that simply add functions & variables
     // to the context so the SEMA can look everything up
@@ -3891,6 +3972,7 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     }
     defer_bodies = old_defer;
     module_names = old_module_names;
+    global_names = old_global_names;
 
     // report the errors of the deferred bodies in source order
     if (errors.size() > error_count) {

@@ -40,7 +40,10 @@ reports errors for.
       tests/sema/rvm_failures.txt only lists programs that expect runtime errors
 * [ ] The register VM process pays for the analysis of builtins.pyi (about 0.2 s in a debug build)
       even for `print(1)`; the stub and its SemanticAnalyser are shared by the threads of the VM
-      (read only after loading: audit it, e.g. the ClassDef attribute caches)
+      (read only after loading: the nodes are `GCObject::shared`, what sema makes from them belongs
+      to the module it analyses (`GCObject::shared_owner`); name()/lookup() and attribute_assign
+      skip shared nodes, the constructor type of a stub class is not cached. Still to audit: the
+      other writes of sema into the nodes it reads (a write into a stub node races between VMs)
 * [ ] The compiler of the register VM still checks what sema reports first (`break` outside a
       loop, `return` outside a function, nonlocal / global misuse, except* jumps): its checks could
       become assertions; the lowering can assume names are bound in their scope

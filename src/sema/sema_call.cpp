@@ -246,6 +246,40 @@ TypeExpr* SemanticAnalyser::builtin_base(ClassDef* cls, int depth) {
     return nullptr;
 }
 
+// a op b on builtin types the native operators do not cover (complex, bytes, str % x, ...):
+// a.__op__(b), else b.__rop__(a), declared in builtins.pyi
+bool SemanticAnalyser::stub_binop(
+    Node* n, String const& magic, String const& rmagic, TypeExpr* lhs_t, TypeExpr* rhs_t, TypeExpr*& result, int depth) {
+    BuiltinStub const& stub = builtin_stub();
+
+    auto try_method = [&](TypeExpr* recv, String const& name, TypeExpr* arg) -> bool {
+        String kind = stub_type_name(recv);
+        if (kind.empty()) {
+            return false;
+        }
+        Overloads const* methods = stub.find_method(kind, name);
+        if (methods == nullptr) {
+            return false;
+        }
+        StubClass const* cls = stub.find_class(kind);
+        CallArgs         args;
+        args.positional.push_back({nullptr, arg, StringRef()});
+        for (Signature const& sig: *methods) {
+            TypeParams subst = receiver_params(recv, cls);
+            for (StringRef param: sig.type_params) {
+                subst.push_back({param, nullptr});
+            }
+            Array<MatchProblem> problems;
+            if (match_signature(sig, args, subst, problems, n, depth)) {
+                result = substitute(sig.returns, subst, n);
+                return true;
+            }
+        }
+        return false;
+    };
+    return try_method(lhs_t, magic, rhs_t) || (!rmagic.empty() && try_method(rhs_t, rmagic, lhs_t));
+}
+
 bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     if (cls == nullptr || depth > 32) {
         return true;
@@ -751,7 +785,7 @@ Signature SemanticAnalyser::user_signature(FunctionDef* def, String const& name,
     return sig;
 }
 
-static bool has_decorator(FunctionDef* def, const char* name) {
+bool has_decorator(FunctionDef* def, const char* name) {
     for (Decorator const& deco: def->decorator_list) {
         if (Name* id = cast<Name>(deco.expr)) {
             if (str(id->id) == name) {
@@ -847,6 +881,25 @@ TypeExpr* SemanticAnalyser::builtin_method_call(
     }
     StubClass const* cls      = stub.find_class(kind);
     TypeParams       receiver = receiver_params(recv, cls);
+
+    // xs = [1]; xs.append("a"): a python list holds anything, the element type sema inferred
+    // for a variable without annotation does not restrict what is added to it
+    static const char* const mutators[] = {"append", "extend", "insert", "add", "update",
+                                           "setdefault", "__setitem__", "remove", "discard"};
+    bool mutator = false;
+    for (const char* m: mutators) {
+        mutator = mutator || name == m;
+    }
+    if (mutator) {
+        Attribute* attr = cast<Attribute>(n->func);
+        Name*      var  = attr != nullptr ? cast<Name>(attr->value) : nullptr;
+        BindingEntry const* entry = var != nullptr ? lookup(var) : nullptr;
+        if (entry == nullptr || !entry->annotated) {
+            for (auto& param: receiver) {
+                param.second = nullptr;
+            }
+        }
+    }
 
     // the methods of the base classes have their own parameters (bool uses int's)
     TypeExpr* result = call_overloads(n, *methods, args, receiver, depth);
@@ -950,8 +1003,17 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         if (attr->resolved != nullptr) {
             def = cast<FunctionDef>(attr->resolved->stmt);
             if (def != nullptr) {
-                method = !has_decorator(def, "staticmethod");
-                ClassDef* cls = find_class(exec(attr->value, depth));
+                // C.method(obj, ...): through the class, self is passed explicitly
+                TypeExpr* owner_t  = exec(attr->value, depth);
+                bool      on_class = equal(owner_t, Type_t());
+                method             = on_class ? is_classmethod(def) : !is_staticmethod(def);
+                ClassDef* cls = nullptr;
+                if (!on_class) {
+                    cls = find_class(owner_t);
+                } else if (Name* owner = cast<Name>(attr->value)) {
+                    BindingEntry const* found = lookup(owner);
+                    cls = found != nullptr ? cast<ClassDef>(found->value) : nullptr;
+                }
                 display = cls != nullptr ? fmtstr("{}.{}", str(cls->name), str(def->name))
                                          : String(str(def->name));
             }

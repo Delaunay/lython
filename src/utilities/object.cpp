@@ -152,4 +152,23 @@ GCObject::~GCObject() {
            "Makes sure nobody added more nodes while we were busy destroying them");
 }
 
+GCObject*& GCObject::shared_owner() {
+    static thread_local GCObject* owner = nullptr;
+    return owner;
+}
+
+std::mutex& GCObject::shared_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+void GCObject::share_recursively() {
+    shared = true;
+    for (GCObject* child: children) {
+        if (child != nullptr && !child->shared) {
+            child->share_recursively();
+        }
+    }
+}
+
 }  // namespace lython

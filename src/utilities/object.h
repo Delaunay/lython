@@ -2,6 +2,7 @@
 #define LYTHON_OBJECT_HEADER
 
 #include <memory>
+#include <mutex>
 
 #include "dependencies/coz_wrap.h"
 #include "dtypes.h"
@@ -16,7 +17,18 @@ struct GCObject {
 
         T* obj = GCObject::new_root<T>(args...);
 
-        add_child(obj);
+        // a shared object (the builtin types, the declarations of builtins.pyi) is used by
+        // every analysis, from any thread: what is made from it belongs to the current owner
+        if (shared) {
+            if (GCObject* owner = shared_owner()) {
+                owner->add_child(obj);
+            } else {
+                std::lock_guard<std::mutex> lock(shared_mutex());
+                add_child(obj);
+            }
+        } else {
+            add_child(obj);
+        }
 
         COZ_PROGRESS_NAMED("GCObject::new_object");
         COZ_END("T::GCObject::new_object");
@@ -89,6 +101,18 @@ struct GCObject {
     virtual ~GCObject();
 
     int class_id;
+
+    // shared by the analyses of the process (and their threads): it never gets new children
+    // while an owner is set, see new_object
+    bool shared = false;
+
+    // the owner of the objects made from shared objects, per thread (sema: the module it
+    // analyses)
+    static GCObject*& shared_owner();
+    static std::mutex& shared_mutex();
+
+    // mark this object and everything it owns as shared
+    void share_recursively();
 
     Array<GCObject*> const& get_children() const { return children; }
 
