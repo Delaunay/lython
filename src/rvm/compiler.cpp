@@ -1351,6 +1351,17 @@ static void compute_temp_liveness(Proto* proto) {
             }
         }
     }
+    // the variables of an inlined comprehension are read by locals() while it runs (live in its
+    // instructions only: not a use that would make them live before)
+    for (CompLocal const& c: proto->comp_locals) {
+        if (c.reg < base || c.reg >= base + count) {
+            continue;
+        }
+        std::size_t t = std::size_t(c.reg - base);
+        for (int pc = std::max(c.start, 0); pc < c.end && pc < int(n); pc++) {
+            live[std::size_t(pc) * words + t / 64] |= uint64_t(1) << (t % 64);
+        }
+    }
     proto->temp_live = std::move(live);
 }
 
