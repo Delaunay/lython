@@ -224,3 +224,53 @@ TEST_CASE("RVM_library_directory") {
         fs::remove_all(dir);
     }
 }
+
+// CPython's order: the directory of the script (sys.path[0]) and the other directories of sys.path
+// before the standard library, which sits after them (its directory is in sys.path)
+TEST_CASE("RVM_library_import_order") {
+    outlog().disable_all();
+
+    fs::path dir = fs::temp_directory_path() / "lython_import_order_test";
+    fs::create_directories(dir);
+    std::ofstream(dir / "random.py") << "WHERE = 'script directory'\n";
+    std::string script = (dir / "prog.py").generic_string();
+    std::string code   = "import sys, random, json\nprint(random.WHERE)\n"
+                         "print(json.__file__.endswith('/lib/json/__init__.py'))\n"
+                         "print(sys.path.index(" + std::string("'") + dir.generic_string() + "') < "
+                         "sys.path.index('" + rvm::default_library_dir() + "'))\n";
+
+    SECTION("a module next to the script shadows the library one") {
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source(code, script);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "script directory\nTrue\nTrue\n");
+    }
+
+    SECTION("the library without its directory in sys.path is searched after sys.path") {
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source("import sys\nsys.path = ['" + dir.generic_string() +
+                                             "']\nimport random, json\nprint(random.WHERE, json.dumps(1))\n",
+                                         script);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "script directory 1\n");
+    }
+
+    SECTION("a VM without FileRead imports the library, not the disk") {
+        std::stringstream out;
+        rvm::VM           vm(rvm::Capabilities::none());
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source("import random\nprint(hasattr(random, 'WHERE'), random.randint(3, 3))\n",
+                                         script);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(vm.captured_stdout() + out.str() == "False 3\n");
+    }
+
+    fs::remove_all(dir);
+}

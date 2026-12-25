@@ -3355,18 +3355,31 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         }
     }
 
-    // the loaders (loader.h): the standard library, sys.path on the disk, the hosts' ones;
+    // the loaders (loader.h): sys.path on the disk and the hosts' ones, the standard library;
     // the loaders needing a capability the VM does not have are skipped
     auto usable = [&](Loader const& loader) { return (loader.required() & ~capabilities.bits) == 0; };
 
+    // CPython's order: the directories of sys.path before the standard library (sys.path[0] is
+    // the directory of the script, a `random.py` there shadows the library one), the library
+    // where its directory is in sys.path (prepare_sys puts it after LYTHONPATH), after all of
+    // them when it is not there (the frozen library, a sys.path replaced by the program)
+    std::string const&       library = library_dir();
+    auto                     split   = library.empty() ? search.end() : std::find(search.begin(), search.end(), library);
+    std::vector<std::string> before(search.begin(), split);
+    std::vector<std::string> after(split == search.end() ? split : split + 1, search.end());
+
     ModuleSource source;
     bool         found = false;
-    for (auto const& loader: loaders) {
-        if (usable(*loader) && loader->find(name, search, source)) {
-            found = true;
-            break;
+    auto         find  = [&](bool library_loaders, std::vector<std::string> const& dirs) {
+        for (auto const& loader: loaders) {
+            if (is_library_loader(*loader) == library_loaders && usable(*loader) &&
+                loader->find(name, dirs, source)) {
+                return true;
+            }
         }
-    }
+        return false;
+    };
+    found = find(false, before) || find(true, {}) || (!after.empty() && find(false, after));
 
     if (!found && bad_path) {
         raise(b.ImportError, "sys.path must be a list of directory names");
@@ -3451,12 +3464,24 @@ TValue VM::import(std::string const& requested, Dict* globals) {
     raise_import(b.ModuleNotFoundError, "No module named '" + name + "'", name);
 }
 
+bool VM::is_library_loader(Loader const& loader) {
+    return dynamic_cast<FrozenLoader const*>(&loader) != nullptr ||
+           dynamic_cast<LibraryLoader const*>(&loader) != nullptr;
+}
+
+std::string const& VM::library_dir() const {
+    static std::string const none;
+    for (auto const& loader: loaders) {
+        if (auto const* library = dynamic_cast<LibraryLoader const*>(loader.get())) {
+            return library->dir;
+        }
+    }
+    return none;
+}
+
 void VM::set_library(std::string const& dir) {
     loaders.erase(std::remove_if(loaders.begin(), loaders.end(),
-                                 [](std::shared_ptr<Loader> const& loader) {
-                                     return dynamic_cast<FrozenLoader*>(loader.get()) != nullptr ||
-                                            dynamic_cast<LibraryLoader*>(loader.get()) != nullptr;
-                                 }),
+                                 [](std::shared_ptr<Loader> const& loader) { return is_library_loader(*loader); }),
                   loaders.end());
     if (!dir.empty()) {
         loaders.insert(loaders.begin(), std::make_shared<LibraryLoader>(dir));

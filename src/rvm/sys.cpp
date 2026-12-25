@@ -1126,6 +1126,12 @@ void VM::prepare_sys() {
                 start = end + 1;
             }
         }
+        // the standard library, where CPython's sits: after the script and LYTHONPATH (the
+        // importer searches the directories before it first); a thread has it in `path`
+        std::string const& library = library_dir();
+        if (!library.empty() && std::find(path.begin(), path.end(), library) == path.end()) {
+            items.push_back(str(library));
+        }
         if (std::find(path.begin(), path.end(), ".") == path.end()) {
             items.push_back(str("."));
         }

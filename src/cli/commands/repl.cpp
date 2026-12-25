@@ -277,6 +277,11 @@ int ReplCmd::main(argparse::ArgumentParser const& args) {
     outlog().disable_all();
 
     Repl repl;
+    if (args.get<bool>("--no-stdlib")) {
+        repl.vm.set_library("");
+    } else if (!args.get<std::string>("--stdlib").empty()) {
+        repl.vm.set_library(args.get<std::string>("--stdlib"));
+    }
     repl.interactive = isatty(STDIN_FILENO) != 0;
     return repl.main();
 }

@@ -331,13 +331,18 @@ struct VM {
     // raise a PermissionError when the capability is missing: "`what` is not allowed ..."
     void require(Capability cap, std::string const& what);
 
-    // Module loaders (loader.h) asked in order by the importer: the standard library (frozen in
-    // the binary, then its directory on the disk: library.h), then sys.path on the disk (with
-    // FileRead). Hosts add theirs (a MemoryFileSystem: wasm, tests)
+    // Module loaders (loader.h) asked in order by the importer, in CPython's order: sys.path on
+    // the disk (with FileRead) and the hosts' loaders (a MemoryFileSystem: wasm, tests) for the
+    // directories of sys.path before the standard library, then the library (frozen in the
+    // binary, then its directory on the disk: library.h; no capability needed), then the
+    // directories after it (the library directory is in sys.path: prepare_sys)
     std::vector<std::shared_ptr<Loader>> loaders;
     // the standard library of the VM is the directory `dir` (instead of the frozen modules and
     // the default directory); empty: no library, the VM core only (`lython rvm --no-stdlib`)
     void set_library(std::string const& dir);
+    // the directory of the standard library on the disk (its LibraryLoader), empty when none
+    std::string const& library_dir() const;
+    static bool        is_library_loader(Loader const& loader);
     // the initial sys.path (the importer then uses sys.path), run_source adds the directory
     // of the script; "." is added after them
     std::vector<std::string> path;

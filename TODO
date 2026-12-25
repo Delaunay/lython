@@ -403,10 +403,7 @@ Register VM (src/rvm)
         only, printed on stderr without the library; the library modules warn like python's (ByteString, TypedDict keywords, enum, re
         deprecations). The SyntaxWarnings of the compiler (invalid escape sequences, `is` with a
         literal, ...) are not emitted, no -W option / PYTHONWARNINGS (sys.warnoptions is empty)
-      The standard library is found before sys.path (FrozenLoader / LibraryLoader are the first
-      of VM::loaders, rvm/loader.h, and work without FileRead): a `random.py` next to the script
-      does not shadow it (python searches the script directory first); the library directory is
-      not listed in sys.path. Missing stdlib modules:
+      Missing stdlib modules:
       datetime, math extras (fractions, decimal, statistics), threading, ast, dis,
       tokenize,
       urllib, tarfile / zipfile / zlib, ...
