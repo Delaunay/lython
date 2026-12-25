@@ -26,6 +26,20 @@ ImportLib* ImportLib::instance() {
     return &self;
 }
 
+ImportLib::~ImportLib() {
+    // the analysers first: they refer to the nodes of every module
+    for (auto& item: imported) {
+        delete item.second.sema;
+        item.second.sema = nullptr;
+    }
+    for (auto& item: imported) {
+        if (item.second.owns_mod) {
+            delete item.second.mod;
+        }
+        item.second.mod = nullptr;
+    }
+}
+
 String internal_getenv(String const& name) {
     const char* envname = name.c_str();
 
@@ -206,6 +220,7 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
 
             importedlib.mod = mod;
             importedlib.sema = sema;
+            importedlib.owns_mod = true;
 
             return &importedlib;
             // std::tie(elem, ok) = imported.insert({modulepath, ImportedLib{mod, sema}});
@@ -263,6 +278,7 @@ bool ImportLib::add_module(String const& name, Module* module)
         return true;
     }
 
+    delete sema;
     return false;
 }
 

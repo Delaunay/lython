@@ -26,7 +26,16 @@ public:
     struct ImportedLib {
         Module* mod = nullptr;
         struct SemanticAnalyser* sema = nullptr;
+        // the module was parsed by importfile (add_module's module belongs to its caller)
+        bool owns_mod = false;
     };
+
+    ImportLib() = default;
+    ImportLib(ImportLib const&) = delete;
+    ImportLib& operator=(ImportLib const&) = delete;
+
+    // frees the analysers and the modules it parsed
+    ~ImportLib();
 
     ImportedLib* importfile(StringRef const& modulepath);
 
