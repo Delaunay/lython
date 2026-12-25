@@ -411,7 +411,6 @@ Value TreeEvaluator::ifexp(IfExp_t* n, int depth) {
 
 Value TreeEvaluator::call_native(Call_t* call, FunctionDef_t* function, int depth) {
     Array<Value> args;
-    StackTrace&  trace = traces[traces.size() - 1];
 
     Value self;
     if (auto attr = cast<Attribute>(call->func)) {
@@ -423,8 +422,9 @@ Value TreeEvaluator::call_native(Call_t* call, FunctionDef_t* function, int dept
     }
 
     // Array<Constant*>      value_args;
-    
-    trace.args.reserve(call->args.size());
+
+    // not kept as a reference: evaluating the arguments pushes traces (the array grows)
+    traces[traces.size() - 1].args.reserve(call->args.size());
 
     bool compile_time = true;
 
