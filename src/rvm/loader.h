@@ -2,7 +2,10 @@
 
 // Module loaders: where `import name` finds the source of a module (VM::import).
 //
-// The VM asks its loaders in order (VM::loaders), the first one finding the module wins:
+// The VM asks its loaders in order (VM::loaders), the first one finding the module wins; the
+// library loaders (Frozen, Library) are asked where the library directory is in sys.path, like
+// CPython's standard library (after the script directory), the others for the directories of
+// sys.path before it, then after it (VM::import):
 //
 //   FrozenLoader   the standard library compiled into the binary (frozen.h, LY_EMBED_STDLIB)
 //   LibraryLoader  the standard library on the disk (lib/ of the source tree, share/lython/lib

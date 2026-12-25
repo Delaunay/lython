@@ -32,11 +32,15 @@ Where the VM finds it
    * ``<source tree>/lib``: a build tree runs without installing
 
 The library is part of the installation: its modules are imported by the VMs without the
-``FileRead`` capability too (``LibraryLoader``, ``rvm/loader.h``), and it is searched before
-``sys.path``. ``LYTHONPATH`` adds directories to ``sys.path`` (like ``PYTHONPATH``).
+``FileRead`` capability too (``LibraryLoader``, ``rvm/loader.h``). It is searched where
+CPython searches its standard library: its directory is in ``sys.path`` after the directory of
+the script and ``LYTHONPATH`` (like ``PYTHONPATH``), so a ``random.py`` next to the script
+shadows the library one; the frozen library (or a ``sys.path`` without the library directory)
+comes after ``sys.path``.
 
 Hosts choose with ``VM::set_library(dir)`` (an empty ``dir``: no library);
-``lython rvm --stdlib <dir>`` and ``lython rvm --no-stdlib`` do the same.
+``lython rvm --stdlib <dir>`` and ``lython rvm --no-stdlib`` (and the same options of
+``lython repl``) do the same.
 
 What the core does without the library
 --------------------------------------
