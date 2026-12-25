@@ -15,7 +15,7 @@ namespace lython {
 // the builtin objects whose class is not a builtin name: their values are typed by the name of
 // the class of the stub (`range`, `generator[T]`)
 static const char* const object_type_names[] = {
-    "range", "generator", "coroutine", "dict_keys", "dict_items", "dict_values",
+    "range", "generator", "coroutine", "dict_keys", "dict_items", "dict_values", "ellipsis",
 };
 
 static bool is_object_type(StringView name) {
@@ -293,13 +293,21 @@ Overloads const* BuiltinStub::find_method(String const& cls, String const& name)
         if (found != stub->methods.end()) {
             return &found->second;
         }
-        // the stub classes have one base at most (bool(int), frozenset(set))
+        // `__hash__: None`: the class removes the method of its base
+        if (stub->attributes.find(name) != stub->attributes.end()) {
+            return nullptr;
+        }
+        // the stub classes have one base at most (bool(int), frozenset(set)), every class
+        // derives from object
         StubClass const* base = nullptr;
         for (String const& base_name: stub->bases) {
             base = find_class(base_name);
             if (base != nullptr) {
                 break;
             }
+        }
+        if (base == nullptr && stub->name != "object" && !stub->protocol) {
+            base = find_class("object");
         }
         stub = base;
     }

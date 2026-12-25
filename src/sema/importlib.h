@@ -57,6 +57,10 @@ public:
 
     bool is_runtime_module(StringRef const& name) const;
 
+    // a directory of the import paths without __init__.py: a namespace package (PEP 420), its
+    // content (the modules of every directory of the same name) is not read
+    bool is_namespace_package(StringRef const& name) const;
+
     // false: the imports are not read from the disk (the modules are bound with unknown
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;

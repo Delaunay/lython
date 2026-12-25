@@ -432,14 +432,26 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the module binds names sema cannot see (exec, globals()[...] = v, builtins.x = v,
     // `from m import *` of a module sema cannot read): an unknown name is not a NameError
     bool             dynamic_names = false;
+    // the module changes the importer (sys.modules, sys.meta_path, sys.path_hooks, sys.path):
+    // a module sema does not find can exist, ModuleNotFoundError is not reported
+    bool             dynamic_imports = false;
+    // the default values of the methods, evaluated by the class body (their types)
+    Dict<ExprNode*, TypeExpr*> class_defaults;
+    // the class of the methods (the private parameter names are mangled)
+    Dict<FunctionDef*, String> method_classes;
     // the type parameters the call being matched binds (unify widens them)
     Array<StringRef> widenable_params;
     // the dicts given to exec / eval as namespaces: their values are unknown
     Array<StringRef> namespace_dicts;
+    // the functions the lowering makes for the lazy value of a type alias
+    // (__builtin_typealias("X", LY_0)): python evaluates them only on X.__value__
+    Array<StringRef> lazy_functions;
     // a NameError for the name `n` (not reported when the names are dynamic)
     bool             unknown_name_is_error(ExprNode* n);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;
+    // an exception class of builtins.pyi (BaseException and its subclasses)
+    bool             builtin_exception(ClassDef* cls, int depth = 0);
     Array<StringRef> global_names;  // the names of the `global` declarations of the module
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);

@@ -439,6 +439,19 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
         return kind.empty() || kind == "Iterator" || kind == "Iterable";
     }
 
+    // range(Idx()): an object with __index__ is an integer for the builtins (__float__ a float)
+    if (expected->kind == NodeKind::Name) {
+        String id = type_id(expected);
+        if (id == "int" || id == "f64" || id == "float") {
+            if (ClassDef* cls = find_class(actual)) {
+                if (cls->get_attribute(StringRef("__index__")) != -1 ||
+                    (id != "int" && cls->get_attribute(StringRef("__float__")) != -1)) {
+                    return true;
+                }
+            }
+        }
+    }
+
     switch (expected->kind) {
     case NodeKind::ArrayType:
         if (actual->kind == NodeKind::ArrayType) {
@@ -698,7 +711,13 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
                                  npos + offset, npos + offset == 1 ? "was" : "were"));
         }
     }
-    if (!missing_pos.empty()) {
+    // f.__defaults__ = (...), f.__kwdefaults__ = {...}, f.__code__ = ...: the program changes
+    // the defaults of its functions, a missing argument might have one at runtime
+    bool redefaults = !sig.builtin && (contains(stored_attributes, StringRef("__defaults__")) ||
+                                       contains(stored_attributes, StringRef("__code__")));
+    bool rekwdefaults = !sig.builtin && (contains(stored_attributes, StringRef("__kwdefaults__")) ||
+                                         contains(stored_attributes, StringRef("__code__")));
+    if (!missing_pos.empty() && !redefaults) {
         if (sig.builtin) {
             arity(n, fmtstr("TypeError: {} expected at least {}, got {}",
                                  sig.name, plural(min_pos, "argument"), npos));
@@ -720,7 +739,7 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
                               sig.name, str(args.keywords[k].name)));
         }
     }
-    if (!missing_kw.empty()) {
+    if (!missing_kw.empty() && !rekwdefaults) {
         arity(n, fmtstr("TypeError: {}() missing {}: {}",
                              sig.name, plural(int(missing_kw.size()), "required keyword-only argument"),
                              quoted_list(missing_kw)));
@@ -821,9 +840,25 @@ Signature SemanticAnalyser::user_signature(FunctionDef* def, String const& name,
 
     Arrow* arrow = def->type;
     int    k     = 0;
+
+    // python mangles the private names of a class body: the parameter `__a` of a method of
+    // the class A is `_A__a` for the keywords of a call
+    String owner;
+    auto   found = method_classes.find(def);
+    if (found != method_classes.end()) {
+        owner = found->second;
+        while (!owner.empty() && owner[0] == '_') {
+            owner = owner.substr(1);
+        }
+    }
     def->args.visit([&](ArgumentIter<false> const& iter) {
         StubParam param;
         param.name     = iter.arg.arg;
+        String arg     = str(iter.arg.arg);
+        if (!owner.empty() && arg.size() > 2 && arg.rfind("__", 0) == 0 &&
+            !(arg.size() >= 4 && arg.substr(arg.size() - 2) == "__")) {
+            param.name = StringRef("_" + owner + arg);
+        }
         param.kind     = iter.kind;
         param.optional = iter.value != nullptr;
         // the arrow has the types of the arguments that are not variadic, in order
@@ -939,6 +974,21 @@ TypeExpr* SemanticAnalyser::builtin_method_call(
     }
     StubClass const* cls      = stub.find_class(kind);
     TypeParams       receiver = receiver_params(recv, cls);
+
+    // (1).__lt__("a"), {}.__or__(1): an operator method called directly returns NotImplemented
+    // for an operand of another type (no TypeError), the operand is not checked
+    static const char* const operators[] = {
+        "__add__", "__sub__", "__mul__", "__matmul__", "__truediv__", "__floordiv__", "__mod__",
+        "__divmod__", "__pow__", "__lshift__", "__rshift__", "__and__", "__xor__", "__or__",
+        "__radd__", "__rsub__", "__rmul__", "__rmatmul__", "__rtruediv__", "__rfloordiv__",
+        "__rmod__", "__rdivmod__", "__rpow__", "__rlshift__", "__rrshift__", "__rand__",
+        "__rxor__", "__ror__", "__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__"};
+    for (const char* op: operators) {
+        if (name == op && args.positional.size() == 1 && args.keywords.empty() && !args.star && !args.kwstar) {
+            TypeExpr* returns = substitute((*methods)[0].returns, receiver, n);
+            return returns != nullptr && type_id(returns) == "bool" ? returns : nullptr;
+        }
+    }
 
     // xs = [1]; xs.append("a"): a python list holds anything, the element type sema inferred
     // for a variable without annotation does not restrict what is added to it

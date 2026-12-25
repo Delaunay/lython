@@ -24,9 +24,10 @@ namespace lython {
 
 
 
-// a module provided by the runtime (no source for sema): `os.path` is provided when `os` is
+// a module provided by the runtime (no source for sema): `os.path` is provided when `os` is;
+// a namespace package (a directory without __init__.py)
 static bool runtime_module(ImportLib* importsys, String const& name) {
-    if (importsys->is_runtime_module(StringRef(name))) {
+    if (importsys->is_runtime_module(StringRef(name)) || importsys->is_namespace_package(StringRef(name))) {
         return true;
     }
     std::size_t dot = name.find('.');
@@ -41,7 +42,7 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         auto*  imported = importsys->importfile(name.name);
         Module* mod     = imported != nullptr ? imported->mod : nullptr;
 
-        if (mod == nullptr && !runtime_module(importsys, full) && type_checking_only == 0) {
+        if (mod == nullptr && !runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, ModuleNotFoundError, name.name);
         }
 
@@ -177,7 +178,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     ImportLib::ImportedLib* imported = importsys->importfile(n->module.value());
 
     if (imported == nullptr || imported->mod == nullptr) {
-        if (!runtime_module(importsys, str(n->module.value())) && type_checking_only == 0) {
+        if (!runtime_module(importsys, str(n->module.value())) && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
         }
         bind_unknown();

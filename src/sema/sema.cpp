@@ -251,6 +251,10 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
     if (Name* name = cast<Name>(annotation)) {
         // float is f64: the type is named after the native type
         if (BindingEntry* entry = bindings.find(name->id)) {
+            // the generics are erased: a type parameter is any type
+            if (entry->type_param) {
+                return nullptr;
+            }
             BuiltinType* builtin = cast<BuiltinType>(entry->value);
             if (builtin != nullptr && builtin->name != name->id) {
                 return make_ref(annotation, str(builtin->name), Type_t());
@@ -2066,7 +2070,7 @@ TypeExpr* SemanticAnalyser::constant(Constant* n, int depth) {
         return make_ref(n, "bytes", Type_t());
     }
     if (n->value.is_type<BigInt>()) {
-        return make_ref(n, "bigint", Type_t());
+        return make_ref(n, "int", Type_t());
     }
 
     return nullptr;
@@ -2174,6 +2178,10 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 if (Name* owner = cast<Name>(attr->value)) {
                     if (str(owner->id) == "builtins" || str(owner->id) == "__builtins__") {
                         dynamic_names = true;
+                        // builtins.__import__ = hook: an import statement binds anything
+                        if (str(attr->attr) == "__import__") {
+                            dynamic_imports = true;
+                        }
                     }
                 }
                 // a hook added to a class later (`C.__getattr__ = f`) opens every class
@@ -2186,8 +2194,15 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
 
         if (Attribute* attr = cast<Attribute>(node)) {
             // the attribute dict of an object can be changed through any alias
-            if (str(attr->attr) == "__dict__") {
+            String name = str(attr->attr);
+            if (name == "__dict__") {
                 dynamic_attributes = true;
+            }
+            if (Name* owner = cast<Name>(attr->value)) {
+                if (str(owner->id) == "sys" &&
+                    (name == "modules" || name == "meta_path" || name == "path_hooks" || name == "path")) {
+                    dynamic_imports = true;
+                }
             }
         } else if (Call* call = cast<Call>(node)) {
             // setattr(obj, "x", v), delattr(obj, "x"), object.__setattr__(obj, "x", v)
@@ -2197,7 +2212,37 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (Attribute* attr = cast<Attribute>(call->func)) {
                 func = str(attr->attr);
             }
-            if (func == "setattr" || func == "delattr" || func == "__setattr__" || func == "__delattr__") {
+            // the lowering writes obj.x as __builtin_getattr(obj, "x") (and setattr / delattr)
+            if (func == "__builtin_getattr" && call->args.size() == 2) {
+                String name = literal_string(call->args[1]);
+                if (name == "__dict__") {
+                    dynamic_attributes = true;
+                }
+                if (Name* owner = cast<Name>(call->args[0])) {
+                    if (str(owner->id) == "sys" && (name == "modules" || name == "meta_path" ||
+                                                    name == "path_hooks" || name == "path")) {
+                        dynamic_imports = true;
+                    }
+                }
+            }
+            if (func == "__builtin_setattr" || func == "__builtin_delattr") {
+                if (call->args.size() >= 2) {
+                    String name = literal_string(call->args[1]);
+                    if (Name* owner = cast<Name>(call->args[0])) {
+                        if (str(owner->id) == "builtins" || str(owner->id) == "__builtins__") {
+                            dynamic_names = true;
+                            if (name == "__import__") {
+                                dynamic_imports = true;
+                            }
+                        }
+                    }
+                    if (name == "__getattr__" || name == "__getattribute__" || name == "__class__") {
+                        dynamic_attributes = true;
+                    }
+                }
+            }
+            if (func == "setattr" || func == "delattr" || func == "__setattr__" || func == "__delattr__" ||
+                func == "__builtin_setattr" || func == "__builtin_delattr") {
                 bool named = false;
                 for (ExprNode* arg: call->args) {
                     String lit = literal_string(arg);
@@ -2216,6 +2261,13 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 dynamic_attributes = true;
             } else if (func == "vars" || func == "globals" || func == "exec") {
                 dynamic_names = true;
+            }
+            if (func == "__builtin_typealias") {
+                for (std::size_t i = 1; i < call->args.size(); i++) {
+                    if (Name* name = cast<Name>(call->args[i])) {
+                        lazy_functions.push_back(name->id);
+                    }
+                }
             }
             // exec(code, ns), eval(code, ns, locals): the namespaces get any value
             if (func == "exec" || func == "eval") {
@@ -2251,11 +2303,32 @@ bool SemanticAnalyser::unknown_name_is_error(ExprNode*) {
                 }
             }
         }
+        if (block.kind == CodeBlock::Function) {
+            FunctionDef* fun = cast<FunctionDef>(block.node);
+            if (fun != nullptr && contains(lazy_functions, fun->name)) {
+                return false;
+            }
+        }
         if (block.kind != CodeBlock::Comprehension && block.kind != CodeBlock::GeneratorExp) {
             break;
         }
     }
     return true;
+}
+
+bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
+    if (cls == nullptr || depth > 32 || builtin_stub().regular_class(cls) == nullptr) {
+        return false;
+    }
+    if (str(cls->name) == "BaseException") {
+        return true;
+    }
+    for (ExprNode* base: cls->bases) {
+        if (builtin_exception(find_class(base), depth + 1)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
@@ -2346,7 +2419,9 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
             FunctionDef* fun = cast<FunctionDef>(class_t->attributes[getattr_id].stmt);
             return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
         }
-        if (!open_class(class_t) && !attribute_may_exist(n->attr)) {
+        // `except BaseException as e: e.code`: the exception caught is often an instance of a
+        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
+        if (!open_class(class_t) && !attribute_may_exist(n->attr) && !builtin_exception(class_t)) {
             SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
@@ -2399,6 +2474,12 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
         return nullptr;
     }
 
+    // obj.__class__ = C, obj.__dict__ = d: python checks the layout at runtime
+    String attr_name = str(n->attr);
+    if (attr_name == "__class__" || attr_name == "__dict__") {
+        return nullptr;
+    }
+
     // a class of builtins.pyi (object, Exception, ...): shared by every analysis of the process
     // (and the threads of the VM), it is never changed (the types of this module would dangle
     // once it is freed)
@@ -2445,7 +2526,11 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
 TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     // Generic type: list[i32], Dict[str, i32], ...
     if (generic_kind(bindings, n->value) != GenericKind::None) {
+        // list[1, "a"], list[[int, str]]: a generic alias accepts any parameters at runtime
+        bool old_unevaluated   = unevaluated_annotation;
+        unevaluated_annotation = true;
         resolve_type(n, depth);
+        unevaluated_annotation = old_unevaluated;
         return Type_t();
     }
 
@@ -2546,6 +2631,11 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         FunctionDef* setter     = nullptr;
         std::tie(cls, setter)   = find_method(value_t, "__setitem__", depth);
         if (cls != nullptr && setter == nullptr) {
+            // class Registry(dict): the __setitem__ of the builtin base
+            if (builtin_base(cls) != nullptr || open_class(cls) ||
+                attribute_may_exist(StringRef("__setitem__"))) {
+                return nullptr;
+            }
             return immutable(str(cls->name));
         }
         if (setter != nullptr && setter->type != nullptr && setter->type->args.size() == 3) {
@@ -2963,7 +3053,8 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         }
 
         if (iter.value) {
-            val_t = exec(iter.value, depth);
+            auto evaluated = class_defaults.find(iter.value);
+            val_t          = evaluated != class_defaults.end() ? evaluated->second : exec(iter.value, depth);
         }
 
         if (ann_v && val_t) {
@@ -3054,6 +3145,10 @@ Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, in
             first_cls = true;
         }
         add_arguments(n->args, type, cls, depth, first_cls);
+        // the private parameters of a method are mangled (def f(self, __a): _A__a=1)
+        if (ClassDef* owner = cast<ClassDef>(class_t)) {
+            method_classes[n] = str(owner->name);
+        }
         // --
     }
 
@@ -3416,7 +3511,8 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         // TODO: they are bound as types without being a TypeVar (no generic arrow types), their
         //       bounds are not checked
         for (TypeParam const& param: n->type_params) {
-            bindings.add(param.name, nullptr, Type_t());
+            int param_id = bindings.add(param.name, nullptr, Type_t());
+            bindings.bindings[param_id].type_param = true;
         }
 
         // a method sees its class as `__class__` (zero argument super() uses it)
@@ -3526,6 +3622,14 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
 
             methods.push_back(stmt);
 
+            // the default values are evaluated by the class body (`def f(self, a=X)` with X a
+            // name of the body), the method is analysed after it
+            fun->args.visit([&](ArgumentIter<false> const& iter) {
+                if (iter.value != nullptr) {
+                    class_defaults[iter.value] = exec(iter.value, depth);
+                }
+            });
+
             // the next statements of the class body can use it (`x = staticmethod(f)`)
             bindings.add(fun->store_as != StringRef() ? fun->store_as : fun->name, fun, nullptr);
             continue;
@@ -3554,16 +3658,35 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             continue;
         }
 
-        // the other statements run in the class body (docstrings, loops, conditions, ...)
-        default: exec(stmt, depth); continue;
+        // the other statements run in the class body (docstrings, loops, conditions, imports,
+        // type aliases, ...): the names they bind are attributes of the class (unknown types)
+        default: {
+            exec(stmt, depth);
+            Array<StringRef> names;
+            Array<StringRef> globals;
+            collect_bound_names(Array<StmtNode*>{stmt}, names, true, globals);
+            for (StringRef bound: names) {
+                if (!contains(globals, bound) && n->get_attribute(bound) == -1) {
+                    n->insert_attribute(bound, stmt, nullptr);
+                }
+            }
+            continue;
+        }
         }
 
         auto* name = cast<Name>(target);
 
-        // Not a variable (a, b = ...; x.y = ...): it still runs
+        // Not a variable (a, b = ...; x.y = ...): it still runs, the names are attributes
         if (name == nullptr) {
             if (value != nullptr) {
                 bind_target(target, value, exec(value, depth), depth);
+            }
+            Array<StringRef> names;
+            collect_target_names(target, names);
+            for (StringRef bound: names) {
+                if (n->get_attribute(bound) == -1) {
+                    n->insert_attribute(bound, stmt, nullptr);
+                }
             }
             continue;
         }
@@ -3684,7 +3807,8 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     //       as types without being a TypeVar
     check_unique_type_params(n->type_params, n);
     for (TypeParam const& param: n->type_params) {
-        bindings.add(param.name, nullptr, Type_t());
+        int param_id = bindings.add(param.name, nullptr, Type_t());
+        bindings.bindings[param_id].type_param = true;
     }
 
     // the attributes and methods of the bases are visible from the class,
@@ -3832,6 +3956,11 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
             continue;
         }
         exec(target, depth);
+        // del type: the name is unbound, the next lookup can find a builtin (or a NameError):
+        // the name is unknown afterwards
+        if (Name* name = cast<Name>(target)) {
+            bindings.add(name->id, nullptr, nullptr);
+        }
     }
     return nullptr;
 }
@@ -3889,6 +4018,27 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
             result = operator_method(type, binary_magic(n->op, true), expected_type, found, accepted);
         }
         if (!accepted) {
+            // class I(int): the operators of the builtin base; a class sema cannot see through
+            ClassDef* lhs_cls  = find_class(expected_type);
+            ClassDef* rhs_cls  = find_class(type);
+            TypeExpr* lhs_base = lhs_cls != nullptr ? builtin_base(lhs_cls) : nullptr;
+            TypeExpr* rhs_base = rhs_cls != nullptr ? builtin_base(rhs_cls) : nullptr;
+            if (lhs_base != nullptr || rhs_base != nullptr) {
+                TypeExpr* l = lhs_base != nullptr ? lhs_base : expected_type;
+                TypeExpr* r = rhs_base != nullptr ? rhs_base : type;
+                if (find_class(l) == nullptr && find_class(r) == nullptr) {
+                    if (TypeExpr* base_result = builtin_binop_type(n, n->op, l, r)) {
+                        return base_result;
+                    }
+                    TypeExpr* stub_result = nullptr;
+                    if (stub_binop(n, binary_magic(n->op, false), binary_magic(n->op, true), l, r, stub_result, depth)) {
+                        return stub_result;
+                    }
+                }
+            }
+            if ((lhs_cls != nullptr && open_class(lhs_cls)) || (rhs_cls != nullptr && open_class(rhs_cls))) {
+                return nullptr;
+            }
             SEMA_ERROR(n, UnsupportedOperand, str(n->op), expected_type, type);
             return nullptr;
         }
@@ -3908,6 +4058,14 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
     TypeExpr* result = builtin_binop_type(n, n->op, expected_type, type);
     if (result == nullptr) {
         TypeExpr* stub_result = nullptr;
+        // d |= pairs: the in-place method (dict.__ior__ takes any mapping or iterable of pairs)
+        String inplace = binary_magic(n->op, false);
+        if (!inplace.empty()) {
+            inplace = "__i" + inplace.substr(2);
+        }
+        if (!inplace.empty() && stub_binop(n, inplace, String(), expected_type, type, stub_result, depth)) {
+            return stub_result;
+        }
         if (stub_binop(n, binary_magic(n->op, false), binary_magic(n->op, true), expected_type, type, stub_result, depth)) {
             return stub_result;
         }
@@ -3915,6 +4073,17 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
         return nullptr;
     }
 
+    // x += v is x = x + v: an unannotated variable takes the type of the result (python ints
+    // grow: an i32 total adding i64 values), an annotated one keeps its type
+    if (Name* name = cast<Name>(n->target)) {
+        BindingEntry const* previous = scope_binding(name->id);
+        if (previous != nullptr && !previous->annotated) {
+            if (!compatible(expected_type, result)) {
+                bindings.add(name->id, nullptr, nullptr);
+            }
+            return result;
+        }
+    }
     typecheck(n->target, expected_type, nullptr, result, LOC);
     return result;
 }
@@ -4859,13 +5028,19 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         bool              dynamic;
         bool              names;
         Array<StringRef>  namespaces;
+        bool              imports;
+        Array<StringRef>  lazy;
         ~RestoreAttributes() {
+            self.lazy_functions     = lazy;
+            self.dynamic_imports    = imports;
             self.stored_attributes  = stored;
             self.dynamic_attributes = dynamic;
             self.dynamic_names      = names;
             self.namespace_dicts    = namespaces;
         }
-    } restore_attributes{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts};
+    } restore_attributes{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts, dynamic_imports, lazy_functions};
+    dynamic_imports = false;
+    lazy_functions.clear();
     stored_attributes.clear();
     namespace_dicts.clear();
     dynamic_attributes = false;

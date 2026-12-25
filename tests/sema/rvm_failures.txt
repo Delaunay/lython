@@ -1,43 +1,36 @@
-annotations
-builtin_dunders
-builtin_subclass
-bytes_ellipsis
-class_dict
-class_hash
-collections_module
-coroutines
-dir
-duplicate_keywords
-except_as_unbind
-exception_groups
-exceptions
-except_star
-exec_eval
-function_attributes
-function_qualname
-gc_builtins
-generic_alias
-import_builtin
-import_error_attrs
-import_errors
-import_hook
-int_true_division
-match_checks
-name_mangling
-namespace_packages
-native_keyword_params
-native_keywords
-number_methods
-numbers_ext
-number_subclass
-object_dunders
-print_file
-range_big
-site_exit
-soft_keywords
-str_decode
-str_subclass
-type_alias
-type_params
-unbound
-union_type
+# The tests/rvm programs on which sema reports errors (SEMA_rvm_programs, tests/sema_test.cpp).
+# Every program listed here gets those errors on purpose: sema reports what python raises at
+# runtime (the programs catch it), or an annotation the program violates.
+
+# the program raises the error on purpose (in a try, a lambda given to a checker, ...)
+builtin_dunders       # lst.__iadd__(1)
+class_hash            # c.__hash__(1)
+coroutines            # iter / next of a coroutine
+dir                   # dir(1, 2)
+duplicate_keywords    # f(x=1, **{"x": 2})
+except_as_unbind      # e is unbound after the handler
+exception_groups      # BaseExceptionGroup() arguments
+exceptions            # undefined_name, "a" + 1
+except_star           # except* undefined_name (never evaluated, the body does not raise)
+exec_eval             # exec("x", [])
+function_qualname     # square(1, 2), top(x=1)
+gc_builtins           # 1 + "s", import nomodule
+import_error_attrs    # ImportError(foo=1)
+import_errors         # import missing
+match_checks          # too many positional sub-patterns
+name_mangling         # keyword argument names are not mangled, import __nomodule
+namespace_packages    # import nspkg.missing
+native_keyword_params # pow(2, mod=5), ...
+native_keywords       # print(1, x=2), ...
+number_methods        # (1).to_bytes(1.5, "big"), ...
+numbers_ext           # complex // int
+print_file            # print("x", sep=3)
+site_exit             # exit(1, 2)
+str_decode            # str(b"x", 1), ...
+type_params           # class Fail[T](Undefined)
+unbound               # UnboundLocalError
+
+# the program violates its annotations (python does not check them, lython does)
+annotations           # def f(...) -> None: return n
+soft_keywords         # match: int = 6, then match = [1, 2, 3]
+union_type            # b: list[int] | dict[str, int] = ()

@@ -181,6 +181,24 @@ String ImportLib::lookup_module(StringRef const& module_path, Array<String> cons
     return "";
 }
 
+bool ImportLib::is_namespace_package(StringRef const& modulepath) const {
+    namespace fs = std::filesystem;
+    String relative = join("/", split('.', str(modulepath)));
+
+    Array<String> paths = syspaths;
+    paths.push_back(String(fs::current_path().string().c_str()));
+    for (String const& path: paths) {
+        if (path.empty()) {
+            continue;
+        }
+        std::error_code err;
+        if (fs::is_directory(fs::path((path + "/" + relative).c_str()), err)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     if (!read_files) {
         return nullptr;

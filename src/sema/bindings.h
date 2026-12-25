@@ -27,6 +27,7 @@ struct BindingEntry {
     int       store_id = 0;
     int       load_id  = 0;
     bool      annotated = false;  // `x: T`: the assignments must keep the type T
+    bool      type_param = false; // def f[T] / class C[T]: T is an unknown type in annotations
 };
 
 std::ostream& print(std::ostream& out, BindingEntry const& entry);

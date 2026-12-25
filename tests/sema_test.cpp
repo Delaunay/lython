@@ -778,6 +778,66 @@ TEST_CASE("SEMA_Soundness") {
          "    pass\n"
          "print(max(S('b'), 'a'), max(F(1.0), 2), {3: 'x'}[F(3.0)], {'abc': 1}[S('abc')])\n",
          {}},
+        // operator methods called directly return NotImplemented, builtins have object's methods
+        {"operator_methods",
+         "d = {'a': 1}\n"
+         "s = {1}\n"
+         "print((1).__lt__('a'), d.__or__(1), d.__ror__({'z': 0}), s.__rand__({1}), [1].__format__(''))\n"
+         "d |= [('b', 2)]\n"
+         "s |= {3}\n",
+         {}},
+        // subclasses of the builtins, __index__, unannotated variables grow
+        {"builtin_subclasses",
+         "class Registry(dict):\n"
+         "    pass\n"
+         "r = Registry()\n"
+         "r['b'] = 2\n"
+         "class I(int):\n"
+         "    pass\n"
+         "i = I(1)\n"
+         "i += 1\n"
+         "class Idx:\n"
+         "    def __index__(self):\n"
+         "        return 3\n"
+         "print(range(Idx()), ['a'].index(1))\n"
+         "total = 0\n"
+         "total += 9223372036854775807\n"
+         "total += 10 ** 30\n",
+         {}},
+        // the bindings of a class body are attributes; del unbinds a name; private parameters
+        // are mangled; the attributes of the builtin exceptions are not checked
+        {"class_body_names",
+         "import math as __m\n"
+         "class Box:\n"
+         "    type Content = bytes\n"
+         "    import math as __alias\n"
+         "    for k in range(2):\n"
+         "        pass\n"
+         "    a, b = 1, 2\n"
+         "    def get(self):\n"
+         "        return self.Content, self.k, self.a, self.__alias\n"
+         "    def __f(self, __a, *, __k=0):\n"
+         "        return __a\n"
+         "    def call(self):\n"
+         "        return self.__f(_Box__a=1, _Box__k=2)\n"
+         "type = 3\n"
+         "del type\n"
+         "print(type(None), list[1, 'a'], list[[int, str]])\n"
+         "try:\n"
+         "    exit(2)\n"
+         "except BaseException as e:\n"
+         "    print(e.code)\n"
+         "q = Box()\n"
+         "q.__class__ = Box\n",
+         {}},
+        // namespace packages, importers changed at runtime
+        {"dynamic_imports",
+         "import sys\n"
+         "sys.modules['fake'] = sys\n"
+         "import fake\n"
+         "from fake import answer\n",
+         {}},
+        {"missing_module", "import missing_xyz\n", {"ModuleNotFoundError: No module named 'missing_xyz'"}},
         {"module_annotation_evaluated", "x: undefined_name = 1\n", {"NameError: name 'undefined_name' is not defined"}},
         // __getattribute__ gives any attribute
         {"getattribute_class",
@@ -786,6 +846,21 @@ TEST_CASE("SEMA_Soundness") {
          "        return name\n"
          "print(S().anything)\n",
          {}},
+        // the value of a type alias is evaluated lazily (also once lowered to a function)
+        {"lazy_type_alias", "type Missing = undefined_name\ntype Pair[T] = tuple[T, undefined_name]\n", {}},
+        // the lowering writes attributes as __builtin_getattr / __builtin_setattr calls
+        // the generics are erased: a type parameter is any type
+        {"type_params_erased",
+         "def f[T](x: T) -> T:\n    return x\n"
+         "print(f(1), f('s'))\n"
+         "class Box[T]:\n    def __init__(self, item: T):\n        self.item = item\n"
+         "b = Box(1)\n",
+         {}},
+        // f.__defaults__ = (...): a missing argument might have a default at runtime
+        {"reassigned_defaults", "def f(x):\n    return x\nf.__defaults__ = (5,)\nprint(f())\n", {}},
+        // builtins.__import__ = hook: an import binds whatever the hook returns
+        {"import_hook", "import builtins\nbuiltins.__import__ = lambda *a: 42\nimport anything\n", {}},
+        {"lowered_builtins_store", "import builtins\nbuiltins.injected = 1\nprint(injected)\n", {}},
     };
 
     for (SoundnessCase const& c: cases) {
