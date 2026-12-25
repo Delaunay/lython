@@ -1,5 +1,6 @@
-// The page: an editor, the requests are sent to the worker (worker.js)
-const editor = document.getElementById("code");
+// The page: an editor (editor.js), the requests are sent to the worker (worker.js)
+import { createEditor } from "./editor.js";
+
 const output = document.getElementById("output");
 const status = document.getElementById("status");
 const buttons = document.querySelectorAll("button[data-op]");
@@ -49,7 +50,7 @@ function start() {
             output.classList.toggle("error", !msg.ok);
             status.textContent = `${pending.op}: ${msg.ok ? "ok" : "status " + msg.status} (${ms} ms)`;
             if (pending.op === "format" && msg.ok) {
-                editor.value = msg.output;
+                editor.setValue(msg.output);
             }
             pending = null;
             setBusy(false);
@@ -68,9 +69,9 @@ function send(op) {
         output.textContent = "";
     }
     try {
-        localStorage.setItem("lython.code", editor.value);
+        localStorage.setItem("lython.code", editor.getValue());
     } catch (e) {}
-    worker.postMessage({ id: pending.id, op, code: editor.value });
+    worker.postMessage({ id: pending.id, op, code: editor.getValue() });
 }
 
 for (const b of buttons) {
@@ -85,22 +86,14 @@ stop.addEventListener("click", () => {
     start();
 });
 
-editor.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        if (!pending) {
-            send("run");
-        }
-    }
-    if (event.key === "Tab") {
-        event.preventDefault();
-        editor.setRangeText("    ", editor.selectionStart, editor.selectionEnd, "end");
-    }
-});
-
 let saved = null;
 try {
     saved = localStorage.getItem("lython.code");
 } catch (e) {}
-editor.value = saved || example;
+const editor = createEditor(document.getElementById("code"), saved || example, () => {
+    // Ctrl+Enter: like the button, nothing while the worker loads or runs
+    if (stop.disabled) {
+        send("run");
+    }
+});
 start();

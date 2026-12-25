@@ -10,6 +10,7 @@
   the bundles into <build>/playground). Serve it over http, a module
   worker does not load from file://:
       python3 -m http.server -d build-wasm/playground
+  The editor (Monaco) comes from a CDN, see editor.js: offline the page has a plain textarea.
 -->
 <style>
   :root { --bg: #fafafa; --fg: #222; --panel: #fff; --border: #ccc; --err: #b00020; --muted: #666; }
@@ -20,11 +21,13 @@
          font-family: system-ui, sans-serif; }
   header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   h1 { font-size: 1.1rem; margin: 0 12px 0 0; }
-  main { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; height: calc(100vh - 80px); }
-  @media (max-width: 800px) { main { grid-template-columns: 1fr; height: auto; } textarea, pre { min-height: 40vh; } }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; height: calc(100vh - 80px); }
+  @media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); height: auto; } #editor { height: 40vh; } pre { min-height: 40vh; } }
   textarea, pre { box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: 8px;
                   background: var(--panel); color: var(--fg); border: 1px solid var(--border);
                   font: 14px/1.4 ui-monospace, monospace; tab-size: 4; }
+  #editor { min-height: 0; }
+  #editor .monaco-editor { outline: 1px solid var(--border); }
   pre { overflow: auto; white-space: pre-wrap; }
   pre.error { color: var(--err); }
   #status { color: var(--muted); font-size: 0.9rem; }
@@ -43,7 +46,7 @@
   <span id="status"></span>
 </header>
 <main>
-  <textarea id="code" spellcheck="false" aria-label="code"></textarea>
+  <div id="editor"><textarea id="code" spellcheck="false" aria-label="code"></textarea></div>
   <pre id="output" aria-label="output"></pre>
 </main>
 <script type="module" src="playground.js"></script>
