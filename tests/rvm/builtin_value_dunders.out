@@ -1,0 +1,51 @@
+NotImplemented True True False
+NotImplemented True True True
+True True
+True False
+5 [1] True
+TypeError unsupported format string passed to int.__format__
+TypeError unsupported format string passed to list.__format__
+TypeError __format__() argument must be str, not int
+005 1.50   a 1j
+True True False
+5 1.5 [1] None slice(None, 1, None)
+NotImplemented Ellipsis None method-wrapper
+NotImplemented NotImplemented NotImplemented True
+True NotImplemented NotImplemented NotImplemented True
+True True True False
+True False True
+True True False True 1
+True False NotImplemented True
+True 2
+005 5 True True 0 (3, 1)
+2 4 1.23 20 0 2.67
+2 10 2.6 7 2
+3 -4 4 5 5 5
+1 100000000000000000000 100000000000000000000 -4
+(3, 1) (3.0, 1.5) (4, 2) (-4, 1) NotImplemented (0.0, 2.0)
+(7,) (1.5,) (0.0, 1.0) ('a',) ((1,),)
+(1+2j) 3j
+NotImplemented ba NotImplemented b'ba'
+OverflowError cannot convert float infinity to integer
+ValueError cannot convert float NaN to integer
+('r', None) ('r', 2) ('r', 3) f c t
+dm rdm dm
+F.round F.rdivmod (3.0, 1.0)
+TypeError type A doesn't define __round__ method
+TypeError unsupported operand type(s) for divmod(): 'A' and 'int'
+TypeError unsupported operand type(s) for divmod(): 'int' and 'A'
+2 3 4 1 None
+True 3
+5 5 True
+3
+deleted
+True False True True True
+True True True False
+True NotImplemented True NotImplemented
+TypeError '<=' not supported between instances of 'dict_keys' and 'list'
+TypeError '<=' not supported between instances of 'dict_values' and 'set'
+TypeError '<' not supported between instances of 'dict_keys' and 'int'
+{1: 2, 3: 4} {3: 4, 1: 2} {1: 2} {1: 2, 5: 6} {0: 0, 1: 2}
+TypeError unsupported operand type(s) for |: 'dict' and 'list'
+TypeError '|=' is not supported by mappingproxy; use '|' instead
+TypeError '|=' is not supported by mappingproxy; use '|' instead

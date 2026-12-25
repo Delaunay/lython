@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <numeric>
+#include <optional>
 
 namespace lython {
 namespace rvm {
@@ -2117,8 +2118,19 @@ static TValue fn_reversed(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_round(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "round");
     a.count(1, 2);
-    TValue v      = vm.plain(a[0]);
     TValue digits = a.arg(1, "ndigits");
+    // the __round__ of a user class (or of a user subclass of int / float)
+    {
+        TValue  method;
+        String* name = vm.intern("__round__");
+        if (vm.user_special(a[0], name, method) || vm.special(a[0], name, method)) {
+            return a.size() + (a.kw("ndigits") != nullptr ? 1 : 0) > 1 ? vm.call(method, {digits}) : vm.call(method, {});
+        }
+        if (a[0].is<Instance>()) {
+            vm.raise(vm.b.TypeError, "type " + vm.type_name(a[0]) + " doesn't define __round__ method");
+        }
+    }
+    TValue v = vm.plain(a[0]);
     if (v.is<Long>() && (digits.is_none() || int_arg(vm, digits, "round") >= 0)) {
         return v;
     }
@@ -2152,6 +2164,40 @@ static TValue fn_round(VM& vm, TValue, CallArgs const& args) {
 static TValue fn_divmod(VM& vm, TValue, CallArgs const& args) {
     Fn a(vm, args, "divmod");
     a.count(2, 2);
+    // the __divmod__ / __rdivmod__ of the user classes (the right operand first when its class
+    // is a subclass of the class of the left one)
+    TValue  lhs = a[0], rhs = a[1];
+    bool    user_l = lhs.is<Instance>() || (lhs.is_obj() && lhs.o->subclass != nullptr);
+    bool    user_r = rhs.is<Instance>() || (rhs.is_obj() && rhs.o->subclass != nullptr);
+    if (user_l || user_r) {
+        String* name    = vm.intern("__divmod__");
+        String* rname   = vm.intern("__rdivmod__");
+        Class*  lcls    = vm.class_of(lhs);
+        Class*  rcls    = vm.class_of(rhs);
+        bool    r_first = user_r && lcls != rcls && vm.issubclass(rcls, lcls);
+        TValue  method;
+        auto    try_side = [&](TValue self, String* dunder, TValue other, TValue& out) {
+            if (vm.user_special(self, dunder, method) || vm.special(self, dunder, method)) {
+                out = vm.call(method, {other});
+                return !vm.is_not_implemented(out);
+            }
+            return false;
+        };
+        TValue out;
+        if (r_first && try_side(rhs, rname, lhs, out)) {
+            return out;
+        }
+        if (try_side(lhs, name, rhs, out)) {
+            return out;
+        }
+        if (!r_first && lcls != rcls && try_side(rhs, rname, lhs, out)) {
+            return out;
+        }
+        if (lhs.is<Instance>() || rhs.is<Instance>()) {
+            vm.raise(vm.b.TypeError, "unsupported operand type(s) for divmod(): '" + vm.type_name(lhs) + "' and '" +
+                                         vm.type_name(rhs) + "'");
+        }
+    }
     TValue q = vm.binop(OpCode::IDIV, a[0], a[1]);
     TValue r = vm.binop(OpCode::MOD, a[0], a[1]);
     return obj(vm.new_tuple({q, r}));
@@ -2557,14 +2603,12 @@ static String* attribute_name(VM& vm, TValue name) {
 // a builtin value (int, list, ...): its type defines the comparisons in python
 static bool is_builtin_value(TValue v) { return !v.is<Instance>(); }
 
+// object.__repr__: <module.Class object at 0x...>, for every value (the builtin types define their
+// own __repr__: object.__repr__([1]) is <list object at 0x...>, object.__repr__(int) <type object>)
 METHOD(object_repr) {
     TValue const* rest = nullptr;
     TValue        self = receiver(vm, bound, args, "object", "__repr__", 0, rest);
-    // the builtin types define their own __repr__ (super().__repr__() in class S(str))
-    if (self.is<Instance>() || self.is<Class>()) {
-        return vm.str(vm.default_repr(self));
-    }
-    return vm.str(vm.repr(vm.plain(self)));
+    return vm.str(vm.default_repr(self, true));
 }
 
 // object.__str__: type(self).__repr__(self)
@@ -2577,19 +2621,12 @@ METHOD(object_str) {
     return vm.str(vm.repr(self));
 }
 
+// object.__eq__: identity, else NotImplemented (the builtin types define their own __eq__:
+// object.__eq__([1], [1]) is NotImplemented, list.__eq__([1], [1]) True)
 METHOD(object_eq) {
-    TValue const* rest  = nullptr;
-    TValue        self  = receiver(vm, bound, args, "object", "__eq__", 1, rest);
-    TValue        other = rest[0];
-    if (self.same(other)) {
-        return TValue::boolean(true);
-    }
-    if (is_builtin_value(self)) {
-        self = vm.plain(self);
-        return vm.builtin_comparable(self, vm.plain(other)) ? TValue::boolean(vm.builtin_equal(self, other))
-                                                           : vm.not_implemented;
-    }
-    return vm.not_implemented;
+    TValue const* rest = nullptr;
+    TValue        self = receiver(vm, bound, args, "object", "__eq__", 1, rest);
+    return self.same(rest[0]) ? TValue::boolean(true) : vm.not_implemented;
 }
 
 // object.__ne__: the inverse of type(self).__eq__
@@ -2597,17 +2634,9 @@ METHOD(object_ne) {
     TValue const* rest  = nullptr;
     TValue        self  = receiver(vm, bound, args, "object", "__ne__", 1, rest);
     TValue        other = rest[0];
-    if (is_builtin_value(self)) {
-        if (self.same(other)) {
-            return TValue::boolean(false);
-        }
-        self = vm.plain(self);
-        return vm.builtin_comparable(self, vm.plain(other)) ? TValue::boolean(!vm.builtin_equal(self, other))
-                                                           : vm.not_implemented;
-    }
-    Class*  cls = vm.class_of(self);
-    TValue* eq  = vm.lookup(cls, vm.names.__eq__);
-    TValue  r;
+    Class*        cls   = vm.class_of(self);
+    TValue*       eq    = vm.lookup(cls, vm.names.__eq__);
+    TValue        r;
     if (eq == nullptr || eq->same(*vm.b.object->dict.find_str(vm.names.__eq__))) {
         r = self.same(other) ? TValue::boolean(true) : vm.not_implemented;
     } else {
@@ -2616,23 +2645,12 @@ METHOD(object_ne) {
     return vm.is_not_implemented(r) ? r : TValue::boolean(!vm.truthy(r));
 }
 
-// object.__lt__, ...: NotImplemented (the builtin types compare their values)
+// object.__lt__, ...: NotImplemented (the builtin types define their own comparisons)
 template <OpCode op>
 static TValue object_order(VM& vm, TValue bound, CallArgs const& args) {
     const char* name = op == OpCode::LT ? "__lt__" : op == OpCode::LE ? "__le__" : op == OpCode::GT ? "__gt__" : "__ge__";
-    TValue const* rest  = nullptr;
-    TValue        self  = receiver(vm, bound, args, "object", name, 1, rest);
-    TValue        other = vm.plain(rest[0]);
-    self                = vm.plain(self);
-    if (is_builtin_value(self) && vm.builtin_comparable(self, other)) {
-        try {
-            return vm.builtin_compare(op, self, other);
-        } catch (ScriptError& err) {
-            if (!vm.isinstance(err.exception, vm.b.TypeError)) {
-                throw;
-            }
-        }
-    }
+    TValue const* rest = nullptr;
+    receiver(vm, bound, args, "object", name, 1, rest);
     return vm.not_implemented;
 }
 
@@ -2643,9 +2661,7 @@ METHOD(object_format) {
         vm.raise(vm.b.TypeError, "__format__() argument must be str, not " + vm.type_name(rest[0]));
     }
     std::string const& spec = rest[0].as<String>()->data;
-    if (!self.is<Instance>()) {
-        return vm.str(vm.format(vm.plain(self), spec));  // int.__format__, str.__format__, ...
-    }
+    // int.__format__, str.__format__, ... are their own (builtin_format)
     if (!spec.empty()) {
         vm.raise(vm.b.TypeError, "unsupported format string passed to " + vm.type_name(self) + ".__format__");
     }
@@ -4878,7 +4894,10 @@ METHOD(builtin_iter) {
     return vm.iter(p.self);
 }
 METHOD(builtin_repr) {
-    Params        p(vm, bound, args, "__repr__");
+    Params p(vm, bound, args, "__repr__");
+    if (p.self.is<Instance>() && !vm.is_not_implemented(p.self)) {
+        return vm.str(vm.default_repr(p.self));  // an instance of a user subclass (of a builtin class)
+    }
     BuiltinDunder _(vm, p.self);
     return vm.str(vm.repr(p.self));
 }
@@ -4952,6 +4971,28 @@ static TValue view_equal(VM& vm, TValue bound, CallArgs const& args) {
         return vm.not_implemented;
     }
     return TValue::boolean(vm.equal(p.self, other) == eq);
+}
+
+// int.__format__, float.__format__, complex.__format__, str.__format__
+METHOD(builtin_format) {
+    Params p(vm, bound, args, "__format__");
+    p.count(1, 1);
+    if (!p[0].is<String>()) {
+        vm.raise(vm.b.TypeError, "__format__() argument must be str, not " + vm.type_name(p[0]));
+    }
+    return vm.str(vm.format(vm.plain(p.self), p[0].as<String>()->data));
+}
+
+// < <= > >= of the keys and items views (with the sets and views)
+template <OpCode op>
+static TValue view_order(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, compare_name(op));
+    p.count(1, 1);
+    TValue other = vm.plain(p[0]);
+    if (!(other.is<Set>() || (other.is<DictView>() && other.as<DictView>()->mode != 1))) {
+        return vm.not_implemented;
+    }
+    return vm.builtin_compare(op, p.self, other);
 }
 
 METHOD(builtin_hash) {
@@ -5756,8 +5797,13 @@ METHOD(generator_send) {
 }
 
 METHOD(generator_next) {
-    Params p(vm, bound, args, "__next__");
-    TValue out;
+    Params        p(vm, bound, args, "__next__");
+    TValue        out;
+    // super().__next__() in the __next__ of a user subclass of enumerate, zip, ...
+    std::optional<BuiltinDunder> guard;
+    if (p.self.is_obj() && p.self.o->subclass != nullptr) {
+        guard.emplace(vm, p.self);
+    }
     if (!vm.next(p.self, out)) {
         if (p.self.is<Generator>()) {
             stop_iteration(vm, p.self.as<Generator>());
@@ -8594,6 +8640,69 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
 }
 
 // =============================================================================
+// The rounding / divmod dunders of int and float, complex.__complex__
+// =============================================================================
+
+// int.__round__ / float.__round__: round(self, ndigits)
+static TValue number_round(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__round__");
+    p.count(0, 1);
+    TValue   pos[2] = {vm.plain(p.self), p.get(0)};
+    CallArgs a;
+    a.pos  = pos;
+    a.npos = p.size() + 1;
+    return fn_round(vm, TValue::undef(), a);
+}
+
+// __trunc__ / __floor__ / __ceil__: an int is itself, a float is rounded by fn
+template <int mode>
+static TValue number_rounding(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, mode == 0 ? "__trunc__" : mode == 1 ? "__floor__" : "__ceil__");
+    p.count(0, 0);
+    TValue self = vm.plain(p.self);
+    if (self.is_float()) {
+        double x = self.f;
+        return math_float_to_int(vm, mode == 0 ? std::trunc(x) : mode == 1 ? std::floor(x) : std::ceil(x));
+    }
+    return call_with(ctor_int, vm, self);  // True.__floor__() is 1
+}
+
+// __divmod__ / __rdivmod__: (self // other, self % other), NotImplemented for the other types
+template <bool reflected>
+static TValue number_divmod(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, reflected ? "__rdivmod__" : "__divmod__");
+    p.count(1, 1);
+    TValue self  = vm.plain(p.self);
+    TValue other = vm.plain(p[0]);
+    int    rank  = numeric_rank(other);
+    if (other.is<Instance>() || rank < 0 || rank > numeric_rank(self)) {
+        return vm.not_implemented;
+    }
+    TValue a = reflected ? other : self;
+    TValue b = reflected ? self : other;
+    Pin    pin(vm, {vm.builtin_binop(OpCode::IDIV, a, b)});
+    pin.add(vm.builtin_binop(OpCode::MOD, a, b));
+    return obj(vm.new_tuple({pin[0], pin[1]}));
+}
+
+// int.__getnewargs__ / float.__getnewargs__ / ...: (the builtin value,)
+static TValue builtin_getnewargs(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__getnewargs__");
+    p.count(0, 0);
+    TValue self = vm.plain(p.self);
+    if (self.is<Complex>()) {
+        return obj(vm.new_tuple({TValue::number(self.as<Complex>()->real), TValue::number(self.as<Complex>()->imag)}));
+    }
+    return obj(vm.new_tuple({self}));
+}
+
+static TValue complex_complex(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__complex__");
+    p.count(0, 0);
+    return vm.plain(p.self);
+}
+
+// =============================================================================
 // Registration
 // =============================================================================
 
@@ -9168,17 +9277,26 @@ void VM::init_builtins() {
     def(b.set, "__ior__", builtin_inplace<OpCode::BOR>);
     def(b.set, "__isub__", builtin_inplace<OpCode::SUB>);
     def(b.set, "__ixor__", builtin_inplace<OpCode::BXOR>);
+    def(b.mappingproxy, "__or__", builtin_arith<OpCode::BOR, false>);
+    def(b.mappingproxy, "__ror__", builtin_arith<OpCode::BOR, true>);
+    def(b.mappingproxy, "__ior__", builtin_inplace<OpCode::BOR>);
     def(b.dict, "__or__", builtin_arith<OpCode::BOR, false>);
     def(b.dict, "__ror__", builtin_arith<OpCode::BOR, true>);
     for (Class* cls: {b.dict_keys, b.dict_items, b.mappingproxy}) {
         def(cls, "__eq__", view_equal<true>);
         def(cls, "__ne__", view_equal<false>);
     }
+    for (Class* cls: {b.dict_keys, b.dict_items}) {
+        def(cls, "__lt__", view_order<OpCode::LT>);
+        def(cls, "__le__", view_order<OpCode::LE>);
+        def(cls, "__gt__", view_order<OpCode::GT>);
+        def(cls, "__ge__", view_order<OpCode::GE>);
+    }
     def(b.dict, "__ior__", builtin_inplace<OpCode::BOR>);
     // weakref.ref (weakref.cpp)
     init_weakref();
     for (Class* cls: {b.list, b.dict, b.set, b.frozenset, b.tuple, b.integer, b.str, b.bytes, b.floating,
-                      b.complex, b.bytearray, b.weakref}) {
+                      b.complex, b.bytearray, b.weakref, b.enumerate, b.zip, b.map, b.filter, b.reversed}) {
         def_new(cls, builtin_new);
     }
     // bytearray and memoryview (their methods: bytes.cpp)
@@ -9263,6 +9381,40 @@ void VM::init_builtins() {
         }
     }
     def(b.integer, "__index__", builtin_int);
+    for (Class* cls: {b.integer, b.floating}) {
+        def(cls, "__round__", number_round, "ndigits");
+        def(cls, "__trunc__", number_rounding<0>);
+        def(cls, "__floor__", number_rounding<1>);
+        def(cls, "__ceil__", number_rounding<2>);
+        def(cls, "__divmod__", number_divmod<false>);
+        def(cls, "__rdivmod__", number_divmod<true>);
+    }
+    for (Class* cls: {b.integer, b.floating, b.complex, b.str, b.bytes, b.tuple}) {
+        def(cls, "__getnewargs__", builtin_getnewargs);
+    }
+    def(b.complex, "__complex__", complex_complex);
+    for (Class* cls: {b.integer, b.floating, b.complex, b.str}) {
+        def(cls, "__format__", builtin_format);
+    }
+    // the types whose values are equal by value (object.__eq__ is the identity)
+    for (Class* cls: {b.method, b.native, b.slice}) {
+        if (cls->dict.find_str(names.__eq__) == nullptr) {
+            def(cls, "__eq__", compare_dunder_fn<OpCode::EQ>);
+            def(cls, "__ne__", compare_dunder_fn<OpCode::NE>);
+        }
+    }
+    // the types with a repr of their own (object.__repr__ is <... object at 0x...>)
+    for (Class* cls: {b.none, b.function, b.native, b.method, b.method_descriptor, b.wrapper_descriptor,
+                      b.method_wrapper, b.generator, b.coroutine, b.async_generator, b.slice, b.module,
+                      b.staticmethod, b.classmethod, b.super, b.code, b.cell, b.frame, b.ellipsis,
+                      b.notimplemented_type, b.member_descriptor, b.typevar, b.typevartuple, b.paramspec}) {
+        if (cls != nullptr && cls->dict.find_str(names.__repr__) == nullptr) {
+            def(cls, "__repr__", builtin_repr);
+        }
+    }
+    for (Class* cls: {b.str, b.bytes}) {
+        def(cls, "__rmod__", builtin_arith<OpCode::MOD, true>);
+    }
     def(b.integer, "__invert__", builtin_unary<OpCode::INVERT>);
     def(b.integer, "__lshift__", builtin_arith<OpCode::SHL, false>);
     def(b.integer, "__rlshift__", builtin_arith<OpCode::SHL, true>);

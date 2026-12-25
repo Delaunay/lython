@@ -1,0 +1,12 @@
+list_reverseiterator range_iterator R ['b', 'a']
+E True [(10, 'a'), (20, 'b')] True
+Z 2 [(1, 'a'), (2, 'b')]
+[9] M
+[1, 2] 3
+(0, 'c')
+(<class '__main__.E'>, <class 'enumerate'>, <class 'object'>)
+5 (5, 'x') True (6, 'y')
+M m [1, 2]
+[104, 102, 100] R [2, 1]
+True True [(0, 'b'), (1, 'a')]
+{'a': 1, 'b': 2} () Z

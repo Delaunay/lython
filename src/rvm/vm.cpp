@@ -770,6 +770,13 @@ TValue VM::new_builtin_subclass(Class* base, Class* cls, CallArgs const& args) {
     if (cls == base) {
         return value;
     }
+    // class R(reversed): R(seq) is the __reversed__ of seq when it has one (a list_reverseiterator,
+    // not an R), like python
+    if (base == b.reversed &&
+        !(value.is<Iterator>() && value.as<Iterator>()->iter_kind == IterKind::Reversed &&
+          !value.as<Iterator>()->source.is<List>())) {
+        return value;
+    }
     // a new object carries the class: ints and floats are immediate values, strings are
     // interned and the constructor may return its argument (int(x), str(s), tuple(t))
     if (value.is_integral() || value.is<Long>()) {
@@ -982,6 +989,11 @@ Frame* VM::prepare_construct(TValue fn, CallArgs const& args, TValue& result, bo
                     }
                     CallArgs none;
                     value = new_builtin_subclass(c, cls, user_init && mutable_ ? none : args);
+                    if (c == b.reversed && !isinstance(value, cls)) {
+                        result = value;  // the __reversed__ of the argument: no __init__
+                        done   = true;
+                        return nullptr;
+                    }
                 }
                 if (!user_init) {
                     result = value;

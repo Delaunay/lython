@@ -1175,7 +1175,7 @@ std::string VM::repr(TValue v) {
         std::string name = g->qualname.is<String>() ? g->qualname.as<String>()->data : "?";
         return "<" + type_name(v) + " object " + name + " at " + address(v.o) + ">";
     }
-    case ObjType::Iterator: return "<" + type_name(v) + " object at " + address(v.o) + ">";
+    case ObjType::Iterator: return default_repr(v);  // <__main__.Z object at 0x...> for a subclass
     case ObjType::Slice: {
         Slice* s = v.as<Slice>();
         return "slice(" + repr(s->start) + ", " + repr(s->stop) + ", " + repr(s->step) + ")";
@@ -1298,8 +1298,8 @@ std::string VM::exception_repr(TValue v) {
 }
 
 // object.__repr__: <__main__.C object at 0x...>
-std::string VM::default_repr(TValue v) {
-    if (v.is<Class>()) {
+std::string VM::default_repr(TValue v, bool as_instance) {
+    if (v.is<Class>() && !as_instance) {
         return "<class '" + class_path(*this, v.as<Class>()) + "'>";
     }
     std::string at = v.is_obj() ? address(v.o) : address((void const*)(uintptr_t)hash(v));
@@ -1548,6 +1548,29 @@ uint64_t VM::hash(TValue v) {
         uint64_t h = uint64_t(hash_double(c->real)) + 1000003 * uint64_t(hash_double(c->imag));
         return uint64_t(int64_t(h) == -1 ? -2 : int64_t(h));
     }
+    // the methods are equal when bound to the same object (by identity): the same hash
+    case ObjType::BoundMethod: {
+        BoundMethod* m    = v.as<BoundMethod>();
+        auto         self = m->self.is_obj() ? std::hash<void*>()(m->self.o) : hash(m->self);
+        return self ^ (m->func.is_obj() ? std::hash<void*>()(m->func.o) : hash(m->func));
+    }
+    case ObjType::Native: {
+        Native* n = v.as<Native>();
+        if (n->self.is_undef()) {
+            return std::hash<void*>()(v.o);
+        }
+        auto self = n->self.is_obj() ? std::hash<void*>()(n->self.o) : hash(n->self);
+        return self ^ std::hash<std::string>()(n->name);
+    }
+    // python 3.12: slices hash like the tuples (start, stop, step)
+    case ObjType::Slice: {
+        Slice*   sl = v.as<Slice>();
+        uint64_t h  = 0x345678;
+        for (TValue part: {sl->start, sl->stop, sl->step}) {
+            h = (h ^ hash(part)) * 1000003;
+        }
+        return h;
+    }
     default: return std::hash<void*>()(v.o);
     }
 }
@@ -1729,6 +1752,18 @@ bool VM::builtin_equal(TValue a, TValue b_) {
             return false;
         }
         return ra.length == BigInt(1) || ra.step == rb.step;
+    }
+    // slices compare like the tuples (start, stop, step)
+    case ObjType::Slice: {
+        Slice* sa = a.as<Slice>();
+        Slice* sb = b_.as<Slice>();
+        return equal(sa->start, sb->start) && equal(sa->stop, sb->stop) && equal(sa->step, sb->step);
+    }
+    // the builtin methods bound to the same object ([].append == [].append is False)
+    case ObjType::Native: {
+        Native* na = a.as<Native>();
+        Native* nb = b_.as<Native>();
+        return na->fn == nb->fn && na->name == nb->name && !na->self.is_undef() && na->self.same(nb->self);
     }
     case ObjType::BoundMethod: {
         BoundMethod* ma = a.as<BoundMethod>();
@@ -1994,6 +2029,15 @@ TValue VM::builtin_compare(OpCode op, TValue a, TValue b_) {
     }
     if (a.is<Tuple>() && b_.is<Tuple>()) {
         return TValue::boolean(sequence_compare(*this, op, a.as<Tuple>()->items, b_.as<Tuple>()->items));
+    }
+    // the keys and items views order like sets (with sets and other views)
+    auto set_like = [](TValue const& v) {
+        return v.is<Set>() || (v.is<DictView>() && v.as<DictView>()->mode != 1);
+    };
+    if ((a.is<DictView>() || b_.is<DictView>()) && set_like(a) && set_like(b_)) {
+        Pin pin(*this, {TValue::object(a.is<Set>() ? a.as<Set>() : to_set(a))});
+        pin.add(TValue::object(b_.is<Set>() ? b_.as<Set>() : to_set(b_)));
+        return builtin_compare(op, pin[0], pin[1]);
     }
     if (a.is<Set>() && b_.is<Set>()) {
         HashTable& ta = a.as<Set>()->table;
@@ -2617,6 +2661,25 @@ TValue VM::builtin_binop(OpCode op, TValue a, TValue b_, bool inplace) {
         }
     }
 
+    // mappingproxy | mapping, mapping | mappingproxy: a new dict (the proxied mapping updated)
+    if (op == OpCode::BOR && (a.is<MappingProxy>() || b_.is<MappingProxy>()) && (a.is<Dict>() || a.is<MappingProxy>()) &&
+        (b_.is<Dict>() || b_.is<MappingProxy>())) {
+        Dict* out = new_dict();
+        for (TValue side: {a, b_}) {
+            HashTable const& table = side.is<Dict>() ? side.as<Dict>()->table : side.as<MappingProxy>()->table();
+            for (auto& e: table.entries) {
+                if (e.alive) {
+                    out->table.set(e.key, e.value);
+                }
+            }
+        }
+        return TValue::object(out);
+    }
+    if (op == OpCode::BOR && a.is<MappingProxy>() && !inplace) {
+        // mappingproxy.__or__ is mapping.copy() | other
+        raise(b.TypeError, "unsupported operand type(s) for |: 'dict' and '" + type_name(right) + "'");
+    }
+
     // sequence * count, count * sequence (the left sequence first, like python's
     // sq_repeat): the count is an int or has __index__
     if (op == OpCode::MUL && (is_repeatable(a) || (is_repeatable(b_) && !(inplace && sequence_slots)))) {
@@ -2682,6 +2745,9 @@ TValue VM::inplace(OpCode op, TValue a, TValue b_) {
         TValue result      = binop(op, a, b_);
         a.as<Set>()->table = result.as<Set>()->table;
         return a;
+    }
+    if (a.is<MappingProxy>() && op == OpCode::BOR) {
+        raise(b.TypeError, "'|=' is not supported by mappingproxy; use '|' instead");
     }
     if (a.is<Dict>() && op == OpCode::BOR) {
         HashTable& dest = a.as<Dict>()->table;
@@ -4680,6 +4746,21 @@ TValue VM::iter(TValue v) {
 }
 
 bool VM::next(TValue itv, TValue& out) {
+    // an instance of a user subclass of enumerate / zip / map / filter / reversed: its __next__
+    if (itv.is_obj() && itv.o->subclass != nullptr && itv.is<Iterator>()) {
+        TValue method;
+        if (user_special(itv, names.__next__, method)) {
+            try {
+                out = call(method, {});
+                return true;
+            } catch (ScriptError& err) {
+                if (isinstance(err.exception, b.StopIteration)) {
+                    return false;
+                }
+                throw;
+            }
+        }
+    }
     if (itv.is<Iterator>()) {
         Iterator* it = itv.as<Iterator>();
         switch (it->iter_kind) {

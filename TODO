@@ -231,16 +231,15 @@ Register VM (src/rvm)
       the export; a view held only by a C++ local of a native would be released (none does)
 * [ ] decode: the `surrogateescape` / `surrogatepass` error handlers raise NotImplementedError
       (the strings are utf-8, without lone surrogates)
-* [ ] Missing dunder methods on builtin values: the builtin types inherit object's __eq__ /
-      __lt__ / __repr__ / __format__ / ... (python: their own, `object.__eq__([1], [1])` is
-      NotImplemented there, True here); object.__reduce_ex__ always returns the protocol 2 form
-      (python: copyreg._reconstructor below 2), without the __slots__ state, `__newobj__` is not
-      copyreg's, the builtin values can not be reduced; object.__sizeof__ is an estimate;
-      int / float lack __round__, __trunc__,
-      __floor__, __ceil__, __divmod__, __getnewargs__; complex lacks __complex__; str / bytes lack
-      __rmod__; functions and type lack __call__;
-      property lacks __get__ / __set__; the dict views lack < <= > >= (also as operators:
-      `d.keys() <= {1}` is a TypeError), mappingproxy lacks `|` (also as an operator)
+* [ ] Pickling details of the builtin values: object.__reduce_ex__ always returns the protocol 2
+      form (python: copyreg._reconstructor below 2), without the __slots__ state, `__newobj__` is
+      not copyreg's, the builtin values can not be reduced; object.__sizeof__ is an estimate
+* [ ] Dunders of the builtin values, details: divmod() of a user subclass of int / float that
+      overrides __floordiv__ / __mod__ but not __divmod__ uses the overrides (python:
+      int.__divmod__); dict.__or__(mappingproxy) is a dict (python: NotImplemented, the operator
+      gives the same dict through mappingproxy.__ror__); the argument count errors of the dunders
+      say `__trunc__() takes exactly 0 arguments (1 given)` (python: `float.__trunc__() takes no
+      arguments (1 given)`)
 * [ ] asyncio (python code on the event loop of the VM, src/rvm/asyncio.cpp): run, sleep, gather,
       create_task, Task / Future, wait_for, shield, wait, as_completed, timeout / timeout_at,
       to_thread, TaskGroup, Event, Lock, Semaphore, Queue, iscoroutinefunction, the exception
@@ -299,9 +298,7 @@ Register VM (src/rvm)
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] The definite assignment analysis (CHECKBOUND) is conservative after try/with/loops
 * [ ] Sets iterate in insertion order (CPython iterates in hash order)
-* [ ] A user subclass of zip / map / filter / enumerate / reversed (`class Z(enumerate)`) makes
-      the plain builtin iterator (type(Z([])) is enumerate); the iterator classes
-      (list_iterator, ...) have no `__reduce__` / `__setstate__`
+* [ ] The iterator classes (list_iterator, enumerate, ...) have no `__reduce__` / `__setstate__`
 * [ ] Builtin methods: object.__new__, bytes.fromhex and dict.fromkeys print as
       `<built-in function ...>` (python: `<built-in method fromkeys of type object at 0x...>`);
       int.real / numerator / ..., the attributes of the exceptions (args, __cause__, ...,

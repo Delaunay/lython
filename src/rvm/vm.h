@@ -429,7 +429,8 @@ struct VM {
     bool is_subclassable(Class* c) const {
         return c == b.list || c == b.dict || c == b.set || c == b.tuple || c == b.integer || c == b.str ||
                c == b.bytes || c == b.floating || c == b.complex || c == b.frozenset || c == b.bytearray ||
-               c == b.weakref;
+               c == b.weakref || c == b.enumerate || c == b.zip || c == b.map || c == b.filter ||
+               c == b.reversed;
     }
     // an exception instance has its args, like BaseException.__new__
     TValue   new_instance(Class* cls, CallArgs const& args);
@@ -488,7 +489,8 @@ struct VM {
     std::string to_str(TValue v);
     std::string format(TValue v, std::string const& spec);
     // object.__repr__, BaseException.__repr__ / __str__ (without the user overrides)
-    std::string default_repr(TValue v);
+    // <module.Class object at 0x...> (a class: <class 'name'>, unless as_instance)
+    std::string default_repr(TValue v, bool as_instance = false);
     std::string exception_repr(TValue v);
     std::string exception_str(TValue v);
     std::string type_name(TValue v);

@@ -716,8 +716,10 @@ TypeExpr* SemanticAnalyser::compare(Compare* n, int depth) {
                 }
             } else {
                 // a < b: a.__lt__(b), else b.__gt__(a)
+                // the keys / items views of dict (typed Iterable) are ordered like sets
                 supported = has_method(prev_t, String(operator_magic_name(op))) ||
-                            has_method(cmp_t, reflected_comparison(op));
+                            has_method(cmp_t, reflected_comparison(op)) ||
+                            (protocol_name(prev_t) == "Iterable" && protocol_name(cmp_t) == "Iterable");
             }
         }
 
