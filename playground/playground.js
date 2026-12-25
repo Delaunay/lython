@@ -1,7 +1,7 @@
 // The page: an editor (editor.js), the requests are sent to the worker (worker.js)
-import { createEditor } from "./editor.js";
+import { createEditor, createOutput } from "./editor.js";
 
-const output = document.getElementById("output");
+const output = createOutput(document.getElementById("output"));
 const status = document.getElementById("status");
 const buttons = document.querySelectorAll("button[data-op]");
 const stop = document.getElementById("stop");
@@ -14,6 +14,9 @@ const example = `def fib(n):
 
 print([fib(i) for i in range(15)])
 `;
+
+// the requests answered with Python code
+const pythonOutputs = ["format", "lowered"];
 
 let worker = null;
 let pending = null;
@@ -40,14 +43,16 @@ function start() {
         }
         // the output of a run, as it is printed (the JSPI bundle)
         if (pending && msg.id === pending.id && msg.chunk !== undefined) {
-            output.textContent += msg.chunk;
-            output.classList.remove("error");
+            output.append(msg.chunk);
             return;
         }
         if (pending && msg.id === pending.id) {
             const ms = (performance.now() - pending.start).toFixed(1);
-            output.textContent = msg.output;
-            output.classList.toggle("error", !msg.ok);
+            if (msg.ok && pythonOutputs.includes(pending.op)) {
+                output.showCode(msg.output);
+            } else {
+                output.showText(msg.output, !msg.ok);
+            }
             status.textContent = `${pending.op}: ${msg.ok ? "ok" : "status " + msg.status} (${ms} ms)`;
             if (pending.op === "format" && msg.ok) {
                 editor.setValue(msg.output);
@@ -66,7 +71,7 @@ function send(op) {
     setBusy(true);
     status.textContent = `${op}...`;
     if (op === "run") {
-        output.textContent = "";
+        output.showText("");
     }
     try {
         localStorage.setItem("lython.code", editor.getValue());
@@ -82,7 +87,7 @@ for (const b of buttons) {
 stop.addEventListener("click", () => {
     worker.terminate();
     pending = null;
-    output.textContent = "stopped";
+    output.showText("stopped");
     start();
 });
 
