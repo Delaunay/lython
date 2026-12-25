@@ -1,0 +1,26 @@
+True
+False
+True
+True True True
+ValueError: invalid generation
+True 3 True
+(700, 10, 10)
+(1000, 15, 15)
+0 True
+[] []
+3 ['collected', 'collections', 'uncollectable']
+0
+False False False False False
+True False False True
+True True True
+True True
+True
+None
+None
+[<class '__main__.Left'>, <class '__main__.Right'>]
+[<class '__main__.Bottom'>] [<class '__main__.Bottom'>] []
+True
+['Left', 'Right', 'Temporary']
+['Left', 'Right']
+['Right'] ['Left']
+True

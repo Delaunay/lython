@@ -836,6 +836,149 @@ TEST_CASE("RVM_host_buffers") {
     REQUIRE(owner.use_count() == 1);  // the VM released the memory of the host
 }
 
+// Weak references and finalizers in the collector: collect() never runs python code, it clears
+// the references to the freed objects and queues the callbacks / finalizers, run_finalizers()
+// calls them; a finalizer runs once, a resurrected object survives
+TEST_CASE("RVM_weak_references_and_finalizers") {
+    outlog().disable_all();
+    rvm::VM           vm;
+    std::stringstream out;
+    vm.out = &out;
+    rvm::RunResult r = vm.run_source("import weakref\n"
+                                     "log = []\n"
+                                     "saved = []\n"
+                                     "class C:\n"
+                                     "    pass\n"
+                                     "class D:\n"
+                                     "    def __del__(self):\n"
+                                     "        log.append('del')\n"
+                                     "        saved.append(self)\n"
+                                     "def make():\n"
+                                     "    c = C()\n"
+                                     "    return c, weakref.ref(c, lambda r: log.append('callback'))\n"
+                                     "def make_d():\n"
+                                     "    return weakref.ref(D())\n");
+    INFO(r.error);
+    REQUIRE(r.ok);
+    rvm::Module* main   = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>();
+    rvm::TValue  make   = *main->globals->table.find(vm.str("make"));
+    rvm::TValue  make_d = *main->globals->table.find(vm.str("make_d"));
+    rvm::List*   log    = main->globals->table.find(vm.str("log"))->as<rvm::List>();
+    rvm::List*   saved  = main->globals->table.find(vm.str("saved"))->as<rvm::List>();
+
+    // the object is alive while it is pinned
+    rvm::TValue pair = vm.call(make, {});
+    vm.pins.push_back(pair);
+    rvm::TValue obj = pair.as<rvm::Tuple>()->items[0];
+    rvm::TValue ref = pair.as<rvm::Tuple>()->items[1];
+    REQUIRE(ref.is<rvm::WeakRef>());
+    vm.collect();
+    REQUIRE(ref.as<rvm::WeakRef>()->referent == obj.o);
+    REQUIRE(vm.weakrefs.count(obj.o) == 1);
+
+    // freed: the reference is cleared by the collection, its callback only queued
+    vm.pins.back() = ref;
+    vm.collect();
+    REQUIRE(ref.as<rvm::WeakRef>()->referent == nullptr);
+    REQUIRE(vm.weakrefs.count(obj.o) == 0);
+    REQUIRE(log->items.empty());
+    REQUIRE(vm.weak_callbacks.size() == 2);
+    vm.run_finalizers();
+    REQUIRE(log->items.size() == 1);
+    REQUIRE(vm.weak_callbacks.empty());
+    REQUIRE(ref.as<rvm::WeakRef>()->callback.is_none());
+
+    // a finalizer is queued, its object survives the collection (with its weak references)
+    rvm::TValue dref = vm.call(make_d, {});
+    vm.pins.back()   = dref;
+    vm.collect();
+    REQUIRE(dref.as<rvm::WeakRef>()->referent != nullptr);
+    REQUIRE(vm.finalize_queue.size() == 1);
+    REQUIRE(log->items.size() == 1);
+    vm.run_finalizers();
+    REQUIRE(log->items.size() == 2);
+    // resurrected by its finalizer: never finalized again
+    REQUIRE(saved->items.size() == 1);
+    saved->items.clear();
+    vm.collect();
+    REQUIRE(vm.finalize_queue.empty());
+    REQUIRE(dref.as<rvm::WeakRef>()->referent == nullptr);
+    vm.run_finalizers();
+    REQUIRE(log->items.size() == 2);
+
+    // nothing runs while native code may hold values (nogc)
+    {
+        rvm::NoGC guard(vm);
+        vm.weak_callbacks.push_back(*main->globals->table.find(vm.str("make")));
+        vm.weak_callbacks.push_back(rvm::TValue::none());
+        vm.run_finalizers();
+        REQUIRE(vm.weak_callbacks.size() == 2);
+    }
+    vm.weak_callbacks.clear();
+    vm.pins.clear();
+}
+
+// The registers of the temporaries and scratch registers are only live where the code still
+// uses them: an object passed to a call is not kept alive by its argument register
+TEST_CASE("RVM_register_liveness") {
+    outlog().disable_all();
+    rvm::VM           vm;
+    std::stringstream out;
+    vm.out = &out;
+    vm.set_gc_stress(1);
+    rvm::RunResult r = vm.run_source("import gc, weakref\n"
+                                     "class C:\n"
+                                     "    def m(self):\n"
+                                     "        return self\n"
+                                     "def f():\n"
+                                     "    o = C()\n"
+                                     "    r = weakref.ref(o)\n"
+                                     "    print(o.m() is o, len([o, o.m()]))\n"
+                                     "    del o\n"
+                                     "    gc.collect()\n"
+                                     "    return r() is None\n"
+                                     "o = C()\n"
+                                     "r = weakref.ref(o)\n"
+                                     "print(o.m().m() is o)\n"
+                                     "del o\n"
+                                     "gc.collect()\n"
+                                     "print(f(), r() is None)\n"
+                                     "for i in range(3):\n"
+                                     "    x = C()\n"
+                                     "    w = weakref.ref(x)\n"
+                                     "    del x\n"
+                                     "    gc.collect()\n"
+                                     "    print(w() is None)\n");
+    INFO(r.error);
+    REQUIRE(r.ok);
+    REQUIRE(out.str() == "True\nTrue 2\nTrue True\nTrue\nTrue\nTrue\n");
+}
+
+// The end of a VM: the atexit functions, then the finalizers of the objects still alive (the
+// referrers first)
+TEST_CASE("RVM_shutdown") {
+    outlog().disable_all();
+    std::stringstream out;
+    {
+        rvm::VM vm;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source("import atexit\n"
+                                         "class R:\n"
+                                         "    def __init__(self, name, inner=None):\n"
+                                         "        self.name = name\n"
+                                         "        self.inner = inner\n"
+                                         "    def __del__(self):\n"
+                                         "        print('del', self.name)\n"
+                                         "outer = R('outer', R('inner'))\n"
+                                         "atexit.register(print, 'atexit')\n");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str().empty());
+        // ~VM shuts the VM down when the host did not
+    }
+    REQUIRE(out.str() == "atexit\ndel outer\ndel inner\n");
+}
+
 TEST_CASE("RVM_disassemble") {
     outlog().disable_all();
     rvm::VM     vm;

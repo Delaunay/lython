@@ -1,0 +1,32 @@
+del a
+after a
+['item 0', 'item 1', 'item 2']
+del outer
+del inner
+after outer
+del x
+del y
+after cycle
+alias kept
+del kept
+phoenix __del__
+resurrected 1 Phoenix
+not finalized again
+del b
+late __del__
+del stack [1, 2]
+Exception ignored in: <function Bad.__del__
+Traceback (most recent call last):
+ValueError: boom in __del__
+del target
+Exception ignored in: <function bad_callback
+KeyError: 'callback'
+['__del__, ref alive: True', 'callback'] None
+finally of g
+exit of with GeneratorExit
+finally of finished
+[1, 2]
+Exception ignored in: <generator object stubborn
+RuntimeError: generator ignored GeneratorExit
+end
+del at exit

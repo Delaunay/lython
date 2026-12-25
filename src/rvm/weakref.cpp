@@ -191,13 +191,12 @@ static void run_atexit(VM& vm) {
     if (vm.atexit_handlers == nullptr) {
         return;
     }
-    // the last registered first; a function registered by another one runs too
-    std::vector<TValue>& handlers = vm.atexit_handlers->items;
-    while (!handlers.empty()) {
-        TValue entry = handlers.back();
-        handlers.pop_back();
-        Pin    pin(vm, {entry});
-        Tuple* t      = entry.as<Tuple>();
+    // the last registered first; the functions registered meanwhile are dropped (python)
+    std::vector<TValue> handlers;
+    handlers.swap(vm.atexit_handlers->items);
+    PinVector pin(vm, handlers);
+    for (std::size_t i = handlers.size(); i-- > 0;) {
+        Tuple* t      = handlers[i].as<Tuple>();
         TValue fn     = t->items[0];
         Dict*  kwargs = t->items[2].is<Dict>() ? t->items[2].as<Dict>() : nullptr;
         try {
@@ -206,6 +205,7 @@ static void run_atexit(VM& vm) {
             vm.write_unraisable(e.exception, fn, "Exception ignored in atexit callback");
         }
     }
+    vm.atexit_handlers->items.clear();
 }
 
 void VM::shutdown() {
@@ -249,14 +249,10 @@ void VM::shutdown() {
         std::reverse(pending.begin(), pending.end());
 
         // what the objects own: the classes, functions and modules are not followed (everything
-        // reaches everything through them: a method's globals, sys.modules)
+        // reaches everything through them: a method's globals, sys.modules), nor the generator
+        // of a frame (itself)
         std::vector<GCObject*> gray;
-        for (GCObject* o: pending) {
-            traverse(o, gray);
-        }
-        while (!gray.empty()) {
-            GCObject* o = gray.back();
-            gray.pop_back();
+        auto own = [&](GCObject* o) {
             switch (o->kind) {
             case ObjType::Class:
             case ObjType::Module:
@@ -269,7 +265,6 @@ void VM::shutdown() {
                 }
                 break;
             case ObjType::Generator: {
-                // its frame without its globals
                 Generator* gen = static_cast<Generator*>(o);
                 if (gen->frame) {
                     for (TValue const& v: gen->frame->regs) {
@@ -280,6 +275,14 @@ void VM::shutdown() {
             }
             default: traverse(o, gray);
             }
+        };
+        for (GCObject* o: pending) {
+            own(o);
+        }
+        while (!gray.empty()) {
+            GCObject* o = gray.back();
+            gray.pop_back();
+            own(o);
         }
         std::vector<GCObject*> first;
         for (GCObject* o: pending) {

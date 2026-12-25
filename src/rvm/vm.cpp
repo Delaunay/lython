@@ -3748,20 +3748,39 @@ void VM::collect() {
     mark_reachable();
 
     // Finalizers: the unreachable objects whose finalizer did not run are queued (run at the
-    // next safe point) and survive this collection with everything they reference
+    // next safe point) and survive this collection with everything they reference. The objects
+    // no other one of them references first (python's reference counting finalizes an object
+    // before the objects it owns), then by age (the cycles: like python's collector)
     {
-        std::vector<GCObject*> gray;
+        std::vector<GCObject*> found;
         for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
             if (!obj->marked && !obj->finalized && needs_finalizer(obj)) {
-                obj->finalized = true;
-                finalize_queue.push_back(TValue::object(obj));
-                mark_object(obj, gray);
+                found.push_back(obj);
             }
         }
-        while (!gray.empty()) {
-            GCObject* obj = gray.back();
-            gray.pop_back();
-            traverse(obj, gray);
+        if (!found.empty()) {
+            std::reverse(found.begin(), found.end());
+            std::vector<GCObject*> gray;
+            for (GCObject* obj: found) {
+                traverse(obj, gray);
+            }
+            while (!gray.empty()) {
+                GCObject* obj = gray.back();
+                gray.pop_back();
+                traverse(obj, gray);
+            }
+            for (int owned = 0; owned < 2; owned++) {
+                for (GCObject* obj: found) {
+                    if (obj->finalized || obj->marked != (owned == 1)) {
+                        continue;
+                    }
+                    obj->finalized = true;
+                    finalize_queue.push_back(TValue::object(obj));
+                }
+            }
+            for (GCObject* obj: found) {
+                obj->marked = true;
+            }
         }
     }
 
