@@ -120,6 +120,17 @@ void write_fuzz_file(String const& name, String const& code) {
     }
 }
 
+// The sema errors of a lowered module (SEMA -> LOWERING -> SEMA)
+static Array<String> lowered_sema_errors(Module* lowered) {
+    SemanticAnalyser sema;
+    sema.exec(lowered, 0);
+    Array<String> errors;
+    for (auto& err: sema.errors) {
+        errors.push_back(err->what());
+    }
+    return errors;
+}
+
 inline Tuple<TypeExpr*, Array<String>> sema_it(String code, String call, Module*& mod) {
 
     StringBuffer reader(code);
@@ -226,6 +237,13 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
             Module* anf_mod = cast<Module>(anf.module(mod, 0));
 
             REQUIRE(errors == expected_errors);
+
+            // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
+            if (errors.empty()) {
+                Array<String> lowered_errors = lowered_sema_errors(anf_mod);
+                INFO("the lowered code has sema errors: " << join("\n", lowered_errors));
+                CHECK(lowered_errors.empty());
+            }
 
             if (expected != "" && !check_call_type) {
                 REQUIRE(expected == str(deduced_type));
@@ -363,6 +381,21 @@ TEST_CASE("SEMA_rvm_programs") {
                 CHECK(!sema.errors.empty());
             } else {
                 CHECK(sema.errors.empty());
+            }
+
+            // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
+            if (sema.errors.empty()) {
+                ANormalForm anf;
+                Module*     lowered = cast<Module>(anf.module(mod, 0));
+
+                Array<String>     lowered_errors = lowered_sema_errors(lowered);
+                std::stringstream shown;
+                for (std::size_t i = 0; i < lowered_errors.size() && i < 20; i++) {
+                    shown << "  " << lowered_errors[i] << "\n";
+                }
+                INFO(name << ": the lowered program has sema errors\n" << shown.str());
+                CHECK(lowered_errors.empty());
+                delete lowered;
             }
             delete mod;
         }

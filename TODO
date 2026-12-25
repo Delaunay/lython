@@ -99,6 +99,9 @@ Lowering (src/lowering/anf.*)
       __builtin_is_sequence, __builtin_is_mapping, __builtin_mapping_rest, __builtin_match_args,
       __builtin_check_keys, __builtin_yield_from) are implemented by the register VM only, not by the codegen
 * [ ] Lowering pass (src/lowering/lowering.*): operators to calls, methods to functions (decide if it hides types from sema)
+* [ ] SEMA -> LOWERING -> SEMA: the helpers of the lowered code are declared `Any` in
+      builtins.pyi (`__builtin_getattr(a, "x")` is not typed like `a.x`), so the second sema
+      checks the structure (names, scopes, arity) more than the types
 
 Tree VM (src/vm)
 ----------------

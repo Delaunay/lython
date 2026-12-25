@@ -30,6 +30,10 @@ Round Trips
 * Lexer  -> Unlex   -> Lexer  -> Unlex
 * Parser -> Unparse -> Parser -> Unparse
 * (Parser -> Sema) -> Unparse -> (Parser -> Sema) -> Unparse
+* Sema -> Lowering -> Sema: when sema accepts a program, it accepts its lowered code (the sema
+  case data and every tests/rvm program, ``tests/sema_test.cpp``). The helpers the lowering
+  calls (``__builtin_getattr``, ``__builtin_unpack``, ...) are declared at the end of
+  ``src/sema/builtins.pyi``
 
 
 Pyramid

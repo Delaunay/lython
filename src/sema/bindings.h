@@ -26,6 +26,7 @@ struct BindingEntry {
     int       type_id = -1;
     int       store_id = 0;
     int       load_id  = 0;
+    bool      annotated = false;  // `x: T`: the assignments must keep the type T
 };
 
 std::ostream& print(std::ostream& out, BindingEntry const& entry);

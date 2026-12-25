@@ -4,7 +4,6 @@ builtin_dunders
 builtin_subclass
 bytearray_mutation
 bytes_ellipsis
-changed_size
 class_body_statements
 class_cell
 class_dict
@@ -31,7 +30,6 @@ exceptions
 except_star
 exec_eval
 finalizers
-float_shortest_repr
 function_attributes
 function_qualname
 functions
@@ -43,7 +41,6 @@ gc_stress
 generators
 generic_alias
 globals_locals
-huge_repetition
 import_builtin
 import_error_attrs
 import_errors
@@ -52,7 +49,6 @@ imports
 init_subclass
 inspect_module
 int_true_division
-iterator_types
 json_module
 main_globals
 match_checks
@@ -72,8 +68,6 @@ power
 pprint_module
 print_file
 range_big
-re_module
-sequence_repeat
 site_exit
 slots
 soft_keywords

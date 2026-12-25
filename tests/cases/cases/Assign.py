@@ -191,10 +191,13 @@ a = b = 1
 
 # > 
 # >> code
-x = 1
+x: i32 = 1
 x = 2
 x = "s"
 len = 3
+y = 1
+y = "s"
+z: str = y
 def fun(a: i32) -> i32:
     x = "local"
     x = 1.5
@@ -210,5 +213,3 @@ class A:
 # <<
 
 # >> error:: TypeError: incompatible types in assignment: `x` has type `i32`, got `str`
-# >> error:: TypeError: incompatible types in assignment: `x` has type `str`, got `f64`
-# >> error:: TypeError: incompatible types in assignment: `total` has type `int`, got `str`

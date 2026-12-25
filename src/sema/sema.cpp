@@ -85,10 +85,16 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
-        // x = 1; x = "s": a variable keeps the type of its first assignment in its scope
-        // (not in class bodies, whose names are attributes, nor for comprehension variables)
+        // x: i32 = 1; x = "s": an annotated variable keeps its type in its scope (not in class
+        // bodies, whose names are attributes, nor for comprehension variables).
+        // x = 1; x = "s" is python: the variable has no single type, it is unknown afterwards
+        bool annotated = false;
         if (BindingEntry const* previous = scope_binding(name->id)) {
-            if (previous->type != nullptr && type != nullptr && !compatible(previous->type, type)) {
+            annotated = previous->annotated;
+            if (!previous->annotated && type != nullptr &&
+                (previous->type == nullptr || !compatible(previous->type, type))) {
+                type = nullptr;
+            } else if (previous->type != nullptr && type != nullptr && !compatible(previous->type, type)) {
                 SEMA_ERROR(name,
                            TypeError,
                            fmt::format("TypeError: incompatible types in assignment: `{}` has type "
@@ -103,6 +109,7 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         name->ctx      = ExprContext::Store;
         name->type     = type;
         add_name(name->id, value, type);
+        bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
         return true;
     }
 
@@ -2183,7 +2190,7 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
         case NodeKind::FunctionDef: {
             FunctionDef* def = cast<FunctionDef>(stmt);
             if (scope) {
-                out.push_back(def->name);
+                out.push_back(def->store_as != StringRef() ? def->store_as : def->name);
             }
             collect_bound_names(def->body, out, false);
             break;
@@ -2191,7 +2198,7 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
         case NodeKind::ClassDef: {
             ClassDef* cls = cast<ClassDef>(stmt);
             if (scope) {
-                out.push_back(cls->name);
+                out.push_back(cls->store_as != StringRef() ? cls->store_as : cls->name);
             }
             collect_bound_names(cls->body, out, false);
             break;
@@ -2823,6 +2830,11 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
                             ? generate_function_name(n)
                             : String(str(n->name));
 
+    // lowered code: def f[T]() is stored in a temporary (`store_as`), `f` is not bound
+    if (n->store_as != StringRef()) {
+        funname = str(n->store_as);
+    }
+
     PopGuard  _(namespaces, str(n->name));
     PopGuard  nested_stmt(nested, (StmtNode*)n);
     StmtNode* lst = nested_stmt.last(1, nullptr);
@@ -2938,6 +2950,9 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             }
 
             methods.push_back(stmt);
+
+            // the next statements of the class body can use it (`x = staticmethod(f)`)
+            bindings.add(fun->store_as != StringRef() ? fun->store_as : fun->name, fun, nullptr);
             continue;
         }
         case NodeKind::Assign: {
@@ -3083,7 +3098,8 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
 
     // a class is a new type
     // the type of a class is type
-    int   id      = bindings.add(n->name, n, Type_t());
+    // lowered code: class C[T] is stored in a temporary (`store_as`), `C` is not bound
+    int   id      = bindings.add(n->store_as != StringRef() ? n->store_as : n->name, n, Type_t());
     Name* class_t = make_ref(n, str(n->name), Type_t());
 
     // class C[T]: the type parameters are visible from the bases and the body
@@ -3332,6 +3348,10 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
 
     if (n->target->kind == NodeKind::Name) {
         add_name(n->target, value, constraint);
+        if (constraint != nullptr && !bindings.bindings.empty() &&
+            bindings.bindings[bindings.bindings.size() - 1].name == cast<Name>(n->target)->id) {
+            bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+        }
     } else if (n->target->kind == NodeKind::Attribute) {
         // if it is an attribute make sure to update its type
         auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth, constraint);
