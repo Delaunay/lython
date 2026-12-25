@@ -6,7 +6,7 @@ class Name:
 
 a = Name()
 a.x
-a.x = 2
+a.y = 2
 # <<
 
 # >> error:: AttributeError: 'Name' has no attribute 'x'

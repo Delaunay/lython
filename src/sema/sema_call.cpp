@@ -302,6 +302,22 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     if (cls->get_attribute(StringRef("__getattr__")) != -1) {
         return true;
     }
+    // __getattribute__ of a class of the program (object's is declared by builtins.pyi)
+    int getattribute = cls->get_attribute(StringRef("__getattribute__"));
+    if (getattribute != -1) {
+        FunctionDef* fun = cast<FunctionDef>(cls->attributes[getattribute].stmt);
+        if (fun == nullptr || stub.method_defs.count(fun) == 0) {
+            return true;
+        }
+    }
+    // `__init__ = make_init()`: a constructor sema does not see sets the attributes
+    for (const char* ctor: {"__init__", "__new__"}) {
+        int id = cls->get_attribute(StringRef(ctor));
+        StmtNode* stmt = id != -1 ? cls->attributes[id].stmt : nullptr;
+        if (stmt != nullptr && (stmt->kind == NodeKind::Assign || stmt->kind == NodeKind::AnnAssign)) {
+            return true;
+        }
+    }
     for (ExprNode* base: cls->bases) {
         ClassDef* base_cls = find_class(base);
         if (base_cls == nullptr || base_cls == cls || open_class(base_cls, depth + 1)) {

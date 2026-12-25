@@ -2053,6 +2053,114 @@ static bool is_property(FunctionDef* fun) {
     return false;
 }
 
+// the string of `"name"` (empty when the expression is not a string literal)
+static String literal_string(ExprNode* expr) {
+    if (Constant* cst = cast<Constant>(expr)) {
+        if (cst->value.is_type<String>()) {
+            return cst->value.as<String>();
+        }
+    }
+    return String();
+}
+
+void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
+    // an explicit stack: the nesting of a program is not bounded by the C++ stack
+    Array<Node*> stack{root};
+    while (!stack.empty()) {
+        Node* node = stack.back();
+        stack.pop_back();
+        if (node == nullptr) {
+            continue;
+        }
+        // the targets of the assignments, deletions, loops and with statements
+        Array<ExprNode*> targets;
+        switch (node->kind) {
+        case NodeKind::Assign: targets = cast<Assign>(node)->targets; break;
+        case NodeKind::Delete: targets = cast<Delete>(node)->targets; break;
+        case NodeKind::AugAssign: targets.push_back(cast<AugAssign>(node)->target); break;
+        case NodeKind::AnnAssign: targets.push_back(cast<AnnAssign>(node)->target); break;
+        case NodeKind::For: targets.push_back(cast<For>(node)->target); break;
+        case NodeKind::With:
+            for (WithItem const& item: cast<With>(node)->items) {
+                if (item.optional_vars.has_value()) {
+                    targets.push_back(item.optional_vars.value());
+                }
+            }
+            break;
+        default: break;
+        }
+        while (!targets.empty()) {
+            ExprNode* target = targets.back();
+            targets.pop_back();
+            if (target == nullptr) {
+                continue;
+            }
+            if (TupleExpr* tuple = cast<TupleExpr>(target)) {
+                for (ExprNode* elt: tuple->elts) {
+                    targets.push_back(elt);
+                }
+            } else if (ListExpr* list = cast<ListExpr>(target)) {
+                for (ExprNode* elt: list->elts) {
+                    targets.push_back(elt);
+                }
+            } else if (Starred* star = cast<Starred>(target)) {
+                targets.push_back(star->value);
+            } else if (Attribute* attr = cast<Attribute>(target)) {
+                if (!contains(stored_attributes, attr->attr)) {
+                    stored_attributes.push_back(attr->attr);
+                }
+                // a hook added to a class later (`C.__getattr__ = f`) opens every class
+                String name = str(attr->attr);
+                if (name == "__getattr__" || name == "__getattribute__" || name == "__class__") {
+                    dynamic_attributes = true;
+                }
+            }
+        }
+
+        if (Attribute* attr = cast<Attribute>(node)) {
+            // the attribute dict of an object can be changed through any alias
+            if (str(attr->attr) == "__dict__") {
+                dynamic_attributes = true;
+            }
+        } else if (Call* call = cast<Call>(node)) {
+            // setattr(obj, "x", v), delattr(obj, "x"), object.__setattr__(obj, "x", v)
+            String func;
+            if (Name* name = cast<Name>(call->func)) {
+                func = str(name->id);
+            } else if (Attribute* attr = cast<Attribute>(call->func)) {
+                func = str(attr->attr);
+            }
+            if (func == "setattr" || func == "delattr" || func == "__setattr__" || func == "__delattr__") {
+                bool named = false;
+                for (ExprNode* arg: call->args) {
+                    String lit = literal_string(arg);
+                    if (!lit.empty()) {
+                        StringRef ref(lit);
+                        if (!contains(stored_attributes, ref)) {
+                            stored_attributes.push_back(ref);
+                        }
+                        named = true;
+                    }
+                }
+                if (!named) {
+                    dynamic_attributes = true;
+                }
+            } else if (func == "vars" && !call->args.empty()) {
+                dynamic_attributes = true;
+            }
+        }
+        for (GCObject* child: node->get_children()) {
+            if (Node* sub = dynamic_cast<Node*>(child)) {
+                stack.push_back(sub);
+            }
+        }
+    }
+}
+
+bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
+    return dynamic_attributes || contains(stored_attributes, name);
+}
+
 TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
     // <value>.<name>
     auto* type_t = exec(n->value, depth);
@@ -2125,7 +2233,7 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
             FunctionDef* fun = cast<FunctionDef>(class_t->attributes[getattr_id].stmt);
             return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
         }
-        if (!open_class(class_t)) {
+        if (!open_class(class_t) && !attribute_may_exist(n->attr)) {
             SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
@@ -2792,7 +2900,8 @@ Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, in
         bool      first_cls = false;
         if (cls != nullptr && is_staticmethod(n)) {
             cls = nullptr;  // no self
-        } else if (cls != nullptr && is_classmethod(n)) {
+        } else if (cls != nullptr && (is_classmethod(n) || str(n->name) == "__new__")) {
+            // __new__ is a static method whose first argument is the class
             first_cls = true;
         }
         add_arguments(n->args, type, cls, depth, first_cls);
@@ -4538,6 +4647,21 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     module_names.clear();
     global_names.clear();
     collect_bound_names(stmt->body, module_names, true, global_names);
+
+    Array<StringRef> old_stored_attributes  = stored_attributes;
+    bool             old_dynamic_attributes = dynamic_attributes;
+    stored_attributes.clear();
+    dynamic_attributes = false;
+    collect_stored_attributes(stmt);
+    struct RestoreAttributes {
+        SemanticAnalyser& self;
+        Array<StringRef>  stored;
+        bool              dynamic;
+        ~RestoreAttributes() {
+            self.stored_attributes  = stored;
+            self.dynamic_attributes = dynamic;
+        }
+    } restore_attributes{*this, old_stored_attributes, old_dynamic_attributes};
 
     // TODO: Add a forward pass that simply add functions & variables
     // to the context so the SEMA can look everything up

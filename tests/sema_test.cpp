@@ -615,6 +615,44 @@ TEST_CASE("SEMA_Soundness") {
          "y = 2 * x + x\n"
          "m = memoryview(object=b'kw')\n",
          {}},
+        // python creates the attributes on assignment, anywhere: an attribute stored on any
+        // object of the module (later, from outside the class, by setattr) may exist
+        {"stored_attributes",
+         "class Item:\n"
+         "    def __del__(self):\n"
+         "        print(self.name, self.size)\n"
+         "it = Item()\n"
+         "it.name = 'a'\n"
+         "setattr(it, 'size', 1)\n"
+         "print(it.missing)\n",
+         {"AttributeError: 'Item' has no attribute 'missing'"}},
+        // setattr with a computed name, __dict__: the attributes are not checked
+        {"dynamic_attributes",
+         "class P:\n"
+         "    pass\n"
+         "p = P()\n"
+         "p.__dict__.update({'x': 1})\n"
+         "print(p.x)\n",
+         {}},
+        // __new__ receives the class; a constructor assigned in the class body
+        {"new_receives_class",
+         "class P:\n"
+         "    def __new__(cls, v):\n"
+         "        print(cls.__name__)\n"
+         "        return object.__new__(cls)\n"
+         "def init(self, a):\n"
+         "    pass\n"
+         "class DC:\n"
+         "    __init__ = init\n"
+         "print(P(1), DC(1).a)\n",
+         {}},
+        // __getattribute__ gives any attribute
+        {"getattribute_class",
+         "class S:\n"
+         "    def __getattribute__(self, name):\n"
+         "        return name\n"
+         "print(S().anything)\n",
+         {}},
     };
 
     for (SoundnessCase const& c: cases) {

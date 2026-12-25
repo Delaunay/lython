@@ -413,6 +413,14 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `global` declarations of its functions): a function body can use them before they are
     // bound, they are bound when the function runs
     Array<StringRef> module_names;
+    // attributes python lets any code create: the names stored or deleted on any object of the
+    // module (`obj.x = 1`, `setattr(obj, "x", 1)`), reading them is not checked;
+    // dynamic_attributes: the module writes attributes sema cannot name (`setattr(o, name, v)`,
+    // `__dict__`, `vars(o)`), the attributes of its classes are not checked at all
+    Array<StringRef> stored_attributes;
+    bool             dynamic_attributes = false;
+    void             collect_stored_attributes(Node* root, int depth = 0);
+    bool             attribute_may_exist(StringRef name) const;
     Array<StringRef> global_names;  // the names of the `global` declarations of the module
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
