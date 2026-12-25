@@ -108,7 +108,8 @@ TEST_CASE("RVM_programs_gc_stress") {
 
 // A callback loop inside native code (sorted(key=f), map(f, ...), any(generator)) collects:
 // the garbage the callbacks make does not accumulate until the native returns
-TEST_CASE("RVM_gc_in_native_callbacks") {
+// (in parts: a Catch2 section and a ctest each, rvm.RVM_gc_in_native_callbacks.part<i>)
+TEST_CASE("RVM_gc_in_native_callbacks", "[parts]") {
     std::vector<std::string> programs = {
         "r = max(range(300000), key=lambda x: [x])",
         "r = sorted(range(300000), key=lambda x: [x][0])",
@@ -132,19 +133,26 @@ TEST_CASE("RVM_gc_in_native_callbacks") {
         "    def __eq__(self, o):\n        return [self.v] == [o.v]\n"
         "r = set([K(i % 20) for i in range(30000)])",
     };
-    for (std::string const& code: programs) {
-        INFO(code);
-        outlog().disable_all();
-        std::stringstream out;
-        rvm::VM           vm;
-        vm.out = &out;
-        rvm::RunResult result = vm.run_source(code + "\nprint('ok')\n");
-        INFO(result.error);
-        REQUIRE(result.ok);
-        REQUIRE(out.str() == "ok\n");
-        REQUIRE(vm.stats.collections > 0);
-        // 300000 lists were made, at most a couple of collection thresholds are alive
-        REQUIRE(vm.object_count() < 200000);
+    std::size_t const per_part = 5;
+    REQUIRE(programs.size() == 3 * per_part);  // the parts tests/CMakeLists.txt runs
+    for (std::size_t part = 0; part < 3; part++) {
+        SECTION("part" + std::to_string(part)) {
+            for (std::size_t i = part * per_part; i < (part + 1) * per_part; i++) {
+                std::string const& code = programs[i];
+                INFO(code);
+                outlog().disable_all();
+                std::stringstream out;
+                rvm::VM           vm;
+                vm.out                = &out;
+                rvm::RunResult result = vm.run_source(code + "\nprint('ok')\n");
+                INFO(result.error);
+                REQUIRE(result.ok);
+                REQUIRE(out.str() == "ok\n");
+                REQUIRE(vm.stats.collections > 0);
+                // 300000 lists were made, at most a couple of collection thresholds are alive
+                REQUIRE(vm.object_count() < 200000);
+            }
+        }
     }
 }
 
@@ -1040,7 +1048,8 @@ TEST_CASE("RVM_disassemble") {
 
 // asyncio runs on every event loop backend lython was built with (rvm/loop.h): libuv and the
 // portable one (std::chrono, used without libuv: WebAssembly)
-TEST_CASE("RVM_asyncio_loop_backends") {
+// (in parts: a Catch2 section and a ctest each, rvm.RVM_asyncio_loop_backends.<section>)
+TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
     std::vector<std::string> backends = rvm::loop_backends();
     REQUIRE(std::find(backends.begin(), backends.end(), "portable") != backends.end());
 #if WITH_LIBUV
@@ -1048,56 +1057,67 @@ TEST_CASE("RVM_asyncio_loop_backends") {
 #endif
 
     // the asyncio programs, and the tasks awaiting channels and threads (the inbox of the loop)
-    for (const char* name: {"asyncio_module", "asyncio_wait_timeout", "asyncio_channels", "threads_asyncio"}) {
-        std::filesystem::path program  = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
-        program.replace_extension(".py");
-        std::filesystem::path expected = program;
-        expected.replace_extension(".out");
+    for (const char* name:
+         {"asyncio_module", "asyncio_wait_timeout", "asyncio_channels", "threads_asyncio"}) {
+        SECTION(name) {
+            std::filesystem::path program =
+                std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
+            program.replace_extension(".py");
+            std::filesystem::path expected = program;
+            expected.replace_extension(".out");
 
-        for (std::string const& backend: backends) {
-            INFO(name << " " << backend);
-            outlog().disable_all();
-            std::stringstream out, err;
-            rvm::VM           vm;
-            vm.out          = &out;
-            vm.err          = &err;
-            vm.loop_backend = backend;
-            rvm::RunResult result = vm.run_source(read(program.string()), program.string());
-            INFO(result.error);
-            REQUIRE(result.ok);
-            REQUIRE(out.str() == read(expected.string()));
+            for (std::string const& backend: backends) {
+                INFO(name << " " << backend);
+                outlog().disable_all();
+                std::stringstream out, err;
+                rvm::VM           vm;
+                vm.out                = &out;
+                vm.err                = &err;
+                vm.loop_backend       = backend;
+                rvm::RunResult result = vm.run_source(read(program.string()), program.string());
+                INFO(result.error);
+                REQUIRE(result.ok);
+                REQUIRE(out.str() == read(expected.string()));
 
-            std::stringstream loop_name;
-            vm.out = &loop_name;
-            REQUIRE(vm.run_source("import _loop\nprint(_loop.backend)\n").ok);
-            REQUIRE(loop_name.str() == backend + "\n");
+                std::stringstream loop_name;
+                vm.out = &loop_name;
+                REQUIRE(vm.run_source("import _loop\nprint(_loop.backend)\n").ok);
+                REQUIRE(loop_name.str() == backend + "\n");
+            }
         }
     }
 
-    // the sockets need libuv: the portable backend has no I/O
-    {
-        std::stringstream out;
-        rvm::VM           vm;
-        vm.out          = &out;
-        vm.loop_backend = "portable";
-        rvm::RunResult result = vm.run_source("import asyncio\n"
-                                              "async def main():\n"
-                                              "    try:\n"
-                                              "        await asyncio.open_connection('127.0.0.1', 1)\n"
-                                              "    except NotImplementedError as e:\n"
-                                              "        print(e)\n"
-                                              "asyncio.run(main())\n");
-        INFO(result.error);
-        REQUIRE(result.ok);
-        REQUIRE(out.str() == "the event loop backend 'portable' has no I/O (sockets need libuv)\n");
-    }
+    SECTION("errors") {
+        // the sockets need libuv: the portable backend has no I/O
+        {
+            std::stringstream out;
+            rvm::VM           vm;
+            vm.out          = &out;
+            vm.loop_backend = "portable";
+            rvm::RunResult result =
+                vm.run_source("import asyncio\n"
+                              "async def main():\n"
+                              "    try:\n"
+                              "        await asyncio.open_connection('127.0.0.1', 1)\n"
+                              "    except NotImplementedError as e:\n"
+                              "        print(e)\n"
+                              "asyncio.run(main())\n");
+            INFO(result.error);
+            REQUIRE(result.ok);
+            REQUIRE(out.str() ==
+                    "the event loop backend 'portable' has no I/O (sockets need libuv)\n");
+        }
 
-    // an unknown backend
-    rvm::VM vm;
-    vm.loop_backend       = "nope";
-    rvm::RunResult result = vm.run_source("import asyncio\n");
-    REQUIRE(!result.ok);
-    REQUIRE(result.error.find("ImportError: no event loop backend 'nope' (available: ") != std::string::npos);
+        // an unknown backend
+        {
+            rvm::VM vm;
+            vm.loop_backend       = "nope";
+            rvm::RunResult result = vm.run_source("import asyncio\n");
+            REQUIRE(!result.ok);
+            REQUIRE(result.error.find("ImportError: no event loop backend 'nope' (available: ") !=
+                    std::string::npos);
+        }
+    }
 }
 
 // the "host" backend (rvm/loop.h): the host does the waits (the JSPI bundle of wasm suspends the

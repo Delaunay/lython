@@ -17,9 +17,7 @@ using namespace lython;
 // Several VMs run at the same time on different threads: each VM owns its heap, collector,
 // names and event loop, the compiler pipeline (lexer, parser, lowering, compiler) keeps no
 // shared mutable state. Run under ThreadSanitizer to find the data races: a build with
-// -fsanitize=thread in CMAKE_CXX_FLAGS / CMAKE_EXE_LINKER_FLAGS (and WITH_VALGRIND=ON: the
-// system allocator), then `setarch $(uname -m) -R bin/rvm_threads_test` (tsan needs the
-// address space layout randomization off on recent kernels)
+// -DLY_SANITIZE=thread (CI: the tsan job)
 
 namespace {
 
@@ -46,26 +44,22 @@ struct Outcome {
 };
 
 // the programs every thread compiles and runs (asyncio, generics, namespaces, imports from
-// the disk, frozen modules)
-std::vector<Program> load_programs() {
+// the disk, frozen modules), in parts of about the same duration (a Catch2 section each,
+// `-c part<i>`): one ctest per part keeps each well under the per-test timeout of CI
+// (tests/CMakeLists.txt, rvm_threads.<case>.part0-4)
+std::vector<std::vector<const char*>> const program_parts = {
+    {"type_params"},
+    {"asyncio_module", "basics", "classes"},
+    {"collections_module", "coroutines", "generators"},
+    {"enum_module", "dataclasses_module", "sys_module", "exceptions"},
+    {"functools_module", "imports", "strings", "containers"},
+};
+
+std::vector<Program> load_programs(std::vector<const char*> const& names) {
     std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
 
     std::vector<Program> programs;
-    for (const char* name: {"basics",
-                            "classes",
-                            "generators",
-                            "asyncio_module",
-                            "coroutines",
-                            "type_params",
-                            "sys_module",
-                            "exceptions",
-                            "functools_module",
-                            "collections_module",
-                            "dataclasses_module",
-                            "enum_module",
-                            "imports",
-                            "strings",
-                            "containers"}) {
+    for (const char* name: names) {
         Program p;
         p.name     = name;
         p.path     = (folder / (std::string(name) + ".py")).string();
@@ -95,9 +89,10 @@ Outcome run(Program const& program, std::size_t gc_stress, std::string const& lo
     return outcome;
 }
 
-void run_concurrently(std::size_t nthreads, std::size_t gc_stress) {
+void run_concurrently(std::size_t                 nthreads,
+                      std::size_t                 gc_stress,
+                      std::vector<Program> const& programs) {
     outlog().disable_all();
-    std::vector<Program> programs = load_programs();
 
     std::vector<std::vector<Outcome>> outcomes(nthreads);
     std::vector<std::thread>          threads;
@@ -133,12 +128,22 @@ void run_concurrently(std::size_t nthreads, std::size_t gc_stress) {
     }
 }
 
+void run_parts(std::size_t nthreads, std::size_t gc_stress) {
+    // a part CMake does not know would not run (-c of an unknown section passes)
+    REQUIRE(program_parts.size() == 5);
+    for (std::size_t part = 0; part < program_parts.size(); part++) {
+        SECTION("part" + std::to_string(part)) {
+            run_concurrently(nthreads, gc_stress, load_programs(program_parts[part]));
+        }
+    }
+}
+
 }  // namespace
 
-TEST_CASE("RVM_concurrent_vms") { run_concurrently(4, 0); }
+TEST_CASE("RVM_concurrent_vms", "[parts]") { run_parts(4, 0); }
 
 // the collector runs often in every VM at the same time
-TEST_CASE("RVM_concurrent_vms_gc_stress") { run_concurrently(3, 200); }
+TEST_CASE("RVM_concurrent_vms_gc_stress", "[parts]") { run_parts(3, 200); }
 
 // =============================================================================
 // The threads module (src/rvm/threads.cpp) and the portable values (src/rvm/portable.h)

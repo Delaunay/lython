@@ -64,6 +64,19 @@ MACRO(TEST_MACRO NAME PATH)
     COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${NAME}_test ${ARGN})
 ENDMACRO(TEST_MACRO)
 
+# the slow test cases (tagged [parts], excluded from the ctest of their file) are split in Catch2
+# sections: one ctest per section, <name>.<case>.<section>, keeps each well under the 60s
+# per-test timeout of CI (and the sanitized builds fast enough). `-c <section>` of an unknown
+# section passes: the cases with numbered parts check that they have exactly these
+MACRO(TEST_PARTS NAME CASE)
+  FOREACH(PART ${ARGN})
+    ADD_TEST(
+      NAME ${NAME}.${CASE}.${PART}
+      WORKING_DIRECTORY .
+      COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${NAME}_test ${CASE} -c ${PART})
+  ENDFOREACH()
+ENDMACRO(TEST_PARTS)
+
 
 # add test here
 # file_name_test.cpp ==> CBTEST_MACRO(file_name)
@@ -83,7 +96,10 @@ TEST_MACRO(vm .)
 # CI): rvm.<name> and rvm_gc_stress.<name> run one section (-c) of RVM_programs /
 # RVM_programs_gc_stress; `rvm` runs the other test cases. `rvm_test RVM_programs` still runs
 # all the programs at once.
-TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress")
+TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress" "~[parts]")
+TEST_PARTS(rvm RVM_gc_in_native_callbacks part0 part1 part2)
+TEST_PARTS(rvm RVM_asyncio_loop_backends
+  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio errors)
 FILE(GLOB RVM_PROGRAMS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/rvm/*.py)
 FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
   GET_FILENAME_COMPONENT(RVM_PROGRAM_NAME ${RVM_PROGRAM} NAME_WE)
@@ -109,9 +125,16 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
     WORKING_DIRECTORY .
     COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_library_test "RVM_programs_without_library" -c ${RVM_PROGRAM_NAME})
   SET_TESTS_PROPERTIES(rvm_core.${RVM_PROGRAM_NAME} PROPERTIES LABELS rvm_core_programs)
+  # the programs that start threads or wake event loops from other threads
+  IF(RVM_PROGRAM_NAME MATCHES "^(threads_|asyncio_)")
+    SET_PROPERTY(TEST rvm.${RVM_PROGRAM_NAME} rvm_gc_stress.${RVM_PROGRAM_NAME}
+      rvm_core.${RVM_PROGRAM_NAME} APPEND PROPERTY LABELS threads)
+  ENDIF()
 ENDFOREACH()
 TEST_MACRO(rvm_library . "~RVM_programs_without_library")
-TEST_MACRO(rvm_threads .)
+TEST_MACRO(rvm_threads . "~[parts]")
+TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
+TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
@@ -369,3 +392,18 @@ ENDIF()
 
 # add_executable(scratch scratch_test.cpp)
 # TARGET_LINK_LIBRARIES(scratch stblyb ${TEST_LIBRARIES})
+
+# the label `threads`: the tests that run code on several threads, what the tsan job of CI runs
+# (ThreadSanitizer finds nothing in the single threaded ones and the whole suite takes ~40 min
+# under it)
+SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads
+  rvm.RVM_asyncio_loop_backends.asyncio_module rvm.RVM_asyncio_loop_backends.asyncio_wait_timeout
+  rvm.RVM_asyncio_loop_backends.asyncio_channels rvm.RVM_asyncio_loop_backends.threads_asyncio
+  rvm.RVM_asyncio_loop_backends.errors
+  rvm_threads.RVM_concurrent_vms.part0 rvm_threads.RVM_concurrent_vms.part1
+  rvm_threads.RVM_concurrent_vms.part2 rvm_threads.RVM_concurrent_vms.part3
+  rvm_threads.RVM_concurrent_vms.part4
+  rvm_threads.RVM_concurrent_vms_gc_stress.part0 rvm_threads.RVM_concurrent_vms_gc_stress.part1
+  rvm_threads.RVM_concurrent_vms_gc_stress.part2 rvm_threads.RVM_concurrent_vms_gc_stress.part3
+  rvm_threads.RVM_concurrent_vms_gc_stress.part4
+  APPEND PROPERTY LABELS threads)
