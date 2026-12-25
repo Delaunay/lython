@@ -199,6 +199,13 @@ struct Compiler {
 
         // class body: register of the __class__ cell of the methods (zero argument super())
         int class_cell = -1;
+        // class body: register of its namespace, seen by its annotation scopes (python's
+        // __classdict__)
+        int classdict = -1;
+        // an annotation scope of a class body (or nested in one): the names it does not bind
+        // are looked up in the class namespace first (python's LOAD_FROM_DICT_OR_DEREF /
+        // LOAD_FROM_DICT_OR_GLOBALS)
+        bool sees_class = false;
 
         // registers of the named locals that are bound on every path reaching the
         // instruction being compiled, reads of the other locals are checked (CHECKBOUND);

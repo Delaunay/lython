@@ -328,6 +328,30 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // class body (@prop.setter, @dispatch.register), the bodies of the methods do not
     ClassDef* decorator_class = nullptr;
 
+    // the annotations of a function are evaluated where it is defined, not in its scope:
+    // they do not see its parameters (bound from `params_start`); a method's see the names of
+    // its class body, after its type parameters (python's annotation scopes)
+    struct AnnotationView {
+        int                     params_start = 0;
+        ClassDef*               cls          = nullptr;
+        Array<TypeParam> const* type_params  = nullptr;
+    };
+    AnnotationView* annotation_view = nullptr;
+    // valid: the annotation is a type
+    TypeExpr*       resolve_annotation(ExprNode* annotation, int depth, bool& valid);
+
+    // the value of a type alias, the bound of a type parameter: evaluated lazily, a name
+    // unknown when the statement runs is not an error
+    int lazy_values = 0;
+
+    // binds the type parameters of a generic in the current scope (the bounds are checked
+    // lazily), returns the index of the first one
+    int bind_type_params(Array<TypeParam> const& params, int depth);
+
+    // in a class body, an annotation scope cannot contain a lambda or a comprehension
+    // (python 3.12)
+    void check_class_annotation_scope(ExprNode* expr);
+
     // from __future__ import annotations: the annotations are not evaluated by python
     bool lazy_annotations = false;
     bool resolving_lazy   = false;

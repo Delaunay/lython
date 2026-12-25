@@ -53,6 +53,7 @@ def LY_0():
     Ts = __builtin_typeparam("*Ts")
     LY_2 = __builtin_generic(T, Ts)
 
+    # Box is stored in LY_1
     class Box(Base, LY_2, metaclass=M):
         """doc"""
         __type_params__ = T, Ts
@@ -61,6 +62,7 @@ def LY_0():
         def LY_3():
             U = __builtin_typeparam("U")
 
+            # get is stored in LY_4
             def get(self, u: U) -> T:
                 return __builtin_getattr(self, "x")
 

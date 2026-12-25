@@ -792,6 +792,9 @@ void Parser::expect_newline(Node* stmt, CodeLocation const& loc) {
 }
 
 // Statement_1
+// the first yield / await / := of an expression an annotation scope evaluates (see below)
+static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode* comp = nullptr);
+
 StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
     TRACE_START();
 
@@ -828,6 +831,21 @@ StmtNode* Parser::parse_function_def(Node* parent, bool async, int depth) {
         stmt->returns = parse_expression(stmt, depth + 1);
     }
 
+    // def f[T](x: T) -> T: the annotations are evaluated by the annotation scope of the type
+    // parameters (the defaults are not)
+    if (!stmt->type_params.empty()) {
+        Array<ExprNode*> annotations;
+        stmt->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                annotations.push_back(iter.arg.annotation.value());
+            }
+        });
+        if (stmt->returns.has_value()) {
+            annotations.push_back(stmt->returns.value());
+        }
+        generic_definition_error(stmt, annotations);
+    }
+
     expect_token(':', true, stmt, LOC);
     Token last = dummy();
     if (!parse_inline_body(stmt, stmt->body, last, depth)) {
@@ -862,6 +880,16 @@ StmtNode* Parser::parse_class_def(Node* parent, int depth) {
     if (token().type() == tok_parens) {
         next_token();
         parse_call_args(stmt, stmt->bases, stmt->keywords, depth + 1, &stmt->comments);
+    }
+
+    // class C[T](Base[T]): the bases and the keywords are evaluated by the annotation scope of
+    // the type parameters
+    if (!stmt->type_params.empty()) {
+        Array<ExprNode*> exprs = stmt->bases;
+        for (Keyword const& kw: stmt->keywords) {
+            exprs.push_back(kw.value);
+        }
+        generic_definition_error(stmt, exprs);
     }
 
     expect_token(':', true, stmt, LOC);
@@ -2183,7 +2211,7 @@ StmtNode* Parser::parse_global(Node* parent, int depth) {
 // their own (see the lowering): like python, they cannot contain a yield, an await or a := (the
 // lambdas are functions of their own, the comprehensions are scopes of their own except for
 // their first iterable). Returns the message of the first one found, empty if none
-static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode* comp = nullptr) {
+static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode* comp) {
     if (expr == nullptr) {
         return String();
     }
@@ -2218,9 +2246,12 @@ static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode
         }
         return String();
     };
+    // `where` is "type alias", "TypeVar bound" or "generic" (the definition of a generic)
+    bool   generic = String(where) == "generic";
+    String within  = generic ? String("within the definition of a generic") : String("within a ") + where;
     auto forbidden = [&](char const* what) -> String {
         if (comp == nullptr) {
-            return String(what) + " cannot be used within a " + where;
+            return String(what) + " cannot be used " + within;
         }
         return String();
     };
@@ -2246,7 +2277,8 @@ static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode
         return forbidden("await expression");
     case NodeKind::NamedExpr:
         if (comp != nullptr) {
-            return String("assignment expression within a comprehension cannot be used in a ") + where;
+            return String("assignment expression within a comprehension cannot be used ") +
+                   (generic ? within : String("in a ") + where);
         }
         return forbidden("named expression");
     case NodeKind::Lambda: {
@@ -2342,6 +2374,18 @@ static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode
         return err.empty() ? opt(n->step) : err;
     }
     default: return String();
+    }
+}
+
+// the annotations of `def f[T]`, the bases and keywords of `class C[T]`
+void Parser::generic_definition_error(Node* stmt, Array<ExprNode*> const& exprs) {
+    for (ExprNode* expr: exprs) {
+        String forbidden = annotation_scope_error(expr, "generic");
+        if (!forbidden.empty()) {
+            ParsingError& error = parser_kwerror(LOC, "SyntaxError", forbidden);
+            add_wip_expr(error, stmt);
+            PARSER_THROW(SyntaxError, error);
+        }
     }
 }
 

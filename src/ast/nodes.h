@@ -939,6 +939,11 @@ struct FunctionDef: public StmtNode {
     // (def f[T](): the annotation scope returns `f` without binding it, see ANormalForm)
     Identifier store_as;
 
+    // LOWERING: an annotation scope (PEP 695): the type parameters of `def f[T]`, `class C[T]`,
+    // `type X[T]`, the value of a type alias, the bound of a type parameter. In a class body
+    // it sees the class namespace (python's __classdict__), its nested annotation scopes too
+    bool annotation_scope = false;
+
     FunctionDef(): StmtNode(NodeKind::FunctionDef), async(false), generator(false) {}
 };
 

@@ -1592,7 +1592,8 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
     }
     slots_layout(*this, cls);
 
-    UpVal* cell = nullptr;
+    UpVal* cell           = nullptr;
+    UpVal* classdict_cell = nullptr;
     for (auto& e: ns.as<Dict>()->table.entries) {
         if (!e.alive) {
             continue;
@@ -1604,6 +1605,12 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
                 raise(b.TypeError, "__classcell__ must be a nonlocal cell, not " + type_name(e.value));
             }
             cell = e.value.as<UpVal>();
+            continue;
+        }
+        // the namespace seen by the annotation scopes of the class body (python's
+        // __classdictcell__): the class from now on (CLASSDICTGET looks up its own attributes)
+        if (e.key.is<String>() && e.key.as<String>()->data == "__classdictcell__" && e.value.is<UpVal>()) {
+            classdict_cell = e.value.as<UpVal>();
             continue;
         }
         cls->dict.set(e.key, e.value);
@@ -1632,6 +1639,9 @@ TValue VM::type_new(Class* mcs, CallArgs const& args) {
     }
     if (cell != nullptr) {
         *cell->v = TValue::object(cls);
+    }
+    if (classdict_cell != nullptr) {
+        *classdict_cell->v = TValue::object(cls);
     }
 
     // type(name, bases, ns, **kwargs): the keywords go to __init_subclass__
@@ -2965,15 +2975,40 @@ VM::Status VM::run(std::size_t base) {
                     R[a] = frame->ns_mapping.is_undef() ? TValue::object(frame->ns) : frame->ns_mapping;
                     break;
 
-                case OpCode::CLASSCELL:
+                case OpCode::CLASSDICTGET: {
+                    TValue ns  = *cl->upvals[std::size_t(get_B(i))]->v;
+                    TValue key = K[get_C(i)];
+                    Dict*  own = ns.is<Dict>() ? ns.as<Dict>() : nullptr;
+                    if (ns.is<Class>()) {
+                        // the class is built: its own attributes
+                        if (TValue* v = ns.as<Class>()->dict.find(key)) {
+                            R[a] = *v;
+                            frame->pc += 1;
+                        }
+                    } else if (own != nullptr && own->subclass == nullptr) {
+                        if (TValue* v = own->table.find(key)) {
+                            R[a] = *v;
+                            frame->pc += 1;
+                        }
+                    } else {
+                        TValue found;
+                        if (namespace_get(*this, ns, key, found)) {
+                            R[a] = found;
+                            frame->pc += 1;
+                        }
+                    }
+                    break;
+                }
+
+                case OpCode::CLASSCELL: {
+                    TValue key = TValue::object(get_C(i) == 0 ? names.__classcell__ : names.__classdictcell__);
                     if (!frame->ns_mapping.is_undef()) {
-                        setitem(frame->ns_mapping, TValue::object(names.__classcell__),
-                                TValue::object(find_upval(frame, a)));
+                        setitem(frame->ns_mapping, key, TValue::object(find_upval(frame, a)));
                         break;
                     }
-                    frame->ns->table.set(TValue::object(names.__classcell__),
-                                         TValue::object(find_upval(frame, a)));
+                    frame->ns->table.set(key, TValue::object(find_upval(frame, a)));
                     break;
+                }
 
                 case OpCode::SUPER: {
                     if (get_C(i) == 0) {
@@ -4708,7 +4743,8 @@ void VM::disassemble(Proto* proto, std::ostream& os, int depth) {
         case OpCode::IMPORT: os << "\t; " << repr(proto->k[std::size_t(get_Bx(i))]); break;
         case OpCode::IMPORTFROM: os << "\t; " << repr(proto->k[std::size_t(get_C(i))]); break;
         case OpCode::GETATTR:
-        case OpCode::SELF: os << "\t; " << proto->k[std::size_t(get_C(i))].as<String>()->data; break;
+        case OpCode::SELF:
+        case OpCode::CLASSDICTGET: os << "\t; " << proto->k[std::size_t(get_C(i))].as<String>()->data; break;
         case OpCode::SETATTR: os << "\t; " << proto->k[std::size_t(get_B(i))].as<String>()->data; break;
         case OpCode::JMP:
         case OpCode::SETUPEXCEPT: os << "\t; to " << (int(pc) + 1 + get_sBx(i)); break;

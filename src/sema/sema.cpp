@@ -1,3 +1,4 @@
+#include "comptime/walk.h"
 #include "sema/sema.h"
 #include "builtin/operators.h"
 #include "dependencies/fmt.h"
@@ -2274,7 +2275,8 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (func == "vars" || func == "globals" || func == "exec") {
                 dynamic_names = true;
             }
-            if (func == "__builtin_typealias") {
+            // the lazily evaluated value of a type alias, bound of a type parameter
+            if (func == "__builtin_typealias" || func == "__builtin_typeparam") {
                 for (std::size_t i = 1; i < call->args.size(); i++) {
                     if (Name* name = cast<Name>(call->args[i])) {
                         lazy_functions.push_back(name->id);
@@ -2299,7 +2301,7 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
 }
 
 bool SemanticAnalyser::unknown_name_is_error(ExprNode*) {
-    if (dynamic_names) {
+    if (dynamic_names || lazy_values > 0) {
         return false;
     }
     // a class body with a metaclass: __prepare__ can give the body a namespace of its own
@@ -3028,8 +3030,9 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         if (in(iter.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
             TypeExpr* ann_t = nullptr;
             if (iter.arg.annotation.has_value()) {
-                ann_t = resolve_type(iter.arg.annotation.value(), depth);
-                if (!is_type(ann_t, depth, LOC)) {
+                bool valid = false;
+                ann_t      = resolve_annotation(iter.arg.annotation.value(), depth, valid);
+                if (!valid) {
                     ann_t = nullptr;
                 }
             }
@@ -3060,8 +3063,7 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         bool ann_v = false;
 
         if(iter.arg.annotation.has_value()) {
-            ann_t = resolve_type(iter.arg.annotation.value(), depth);
-            ann_v = is_type(ann_t, depth, LOC);
+            ann_t = resolve_annotation(iter.arg.annotation.value(), depth, ann_v);
         }
 
         if (iter.value) {
@@ -3139,9 +3141,10 @@ Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, in
         PopGuard ctx(semactx, SemaContext{false, true});
 
         if (n->returns.has_value()) {
-            auto* return_t = resolve_type(n->returns.value(), depth);
+            bool  valid    = false;
+            auto* return_t = resolve_annotation(n->returns.value(), depth, valid);
 
-            if (is_type(return_t, depth, LOC)) {
+            if (valid) {
                 type->returns = return_t;
             }
         }
@@ -3497,6 +3500,17 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
     check_unique_arguments(n->args, n);
     check_unique_type_params(n->type_params, n);
+    // def f[T](x: T) in a class body: the annotations are evaluated by an annotation scope
+    if (lst != nullptr && lst->kind == NodeKind::ClassDef && !n->type_params.empty()) {
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                check_class_annotation_scope(iter.arg.annotation.value());
+            }
+        });
+        if (n->returns.has_value()) {
+            check_class_annotation_scope(n->returns.value());
+        }
+    }
 
     // Insert the function into the global context
     // the arrow type is not created right away to prevent
@@ -3520,12 +3534,22 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // def f[T](x: T): the type parameters are names of the function scope
-        // TODO: they are bound as types without being a TypeVar (no generic arrow types), their
-        //       bounds are not checked
-        for (TypeParam const& param: n->type_params) {
-            int param_id = bindings.add(param.name, nullptr, Type_t());
-            bindings.bindings[param_id].type_param = true;
+        // TODO: they are bound as types without being a TypeVar (no generic arrow types)
+        bind_type_params(n->type_params, depth);
+
+        // lowered code: an annotation scope of a class body sees the names of the class body
+        if (n->annotation_scope && class_names != nullptr) {
+            for (ClassDef::Attr const& attr: class_names->attributes) {
+                bindings.add(attr.name, attr.stmt, attr.type);
+            }
         }
+
+        // the annotations see the names of the enclosing scope, not the parameters
+        AnnotationView view;
+        view.params_start = int(bindings.bindings.size());
+        view.cls          = class_names;
+        view.type_params  = &n->type_params;
+        AnnotationView* outer_view = annotation_view;
 
         // a method sees its class as `__class__` (zero argument super() uses it)
         if (lst != nullptr && lst->kind == NodeKind::ClassDef) {
@@ -3534,7 +3558,9 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
         // Create the function type from the arguments
         // this will also add the arguments to the context
+        annotation_view    = &view;
         fun_type           = functiondef_arrow(n, lst, depth);
+        annotation_view    = outer_view;
         TypeExpr* return_t = fun_type->returns;
 
         // Update the function type at the very end
@@ -3805,6 +3831,7 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
 }
 
 TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
+    bool     in_class = block_kind() == CodeBlock::Class;
     PopGuard _(nested, n);
     PopGuard _n(namespaces, str(n->name));
 
@@ -3814,13 +3841,27 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     int   id      = bindings.add(n->store_as != StringRef() ? n->store_as : n->name, n, Type_t());
     Name* class_t = make_ref(n, str(n->name), Type_t());
 
-    // class C[T]: the type parameters are visible from the bases and the body
-    // TODO: they stay bound after the class (the scope of the class body is not popped),
-    //       as types without being a TypeVar
+    // class C[T]: the type parameters are visible from the bases and the body, not after the
+    // class (TODO: they are bound as types without being a TypeVar)
     check_unique_type_params(n->type_params, n);
-    for (TypeParam const& param: n->type_params) {
-        int param_id = bindings.add(param.name, nullptr, Type_t());
-        bindings.bindings[param_id].type_param = true;
+    int first_param = bind_type_params(n->type_params, depth);
+    struct HideParams {
+        Bindings& bindings;
+        int       first;
+        int       count;
+        ~HideParams() {
+            for (int i = first; i < first + count && i < int(bindings.bindings.size()); i++) {
+                bindings.bindings[i].name = StringRef();
+            }
+        }
+    } hide_params{bindings, first_param, int(n->type_params.size())};
+    if (in_class && !n->type_params.empty()) {
+        for (ExprNode* base: n->bases) {
+            check_class_annotation_scope(base);
+        }
+        for (Keyword const& kw: n->keywords) {
+            check_class_annotation_scope(kw.value);
+        }
     }
 
     // the attributes and methods of the bases are visible from the class,
@@ -4721,11 +4762,130 @@ int SemanticAnalyser::nonlocal_end() const {
     return function_scopes[function_scopes.size() - 1];
 }
 
-// type X[T] = value: the value is evaluated lazily (it can reference names defined later)
-// TODO: check the value as a type expression, with the type parameters in scope
+// type X[T] = value: the value is evaluated lazily (it can reference names defined later, a
+// name unknown here is not an error), with the type parameters in scope
 TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
+    check_unique_type_params(n->type_params, n);
+    if (block_kind() == CodeBlock::Class) {
+        check_class_annotation_scope(n->value);
+    }
+    // the value can reference the alias (type Nested = tuple[int, Nested])
     bindings.add(n->name, nullptr, nullptr);
+    {
+        Scope scope(bindings);
+        bind_type_params(n->type_params, depth);
+        lazy_values += 1;
+        exec(n->value, depth);
+        lazy_values -= 1;
+    }
     return nullptr;
+}
+
+int SemanticAnalyser::bind_type_params(Array<TypeParam> const& params, int depth) {
+    int first = int(bindings.bindings.size());
+    for (TypeParam const& param: params) {
+        int param_id = bindings.add(param.name, nullptr, Type_t());
+        bindings.bindings[param_id].type_param = true;
+    }
+    // the bounds are evaluated lazily, they see the type parameters
+    for (TypeParam const& param: params) {
+        if (param.bound == nullptr) {
+            continue;
+        }
+        if (block_kind() == CodeBlock::Class) {
+            check_class_annotation_scope(param.bound);
+        }
+        lazy_values += 1;
+        exec(param.bound, depth);
+        lazy_values -= 1;
+    }
+    return first;
+}
+
+// python 3.12: "Cannot use lambda in annotation scope within class scope" (the annotation scopes
+// of a class body can see the class variables, their functions could not)
+void SemanticAnalyser::check_class_annotation_scope(ExprNode* expr) {
+    struct Find: comptime::Walk {
+        ExprNode* found = nullptr;
+        void      expr(ExprNode*& slot) override {
+            if (found != nullptr || slot == nullptr) {
+                return;
+            }
+            switch (slot->kind) {
+            case NodeKind::Lambda:
+            case NodeKind::ListComp:
+            case NodeKind::SetComp:
+            case NodeKind::DictComp:
+            case NodeKind::GeneratorExp: found = slot; return;
+            default: children(slot);
+            }
+        }
+    } find;
+    ExprNode* slot = expr;
+    find.expr(slot);
+    if (find.found == nullptr) {
+        return;
+    }
+    char const* what = find.found->kind == NodeKind::Lambda ? "lambda" : "comprehension";
+    SEMA_ERROR(find.found, SemaSyntaxError, fmt::format("Cannot use {} in annotation scope within class scope", what));
+}
+
+// a parameter or return annotation: evaluated where the function is defined (AnnotationView)
+TypeExpr* SemanticAnalyser::resolve_annotation(ExprNode* annotation, int depth, bool& valid) {
+    if (annotation_view == nullptr) {
+        TypeExpr* type = resolve_type(annotation, depth);
+        valid          = is_type(type, depth, LOC);
+        return type;
+    }
+    Scope scope(bindings);
+    int   hidden_begin    = bindings.hidden_begin;
+    int   hidden_end      = bindings.hidden_end;
+    bindings.hidden_begin = annotation_view->params_start;
+    bindings.hidden_end   = int(scope.oldsize);
+    // the names of the class body (the type parameters of the method come first)
+    Array<StringRef> class_names;
+    if (annotation_view->cls != nullptr) {
+        for (ClassDef::Attr const& attr: annotation_view->cls->attributes) {
+            bool type_param = false;
+            if (annotation_view->type_params != nullptr) {
+                for (TypeParam const& param: *annotation_view->type_params) {
+                    type_param = type_param || param.name == attr.name;
+                }
+            }
+            if (!type_param) {
+                bindings.add(attr.name, attr.stmt, attr.type);
+                class_names.push_back(attr.name);
+            }
+        }
+    }
+    TypeExpr* type        = resolve_type(annotation, depth);
+    valid                 = is_type(type, depth, LOC);
+    bindings.hidden_begin = hidden_begin;
+    bindings.hidden_end   = hidden_end;
+
+    // a type naming a name of the class body would be looked up again where it is used (the
+    // types are expressions): it is unknown
+    struct Uses: comptime::Walk {
+        Array<StringRef> const& names;
+        bool                    found = false;
+        Uses(Array<StringRef> const& names): names(names) {}
+        void expr(ExprNode*& slot) override {
+            Name* name = cast<Name>(slot);
+            if (name != nullptr && contains(names, name->id)) {
+                found = true;
+            }
+            children(slot);
+        }
+    } uses(class_names);
+    ExprNode* slot = annotation;
+    if (!class_names.empty()) {
+        uses.expr(slot);
+    }
+    if (uses.found) {
+        valid = false;
+        return nullptr;
+    }
+    return type;
 }
 
 TypeExpr* SemanticAnalyser::nonlocal(Nonlocal* n, int depth) {

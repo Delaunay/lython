@@ -229,6 +229,9 @@ static bool is_inlined_comprehension(FunctionDef* def) {
 //
 // Positions follow the order in which the compiler emits the code.
 //
+// the variable of a class body namespace its annotation scopes see (python's __classdict__)
+static char const* const classdict_name = "__classdict__";
+
 struct ScopeAnalysis {
     ScopeAnalysis(std::string const& temp_prefix): temp_prefix(temp_prefix) {}
 
@@ -702,7 +705,13 @@ struct ScopeAnalysis {
                 expr(annotation);
             }
             for (std::string const& name: free_of_function(n, &child_unbinds)) {
-                child_free.insert(key(name));
+                // only the annotation scopes see the namespace of a class body
+                if (name != classdict_name || n->annotation_scope) {
+                    child_free.insert(key(name));
+                }
+            }
+            if (n->annotation_scope) {
+                child_free.insert(classdict_name);
             }
             // a lowered comprehension assigning `y := ...`: y is a local of this scope
             for (StmtNode* inner: n->body) {
@@ -856,9 +865,12 @@ struct ScopeAnalysis {
                 free.insert(name);
             }
         }
-        // the class scope is transparent for its methods
+        // the class scope is transparent for its methods (its annotation scopes see its own
+        // namespace)
         for (std::string const& name: scope.child_free) {
-            free.insert(name);
+            if (name != classdict_name) {
+                free.insert(name);
+            }
         }
         for (std::string const& name: scope.nonlocals) {
             free.insert(name);
@@ -1137,6 +1149,11 @@ static void compute_temp_liveness(Proto* proto) {
         case OpCode::CLOSURE:
         case OpCode::LOADLOCALS:
         case OpCode::IMPORT: wr(a); break;
+        case OpCode::CLASSDICTGET:
+            // found: R[A] is set and the next instruction (which sets it) is skipped
+            wr(a);
+            succ2[pc] = int(pc) + 2 < int(n) ? int(pc) + 2 : -1;
+            break;
         case OpCode::LOADBOOL:
             wr(a);
             if (c != 0) {
@@ -1623,6 +1640,13 @@ int Compiler::upvalue_index(FuncState* state, std::string const& name) {
         // but its __class__ cell is
         desc.instack = true;
         desc.index   = uint16_t(parent->class_cell);
+    } else if (parent->kind == ScopeKind::Class && name == classdict_name) {
+        // and its namespace, to its annotation scopes
+        if (parent->classdict < 0) {
+            return -1;
+        }
+        desc.instack = true;
+        desc.index   = uint16_t(parent->classdict);
     } else if (parent_binds && local != parent->locals.end() && !parent->globals.count(name)) {
         desc.instack = true;
         desc.index   = uint16_t(local->second);
@@ -1680,7 +1704,24 @@ Compiler::Var Compiler::resolve(std::string const& id) {
         }
         break;
 
-    case ScopeKind::Function: break;
+    case ScopeKind::Function:
+        // an annotation scope: a name the class body binds is a global (after the class
+        // namespace), not a variable of the function enclosing the class
+        if (fs->sees_class) {
+            for (FuncState* parent = fs->parent; parent != nullptr; parent = parent->parent) {
+                if (parent->kind == ScopeKind::Class) {
+                    if (parent->assigned.count(name)) {
+                        var.kind = VarKind::Global;
+                        return var;
+                    }
+                    break;
+                }
+                if (parent->locals.count(parent->key(name))) {
+                    break;
+                }
+            }
+        }
+        break;
     }
 
     int index = upvalue_index(fs, name);
@@ -1697,6 +1738,14 @@ Compiler::Var Compiler::resolve(std::string const& id) {
 
 void Compiler::load_name(std::string const& name, int target) {
     Var var = resolve(name);
+    // an annotation scope of a class body: the class namespace first
+    if (fs->sees_class && (var.kind == VarKind::Upval || var.kind == VarKind::Global) && !is_temp(name, temp_prefix)) {
+        int classdict = upvalue_index(fs, classdict_name);
+        int key       = constant_str(name);
+        if (classdict >= 0 && key <= MAXARG_C) {
+            emit_ABC(OpCode::CLASSDICTGET, target, classdict, key);
+        }
+    }
     switch (var.kind) {
     case VarKind::Local:
         check_bound(var);
@@ -2913,6 +2962,7 @@ void Compiler::compile_function(FunctionDef* n) {
     state.async_gen = n->async && scope.yields;
     state.genexpr     = display == "<genexpr>";
     state.transparent = display.rfind("<generic parameters of ", 0) == 0;
+    state.sees_class  = n->annotation_scope && fs != nullptr && (fs->kind == ScopeKind::Class || fs->sees_class);
     Proto*    proto = open_function(state, ScopeKind::Function, display, scope);
     proto->qualname = qualname;
     if (n->lineno > 0) {
@@ -3072,6 +3122,12 @@ void Compiler::compile_class(ClassDef* n) {
         state.class_cell = alloc_reg();
         state.nfixed     = state.freereg;
     }
+    // its annotation scopes see its namespace
+    if (scope.child_free.count(classdict_name)) {
+        state.classdict = alloc_reg();
+        state.nfixed    = state.freereg;
+        emit_ABC(OpCode::LOADLOCALS, state.classdict, 0, 0);
+    }
     state.assigned.insert("__module__");
     state.assigned.insert("__qualname__");
 
@@ -3114,6 +3170,9 @@ void Compiler::compile_class(ClassDef* n) {
     }
     if (state.class_cell >= 0) {
         emit_ABC(OpCode::CLASSCELL, state.class_cell, 0, 0);
+    }
+    if (state.classdict >= 0) {
+        emit_ABC(OpCode::CLASSCELL, state.classdict, 0, 1);
     }
     int ns = alloc_reg();
     emit_ABC(OpCode::LOADLOCALS, ns, 0, 0);

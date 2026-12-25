@@ -45,6 +45,10 @@ struct Bindings {
         int last = int(bindings.size()) - 1;
 
         for(int i = last; i >= 0; i--){
+            if (i < hidden_end && i >= hidden_begin) {
+                i = hidden_begin;
+                continue;
+            }
             BindingEntry& entry = bindings[i];
             if (name == entry.name) {
                 return &entry;
@@ -89,6 +93,11 @@ struct Bindings {
     // so we know when we need to do a dynamic lookup of a static one
     int  global_index = 0;
     bool nested       = false;
+
+    // the bindings find does not see: [hidden_begin, hidden_end) (the parameters of a function
+    // while its annotations are resolved)
+    int hidden_begin = 0;
+    int hidden_end   = 0;
 };
 
 struct Scope {

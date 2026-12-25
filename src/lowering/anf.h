@@ -184,6 +184,7 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     StmtRet typealias(TypeAlias_t* n, int depth) override;
     StmtRet generic_definition(StmtNode* n, int depth);
     FunctionDef* annotation_scope(Identifier name, Array<TypeParam> const& params, Array<ExprNode*>& loads);
+    FunctionDef* lazy_scope(Identifier name, ExprNode* value);
     StmtRet ifstmt(If_t* n, int depth) override;
     StmtRet whilestmt(While_t* n, int depth) override;
     StmtRet forstmt(For_t* n, int depth) override;

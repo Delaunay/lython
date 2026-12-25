@@ -28,3 +28,44 @@ def fun(type: i32) -> i32:
 
 # >> call
 fun(1)# <<
+
+
+# > sema: the annotation scopes of a class body see the class variables
+# >> code
+class Holder:
+    Y = int
+    type X[T] = dict[T, Y]
+    def get[T](self, x: T, y: Y) -> T:
+        return x
+    class Inner[T](list[Y]):
+        pass
+# <<
+
+
+# > sema: they cannot contain a lambda (python 3.12)
+# >> code
+class Holder:
+    type X = lambda: 1
+# <<
+
+# >> error:: SyntaxError: Cannot use lambda in annotation scope within class scope
+
+
+# > sema: nor a comprehension
+# >> code
+class Holder:
+    type X[T] = [y for y in ()]
+# <<
+
+# >> error:: SyntaxError: Cannot use comprehension in annotation scope within class scope
+
+
+# > sema: the type parameters of a generic class are not names after it
+# >> code
+class Box[T]:
+    pass
+
+Leak = T
+# <<
+
+# >> error:: NameError: name 'T' is not defined

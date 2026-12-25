@@ -57,6 +57,7 @@ struct RunResult {
     X(__del__)                \
     X(__new__)                \
     X(__classcell__)          \
+    X(__classdictcell__)      \
     X(__call__)               \
     X(__iter__)               \
     X(__next__)               \

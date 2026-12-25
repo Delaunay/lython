@@ -1910,16 +1910,20 @@ StmtRet ANF::assertstmt(Assert_t* n, int depth) {
 //
 //  def LY_0():                                     (named "<generic parameters of X>", it does
 //      T = __builtin_typeparam("T")                 not show in the qualified names)
-//      U = __builtin_typeparam("U", lambda: int)               U: int (evaluated lazily)
-//      V = __builtin_typeparam("V", lambda: (int, str), True)  V: (int, str) (constraints)
+//      def LY_1():                                 (named "U", an annotation scope too)
+//          return int
+//      U = __builtin_typeparam("U", LY_1)          U: int (evaluated lazily)
+//      V = __builtin_typeparam("V", LY_2, True)    V: (int, str) (constraints)
 //      Ts = __builtin_typeparam("*Ts")
 //      P = __builtin_typeparam("**P")
 //      ...
 //
+// In a class body, the annotation scopes see the class namespace (FunctionDef::annotation_scope)
 // `loads` receives a load of each parameter
 FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& params, Array<ExprNode*>& loads) {
-    FunctionDef* scope  = new_object<FunctionDef>();
-    scope->name         = new_temp();
+    FunctionDef* scope      = new_object<FunctionDef>();
+    scope->name             = new_temp();
+    scope->annotation_scope = true;
     display_names.push_back("<generic parameters of " + std::string(text(name).c_str()) + ">");
     scope->display_name = display_names.back().c_str();
 
@@ -1929,9 +1933,9 @@ FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& para
         Array<ExprNode*> args;
         args.push_back(const_str(prefix + String(param.name)));
         if (param.bound != nullptr) {
-            Lambda* bound = new_object<Lambda>();
-            bound->body   = param.bound;
-            args.push_back(bound);
+            FunctionDef* bound = lazy_scope(param.name, param.bound);
+            scope->body.push_back(bound);
+            args.push_back(load(bound->name));
             if (param.bound->kind == NodeKind::TupleExpr) {
                 args.push_back(const_bool(true));
             }
@@ -1942,9 +1946,24 @@ FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& para
     return scope;
 }
 
+// def LY_0(): return value   (named `name`): the lazily evaluated value of a type alias or bound
+// of a type parameter, an annotation scope
+FunctionDef* ANF::lazy_scope(Identifier name, ExprNode* value) {
+    FunctionDef* def      = new_object<FunctionDef>();
+    def->name             = new_temp();
+    def->annotation_scope = true;
+    display_names.push_back(std::string(text(name).c_str()));
+    def->display_name = display_names.back().c_str();
+
+    Return* ret = located<Return>(new_object<Return>(), value);
+    ret->value  = value;
+    def->body.push_back(ret);
+    return def;
+}
+
 // type X = value
 //
-//  def LY_0():             (a lambda, called by X.__value__)
+//  def LY_0():             (named "X", called by X.__value__)
 //      return value
 //  X = __builtin_typealias("X", LY_0)
 //
@@ -1958,16 +1977,9 @@ FunctionDef* ANF::annotation_scope(Identifier name, Array<TypeParam> const& para
 //      return __builtin_typealias("X", LY_1, T, Ts)
 //  X = LY_0()
 //
-// TODO: in a class body the value does not see the class variables (python evaluates it in
-//       an annotation scope that can)
+// in a class body, the functions see the class variables (annotation scopes)
 StmtRet ANF::typealias(TypeAlias_t* n, int depth) {
-    FunctionDef* def  = new_object<FunctionDef>();
-    def->name         = new_temp();
-    def->display_name = "<lambda>";
-
-    Return* ret = new_object<Return>();
-    ret->value  = n->value;
-    def->body.push_back(ret);
+    FunctionDef* def = lazy_scope(n->name, n->value);
 
     Array<ExprNode*> args;
     args.push_back(const_str(String(n->name)));
@@ -2014,8 +2026,8 @@ StmtRet ANF::typealias(TypeAlias_t* n, int depth) {
 //      return LY_2
 //  C = LY_0()
 //
-// TODO: the annotation scope does not see the variables of an enclosing class body
-//       (python's annotation scopes can), so neither do the bounds, bases and annotations
+// in a class body, the annotation scope sees the class variables: so do the bounds, the bases
+// and the annotations
 StmtRet ANF::generic_definition(StmtNode* n, int depth) {
     FunctionDef* fun = cast<FunctionDef>(n);
     ClassDef*    cls = cast<ClassDef>(n);
@@ -2498,6 +2510,7 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
     def->decorator_list = decorators;
     def->args           = lower_arguments(n->args, defaults, kw_defaults);
     def->store_as       = n->store_as;
+    def->annotation_scope = n->annotation_scope;
 
     if (n->returns.has_value()) {
         def->returns = some<ExprNode*>(raw_copy(n->returns.value()));

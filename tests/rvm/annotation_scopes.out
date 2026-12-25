@@ -1,0 +1,11 @@
+(1, <class 'int'>) <class 'int'> {'x': T, 'y': <class 'int'>, 'return': T} (list[int], typing.Generic[T])
+<class 'int'> (<class 'int'>, <class 'str'>) 3
+global Y closure K global Y {'return': 'global Y'}
+3
+NameError name 'V' is not defined
+global Y
+NameError name 'undefined_name' is not defined
+magic global Y magic
+global Y outer (dict[T, 'outer'], typing.Generic[T]) gen
+base name 'N' is not defined True
+X T

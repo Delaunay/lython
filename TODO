@@ -460,13 +460,9 @@ Register VM (src/rvm)
       does, and evaluates `n` / `d`, `k` without a value); annotations are compiled
       as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
       annotation is a compile error
-* [ ] Type parameters (`type X[T] = v`, `def f[T]()`, `class C[T]`): their annotation scope is
-      a plain function, in a class body it does not see the class variables (python's annotation
-      scopes do): the value of a type alias, the bounds, the bases and annotations of a generic
-      method or nested class can not use them; sema binds the name of an alias but does not check
-      the value, binds the type parameters as plain types (they stay bound after a generic class);
-      the printed lowered code shows `def f` where the function is stored in a temporary
-      (FunctionDef::store_as)
+* [ ] Type parameters: sema binds them as plain types (not TypeVars: no generic arrow types);
+      a parameter annotation naming a class variable is an unknown type for sema (its types are
+      expressions looked up again where they are used)
 * [ ] Generic aliases (types.GenericAlias): the substitution (`dict[T, U][int, str]`) does
       not call the `__typing_subst__` of the type parameters (`list[T][None]` is `list[None]`,
       python: `list[NoneType]`), treats TypeVarTuple and ParamSpec as plain type parameters,

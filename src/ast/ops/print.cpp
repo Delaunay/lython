@@ -971,6 +971,11 @@ ReturnType Printer::classdef(ClassDef const* self, int depth, std::ostream& out,
         out << indent(level);
     }
 
+    // lowered code: class C[T] is stored in a temporary, `C` is not bound
+    if (self->store_as != StringRef()) {
+        out << "# " << self->name << " is stored in " << self->store_as << "\n" << indent(level);
+    }
+
     out << "class " << self->name;
     type_params(self->type_params, depth, out);
     int  nbases = int(self->bases.size());
@@ -1031,6 +1036,11 @@ ReturnType Printer::functiondef(FunctionDef const* self, int depth, std::ostream
 
     if (!self->decorator_list.empty()) {
         out << indent(level);
+    }
+
+    // lowered code: def f[T]() is stored in a temporary, `f` is not bound
+    if (self->store_as != StringRef()) {
+        out << "# " << self->name << " is stored in " << self->store_as << "\n" << indent(level);
     }
 
     out << (self->async ? "async def " : "def ") << self->name;

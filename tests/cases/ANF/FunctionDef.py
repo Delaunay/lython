@@ -32,20 +32,21 @@ LY_2 = f(1)
 LY_3 = g()
 
 
-def LY_4(LY_6, LY_7):
+def LY_4(LY_7, LY_8):
     T = __builtin_typeparam("T")
 
-    def LY_8():
+    def LY_5():
         return int
 
-    U = __builtin_typeparam("U", LY_8)
+    U = __builtin_typeparam("U", LY_5)
 
-    def fun(a: T, b: U = LY_6, *, c=LY_7) -> T:
+    # fun is stored in LY_6
+    def fun(a: T, b: U = LY_7, *, c=LY_8) -> T:
         return fun(a)
 
     LY_9 = T, U
-    __builtin_setattr(LY_5, "__type_params__", LY_9)
-    return LY_5
+    __builtin_setattr(LY_6, "__type_params__", LY_9)
+    return LY_6
 
 
 LY_10 = LY_4(LY_2, LY_3)

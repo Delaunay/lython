@@ -1853,6 +1853,18 @@ TEST_CASE("Parser_Python_Messages") {
     CHECK(message("def f[T: [(a := 1)]](): pass\n") == "named expression cannot be used within a TypeVar bound");
     CHECK(message("class C[T: [(a := 1) for x in y]]: pass\n") ==
           "assignment expression within a comprehension cannot be used in a TypeVar bound");
+    // the annotations of a generic function, the bases and keywords of a generic class
+    CHECK(message("def f[T](x: (y := 1)): pass\n") == "named expression cannot be used within the definition of a generic");
+    CHECK(message("def f[T]() -> (yield): pass\n") == "yield expression cannot be used within the definition of a generic");
+    CHECK(message("async def g():\n    def f[T](*x: await y): pass\n") ==
+          "await expression cannot be used within the definition of a generic");
+    CHECK(message("def f[T](x: [(y := 1) for z in w]): pass\n") ==
+          "assignment expression within a comprehension cannot be used within the definition of a generic");
+    CHECK(message("class C[T](x=(y := 1)): pass\n") == "named expression cannot be used within the definition of a generic");
+    CHECK(message("class C[T](*(y := 1)): pass\n") == "named expression cannot be used within the definition of a generic");
+    // the defaults and the decorators are evaluated by the enclosing scope
+    same("def f[T](x=(y := 1)):\n    pass\n");
+    same("def f(x: (y := 1)):\n    pass\n");
     // a lambda is a function of its own
     same("type X = lambda: (yield)\n");
     same("type X[T: lambda: (yield)] = int\n");

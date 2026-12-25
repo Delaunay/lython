@@ -124,7 +124,11 @@ namespace rvm {
     X(BUILDCLASS,  ABC)   /* R[A] = R[A+3](R[A] name, R[A+4] bases, R[C] ns, **R[A+2])      */ \
                           /*   (after PREPCLASS A)                                          */ \
     X(LOADLOCALS,  ABC)   /* R[A] = class body namespace                                    */ \
+    X(CLASSDICTGET, ABC)  /* if K[C] in U[B] (a class namespace, or the class built from it:  */ \
+                          /*   its own attributes): R[A] = U[B][K[C]]; pc++                 */ \
+                          /*   (annotation scopes, the next instruction loads the name)     */ \
     X(CLASSCELL,   ABC)   /* NS["__classcell__"] = cell of R[A]  (BUILDCLASS fills it)       */ \
+                          /*   C = 1: NS["__classdictcell__"] (type.__new__ sets the class)  */ \
     X(SUPER,       ABC)   /* R[A] = super(U[C-1] (__class__ cell), R[B])  (C = 0: no cell)   */ \
     X(CONVERT,     ABC)   /* R[A] = str(R[B]) | repr | ascii  (C = 's', 'r', 'a')           */ \
     X(FORMAT,      ABC)   /* R[A] = format(R[B], R[C])  (C = NO_REG: no spec)               */ \
