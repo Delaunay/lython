@@ -6,6 +6,7 @@ asyncio_channels
 asyncio_module
 asyncio_streams
 asyncio_wait_timeout
+atexit_module
 basics
 bracket_comments
 builtin_dunders
@@ -48,6 +49,8 @@ exception_groups
 exceptions
 except_star
 exec_eval
+finalizers
+finalizers_stdlib
 final_types
 float_shortest_repr
 frozenset
@@ -59,6 +62,7 @@ functions
 functools_module
 future_annotations
 gc_builtins
+gc_module
 gc_native_callbacks
 gc_stress
 generator_delegation
@@ -147,3 +151,4 @@ unicode_names
 union_type
 walrus_comprehension
 warnings_module
+weakref_module

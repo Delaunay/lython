@@ -67,6 +67,7 @@ FrozenModule const* find_frozen(std::string const& name) {
 static const char* const native_modules[] = {
     "math",  "types", "abc",   "asyncio", "_loop",   "_random",   "_time",   "_os",
     "errno", "_json", "_typing", "_regex", "threads", "importlib", "sys", "builtins",
+    "_weakref", "gc", "atexit",
 };
 
 bool provides_module(std::string const& name) {
