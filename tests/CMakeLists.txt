@@ -382,9 +382,12 @@ SET_TESTS_PROPERTIES(lython_deep_lint_cmp PROPERTIES TIMEOUT 30)
 DEEP_INPUT_TEST(rvm_attr_too_deep attr 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
 DEEP_INPUT_TEST(fmt_sum sum 100000 "1 . 1\nprint.x.\nstatus=0" fmt FILE)
 DEEP_INPUT_TEST(lint_sum sum 30000 "status=0" lint FILE)
-# the tree evaluator (lython vm) still recurses on the binary operations
-DEEP_INPUT_TEST(vm_sum_too_deep sum 30000 "${TOO_DEEP}" vm --file FILE)
-DEEP_INPUT_TEST(internal_sum_too_deep sum 20000 "${TOO_DEEP}" internal --file FILE)
+# the tree evaluator (lython vm) still recurses on the binary operations: beyond max_ast_depth
+# (100000) it is a RecursionError whatever the stack (a release build or the sanitizers have
+# room for a sum of 30000 terms)
+DEEP_INPUT_TEST(vm_sum_too_deep sum 120000 "${TOO_DEEP}" vm --file FILE)
+DEEP_INPUT_TEST(internal_sum_too_deep sum 120000 "${TOO_DEEP}" internal --file FILE)
+SET_TESTS_PROPERTIES(lython_deep_vm_sum_too_deep lython_deep_internal_sum_too_deep PROPERTIES TIMEOUT 300)
 # the limits of python's tokenizer and parser
 DEEP_INPUT_TEST(rvm_parens parens 200 "^1\nstatus=0" rvm --file FILE)
 DEEP_INPUT_TEST(rvm_parens_too_deep parens 201 "SyntaxError: too many nested parentheses" rvm --file FILE)

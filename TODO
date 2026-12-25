@@ -12,9 +12,9 @@ Lexer / Parser
       other (ANF::flat_chain_length): a -O0 build runs a sum of 100000 terms (python: ~10000).
       Still recursive: attribute / call / subscript chains (`x.a.b...`, ~6000 in a debug
       build, python ~10000), the tree evaluator (`lython vm`: a sum of 30000 terms is a
-      RecursionError), the other visitors (equality, context, circle, the clang / llvm codegen)
-* [ ] `lython vm` (tree evaluator) crashes (SIGSEGV in VMExec::call, `print(x)`) after sema
-      gave up on a chain of 100000 attributes (`x = (1).real.real...`)
+      RecursionError in a -O0 build), the other visitors (equality, context, circle, the clang / llvm codegen)
+* [ ] `lython vm` (tree evaluator) crashes on any call of a builtin: `print(1)` is a SIGSEGV in
+      VMExec::call (cast<VMNativeFunction> of a bad pointer, vm.cpp:783)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)

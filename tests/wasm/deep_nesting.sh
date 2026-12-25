@@ -22,8 +22,10 @@ check() {
     esac
 }
 
+# the left associative chains (binary operations, and / or, comparisons) are handled by loops,
+# not recursion: a long chain runs
 awk 'BEGIN { printf "x = 1"; for (i = 0; i < 50000; i++) printf "+1"; print ""; print "print(x)" }' > "$dir/sum.py"
-check sum "RecursionError: maximum recursion depth exceeded during compilation"
+check sum "50001"
 
 awk 'BEGIN { printf "x = 1"; for (i = 0; i < 500; i++) printf "+1"; print ""; print "print(x)" }' > "$dir/sum_ok.py"
 check sum_ok "501"
@@ -41,8 +43,8 @@ awk 'BEGIN { print "a = [0]"; print "a[0] = a"; printf "x = a"; for (i = 0; i < 
 check subscripts "RecursionError"
 
 # (y is bound twice: the constant folding does not reduce the chain before the lowering)
-awk 'BEGIN { print "y = 1"; print "y = 1"; printf "x = y"; for (i = 0; i < 20000; i++) printf " and y"; print ""; print "print(x)" }' > "$dir/boolop.py"
-check boolop "RecursionError"
+awk 'BEGIN { print "y = 2"; print "y = 2"; printf "x = y"; for (i = 0; i < 20000; i++) printf " and y"; print ""; print "print(x)" }' > "$dir/boolop.py"
+check boolop "2"
 
 awk 'BEGIN { printf "x = 1"; for (i = 0; i < 20000; i++) printf " ** 1"; print ""; print "print(x)" }' > "$dir/power.py"
 check power "SyntaxError"
