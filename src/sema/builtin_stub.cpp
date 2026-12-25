@@ -296,8 +296,11 @@ bool BuiltinStub::find_attribute(String const& cls, String const& name, TypeExpr
 }
 
 Overloads const* BuiltinStub::function(Node const* def) const {
+    if (def == nullptr || def->kind != NodeKind::FunctionDef) {
+        return nullptr;
+    }
     auto found = function_defs.find(static_cast<FunctionDef const*>(def));
-    if (def == nullptr || def->kind != NodeKind::FunctionDef || found == function_defs.end()) {
+    if (found == function_defs.end()) {
         return nullptr;
     }
     auto overloads = functions.find(found->second);
