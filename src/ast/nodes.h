@@ -470,8 +470,10 @@ struct XML: public ExprNode {
 };
 
 struct Constant: public ExprNode {
+    // The constant owns its value (a str or bytes literal is allocated): it is destroyed with
+    // the node, set_value destroys the value it replaces. A Constant that only borrows a value
+    // owned elsewhere must give it back (release) before it is destroyed
     Value        value;
-    ValueDeleter deleter = nullptr;
     Optional<String> kind;
 
     // The literal as written in the source (prefix, quotes, escapes, number base, `_`),
@@ -484,7 +486,6 @@ struct Constant: public ExprNode {
     Constant(T const& v): ExprNode(NodeKind::Constant)
     {
         value = make_value<T>(v);
-        // kwassert(deleter != nullptr, "deleter needs to be valid");
     }
 
     Constant(Value v): ExprNode(NodeKind::Constant), value(v)
@@ -493,11 +494,21 @@ struct Constant: public ExprNode {
 
     Constant(): ExprNode(NodeKind::Constant){}
 
-    ~Constant() {
-        if (deleter) {
-            deleter(nullptr, value);
-        }
-        deleter = nullptr;
+    // two constants would free the same value
+    Constant(Constant const&)            = delete;
+    Constant& operator=(Constant const&) = delete;
+
+    ~Constant() { value.destroy(); }
+
+    void set_value(Value v) {
+        value.destroy();
+        value = v;
+    }
+
+    Value release() {
+        Value v = value;
+        value   = Value();
+        return v;
     }
 
     bool is_leaf() { return true; }

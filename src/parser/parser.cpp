@@ -3928,7 +3928,7 @@ ExprNode* Parser::parse_strings(Node* parent, int depth) {
             source += cst->source;
         }
 
-        result->value          = has_bytes ? make_bytes(data) : make_value<String>(data);
+        result->set_value(has_bytes ? make_bytes(data) : make_value<String>(data));
         result->source         = source;
         result->end_lineno     = last->end_lineno;
         result->end_col_offset = last->end_col_offset;
@@ -4017,7 +4017,7 @@ ExprNode* Parser::parse_special_string(Node* parent, int depth) {
     ExprNode* expr = parse_constant(parent, depth);
     if (Constant* cst = cast<Constant>(expr)) {
         if (bytes) {
-            cst->value = make_bytes(decoded);
+            cst->set_value(make_bytes(decoded));
         }
         cst->source = source;
         if (prefix_text == "u" || prefix_text == "U") {

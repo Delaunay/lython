@@ -301,7 +301,9 @@ class Preprocessor:
                 self.add_field(members, child, gather_members, field_ann)
 
             elif child.kind == clang.cindex.CursorKind.CXX_METHOD:
-                self.add_field(methods, child, gather_members, field_ann)
+                # a deleted method (a non copyable node) cannot be called
+                if not child.is_deleted_method():
+                    self.add_field(methods, child, gather_members, field_ann)
 
             elif child.kind == clang.cindex.CursorKind.ANNOTATE_ATTR:
                 struct["ann"] = self.parse_annotation(child.spelling)

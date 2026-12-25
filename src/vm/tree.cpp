@@ -1218,6 +1218,11 @@ Value TreeEvaluator::except(Try_t* n, int depth) {
         if (matched != nullptr) {
             // Scope    _(bindings);
             Constant exception;
+            // the exception value belongs to the exception, the constant only borrows it
+            struct Borrow {
+                Constant& cst;
+                ~Borrow() { cst.release(); }
+            } borrow{exception};
 
             // Execute Handler
             if (matched->name.has_value()) {
