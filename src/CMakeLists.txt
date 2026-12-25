@@ -142,6 +142,9 @@ SET(ADD_SOURCE
     sema/bindings.cpp
     sema/builtin.cpp
     sema/importlib.cpp
+    sema/builtin_stub.cpp
+    sema/sema_call.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/sema/builtins_stub.cpp
     vm/tree.cpp
     vm/vm.cpp
     rvm/vm.cpp
@@ -262,6 +265,15 @@ ADD_SUBDIRECTORY(json)
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
 ADD_SUBDIRECTORY(files)
+
+# the builtin declarations of sema (sema/builtins.pyi) compiled into the binary
+ADD_CUSTOM_COMMAND(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/sema/builtins_stub.cpp
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/sema/builtins.pyi
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sema/builtins_stub.cpp
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/sema/embed_stub.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/sema/builtins.pyi ${CMAKE_CURRENT_SOURCE_DIR}/sema/embed_stub.cmake
+    COMMENT "Embedding sema/builtins.pyi")
 
 # Core language libraries
 ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})

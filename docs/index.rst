@@ -11,6 +11,9 @@ Contents:
 .. toctree::
    :maxdepth: 2
 
+   sema
+   testing
+
 
 Indices and tables
 ==================

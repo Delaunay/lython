@@ -5,7 +5,6 @@
 
 # >> error:: NameError: name 'b' is not defined
 # >> error:: NameError: name 'c' is not defined
-# >> error:: TypeError: unsupported operand type(s) for Gt: 'None' and 'None'
 
 
 # > 

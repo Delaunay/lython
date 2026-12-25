@@ -29,10 +29,6 @@ def fun(a: int, c: int):
 # >> call
 fun()# <<
 
-# >> error:: NameError: name 'int' is not defined
-# >> error:: TypeError: expression `int` is not compatible with type `Type`
-# >> error:: NameError: name 'int' is not defined
-# >> error:: TypeError: expression `int` is not compatible with type `Type`
 
 # > 
 # >> code

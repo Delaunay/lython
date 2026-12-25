@@ -33,23 +33,4 @@ ExprNode* False() {
     return &constant;
 }
 
-TypeExpr* builtin_function_t() {
-    static BuiltinType type = make_type("builtin_function");
-    return &type;
-}
-
-Array<String> const& builtin_functions() {
-    static Array<String> names = {
-        // typed from their arguments
-        "abs", "all", "any", "chr", "enumerate", "hash", "id", "input", "isinstance",
-        "len", "max", "min", "ord", "print", "range", "repr", "reversed", "round", "sorted",
-        "sum", "zip",
-        // str(x), bool(x), i32(x) are calls to the builtin types
-        // accepted, result unknown
-        "bin", "callable", "divmod", "filter", "format", "getattr", "hasattr", "hex", "iter",
-        "map", "next", "oct", "open", "pow", "setattr", "super", "type", "vars",
-    };
-    return names;
-}
-
 }  // namespace lython

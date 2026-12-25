@@ -22,10 +22,8 @@ match a:
 # >> error:: NameError: name 'ClassName' is not defined
 # >> error:: SyntaxError: 'return' outside function
 # >> error:: NameError: name 'k' is not defined
-# >> error:: TypeError: unsupported operand type(s) for Gt: 'None' and 'None'
 # >> error:: SyntaxError: 'return' outside function
 # >> error:: NameError: name 'k' is not defined
-# >> error:: TypeError: unsupported operand type(s) for Eq: 'None' and 'None'
 # >> error:: SyntaxError: 'return' outside function
 # >> error:: SyntaxError: 'return' outside function
 

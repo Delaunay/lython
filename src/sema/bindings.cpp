@@ -19,10 +19,11 @@ Bindings::Bindings() {
     add(String("True"), True(), bool_t());
     add(String("False"), False(), bool_t());
 
-    // Builtin functions
-    for (String const& name: builtin_functions()) {
-        add(name, nullptr, builtin_function_t());
-    }
+    // python's float is a double: `float` is an alias of f64 (resolve_type uses the name of the
+    // BuiltinType, f64)
+    add(String("float"), f64_t(), Type_t(), meta::type_id<float64>());
+
+    // the builtin functions and classes come from builtins.pyi (SemanticAnalyser constructor)
 }
 
 std::ostream& print(std::ostream& out, int i, BindingEntry const& entry);

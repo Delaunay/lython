@@ -7,16 +7,11 @@ a: bool = True# <<
 # >> code
 a: int = 1# <<
 
-# >> error:: NameError: name 'int' is not defined
-# >> error:: TypeError: expression `int` is not compatible with type `Type`
-# >> error:: TypeError: expression `a` of type `int` is not compatible with expression `1` of type `i32`
 # > 
 # >> code
 a: isnt = 1# <<
 
 # >> error:: NameError: name 'isnt' is not defined
-# >> error:: TypeError: expression `isnt` is not compatible with type `Type`
-# >> error:: TypeError: expression `a` of type `isnt` is not compatible with expression `1` of type `i32`
 # > 
 # >> code
 a: f32 = 2.0# <<
@@ -90,3 +85,16 @@ a: list[i32] = [1.0]
 
 # >> error:: TypeError: expression `a` of type `Array[i32]` is not compatible with expression `[1.0]` of type `Array[f64]`
 # >> type:: Array[i32]
+
+# > int is python's integer, float is f64
+# >> code
+a: int = 1
+b: float = 2
+c: float = 2.5
+d: i8 = a
+g = int("12", 16) + a
+h = float("1.5")
+e: f32 = c
+# <<
+
+# >> error:: TypeError: expression `e` of type `f32` is not compatible with expression `c` of type `f64`

@@ -82,3 +82,55 @@ def use(xs: list[f64], d: dict[str, i32], s: str, z: Sized) -> f64:
 # >> error:: TypeError: range expected at least 1 argument, got 0
 # >> error:: TypeError: range expected at most 3 arguments, got 4
 # >> error:: TypeError: expression `bad5` of type `str` is not compatible with expression `sum(xs)` of type `f64`
+
+# > builtins.pyi: keyword arguments, number of arguments, methods as values
+# >> code
+def use(xs: list[i32], s: str) -> None:
+    print(xs, s, sep=", ", end="\n")
+    ys: list[i32] = sorted(xs, reverse=True)
+    n: int = len(xs)
+    f = xs.append
+    f(1)
+    m: i32 = max(xs, key=abs)
+    pairs: dict[str, i32] = dict(zip(["a"], xs))
+    bad1 = print(xs, sepp=",")
+    bad2 = len(xs, s)
+    bad3 = xs.append()
+    bad4 = sorted(xs, True)
+    bad5 = s.split(",", maxsplit=1, other=2)
+    bad6 = len(5)
+    bad7 = iter(3)
+# <<
+
+# >> error:: TypeError: print() got an unexpected keyword argument 'sepp'
+# >> error:: TypeError: len expected at most 1 argument, got 2
+# >> error:: TypeError: list.append expected at least 1 argument, got 0
+# >> error:: TypeError: sorted expected at most 1 argument, got 2
+# >> error:: TypeError: str.split() got an unexpected keyword argument 'other'
+# >> error:: TypeError: object of type 'i32' has no len()
+# >> error:: TypeError: 'i32' object is not iterable
+
+# > the arguments of the functions of the program: keywords, defaults, variadic arguments
+# >> code
+def f(a: i32, b: i32 = 2, *args: i32, c: i32, **kwargs: i32) -> i32:
+    return a + b + c
+
+def g(a, /, b):
+    return a
+
+ok1 = f(1, c=3)
+ok2 = f(1, 2, 3, 4, c=3, d=5)
+ok3 = g(1, b=2)
+bad1 = f(1)
+bad2 = f(c=1)
+bad3 = g(a=1, b=2)
+bad4 = g(1, 2, 3)
+bad5 = f(1, 2, c=3, b=4)
+# <<
+
+# >> error:: TypeError: f() missing 1 required keyword-only argument: 'c'
+# >> error:: TypeError: f() missing 1 required positional argument: 'a'
+# >> error:: TypeError: g() missing 1 required positional argument: 'a'
+# >> error:: TypeError: g() got an unexpected keyword argument 'a'
+# >> error:: TypeError: g() takes 2 positional arguments but 3 were given
+# >> error:: TypeError: f() got multiple values for argument 'b'

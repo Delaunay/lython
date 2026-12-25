@@ -20,7 +20,7 @@ def fun(a: i32, b: i32 = 2, /, c: i32 = 4, *args, d: i32 = 4, **kwargs) -> i32:
 # <<
 
 # >> call
-fun(5, 6, 9, 10, d=7, c=8, e=4)# <<
+fun(5, 6, 9, 10, d=7, e=4)# <<
 
 # >> result
 (i32, i32, i32, i32) -> i32# <<
@@ -47,7 +47,6 @@ def fun(a: i32) -> i32:
 x: f32 = fun(1)
 # <<
 
-# >> error:: TypeError: expression `x` of type `f32` is not compatible with expression `fun(1)` of type `i32`
 # > 
 # >> code
 def fun(a: i32, b: f64) -> i32:

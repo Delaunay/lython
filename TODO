@@ -29,37 +29,40 @@ Lexer / Parser
 Sema
 ----
 
-We could have  a file of builtin definition with `name: Type` the builtin file gets read once
-or could be read at compile time and generate code to have it builtin.
-the actual implementation can change depending on the execution backend.
-The builtin definition will include types like float and int
-as well as the container and their methods. have int float be generic types
-and still allow the more accurate fp32 fp16, i8, i16 etc...
+The builtins are declared in src/sema/builtins.pyi (docs/sema.rst); `int` is python's integer,
+`float` is f64. Progress: tests/sema/rvm_failures.txt lists the tests/rvm programs sema still
+reports errors for.
 
-* [ ] Integer literals above 64 bits are typed `bigint` (not `int`, which is still undefined):
-      decide on the name once `int`/`float` become types
-* [ ] Builtin functions are typed by hand in SemanticAnalyser::builtin_call (a builtin definition
-      file would be better, see above); iter, next, map, filter, divmod, pow, type, super, ...
-      are accepted but their result is unknown; keyword arguments are not checked
+* [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
+      is unknown; dict views, `range` and the other iterators are `Iterable[T]` / `Iterator[T]` /
+      `list[int]`; `Callable[..., R]` is unknown; the classes sema does not model (type, super,
+      bytearray, memoryview, property, ...) have unknown attributes (`__getattr__ -> Any`)
+* [ ] The modules of the register VM (rvm::provides_module) are bound with unknown content: sema
+      could analyse the frozen modules (their python source is in the binary); relative imports
+      and `from m import *` bind nothing sema can check
+* [ ] The type parameters of generic classes are erased (`Box[i32]` is `Box`)
+* [ ] Calls of the functions of the program are checked without changing the AST, then
+      reorder_arguments still rewrites the call (keywords to positional) for the tree evaluator
+* [ ] lython: a class with annotated fields and no `__init__` is built from its fields
+      (`Point(0, 1)`), python would reject it; its constructor arguments are not checked
+* [ ] Protocols are satisfied by the presence of the methods (their signatures are not compared)
 * [ ] Native classes: `.attribute<T>("x")` on NativeClassBinder is a no-op, attributes come from
       meta::ReflectionTrait (register_member) instead; methods (`.def<&T::m>`) are not meta members
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
       did); audit node ownership so deleting a module does not leave dangling types
-* [ ] No builtin exception classes (Exception, ValueError, ...) and `int`/`float` are not types:
-      the case data expects NameError for them, decide if that stays
-* [ ] Methods of builtin containers are typed by hand (container_method_call): their argument
-      count is not checked, a method used without a call (`f = xs.append`) has no arrow type
 * [ ] Mixed numeric operations (`i32 + f64`) and `/` on integers have no native operator for the
       tree evaluator (sema types them like python: f64)
-* [ ] Errors cascade: `fun is not callable` after `NameError: fun`, `unsupported operand 'None' and 'None'`
-      after unresolved names (the case data encodes this, decide if it should be suppressed)
+* [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again
+      where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`)
 * [ ] Decorated functions keep their own type (not the type the decorator returns);
       `Callable[..., R]` is not checked; keyword calls through a Callable are not checked
 * [ ] Returns of different types are an error for unannotated functions (no union types);
       the termination analysis does not know NoReturn functions (sys.exit) or exhaustive matches
-* [ ] Generators: `-> T` means "yields T", there is no Generator type; GeneratorExp is typed as an Array
+* [ ] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
+      call is `Iterator[T]` once the body of the generator was analysed, `T` before;
+      GeneratorExp is typed as an Array
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Forward references: only the bodies of module level functions with a return annotation

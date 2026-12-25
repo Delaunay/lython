@@ -10,8 +10,6 @@ a.x = 2
 # <<
 
 # >> error:: AttributeError: 'Name' has no attribute 'x'
-# >> error:: AttributeError: 'Name' has no attribute 'x'
-# >> error:: TypeError: expression `a.x` is not compatible with expression `2` of type `i32`
 # > 
 # >> code
 class Custom:

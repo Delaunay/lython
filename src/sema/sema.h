@@ -5,6 +5,7 @@
 #include "ast/visitor.h"
 #include "sema/bindings.h"
 #include "sema/builtin.h"
+#include "sema/builtin_stub.h"
 #include "sema/errors.h"
 #include "sema/importlib.h"
 #include "utilities/printing.h"
@@ -123,7 +124,13 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // Should I remove the types for the runtime info
     // the type can have their own query struct
     // which might or might not be included in the final binary
-    SemanticAnalyser(ImportLib* import = ImportLib::instance()): importsys(import) {}
+    // `builtins`: bind the declarations of builtins.pyi (false only to analyse the stub itself)
+    SemanticAnalyser(ImportLib* import = ImportLib::instance(), bool builtins = true);
+
+    // object of builtins.pyi: every class inherits from it
+    ClassDef* builtin_object = nullptr;
+    // analysing builtins.pyi itself: Any is compatible with every type
+    bool stub_mode = false;
 
     // maybe conbine the semacontext with samespace
     Array<SemaContext> semactx;
@@ -227,13 +234,72 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     ClassDef* find_class(ExprNode* ref);
 
-    TypeExpr* builtin_call(Call* n, String const& name, int depth);
     TypeExpr* builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t);
-    TypeExpr* container_method_call(
-        Call* n, TypeExpr* recv, String const& kind, String const& name, int depth);
 
-    // receivers of the container methods: `xs` in `xs.append`
+    // receivers of the methods of the builtin types: `xs` in `xs.append`
     Dict<Attribute*, TypeExpr*> container_receivers;
+
+    // Calls (sema_call.cpp)
+    // ---------------------
+    struct CallArg {
+        ExprNode* node = nullptr;
+        TypeExpr* type = nullptr;
+        StringRef name;  // keyword
+    };
+    struct CallArgs {
+        Array<CallArg> positional;
+        Array<CallArg> keywords;
+        bool           star   = false;  // f(*xs): the number of positional arguments is unknown
+        bool           kwstar = false;  // f(**kw): the keywords are unknown
+    };
+    CallArgs call_arguments(Call* n, int depth);
+
+    // Check a call against the declarations of a callable, the result type of the first one
+    // that accepts the arguments; the errors of the best candidate are reported otherwise
+    TypeExpr* call_overloads(Call*             n,
+                             Overloads const&  overloads,
+                             CallArgs const&   args,
+                             TypeParams const& receiver,
+                             int               depth);
+
+    struct MatchProblem {
+        Node*  node = nullptr;
+        String message;
+        bool   arity = false;  // the number or names of the arguments
+    };
+    bool match_signature(Signature const&     sig,
+                         CallArgs const&      args,
+                         TypeParams&          subst,
+                         Array<MatchProblem>& problems,
+                         Node*                n,
+                         int                  depth);
+
+    // xs.append(x): a method of a builtin type
+    TypeExpr* builtin_method_call(Call* n, TypeExpr* recv, String const& name, CallArgs const& args, int depth);
+    // C(args): construct an instance
+    TypeExpr* class_call(Call* n, ClassDef* cls, CallArgs const& args, int depth);
+
+    // the class of builtins.pyi describing the values of a type (list for Array[T], int for i32)
+    String     stub_type_name(TypeExpr* type);
+    TypeParams receiver_params(TypeExpr* type, StubClass const* cls);
+    // the type a builtin class produces (list[T] -> Array[T])
+    TypeExpr* stub_instance_type(String const& name, TypeParams const& params, Node* parent);
+
+    // `actual` can be passed where `expected` is (protocols, unions, Callable, ...)
+    bool accepts(TypeExpr* expected, TypeExpr* actual, int depth = 0);
+    // the type `actual` has the methods of the protocol (unknown types do)
+    bool satisfies(String const& protocol, TypeExpr* actual, int depth = 0);
+    // bind the type parameters of `pattern` from the type `actual`
+    void unify(TypeExpr* pattern, TypeExpr* actual, TypeParams& subst, int depth = 0);
+    // the elements produced by iterating a value of the type (nullptr when unknown)
+    TypeExpr* elements_of(TypeExpr* type, int depth = 0);
+
+    // the signature of a function of the program
+    Signature user_signature(FunctionDef* def, String const& name, bool method);
+
+    // a class sema cannot know all the attributes of: a base that is not a class sema knows,
+    // a decorator, a metaclass, __getattr__
+    bool open_class(ClassDef* cls, int depth = 0);
 
     void check_yielded(ExprNode* value, TypeExpr* value_t);
 

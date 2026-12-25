@@ -211,4 +211,4 @@ class A:
 
 # >> error:: TypeError: incompatible types in assignment: `x` has type `i32`, got `str`
 # >> error:: TypeError: incompatible types in assignment: `x` has type `str`, got `f64`
-# >> error:: TypeError: incompatible types in assignment: `total` has type `i32`, got `str`
+# >> error:: TypeError: incompatible types in assignment: `total` has type `int`, got `str`

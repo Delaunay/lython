@@ -36,6 +36,31 @@ TEST_CASE("SEMA_FunctionDef_Typing") {
 
 TEST_CASE("SEMA_Match_Details") {}
 
+// builtins.pyi parses and its declarations are types sema knows
+TEST_CASE("SEMA_Builtin_Stub") {
+    BuiltinStub const& stub = builtin_stub();
+
+    std::stringstream errors;
+    for (String const& err: stub.errors) {
+        errors << err << "\n";
+    }
+    INFO(errors.str());
+    REQUIRE(stub.errors.empty());
+
+    REQUIRE(stub.object != nullptr);
+    REQUIRE(stub.find_method("list", "append") != nullptr);
+    REQUIRE(stub.find_method("bool", "bit_length") != nullptr);  // inherited from int
+    REQUIRE(stub.find_method("str", "nope") == nullptr);
+    REQUIRE(stub.functions.count("print") == 1);
+    REQUIRE(stub.functions.at("range").size() == 2);  // @overload
+
+    // the exceptions are classes of the programs, the protocols and builtin types are not
+    SemanticAnalyser sema;
+    REQUIRE(cast<ClassDef>(sema.bindings.find(StringRef("ValueError"))->value) != nullptr);
+    REQUIRE(sema.bindings.find(StringRef("Iterable")) == nullptr);
+    REQUIRE(sema.bindings.find(StringRef("list")) == nullptr);
+}
+
 TEST_CASE("SEMA_ClassDef_Attribute") {
     run_testcase("sema", "ClassDef_3", get_test_cases("cases", "ClassDef_03"));
 }

@@ -168,6 +168,8 @@ struct IndexError: public SemaException {
  */
 struct TypeError: public SemaException {
     TypeError(std::string const& msg): SemaException(msg) {}
+    TypeError(String const& msg): SemaException(std::string(msg.c_str())) {}
+    TypeError(const char* msg): SemaException(std::string(msg)) {}
 
     TypeError(
         ExprNode* lhs, TypeExpr* lhs_t, ExprNode* rhs, TypeExpr* rhs_t, CodeLocation const& loc):

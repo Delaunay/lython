@@ -1,0 +1,595 @@
+#include "sema/builtin_stub.h"
+#include "ast/ops.h"
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
+#include "parser/parser.h"
+#include "sema/sema.h"
+#include "utilities/strings.h"
+#include "utilities/helpers.h"
+#include "dependencies/fmt.h"
+
+#include "dependencies/formatter.h"
+
+namespace lython {
+
+// The classes of the stub that describe the builtin types: they are not bound as names
+// (list, dict, set, tuple, frozenset are the generic aliases of the container types,
+// int, float, ... are native types)
+static bool is_type_class(String const& name) {
+    static const char* const names[] = {
+        "int", "bool", "float", "complex", "str", "bytes", "list", "tuple", "dict", "set", "frozenset",
+    };
+    for (const char* n: names) {
+        if (name == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the protocols of the stub (classes deriving from Protocol)
+static const char* const protocol_names[] = {"Iterable", "Iterator", "Sized", "Hashable"};
+
+static bool is_protocol(String const& name) {
+    for (const char* n: protocol_names) {
+        if (name == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+String protocol_name(TypeExpr* type) {
+    if (Subscript* sub = cast<Subscript>(type)) {
+        type = sub->value;
+    }
+    if (Name* name = cast<Name>(type)) {
+        String id = str(name->id);
+        if (is_protocol(id)) {
+            return id;
+        }
+    }
+    return String();
+}
+
+TypeExpr* protocol_param(TypeExpr* type) {
+    Subscript* sub = cast<Subscript>(type);
+    if (sub == nullptr || protocol_name(type).empty()) {
+        return nullptr;
+    }
+    return sub->slice;
+}
+
+TypeExpr* make_iterator(TypeExpr* elt, Node* parent) {
+    Subscript* sub = parent->new_object<Subscript>();
+    Name*      it  = parent->new_object<Name>();
+    it->id         = StringRef("Iterator");
+    it->ctx        = ExprContext::Load;
+    sub->value     = it;
+    sub->slice     = elt;
+    sub->ctx       = ExprContext::Load;
+    return sub;
+}
+
+bool is_union(TypeExpr* type) {
+    BinOp* op = cast<BinOp>(type);
+    return op != nullptr && op->op == BinaryOperator::BitOr;
+}
+
+void union_members(TypeExpr* type, Array<TypeExpr*>& out) {
+    if (is_union(type)) {
+        BinOp* op = cast<BinOp>(type);
+        union_members(op->left, out);
+        union_members(op->right, out);
+        return;
+    }
+    out.push_back(type);
+}
+
+TypeExpr* make_union(Array<TypeExpr*> const& types, Node* parent) {
+    Array<TypeExpr*> members;
+    for (TypeExpr* type: types) {
+        Array<TypeExpr*> flat;
+        union_members(type, flat);
+        for (TypeExpr* member: flat) {
+            // a member of unknown type: the union is unknown
+            if (member == nullptr) {
+                return nullptr;
+            }
+            bool seen = false;
+            for (TypeExpr* other: members) {
+                seen = seen || equal(other, member);
+            }
+            if (!seen) {
+                members.push_back(member);
+            }
+        }
+    }
+    if (members.empty()) {
+        return nullptr;
+    }
+    TypeExpr* result = members[0];
+    for (std::size_t i = 1; i < members.size(); i++) {
+        BinOp* op = parent->new_object<BinOp>();
+        op->op    = BinaryOperator::BitOr;
+        op->left  = result;
+        op->right = members[i];
+        result    = op;
+    }
+    return result;
+}
+
+static bool lookup_param(TypeParams const& params, StringRef name, TypeExpr*& out) {
+    for (auto const& param: params) {
+        if (param.first == name) {
+            out = param.second;
+            return true;
+        }
+    }
+    return false;
+}
+
+TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
+    if (type == nullptr) {
+        return nullptr;
+    }
+
+    switch (type->kind) {
+    case NodeKind::Name: {
+        Name*     name  = cast<Name>(type);
+        TypeExpr* bound = nullptr;
+        if (lookup_param(params, name->id, bound)) {
+            return bound;
+        }
+        if (str(name->id) == "Any") {
+            return nullptr;
+        }
+        return type;
+    }
+    case NodeKind::ArrayType: {
+        ArrayType* array = cast<ArrayType>(type);
+        TypeExpr*  value = substitute(array->value, params, parent);
+        if (value == array->value) {
+            return type;
+        }
+        ArrayType* result = parent->new_object<ArrayType>();
+        result->value     = value;
+        return result;
+    }
+    case NodeKind::SetType: {
+        SetType*  set   = cast<SetType>(type);
+        TypeExpr* value = substitute(set->value, params, parent);
+        if (value == set->value) {
+            return type;
+        }
+        SetType* result = parent->new_object<SetType>();
+        result->value   = value;
+        return result;
+    }
+    case NodeKind::DictType: {
+        DictType* dict  = cast<DictType>(type);
+        TypeExpr* key   = substitute(dict->key, params, parent);
+        TypeExpr* value = substitute(dict->value, params, parent);
+        if (key == dict->key && value == dict->value) {
+            return type;
+        }
+        DictType* result = parent->new_object<DictType>();
+        result->key      = key;
+        result->value    = value;
+        return result;
+    }
+    case NodeKind::TupleType: {
+        TupleType*       tuple = cast<TupleType>(type);
+        Array<TypeExpr*> types;
+        bool             changed = false;
+        for (TypeExpr* elt: tuple->types) {
+            types.push_back(substitute(elt, params, parent));
+            changed = changed || types.back() != elt;
+        }
+        if (!changed) {
+            return type;
+        }
+        TupleType* result = parent->new_object<TupleType>();
+        result->types     = types;
+        return result;
+    }
+    case NodeKind::Arrow: {
+        Arrow*           arrow = cast<Arrow>(type);
+        Array<TypeExpr*> args;
+        bool             changed = false;
+        for (TypeExpr* arg: arrow->args) {
+            args.push_back(substitute(arg, params, parent));
+            changed = changed || args.back() != arg;
+        }
+        TypeExpr* returns = substitute(arrow->returns, params, parent);
+        changed           = changed || returns != arrow->returns;
+        if (!changed) {
+            return type;
+        }
+        Arrow* result    = parent->new_object<Arrow>();
+        result->args     = args;
+        result->names    = arrow->names;
+        result->defaults = arrow->defaults;
+        result->returns  = returns;
+        return result;
+    }
+    case NodeKind::BinOp: {
+        if (!is_union(type)) {
+            return type;
+        }
+        Array<TypeExpr*> members;
+        union_members(type, members);
+        bool changed = false;
+        for (TypeExpr*& member: members) {
+            TypeExpr* sub = substitute(member, params, parent);
+            changed       = changed || sub != member;
+            member        = sub;
+        }
+        return changed ? make_union(members, parent) : type;
+    }
+    case NodeKind::Subscript: {
+        // Iterable[T], Iterator[T]
+        Subscript* sub = cast<Subscript>(type);
+        if (protocol_name(type).empty()) {
+            return type;
+        }
+        TypeExpr* param = substitute(sub->slice, params, parent);
+        if (param == sub->slice) {
+            return type;
+        }
+        Subscript* result = parent->new_object<Subscript>();
+        result->value     = sub->value;
+        result->slice     = param;
+        result->ctx       = ExprContext::Load;
+        return result;
+    }
+    default: return type;
+    }
+}
+
+// Stub
+// ----
+
+StubClass const* BuiltinStub::find_class(String const& name) const {
+    auto found = classes.find(name);
+    return found != classes.end() ? &found->second : nullptr;
+}
+
+Overloads const* BuiltinStub::find_method(String const& cls, String const& name) const {
+    StubClass const* stub = find_class(cls);
+    for (int depth = 0; stub != nullptr && depth < 16; depth++) {
+        auto found = stub->methods.find(name);
+        if (found != stub->methods.end()) {
+            return &found->second;
+        }
+        // the stub classes have one base at most (bool(int), frozenset(set))
+        StubClass const* base = nullptr;
+        for (String const& base_name: stub->bases) {
+            base = find_class(base_name);
+            if (base != nullptr) {
+                break;
+            }
+        }
+        stub = base;
+    }
+    return nullptr;
+}
+
+bool BuiltinStub::find_attribute(String const& cls, String const& name, TypeExpr*& type) const {
+    StubClass const* stub = find_class(cls);
+    for (int depth = 0; stub != nullptr && depth < 16; depth++) {
+        auto found = stub->attributes.find(name);
+        if (found != stub->attributes.end()) {
+            type = found->second;
+            return true;
+        }
+        StubClass const* base = nullptr;
+        for (String const& base_name: stub->bases) {
+            base = find_class(base_name);
+            if (base != nullptr) {
+                break;
+            }
+        }
+        stub = base;
+    }
+    return false;
+}
+
+Overloads const* BuiltinStub::function(Node const* def) const {
+    auto found = function_defs.find(static_cast<FunctionDef const*>(def));
+    if (def == nullptr || def->kind != NodeKind::FunctionDef || found == function_defs.end()) {
+        return nullptr;
+    }
+    auto overloads = functions.find(found->second);
+    return overloads != functions.end() ? &overloads->second : nullptr;
+}
+
+StubClass const* BuiltinStub::regular_class(Node const* def) const {
+    if (def == nullptr || def->kind != NodeKind::ClassDef) {
+        return nullptr;
+    }
+    auto found = class_defs.find(static_cast<ClassDef const*>(def));
+    return found != class_defs.end() ? find_class(found->second) : nullptr;
+}
+
+// Loading
+// -------
+
+static TypeParams unbound(Array<StringRef> const& names) {
+    TypeParams params;
+    for (StringRef name: names) {
+        params.push_back({name, nullptr});
+    }
+    return params;
+}
+
+static Signature make_signature(SemanticAnalyser&       sema,
+                                FunctionDef*            def,
+                                StubClass const*        cls,
+                                Array<StringRef> const& class_params) {
+    Signature sig;
+    sig.name        = cls != nullptr ? cls->name + "." + str(def->name) : String(str(def->name));
+    sig.builtin     = true;
+    sig.type_params = class_params;
+    for (TypeParam const& param: def->type_params) {
+        sig.type_params.push_back(param.name);
+    }
+
+    // the type parameters are types in the annotations
+    Scope scope(sema.bindings);
+    for (StringRef param: sig.type_params) {
+        sema.bindings.add(param, nullptr, Type_t());
+    }
+
+    TypeParams any;  // substitute: Any is unknown
+    auto       resolve = [&](ExprNode* annotation) -> TypeExpr* {
+        TypeExpr* type = sema.resolve_type(annotation, 0);
+        if (!sema.is_type(type, 0, LOC)) {
+            return nullptr;
+        }
+        return substitute(type, any, def);
+    };
+
+    def->args.visit([&](ArgumentIter<false> const& iter) {
+        StubParam param;
+        param.name     = iter.arg.arg;
+        param.kind     = iter.kind;
+        param.optional = iter.value != nullptr;
+        if (iter.arg.annotation.has_value()) {
+            param.type = resolve(iter.arg.annotation.value());
+        }
+        sig.params.push_back(param);
+    });
+
+    if (def->returns.has_value()) {
+        sig.returns = resolve(def->returns.value());
+    }
+
+    // methods take self (or cls) first; the others (int.from_bytes) are called on the class
+    if (cls != nullptr && !sig.params.empty()) {
+        String first = str(sig.params[0].name);
+        sig.method   = first == "self" || first == "cls";
+    }
+    return sig;
+}
+
+// the arrow of a declaration (the type of the value `len`, `xs.append`): positional arguments
+static Arrow* signature_arrow(Signature const& sig, Node* parent, bool bound) {
+    Arrow*     arrow  = parent->new_object<Arrow>();
+    TypeParams params = unbound(sig.type_params);
+    for (std::size_t i = (bound && sig.method) ? 1 : 0; i < sig.params.size(); i++) {
+        StubParam const& param = sig.params[i];
+        if (in(param.kind, ArgumentKind::PosOnly, ArgumentKind::Regular)) {
+            arrow->names.push_back(param.name);
+            arrow->args.push_back(substitute(param.type, params, parent));
+        }
+    }
+    arrow->returns = substitute(sig.returns, params, parent);
+    return arrow;
+}
+
+static bool has_overload_decorator(FunctionDef* def) {
+    for (Decorator const& deco: def->decorator_list) {
+        if (Name* name = cast<Name>(deco.expr)) {
+            if (str(name->id) == "overload") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// `Any` is unknown in the types sema built for the regular classes of the stub
+static void strip_any(ClassDef* cls) {
+    TypeParams none;
+    for (ClassDef::Attr& attr: cls->attributes) {
+        attr.type = substitute(attr.type, none, cls);
+        if (FunctionDef* fun = cast<FunctionDef>(attr.stmt)) {
+            if (fun->type != nullptr) {
+                Arrow* arrow = fun->type;
+                for (auto& arg: arrow->args) {
+                    arg = substitute(arg, none, cls);
+                }
+                arrow->returns = substitute(arrow->returns, none, cls);
+            }
+        }
+    }
+}
+
+static void load_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* cls) {
+    String name = str(cls->name);
+
+    StubClass entry;
+    entry.name = name;
+    entry.def  = cls;
+    for (TypeParam const& param: cls->type_params) {
+        entry.type_params.push_back(param.name);
+    }
+    for (ExprNode* base: cls->bases) {
+        if (Name* base_name = cast<Name>(base)) {
+            entry.bases.push_back(str(base_name->id));
+            entry.protocol = entry.protocol || str(base_name->id) == "Protocol";
+        }
+    }
+
+    bool type_class = is_type_class(name);
+    bool marker     = name == "Protocol" || name == "Any";
+
+    if (entry.protocol && !is_protocol(name)) {
+        stub.errors.push_back(fmtstr("protocol {} is not listed in builtin_stub.cpp", name));
+    }
+
+    // the protocols are types in the annotations of the stub, not visible to the programs
+    if (entry.protocol || marker) {
+        sema.bindings.add(cls->name, cls, Type_t());
+    }
+
+    // the regular classes are analysed like the classes of a program: the user classes inherit
+    // their attributes
+    if (!type_class && !entry.protocol && !marker) {
+        sema.exec(cls, 0);
+        strip_any(cls);
+        stub.class_defs[cls] = name;
+        stub.exported.push_back(BindingEntry(cls->name, cls, Type_t()));
+        if (name == "object") {
+            stub.object = cls;
+        }
+    }
+
+    // the signatures of the methods, the type of the attributes
+    Scope scope(sema.bindings);
+    for (StringRef param: entry.type_params) {
+        sema.bindings.add(param, nullptr, Type_t());
+    }
+    TypeParams none;
+    for (StmtNode* stmt: cls->body) {
+        if (FunctionDef* def = cast<FunctionDef>(stmt)) {
+            entry.methods[str(def->name)].push_back(make_signature(sema, def, &entry, entry.type_params));
+        } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
+            Name* target = cast<Name>(ann->target);
+            if (target != nullptr) {
+                TypeExpr* type = sema.resolve_type(ann->annotation, 0);
+                if (sema.is_type(type, 0, LOC)) {
+                    entry.attributes[str(target->id)] = substitute(type, none, cls);
+                }
+            }
+        }
+    }
+
+    stub.classes[name] = entry;
+}
+
+static void load(BuiltinStub& stub) {
+    String       source(builtin_stub_source);
+    StringBuffer reader(source);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    stub.module = parser.parse_module();
+
+    for (ParsingError const& err: parser.get_errors()) {
+        stub.errors.push_back(fmtstr("builtins.pyi: {}: {} (line {})", err.error_kind, err.message,
+                                     err.received_token.line()));
+    }
+
+    stub.sema                = new SemanticAnalyser(ImportLib::instance(), false);
+    SemanticAnalyser& sema   = *stub.sema;
+
+    // @overload: the decorator of the declarations
+    sema.bindings.add(StringRef("overload"), nullptr, nullptr);
+
+    Array<FunctionDef*> function_order;  // the first declaration of every function
+    TypeParams          none;
+
+    for (StmtNode* stmt: stub.module->body) {
+        switch (stmt->kind) {
+        case NodeKind::ClassDef: load_class(stub, sema, cast<ClassDef>(stmt)); break;
+
+        case NodeKind::FunctionDef: {
+            FunctionDef* def  = cast<FunctionDef>(stmt);
+            String       name = str(def->name);
+            Overloads&   overloads = stub.functions[name];
+            if (overloads.empty()) {
+                function_order.push_back(def);
+            } else if (!has_overload_decorator(def)) {
+                stub.errors.push_back(fmtstr("builtins.pyi: {} is declared twice without @overload", name));
+            }
+            overloads.push_back(make_signature(sema, def, nullptr, Array<StringRef>()));
+            stub.function_defs[def] = name;
+            break;
+        }
+        case NodeKind::AnnAssign: {
+            AnnAssign* ann    = cast<AnnAssign>(stmt);
+            Name*      target = cast<Name>(ann->target);
+            if (target == nullptr) {
+                break;
+            }
+            TypeExpr* type = sema.resolve_type(ann->annotation, 0);
+            if (sema.is_type(type, 0, LOC)) {
+                stub.exported.push_back(BindingEntry(target->id, nullptr, substitute(type, none, ann)));
+            }
+            break;
+        }
+        case NodeKind::Expr: break;  // docstring
+        default:
+            stub.errors.push_back(fmtstr("builtins.pyi: unexpected statement {}", str(stmt->kind)));
+        }
+    }
+
+    // the functions are values: their type is the arrow of their first declaration
+    for (FunctionDef* def: function_order) {
+        Signature const& first = stub.functions[str(def->name)][0];
+        stub.exported.push_back(BindingEntry(def->name, def, signature_arrow(first, def, false)));
+    }
+
+    // the declarations of the methods (the classes do not move anymore)
+    for (auto const& cls: stub.classes) {
+        for (auto const& method: cls.second.methods) {
+            for (StmtNode* stmt: cls.second.def->body) {
+                FunctionDef* def = cast<FunctionDef>(stmt);
+                if (def != nullptr && str(def->name) == method.first) {
+                    stub.method_defs[def] = &method.second;
+                }
+            }
+        }
+    }
+
+    for (auto& err: sema.errors) {
+        stub.errors.push_back(String("builtins.pyi: ") + String(err->what()));
+    }
+    for (String const& message: stub.errors) {
+        kwerror(outlog(), "{}", message);
+    }
+}
+
+BuiltinStub const& builtin_stub() {
+    static BuiltinStub stub;
+    static bool        loaded = [&]() {
+        load(stub);
+        return true;
+    }();
+    (void)loaded;
+    return stub;
+}
+
+// used by the sema of attributes: the arrow of a bound method
+Arrow* bound_method_arrow(Signature const& sig, TypeParams const& receiver, Node* parent) {
+    Arrow*     arrow  = parent->new_object<Arrow>();
+    TypeParams params = receiver;
+    for (StringRef name: sig.type_params) {
+        TypeExpr* bound = nullptr;
+        if (!lookup_param(params, name, bound)) {
+            params.push_back({name, nullptr});
+        }
+    }
+    for (std::size_t i = sig.method ? 1 : 0; i < sig.params.size(); i++) {
+        StubParam const& param = sig.params[i];
+        if (in(param.kind, ArgumentKind::PosOnly, ArgumentKind::Regular)) {
+            arrow->names.push_back(param.name);
+            arrow->args.push_back(substitute(param.type, params, parent));
+        }
+    }
+    arrow->returns = substitute(sig.returns, params, parent);
+    return arrow;
+}
+
+}  // namespace lython

@@ -19,6 +19,18 @@ Arrow* get_arrow(
 
 
 
+SemanticAnalyser::SemanticAnalyser(ImportLib* import, bool builtins): importsys(import) {
+    if (builtins) {
+        BuiltinStub const& stub = builtin_stub();
+        for (BindingEntry const& entry: stub.exported) {
+            bindings.add(entry.name, entry.value, entry.type);
+        }
+        builtin_object = stub.object;
+    } else {
+        stub_mode = true;
+    }
+}
+
 bool SemanticAnalyser::add_name(StringRef name, ExprNode* value, ExprNode* type) {
     bindings.add(name, value, type);
     return true;
@@ -172,7 +184,7 @@ static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
     if (id == "dict" || id == "Dict") {
         return GenericKind::Dict;
     }
-    if (id == "set" || id == "Set") {
+    if (id == "set" || id == "Set" || id == "frozenset") {
         return GenericKind::Set;
     }
     if (id == "tuple" || id == "Tuple") {
@@ -187,6 +199,64 @@ static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
 TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
     if (annotation == nullptr) {
         return nullptr;
+    }
+
+    // int | None: a union of the types
+    if (BinOp* op = cast<BinOp>(annotation)) {
+        if (op->op == BinaryOperator::BitOr) {
+            TypeExpr* left  = resolve_type(op->left, depth + 1);
+            TypeExpr* right = resolve_type(op->right, depth + 1);
+            if (left == op->left && right == op->right) {
+                return annotation;
+            }
+            return make_union({left, right}, annotation);
+        }
+    }
+
+    if (Name* name = cast<Name>(annotation)) {
+        // float is f64: the type is named after the native type
+        if (BindingEntry* entry = bindings.find(name->id)) {
+            BuiltinType* builtin = cast<BuiltinType>(entry->value);
+            if (builtin != nullptr && builtin->name != name->id) {
+                return make_ref(annotation, str(builtin->name), Type_t());
+            }
+        }
+        // a tuple of unknown elements
+        if (str(name->id) == "tuple" && generic_kind(bindings, name) == GenericKind::Tuple) {
+            return nullptr;
+        }
+    }
+
+    if (Subscript* sub = cast<Subscript>(annotation)) {
+        if (Name* name = cast<Name>(sub->value)) {
+            BindingEntry* entry = bindings.find(name->id);
+            // Box[i32]: the instances of a generic class are typed by the class
+            if (entry != nullptr && cast<ClassDef>(entry->value) != nullptr &&
+                protocol_name(annotation).empty()) {
+                return make_ref(annotation, str(name->id), Type_t());
+            }
+            // Iterable[T] (builtins.pyi): the parameter is a type
+            if (!protocol_name(annotation).empty()) {
+                TypeExpr* param = resolve_type(sub->slice, depth + 1);
+                if (param == sub->slice) {
+                    return annotation;
+                }
+                Subscript* result = annotation->new_object<Subscript>();
+                result->value     = sub->value;
+                result->slice     = param;
+                result->ctx       = ExprContext::Load;
+                return result;
+            }
+        }
+        // tuple[T, ...]: a tuple of any length (not modeled)
+        if (TupleExpr* params = cast<TupleExpr>(sub->slice)) {
+            if (generic_kind(bindings, sub->value) == GenericKind::Tuple && params->elts.size() == 2) {
+                Constant* cst = cast<Constant>(params->elts[1]);
+                if (cst != nullptr && cst->value.is_type<_Ellipsis>()) {
+                    return nullptr;
+                }
+            }
+        }
     }
 
     // `-> None`, `x: None`: the None constant stands for its type
@@ -308,12 +378,15 @@ TypeExpr* SemanticAnalyser::iterated_type(ExprNode* iter, TypeExpr* iter_t, int 
         return nullptr;
     }
 
-    // Builtin containers
+    // Builtin containers, iterators
     if (TypeExpr* elt_t = element_type(iter_t)) {
         return elt_t;
     }
+    if (TypeExpr* elt_t = protocol_param(iter_t)) {
+        return elt_t;
+    }
 
-    // Calling a generator: `def gen() -> i32: yield 1` produces i32
+    // Calling a generator that is not analysed yet: `def gen() -> i32: yield 1` produces i32
     if (Call* call = cast<Call>(iter)) {
         if (Name* fun = cast<Name>(call->func)) {
             if (BindingEntry* entry = bindings.find(fun->id)) {
@@ -323,6 +396,9 @@ TypeExpr* SemanticAnalyser::iterated_type(ExprNode* iter, TypeExpr* iter_t, int 
                 }
             }
         }
+    }
+    if (TypeExpr* elt_t = elements_of(iter_t)) {
+        return elt_t;
     }
 
     // Object implementing __iter__ + __next__
@@ -426,7 +502,9 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
     }
     case NodeKind::Attribute: {
         auto* attr_t = attribute_assign(cast<Attribute>(target), depth, type);
-        typecheck(target, attr_t, value, type, LOC);
+        if (attr_t != nullptr && type != nullptr) {
+            typecheck(target, attr_t, value, type, LOC);
+        }
         return;
     }
     case NodeKind::Subscript: {
@@ -444,7 +522,19 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
 }
 
 bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation const& loc) {
+    // an annotation sema cannot resolve (an unknown name was reported, a name of an unknown
+    // module): the annotation is not used
+    if (type == nullptr) {
+        return false;
+    }
+    // Iterator[T] (builtins.pyi): the protocols are not names of the program
+    if (!protocol_name(type).empty()) {
+        return true;
+    }
     TypeExpr* value_t_t = exec(type, depth);
+    if (value_t_t == nullptr) {
+        return false;
+    }
 
     return typecheck(type,       // int
                      value_t_t,  // Type
@@ -533,10 +623,35 @@ TypeExpr* SemanticAnalyser::resolve_variable(ExprNode* node) {
     return nullptr;
 }
 
+// the method of a comparison when the operands are swapped (a < b is b > a)
+static const char* reflected_comparison(CmpOperator op) {
+    switch (op) {
+    case CmpOperator::Lt: return "__gt__";
+    case CmpOperator::LtE: return "__ge__";
+    case CmpOperator::Gt: return "__lt__";
+    case CmpOperator::GtE: return "__le__";
+    default: return "";
+    }
+}
+
 TypeExpr* SemanticAnalyser::compare(Compare* n, int depth) {
 
     auto* prev_t = exec(n->left, depth);
     auto* prev   = n->left;
+
+    // the type has the method (a builtin type through builtins.pyi, a class of the program);
+    // an unknown or open type might
+    auto has_method = [&](TypeExpr* type, String const& method) -> bool {
+        String kind = stub_type_name(type);
+        if (!kind.empty()) {
+            return builtin_stub().find_method(kind, method) != nullptr;
+        }
+        ClassDef* cls = find_class(type);
+        if (cls == nullptr) {
+            return !equal(type, None_t());
+        }
+        return open_class(cls) || cls->get_attribute(StringRef(method)) != -1;
+    };
 
     for (int i = 0; i < n->ops.size(); i++) {
         auto  op    = n->ops[i];
@@ -550,38 +665,32 @@ TypeExpr* SemanticAnalyser::compare(Compare* n, int depth) {
         auto handler = get_native_cmp_operation(signature);
         n->native_operator.push_back(handler);
 
-        if (!handler) {
-            bool supported = false;
+        // unknown types are not checked; identity and equality are defined for every object
+        bool supported = handler != nullptr || prev_t == nullptr || cmp_t == nullptr ||
+                         in(op, CmpOperator::Is, CmpOperator::IsNot, CmpOperator::Eq, CmpOperator::NotEq);
 
-            // Unknown types are reported as unsupported (the lookup already failed)
-            if (prev_t != nullptr && cmp_t != nullptr) {
-                if (in(op, CmpOperator::Is, CmpOperator::IsNot)) {
-                    // identity is defined for every object
+        if (!supported) {
+            if (in(op, CmpOperator::In, CmpOperator::NotIn)) {
+                // a in container: a must be an element of a builtin container
+                TypeExpr* elt_t = element_type(cmp_t);
+                if (elt_t != nullptr && container_name(cmp_t) != "str") {
                     supported = true;
-                } else if (in(op, CmpOperator::In, CmpOperator::NotIn)) {
-                    // a in container: a must be an element of the container
-                    TypeExpr* elt_t = element_type(cmp_t);
-                    if (elt_t != nullptr) {
+                    if (!accepts(elt_t, prev_t)) {
                         typecheck(prev, prev_t, nullptr, elt_t, LOC);
-                        supported = true;
-                    } else {
-                        ClassDef*    cls = nullptr;
-                        FunctionDef* fun = nullptr;
-                        std::tie(cls, fun) = find_method(cmp_t, "__contains__", depth);
-                        supported          = fun != nullptr;
                     }
                 } else {
-                    // user defined comparison: prev.__lt__(cmp)
-                    ClassDef*    cls = nullptr;
-                    FunctionDef* fun = nullptr;
-                    std::tie(cls, fun) = find_method(prev_t, String(operator_magic_name(op)), depth);
-                    supported          = fun != nullptr;
+                    supported = has_method(cmp_t, "__contains__") || has_method(cmp_t, "__iter__") ||
+                                has_method(cmp_t, "__getitem__");
                 }
+            } else {
+                // a < b: a.__lt__(b), else b.__gt__(a)
+                supported = has_method(prev_t, String(operator_magic_name(op))) ||
+                            has_method(cmp_t, reflected_comparison(op));
             }
+        }
 
-            if (!supported) {
-                SEMA_ERROR(n, UnsupportedOperand, str(op), prev_t, cmp_t);
-            }
+        if (!supported) {
+            SEMA_ERROR(n, UnsupportedOperand, str(op), prev_t, cmp_t);
         }
 
         // --
@@ -652,6 +761,11 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
     auto* lhs_t = exec(n->left, depth);
     auto* rhs_t = exec(n->right, depth);
 
+    // int | None: a union type
+    if (n->op == BinaryOperator::BitOr && (equal(lhs_t, Type_t()) || equal(rhs_t, Type_t()))) {
+        return Type_t();
+    }
+
     // Unknown types (unannotated arguments, unresolved names) cannot be checked
     if (lhs_t == nullptr) {
         return rhs_t;
@@ -701,7 +815,8 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
 
 // Rank of the numeric types: mixing them gives the larger one, floats win over integers
 static int numeric_rank(TypeExpr* type) {
-    static const char* ranks[] = {"bool", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"};
+    // int (python's integer) is wider than the fixed width integers
+    static const char* ranks[] = {"bool", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "int", "f32", "f64"};
     Name* name = cast<Name>(type);
     if (name == nullptr) {
         return -1;
@@ -719,7 +834,7 @@ static int numeric_rank(TypeExpr* type) {
 TypeExpr* SemanticAnalyser::builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t) {
     int lrank = numeric_rank(lhs_t);
     int rrank = numeric_rank(rhs_t);
-    int f32   = 9;  // rank of the first float type
+    int f32   = 10;  // rank of the first float type
 
     // numbers: int op float is a float, `/` is always a float division
     if (lrank >= 0 && rrank >= 0) {
@@ -785,24 +900,30 @@ TypeExpr* SemanticAnalyser::builtin_binop_type(Node* n, BinaryOperator op, TypeE
 TypeExpr* SemanticAnalyser::unaryop(UnaryOp* n, int depth) {
     auto* expr_t = exec(n->operand, depth);
 
-    // User defined types: -x calls x.__neg__(), `not x` is always a bool
-    if (find_class(expr_t) != nullptr) {
-        if (n->op == UnaryOperator::Not) {
-            return make_ref(n, "bool", Type_t());
-        }
+    // every value has a truth value
+    if (n->op == UnaryOperator::Not) {
+        String signature   = join("-", Array<String>{str(n->op), str(expr_t)});
+        n->native_operator = get_native_unary_operation(signature);
+        return make_ref(n, "bool", Type_t());
+    }
+    if (expr_t == nullptr) {
+        return nullptr;
+    }
 
-        String method;
-        switch (n->op) {
-        case UnaryOperator::USub: method = "__neg__"; break;
-        case UnaryOperator::UAdd: method = "__pos__"; break;
-        case UnaryOperator::Invert: method = "__invert__"; break;
-        default: break;
-        }
+    String method;
+    switch (n->op) {
+    case UnaryOperator::USub: method = "__neg__"; break;
+    case UnaryOperator::UAdd: method = "__pos__"; break;
+    case UnaryOperator::Invert: method = "__invert__"; break;
+    default: break;
+    }
 
+    // User defined types: -x calls x.__neg__()
+    if (ClassDef* cls = find_class(expr_t)) {
         bool      found    = false;
         bool      accepted = false;
         TypeExpr* result   = operator_method(expr_t, method, nullptr, found, accepted);
-        if (!found) {
+        if (!found && !open_class(cls)) {
             SEMA_ERROR(n, UnsupportedOperand, str(n->op), expr_t, nullptr);
         }
         return result;
@@ -810,15 +931,23 @@ TypeExpr* SemanticAnalyser::unaryop(UnaryOp* n, int depth) {
 
     String signature = join("-", Array<String>{str(n->op), str(expr_t)});
 
-    Function handler = get_native_unary_operation(signature);
-    if (!handler) {
-        SEMA_ERROR(n, UnsupportedOperand, str(n->op), expr_t, nullptr);
+    Function handler   = get_native_unary_operation(signature);
+    n->native_operator = handler;
+    if (handler) {
+        // FIXME: the result of builtin operators is the type of the operand
+        return expr_t;
     }
 
-    n->native_operator = handler;
-
-    // FIXME: the result of builtin operators is the type of the operand
-    return expr_t;
+    // the builtin types (builtins.pyi): -True is an int
+    String kind = stub_type_name(expr_t);
+    if (!kind.empty()) {
+        if (builtin_stub().find_method(kind, method) == nullptr) {
+            SEMA_ERROR(n, UnsupportedOperand, str(n->op), expr_t, nullptr);
+            return nullptr;
+        }
+        return kind == "bool" ? make_ref(n, "int", Type_t()) : expr_t;
+    }
+    return nullptr;
 }
 TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     Scope scope(bindings);
@@ -829,14 +958,22 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     return funtype;
 }
 TypeExpr* SemanticAnalyser::ifexp(IfExp* n, int depth) {
-    auto* test_t = exec(n->test, depth);
-
-    typecheck(n->test, test_t, nullptr, make_ref(n, "bool", Type_t()), LOC);
+    // every value has a truth value
+    exec(n->test, depth);
     auto* body_t   = exec(n->body, depth);
     auto* orelse_t = exec(n->orelse, depth);
 
-    typecheck(nullptr, body_t, nullptr, orelse_t, LOC);
-    return body_t;
+    // a if c else b: one of the two
+    if (body_t == nullptr || orelse_t == nullptr) {
+        return nullptr;
+    }
+    if (compatible(body_t, orelse_t)) {
+        return body_t;
+    }
+    if (compatible(orelse_t, body_t)) {
+        return orelse_t;
+    }
+    return make_union({body_t, orelse_t}, n);
 }
 TypeExpr* SemanticAnalyser::dictexpr(DictExpr* n, int depth) {
     TypeExpr* key_t = nullptr;
@@ -1082,6 +1219,16 @@ ClassDef* SemanticAnalyser::find_class(ExprNode* ref) {
     return entry != nullptr ? cast<ClassDef>(entry->value) : nullptr;
 }
 
+static bool is_integer_type_name(String const& id) {
+    static const char* const names[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "int"};
+    for (const char* n: names) {
+        if (id == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int depth) {
     if (equal(expected, actual)) {
         return true;
@@ -1090,9 +1237,86 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         return false;
     }
 
-    // an instance of a subclass can be used where its base class is expected
-    if (expected->kind == NodeKind::Name && actual->kind == NodeKind::Name) {
+    // unions: every member of the value is one of the expected types
+    if (is_union(actual)) {
+        Array<TypeExpr*> members;
+        union_members(actual, members);
+        for (TypeExpr* member: members) {
+            if (!compatible(expected, member, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (is_union(expected)) {
+        Array<TypeExpr*> members;
+        union_members(expected, members);
+        for (TypeExpr* member: members) {
+            if (compatible(member, actual, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Name* expected_name = cast<Name>(expected);
+    Name* actual_name   = cast<Name>(actual);
+
+    if (stub_mode && ((expected_name != nullptr && str(expected_name->id) == "Any") ||
+                      (actual_name != nullptr && str(actual_name->id) == "Any"))) {
+        return true;
+    }
+
+    // every value is an object
+    if (expected_name != nullptr && str(expected_name->id) == "object" && builtin_object != nullptr &&
+        find_class(expected) == builtin_object) {
+        return true;
+    }
+
+    if (expected_name != nullptr && actual_name != nullptr) {
+        String e = str(expected_name->id);
+        String a = str(actual_name->id);
+        // int is python's integer: the fixed width integers convert to it and back,
+        // bool is an integer
+        if (is_integer_type_name(e) && is_integer_type_name(a) && (e == "int" || a == "int" || a == "bool")) {
+            return true;
+        }
+        // an integer can be used where a float is expected
+        if ((e == "f32" || e == "f64") && is_integer_type_name(a)) {
+            return true;
+        }
+        // an instance of a subclass can be used where its base class is expected
         return is_subclass(find_class(actual), find_class(expected));
+    }
+
+    // the containers: unknown elements are not checked
+    auto elements = [&](TypeExpr* e, TypeExpr* a) {
+        return e == nullptr || a == nullptr || compatible(e, a, depth + 1);
+    };
+    if (expected->kind == actual->kind) {
+        switch (expected->kind) {
+        case NodeKind::ArrayType:
+            return elements(cast<ArrayType>(expected)->value, cast<ArrayType>(actual)->value);
+        case NodeKind::SetType:
+            return elements(cast<SetType>(expected)->value, cast<SetType>(actual)->value);
+        case NodeKind::DictType:
+            return elements(cast<DictType>(expected)->key, cast<DictType>(actual)->key) &&
+                   elements(cast<DictType>(expected)->value, cast<DictType>(actual)->value);
+        case NodeKind::TupleType: {
+            TupleType* e = cast<TupleType>(expected);
+            TupleType* a = cast<TupleType>(actual);
+            if (e->types.size() != a->types.size()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < e->types.size(); i++) {
+                if (!elements(e->types[i], a->types[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        default: break;
+        }
     }
 
     // calls: the arguments are checked one by one
@@ -1197,19 +1421,9 @@ bool SemanticAnalyser::is_subclass(ClassDef* derived, ClassDef* base, int depth)
     return false;
 }
 
-ClassDef* SemanticAnalyser::get_class(ExprNode* classref, int depth) {
-    auto* cls_name = cast<Name>(classref);
-
-    if (!cls_name) {
-        return nullptr;
-    }
-
-    cls_name->ctx = ExprContext::Load;
-    // lyassert(cls_name->ctx == ExprContext::Load, "Reference to the class should be loaded");
-    auto* cls = cast<ClassDef>(load_name(cls_name));
-
-    return cls;
-}
+// the class of an instance type (no error: a type sema does not know was reported where it
+// was found)
+ClassDef* SemanticAnalyser::get_class(ExprNode* classref, int depth) { return find_class(classref); }
 
 Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, int depth) {
     static StringRef __init_name("__init__");
@@ -1459,278 +1673,6 @@ static bool is_number_type(TypeExpr* type) {
     return is_integer_type(type) || is_type_named(type, {"f32", "f64"});
 }
 
-// Calls to the builtin functions: their result depends on their arguments
-// (`sum(list[f64])` is a f64, range takes 1 to 3 arguments, ...)
-TypeExpr* SemanticAnalyser::builtin_call(Call* n, String const& name, int depth) {
-    Array<TypeExpr*> args;
-    for (auto* arg: n->args) {
-        args.push_back(exec(arg, depth));
-    }
-    for (auto& kw: n->keywords) {
-        exec(kw.value, depth);
-    }
-
-    int  count   = int(args.size());
-    auto type_of = [&](const char* id) { return make_ref(n, id, Type_t()); };
-    auto arity   = [&](int min, int max) -> bool {
-        if (count < min) {
-            SEMA_ERROR(n,
-                       TypeError,
-                       fmt::format("TypeError: {} expected at least {} argument{}, got {}",
-                                   name, min, min == 1 ? "" : "s", count));
-            return false;
-        }
-        if (max >= 0 && count > max) {
-            SEMA_ERROR(n,
-                       TypeError,
-                       fmt::format("TypeError: {} expected at most {} argument{}, got {}",
-                                   name, max, max == 1 ? "" : "s", count));
-            return false;
-        }
-        return true;
-    };
-    auto array_of = [&](TypeExpr* elt) -> TypeExpr* {
-        if (elt == nullptr) {
-            return nullptr;
-        }
-        ArrayType* array = n->new_object<ArrayType>();
-        array->value     = elt;
-        return array;
-    };
-    // the elements of an iterable argument
-    auto elements = [&](int i) -> TypeExpr* { return i < count ? element_type(args[i]) : nullptr; };
-
-    if (name == "print") {
-        return None_t();
-    }
-    if (name == "len") {
-        if (arity(1, 1) && args[0] != nullptr) {
-            bool sized = in(args[0]->kind, NodeKind::ArrayType, NodeKind::DictType,
-                            NodeKind::SetType, NodeKind::TupleType) ||
-                         is_type_named(args[0], {"str", "bytes"});
-            if (!sized) {
-                ClassDef*    cls = nullptr;
-                FunctionDef* fun = nullptr;
-                std::tie(cls, fun) = find_method(args[0], "__len__", depth);
-                sized              = fun != nullptr;
-            }
-            if (!sized && args[0]->kind == NodeKind::Name) {
-                SEMA_ERROR(n,
-                           TypeError,
-                           fmt::format("TypeError: object of type '{}' has no len()", str(args[0])));
-            }
-        }
-        return type_of("i32");
-    }
-    if (name == "range") {
-        if (arity(1, 3)) {
-            for (int i = 0; i < count; i++) {
-                if (args[i] != nullptr && !is_integer_type(args[i])) {
-                    SEMA_ERROR(n->args[i],
-                               TypeError,
-                               fmt::format("TypeError: '{}' object cannot be interpreted as an integer",
-                                           str(args[i])));
-                }
-            }
-        }
-        return array_of(type_of("i32"));
-    }
-    if (name == "sum") {
-        if (!arity(1, 2)) {
-            return nullptr;
-        }
-        TypeExpr* elt = elements(0);
-        return elt != nullptr ? elt : (count == 2 ? args[1] : nullptr);
-    }
-    if (name == "min" || name == "max") {
-        if (!arity(1, -1)) {
-            return nullptr;
-        }
-        // max(iterable) or max(a, b, ...)
-        return count == 1 ? elements(0) : args[0];
-    }
-    if (name == "abs") {
-        return arity(1, 1) ? args[0] : nullptr;
-    }
-    if (name == "round") {
-        if (!arity(1, 2)) {
-            return nullptr;
-        }
-        return count == 1 ? type_of("i32") : args[0];
-    }
-    if (name == "sorted" || name == "reversed") {
-        return arity(1, 1) ? array_of(elements(0)) : nullptr;
-    }
-    if (name == "enumerate") {
-        if (!arity(1, 2) || elements(0) == nullptr) {
-            return nullptr;
-        }
-        TupleType* pair = n->new_object<TupleType>();
-        pair->types.push_back(type_of("i32"));
-        pair->types.push_back(elements(0));
-        return array_of(pair);
-    }
-    if (name == "zip") {
-        TupleType* tuple = n->new_object<TupleType>();
-        for (int i = 0; i < count; i++) {
-            TypeExpr* elt = elements(i);
-            if (elt == nullptr) {
-                return nullptr;
-            }
-            tuple->types.push_back(elt);
-        }
-        return array_of(tuple);
-    }
-    if (name == "repr" || name == "chr" || name == "input") {
-        return type_of("str");
-    }
-    if (name == "isinstance" || name == "any" || name == "all" || name == "callable" ||
-        name == "hasattr") {
-        return type_of("bool");
-    }
-    if (name == "ord" || name == "hash" || name == "id") {
-        return type_of("i32");
-    }
-
-    // accepted, the result is not modeled
-    return nullptr;
-}
-
-TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
-    // Get the type of the function
-    // if function function is an attribute obj.attr
-    // this returns the type of the function
-    auto* type = exec(n->func, depth);
-
-    // xs.append(x), d.get(k), s.split(), ...
-    if (Attribute* attr = cast<Attribute>(n->func)) {
-        auto receiver = container_receivers.find(attr);
-        if (type == builtin_function_t() && receiver != container_receivers.end()) {
-            TypeExpr* recv = receiver->second;
-            return container_method_call(n, recv, container_name(recv), str(attr->attr), depth);
-        }
-    }
-
-    // len(x), print(...), range(a, b), ...
-    if (Name* name = cast<Name>(n->func)) {
-        if (type == builtin_function_t()) {
-            return builtin_call(n, str(name->id), depth);
-        }
-
-        // str(x), bool(x), f64(x): conversion to a builtin type
-        BindingEntry const* entry = bindings.find(name->id);
-        if (entry != nullptr && entry->value != nullptr && entry->value->kind == NodeKind::BuiltinType &&
-            equal(type, Type_t())) {
-            for (auto* arg: n->args) {
-                exec(arg, depth);
-            }
-            if (n->args.size() > 1) {
-                SEMA_ERROR(n,
-                           TypeError,
-                           fmt::format("TypeError: {}() takes at most 1 argument ({} given)",
-                                       str(name->id), n->args.size()));
-            }
-            return make_ref(n, str(name->id), Type_t());
-        }
-    }
-
-    // 
-    bool is_call_valid = false;
-    if (Name* name = cast<Name>(n->func)) {
-        BindingEntry const* entry = lookup(name);
-        if (entry) {
-            if (FunctionDef* def = cast<FunctionDef>(entry->value)){
-                is_call_valid = reorder_arguments(n, def);
-            } else if (type != nullptr && type->kind == NodeKind::Arrow && n->keywords.empty()) {
-                // a variable or an argument holding a function (Callable[[i32], i32]):
-                // the arguments are positional
-                is_call_valid = true;
-            }
-        }
-    }
-
-    int       offset = 0;
-    ClassDef* cls    = nullptr;
-    auto*     arrow  = get_arrow(n->func, type, depth, offset, cls);
-
-    // Methods of builtin containers (list.append, ...) are not modeled yet,
-    // an attribute with an unknown type is not reported as not callable
-    bool unknown_method = type == nullptr && n->func->kind == NodeKind::Attribute;
-
-    // an unknown type (unresolved name, unannotated argument) was reported where it comes from
-    if (arrow == nullptr && !unknown_method && type != nullptr) {
-        SEMA_ERROR(n, TypeError, fmt::format("{} is not callable", str(n->func)));
-    }
-
-    // Sort kwargs to make them positional
-    // Get Arguments and generate an arrow from it
-
-    // Create the matching Arrow type for this call
-    Arrow* got = n->new_object<Arrow>();
-    if (arrow != nullptr) {
-        got->args.reserve(arrow->arg_count());
-    }
-
-    // kwdebug(semalog, "n->func= {}: {}: arrow: {}", str(n->func), str(type), str(arrow));
-
-    // self.a()
-    if (Attribute* attr = cast<Attribute>(n->func)) {
-        auto cls_t = exec(attr->value, depth);
-        got->add_arg_type(cls_t);
-    }
-
-    // Method, insert the self argument since it is implicit
-    if (offset == 1 && cls) {
-        // got->add_arg_type(make_ref(got, strfat(cls->name)));
-    }
-
-    for (auto& arg: n->args) {
-        got->add_arg_type(exec(arg, depth));
-    }
-
-    Dict<StringRef, ExprNode*> kwargs;
-    for (auto& kw: n->keywords) {
-        kwargs[kw.arg] = exec(kw.value, depth);
-    }
-
-    if (arrow != nullptr) {
-        for (int i = int(got->arg_count()); i < arrow->names.size(); i++) {
-            auto name = arrow->names[i];
-
-            auto item = kwargs.find(name);
-            if (item == kwargs.end()) {
-                auto value = got->defaults[name];
-                if (value) {
-                    SEMA_ERROR(n, TypeError, fmt::format("Arguement {} is not set", name));
-                }
-                // Got default use the expected type
-                got->add_arg_type(arrow->args[i]);
-                continue;
-            }
-
-            got->add_arg_type(item->second);
-        }
-    }
-
-    // FIXME: we do not know the returns so we just use the one we have
-    if (arrow != nullptr && is_call_valid) {
-        got->returns = arrow->returns;
-
-        // (Point, Point) -> Point
-        kwdebug(semalog, "fun type: {}, {}", str(got), n->args.size());
-        kwdebug(semalog, "fun type: {}", str(arrow));
-
-        // the arguments can be subclasses of the expected types
-        if (!compatible(arrow, got)) {
-            SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
-        }
-    }
-
-    if (arrow != nullptr) {
-        return arrow->returns;
-    }
-    return nullptr;
-}
 TypeExpr* SemanticAnalyser::joinedstr(JoinedStr* n, int depth) {
     for (auto* value: n->values) {
         exec(value, depth);
@@ -1787,7 +1729,7 @@ TypeExpr* SemanticAnalyser::formattedvalue(FormattedValue* n, int depth) {
         } else if (Name* name = cast<Name>(vtype)) {
             String id = str(name->id);
             if (id == "i8" || id == "i16" || id == "i32" || id == "i64" || id == "u8" ||
-                id == "u16" || id == "u32" || id == "u64" || id == "bool") {
+                id == "u16" || id == "u32" || id == "u64" || id == "bool" || id == "int") {
                 kind = "int";
             } else if (id == "f32" || id == "f64") {
                 kind = "float";
@@ -1798,7 +1740,14 @@ TypeExpr* SemanticAnalyser::formattedvalue(FormattedValue* n, int depth) {
                 ClassDef*    owner  = nullptr;
                 FunctionDef* format = nullptr;
                 std::tie(owner, format) = find_method(vtype, "__format__", depth);
-                if (format == nullptr && !text.empty()) {
+                // inherited from object (builtins.pyi)
+                if (format != nullptr && builtin_object != nullptr) {
+                    int id = builtin_object->get_attribute(StringRef("__format__"));
+                    if (id != -1 && builtin_object->attributes[id].stmt == format) {
+                        format = nullptr;
+                    }
+                }
+                if (format == nullptr && !text.empty() && !open_class(cls)) {
                     SEMA_ERROR(n,
                                TypeError,
                                fmt::format("TypeError: unsupported format string passed to {}.__format__",
@@ -1911,202 +1860,61 @@ static String container_name(TypeExpr* type) {
     }
 }
 
-static bool is_container_method(String const& kind, String const& name) {
-    static Dict<String, Array<String>> methods = {
-        {"list", {"append", "extend", "insert", "remove", "pop", "clear", "index", "count", "sort",
-                  "reverse", "copy"}},
-        {"dict", {"get", "keys", "values", "items", "pop", "popitem", "setdefault", "update", "clear",
-                  "copy"}},
-        {"set", {"add", "remove", "discard", "pop", "clear", "copy", "union", "intersection",
-                 "difference", "symmetric_difference", "update", "issubset", "issuperset",
-                 "isdisjoint"}},
-        {"tuple", {"index", "count"}},
-        {"str", {"split", "rsplit", "splitlines", "join", "strip", "lstrip", "rstrip", "lower",
-                 "upper", "title", "capitalize", "casefold", "swapcase", "replace", "format",
-                 "startswith", "endswith", "find", "rfind", "index", "rindex", "count", "isdigit",
-                 "isalpha", "isalnum", "isspace", "isupper", "islower", "isnumeric", "isdecimal",
-                 "isidentifier", "istitle", "center", "ljust", "rjust", "zfill", "partition",
-                 "rpartition", "encode", "expandtabs", "removeprefix", "removesuffix"}},
-        {"bytes", {"decode", "hex", "split", "strip", "startswith", "endswith", "find", "count",
-                   "replace", "join", "lower", "upper"}},
-    };
-    auto it = methods.find(kind);
-    if (it == methods.end()) {
-        return false;
-    }
-    for (String const& m: it->second) {
-        if (m == name) {
-            return true;
+static bool is_property(FunctionDef* fun) {
+    for (Decorator const& deco: fun->decorator_list) {
+        ExprNode* expr = deco.expr;
+        if (Name* name = cast<Name>(expr)) {
+            String id = str(name->id);
+            if (id == "property" || id == "cached_property") {
+                return true;
+            }
+        }
+        // @x.setter, @functools.cached_property
+        if (Attribute* attr = cast<Attribute>(expr)) {
+            String id = str(attr->attr);
+            if (id == "setter" || id == "getter" || id == "deleter" || id == "cached_property") {
+                return true;
+            }
         }
     }
     return false;
 }
 
-// recv.name(args): the methods of the builtin containers
-TypeExpr* SemanticAnalyser::container_method_call(
-    Call* n, TypeExpr* recv, String const& kind, String const& name, int depth) {
-    Array<TypeExpr*> args;
-    for (auto* arg: n->args) {
-        args.push_back(exec(arg, depth));
-    }
-    for (auto& kw: n->keywords) {
-        exec(kw.value, depth);
-    }
-
-    auto type_of  = [&](const char* id) { return make_ref(n, id, Type_t()); };
-    auto list_of  = [&](TypeExpr* elt) -> TypeExpr* {
-        if (elt == nullptr) {
-            return nullptr;
-        }
-        ArrayType* array = n->new_object<ArrayType>();
-        array->value     = elt;
-        return array;
-    };
-    // the argument `i` must be a `expected`
-    auto expect = [&](int i, TypeExpr* expected) {
-        if (i < int(args.size()) && args[i] != nullptr && expected != nullptr) {
-            typecheck(n->args[i], args[i], nullptr, expected, LOC);
-        }
-    };
-    auto any_of = [&](std::initializer_list<const char*> names) {
-        for (const char* m: names) {
-            if (name == m) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    if (kind == "list") {
-        TypeExpr* elt = cast<ArrayType>(recv)->value;
-        if (any_of({"append", "remove", "count", "index"})) {
-            expect(0, elt);
-            return any_of({"count", "index"}) ? type_of("i32") : None_t();
-        }
-        if (name == "insert") {
-            expect(0, type_of("i32"));
-            expect(1, elt);
-            return None_t();
-        }
-        if (name == "extend") {
-            expect(0, recv);
-            return None_t();
-        }
-        if (name == "pop") {
-            return elt;
-        }
-        if (name == "copy") {
-            return recv;
-        }
-        return None_t();  // clear, sort, reverse
-    }
-    if (kind == "dict") {
-        DictType* dict = cast<DictType>(recv);
-        if (name == "get" || name == "pop" || name == "setdefault") {
-            expect(0, dict->key);
-            if (args.size() > 1) {
-                expect(1, dict->value);
-            }
-            return dict->value;
-        }
-        if (name == "keys") {
-            return list_of(dict->key);
-        }
-        if (name == "values") {
-            return list_of(dict->value);
-        }
-        if (name == "items" || name == "popitem") {
-            TupleType* pair = n->new_object<TupleType>();
-            pair->types.push_back(dict->key);
-            pair->types.push_back(dict->value);
-            return name == "items" ? list_of(pair) : pair;
-        }
-        if (name == "copy") {
-            return recv;
-        }
-        if (name == "update") {
-            expect(0, recv);
-        }
-        return None_t();  // clear, update
-    }
-    if (kind == "set") {
-        TypeExpr* elt = cast<SetType>(recv)->value;
-        if (any_of({"add", "remove", "discard"})) {
-            expect(0, elt);
-            return None_t();
-        }
-        if (name == "pop") {
-            return elt;
-        }
-        if (any_of({"issubset", "issuperset", "isdisjoint"})) {
-            return type_of("bool");
-        }
-        if (any_of({"copy", "union", "intersection", "difference", "symmetric_difference"})) {
-            return recv;
-        }
-        return None_t();  // clear, update
-    }
-    if (kind == "tuple") {
-        return type_of("i32");  // index, count
-    }
-    if (kind == "str" || kind == "bytes") {
-        TypeExpr* same = type_of(kind == "str" ? "str" : "bytes");
-        if (any_of({"split", "rsplit", "splitlines"})) {
-            return list_of(same);
-        }
-        if (name == "join") {
-            expect(0, list_of(same));
-            return same;
-        }
-        if (any_of({"find", "rfind", "index", "rindex", "count"})) {
-            return type_of("i32");
-        }
-        if (name.size() > 2 && (name.substr(0, 2) == "is" || name == "startswith" || name == "endswith")) {
-            return type_of("bool");
-        }
-        if (name == "partition" || name == "rpartition") {
-            TupleType* parts = n->new_object<TupleType>();
-            parts->types     = {same, same, same};
-            return parts;
-        }
-        if (name == "encode") {
-            return type_of("bytes");
-        }
-        if (name == "decode" || name == "hex") {
-            return type_of("str");
-        }
-        return same;  // strip, lower, replace, format, ...
-    }
-    return nullptr;
-}
-
 TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
     // <value>.<name>
-    auto* type_t  = exec(n->value, depth);
+    auto* type_t = exec(n->value, depth);
 
-    // methods of the builtin containers: [].append, "".split, ...
-    String kind = container_name(type_t);
+    // the builtin types: [].append, "".split, (1).bit_length, ... (builtins.pyi)
+    String kind = stub_type_name(type_t);
     if (!kind.empty()) {
-        if (is_container_method(kind, str(n->attr))) {
+        BuiltinStub const& stub = builtin_stub();
+        StubClass const*   cls  = stub.find_class(kind);
+        String             attr = str(n->attr);
+        if (Overloads const* methods = stub.find_method(kind, attr)) {
             container_receivers[n] = type_t;
-            return builtin_function_t();
+            return bound_method_arrow((*methods)[0], receiver_params(type_t, cls), n);
         }
-        SEMA_ERROR(n,
-                   AttributeError,
-                   std::string(fmt::format("AttributeError: '{}' object has no attribute '{}'",
-                                           kind,
-                                           str(n->attr))
-                                   .c_str()));
+        TypeExpr* attr_t = nullptr;
+        if (stub.find_attribute(kind, attr, attr_t)) {
+            return substitute(attr_t, receiver_params(type_t, cls), n);
+        }
+        // the iterators (generators, ...) have more methods than the protocol says
+        if (cls != nullptr && !cls->protocol) {
+            SEMA_ERROR(n,
+                       AttributeError,
+                       std::string(fmt::format("AttributeError: '{}' object has no attribute '{}'",
+                                               kind,
+                                               attr)
+                                       .c_str()));
+        }
         return nullptr;
     }
 
-    auto* class_t = get_class(type_t, depth);
+    auto* class_t = find_class(type_t);
 
     if (class_t == nullptr) {
-        // class was not found, this is probably because the lookup
-        // of the value failed, it should have produced a precise error
-        // so we do not have to
-        // SEMA_ERROR(NameError(n->value, str(n->value)));
+        // an unknown type, a module, a class object: the attribute is not checked
+        // (the lookup of the value reported its own errors)
         return nullptr;
     }
 
@@ -2138,12 +1946,28 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
 
     n->attrid = class_t->get_attribute(n->attr);
     if (n->attrid == -1) {
-        SEMA_ERROR(n, AttributeError, class_t, n->attr);
+        // __getattr__ gives the attributes the class does not have
+        int getattr_id = class_t->get_attribute(StringRef("__getattr__"));
+        if (getattr_id != -1) {
+            FunctionDef* fun = cast<FunctionDef>(class_t->attributes[getattr_id].stmt);
+            return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
+        }
+        if (!open_class(class_t)) {
+            SEMA_ERROR(n, AttributeError, class_t, n->attr);
+        }
         return nullptr;
     }
 
     n->resolved          = &class_t->attributes[n->attrid];
     ClassDef::Attr& attr = class_t->attributes[n->attrid];
+
+    // obj.prop: the value the property returns
+    if (FunctionDef* fun = cast<FunctionDef>(attr.stmt)) {
+        if (is_property(fun)) {
+            n->resolved = nullptr;
+            return fun->type != nullptr ? fun->type->returns : nullptr;
+        }
+    }
 
     if (attr.type != nullptr && is_type(attr.type, depth, LOC)) {
         return attr.type;
@@ -2154,22 +1978,20 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
 TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* expected) {
     // self: Ref[class_t]
     n->ctx = ExprContext::Store;
-    
-    auto* type_t  = exec_with_ctx(ExprContext::Load, n->value, depth);
-    auto* class_t = get_class(type_t, depth);
 
+    auto* type_t  = exec_with_ctx(ExprContext::Load, n->value, depth);
+    auto* class_t = find_class(type_t);
+
+    // an unknown value, a module, a class object, a builtin value: not checked
     if (class_t == nullptr) {
-        // the lookup of the value failed and already reported the error
-        if (type_t == nullptr) {
-            return nullptr;
-        }
-        SEMA_ERROR(n, NameError, n->value, str(n->value));
         return nullptr;
     }
 
+    // python creates the attribute (classes have no fixed set of attributes)
     n->attrid = class_t->get_attribute(n->attr);
     if (n->attrid == -1) {
-        SEMA_ERROR(n, AttributeError, class_t, n->attr);
+        class_t->insert_attribute(n->attr, nullptr, expected);
+        n->attrid = class_t->get_attribute(n->attr);
         return nullptr;
     }
 
@@ -2200,6 +2022,11 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
 
     if (value_t == nullptr) {
         return nullptr;
+    }
+
+    // Box[i32], type[X], Iterable[T]: a class parameterized is a type
+    if (equal(value_t, Type_t())) {
+        return Type_t();
     }
 
     auto immutable = [&](String const& type_name) -> TypeExpr* {
@@ -3092,6 +2919,10 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     for (std::size_t i = 1; i < mro.size(); i++) {
         n->inherit(mro[i]);
     }
+    // every class derives from object
+    if (builtin_object != nullptr && builtin_object != n) {
+        n->inherit(builtin_object);
+    }
 
     //
     for (auto& kw: n->keywords) {
@@ -3174,8 +3005,10 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     // Check the returned value against the annotation of the enclosing function
     Arrow* fun_t = function_types[function_types.size() - 1];
 
-    if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr) {
-        typecheck(n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
+    // the value must be what the annotation says (an i32 can be returned as a f64, not the reverse)
+    if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr &&
+        !compatible(fun_t->returns, return_t)) {
+        SEMA_ERROR(n->value.fold(nullptr), TypeError, n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
     }
 
     return_types[return_types.size() - 1].push_back(return_t);
@@ -3267,6 +3100,11 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
         } else if (!is_type(value_t, depth, LOC)) {
             value_t = nullptr;
         }
+    }
+
+    // an annotation that is not a type (an unknown name, reported) is not used
+    if (!ann_valid) {
+        constraint = nullptr;
     }
 
     if (constraint != nullptr && value_t != nullptr) {

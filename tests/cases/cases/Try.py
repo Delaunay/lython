@@ -11,7 +11,6 @@ finally:
     pass
 # <<
 
-# >> error:: NameError: name 'Exception' is not defined
 
 
 
@@ -31,7 +30,6 @@ def fun():
 # >> call
 fun()# <<
 
-# >> error:: NameError: name 'Exception' is not defined
 
 
 # > 
@@ -117,3 +115,24 @@ def fun(x: i32) -> i32:
 # >> error:: SyntaxError: 'break', 'continue' and 'return' cannot appear in an except* block
 # >> error:: SyntaxError: 'break', 'continue' and 'return' cannot appear in an except* block
 # >> error:: SyntaxError: 'break', 'continue' and 'return' cannot appear in an except* block
+
+# > builtins.pyi: the exception classes
+# >> code
+class ParseError(ValueError):
+    def __init__(self, line: i32):
+        super().__init__(f"line {line}")
+        self.line = line
+
+def parse(s: str) -> int:
+    try:
+        return int(s)
+    except ValueError as e:
+        print(e.args)
+        raise ParseError(1) from e
+
+x = ParseError(1, 2)
+y = KeyError("k")
+w: LookupError = y
+# <<
+
+# >> error:: TypeError: ParseError.__init__() takes 2 positional arguments but 3 were given

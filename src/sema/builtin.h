@@ -12,17 +12,14 @@ ExprNode* False();
 ExprNode* True();
 ExprNode* None();
 
-// Builtin functions (len, print, range, ...) are bound with this type,
-// sema types their calls from the arguments (see SemanticAnalyser::builtin_call)
-TypeExpr* builtin_function_t();
-
-// names of the builtin functions
-Array<String> const& builtin_functions();
-
 struct undefined_Type;
 struct undefined_None;
 struct undefined_Module;
 
+// The native types of sema. `int` is python's integer (arbitrary precision, integer literals that
+// do not fit in 64 bits); every fixed width integer type converts to it and back. `float` is an
+// alias of f64 (bindings.cpp). The functions, the exceptions and the methods of these types are
+// declared in builtins.pyi (builtin_stub.h)
 #define BUILTIN_TYPES(TYPE)         \
     TYPE(Type, undefined_Type)      \
     TYPE(None, undefined_None)      \
@@ -42,7 +39,7 @@ struct undefined_Module;
     TYPE(complex, Imaginary)        \
     TYPE(ellipsis, _Ellipsis)       \
     TYPE(bytes, Bytes)              \
-    TYPE(bigint, BigInt)
+    TYPE(int, BigInt)
 
 #define TYPE(name, _) TypeExpr* name##_t();
 

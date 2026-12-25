@@ -1,0 +1,109 @@
+#ifndef LYTHON_SEMA_BUILTIN_STUB_HEADER
+#define LYTHON_SEMA_BUILTIN_STUB_HEADER
+
+#include "ast/nodes.h"
+#include "sema/bindings.h"
+
+namespace lython {
+
+// The builtins declared by src/sema/builtins.pyi: the builtin functions, the methods of the
+// builtin types (list, str, int, ...), the exception classes.
+//
+// The stub is embedded in the binary and analysed once per process, by the first
+// SemanticAnalyser of the process, lazily. It costs what analysing an 800 line module costs
+// (about 0.2 s in an unoptimized -O0 debug build, half parsing half sema): only the commands
+// that run sema (lint, the tree VM, the tests) pay it, the register VM never does. Generating
+// C++ from the stub at build time would need an AST serializer and a second loader to keep in
+// sync with the parser; if the cost ever matters, speeding up the parser helps every module.
+
+// A parameter of a declaration, `type` is nullptr when it is not checked (Any, no annotation)
+struct StubParam {
+    StringRef    name;
+    ArgumentKind kind     = ArgumentKind::Regular;
+    TypeExpr*    type     = nullptr;  // *args: T, **kwargs: T: the type of one value
+    bool         optional = false;    // has a default
+};
+
+// A declaration that can be called: a builtin function, a method, or a user function
+struct Signature {
+    String           name;  // for the messages: len, list.append, Point.__init__
+    Array<StubParam> params;
+    TypeExpr*        returns = nullptr;
+    Array<StringRef> type_params;  // def f[T], and class C[T] for the methods
+    bool             method  = false;  // the first parameter (self, cls) is not passed
+    bool             builtin = false;  // builtin style messages ("len expected at most 1 argument")
+};
+
+using Overloads = Array<Signature>;
+
+// A class of the stub: a builtin type (list, str, int, ...), a protocol, or a regular class
+// (object, the exceptions, ...)
+struct StubClass {
+    String                  name;
+    ClassDef*               def = nullptr;
+    Array<StringRef>        type_params;  // class list[T]
+    Array<String>           bases;
+    bool                    protocol = false;
+    Dict<String, Overloads> methods;
+    Dict<String, TypeExpr*> attributes;
+};
+
+// Type parameters and the type they are bound to (nullptr: not bound yet / unknown)
+using TypeParams = Array<std::pair<StringRef, TypeExpr*>>;
+
+struct BuiltinStub {
+    Module*                  module = nullptr;
+    struct SemanticAnalyser* sema   = nullptr;
+
+    // the names the programs see: functions, regular classes and constants
+    Array<BindingEntry> exported;
+
+    Dict<String, Overloads>           functions;
+    Dict<FunctionDef const*, String>  function_defs;  // the declarations of the functions
+    Dict<String, StubClass>           classes;
+    Dict<ClassDef const*, String>     class_defs;     // the regular classes
+    Dict<FunctionDef const*, Overloads const*> method_defs;  // the methods of the classes
+    ClassDef*                         object = nullptr;
+
+    // parse and sema errors of the stub (none expected, see SEMA_Builtin_Stub)
+    Array<String> errors;
+
+    StubClass const* find_class(String const& name) const;
+
+    // the overloads of `name` in the class or its bases, nullptr when there is none
+    Overloads const* find_method(String const& cls, String const& name) const;
+    // the attribute is declared (`type` is nullptr when it is unknown)
+    bool find_attribute(String const& cls, String const& name, TypeExpr*& type) const;
+
+    Overloads const* function(Node const* def) const;
+    StubClass const* regular_class(Node const* def) const;
+};
+
+BuiltinStub const& builtin_stub();
+
+// the content of builtins.pyi (generated: builtins_stub.cpp)
+extern const char* const builtin_stub_source;
+
+// Replace the type parameters by their binding in `type` (`Any` and unbound parameters
+// become unknown: nullptr), `parent` owns the new nodes. Returns `type` when nothing changes
+TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent);
+
+// `int | None`: unions are BinOp(BitOr) of types
+bool      is_union(TypeExpr* type);
+void      union_members(TypeExpr* type, Array<TypeExpr*>& out);
+TypeExpr* make_union(Array<TypeExpr*> const& types, Node* parent);
+
+// Iterable[T], Iterator[T], Sized: the name of the protocol a type refers to (empty otherwise)
+String protocol_name(TypeExpr* type);
+// the parameter of Iterable[T] / Iterator[T]
+TypeExpr* protocol_param(TypeExpr* type);
+
+// the arrow of a method bound to a receiver whose type binds the class parameters
+Arrow* bound_method_arrow(Signature const& sig, TypeParams const& receiver, Node* parent);
+
+// `Iterator[elt]`: the type of the iterators (generators, iter(), map(), ...)
+TypeExpr* make_iterator(TypeExpr* elt, Node* parent);
+
+}  // namespace lython
+
+#endif
