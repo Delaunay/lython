@@ -197,7 +197,9 @@ struct Value {
         return Query<T>::get(*this);
     }
 
-    static GetterError global_err;
+    // the error of the getters called without one: per thread (the VMs of the threads module
+    // print constants, as<T>() writes it, at the same time)
+    static thread_local GetterError global_err;
 
     static void reset_error() {
         global_err.failed            = 0;

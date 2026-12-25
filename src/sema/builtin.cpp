@@ -19,22 +19,29 @@ BUILTIN_TYPES(TYPE)
 
 #undef TYPE
 
+// the constants are shared like the types: marked once, by their (thread safe) initialization,
+// not on every call (the calls run on the threads of the VMs at the same time)
+static Constant* shared_constant(Constant* constant) {
+    constant->shared = true;
+    return constant;
+}
+
 ExprNode* None() {
-    static Constant cst;
-    cst.shared = true;
-    return &cst;
+    static Constant  cst;
+    static Constant* shared = shared_constant(&cst);
+    return shared;
 }
 
 ExprNode* True() {
-    static Constant constant(true);
-    constant.shared = true;
-    return &constant;
+    static Constant  constant(true);
+    static Constant* shared = shared_constant(&constant);
+    return shared;
 }
 
 ExprNode* False() {
-    static Constant constant(false);
-    constant.shared = true;
-    return &constant;
+    static Constant  constant(false);
+    static Constant* shared = shared_constant(&constant);
+    return shared;
 }
 
 }  // namespace lython

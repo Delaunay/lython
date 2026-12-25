@@ -34,7 +34,7 @@ Value unary_invoke(void* ctx, Value fun, Value a) {
     return fun.as<Function>()(ctx, value_args);
 }
 
-GetterError Value::global_err = GetterError{false};
+thread_local GetterError Value::global_err = GetterError{false};
 
 
 std::ostream& ostream_op(std::ostream& os, bool const& v) { 
