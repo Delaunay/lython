@@ -2290,6 +2290,11 @@ static TValue float_arith(VM& vm, OpCode op, double x, double y) {
     return TValue::undef();
 }
 
+// The largest block a repetition allocates (1 TiB): larger ones are a MemoryError without
+// asking the allocator (AddressSanitizer's operator new aborts on a size above 1 TiB instead
+// of throwing std::bad_alloc)
+static constexpr std::size_t max_repeat_bytes = std::size_t(1) << 40;
+
 // Size of `unit` elements repeated `n` times, MemoryError when it cannot be allocated
 static std::size_t repeat_size(VM& vm, std::size_t unit, int64_t n, std::size_t max) {
     if (n <= 0 || unit == 0) {
@@ -2304,7 +2309,7 @@ static std::size_t repeat_size(VM& vm, std::size_t unit, int64_t n, std::size_t 
 
 static std::string repeat(VM& vm, std::string const& s, int64_t n) {
     std::string out;
-    std::size_t total = repeat_size(vm, s.size(), n, out.max_size());
+    std::size_t total = repeat_size(vm, s.size(), n, std::min(out.max_size(), max_repeat_bytes));
     if (total == 0) {
         return out;
     }
@@ -2320,7 +2325,7 @@ static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int6
     if (n <= 0) {
         return out;
     }
-    out.reserve(repeat_size(vm, items.size(), n, out.max_size()));
+    out.reserve(repeat_size(vm, items.size(), n, std::min(out.max_size(), max_repeat_bytes / sizeof(TValue))));
     for (int64_t i = 0; i < n; i++) {
         out.insert(out.end(), items.begin(), items.end());
     }
