@@ -1,3 +1,4 @@
+#include <memory>
 
 #include <catch2/catch_all.hpp>
 
@@ -30,8 +31,8 @@ TEST_CASE("Attribute") {
     Lexer  lex(reader);
     Parser parser(lex);
 
-    Module *mod       = parser.parse_module();
-    auto    class_def = cast<ClassDef>(mod->body[0]);
+    std::unique_ptr<Module> mod(parser.parse_module());
+    auto                    class_def = cast<ClassDef>(mod->body[0]);
 
     REQUIRE(class_def != nullptr);
     REQUIRE(class_def->body.size() == 5);

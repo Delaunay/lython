@@ -271,6 +271,7 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
             if (expected != "" && !check_call_type) {
                 REQUIRE(expected == str(deduced_type));
             }
+            delete anf_mod;
             delete mod;
 
             if (vm_case || check_call_type) {

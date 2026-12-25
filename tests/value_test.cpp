@@ -801,7 +801,7 @@ Value weakref(Value& val) {
 
 TEST_CASE("Value_Owned_Weakref") {
 
-    make_value<Array<int>>(32);
+    make_value<Array<int>>(32).destroy();
 
     Value a = make_owned_value<Array<int>>(32);
 
@@ -971,11 +971,18 @@ TEST_CASE("Value attribute") {
     REQUIRE(s.tag == meta::type_id<Point2D>());
     REQUIRE(s.as<Point2D>() == Point2D(3.0f, 4.0f));
 
-    setattr(value, "s", make_value<Point2D>(1.0f, 2.0f));
+    Value s2 = make_value<Point2D>(1.0f, 2.0f);
+    setattr(value, "s", s2);  // copied
+    s2.destroy();
+    s.destroy();
     s = getattr(value, "s");
     REQUIRE(s.tag == meta::type_id<Point2D>());
     REQUIRE(s.as<Point2D>() == Point2D(1.0f, 2.0f));
 
+    // getattr returns a copy of the member
+    p.destroy();
+    s.destroy();
+    value.destroy();
 }
 
 struct Rect2 {
@@ -1022,11 +1029,18 @@ TEST_CASE("Value Rect2 attribute") {
     REQUIRE(s.tag == meta::type_id<Rectangle>());
     REQUIRE(s.as<Rectangle>() == rect2);
 
-    auto rect3 = Rectangle(Point2D(9.0f, 10.0f), Point2D(11.0f, 12.0f));
-    setattr(value, "b", make_value<Rectangle>(rect3));
+    auto  rect3 = Rectangle(Point2D(9.0f, 10.0f), Point2D(11.0f, 12.0f));
+    Value b     = make_value<Rectangle>(rect3);
+    setattr(value, "b", b);  // copied
+    b.destroy();
+    s.destroy();
     s = getattr(value, "b");
     REQUIRE(s.tag == meta::type_id<Rectangle>());
     REQUIRE(s.as<Rectangle>() == rect3);
+
+    p.destroy();
+    s.destroy();
+    value.destroy();
 }
 
 
@@ -1070,10 +1084,16 @@ TEST_CASE("Value Non trivial attribute") {
     REQUIRE(p.as<Array<float>>() == data);
 
     Array<float> data2 = {3.f, 4.f};
-    setattr(value, "data", make_value<Array<float>>(data2));
+    Value        d2    = make_value<Array<float>>(data2);
+    setattr(value, "data", d2);  // copied
+    d2.destroy();
     Value s = getattr(value, "data");
     REQUIRE(s.tag == meta::type_id<Array<float>>());
     REQUIRE(s.as<Array<float>>() == data2);
+
+    p.destroy();
+    s.destroy();
+    value.destroy();
 }
 
 // heap is taken care of by the GC
@@ -1085,5 +1105,6 @@ TEST_CASE("Value Non trivial attribute2") {
     {
         Array<float> data = {1.f, 2.f};
         auto value = make_value<NewVec>(data);
+        value.destroy();
     }
 }

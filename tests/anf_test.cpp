@@ -1,4 +1,5 @@
 #include <catch2/catch_all.hpp>
+#include <memory>
 #include <sstream>
 
 // Kiwi
@@ -30,31 +31,32 @@ Module* parse_case(String const& code, bool& ok) {
 
 // TreeWalk copy must print exactly like the original
 void copy_it(TestCase const& testcase) {
-    bool    ok  = false;
-    Module* mod = parse_case(testcase.get_code(), ok);
+    bool                    ok = false;
+    std::unique_ptr<Module> owner(parse_case(testcase.get_code(), ok));
+    Module*                 mod = owner.get();
 
     // invalid code is tested by the parser tests
     if (!ok) {
         return;
     }
 
-    CopyWalk copier;
-    Module*  copy = cast<Module>(copier.module(mod, 0));
+    CopyWalk                copier;
+    std::unique_ptr<Module> copy(cast<Module>(copier.module(mod, 0)));
 
-    REQUIRE(str(mod) == str(copy));
+    REQUIRE(str(mod) == str(copy.get()));
 }
 
 // Lowered code must match the `ANF` section
 void lower_it(TestCase const& testcase) {
     bool    ok  = false;
-    Module* mod = parse_case(testcase.get_code(), ok);
+    std::unique_ptr<Module> mod(parse_case(testcase.get_code(), ok));
     REQUIRE(ok);
 
-    ANormalForm anf;
-    Module*                lowered = cast<Module>(anf.module(mod, 0));
+    ANormalForm             anf;
+    std::unique_ptr<Module> lowered(cast<Module>(anf.module(mod.get(), 0)));
 
     String expected = testcase.get_one("ANF");
-    String got      = str(lowered);
+    String got      = str(lowered.get());
 
     if (expected != got) {
         std::cout << "\n" << testcase.get_code() << "\n==== expected\n" << expected << "\n==== got\n" << got << "\n";
@@ -110,21 +112,21 @@ TEST_CASE("ANF_Pipeline_Inputs") {
     for (PipelineInput const& input: pipeline_inputs()) {
         INFO(input.name << "\n" << input.code);
 
-        bool    ok  = false;
-        Module* mod = parse_case(input.code, ok);
+        bool                    ok = false;
+        std::unique_ptr<Module> mod(parse_case(input.code, ok));
 
         // parse failures are reported by Parser_Pipeline_Inputs
         if (!ok) {
             continue;
         }
 
-        ANormalForm anf;
-        Module*                lowered = cast<Module>(anf.module(mod, 0));
-        String                 code    = str(lowered);
+        ANormalForm             anf;
+        std::unique_ptr<Module> lowered(cast<Module>(anf.module(mod.get(), 0)));
+        String                  code = str(lowered.get());
         INFO("lowered:\n" << code);
 
         bool reparsed = false;
-        parse_case(code, reparsed);
+        delete parse_case(code, reparsed);
         CHECK(reparsed);
     }
 }
