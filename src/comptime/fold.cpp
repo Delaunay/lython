@@ -88,6 +88,8 @@ struct Folder: public Walk {
     rvm::VM*                  vm   = nullptr;
     std::unique_ptr<rvm::VM>  owned;
     std::unique_ptr<rvm::Pin> pin_module;  // roots cmod
+    // the hash tables hash with rvm::current_vm(): vm is current while the module is folded
+    rvm::VM*                  previous_vm = rvm::current_vm();
     // the globals of the evaluations: the Final constants and the pure functions of the module
     rvm::Module*              cmod       = nullptr;
     int64_t                   steps_left = 0;
@@ -107,6 +109,7 @@ struct Folder: public Walk {
     ~Folder() {
         // unpinned before the VM it belongs to goes away
         pin_module.reset();
+        rvm::current_vm() = previous_vm;
     }
 
     // Analysis
@@ -261,7 +264,8 @@ struct Folder: public Walk {
                 vm    = owned.get();
             }
         }
-        cmod = vm->new_module("__comptime__");
+        rvm::current_vm() = vm;
+        cmod              = vm->new_module("__comptime__");
         pin_module.reset(new rvm::Pin(*vm, {rvm::TValue::object(cmod)}));
         for (auto const& final: finals) {
             define_final(final.second.first, final.second.second);
