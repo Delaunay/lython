@@ -13,6 +13,20 @@ std::ostream& BaseErrorPrinter::codeline() {
     return out << std::endl << indentation() << indentation() << "|";
 }
 
+// the spaces before the `^` under the byte column: a tab of the line is a tab (the terminal
+// expands both lines the same way), a character is a space
+String BaseErrorPrinter::padding(int32 byte_col) const {
+    String pad;
+    for (int32 i = 0; i < byte_col; i++) {
+        if (i < int32(current_line.size()) && current_line[i] == '\t') {
+            pad.push_back('\t');
+        } else if (i >= int32(current_line.size()) || (current_line[i] & 0xC0) != 0x80) {
+            pad.push_back(' ');
+        }
+    }
+    return pad;
+}
+
 int32 BaseErrorPrinter::char_column(int32 byte_col) const {
     int32 col = 0;
     for (int32 i = 0; i < byte_col; i++) {
@@ -32,8 +46,7 @@ void BaseErrorPrinter::underline(CommonAttributes const& attr) {
         size = std::max(char_column(attr.end_col_offset.value()) - begin, 1);
     }
 
-    int32 start = std::max(0, begin);
-    codeline() << String(start, ' ') << String(size, '^');
+    codeline() << padding(std::max(0, attr.col_offset)) << String(size, '^');
 }
 
 String BaseErrorPrinter::get_filename() const {
@@ -71,8 +84,7 @@ StmtNode* get_parent_stmt(Node* node) {
 void BaseErrorPrinter::underline(Token const& tok) {
     int32 begin     = char_column(tok.begin_col());
     int32 tok_size  = std::max(1, char_column(tok.end_col()) - begin);
-    int32 tok_start = std::max(0, begin);
-    codeline() << String(tok_start, ' ') << String(tok_size, '^');
+    codeline() << padding(std::max(0, tok.begin_col())) << String(tok_size, '^');
 }
 
 }  // namespace lython

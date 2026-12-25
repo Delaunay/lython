@@ -62,6 +62,7 @@ struct BaseErrorPrinter {
 
     // columns are byte offsets in the utf8 line, the underline needs one `^` per character
     int32 char_column(int32 byte_col) const;
+    String padding(int32 byte_col) const;
 
     // the code line printed after codeline(), used to convert the columns
     String current_line;

@@ -17,8 +17,6 @@ Lexer / Parser
       gave up on a chain of 100000 attributes (`x = (1).real.real...`)
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
-* [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
-      is not under the token (python expands the tabs or prints no `^`)
 * [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)
 * [ ] The lisp printer (src/ast/ops/lisp.cpp) is not built: it is not in src/CMakeLists.txt, it is
       half-converted to Sexp return types (106 compile errors) and its `out` member is never

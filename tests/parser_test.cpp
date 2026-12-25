@@ -554,6 +554,15 @@ TEST_CASE("Parser_Error_SourceLine") {
         REQUIRE(out.find("^") == String::npos);
     }
 
+    // a line indented with tabs: the `^` line has the same tabs (the terminal expands both
+    // lines the same way)
+    out = diagnostics("if 1:\n\tx = = 2\n");
+    INFO(out);
+    REQUIRE(out.find("|\tx = = 2\n    |\t    ^\n") != String::npos);
+    out = diagnostics("x = (1,\t\t2 3)\n");
+    INFO(out);
+    REQUIRE(out.find("|x = (1,\t\t2 3)\n    |       \t\t  ^\n") != String::npos);
+
     // a missing block: one `^` under the first character of the statement (python3.12)
     out = diagnostics("if x:\npass\n");
     INFO(out);
