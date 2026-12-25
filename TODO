@@ -153,6 +153,14 @@ Tests / CI
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes
       are rejected
+* [ ] Sanitizers: CI runs ASan + UBSan (+ LeakSanitizer) only (-DLY_SANITIZE=address,undefined,
+      the `sanitizers` job); the multithreaded runtime (rvm_threads, threads_* programs) is not
+      run under ThreadSanitizer, and nothing runs under MemorySanitizer (needs clang and
+      instrumented dependencies)
+* [ ] The conservative collector prototype (src/stdlib/garbage.*) scans the C stack between the
+      frame address and the stack's end: under ASan with detect_stack_use_after_return=1 the
+      locals live on a heap "fake stack" it does not scan (garbage_test passes with the default
+      options only)
 
 WebAssembly (src/wasm, scripts/build_wasm.sh)
 ---------------------------------------------
