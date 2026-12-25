@@ -1,6 +1,8 @@
 #pragma once
 
 
+#include <functional>
+
 #include "dtypes.h"
 #include "ast/nodes.h"
 #include "utilities/names.h"
@@ -38,6 +40,13 @@ public:
     bool add_module(String const& name, Module* module);
 
     Module* newmodule(String const& name);
+
+    // Modules provided by the runtime without a source sema can read (the native and frozen
+    // modules of the register VM): an import binds them as modules of unknown content.
+    // Set by the embedding (sema does not depend on a backend), unset: none
+    std::function<bool(String const&)> runtime_module;
+
+    bool is_runtime_module(StringRef const& name) const;
 
 private:
 

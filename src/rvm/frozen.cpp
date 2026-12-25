@@ -61,5 +61,20 @@ FrozenModule const* find_frozen(std::string const& name) {
     return nullptr;
 }
 
+// the factories registered as `__native_module_<name>` in builtins.cpp
+static const char* const native_modules[] = {
+    "math",  "types", "abc",   "asyncio", "_loop",   "_random",   "_time",   "_os",
+    "errno", "_json", "_typing", "_regex", "threads", "importlib", "sys", "builtins",
+};
+
+bool provides_module(std::string const& name) {
+    for (const char* native: native_modules) {
+        if (name == native) {
+            return true;
+        }
+    }
+    return find_frozen(name) != nullptr;
+}
+
 }  // namespace rvm
 }  // namespace lython

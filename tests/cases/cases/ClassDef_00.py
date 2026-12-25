@@ -51,7 +51,6 @@ fun()# <<
 # >> error:: NameError: name 'b' is not defined
 # >> error:: NameError: name 'd' is not defined
 # >> error:: NameError: name 'e' is not defined
-# >> error:: e is not callable
 # >> error:: NameError: name 'g' is not defined
 # >> error:: NameError: name 'h' is not defined
 # >> error:: NameError: name 'j' is not defined

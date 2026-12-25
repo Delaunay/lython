@@ -1,5 +1,8 @@
 // 
 #include <catch2/catch_all.hpp>
+#include <filesystem>
+#include <fstream>
+#include <set>
 #include <sstream>
 
 // Kiwi
@@ -11,6 +14,7 @@
 #include "utilities/strings.h"
 #include "logging/logging.h"
 #include "lowering/anf.h"
+#include "rvm/frozen.h"
 
 // Test
 #include "libtest.h"
@@ -239,3 +243,81 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 
 #undef GENTEST
 #endif
+
+// Sema over the register VM programs (tests/rvm/*.py): they are valid python that CPython and
+// the VM run, sema should accept them. The programs sema still reports errors for are listed in
+// tests/sema/rvm_failures.txt (the metric of the progress of sema): a program that is not listed
+// must have no error, a listed one that has none now must be removed from the list.
+// Every program is a ctest of its own (sema.<name>, see tests/CMakeLists.txt)
+static std::set<std::string> sema_rvm_failures() {
+    std::filesystem::path path =
+        std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "sema" / "rvm_failures.txt";
+    std::ifstream         file(path);
+    std::set<std::string> names;
+    std::string           line;
+    while (std::getline(file, line)) {
+        std::size_t comment = line.find('#');
+        if (comment != std::string::npos) {
+            line = line.substr(0, comment);
+        }
+        std::istringstream words(line);
+        std::string        name;
+        if (words >> name) {
+            names.insert(name);
+        }
+    }
+    return names;
+}
+
+TEST_CASE("SEMA_rvm_programs") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+
+    // the programs import their sibling modules and the modules of the VM
+    ImportLib::instance()->add_to_path(String(folder.string().c_str()));
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+
+    std::vector<std::filesystem::path> programs;
+    for (auto const& entry: std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+    REQUIRE(!programs.empty());
+
+    std::set<std::string> failures = sema_rvm_failures();
+
+    for (auto const& program: programs) {
+        std::string name = program.stem().string();
+        SECTION(name) {
+            std::ifstream     file(program);
+            std::stringstream code;
+            code << file.rdbuf();
+
+            StringBuffer reader(String(code.str().c_str()));
+            Lexer        lex(reader);
+            Parser       parser(lex);
+            Module*      mod = parser.parse_module();
+            REQUIRE(!parser.has_errors());
+
+            SemanticAnalyser sema;
+            sema.exec(mod, 0);
+
+            std::stringstream errors;
+            for (std::size_t i = 0; i < sema.errors.size() && i < 20; i++) {
+                errors << "  " << sema.errors[i]->what() << "\n";
+            }
+            INFO(name << ": " << sema.errors.size() << " sema errors\n" << errors.str());
+
+            if (failures.count(name)) {
+                INFO("sema accepts the program now: remove it from tests/sema/rvm_failures.txt");
+                CHECK(!sema.errors.empty());
+            } else {
+                CHECK(sema.errors.empty());
+            }
+            delete mod;
+        }
+    }
+}

@@ -69,7 +69,8 @@ ENDMACRO(TEST_MACRO)
 # file_name_test.cpp ==> CBTEST_MACRO(file_name)
 TEST_MACRO(logging .)
 TEST_MACRO(trie .)
-TEST_MACRO(sema .)
+# sema over every tests/rvm program is a ctest of its own: sema.<name> (SEMA_rvm_programs)
+TEST_MACRO(sema . "~SEMA_rvm_programs")
 TEST_MACRO(anf .)
 TEST_MACRO(lexer .)
 TEST_MACRO(parser .)
@@ -96,6 +97,11 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
     COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs_gc_stress" -c ${RVM_PROGRAM_NAME})
   SET_TESTS_PROPERTIES(rvm.${RVM_PROGRAM_NAME} rvm_gc_stress.${RVM_PROGRAM_NAME} PROPERTIES
     LABELS rvm_programs)
+  ADD_TEST(
+    NAME sema.${RVM_PROGRAM_NAME}
+    WORKING_DIRECTORY .
+    COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/sema_test "SEMA_rvm_programs" -c ${RVM_PROGRAM_NAME})
+  SET_TESTS_PROPERTIES(sema.${RVM_PROGRAM_NAME} PROPERTIES LABELS sema_programs)
 ENDFOREACH()
 TEST_MACRO(rvm_threads .)
 TEST_MACRO(rvm_capabilities .)

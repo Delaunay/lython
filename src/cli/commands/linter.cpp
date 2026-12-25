@@ -5,6 +5,7 @@
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
+#include "rvm/frozen.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
 
@@ -58,6 +59,11 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     if (!path.empty()) {
         ImportLib::instance()->add_to_path(String(path.c_str()));
     }
+
+    // the modules of the register VM have no source sema can read
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
 
     SemanticAnalyser sema;
     sema.exec(mod, 0);

@@ -234,6 +234,10 @@ Module* ImportLib::internal_importfile(StringRef const& modulepath, Array<String
 }
 
 
+bool ImportLib::is_runtime_module(StringRef const& name) const {
+    return runtime_module && runtime_module(str(name));
+}
+
 void ImportLib::add_to_path(String const& path) {
     for (auto& other: syspaths) {
         if (path == other) {

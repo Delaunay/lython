@@ -4,7 +4,6 @@
 fun(a, b, c=d)# <<
 
 # >> error:: NameError: name 'fun' is not defined
-# >> error:: fun is not callable
 # >> error:: NameError: name 'a' is not defined
 # >> error:: NameError: name 'b' is not defined
 # >> error:: NameError: name 'd' is not defined
@@ -33,7 +32,6 @@ LY_2:  = sum(LY_1)
 fun(LY_0, LY_2)# <<
 
 # >> error:: NameError: name 'fun' is not defined
-# >> error:: fun is not callable
 
 # > call is already SSA
 # >> code
@@ -43,7 +41,6 @@ fun(1, 2, 3, a, b, c)# <<
 fun(1, 2, 3, a, b, c)# <<
 
 # >> error:: NameError: name 'fun' is not defined
-# >> error:: fun is not callable
 # >> error:: NameError: name 'a' is not defined
 # >> error:: NameError: name 'b' is not defined
 # >> error:: NameError: name 'c' is not defined

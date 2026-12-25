@@ -24,23 +24,40 @@ namespace lython {
 
 
 
+// a module provided by the runtime (no source for sema): `os.path` is provided when `os` is
+static bool runtime_module(ImportLib* importsys, String const& name) {
+    if (importsys->is_runtime_module(StringRef(name))) {
+        return true;
+    }
+    std::size_t dot = name.find('.');
+    return dot != String::npos && importsys->is_runtime_module(StringRef(name.substr(0, dot)));
+}
+
 TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
     // import datetime, time
     // import math as m
     for (auto& name: n->names) {
-        StringRef nm  = name.name;
-        auto*     imported = importsys->importfile(name.name);
+        String full     = str(name.name);
+        auto*  imported = importsys->importfile(name.name);
+        Module* mod     = imported != nullptr ? imported->mod : nullptr;
 
-        if (imported == nullptr || imported->mod == nullptr) {
+        if (mod == nullptr && !runtime_module(importsys, full)) {
             SEMA_ERROR(n, ModuleNotFoundError, name.name);
+        }
+
+        // the name is bound even when the module was not found: its uses are not reported again
+        if (name.asname.has_value()) {
+            bindings.add(name.asname.value(), mod, lython::Module_t());
             continue;
         }
 
-        if (name.asname.has_value()) {
-            nm = name.asname.value();
+        // `import a.b` binds the package `a`
+        std::size_t dot = full.find('.');
+        if (dot != String::npos) {
+            bindings.add(StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
+        } else {
+            bindings.add(name.name, mod, lython::Module_t());
         }
-
-        bindings.add(nm, imported->mod, lython::Module_t());
     }
     return nullptr;
 }
@@ -93,76 +110,61 @@ StmtNode* find(Array<StmtNode*> const& body, StringRef const& name) {
 }
 
 TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
-    // Module* mod = nullptr;
-    ImportLib::ImportedLib* imported = nullptr;
-
-    // Regular import using system path
-    if (n->module.has_value() && !n->level.has_value()) {
-        imported = importsys->importfile(n->module.value());
-
-        if (imported == nullptr || imported->mod == nullptr) {
-            SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
-            return nullptr;
+    // the names of a module sema cannot read are bound with an unknown type
+    auto bind_unknown = [&]() {
+        for (auto& name: n->names) {
+            if (str(name.name) == "*") {
+                continue;
+            }
+            bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
         }
-    } else if (n->level.has_value()) {
-        // relative import using level
+    };
 
-        if (imported == nullptr) {
+    // relative import (from . import x, from .m import y)
+    // TODO: sema does not know the package of the module, the names are not resolved
+    if (n->level.has_value() && n->level.value() > 0) {
+        bind_unknown();
+        return nullptr;
+    }
+
+    if (!n->module.has_value()) {
+        bind_unknown();
+        return nullptr;
+    }
+
+    ImportLib::ImportedLib* imported = importsys->importfile(n->module.value());
+
+    if (imported == nullptr || imported->mod == nullptr) {
+        if (!runtime_module(importsys, str(n->module.value()))) {
             SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
-            return nullptr;
         }
+        bind_unknown();
+        return nullptr;
     }
 
     for (auto& name: n->names) {
         StringRef nm = name.name;
+        if (str(nm) == "*") {
+            // TODO: from m import *: the public names of the module are not bound
+            continue;
+        }
 
-        // lookup name.name inside module;
-        // functions, classes are stmt
-        // but variable could also be imported which are expressions
+        StringRef bound = name.asname.has_value() ? name.asname.value() : nm;
+
+        // functions and classes are statements, variables are the targets of assignments;
+        // a name sema does not find (a submodule, a name bound in a branch or by an import)
+        // is unknown
         StmtNode* value = find(imported->mod->body, nm);
-
         if (value == nullptr) {
-            kwdebug(outlog(), "{} not found", nm);
+            bindings.add(bound, nullptr, nullptr);
             continue;
         }
 
-        Bindings& import_bindings = imported->sema->bindings;
-
-        //auto  varid = import_bindings.get_varid(nm);
-        //auto* type  = import_bindings.get_type(varid);
-
-        // Did not find the value inside the module
-        if (value == nullptr) {
-            SEMA_ERROR(n, ImportError, n->module.value(), nm);
-            continue;
+        ExprNode* type = nullptr;
+        if (BindingEntry* entry = imported->sema->bindings.find(nm)) {
+            type = entry->type;
         }
-
-        //
-        if (name.asname.has_value()) {
-            nm = name.asname.value();
-        }
-
-        #if 0
-            Exported* e_value = n->new_object<Exported>();
-            e_value->source = &import_bindings;
-            e_value->dest = &bindings;
-            e_value->node = value;
-
-            Exported* e_type = n->new_object<Exported>();
-            e_type->source = &import_bindings;
-            e_type->dest = &bindings;
-            e_type->node = type;
-
-            bindings.add(nm, e_value, e_type);
-        #else
-            // type attached to this value might 
-            // not have the right var id
-            ExprNode* type = nullptr;
-            if (BindingEntry* entry = import_bindings.find(nm)) {
-                type = entry->type;
-            }
-            bindings.add(nm, value, type);
-        #endif
+        bindings.add(bound, value, type);
     }
 
     return nullptr;

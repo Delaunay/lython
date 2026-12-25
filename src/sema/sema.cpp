@@ -482,111 +482,28 @@ String SemanticAnalyser::operator_function(TypeExpr* expr_t, StringRef op) {
     return "";
 }
 
+// `a and b`, `a or b`: every value has a truth value, the result is one of the operands
+// (python does not let a class overload `and` / `or`)
 TypeExpr* SemanticAnalyser::boolop(BoolOp* n, int depth) {
-    auto* bool_type        = make_ref(n, "bool", Type_t());
-    bool  and_implemented  = false;
-    bool  rand_implemented = false;
-    auto* return_t         = bool_type;
-
-    StringRef magic  = operator_magic_name(n->op, false);
-    StringRef rmagic = operator_magic_name(n->op, true);
-
-    // TODO: what about inheritance ?
-    ExprNode* lhs    = n->values[0];
-    TypeExpr* lhs_t  = exec(lhs, depth);
-    String    lhs_op = operator_function(lhs_t, magic);
-
-    ExprNode* rhs   = nullptr;
-    TypeExpr* rhs_t = nullptr;
-    String    rhs_op;
-
-    for (int i = 1; i < n->values.size(); i++) {
-        rhs   = n->values[i];
-        rhs_t = exec(rhs, depth);
-
-        String signature = join("-", Array<String>{str(n->op), str(lhs_t), str(rhs_t)});
-        auto   handler   = get_native_bool_operation(signature);
-
-        if (handler != nullptr) {
-            n->native_operator = handler;
-        } else {
-            // Not a native operator
-            BindingEntry* lhs_op_binding = bindings.find(StringRef(lhs_op));
-            if (lhs_op_binding != nullptr) {
-                Arrow* operator_type = cast<Arrow>(lhs_op_binding->type);
-
-                lyassert(operator_type, "Bool operator needs to be Callable");
-                lyassert(operator_type->args.size() == 2, "Bool operator requires 2 arguments");
-
-                typecheck(lhs, lhs_t, nullptr, operator_type->args[0], LOC);
-                typecheck(rhs, rhs_t, nullptr, operator_type->args[1], LOC);
-                typecheck(
-                    nullptr, operator_type->returns, nullptr, make_ref(n, "bool", Type_t()), LOC);
-            } else {
-                BindingEntry* rhs_op_binding = bindings.find(StringRef(rhs_op));
-                if (rhs_op_binding != nullptr) {
-                    Arrow* operator_type = cast<Arrow>(rhs_op_binding->type);
-
-                    lyassert(operator_type, "Bool operator needs to be Callable");
-                    lyassert(operator_type->args.size() == 2, "Bool operator requires 2 arguments");
-
-                    typecheck(lhs, lhs_t, nullptr, operator_type->args[1], LOC);
-                    typecheck(rhs, rhs_t, nullptr, operator_type->args[0], LOC);
-                    typecheck(nullptr,
-                              operator_type->returns,
-                              nullptr,
-                              make_ref(n, "bool", Type_t()),
-                              LOC);
-                }
-
-                if (lhs_op_binding == nullptr && rhs_op_binding == nullptr) {
-                    SEMA_ERROR(n, UnsupportedOperand, str(n->op), lhs_t, rhs_t);
-                }
-            }
-        }
-
-        lhs_t  = rhs_t;
-        lhs    = rhs;
-        lhs_op = operator_function(lhs_t, magic);
-
-        /*
-        //
-        //  TODO: we could create a builtin file that define
-        //  bool as a class that has the __and__ attribute
-        //  that would harmonize this code
-        //
-        // if not a bool we need to check for
-        //  * __and__ inside the lhs
-        //  * __rand__ inside the rhs
-        if (!equal(lhs_t, bool_type)) {
-
-            ClassDef*    cls = nullptr;
-            FunctionDef* fun = nullptr;
-
-            std::tie(cls, fun) = find_method(lhs_t, magic);
-
-            if (fun == nullptr) {
-                SEMA_ERROR(UnsupportedOperand(str(n->op), lhs_t, rhs_t));
-                return nullptr;
-            }
-
-            // This is a standard call now
-            auto arrow_expr = exec(fun, depth);
-            auto arrow      = cast<Arrow>(arrow_expr);
-
-            // Generate the Call Arrow
-            auto got = n->new_object<Arrow>();
-            got->args.push_back(make_ref(got, str(cls->name)));  // lhs_t
-            got->args.push_back(rhs_t);
-            got->returns = arrow->returns;
-
-            typecheck(n, got, nullptr, arrow, LOC);
-            lhs_t = arrow->returns;
-        }
-        */
+    Array<TypeExpr*> types;
+    for (ExprNode* value: n->values) {
+        types.push_back(exec(value, depth));
     }
 
-    return return_t;
+    // bool and bool: the native operator of the tree evaluator
+    if (types.size() == 2 && types[0] != nullptr && types[1] != nullptr) {
+        String signature = join("-", Array<String>{str(n->op), str(types[0]), str(types[1])});
+        n->native_operator = get_native_bool_operation(signature);
+    }
+
+    // the operands have the same type: the result has it too
+    TypeExpr* result = types.empty() ? nullptr : types[0];
+    for (TypeExpr* type: types) {
+        if (result == nullptr || type == nullptr || !equal(result, type)) {
+            return nullptr;
+        }
+    }
+    return result;
 }
 TypeExpr* SemanticAnalyser::namedexpr(NamedExpr* n, int depth) {
     auto* value_t = exec(n->value, depth);
@@ -1740,7 +1657,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     // an attribute with an unknown type is not reported as not callable
     bool unknown_method = type == nullptr && n->func->kind == NodeKind::Attribute;
 
-    if (arrow == nullptr && !unknown_method) {
+    // an unknown type (unresolved name, unannotated argument) was reported where it comes from
+    if (arrow == nullptr && !unknown_method && type != nullptr) {
         SEMA_ERROR(n, TypeError, fmt::format("{} is not callable", str(n->func)));
     }
 

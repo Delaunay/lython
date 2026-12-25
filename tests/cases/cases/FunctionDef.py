@@ -29,7 +29,6 @@ def a(b: bool, d: bool = True):
     pass# <<
 
 # >> error:: NameError: name 'j' is not defined
-# >> error:: j is not callable
 # >> error:: NameError: name 'l' is not defined
 # >> error:: NameError: name 'm' is not defined
 # >> error:: NameError: name 'n' is not defined
@@ -64,7 +63,6 @@ def a(b: bool, d: bool = True):
 fun()# <<
 
 # >> error:: NameError: name 'j' is not defined
-# >> error:: j is not callable
 # >> error:: NameError: name 'l' is not defined
 # >> error:: NameError: name 'm' is not defined
 # >> error:: NameError: name 'n' is not defined
@@ -134,7 +132,6 @@ def gen_sum() -> i32:
 
 # >> error:: TypeError: expression `"s"` of type `str` is not compatible with type `i32`
 # >> error:: NameError: name 'third' is not defined
-# >> error:: third is not callable
 
 
 # > 

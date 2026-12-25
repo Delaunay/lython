@@ -17,6 +17,10 @@ struct FrozenModule {
 // the frozen module `name` (a dotted name for a submodule), null when there is none
 FrozenModule const* find_frozen(std::string const& name);
 
+// a module the VM provides without a file: a frozen module or a native one (builtins.cpp
+// `__native_module_<name>`); sema binds them as modules it cannot read (ImportLib::runtime_module)
+bool provides_module(std::string const& name);
+
 // the sources (frozen_<module>.cpp)
 extern char const* const frozen_functools;
 extern char const* const frozen_enum;

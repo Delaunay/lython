@@ -9126,6 +9126,7 @@ void VM::init_builtins() {
     def("__builtin_match_args", fn_match_args, "*");
     def("__builtin_check_keys", fn_check_keys, "*");
 
+    // the native modules: frozen.cpp lists their names for sema (provides_module)
     def("__native_module_math", module_math);
     def("__native_module_types", module_types);
     def("__native_module_abc", module_abc);
