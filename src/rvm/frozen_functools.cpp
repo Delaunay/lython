@@ -230,6 +230,12 @@ class partial:
         return type(self), (self.func,), (self.func, self.args, self.keywords or None, self.__dict__ or None)
 
 
+def _unwrap_partial(func):
+    while isinstance(func, partial):
+        func = func.func
+    return func
+
+
 class partialmethod(object):
     """Method descriptor with partial application of the given arguments and keywords."""
 
@@ -259,6 +265,7 @@ class partialmethod(object):
             def _method(*args, **keywords):
                 return pm.func(*pm.args, *args, **{**pm.keywords, **keywords})
             _method.__isabstractmethod__ = self.__isabstractmethod__
+            _method._partialmethod = self  # inspect.signature
             return _method
         return partial(self.func, obj, *self.args, **self.keywords)
 

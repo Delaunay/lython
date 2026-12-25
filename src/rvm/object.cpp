@@ -3401,6 +3401,37 @@ bool VM::generic_getattr(TValue obj, String* name, TValue& out, bool fallback) {
                     out = TValue::boolean(g->started && !g->running && !g->finished);
                     return true;
                 }
+                if (field == "code" && g->frame) {
+                    out = TValue::object(g->frame->proto);
+                    return true;
+                }
+                if (field == "frame") {
+                    // a snapshot of the suspended frame (python: the live frame object), None
+                    // once the generator finished
+                    if (g->finished || !g->frame) {
+                        out = TValue::none();
+                        return true;
+                    }
+                    if (g->running && !g->frame->object.is_undef()) {
+                        out = g->frame->object;
+                        return true;
+                    }
+                    Frame*    f      = g->frame.get();
+                    Instance* object = alloc<Instance>();
+                    object->cls      = b.frame;
+                    out              = TValue::object(object);
+                    Pin pin(*this, {out});
+                    int lasti = std::max(f->pc - 1, 0);
+                    int line  = lasti < int(f->proto->lines.size()) ? f->proto->lines[std::size_t(lasti)] : -1;
+                    object->attrs().set(str("f_code"), TValue::object(f->proto));
+                    object->attrs().set(str("f_globals"), f->globals != nullptr ? TValue::object(f->globals) : TValue::none());
+                    object->attrs().set(str("f_builtins"), TValue::object(builtins));
+                    object->attrs().set(str("f_lineno"), line > 0 ? TValue::integer(line) : TValue::none());
+                    object->attrs().set(str("f_lasti"), TValue::integer(lasti));
+                    object->attrs().set(str("f_back"), TValue::none());
+                    object->attrs().set(str("f_locals"), frame_locals(*this, f));
+                    return true;
+                }
                 if (field == (g->gen_kind == GenKind::Generator ? "yieldfrom" : "await")) {
                     out = g->yieldfrom.is_undef() || g->running ? TValue::none() : g->yieldfrom;
                     return true;

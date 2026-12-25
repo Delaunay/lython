@@ -359,6 +359,18 @@ Register VM (src/rvm)
         linux rmtree calls it once for the lstat), no sendfile fast copies, no chown, no
         extended attributes, no archives (no zlib / bz2 / lzma / tarfile / zipfile), no
         disk_usage (no os.statvfs)
+      - `inspect`: CPython's module without ast / dis / tokenize / importlib.machinery: the
+        CO_* flags are constants, findsource() finds a class by the indentation of the def /
+        class lines and getblock() ends a block at the first line indented like its header
+        (python tokenizes: a line continued by a string or a bracket in an odd place can end it
+        early), the frames have no code positions (getframeinfo().positions only has the
+        line), the builtins have no __text_signature__ (their signature() is a ValueError, but
+        object's); the code objects have co_argcount / co_posonlyargcount / co_kwonlyargcount /
+        co_varnames (the parameters, then the named registers) / co_nlocals / co_freevars, no
+        co_cellvars / co_names / co_consts / co_code; gi_frame / cr_frame / ag_frame of a
+        suspended generator is a snapshot (a new frame object at each access, f_back None);
+        getattr_static reads type's __mro__ / __dict__ with type.__getattribute__ (they are not
+        descriptors in type.__dict__); isabstract() looks at __abstractmethods__ (no __flags__)
       - `linecache`: CPython's module reading the files as utf-8 (no tokenize: no coding
         cookie), the frozen modules have no source lines (python: `<frozen x>` neither)
       - `warnings`: CPython's python implementation (no native _warnings; its default filters
@@ -369,7 +381,8 @@ Register VM (src/rvm)
       A frozen module is found before sys.path (the FrozenLoader is the first of VM::loaders,
       rvm/loader.h): a `random.py` next to the script does not shadow it (python searches the
       script directory first). Missing stdlib modules:
-      inspect, datetime, math extras (fractions, decimal, statistics), threading, weakref,
+      datetime, math extras (fractions, decimal, statistics), threading, weakref, ast, dis,
+      tokenize,
       urllib, tarfile / zipfile / zlib, ...
       There are no import hooks (sys.meta_path, sys.path_hooks, sys.path_importer_cache: the
       loaders are C++ objects of the host, not visible from python);

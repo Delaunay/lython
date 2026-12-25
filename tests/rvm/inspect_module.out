@@ -1,0 +1,85 @@
+(a, b=2, *args, c, d=4, **kwargs) <Signature (a, b=2, *args, c, d=4, **kwargs)>
+a POSITIONAL_OR_KEYWORD positional or keyword True a
+b POSITIONAL_OR_KEYWORD positional or keyword False b=2
+args VAR_POSITIONAL variadic positional True *args
+c KEYWORD_ONLY keyword-only True c
+d KEYWORD_ONLY keyword-only False d=4
+kwargs VAR_KEYWORD variadic keyword True **kwargs
+(x: int, /, y: str = 'y', *, z: 'list[int]' = None) -> bool <class 'bool'>
+<class 'int'> list[int]
+() (*a, **k)
+(value, *, flag=False) (value, *, flag=False) (self, x, y=0) (x, y=0) (n) (q)
+(b=2, *args, c=3, d=4, **kwargs)
+(p, q=None) ()
+(a, b=2, *args, c, d=4, **kwargs) (*args, **kwargs) True
+TypeError 1 is not a callable object
+<BoundArguments (a=1, b=2, args=(3,), c=5, kwargs={'extra': 6})> (1, 2, 3) {'c': 5, 'extra': 6} {'a': 1, 'b': 2, 'args': (3,), 'c': 5, 'kwargs': {'extra': 6}}
+{'a': 1, 'b': 2, 'args': (), 'c': 3, 'd': 4, 'kwargs': {}}
+TypeError missing a required argument: 'a'
+TypeError missing a required argument: 'c'
+TypeError multiple values for argument 'a'
+{'x': 1, 'z': [2]}
+(a, /, b=1, *args, k: int) -> str True (a, /, b=1, *args, k: int)
+renamed=None True
+ValueError '1x' is not a valid parameter name
+ValueError non-default argument follows default argument
+FullArgSpec(args=['a', 'b'], varargs='args', varkw='kwargs', defaults=(2,), kwonlyargs=['c', 'd'], kwonlydefaults={'d': 4}, annotations={})
+{'a': 1, 'args': (), 'kwargs': {}, 'c': 2, 'b': 2, 'd': 4}
+list[int] int
+isfunction [1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0]
+isclass [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+ismethod [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+ismodule [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+isgeneratorfunction [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+isgenerator [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+iscoroutinefunction [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+isasyncgenfunction [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+isbuiltin [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]
+isroutine [1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0]
+iscode [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+isdatadescriptor [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+isabstract [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+isawaitable [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+True False False
+True True CORO_CREATED
+CORO_CLOSED
+GEN_CREATED
+GEN_SUSPENDED {}
+GEN_CLOSED
+True
+['attr', 'factory', 'helper', 'method', 'prop']
+['__init__', 'helper', 'method']
+[('attr', 1), ('prop', 5), ('value', 5)]
+['attr', 'factory', 'helper', 'method', 'prop']
+True property
+Plain function.
+
+Indented line.
+'first\nsecond\n  third' A base class. None
+[('attr', 'data', 'Base'), ('factory', 'class method', 'Base'), ('helper', 'static method', 'Base'), ('method', 'method', 'Base'), ('prop', 'property', 'Base')]
+__main__ inspect mod
+{'y': <class 'str'>, 'x': <class 'int'>, 'z': 'list[int]', 'return': <class 'bool'>} {}
+def plain(a, b=2, *args, c, d=4, **kwargs):
+    """Plain function.
+
+        Indented line.
+    """
+    return a
+
+class Child(Base):
+    def method(self, x, y=1):
+        return super().method(x, y)
+
+    @staticmethod
+    def helper(q):
+        return q
+3 @classmethod False
+None
+TypeError module, class, method, function, traceback, frame, or code object was expected, got builtin_function_or_method
+True True
+<module> <module>
+outer_function <module>
+True info = inspect.getframeinfo(inspect.currentframe()) 0
+<module>
+True True True True
+2 2 0 1 ('a', 'b', 'c', 'd', 'args', 'kwargs')

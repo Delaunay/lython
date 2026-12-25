@@ -3401,6 +3401,67 @@ METHOD(code_firstlineno) {
     Params p(vm, bound, args, "co_firstlineno");
     return TValue::integer(code_self(vm, p)->firstlineno);
 }
+METHOD(code_argcount) {
+    Params p(vm, bound, args, "co_argcount");
+    return TValue::integer(code_self(vm, p)->nargs);
+}
+METHOD(code_posonlyargcount) {
+    Params p(vm, bound, args, "co_posonlyargcount");
+    return TValue::integer(code_self(vm, p)->nposonly);
+}
+METHOD(code_kwonlyargcount) {
+    Params p(vm, bound, args, "co_kwonlyargcount");
+    return TValue::integer(code_self(vm, p)->nkwonly);
+}
+// python's order: the parameters (positional, keyword only, *args, **kwargs), then the other
+// named locals (lython: the named registers)
+static std::vector<std::string> code_varnames_of(Proto* code) {
+    std::vector<std::string> names;
+    if (code->is_module || code->is_class_body) {
+        return names;
+    }
+    for (String* param: code->params) {
+        names.push_back(param->data);
+    }
+    auto reg_name = [&](int reg) {
+        return reg >= 0 && std::size_t(reg) < code->regnames.size() ? code->regnames[std::size_t(reg)]
+                                                                     : std::string();
+    };
+    if (code->has_vararg) {
+        names.push_back(reg_name(code->vararg_reg));
+    }
+    if (code->has_kwarg) {
+        names.push_back(reg_name(code->kwarg_reg));
+    }
+    for (std::string const& name: code->regnames) {
+        if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
+            names.push_back(name);
+        }
+    }
+    return names;
+}
+METHOD(code_varnames) {
+    Params              p(vm, bound, args, "co_varnames");
+    std::vector<TValue> items;
+    for (std::string const& name: code_varnames_of(code_self(vm, p))) {
+        items.push_back(vm.str(name));
+    }
+    PinVector pinned(vm, items);
+    return obj(vm.new_tuple(std::move(items)));
+}
+METHOD(code_nlocals) {
+    Params p(vm, bound, args, "co_nlocals");
+    return TValue::integer(int64_t(code_varnames_of(code_self(vm, p)).size()));
+}
+METHOD(code_freevars) {
+    Params              p(vm, bound, args, "co_freevars");
+    std::vector<TValue> items;
+    for (UpvalDesc const& up: code_self(vm, p)->upvals) {
+        items.push_back(vm.str(up.name));
+    }
+    PinVector pinned(vm, items);
+    return obj(vm.new_tuple(std::move(items)));
+}
 
 // exceptions
 METHOD(exception_init) {
@@ -8505,6 +8566,7 @@ static TValue module_types(VM& vm, TValue, CallArgs const&) {
         {"BuiltinMethodType", vm.b.native},
         {"MethodType", vm.b.method},
         {"MethodDescriptorType", vm.b.method_descriptor},
+        {"ClassMethodDescriptorType", vm.b.method_descriptor},
         {"WrapperDescriptorType", vm.b.wrapper_descriptor},
         {"MethodWrapperType", vm.b.method_wrapper},
         {"GeneratorType", vm.b.generator},
@@ -9418,6 +9480,12 @@ void VM::init_builtins() {
     def_getter(b.code, "co_filename", code_filename);
     def_getter(b.code, "co_firstlineno", code_firstlineno);
     def_getter(b.code, "co_flags", code_flags);
+    def_getter(b.code, "co_argcount", code_argcount);
+    def_getter(b.code, "co_posonlyargcount", code_posonlyargcount);
+    def_getter(b.code, "co_kwonlyargcount", code_kwonlyargcount);
+    def_getter(b.code, "co_varnames", code_varnames);
+    def_getter(b.code, "co_nlocals", code_nlocals);
+    def_getter(b.code, "co_freevars", code_freevars);
     auto def_readonly = [&](Class* cls, const char* name, NativeFn fn) {
         def_getter(cls, name, fn);
         std::string message = std::string(name) == "__name__"

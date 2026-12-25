@@ -2585,6 +2585,11 @@ void Compiler::compile_function(FunctionDef* n) {
         state.line = n->lineno;
     }
     proto->firstlineno = state.line > 0 ? state.line : 1;
+    // co_firstlineno: the line of the first decorator (python)
+    if (!n->decorator_list.empty() && n->decorator_list[0].expr != nullptr &&
+        n->decorator_list[0].expr->lineno > 0 && n->decorator_list[0].expr->lineno < proto->firstlineno) {
+        proto->firstlineno = n->decorator_list[0].expr->lineno;
+    }
 
     proto->nposonly = int(n->args.posonlyargs.size());
     proto->nargs    = int(n->args.posonlyargs.size() + n->args.args.size());
@@ -2723,6 +2728,11 @@ void Compiler::compile_class(ClassDef* n) {
         state.line = n->lineno;
     }
     proto->firstlineno = state.line > 0 ? state.line : 1;
+    // co_firstlineno: the line of the first decorator (python)
+    if (!n->decorator_list.empty() && n->decorator_list[0].expr != nullptr &&
+        n->decorator_list[0].expr->lineno > 0 && n->decorator_list[0].expr->lineno < proto->firstlineno) {
+        proto->firstlineno = n->decorator_list[0].expr->lineno;
+    }
     allocate_variables(scope, {});
     // the functions of the body using super() or __class__ share a cell, set to the class
     // once it is built

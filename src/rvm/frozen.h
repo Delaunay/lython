@@ -46,6 +46,7 @@ extern char const* const frozen_genericpath;
 extern char const* const frozen_stat;
 extern char const* const frozen_io;
 extern char const* const frozen_codecs;
+extern char const* const frozen_inspect;
 extern char const* const frozen_shutil;
 extern char const* const frozen_tempfile;
 extern char const* const frozen_pathlib;

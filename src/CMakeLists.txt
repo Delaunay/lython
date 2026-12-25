@@ -184,6 +184,7 @@ SET(ADD_SOURCE
     rvm/frozen_stat.cpp
     rvm/frozen_io.cpp
     rvm/frozen_codecs.cpp
+    rvm/frozen_inspect.cpp
     rvm/frozen_shutil.cpp
     rvm/frozen_tempfile.cpp
     rvm/frozen_pathlib.cpp

@@ -37,6 +37,7 @@ static FrozenModule const frozen_modules[] = {
     {"stat", frozen_stat, false},
     {"io", frozen_io, false},
     {"codecs", frozen_codecs, false},
+    {"inspect", frozen_inspect, false},
     {"shutil", frozen_shutil, false},
     {"tempfile", frozen_tempfile, false},
     {"pathlib", frozen_pathlib, false},
