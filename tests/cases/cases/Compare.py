@@ -133,12 +133,11 @@ a = 1 in [1, 2]
 
 # >> type:: bool
 
-# > sema: membership type mismatch
+# > sema: membership compares with ==, any value can be looked up
 # >> code
 a = "a" in [1, 2]
 # <<
 
-# >> error:: TypeError: expression `"a"` of type `str` is not compatible with type `i32`
 # >> type:: bool
 
 

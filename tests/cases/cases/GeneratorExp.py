@@ -9,8 +9,9 @@
 
 # > 
 # >> code
-def fun(b: i32) -> list[i32]:
-    return (a for a in range(10) if a > b)
+def fun(b: i32) -> int:
+    g = (a for a in range(10) if a > b)
+    return sum(g)
 # <<
 
 # >> call

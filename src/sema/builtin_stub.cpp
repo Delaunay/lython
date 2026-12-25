@@ -12,9 +12,24 @@
 
 namespace lython {
 
+// the builtin objects whose class is not a builtin name: their values are typed by the name of
+// the class of the stub (`range`, `generator[T]`)
+static const char* const object_type_names[] = {
+    "range", "generator", "coroutine", "dict_keys", "dict_items", "dict_values",
+};
+
+static bool is_object_type(StringView name) {
+    for (const char* n: object_type_names) {
+        if (name == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The classes of the stub that describe the builtin types: they are not bound as names
 // (list, dict, set, tuple, frozenset are the generic aliases of the container types,
-// int, float, ... are native types)
+// int, float, ... are native types, range, generator, ... the object types)
 static bool is_type_class(String const& name) {
     static const char* const names[] = {
         "int", "bool", "float", "complex", "str", "bytes", "list", "tuple", "dict", "set", "frozenset",
@@ -24,7 +39,7 @@ static bool is_type_class(String const& name) {
             return true;
         }
     }
-    return false;
+    return is_object_type(StringView(name.c_str()));
 }
 
 // the protocols of the stub (classes deriving from Protocol)
@@ -45,11 +60,22 @@ String protocol_name(TypeExpr* type) {
     }
     if (Name* name = cast<Name>(type)) {
         StringView id = name->id;
-        if (is_protocol(id)) {
+        if (is_protocol(id) || is_object_type(id)) {
             return String(id);
         }
     }
     return String();
+}
+
+TypeExpr* make_object_type(const char* name, TypeExpr* param, Node* parent) {
+    Subscript* sub = parent->new_object<Subscript>();
+    Name*      cls = parent->new_object<Name>();
+    cls->id        = StringRef(name);
+    cls->ctx       = ExprContext::Load;
+    sub->value     = cls;
+    sub->slice     = param;
+    sub->ctx       = ExprContext::Load;
+    return sub;
 }
 
 TypeExpr* protocol_param(TypeExpr* type) {
@@ -139,6 +165,11 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
         Name*     name  = cast<Name>(type);
         TypeExpr* bound = nullptr;
         if (lookup_param(params, name->id, bound)) {
+            // a parameter bound to values of unrelated types (unify): unknown
+            Name* any = cast<Name>(bound);
+            if (any != nullptr && StringView(any->id) == "Any") {
+                return nullptr;
+            }
             return bound;
         }
         if (StringView(name->id) == "Any") {

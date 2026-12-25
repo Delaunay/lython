@@ -730,13 +730,11 @@ TypeExpr* SemanticAnalyser::compare(Compare* n, int depth) {
 
         if (!supported) {
             if (in(op, CmpOperator::In, CmpOperator::NotIn)) {
-                // a in container: a must be an element of a builtin container
+                // a in container: the elements are compared with ==, a value of any type can
+                // be looked up in a builtin container (`"a" in [1, 2]` is False)
                 TypeExpr* elt_t = element_type(cmp_t);
                 if (elt_t != nullptr && container_name(cmp_t) != "str") {
                     supported = true;
-                    if (!accepts(elt_t, prev_t)) {
-                        typecheck(prev, prev_t, nullptr, elt_t, LOC);
-                    }
                 } else {
                     supported = has_method(cmp_t, "__contains__") || has_method(cmp_t, "__iter__") ||
                                 has_method(cmp_t, "__getitem__");
@@ -1215,8 +1213,9 @@ TypeExpr* SemanticAnalyser::generateexpr(GeneratorExp* n, int depth) {
         exec_generators(n->generators, depth, n);
 
         auto* val_type = exec(n->elt, depth);
-        auto* type     = n->new_object<ArrayType>();
-        type->value    = val_type;
+        // an asynchronous generator expression is an async iterator (not modeled)
+        bool  async    = current_block()->async;
+        auto* type     = async ? nullptr : make_object_type("generator", val_type, n);
         close_comprehension(n);
         result = type;
     }
@@ -1273,7 +1272,16 @@ TypeExpr* SemanticAnalyser::await(Await* n, int depth) {
         }
         break;
     }
-    return exec(n->value, depth);
+    TypeExpr* value_t = exec(n->value, depth);
+    // await coroutine[T]: T
+    if (protocol_name(value_t) == "coroutine") {
+        return protocol_param(value_t);
+    }
+    // an awaitable sema does not model (a future, a task, an object with __await__)
+    if (value_t != nullptr && !protocol_name(value_t).empty()) {
+        return nullptr;
+    }
+    return value_t;
 }
 
 // `yield` / `yield from` must be in a function, not in a comprehension
@@ -1391,7 +1399,9 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
     if (!function_scopes.empty() && is_module_name(n->id)) {
         return nullptr;
     }
-    SEMA_ERROR(n, NameError, n, n->id);
+    if (unknown_name_is_error(n)) {
+        SEMA_ERROR(n, NameError, n, n->id);
+    }
     return nullptr;
 #if 0
     if (n == nullptr) {
@@ -2160,6 +2170,12 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 if (!contains(stored_attributes, attr->attr)) {
                     stored_attributes.push_back(attr->attr);
                 }
+                // builtins.x = v: every module sees x
+                if (Name* owner = cast<Name>(attr->value)) {
+                    if (str(owner->id) == "builtins" || str(owner->id) == "__builtins__") {
+                        dynamic_names = true;
+                    }
+                }
                 // a hook added to a class later (`C.__getattr__ = f`) opens every class
                 String name = str(attr->attr);
                 if (name == "__getattr__" || name == "__getattribute__" || name == "__class__") {
@@ -2198,6 +2214,16 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 }
             } else if (func == "vars" && !call->args.empty()) {
                 dynamic_attributes = true;
+            } else if (func == "vars" || func == "globals" || func == "exec") {
+                dynamic_names = true;
+            }
+            // exec(code, ns), eval(code, ns, locals): the namespaces get any value
+            if (func == "exec" || func == "eval") {
+                for (std::size_t i = 1; i < call->args.size(); i++) {
+                    if (Name* name = cast<Name>(call->args[i])) {
+                        namespace_dicts.push_back(name->id);
+                    }
+                }
             }
         }
         for (GCObject* child: node->get_children()) {
@@ -2206,6 +2232,30 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             }
         }
     }
+}
+
+bool SemanticAnalyser::unknown_name_is_error(ExprNode*) {
+    if (dynamic_names) {
+        return false;
+    }
+    // a class body with a metaclass: __prepare__ can give the body a namespace of its own
+    for (int i = int(code_blocks.size()) - 1; i >= 0; i--) {
+        CodeBlock const& block = code_blocks[i];
+        if (block.kind == CodeBlock::Class) {
+            ClassDef* cls = cast<ClassDef>(block.node);
+            if (cls != nullptr) {
+                for (Keyword const& kw: cls->keywords) {
+                    if (str(kw.arg) == "metaclass") {
+                        return false;
+                    }
+                }
+            }
+        }
+        if (block.kind != CodeBlock::Comprehension && block.kind != CodeBlock::GeneratorExp) {
+            break;
+        }
+    }
+    return true;
 }
 
 bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
@@ -2253,6 +2303,13 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         // an unknown type, a module, a class object: the attribute is not checked
         // (the lookup of the value reported its own errors)
         return nullptr;
+    }
+
+    // super(): the attributes of the next class of the mro (not modeled), not of super itself
+    if (StubClass const* stub_cls = builtin_stub().regular_class(class_t)) {
+        if (stub_cls->name == "super") {
+            return nullptr;
+        }
     }
 
     if (class_t->type_id > -1) {
@@ -2402,6 +2459,13 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         return nullptr;
     }
 
+    // a namespace given to exec / eval: the code it runs binds anything in it
+    if (Name* name = cast<Name>(n->value)) {
+        if (contains(namespace_dicts, name->id)) {
+            return nullptr;
+        }
+    }
+
     // Box[i32], type[X], Iterable[T]: a class parameterized is a type
     if (equal(value_t, Type_t())) {
         return Type_t();
@@ -2422,8 +2486,10 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         return is_slice ? value_t : cast<ArrayType>(value_t)->value;
     }
     case NodeKind::DictType: {
+        // a key of any type can be looked up (`{3: "x"}[3.0]`, a str subclass): python hashes
+        // and compares it, only a store is checked (on an annotated dict)
         auto* dict = cast<DictType>(value_t);
-        if (slice_t != nullptr && dict->key != nullptr) {
+        if (store && slice_t != nullptr && dict->key != nullptr) {
             typecheck(n->slice, slice_t, nullptr, dict->key, LOC);
         }
         return dict->value;
@@ -2702,7 +2768,9 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
         return nullptr;
     }
 
-    SEMA_ERROR(n, NameError, n, n->id);
+    if (unknown_name_is_error(n)) {
+        SEMA_ERROR(n, NameError, n, n->id);
+    }
     return nullptr;
 
 #if 0
@@ -4005,27 +4073,36 @@ TypeExpr* SemanticAnalyser::with(With* n, int depth) {
         }
         auto* type = exec(item.context_expr, depth);
 
+        // async with: __aenter__ / __aexit__
+        const char* enter_name = n->async ? "__aenter__" : "__enter__";
+        const char* exit_name  = n->async ? "__aexit__" : "__exit__";
+
         // user classes must implement the protocol: __enter__(self), __exit__(self, type, value, tb)
-        if (ClassDef* cls = find_class(type)) {
+        ClassDef* ctx_cls = find_class(type);
+        if (ctx_cls != nullptr && !open_class(ctx_cls)) {
+            ClassDef*    cls   = ctx_cls;
             FunctionDef* enter = nullptr;
             FunctionDef* exit  = nullptr;
             ClassDef*    owner = nullptr;
-            std::tie(owner, enter) = find_method(type, "__enter__", depth);
-            std::tie(owner, exit)  = find_method(type, "__exit__", depth);
+            std::tie(owner, enter) = find_method(type, enter_name, depth);
+            std::tie(owner, exit)  = find_method(type, exit_name, depth);
+            bool stored = attribute_may_exist(StringRef(enter_name)) || attribute_may_exist(StringRef(exit_name));
 
-            if (enter == nullptr || exit == nullptr) {
+            if ((enter == nullptr || exit == nullptr) && !stored) {
                 SEMA_ERROR(n,
                            TypeError,
-                           fmt::format("TypeError: '{}' object does not support the context "
+                           fmt::format("TypeError: '{}' object does not support the {}context "
                                        "manager protocol",
-                                       str(cls->name)));
-            } else if (Arrow* exit_t = cast<Arrow>(exit->type)) {
+                                       str(cls->name),
+                                       n->async ? "asynchronous " : ""));
+            } else if (Arrow* exit_t = exit != nullptr ? cast<Arrow>(exit->type) : nullptr) {
                 if (exit_t->arg_count() != 4 && !exit->args.vararg.has_value()) {
                     SEMA_ERROR(n,
                                TypeError,
-                               fmt::format("TypeError: {}.__exit__() takes {} positional "
+                               fmt::format("TypeError: {}.{}() takes {} positional "
                                            "arguments but 4 were given",
                                            str(cls->name),
+                                           exit_name,
                                            exit_t->arg_count()));
                 }
             }
@@ -4033,15 +4110,19 @@ TypeExpr* SemanticAnalyser::with(With* n, int depth) {
 
         if (item.optional_vars.has_value()) {
             // `with ctx as var`: var receives the result of ctx.__enter__()
-            TypeExpr*    var_t = type;
+            // (await ctx.__aenter__() for async with)
+            TypeExpr*    var_t = ctx_cls != nullptr ? nullptr : type;
             ClassDef*    cls   = nullptr;
             FunctionDef* enter = nullptr;
 
             if (type != nullptr) {
-                std::tie(cls, enter) = find_method(type, "__enter__", depth);
+                std::tie(cls, enter) = find_method(type, enter_name, depth);
                 if (enter != nullptr && enter->type != nullptr) {
                     var_t = enter->type->returns;
                 }
+            }
+            if (n->async) {
+                var_t = nullptr;
             }
 
             bind_target(item.optional_vars.value(), nullptr, var_t, depth);
@@ -4772,20 +4853,24 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     global_names.clear();
     collect_bound_names(stmt->body, module_names, true, global_names);
 
-    Array<StringRef> old_stored_attributes  = stored_attributes;
-    bool             old_dynamic_attributes = dynamic_attributes;
-    stored_attributes.clear();
-    dynamic_attributes = false;
-    collect_stored_attributes(stmt);
     struct RestoreAttributes {
         SemanticAnalyser& self;
         Array<StringRef>  stored;
         bool              dynamic;
+        bool              names;
+        Array<StringRef>  namespaces;
         ~RestoreAttributes() {
             self.stored_attributes  = stored;
             self.dynamic_attributes = dynamic;
+            self.dynamic_names      = names;
+            self.namespace_dicts    = namespaces;
         }
-    } restore_attributes{*this, old_stored_attributes, old_dynamic_attributes};
+    } restore_attributes{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts};
+    stored_attributes.clear();
+    namespace_dicts.clear();
+    dynamic_attributes = false;
+    dynamic_names      = false;
+    collect_stored_attributes(stmt);
 
     // TODO: Add a forward pass that simply add functions & variables
     // to the context so the SEMA can look everything up

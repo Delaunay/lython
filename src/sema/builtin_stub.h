@@ -94,8 +94,11 @@ bool      is_union(TypeExpr* type);
 void      union_members(TypeExpr* type, Array<TypeExpr*>& out);
 TypeExpr* make_union(Array<TypeExpr*> const& types, Node* parent);
 
-// Iterable[T], Iterator[T], Sized: the name of the protocol a type refers to (empty otherwise)
+// Iterable[T], Iterator[T], Sized: the name of the protocol a type refers to, or of the object
+// type (range, generator[T], coroutine[T], dict_keys[T], ...); empty otherwise
 String protocol_name(TypeExpr* type);
+// generator[param], coroutine[param]: a value of an object type of builtins.pyi
+TypeExpr* make_object_type(const char* name, TypeExpr* param, Node* parent);
 // the parameter of Iterable[T] / Iterator[T]
 TypeExpr* protocol_param(TypeExpr* type);
 

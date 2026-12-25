@@ -909,9 +909,9 @@ struct FunctionDef: public StmtNode {
     String              type_comment;
     Optional<Docstring> docstring;
 
-    bool async; // : 1;
+    bool async = false;
     // SEMA
-    bool          generator;// : 1;
+    bool          generator = false;
     struct Arrow* type = nullptr;
 
     Function native = nullptr;

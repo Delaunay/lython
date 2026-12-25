@@ -98,6 +98,12 @@ String SemanticAnalyser::stub_type_name(TypeExpr* type) {
         if (id == "str" || id == "bytes" || id == "complex") {
             return id;
         }
+        // range (an object type of builtins.pyi)
+        if (Name* name = cast<Name>(type)) {
+            if (!protocol_name(name).empty()) {
+                return protocol_name(name);
+            }
+        }
         // the user classes shadow nothing here: their instances are typed by their own name
         return String();
     }
@@ -182,6 +188,17 @@ TypeExpr* SemanticAnalyser::elements_of(TypeExpr* type, int depth) {
     String id = type_id(type);
     if (id == "bytes") {
         return make_ref(type, "int", Type_t());
+    }
+
+    // the object types of builtins.pyi (range): what their __iter__ iterates
+    String kind = stub_type_name(type);
+    if (!kind.empty()) {
+        BuiltinStub const& stub = builtin_stub();
+        if (Overloads const* iter = stub.find_method(kind, "__iter__")) {
+            TypeExpr* returns = substitute((*iter)[0].returns, receiver_params(type, stub.find_class(kind)), type);
+            return protocol_param(returns);
+        }
+        return nullptr;
     }
 
     // user classes: __iter__ returns an iterator, or the class is its own iterator (__next__)
@@ -471,6 +488,10 @@ void SemanticAnalyser::unify(TypeExpr* pattern, TypeExpr* actual, TypeParams& su
             if (param.first == name->id) {
                 if (param.second == nullptr) {
                     param.second = actual;
+                } else if (contains(widenable_params, name->id) && !accepts(param.second, actual)) {
+                    // max(S("b"), "a"), sorted([F(2.5), 1]): python compares values of different
+                    // types, T is the type that accepts both, or unknown (Any)
+                    param.second = accepts(actual, param.second) ? actual : make_ref(actual, "Any", Type_t());
                 }
                 return;
             }
@@ -544,6 +565,20 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
                                        Array<MatchProblem>& problems,
                                        Node*                n,
                                        int                  depth) {
+    // the parameters this call binds can widen (max(1, 2.5)), not the ones of the receiver
+    // (xs.append("a") on a list[i32])
+    struct RestoreWidenable {
+        Array<StringRef>& slot;
+        Array<StringRef>  saved;
+        ~RestoreWidenable() { slot = saved; }
+    } restore_widenable{widenable_params, widenable_params};
+    widenable_params.clear();
+    for (auto const& param: subst) {
+        if (param.second == nullptr) {
+            widenable_params.push_back(param.first);
+        }
+    }
+
     std::size_t first = sig.method ? 1 : 0;
     int         npos  = int(args.positional.size());
     int         i     = 0;
@@ -1104,7 +1139,12 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
 
         // a generator function returns an iterator over what it yields
         if (def->generator && arrow->returns != nullptr && protocol_name(arrow->returns).empty()) {
-            return make_iterator(arrow->returns, n);
+            return def->async ? make_iterator(arrow->returns, n)
+                              : make_object_type("generator", arrow->returns, n);
+        }
+        // a coroutine function returns a coroutine, awaiting it gives the value it returns
+        if (def->async && !def->generator) {
+            return make_object_type("coroutine", arrow->returns, n);
         }
         return arrow->returns;
     }

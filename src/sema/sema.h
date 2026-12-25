@@ -429,6 +429,15 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `__dict__`, `vars(o)`), the attributes of its classes are not checked at all
     Array<StringRef> stored_attributes;
     bool             dynamic_attributes = false;
+    // the module binds names sema cannot see (exec, globals()[...] = v, builtins.x = v,
+    // `from m import *` of a module sema cannot read): an unknown name is not a NameError
+    bool             dynamic_names = false;
+    // the type parameters the call being matched binds (unify widens them)
+    Array<StringRef> widenable_params;
+    // the dicts given to exec / eval as namespaces: their values are unknown
+    Array<StringRef> namespace_dicts;
+    // a NameError for the name `n` (not reported when the names are dynamic)
+    bool             unknown_name_is_error(ExprNode* n);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;
     Array<StringRef> global_names;  // the names of the `global` declarations of the module

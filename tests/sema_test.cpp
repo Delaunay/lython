@@ -688,6 +688,96 @@ TEST_CASE("SEMA_Soundness") {
          "    case Point(a, b):\n"
          "        print(a, b)\n",
          {}},
+        // range, generators, coroutines and the dict views are objects of their own types
+        {"object_types",
+         "r = range(1, 11, 2)\n"
+         "print(r.start, r.stop, r.step, r.__bool__(), len(r), r.index(3), 'a' in r, r[0])\n"
+         "for i in r:\n"
+         "    print(i + 1)\n"
+         "gen = (x * x for x in r)\n"
+         "print(next(gen), list(gen), gen.__name__, gen.gi_running, sum(x for x in r))\n"
+         "def squares(n: int) -> int:\n"
+         "    for i in range(n):\n"
+         "        yield i * i\n"
+         "it = squares(3)\n"
+         "print(next(it), it.send(None), it.__qualname__)\n"
+         "d = {'a': 1, 'b': 2}\n"
+         "k = d.keys()\n"
+         "print(len(k), sorted(k & {'a'}), sorted(k | ['z']), k - {'a'}, k ^ {'q'}, d.items() & {('a', 1)})\n"
+         "for key, value in d.items():\n"
+         "    print(key + '', value + 1)\n"
+         "print(d.get(1), 2 in d.values())\n",
+         {}},
+        {"object_type_errors",
+         "r = range(3)\n"
+         "print(r.nope)\n"
+         "print(len(x for x in r))\n",
+         {"AttributeError: 'range' object has no attribute 'nope'",
+          "TypeError: object of type 'generator[int]' has no len()"}},
+        // async functions return coroutines, await gives what they return
+        {"coroutines",
+         "async def inner() -> str:\n"
+         "    return 'inner'\n"
+         "async def outer():\n"
+         "    s = await inner()\n"
+         "    return s.upper()\n"
+         "o = outer()\n"
+         "print(o.send(None), o.cr_await, o.cr_running, o.cr_suspended)\n"
+         "o.close()\n",
+         {}},
+        // async with uses __aenter__ / __aexit__; super() has the attributes of the bases
+        {"async_with_super",
+         "class Resource:\n"
+         "    async def __aenter__(self):\n"
+         "        return 1\n"
+         "    async def __aexit__(self, et, exc, tb):\n"
+         "        return False\n"
+         "class Registry(dict):\n"
+         "    def __init__(self, **kw):\n"
+         "        super().__init__(a=1, **kw)\n"
+         "async def main():\n"
+         "    async with Resource() as r:\n"
+         "        print(r)\n"
+         "print(Registry(b=2))\n",
+         {}},
+        {"async_with_protocol",
+         "class Plain:\n"
+         "    pass\n"
+         "async def main():\n"
+         "    async with Plain():\n"
+         "        pass\n",
+         {"TypeError: 'Plain' object does not support the asynchronous context manager protocol"}},
+        // names bound by code sema does not see: exec, globals(), builtins, metaclass namespaces
+        {"dynamic_names",
+         "exec('exec_global = 3')\n"
+         "print(exec_global)\n"
+         "g = globals()\n"
+         "g['y'] = 5\n"
+         "print(y)\n",
+         {}},
+        {"exec_namespace",
+         "ns = {'__name__': 'generated'}\n"
+         "exec('def bump(n=1):\\n    return n', ns)\n"
+         "print(ns['bump'](), ns['bump'].__module__)\n",
+         {}},
+        {"metaclass_namespace",
+         "class Meta(type):\n"
+         "    @classmethod\n"
+         "    def __prepare__(mcs, name, bases):\n"
+         "        return {'injected': 1}\n"
+         "    def __init__(cls, name, bases, ns):\n"
+         "        super().__init__(name, bases, ns)\n"
+         "class C(metaclass=Meta):\n"
+         "    print(injected)\n",
+         {}},
+        // values of different types: the type parameter accepts both, or is unknown
+        {"type_param_join",
+         "class S(str):\n"
+         "    pass\n"
+         "class F(float):\n"
+         "    pass\n"
+         "print(max(S('b'), 'a'), max(F(1.0), 2), {3: 'x'}[F(3.0)], {'abc': 1}[S('abc')])\n",
+         {}},
         {"module_annotation_evaluated", "x: undefined_name = 1\n", {"NameError: name 'undefined_name' is not defined"}},
         // __getattribute__ gives any attribute
         {"getattribute_class",

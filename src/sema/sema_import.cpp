@@ -117,9 +117,11 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     }
 
     // the names of a module sema cannot read are bound with an unknown type
+    // (`from m import *` binds names sema does not know: the unknown names are not reported)
     auto bind_unknown = [&]() {
         for (auto& name: n->names) {
             if (str(name.name) == "*") {
+                dynamic_names = true;
                 continue;
             }
             bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
@@ -185,7 +187,16 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     for (auto& name: n->names) {
         StringRef nm = name.name;
         if (str(nm) == "*") {
-            // TODO: from m import *: the public names of the module are not bound
+            // from m import *: the public names of the module (the names it binds at its top
+            // level, after the builtins); __all__ is not read: more names than python binds
+            Bindings const& names = imported->sema->bindings;
+            for (std::size_t i = builtin_stub().exported.size(); i < names.bindings.size(); i++) {
+                BindingEntry const& entry = names.bindings[i];
+                if (str(entry.name).rfind("_", 0) == 0) {
+                    continue;
+                }
+                bindings.add(entry.name, entry.value, entry.type);
+            }
             continue;
         }
 
