@@ -3,6 +3,7 @@
 //
 
 #include "rvm/compiler.h"
+#include "rvm/loop.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
@@ -1509,6 +1510,8 @@ static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
         if (flush) {
             stream.flush();
         }
+        // a host (the JSPI bundle of wasm) shows the output while a long program runs
+        loop_yield(vm);
         return TValue::none();
     }
     for (int i = 0; i < a.size(); i++) {

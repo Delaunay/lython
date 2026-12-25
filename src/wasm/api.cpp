@@ -1,15 +1,24 @@
-// The JS API of the WebAssembly bundle (lython.js + lython.wasm, an ES module made with
-// MODULARIZE): what the playground (web/playground) and the node tests (tests/wasm) use.
+// The JS API of the WebAssembly bundles (ES modules made with MODULARIZE): what the playground
+// (web/playground) and the node tests (tests/wasm) use. This file makes two bundles:
 //
-//   import createLython from "./lython.js";
+//   lython.js + lython.wasm            Session.run() returns the result: the waits of the
+//                                      program (time.sleep, asyncio's timers) block the thread
+//   lython-jspi.js + lython-jspi.wasm  (LY_WASM_JSPI) Session.run() returns a Promise: the VM is
+//                                      suspended while the program waits (JSPI, WebAssembly
+//                                      JavaScript Promise Integration) and the JS event loop
+//                                      runs: timers, messages, the output shown while it runs
+//
+//   import createLython from "./lython-jspi.js";   // or "./lython.js"
 //   const ly = await createLython();
 //
 //   const session = new ly.Session();          // the files the programs can import
 //   session.addFile("helper.py", "def f(): return 1\n");
-//   const r = session.run("import helper\nprint(helper.f())\n", "main.py");
-//   // r: {ok, stdout, stderr, status, exited, error}
+//   session.setOutput((stream, text) => ...);  // (JSPI) what the program printed, while it runs
+//   const r = await session.run("import helper\nprint(helper.f())\n", "main.py");
+//   // r: {ok, stdout, stderr, status, exited, error} (stdout / stderr: all the output)
 //   session.delete();                           // embind objects are freed by hand
 //
+//   ly.suspending         // true in the JSPI bundle (run() returns a Promise)
 //   ly.format(code)       // {ok, output, error}  the code printed back from its AST
 //   ly.tokens(code)       // {ok, output, error}  the tokens of the lexer
 //   ly.lowered(code)      // {ok, output, error}  the A-normal form the compiler gets
@@ -23,9 +32,18 @@
 // network (no sockets: the portable loop has no I/O). The modules are found in the frozen stdlib
 // and in the files of the session (a MemoryFileSystem, "/" is sys.path).
 //
-// Blocking: run() returns when the program is done. time.sleep() and asyncio's timers (the
-// portable loop) wait by blocking the thread: fine in node or in a Web Worker, it freezes the
-// page when it runs on the main thread of a browser.
+// JSPI (the browsers that have WebAssembly.Suspending: Chrome / Edge 137+, node with
+// --experimental-wasm-jspi): the VM runs the "host" event loop backend (rvm/loop.h): while the
+// program waits for a timer (asyncio, time.sleep) the VM is suspended on a setTimeout, and a
+// program that runs without waiting yields every 0.1 s (in print and in a busy asyncio loop).
+// The output handler is called before each suspension with the new output. One run at a time:
+// a run() while another one is suspended rejects (the suspended VM owns the C stack); the other
+// functions (format, ...) can be called while a run is suspended. The session must not be
+// deleted before its run is done.
+//
+// Without JSPI (lython.js): run() returns when the program is done, time.sleep() and asyncio's
+// timers (the portable loop) wait by blocking the thread: fine in node or in a Web Worker, it
+// freezes the page when it runs on the main thread of a browser.
 
 #include "ast/ops.h"
 #include "lexer/buffer.h"
@@ -34,13 +52,23 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 #include "rvm/compiler.h"
+#include "rvm/loader.h"
+#include "rvm/loop.h"
+#include "rvm/object.h"
 #include "rvm/vm.h"
 #include "utilities/printing.h"
 #include "utilities/recursion.h"
 #include "utilities/strings.h"
 
+#ifndef LY_WASM_JSPI
+#define LY_WASM_JSPI 0
+#endif
+
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
+#if LY_WASM_JSPI
+#include <emscripten/em_js.h>
+#endif
 
 #include <memory>
 #include <sstream>
@@ -119,6 +147,124 @@ lython::Module* parse(std::string const& code, std::string& error) {
 
 }  // namespace
 
+#if LY_WASM_JSPI
+// suspends the VM until a timer of the JS event loop fires after `ms` (< 0: no timer), or a JS
+// operation the VM waits for is done (Module.lyWake: a fetch of the module js). JSPI: the export
+// that called it returns a Promise
+EM_ASYNC_JS(void, ly_suspend, (double ms), {
+    await new Promise((resolve) => {
+        const timer = ms >= 0 ? setTimeout(resolve, Math.ceil(ms)) : null;
+        Module.lyWake = () => {
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+            resolve();
+        };
+        if (Module.lyReady && Module.lyReady.length > 0) {
+            Module.lyWake();
+        }
+    });
+    Module.lyWake = null;
+});
+
+// The JS operations of the module js (a fetch): started with the watch id of the asyncio
+// future that waits for it; once done its id is in Module.lyReady (taken by the host's wait, which
+// posts it to the loop) and its result in Module.lyDone
+EM_JS_DEPS(ly_js, "$UTF8ToString");
+
+EM_JS(void, ly_fetch_start, (const char* url, double id), {
+    Module.lyReady ??= [];
+    Module.lyDone ??= new Map();
+    Module.lyPending = (Module.lyPending ?? 0) + 1;
+    fetch(UTF8ToString(url))
+        .then(async (response) => {
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status} ${response.statusText}`);
+            }
+            return response.text();
+        })
+        .then((text) => Module.lyDone.set(id, { ok: true, text }),
+              (e) => Module.lyDone.set(id, { ok: false, text: String(e && e.message || e) }))
+        .finally(() => {
+            Module.lyPending -= 1;
+            Module.lyReady.push(id);
+            if (Module.lyWake) {
+                Module.lyWake();
+            }
+        });
+});
+
+// the id of a done operation, -1 when there is none
+EM_JS(double, ly_take_ready, (), {
+    return Module.lyReady && Module.lyReady.length > 0 ? Module.lyReady.shift() : -1;
+});
+
+EM_JS(int, ly_js_pending, (), { return Module.lyPending ?? 0; });
+
+// the python side of the module js (the JSPI bundle only)
+const char* js_module_source = R"PY("""JavaScript from python (the JSPI bundle of the playground, lython-jspi.js)
+
+    await fetch_text(url)   the body of `url` (the browser's fetch: CORS applies), as text; the
+                            other tasks run meanwhile. OSError when the request fails. Needs the
+                            'network' capability
+"""
+import asyncio
+import _js
+
+
+async def fetch_text(url):
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    watch = loop._watch(future)
+    _js.fetch_start(str(url), watch)
+    try:
+        await future
+    finally:
+        loop._unwatch(watch)
+    return _js.fetch_result(watch)
+)PY";
+
+rvm::TValue js_fetch_start(rvm::VM& vm, rvm::TValue, rvm::CallArgs const& args) {
+    vm.require(rvm::Capability::Network, "fetch");
+    if (args.npos != 2 || !args[0].is<rvm::String>() || !args[1].is_int()) {
+        vm.raise(vm.b.TypeError, "fetch_start(url, id)");
+    }
+    ly_fetch_start(args[0].as<rvm::String>()->data.c_str(), double(args[1].as_int()));
+    return rvm::TValue::none();
+}
+
+rvm::TValue js_fetch_result(rvm::VM& vm, rvm::TValue, rvm::CallArgs const& args) {
+    if (args.npos != 1 || !args[0].is_int()) {
+        vm.raise(vm.b.TypeError, "fetch_result(id)");
+    }
+    val done = val::module_property("lyDone");
+    val key(double(args[0].as_int()));
+    if (done.isUndefined() || !done.call<bool>("has", key)) {
+        vm.raise(vm.b.ValueError, "no result for this fetch");
+    }
+    val result = done.call<val>("get", key);
+    done.call<bool>("delete", key);
+    std::string text = result["text"].as<std::string>();
+    if (!result["ok"].as<bool>()) {
+        vm.raise(vm.b.OSError, "fetch failed: " + text);
+    }
+    return vm.str(text);
+}
+
+rvm::TValue module_js_native(rvm::VM& vm, rvm::TValue, rvm::CallArgs const&) {
+    rvm::Module* mod = vm.new_module("_js");
+    rvm::Pin     pin(vm, {rvm::TValue::object(mod)});
+    vm.def(mod->globals, "fetch_start", js_fetch_start);
+    vm.def(mod->globals, "fetch_result", js_fetch_result);
+    return rvm::TValue::object(mod);
+}
+#endif
+
+class Session;
+
+// the session whose run is suspended or running (one at a time)
+Session* running = nullptr;
+
 class Session {
     public:
     Session(): fs(std::make_shared<rvm::MemoryFileSystem>()), caps(default_capabilities()) {
@@ -166,19 +312,90 @@ class Session {
         return out;
     }
 
+    // fn(stream, text), stream: "stdout" / "stderr", called with the new output before the VM is
+    // suspended (JSPI only: the other bundle never calls it); null removes it
+    void set_output(val fn) { output = fn; }
+
+    // calls the output handler with what the VM printed since the last call: the streams of the
+    // run are moved to `out_sent` / `err_sent` (no copy of the whole output at each call)
+    void flush_output() {
+        if (output.isNull() || output.isUndefined() || caps.has(rvm::Capability::Output)) {
+            return;
+        }
+        auto send = [&](const char* name, std::stringstream& stream, std::string& sent) {
+            std::string text = stream.str();
+            // up to the last whole utf-8 character (a write of bytes can split one)
+            std::size_t end = text.size();
+            for (std::size_t back = 1; back <= 3 && back <= text.size(); back++) {
+                unsigned char c = text[end - back];
+                if ((c & 0xC0) != 0x80) {
+                    std::size_t length = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+                    if (length > back) {
+                        end -= back;
+                    }
+                    break;
+                }
+            }
+            if (end == 0) {
+                return;
+            }
+            stream.str("");
+            stream << text.substr(end);
+            text.resize(end);
+            sent += text;
+            output(std::string(name), text);
+        };
+        send("stdout", out_stream, out_sent);
+        send("stderr", err_stream, err_sent);
+    }
+
     // runs `code` as __main__ in a new VM: {ok, stdout, stderr, status, exited, error}
     val run(std::string const& code, std::string const& filename) {
+        if (running != nullptr) {
+            val::global("Error").new_(std::string("a program is already running: wait for its run() to end")).throw_();
+        }
         rvm::VM vm(caps);
-        vm.loop_backend = "portable";
+        vm.loop_backend = rvm::loop_host() != nullptr ? "host" : "portable";
         vm.path         = {"/"};
         vm.loaders.push_back(rvm::memory_loader(fs));
+#if LY_WASM_JSPI
+        // the module js: its python side is a file of another loader (not in the session's)
+        static std::shared_ptr<rvm::MemoryFileSystem> js_files;
+        if (!js_files) {
+            js_files = std::make_shared<rvm::MemoryFileSystem>();
+            js_files->add("/js.py", js_module_source);
+        }
+        vm.loaders.push_back(rvm::memory_loader(js_files));
+        vm.def("__native_module__js", module_js_native);
+#endif
 
-        std::string    file   = absolute(filename.empty() ? "main.py" : filename);
-        rvm::RunResult result = vm.run_source(code, file);
+        // the output of the program (without Output: it writes to the process, node's stdout)
+        out_stream.str("");
+        err_stream.str("");
+        out_sent.clear();
+        err_sent.clear();
+        if (!caps.has(rvm::Capability::Output)) {
+            vm.out = &out_stream;
+            vm.err = &err_stream;
+        }
 
-        // with Output the program wrote to the process (node's stdout), nothing is captured
-        std::string out = caps.has(rvm::Capability::Output) ? "" : vm.captured_stdout();
-        std::string err = caps.has(rvm::Capability::Output) ? "" : vm.captured_stderr();
+        std::string    file = absolute(filename.empty() ? "main.py" : filename);
+        rvm::RunResult result;
+        running = this;
+        try {
+            result = vm.run_source(code, file);
+        } catch (...) {
+            running = nullptr;
+            throw;
+        }
+        running = nullptr;
+
+        std::string out = out_sent + out_stream.str();
+        std::string err = err_sent + err_stream.str();
+        out_stream.str("");
+        err_stream.str("");
+        out_sent.clear();
+        err_sent.clear();
 
         int status = 0;
         if (!result.ok) {
@@ -198,7 +415,40 @@ class Session {
     private:
     std::shared_ptr<rvm::MemoryFileSystem> fs;
     rvm::Capabilities                      caps;
+    val                                    output = val::null();
+    std::stringstream                      out_stream;  // the output of the run, not sent yet
+    std::stringstream                      err_stream;
+    std::string                            out_sent;  // the output given to `output`
+    std::string                            err_sent;
 };
+
+#if LY_WASM_JSPI
+// the waits of the VMs (rvm/loop.h): the output so far, then the JS event loop runs. Only a run
+// (an export that returns a Promise) can be suspended: elsewhere the wait returns at once
+struct JSHost: rvm::LoopHost {
+    void wait(rvm::VM& vm, double seconds) override {
+        if (running == nullptr) {
+            return;
+        }
+        running->flush_output();
+        ly_suspend(seconds < 0 ? -1.0 : seconds * 1000.0);
+        // the JS operations that are done: their futures are set by the loop
+        for (double id = ly_take_ready(); id >= 0; id = ly_take_ready()) {
+            if (vm.loop != nullptr) {
+                vm.loop->inbox()->post(int64_t(id));
+            }
+        }
+    }
+
+    bool busy() override { return running != nullptr && ly_js_pending() > 0; }
+};
+
+JSHost js_host;
+
+struct InstallHost {
+    InstallHost() { rvm::set_loop_host(&js_host); }
+} install_host;
+#endif
 
 // the code printed back from its AST
 val format(std::string const& code) {
@@ -291,11 +541,17 @@ EMSCRIPTEN_BINDINGS(lython) {
         .function("files", &Session::files)
         .function("setCapabilities", &Session::set_capabilities)
         .function("capabilities", &Session::capabilities)
+        .function("setOutput", &Session::set_output)
+#if LY_WASM_JSPI
+        .function("run", &Session::run, emscripten::async());
+#else
         .function("run", &Session::run);
+#endif
 
     emscripten::function("format", &format);
     emscripten::function("tokens", &tokens);
     emscripten::function("lowered", &lowered);
     emscripten::function("disassemble", &disassemble);
     emscripten::function("capabilities", &capability_list);
+    emscripten::constant("suspending", bool(LY_WASM_JSPI));
 }

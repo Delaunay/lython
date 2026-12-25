@@ -31,9 +31,16 @@ function start() {
     status.textContent = "loading...";
     worker.onmessage = (event) => {
         const msg = event.data;
-        if (msg.ready) {
-            status.textContent = "ready";
-            setBusy(false);
+        if (msg.ready !== undefined) {
+            status.textContent = msg.ready ? (msg.suspending ? "ready" : "ready (no JSPI: the output comes at the end)")
+                                           : "failed to load: " + msg.error;
+            setBusy(!msg.ready);
+            return;
+        }
+        // the output of a run, as it is printed (the JSPI bundle)
+        if (pending && msg.id === pending.id && msg.chunk !== undefined) {
+            output.textContent += msg.chunk;
+            output.classList.remove("error");
             return;
         }
         if (pending && msg.id === pending.id) {
@@ -57,6 +64,9 @@ function send(op) {
     pending = { id: next++, op, start: performance.now() };
     setBusy(true);
     status.textContent = `${op}...`;
+    if (op === "run") {
+        output.textContent = "";
+    }
     try {
         localStorage.setItem("lython.code", editor.value);
     } catch (e) {}

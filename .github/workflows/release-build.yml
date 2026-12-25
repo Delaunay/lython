@@ -114,8 +114,9 @@ jobs:
         with:
           key: wasm-${{ env.EMSDK_VERSION }}
 
-      # The bundle and the wasm tests (ctest: tests/rvm through lython-rvm.js and lython.js,
-      # the playground's worker requests)
+      # The bundles and the wasm tests (ctest: tests/rvm through lython-rvm.js and lython-jspi.js,
+      # the JS API of lython.js / lython-jspi.js, the playground's worker requests). The JSPI
+      # tests need a node with WebAssembly.Suspending (the emsdk's node 22+ with a flag)
       - name: Build and test
         env:
           LY_WASM_TEST: "1"

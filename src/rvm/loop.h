@@ -50,6 +50,14 @@
 //
 //  libuv      uvloop.cpp, the libuv loop (I/O will be added there)
 //  portable   std::chrono and a condition variable (the inbox's): timers and posts only
+//  host       the portable timers, the waits are done by the host of the process (LoopHost):
+//             listed when one is set. The JSPI bundle of WebAssembly (lython-jspi.js,
+//             src/wasm/api.cpp) suspends the VM and returns to the JS event loop (setTimeout)
+//             while a program waits, instead of blocking its thread
+//
+// The host also does the waits of time.sleep, and is given a chance to run (yield) by the loops
+// that do not wait (a busy asyncio loop) and by print, at most every LoopHost::slice seconds:
+// the page stays responsive and the output is shown while the program runs
 
 #include <condition_variable>
 #include <cstdint>
@@ -140,6 +148,33 @@ struct LoopBackend {
 
 struct VM;
 
+// The host of the process that does the waits (see "host" above)
+struct LoopHost {
+    virtual ~LoopHost() = default;
+
+    // returns after `seconds` (0: as soon as the host's other work ran, < 0: only when woken) or
+    // earlier when the host has something for the loop (it posts to the inbox of the VM's loop);
+    // `vm` is the waiting VM (its output can be shown)
+    virtual void wait(VM& vm, double seconds) = 0;
+
+    // the host has operations that will post to the loop of a VM (a wait without timers can end)
+    virtual bool busy() { return false; }
+
+    // the longest a VM runs without yielding to the host (loop_yield)
+    double slice = 0.1;
+};
+
+// set by the embedder before the VMs run (null: none, the backend "host" is not available); one
+// per process, used from the thread of the VMs (meant for a build without threads)
+void      set_loop_host(LoopHost* host);
+LoopHost* loop_host();
+
+// the waits of time.sleep: the host's when there is one, else the thread sleeps
+void loop_sleep(VM& vm, double seconds);
+
+// lets the host run when the VM did not yield for LoopHost::slice seconds (no-op without host)
+void loop_yield(VM& vm);
+
 // the loop of `vm`, made with its backend (VM::loop_backend) when it has none (ImportError when
 // the backend is unknown)
 LoopBackend& loop_of(VM& vm);
@@ -150,12 +185,14 @@ bool loop_has_threads();
 // the backends lython was built with ("libuv" first when it is available)
 std::vector<std::string> loop_backends();
 
-// the backend `name` ("": the default one), null when it is unknown or not built
-std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name);
+// the backend `name` ("": the default one), null when it is unknown or not built; `vm` is the VM
+// the loop is for (the "host" backend needs it)
+std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name, VM* vm = nullptr);
 
 // the backends (uvloop.cpp, loop.cpp); make_libuv_loop is null without libuv
 std::unique_ptr<LoopBackend> make_libuv_loop();
 std::unique_ptr<LoopBackend> make_portable_loop();
+std::unique_ptr<LoopBackend> make_host_loop(VM& vm);
 
 }  // namespace rvm
 }  // namespace lython

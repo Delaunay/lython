@@ -10,7 +10,10 @@
 #   LY_CCACHE=0            does not use ccache (used when it is on the PATH)
 #
 # Outputs, in <build-dir>/bin:
-#   lython.js + lython.wasm          the ES module of the playground (web/playground)
+#   lython.js + lython.wasm          the ES module of the playground (web/playground), the waits
+#                                    of the programs block
+#   lython-jspi.js + lython-jspi.wasm  the same with JSPI: the VM is suspended while it waits
+#                                    (the playground loads it when the browser has JSPI)
 #   lython-rvm.js + lython-rvm.wasm  the register VM as a node program (tests)
 # and <build-dir>/playground: the playground page with the bundle, a static site
 #   python3 -m http.server -d <build-dir>/playground

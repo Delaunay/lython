@@ -3,6 +3,7 @@
 // the time module (frozen_time.cpp)
 //
 
+#include "rvm/loop.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
@@ -65,7 +66,8 @@ TValue time_sleep(VM& vm, TValue, CallArgs const& args) {
     if (secs < 0) {
         vm.raise(vm.b.ValueError, "sleep length must be non-negative");
     }
-    std::this_thread::sleep_for(std::chrono::duration<double>(secs));
+    // the host's wait when there is one (the JSPI bundle of wasm returns to the JS event loop)
+    loop_sleep(vm, secs);
     return TValue::none();
 }
 

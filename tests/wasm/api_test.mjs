@@ -1,8 +1,10 @@
-// The JS API of the wasm bundle (lython.js, src/wasm/api.cpp) in node: Session (files, run,
-// capabilities), format, tokens, lowered, disassemble
+// The JS API of the wasm bundles (lython.js and lython-jspi.js, src/wasm/api.cpp) in node:
+// Session (files, run, capabilities), format, tokens, lowered, disassemble; with JSPI the
+// program's waits suspend the VM: the JS event loop runs meanwhile, the output is streamed
 //
-//   node api_test.mjs <lython.js>
+//   node [--experimental-wasm-jspi] api_test.mjs <lython.js | lython-jspi.js>
 
+import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -50,29 +52,29 @@ check("api_disassemble", dis.ok && dis.output.length > 0, JSON.stringify(dis));
 
 const s = new ly.Session();
 s.addFile("helper.py", "def double(x):\n    return 2 * x\n");
-let r = s.run("import helper\nprint(helper.double(21))\n", "main.py");
+let r = await s.run("import helper\nprint(helper.double(21))\n", "main.py");
 check("api_run_import", r.ok && r.stdout === "42\n" && r.status === 0, JSON.stringify(r));
 
-r = s.run("import sys\nprint('out')\nprint('err', file=sys.stderr)\nraise ValueError('boom')\n", "main.py");
+r = await s.run("import sys\nprint('out')\nprint('err', file=sys.stderr)\nraise ValueError('boom')\n", "main.py");
 check("api_run_traceback",
       !r.ok && r.status === 1 && r.stdout === "out\n" && r.stderr === "err\n" &&
           r.error.includes("ValueError: boom") && r.error.includes("main.py"),
       JSON.stringify(r));
 
-r = s.run("import sys\nsys.exit(3)\n", "main.py");
+r = await s.run("import sys\nsys.exit(3)\n", "main.py");
 check("api_run_exit", !r.ok && r.exited && r.status === 3, JSON.stringify(r));
 
-r = s.run("open('/etc/passwd').read()\n", "main.py");
+r = await s.run("open('/etc/passwd').read()\n", "main.py");
 check("api_run_no_disk", !r.ok && r.status === 1, JSON.stringify(r));
 
-r = s.run("import os\nos.listdir('/')\n", "main.py");
+r = await s.run("import os\nos.listdir('/')\n", "main.py");
 check("api_run_no_disk_os", !r.ok && r.error.includes("PermissionError: os.listdir() is not allowed"), JSON.stringify(r));
 
-r = s.run("import os\nprint(os.path.join('a', 'b'), len(os.environ))\n", "main.py");
+r = await s.run("import os\nprint(os.path.join('a', 'b'), len(os.environ))\n", "main.py");
 check("api_run_os_path", r.ok && r.stdout === "a/b 0\n", JSON.stringify(r));
 
 s.addFile("counter.py", "N = 1\n");
-r = s.run("import counter, importlib\nprint(importlib.reload(counter).N)\n", "main.py");
+r = await s.run("import counter, importlib\nprint(importlib.reload(counter).N)\n", "main.py");
 check("api_run_reload", r.ok && r.stdout === "1\n", JSON.stringify(r));
 
 check("api_session_capabilities", !s.capabilities().includes("file_read"), s.capabilities());
@@ -85,9 +87,117 @@ try {
 check("api_unknown_capability", threw);
 
 s.setCapabilities([]);
-r = s.run("import time\ntime.time()\n", "main.py");
+r = await s.run("import time\ntime.time()\n", "main.py");
 check("api_run_no_clock", !r.ok && r.error.includes("no 'clock' capability"), JSON.stringify(r));
 s.delete();
+
+check("api_suspending", ly.suspending === path.basename(bundle).includes("jspi"), ly.suspending);
+
+if (ly.suspending) {
+    // asyncio's sleeps (and time.sleep) return to the JS event loop: a JS timer ticks while the
+    // program waits, the CPU is mostly idle (no busy wait), the output is streamed
+    const program = [
+        "import asyncio, time",
+        "async def job(name, delay):",
+        "    await asyncio.sleep(delay)",
+        "    print(name, flush=True)",
+        "    return name",
+        "async def main():",
+        "    print('start')",
+        "    r = await asyncio.gather(job('b', 0.2), job('a', 0.1), job('c', 0.3))",
+        "    time.sleep(0.1)",
+        "    return r",
+        "print(asyncio.run(main()))",
+        "",
+    ].join("\n");
+    const js = new ly.Session();
+    const chunks = [];
+    js.setOutput((stream, text) => chunks.push([stream, text, ticks]));
+    let ticks = 0;
+    const timer = setInterval(() => (ticks += 1), 10);
+    const cpu = process.cpuUsage();
+    const wall = performance.now();
+    const pending = js.run(program, "main.py");
+    check("api_jspi_promise", pending instanceof Promise, typeof pending);
+
+    // one run at a time, the other functions work while it is suspended
+    let rejected = false;
+    try {
+        await js.run("print(1)\n", "main.py");
+    } catch (e) {
+        rejected = String(e).includes("already running");
+    }
+    check("api_jspi_one_run", rejected);
+    check("api_jspi_format_while_suspended", ly.format("x=1\n").ok);
+
+    r = await pending;
+    const elapsed = performance.now() - wall;
+    const used = process.cpuUsage(cpu);
+    clearInterval(timer);
+    js.delete();
+    check("api_jspi_asyncio", r.ok && r.stdout === "start\na\nb\nc\n['b', 'a', 'c']\n", JSON.stringify(r));
+    check("api_jspi_elapsed", elapsed >= 390 && elapsed < 5000, elapsed);
+    // the JS timer ran during the waits (~40 ticks of 10ms in 0.4s)
+    check("api_jspi_timer_ran", ticks >= 15, ticks);
+    // no busy wait: the CPU time is a fraction of the wall time
+    const cpuMs = (used.user + used.system) / 1000;
+    check("api_jspi_no_busy_wait", cpuMs < elapsed * 0.6, `cpu ${cpuMs} ms, wall ${elapsed} ms`);
+    // streamed: "start" before the first sleep, then a line per job, the timer ticking between
+    const streamed = chunks.map((c) => c[1]).join("");
+    check("api_jspi_streamed", chunks.length >= 3 && chunks[0][1] === "start\n" &&
+          chunks[0][0] === "stdout" && "start\na\nb\nc\n".startsWith(streamed) &&
+          chunks[chunks.length - 1][2] > chunks[0][2], JSON.stringify(chunks));
+
+    // an error after a wait: the run is done, the next one works
+    const again = new ly.Session();
+    r = await again.run("import asyncio\nasyncio.run(asyncio.sleep(0.01))\n1 / 0\n", "main.py");
+    check("api_jspi_error", !r.ok && r.error.includes("ZeroDivisionError"), JSON.stringify(r));
+    r = await again.run("import time\ntime.sleep(0.01)\nprint('ok')\n", "main.py");
+    check("api_jspi_after_error", r.ok && r.stdout === "ok\n", JSON.stringify(r));
+    again.delete();
+
+    // the module js: await a JS promise (fetch) while the other tasks run
+    const server = http.createServer((req, res) => {
+        if (req.url === "/hello") {
+            setTimeout(() => res.end("hello from js"), 150);
+        } else {
+            res.statusCode = 404;
+            res.end("no");
+        }
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const fetching = [
+        "import asyncio, js",
+        "async def tick():",
+        "    for i in range(3):",
+        "        await asyncio.sleep(0.02)",
+        "        print('tick', i)",
+        "async def main():",
+        "    t = asyncio.create_task(tick())",
+        `    text = await js.fetch_text('${url}/hello')`,
+        "    await t",
+        "    print(text)",
+        "    try:",
+        `        await js.fetch_text('${url}/missing')`,
+        "    except OSError as e:",
+        "        print(e)",
+        "    # only a fetch to wait for (no timer): the loop waits for it",
+        `    print(len(await js.fetch_text('${url}/hello')))`,
+        "asyncio.run(main())",
+        "",
+    ].join("\n");
+    const net = new ly.Session();
+    net.setCapabilities(["clock", "event_loop", "network"]);
+    r = await net.run(fetching, "main.py");
+    check("api_jspi_fetch", r.ok && r.stdout === "tick 0\ntick 1\ntick 2\nhello from js\nfetch failed: HTTP 404 Not Found\n13\n",
+          JSON.stringify(r));
+    net.setCapabilities(["clock", "event_loop"]);
+    r = await net.run(fetching, "main.py");
+    check("api_jspi_fetch_no_network", !r.ok && r.error.includes("PermissionError: fetch is not allowed"), JSON.stringify(r));
+    net.delete();
+    server.close();
+}
 
 console.log(`passed: ${passed}, failed: ${failed}`);
 process.exit(failed === 0 ? 0 : 1);

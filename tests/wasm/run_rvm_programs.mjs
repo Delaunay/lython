@@ -5,8 +5,9 @@
 //
 //   node run_rvm_programs.mjs <lython.js> <tests/rvm> [names...]
 //
-// asyncio runs on the portable loop, which blocks while it waits for a timer: fine in node, a
-// browser must run the VM in a Web Worker.
+// Either bundle: lython.js (asyncio runs on the portable loop, which blocks while it waits for a
+// timer) or lython-jspi.js (run() returns a Promise, the VM is suspended while it waits: node
+// needs --experimental-wasm-jspi before node 25).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -80,7 +81,7 @@ for (const name of programs) {
     }
     const code = fs.readFileSync(path.join(dir, `${name}.py`), "utf8");
     const expected = fs.readFileSync(path.join(dir, `${name}.out`), "utf8");
-    const r = session.run(code, `${name}.py`);
+    const r = await session.run(code, `${name}.py`);
     session.delete();
     check(name, r.ok && r.stdout === expected, r.error || "output differs:\n" + r.stdout);
 }

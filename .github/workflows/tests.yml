@@ -187,7 +187,8 @@ jobs:
           ./lython-nightly-linux-x86_64/lython --help
           \`\`\`
 
-          lython-nightly-wasm.tar.gz: the WebAssembly bundle (lython.js / lython.wasm, the
+          lython-nightly-wasm.tar.gz: the WebAssembly bundles (lython.js / lython.wasm, and
+          lython-jspi.js / lython-jspi.wasm whose runs are suspended while they wait, the
           register VM for node lython-rvm.js / lython-rvm.wasm, the playground site).
           Playground: https://delaunay.github.io/lython/playground/"
 

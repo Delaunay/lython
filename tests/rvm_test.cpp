@@ -912,6 +912,89 @@ TEST_CASE("RVM_asyncio_loop_backends") {
     REQUIRE(result.error.find("ImportError: no event loop backend 'nope' (available: ") != std::string::npos);
 }
 
+// the "host" backend (rvm/loop.h): the host does the waits (the JSPI bundle of wasm suspends the
+// VM on a setTimeout), here a host that sleeps and counts: asyncio's timers, time.sleep and the
+// yields of print go through it
+namespace {
+struct CountingHost: rvm::LoopHost {
+    int    waits = 0;
+    double total = 0;
+    void   wait(rvm::VM&, double seconds) override {
+        waits += 1;
+        total += seconds;
+        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+    }
+};
+}  // namespace
+
+TEST_CASE("RVM_loop_host_backend") {
+    outlog().disable_all();
+    REQUIRE(rvm::loop_host() == nullptr);
+    std::vector<std::string> backends = rvm::loop_backends();
+    REQUIRE(std::find(backends.begin(), backends.end(), "host") == backends.end());
+
+    CountingHost host;
+    rvm::set_loop_host(&host);
+    backends = rvm::loop_backends();
+    REQUIRE(backends.back() == "host");
+
+    for (const char* name: {"asyncio_module", "asyncio_wait_timeout"}) {
+        std::filesystem::path program = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
+        program.replace_extension(".py");
+        std::filesystem::path expected = program;
+        expected.replace_extension(".out");
+        INFO(name);
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out          = &out;
+        vm.loop_backend = "host";
+        host.waits      = 0;
+        rvm::RunResult result = vm.run_source(read(program.string()), program.string());
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(out.str() == read(expected.string()));
+        REQUIRE(host.waits > 0);
+    }
+
+    {
+        // the sleeps of asyncio and time.sleep wait in the host
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out          = &out;
+        vm.loop_backend = "host";
+        host.waits      = 0;
+        host.total      = 0;
+        rvm::RunResult result = vm.run_source("import asyncio, time, _loop\n"
+                                              "async def main():\n"
+                                              "    await asyncio.gather(asyncio.sleep(0.02), asyncio.sleep(0.03))\n"
+                                              "    time.sleep(0.02)\n"
+                                              "    return _loop.backend\n"
+                                              "print(asyncio.run(main()))\n");
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(out.str() == "host\n");
+        REQUIRE(host.total >= 0.045);
+        REQUIRE(host.total < 1.0);
+    }
+
+    {
+        // a program that does not wait yields every `slice` (here 0: every 16 prints, the clock is
+        // read every 16 calls)
+        host.slice = 0;
+        host.waits = 0;
+        std::stringstream out;
+        rvm::VM           vm;
+        vm.out                = &out;
+        rvm::RunResult result = vm.run_source("for i in range(64):\n    print(i)\n");
+        REQUIRE(result.ok);
+        REQUIRE(host.waits >= 3);
+        host.slice = 0.1;
+    }
+
+    rvm::set_loop_host(nullptr);
+    REQUIRE(rvm::make_loop_backend("host") == nullptr);
+}
+
 // the backends themselves: the timers fire in deadline order (then start order), a stopped
 // timer does not fire, a blocked iteration waits for the first deadline or a wakeup from
 // another thread
