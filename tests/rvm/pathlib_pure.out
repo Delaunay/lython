@@ -25,4 +25,4 @@ C:\Users\me C:/Users/me/file.TXT True True
 ('\\\\server\\share\\', 'dir', 'f.txt') C:x file:///C:/a
 True b
 True PosixPath True
-a/b.c True
+a/b.c

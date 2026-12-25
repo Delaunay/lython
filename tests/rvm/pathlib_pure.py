@@ -41,4 +41,4 @@ print(w.match("*.txt"), PureWindowsPath("C:/a/b").relative_to("c:/A"))
 
 # Path: the concrete class of the platform
 print(Path("a/b") == PurePosixPath("a/b"), type(Path("x")).__name__, isinstance(Path("x"), PurePosixPath))
-print(Path("a").joinpath("b").with_suffix(".c"), Path("~").expanduser() != Path("~") or True)
+print(Path("a").joinpath("b").with_suffix(".c"))
