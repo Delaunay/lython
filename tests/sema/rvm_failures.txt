@@ -2,7 +2,6 @@ annotations
 async_generators
 builtin_dunders
 builtin_subclass
-bytearray_mutation
 bytes_ellipsis
 class_dict
 classes
@@ -49,8 +48,6 @@ number_methods
 numbers_ext
 number_subclass
 object_dunders
-pathlib_module
-pathlib_pure
 print_file
 range_big
 site_exit

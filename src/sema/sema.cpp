@@ -800,12 +800,10 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
         return Type_t();
     }
 
-    // Unknown types (unannotated arguments, unresolved names) cannot be checked
-    if (lhs_t == nullptr) {
-        return rhs_t;
-    }
-    if (rhs_t == nullptr) {
-        return lhs_t;
+    // Unknown types (unannotated arguments, unresolved names) cannot be checked, the result is
+    // unknown too (`path / "a"` is not a str because "a" is)
+    if (lhs_t == nullptr || rhs_t == nullptr) {
+        return nullptr;
     }
 
     // User defined types: lhs.__add__(rhs), then rhs.__radd__(lhs)

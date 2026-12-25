@@ -552,3 +552,82 @@ TEST_CASE("SEMA_rvm_programs") {
         }
     }
 }
+
+// Sema is sound for what it reports: valid python gets no diagnostic (python would not raise
+// it either), what sema cannot know is unknown. Each case is the reduced program of a tests/rvm
+// program sema used to reject, with the errors sema must report (none for valid code); a valid
+// program also goes SEMA -> LOWERING -> SEMA
+struct SoundnessCase {
+    const char*              name;
+    const char*              code;
+    std::vector<std::string> errors;
+};
+
+static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_ok) {
+    StringBuffer reader{String(code)};
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.rewrite_calls = false;
+    sema.exec(mod, 0);
+
+    std::vector<std::string> errors;
+    for (auto& err: sema.errors) {
+        errors.push_back(err->what());
+    }
+
+    lowered_ok = true;
+    if (errors.empty()) {
+        ANormalForm   anf;
+        Module*       lowered        = cast<Module>(anf.module(mod, 0));
+        Array<String> lowered_errors = lowered_sema_errors(lowered);
+        for (String const& err: lowered_errors) {
+            UNSCOPED_INFO("lowered: " << err);
+        }
+        lowered_ok = lowered_errors.empty();
+        delete lowered;
+    }
+    delete mod;
+    return errors;
+}
+
+TEST_CASE("SEMA_Soundness") {
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+
+    static const SoundnessCase cases[] = {
+        // an operand of unknown type gives an unknown result (`path / "a"` is not a str)
+        {"unknown_operand",
+         "from pathlib import Path\n"
+         "root = Path('x')\n"
+         "p = root / 'a' / 'b'\n"
+         "p.mkdir()\n",
+         {}},
+        // bytearray += / *=, memoryview(object=...)
+        {"bytearray_inplace",
+         "x = bytearray(b'a')\n"
+         "x += b'c'\n"
+         "x *= 2\n"
+         "y = 2 * x + x\n"
+         "m = memoryview(object=b'kw')\n",
+         {}},
+    };
+
+    for (SoundnessCase const& c: cases) {
+        SECTION(c.name) {
+            bool                     lowered_ok = true;
+            std::vector<std::string> errors     = sema_errors_of(c.code, lowered_ok);
+            std::stringstream        shown;
+            for (std::string const& err: errors) {
+                shown << "  " << err << "\n";
+            }
+            INFO(c.name << "\n" << c.code << "errors:\n" << shown.str());
+            CHECK(errors == c.errors);
+            CHECK(lowered_ok);
+        }
+    }
+}
