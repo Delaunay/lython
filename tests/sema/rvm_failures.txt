@@ -25,7 +25,6 @@ exec_eval
 finalizers
 function_attributes
 function_qualname
-future_annotations
 gc_builtins
 gc_native_callbacks
 generators
@@ -51,7 +50,6 @@ number_subclass
 object_dunders
 pathlib_module
 pathlib_pure
-power
 print_file
 range_big
 site_exit

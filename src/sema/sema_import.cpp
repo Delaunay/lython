@@ -132,6 +132,18 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         return nullptr;
     }
 
+    // from __future__ import annotations (PEP 563): the annotations are strings, never evaluated
+    if (str(n->module.value()) == "__future__") {
+        for (auto& name: n->names) {
+            if (str(name.name) == "annotations") {
+                lazy_annotations = true;
+            }
+        }
+        // a directive of the compiler (the module itself may be absent)
+        bind_unknown();
+        return nullptr;
+    }
+
     ImportLib::ImportedLib* imported = importsys->importfile(n->module.value());
 
     if (imported == nullptr || imported->mod == nullptr) {

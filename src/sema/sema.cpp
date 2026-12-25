@@ -208,6 +208,23 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return nullptr;
     }
 
+    // from __future__ import annotations: python never evaluates them, an annotation sema
+    // cannot use (an undefined name, a value) is an unknown type, not an error
+    if (lazy_annotations && !resolving_lazy) {
+        std::size_t before = errors.size();
+        resolving_lazy     = true;
+        TypeExpr* type     = resolve_type(annotation, depth);
+        if (type != nullptr && !is_type(type, depth, LOC)) {
+            type = nullptr;
+        }
+        resolving_lazy = false;
+        if (errors.size() > before) {
+            errors.resize(before);
+            return nullptr;
+        }
+        return type;
+    }
+
     // int | None: a union of the types
     if (BinOp* op = cast<BinOp>(annotation)) {
         if (op->op == BinaryOperator::BitOr) {

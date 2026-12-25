@@ -326,6 +326,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // class body (@prop.setter, @dispatch.register), the bodies of the methods do not
     ClassDef* decorator_class = nullptr;
 
+    // from __future__ import annotations: the annotations are not evaluated by python
+    bool lazy_annotations = false;
+    bool resolving_lazy   = false;
+
     // the method `name` (__get__, __set__) of the class of a class attribute: a descriptor
     FunctionDef* descriptor_method(TypeExpr* attr_t, const char* name);
 

@@ -61,6 +61,28 @@ TEST_CASE("SEMA_Builtin_Stub") {
     REQUIRE(sema.bindings.find(StringRef("list")) == nullptr);
 }
 
+// from __future__ import annotations: python never evaluates the annotations, sema does not
+// report the ones it cannot use; int op float uses the reflected operators of float
+TEST_CASE("SEMA_Future_Annotations") {
+    StringBuffer reader(String("from __future__ import annotations\n"
+                               "def f(a: Undefined, b: \"it's\", c: 1.5) -> f(*a):\n"
+                               "    return a\n"
+                               "def g(x: int) -> float:\n"
+                               "    return 2 ** 0.5 + x ** 2.0 + 1 / x\n"));
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    for (auto& err: sema.errors) {
+        INFO(err->what());
+    }
+    REQUIRE(sema.errors.empty());
+    delete mod;
+}
+
 // the report goes to the given stream, with the line of the expression it shows
 TEST_CASE("SEMA_Show_Diagnostic") {
     StringBuffer reader(String("x = 1\nprint(undefined)\n"));
