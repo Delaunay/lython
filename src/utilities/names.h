@@ -98,7 +98,7 @@ class StringDatabase {
 
     // Allocates strings in block to avoid reallocation
     static constexpr std::size_t block_size = 1024;
-    static constexpr std::size_t max_blocks = 1 << 16;  // 64M strings
+    static constexpr std::size_t max_blocks = 1 << 14;  // 16M strings
 
     // published (release) once the entry is constructed: the ids below it are valid
     std::atomic<std::size_t> size{0};

@@ -244,7 +244,7 @@ class Lexer: public AbstractLexer {
     }
 
     Token const& make_token(int8 t) {
-        _token = Token(t, line(), col());
+        _token.reset(t, line(), col());
 
         // track brackets for implicit line joining, f-string braces do not count
         if (!_fmtstr) {
@@ -266,7 +266,7 @@ class Lexer: public AbstractLexer {
     }
 
     Token const& make_token(int8 t, const String& identifier) {
-        _token              = Token(t, line(), col());
+        _token.reset(t, line(), col());
         _token.identifier() = identifier;
         return _token;
     }

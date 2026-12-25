@@ -164,6 +164,15 @@ class Token {
 
     Token(): _type(tok_incorrect), _line(-1), _col(-1) {}
 
+    // a new token in place: the strings keep their buffers (the lexer makes one per token)
+    void reset(int8 t, int32 l, int32 c) {
+        _type = t;
+        _line = l;
+        _col  = c;
+        _identifier.clear();
+        _source.clear();
+    }
+
     int8  type() const { return _type; }
     int32 line() const { return _line; }
 
