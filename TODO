@@ -423,8 +423,11 @@ Register VM (src/rvm)
       never called, gc.garbage stays empty (every cycle is collected), get_referrers /
       get_objects skip the internal objects (strings, code, cells), gc.collect() called below a
       native that is not GC safe only requests a collection
-* [ ] Performance not tuned: method calls allocate a bound method (no lua SELF op), no inline caches,
-      fib(27) takes 0.48s in a debug build vs 0.04s for CPython
+* [ ] Performance (scripts/bench.py runs tests/bench against CPython, -O2 build): string building is
+      ~7x slower than CPython (every string is interned, the GC walks its whole object list),
+      allocation heavy classes ~3x (malloc per object, generic setattr in __init__), calls ~1.6x
+      (switch dispatch, the pc is kept in memory, new frames assign their registers, fib(27) is also
+      tried by the comptime folder); obj.m(args) whose args are not atoms still binds the method
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
       None
 * [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
