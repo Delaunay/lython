@@ -754,6 +754,14 @@ TEST_CASE("RVM_traceback_lines") {
     REQUIRE(error.find("line 3, in m") != std::string::npos);
 }
 
+// The host looks up the tables of the VM outside of a call: the hashing of the keys goes through
+// current_vm(), the VM is made current for the scope
+struct CurrentVM {
+    rvm::VM* previous;
+    CurrentVM(rvm::VM& vm): previous(rvm::current_vm()) { rvm::current_vm() = &vm; }
+    ~CurrentVM() { rvm::current_vm() = previous; }
+};
+
 TEST_CASE("RVM_host_api") {
     outlog().disable_all();
     rvm::VM           vm;
@@ -763,6 +771,7 @@ TEST_CASE("RVM_host_api") {
     rvm::RunResult r = vm.run_source("def add(a, b=10):\n    return a + b\n"
                                      "def gen(n):\n    for i in range(n):\n        yield i * i\n");
     REQUIRE(r.ok);
+    CurrentVM current(vm);
 
     rvm::Module* main = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>();
     rvm::TValue  add  = *main->globals->table.find(vm.str("add"));
@@ -811,6 +820,7 @@ TEST_CASE("RVM_host_buffers") {
                                          "    except BufferError as e:\n"
                                          "        return str(e)\n");
         REQUIRE(r.ok);
+        CurrentVM    current(vm);
         rvm::Module* main = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>();
         rvm::TValue  fill = *main->globals->table.find(vm.str("fill"));
         rvm::TValue  grow = *main->globals->table.find(vm.str("grow"));
@@ -860,6 +870,7 @@ TEST_CASE("RVM_weak_references_and_finalizers") {
                                      "    return weakref.ref(D())\n");
     INFO(r.error);
     REQUIRE(r.ok);
+    CurrentVM    current(vm);
     rvm::Module* main   = vm.modules->table.find(vm.str("__main__"))->as<rvm::Module>();
     rvm::TValue  make   = *main->globals->table.find(vm.str("make"));
     rvm::TValue  make_d = *main->globals->table.find(vm.str("make_d"));
