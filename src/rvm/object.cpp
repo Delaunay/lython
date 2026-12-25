@@ -2290,10 +2290,11 @@ static TValue float_arith(VM& vm, OpCode op, double x, double y) {
     return TValue::undef();
 }
 
-// The largest block a repetition allocates (1 TiB): larger ones are a MemoryError without
+// The largest block a repetition allocates (1 TiB on 64 bit): larger ones are a MemoryError without
 // asking the allocator (AddressSanitizer's operator new aborts on a size above 1 TiB instead
 // of throwing std::bad_alloc)
-static constexpr std::size_t max_repeat_bytes = std::size_t(1) << 40;
+static constexpr std::size_t max_repeat_bytes =
+    sizeof(std::size_t) >= 8 ? std::size_t(std::uint64_t(1) << 40) : std::size_t(-1);  // wasm32
 
 // Size of `unit` elements repeated `n` times, MemoryError when it cannot be allocated
 static std::size_t repeat_size(VM& vm, std::size_t unit, int64_t n, std::size_t max) {
