@@ -676,7 +676,8 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         }
         vm.path         = job.path;
         vm.argv         = job.argv;
-        vm.loop_backend = job.loop_backend;
+        // without the host of the parent (rvm/loop.h): its "host" backend is the default one
+        vm.loop_backend = job.loop_backend == "host" ? "" : job.loop_backend;
         vm.max_depth    = job.max_depth;
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module

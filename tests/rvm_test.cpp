@@ -7,6 +7,7 @@
 #include "rvm/vm.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -1151,31 +1152,62 @@ TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
     }
 }
 
-// the "host" backend (rvm/loop.h): the host does the waits (the JSPI bundle of wasm suspends the
-// VM on a setTimeout), here a host that sleeps and counts: asyncio's timers, time.sleep and the
-// yields of print go through it
+// the "host" backend (rvm/loop.h): the host of a VM does its waits (the JSPI bundle of wasm
+// suspends the VM on a setTimeout), here a host that sleeps and counts: asyncio's timers,
+// time.sleep and the yields of print go through it. The time a wait took is measured on the
+// monotonic clock around the sleep (the waits asked for are shorter than the timers: the time
+// between the start of a timer and the wait is not waited for)
 namespace {
+using Monotonic = std::chrono::steady_clock;
+
+double seconds_since(Monotonic::time_point start) {
+    return std::chrono::duration<double>(Monotonic::now() - start).count();
+}
+
+// thread safe: one host can be given to the VMs of several threads
 struct CountingHost: rvm::LoopHost {
-    int    waits = 0;
-    double total = 0;
-    void   wait(rvm::VM&, double seconds) override {
+    std::atomic<int>    waits{0};
+    std::atomic<double> asked{0};   // the seconds asked for
+    std::atomic<double> waited{0};  // the seconds the waits took
+    void                wait(rvm::VM&, double seconds) override {
         waits += 1;
-        total += seconds;
+        add(asked, seconds);
+        auto start = Monotonic::now();
         std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        add(waited, seconds_since(start));
+    }
+
+    static void add(std::atomic<double>& total, double value) {
+        double old = total.load();
+        while (!total.compare_exchange_weak(old, old + value)) {
+        }
+    }
+
+    void reset() {
+        waits  = 0;
+        asked  = 0;
+        waited = 0;
     }
 };
 }  // namespace
 
 TEST_CASE("RVM_loop_host_backend") {
     outlog().disable_all();
-    REQUIRE(rvm::loop_host() == nullptr);
     std::vector<std::string> backends = rvm::loop_backends();
     REQUIRE(std::find(backends.begin(), backends.end(), "host") == backends.end());
 
     CountingHost host;
-    rvm::set_loop_host(&host);
-    backends = rvm::loop_backends();
-    REQUIRE(backends.back() == "host");
+    {
+        // listed for a VM that has a host only
+        rvm::VM vm;
+        REQUIRE(rvm::make_loop_backend("host", &vm) == nullptr);
+        backends = rvm::loop_backends(&vm);
+        REQUIRE(std::find(backends.begin(), backends.end(), "host") == backends.end());
+        vm.loop_host.host = &host;
+        REQUIRE(rvm::loop_backends(&vm).back() == "host");
+        REQUIRE(rvm::make_loop_backend("host", &vm) != nullptr);
+        REQUIRE(rvm::make_loop_backend("host") == nullptr);
+    }
 
     for (const char* name: {"asyncio_module", "asyncio_wait_timeout"}) {
         std::filesystem::path program = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
@@ -1185,9 +1217,10 @@ TEST_CASE("RVM_loop_host_backend") {
         INFO(name);
         std::stringstream out;
         rvm::VM           vm;
-        vm.out          = &out;
-        vm.loop_backend = "host";
-        host.waits      = 0;
+        vm.out            = &out;
+        vm.loop_backend   = "host";
+        vm.loop_host.host = &host;
+        host.reset();
         rvm::RunResult result = vm.run_source(read(program.string()), program.string());
         INFO(result.error);
         REQUIRE(result.ok);
@@ -1196,42 +1229,125 @@ TEST_CASE("RVM_loop_host_backend") {
     }
 
     {
-        // the sleeps of asyncio and time.sleep wait in the host
+        // the sleeps of asyncio and time.sleep wait in the host: the program cannot end before
+        // its deadlines (the gather ends 0.03 s after it started at the earliest, the time.sleep
+        // 0.02 s after that), the host waited for all of time.sleep (it waits until its end) and
+        // for most of the gather (the scheduling between the start of the timers and the wait
+        // is not waited for: a loaded machine, ThreadSanitizer, take a few ms there)
         std::stringstream out;
         rvm::VM           vm;
-        vm.out          = &out;
-        vm.loop_backend = "host";
-        host.waits      = 0;
-        host.total      = 0;
+        vm.out            = &out;
+        vm.loop_backend   = "host";
+        vm.loop_host.host = &host;
+        host.reset();
+        auto           start  = Monotonic::now();
         rvm::RunResult result = vm.run_source("import asyncio, time, _loop\n"
                                               "async def main():\n"
                                               "    await asyncio.gather(asyncio.sleep(0.02), asyncio.sleep(0.03))\n"
                                               "    time.sleep(0.02)\n"
                                               "    return _loop.backend\n"
                                               "print(asyncio.run(main()))\n");
+        double         elapsed = seconds_since(start);
         INFO(result.error);
         REQUIRE(result.ok);
         REQUIRE(out.str() == "host\n");
-        REQUIRE(host.total >= 0.045);
-        REQUIRE(host.total < 1.0);
+        INFO("elapsed " << elapsed << " waited " << host.waited << " asked " << host.asked);
+        REQUIRE(elapsed >= 0.05);
+        REQUIRE(host.waits >= 2);
+        REQUIRE(host.waited >= 0.02);
+        REQUIRE(host.waited <= elapsed);
+        // the waits asked for end at the deadlines: never much longer than the sleeps
+        REQUIRE(host.asked <= 0.05 + 1e-3);
     }
 
     {
         // a program that does not wait yields every `slice` (here 0: every 16 prints, the clock is
         // read every 16 calls)
         host.slice = 0;
-        host.waits = 0;
+        host.reset();
         std::stringstream out;
         rvm::VM           vm;
         vm.out                = &out;
+        vm.loop_host.host     = &host;
         rvm::RunResult result = vm.run_source("for i in range(64):\n    print(i)\n");
         REQUIRE(result.ok);
-        REQUIRE(host.waits >= 3);
+        REQUIRE(host.waits == 4);
         host.slice = 0.1;
+
+        // without a host: no yield
+        host.reset();
+        rvm::VM other;
+        other.out = &out;
+        REQUIRE(other.run_source("for i in range(64):\n    print(i)\n").ok);
+        REQUIRE(host.waits == 0);
+    }
+}
+
+// the host is the VM's (VM::loop_host): VMs on several threads yield and wait in their hosts at
+// once (one host each, and one host shared by all), the state of the yields is their own; the
+// VM of a threads.Thread has no host (its "host" backend is the default one)
+TEST_CASE("RVM_loop_host_threads") {
+    outlog().disable_all();
+    // (the thread imports the program as __mp_main__: the guard)
+    std::string const program = "import asyncio, time, _loop, threads\n"
+                                "def backend():\n"
+                                "    import _loop\n"
+                                "    return _loop.backend\n"
+                                "async def main():\n"
+                                "    await asyncio.gather(asyncio.sleep(0.005), asyncio.sleep(0.01))\n"
+                                "    return _loop.backend\n"
+                                "if __name__ == '__main__':\n"
+                                "    for i in range(200):\n"
+                                "        print(i)\n"
+                                "    time.sleep(0.005)\n"
+                                "    print(asyncio.run(main()))\n"
+                                "    t = threads.spawn(backend)\n"
+                                "    print(t.join() != 'host')\n";
+    std::string expected;
+    for (int i = 0; i < 200; i++) {
+        expected += std::to_string(i) + "\n";
+    }
+    expected += "host\nTrue\n";
+
+    constexpr int            n = 4;
+    CountingHost             shared;
+    CountingHost             own[n];
+    std::vector<std::string> outputs(n * 2), errors(n * 2);
+    std::vector<int>         ok(n * 2, 0);
+    shared.slice = 0;
+    for (CountingHost& host: own) {
+        host.slice = 0;
     }
 
-    rvm::set_loop_host(nullptr);
-    REQUIRE(rvm::make_loop_backend("host") == nullptr);
+    std::vector<std::thread> workers;
+    for (int i = 0; i < n * 2; i++) {
+        workers.emplace_back([&, i]() {
+            std::stringstream out;
+            rvm::VM           vm;
+            vm.out                = &out;
+            vm.loop_backend       = "host";
+            vm.loop_host.host     = i < n ? &own[i] : &shared;
+            rvm::RunResult result = vm.run_source(program, "<host" + std::to_string(i) + ">");
+            ok[i]                 = result.ok;
+            errors[i]             = result.error;
+            outputs[i]            = out.str();
+        });
+    }
+    for (std::thread& worker: workers) {
+        worker.join();
+    }
+
+    for (int i = 0; i < n * 2; i++) {
+        INFO(i << " " << errors[i]);
+        REQUIRE(ok[i]);
+        REQUIRE(outputs[i] == expected);
+    }
+    // each VM yields every 16 prints (slice 0) and waits for its sleeps
+    for (CountingHost& host: own) {
+        REQUIRE(host.waits >= 200 / 16 + 2);
+        REQUIRE(host.waited >= 0.005);
+    }
+    REQUIRE(shared.waits >= n * (200 / 16 + 2));
 }
 
 // the backends themselves: the timers fire in deadline order (then start order), a stopped
@@ -1244,8 +1360,10 @@ TEST_CASE("RVM_loop_backend_timers") {
         REQUIRE(loop != nullptr);
         REQUIRE(std::string(loop->name()) == backend);
 
+        // timer 1 is started first: 0.04 s after the others, a slow start (ThreadSanitizer, a
+        // loaded machine) keeps the order
         double start = loop->time();
-        loop->timer_start(1, 0.03);
+        loop->timer_start(1, 0.05);
         loop->timer_start(2, 0.01);
         loop->timer_start(3, 0.01);
         loop->timer_start(4, 0.02);
@@ -1261,7 +1379,7 @@ TEST_CASE("RVM_loop_backend_timers") {
         REQUIRE(fired == std::vector<int64_t>{2, 3, 1});
         // a timer never fires before its deadline (libuv counts whole milliseconds from a
         // cached loop time: the backend rounds the timeout up from it)
-        REQUIRE(loop->time() - start >= 0.03 - 1e-6);
+        REQUIRE(loop->time() - start >= 0.05 - 1e-6);
 
         // nothing pending: a non blocking iteration returns at once
         fired.clear();

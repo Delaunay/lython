@@ -50,8 +50,8 @@
 //
 //  libuv      uvloop.cpp, the libuv loop (I/O will be added there)
 //  portable   std::chrono and a condition variable (the inbox's): timers and posts only
-//  host       the portable timers, the waits are done by the host of the process (LoopHost):
-//             listed when one is set. The JSPI bundle of WebAssembly (lython-jspi.js,
+//  host       the portable timers, the waits are done by the host of the VM (LoopHost,
+//             VM::loop_host): listed for a VM that has one. The JSPI bundle of WebAssembly (lython-jspi.js,
 //             src/wasm/api.cpp) suspends the VM and returns to the JS event loop (setTimeout)
 //             while a program waits, instead of blocking its thread
 //
@@ -164,10 +164,16 @@ struct LoopHost {
     double slice = 0.1;
 };
 
-// set by the embedder before the VMs run (null: none, the backend "host" is not available); one
-// per process, used from the thread of the VMs (meant for a build without threads)
-void      set_loop_host(LoopHost* host);
-LoopHost* loop_host();
+// The host of a VM (VM::loop_host), set by the embedder before the VM runs (null: none, the
+// backend "host" is not available): each VM has its own (the state of loop_yield is the VM's),
+// a host given to several VMs is waited on from the threads that run them. The VMs of
+// threads.Thread have none (a thread cannot suspend the host of the VM that started it): their
+// backend "host" is the default one
+struct VMLoopHost {
+    LoopHost* host       = nullptr;
+    double    last_yield = -1;  // the clock of the last wait (seconds, < 0: none yet)
+    unsigned  calls      = 0;   // the calls of loop_yield (the clock is read every 16)
+};
 
 // the waits of time.sleep: the host's when there is one, else the thread sleeps
 void loop_sleep(VM& vm, double seconds);
@@ -182,8 +188,9 @@ LoopBackend& loop_of(VM& vm);
 // false in a build without threads (WebAssembly without pthreads)
 bool loop_has_threads();
 
-// the backends lython was built with ("libuv" first when it is available)
-std::vector<std::string> loop_backends();
+// the backends lython was built with ("libuv" first when it is available), and "host" when
+// `vm` has a host
+std::vector<std::string> loop_backends(VM const* vm = nullptr);
 
 // the backend `name` ("": the default one), null when it is unknown or not built; `vm` is the VM
 // the loop is for (the "host" backend needs it)

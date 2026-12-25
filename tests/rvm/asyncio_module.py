@@ -39,7 +39,8 @@ async def pipeline():
 asyncio.run(pipeline())
 
 
-# sleeps of different lengths finish in order of their delays
+# sleeps of different lengths finish in order of their delays (started out of order, at least
+# 0.05 s apart: a slow machine still finishes them in order)
 async def sleeper(name, delay, log):
     await asyncio.sleep(delay)
     log.append(name)
@@ -48,7 +49,7 @@ async def sleeper(name, delay, log):
 
 async def ordering():
     log = []
-    tasks = [asyncio.create_task(sleeper(n, d, log)) for n, d in [("slow", 0.06), ("fast", 0.01), ("mid", 0.03)]]
+    tasks = [asyncio.create_task(sleeper(n, d, log)) for n, d in [("slow", 0.12), ("fast", 0.01), ("mid", 0.06)]]
     print("gathered", await asyncio.gather(*tasks))
     print("finished", log)
     print(await asyncio.sleep(0, result="zero"), await asyncio.sleep(0.001, "short"))

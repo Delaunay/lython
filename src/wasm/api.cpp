@@ -249,6 +249,9 @@ class Session;
 // the session whose run is suspended or running (one at a time)
 Session* running = nullptr;
 
+// the host that does the waits of the VMs of the runs (JSHost below; null without JSPI)
+rvm::LoopHost* page_host = nullptr;
+
 class Session {
     public:
     Session(): fs(std::make_shared<rvm::MemoryFileSystem>()), caps(default_capabilities()) {
@@ -339,7 +342,8 @@ class Session {
             val::global("Error").new_(std::string("a program is already running: wait for its run() to end")).throw_();
         }
         rvm::VM vm(caps);
-        vm.loop_backend = rvm::loop_host() != nullptr ? "host" : "portable";
+        vm.loop_host.host = page_host;
+        vm.loop_backend   = page_host != nullptr ? "host" : "portable";
         vm.path         = {"/"};
         vm.loaders.push_back(rvm::memory_loader(fs));
 #if LY_WASM_JSPI
@@ -432,7 +436,7 @@ struct JSHost: rvm::LoopHost {
 JSHost js_host;
 
 struct InstallHost {
-    InstallHost() { rvm::set_loop_host(&js_host); }
+    InstallHost() { page_host = &js_host; }
 } install_host;
 #endif
 

@@ -1,14 +1,14 @@
 all [0.1, 0.2, 0.3] 0
 first [1.0] 2
 timeout 0 2
-rest [10.0, 20.0] 0
+rest [20.0, 30.0] 0
 exception ["ValueError('boom')"] 1
 [True, False]
 ValueError Set of Tasks/Futures is empty.
 TypeError Passing coroutines is forbidden, use tasks explicitly.
 ValueError Invalid return_when value: SOMETIMES
 TypeError expect a list of futures, not Task
-as_completed [0.01, 0.05, 0.09]
+as_completed [0.01, 0.08, 0.15]
 as_completed timed out ['fast']
 TypeError expect an iterable of futures, not coroutine
 not expired False <Timeout [finished]>

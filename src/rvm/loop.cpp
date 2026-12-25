@@ -43,16 +43,13 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// the host (set_loop_host): one per process, used by the thread of the VMs (a build without
-// threads, WebAssembly)
-LoopHost* the_host   = nullptr;
-double    last_yield = 0;  // the clock of the last wait of the host (seconds)
-
 double clock_seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 
-void wait_on_host(LoopHost& host, VM& vm, double seconds) {
-    host.wait(vm, seconds);
-    last_yield = clock_seconds();
+// a wait in the host of `vm` (VM::loop_host, not null): its state is the VM's, used by the
+// thread running the VM only
+void wait_on_host(VM& vm, double seconds) {
+    vm.loop_host.host->wait(vm, seconds);
+    vm.loop_host.last_yield = clock_seconds();
 }
 
 struct PortableLoop: LoopBackend {
@@ -64,11 +61,10 @@ struct PortableLoop: LoopBackend {
 
     bool woken = false;  // under the inbox mutex
 
-    // the "host" backend: the host does the waits for this VM
-    LoopHost* host = nullptr;
-    VM*       vm   = nullptr;
+    // the "host" backend: the host of this VM (VM::loop_host) does the waits
+    VM* vm = nullptr;
 
-    PortableLoop(LoopHost* host = nullptr, VM* vm = nullptr): host(host), vm(vm) {
+    explicit PortableLoop(VM* vm = nullptr): vm(vm) {
         std::lock_guard<std::mutex> lock(inbox_->mutex);
         inbox_->wake = [this]() { inbox_->cond.notify_all(); };
     }
@@ -78,7 +74,7 @@ struct PortableLoop: LoopBackend {
         inbox_->wake = nullptr;
     }
 
-    const char* name() const override { return host != nullptr ? "host" : "portable"; }
+    const char* name() const override { return vm != nullptr ? "host" : "portable"; }
 
     double time() override {
         return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
@@ -107,7 +103,7 @@ struct PortableLoop: LoopBackend {
     std::size_t pending() const override { return timers.size(); }
 
     void run_once(bool block, std::vector<int64_t>& fired) override {
-        if (host != nullptr) {
+        if (vm != nullptr) {
             host_wait(block);
         } else {
             std::unique_lock<std::mutex> lock(inbox_->mutex);
@@ -149,11 +145,11 @@ struct PortableLoop: LoopBackend {
         }
         if (!queue.empty()) {
             double left = std::chrono::duration<double>(queue.begin()->first.first - Clock::now()).count();
-            wait_on_host(*host, *vm, std::max(left, 0.0));
-        } else if (host->busy()) {
-            wait_on_host(*host, *vm, -1.0);
+            wait_on_host(*vm, std::max(left, 0.0));
+        } else if (vm->loop_host.host->busy()) {
+            wait_on_host(*vm, -1.0);
         } else if (loop_has_threads()) {
-            wait_on_host(*host, *vm, 0.0);
+            wait_on_host(*vm, 0.0);
         } else {
             loop_yield(*vm);
         }
@@ -175,36 +171,36 @@ struct PortableLoop: LoopBackend {
 std::unique_ptr<LoopBackend> make_portable_loop() { return std::make_unique<PortableLoop>(); }
 
 std::unique_ptr<LoopBackend> make_host_loop(VM& vm) {
-    if (the_host == nullptr) {
+    if (vm.loop_host.host == nullptr) {
         return nullptr;
     }
-    return std::make_unique<PortableLoop>(the_host, &vm);
+    return std::make_unique<PortableLoop>(&vm);
 }
-
-void set_loop_host(LoopHost* host) {
-    the_host   = host;
-    last_yield = clock_seconds();
-}
-
-LoopHost* loop_host() { return the_host; }
 
 void loop_sleep(VM& vm, double seconds) {
-    if (the_host == nullptr) {
+    if (vm.loop_host.host == nullptr) {
         std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
         return;
     }
     // the host may return early (a post for an event loop): sleep() waits the whole time
     double end = clock_seconds() + seconds;
     do {
-        wait_on_host(*the_host, vm, std::max(end - clock_seconds(), 0.0));
+        wait_on_host(vm, std::max(end - clock_seconds(), 0.0));
     } while (clock_seconds() < end);
 }
 
 void loop_yield(VM& vm) {
     // the clock is read every 16 calls (a print is ~0.5us in wasm, the clock a call to JS)
-    static unsigned calls = 0;
-    if (the_host != nullptr && (++calls & 15) == 0 && clock_seconds() - last_yield >= the_host->slice) {
-        wait_on_host(*the_host, vm, 0.0);
+    VMLoopHost& host = vm.loop_host;
+    if (host.host == nullptr || (++host.calls & 15) != 0) {
+        return;
+    }
+    double now = clock_seconds();
+    if (host.last_yield < 0) {
+        host.last_yield = now;  // the first slice starts with the first check
+    }
+    if (now - host.last_yield >= host.host->slice) {
+        wait_on_host(vm, 0.0);
     }
 }
 
@@ -216,13 +212,13 @@ bool loop_has_threads() {
 #endif
 }
 
-std::vector<std::string> loop_backends() {
+std::vector<std::string> loop_backends(VM const* vm) {
     std::vector<std::string> names;
 #if WITH_LIBUV
     names.push_back("libuv");
 #endif
     names.push_back("portable");
-    if (the_host != nullptr) {
+    if (vm != nullptr && vm->loop_host.host != nullptr) {
         names.push_back("host");
     }
     return names;
@@ -255,7 +251,7 @@ LoopBackend& loop_of(VM& vm) {
         }
         if (loop == nullptr) {
             std::string names;
-            for (std::string const& n: loop_backends()) {
+            for (std::string const& n: loop_backends(&vm)) {
                 names += (names.empty() ? "" : ", ") + n;
             }
             vm.raise(vm.b.ImportError,

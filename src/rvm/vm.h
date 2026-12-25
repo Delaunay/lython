@@ -641,9 +641,11 @@ struct VM {
     Dict*    builtins = nullptr;
     Dict*    modules  = nullptr;  // sys.modules
     // the event loop of this VM (rvm/loop.h, null until _loop is imported) and the name of its
-    // backend ("libuv", "portable"; "": the default one), chosen before the first import
+    // backend ("libuv", "portable", "host"; "": the default one), chosen before the first import;
+    // the host that does its waits (rvm/loop.h LoopHost, set by the embedder; own to this VM)
     std::unique_ptr<LoopBackend>        loop;
     std::string                         loop_backend;
+    VMLoopHost                          loop_host;
 
     // The sys module (sys.cpp), made with the VM (permanent, like the objects below)
     Module*  sys_module      = nullptr;

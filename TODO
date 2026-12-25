@@ -172,10 +172,11 @@ Tests / CI
       dependencies). The tsan job of CI runs the ctests labelled `threads` only (the whole suite
       takes ~40 min under TSan, it was clean on 2026-12-25): a new test that starts threads
       needs the label. libuv (conan) is not instrumented: TSan does not see its internal
-      synchronization (none of our data crosses threads through it, LoopInbox has its mutex)
-* [ ] The loop host (rvm/loop.cpp set_loop_host: the_host, last_yield, the counter of
-      loop_yield) is process global, unsynchronized: fine for the single threaded wasm bundle,
-      a race if a host is set while VMs run on several threads
+      synchronization (none of our data crosses threads through it, LoopInbox has its mutex).
+      The timing tests run slowly there: they compare to the deadlines (a timer never fires
+      early) and the time measured on the monotonic clock, never to the time a wait was asked
+      for; the asyncio programs that check an order of completion keep their delays >= 0.05 s
+      apart
 * [ ] The conservative collector prototype (src/stdlib/garbage.*) scans the C stack between the
       frame address and the stack's end: under ASan with detect_stack_use_after_return=1 the
       locals live on a heap "fake stack" it does not scan (garbage_test passes with the default
@@ -200,8 +201,10 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
       aborts on the wasm exceptions of the VM (and would instrument every indirect call).
       One run at a time (a suspended run owns the C stack: a run() meanwhile rejects); the
       module js only has fetch_text (no DOM, no JS callbacks into python, no generic
-      `await <js promise>`); a cancelled fetch keeps its result in Module.lyDone; the host is
-      one per process (set_loop_host), meant for a build without threads
+      `await <js promise>`); a cancelled fetch keeps its result in Module.lyDone. The host is
+      the VM's (VM::loop_host, the state of the yields too): the VMs of threads.Thread have
+      none (their "host" backend falls back to the default one), a JS host for VMs on Web
+      Workers would need one per worker
 * [ ] Threads in wasm: the build has no pthreads, `threads.available` is False and
       Thread.start() a RuntimeError (channels, shared buffers and atomics work in the one VM: a
       wait that nothing can end is a RuntimeError, a wait with a timeout returns at once);

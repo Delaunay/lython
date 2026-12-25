@@ -39,7 +39,9 @@ async def show_wait():
     done, pending = await asyncio.wait(tasks)
     print("all", sorted(t.result() for t in done), len(pending))
 
-    tasks = [asyncio.create_task(value_after(d, d * 100)) for d in (0.2, 0.01, 0.1)]
+    # the delays are far apart (>= 0.1 s): a slow machine (ThreadSanitizer, CI) still finishes
+    # them in order
+    tasks = [asyncio.create_task(value_after(d, d * 100)) for d in (0.3, 0.01, 0.2)]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     print("first", [t.result() for t in done], len(pending))
     done, pending = await asyncio.wait(pending, timeout=0.005)
@@ -66,7 +68,7 @@ async def show_wait():
 
 async def show_as_completed():
     order = []
-    for next_done in asyncio.as_completed([value_after(d, d) for d in (0.09, 0.01, 0.05)]):
+    for next_done in asyncio.as_completed([value_after(d, d) for d in (0.15, 0.01, 0.08)]):
         order.append(await next_done)
     print("as_completed", order)
 

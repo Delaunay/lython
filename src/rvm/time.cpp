@@ -10,12 +10,21 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <mutex>
 #include <thread>
 
 namespace lython {
 namespace rvm {
 
 namespace {
+
+// the calls of libc that read / set its time zone (tzset, timezone / tzname, localtime_r, mktime,
+// strftime): the VMs of several threads import time and convert at once (glibc locks inside
+// tzset, but timezone / tzname are read outside its lock, and ThreadSanitizer does not see it)
+std::mutex& tz_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
 
 double seconds_arg(VM& vm, CallArgs const& args, const char* name) {
     if (args.npos != 1) {
@@ -84,7 +93,12 @@ TValue time_tm(VM& vm, TValue, CallArgs const& args) {
     }
     std::time_t t = std::time_t(std::floor(secs));
     std::tm     tm{};
-    bool        ok = vm.truthy(args[1]) ? localtime_r(&t, &tm) != nullptr : gmtime_r(&t, &tm) != nullptr;
+    bool        local = vm.truthy(args[1]);
+    bool        ok;
+    {
+        std::lock_guard<std::mutex> lock(tz_mutex());
+        ok = local ? localtime_r(&t, &tm) != nullptr : gmtime_r(&t, &tm) != nullptr;
+    }
     if (!ok) {
         vm.raise(vm.b.OverflowError, "timestamp out of range for platform time_t");
     }
@@ -132,7 +146,11 @@ TValue time_mktime(VM& vm, TValue, CallArgs const& args) {
         vm.raise(vm.b.TypeError, "mktime() takes exactly one argument");
     }
     std::tm     tm = tm_from(vm, args[0]);
-    std::time_t t  = std::mktime(&tm);
+    std::time_t t;
+    {
+        std::lock_guard<std::mutex> lock(tz_mutex());
+        t = std::mktime(&tm);
+    }
     if (t == std::time_t(-1) && tm.tm_wday == -1) {
         vm.raise(vm.b.OverflowError, "mktime argument out of range");
     }
@@ -151,7 +169,11 @@ TValue time_strftime(VM& vm, TValue, CallArgs const& args) {
     }
     std::vector<char> buffer(256 + fmt.size() * 4);
     for (;;) {
-        std::size_t n = std::strftime(buffer.data(), buffer.size(), fmt.c_str(), &tm);
+        std::size_t n;
+        {
+            std::lock_guard<std::mutex> lock(tz_mutex());
+            n = std::strftime(buffer.data(), buffer.size(), fmt.c_str(), &tm);
+        }
         if (n > 0 || buffer.size() > 65536 * 16) {
             return vm.str(std::string(buffer.data(), n));
         }
@@ -178,12 +200,21 @@ TValue module_time_native(VM& vm, TValue, CallArgs const&) {
     def("mktime", time_mktime);
     def("strftime", time_strftime);
 
-    tzset();
-    mod->globals->table.set(vm.str("timezone"), TValue::integer(int64_t(::timezone)));
-    mod->globals->table.set(vm.str("daylight"), TValue::integer(int64_t(::daylight)));
-    TValue std_name = vm.str(tzname[0]);
+    int64_t     zone, daylight;
+    std::string zone_names[2];
+    {
+        std::lock_guard<std::mutex> lock(tz_mutex());
+        tzset();
+        zone          = int64_t(::timezone);
+        daylight      = int64_t(::daylight);
+        zone_names[0] = tzname[0];
+        zone_names[1] = tzname[1];
+    }
+    mod->globals->table.set(vm.str("timezone"), TValue::integer(zone));
+    mod->globals->table.set(vm.str("daylight"), TValue::integer(daylight));
+    TValue std_name = vm.str(zone_names[0]);
     pin.add(std_name);
-    TValue dst_name = vm.str(tzname[1]);
+    TValue dst_name = vm.str(zone_names[1]);
     pin.add(dst_name);
     TValue names = TValue::object(vm.new_tuple({std_name, dst_name}));
     pin.add(names);
