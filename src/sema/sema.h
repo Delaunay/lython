@@ -340,6 +340,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // valid: the annotation is a type
     TypeExpr*       resolve_annotation(ExprNode* annotation, int depth, bool& valid);
 
+    // an annotation that is a value (comptime::is_value_expression: `x: (y := int)`, `x: [...]`),
+    // not a type: true. `evaluated`: python evaluates it there (its := bind names of the scope).
+    // With `from __future__ import annotations` the :=, yield and await are errors
+    bool value_annotation(ExprNode* annotation, bool evaluated, int depth);
+
     // the value of a type alias, the bound of a type parameter: evaluated lazily, a name
     // unknown when the statement runs is not an error
     int lazy_values = 0;

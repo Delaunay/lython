@@ -456,10 +456,9 @@ Register VM (src/rvm)
       containers ~1.3x; arith, attributes, calls, generators, globals are faster than CPython
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
       None
-* [ ] Annotations: `n.a: T = v` / `d[k]: T` in a module or class body do not evaluate T (python
-      does, and evaluates `n` / `d`, `k` without a value); annotations are compiled
-      as is (not lowered): a walrus, lambda, comprehension, `and`/`or` or chained comparison in an
-      annotation is a compile error
+* [ ] Annotations: sema takes an annotation that is a value (`x: (y := int)`, `x: [...]`, `and` /
+      `or`, ...) for an unknown type, the other non-type annotations (`x: 1`) are errors (python
+      accepts any expression); `def g(): x: (yield)` does not make g a generator (python: it is)
 * [ ] Type parameters: sema binds them as plain types (not TypeVars: no generic arrow types);
       a parameter annotation naming a class variable is an unknown type for sema (its types are
       expressions looked up again where they are used)

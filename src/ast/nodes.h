@@ -802,6 +802,10 @@ struct Name: public ExprNode {
     int store_id = -1;
     int load_id  = -1;
 
+    // LOWERING: the temporary holding an annotation that is a value (`x: (y := int)`): sema
+    // does not take it for a type (see comptime::is_value_expression)
+    bool value_annotation = false;
+
     Name(): ExprNode(NodeKind::Name) {}
 
     bool is_leaf() override { return true; }

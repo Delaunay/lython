@@ -3,6 +3,7 @@
 # runtime (the programs catch it), or an annotation the program violates.
 
 # the program raises the error on purpose (in a try, a lambda given to a checker, ...)
+annotation_exprs      # undefined_object.a: int, n.a: undefined_annotation = 1
 builtin_dunders       # lst.__iadd__(1)
 class_hash            # c.__hash__(1)
 coroutines            # iter / next of a coroutine

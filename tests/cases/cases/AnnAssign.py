@@ -107,3 +107,21 @@ def fun(a, b):
 # <<
 
 # >> error:: SyntaxError: only single target (not tuple) can be annotated
+
+
+# > sema: an annotation can be a value, evaluated like any expression (python does)
+# >> code
+x: (y := int) = 1
+z: [t for t in (1, 2)]
+def fun(a: (w := int), b: 1 < 2 < 3 = 0) -> lambda: 0:
+    return y, w
+# <<
+
+
+# > sema: with `from __future__ import annotations`, it is its source text: no := in it
+# >> code
+from __future__ import annotations
+x: (y := int) = 1
+# <<
+
+# >> error:: SyntaxError: named expression cannot be used within an annotation

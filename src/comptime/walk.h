@@ -439,5 +439,50 @@ struct Walk {
     }
 };
 
+// an expression of a value, not of a type: it has an expression the lowering makes statements
+// of (:=, lambda, comprehension, and / or, if else, chained comparison, yield, await). An
+// annotation like this is lowered like the other expressions (python evaluates it), sema does
+// not take it for a type
+inline bool is_value_expression(ExprNode* expr) {
+    struct Find: Walk {
+        bool found = false;
+        void expr(ExprNode*& slot) override {
+            if (found || slot == nullptr) {
+                return;
+            }
+            switch (slot->kind) {
+            case NodeKind::BoolOp:
+            case NodeKind::IfExp:
+            case NodeKind::NamedExpr:
+            case NodeKind::Lambda:
+            case NodeKind::ListComp:
+            case NodeKind::SetComp:
+            case NodeKind::DictComp:
+            case NodeKind::GeneratorExp:
+            case NodeKind::Yield:
+            case NodeKind::YieldFrom:
+            case NodeKind::Await: found = true; return;
+            case NodeKind::Compare:
+                if (cast<Compare>(slot)->ops.size() > 1) {
+                    found = true;
+                    return;
+                }
+                break;
+            case NodeKind::Name:
+                if (cast<Name>(slot)->value_annotation) {
+                    found = true;
+                    return;
+                }
+                break;
+            default: break;
+            }
+            children(slot);
+        }
+    } find;
+    ExprNode* slot = expr;
+    find.expr(slot);
+    return find.found;
+}
+
 }  // namespace comptime
 }  // namespace lython

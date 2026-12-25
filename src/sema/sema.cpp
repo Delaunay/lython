@@ -3512,6 +3512,17 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         }
     }
 
+    // the annotations that are values: evaluated in the enclosing scope (their := bind its
+    // names), in the annotation scope of a generic function
+    n->args.visit([&](ArgumentIter<false> const& iter) {
+        if (iter.arg.annotation.has_value()) {
+            value_annotation(iter.arg.annotation.value(), n->type_params.empty(), depth);
+        }
+    });
+    if (n->returns.has_value()) {
+        value_annotation(n->returns.value(), n->type_params.empty(), depth);
+    }
+
     // Insert the function into the global context
     // the arrow type is not created right away to prevent
     // circular typing
@@ -3682,8 +3693,10 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             auto* ann = cast<AnnAssign>(stmt);
             target    = ann->target;
             value     = ann->value.fold(nullptr);
-            target_t  = resolve_type(ann->annotation, depth);
-            target_t  = is_type(target_t, depth, LOC) ? target_t : nullptr;
+            if (!value_annotation(ann->annotation, true, depth)) {
+                target_t = resolve_type(ann->annotation, depth);
+                target_t = is_type(target_t, depth, LOC) ? target_t : nullptr;
+            }
             break;
         }
         case NodeKind::Pass: continue;
@@ -4159,11 +4172,15 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
         }
     }
     // the annotation of a local variable is never evaluated
-    bool old_unevaluated   = unevaluated_annotation;
-    unevaluated_annotation = block_kind() == CodeBlock::Function;
-    TypeExpr* constraint   = resolve_type(n->annotation, depth);
-    unevaluated_annotation = old_unevaluated;
-    bool      ann_valid    = constraint != nullptr && is_type(constraint, depth, LOC);
+    TypeExpr* constraint = nullptr;
+    bool      ann_valid  = false;
+    if (!value_annotation(n->annotation, block_kind() != CodeBlock::Function, depth)) {
+        bool old_unevaluated   = unevaluated_annotation;
+        unevaluated_annotation = block_kind() == CodeBlock::Function;
+        constraint             = resolve_type(n->annotation, depth);
+        unevaluated_annotation = old_unevaluated;
+        ann_valid              = constraint != nullptr && is_type(constraint, depth, LOC);
+    }
 
     ExprNode* value   = n->value.fold(nullptr);
     TypeExpr* value_t = exec<TypeExpr*>(n->value, depth).fold(nullptr);
@@ -4830,8 +4847,56 @@ void SemanticAnalyser::check_class_annotation_scope(ExprNode* expr) {
     SEMA_ERROR(find.found, SemaSyntaxError, fmt::format("Cannot use {} in annotation scope within class scope", what));
 }
 
+bool SemanticAnalyser::value_annotation(ExprNode* annotation, bool evaluated, int depth) {
+    if (annotation == nullptr || !comptime::is_value_expression(annotation)) {
+        return false;
+    }
+    if (lazy_annotations) {
+        // PEP 563: the annotation is its source text, python's compiler still rejects these
+        // (but in a lambda or a comprehension)
+        struct Find: comptime::Walk {
+            ExprNode* found = nullptr;
+            void      expr(ExprNode*& slot) override {
+                if (found != nullptr || slot == nullptr) {
+                    return;
+                }
+                switch (slot->kind) {
+                case NodeKind::NamedExpr:
+                case NodeKind::Yield:
+                case NodeKind::YieldFrom:
+                case NodeKind::Await: found = slot; return;
+                case NodeKind::Lambda:
+                case NodeKind::ListComp:
+                case NodeKind::SetComp:
+                case NodeKind::DictComp:
+                case NodeKind::GeneratorExp: return;
+                default: children(slot);
+                }
+            }
+        } find;
+        ExprNode* slot = annotation;
+        find.expr(slot);
+        if (find.found != nullptr) {
+            char const* what = find.found->kind == NodeKind::NamedExpr ? "named expression"
+                               : find.found->kind == NodeKind::Await   ? "await expression"
+                                                                       : "yield expression";
+            SEMA_ERROR(find.found, SemaSyntaxError, fmt::format("{} cannot be used within an annotation", what));
+        }
+        return true;
+    }
+    if (evaluated) {
+        exec(annotation, depth);
+    }
+    return true;
+}
+
 // a parameter or return annotation: evaluated where the function is defined (AnnotationView)
 TypeExpr* SemanticAnalyser::resolve_annotation(ExprNode* annotation, int depth, bool& valid) {
+    // a value, evaluated before (see functiondef)
+    if (comptime::is_value_expression(annotation)) {
+        valid = false;
+        return nullptr;
+    }
     if (annotation_view == nullptr) {
         TypeExpr* type = resolve_type(annotation, depth);
         valid          = is_type(type, depth, LOC);

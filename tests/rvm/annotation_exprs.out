@@ -1,0 +1,14 @@
+<class 'int'> ['default', 'b'] <class 'int'> b [1, 2]
+0 <class 'int'> True ['a', 'b', 'c', 'd', 'e', 'return']
+annotation {'x': 'sent', 'return': None}
+{'x': 'awaited'}
+['value', 'annotation'] value <class 'int'> True 5
+{'a': 1}
+['n.a value', 'n.a annotation', 'd value', 'key', 'd annotation', 'n.b annotation', 'k2', 'd2 annotation', 1, 2, 3, 'slice annotation'] n.a value {'key': 'd value'} False
+NameError name 'undefined_object' is not defined
+NameError name 'undefined_annotation' is not defined
+NameError name 'undefined_key' is not defined
+['C.a value', 'C.a', 'C n.x'] walrus
+{'a': 'C.a', 'b': 'walrus', 'c': [0, 1]} C.a value
+1 {} ['body key']
+NameError name 'undefined_key' is not defined

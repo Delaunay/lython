@@ -136,6 +136,9 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // names declared global or nonlocal somewhere in the module: a call can rebind them
     Array<StringRef> rebindable;
 
+    // `from __future__ import annotations`: the annotations are strings, never evaluated
+    bool future_annotations = false;
+
     ModRet module(Module_t* n, int depth) override;
 
     // Expressions

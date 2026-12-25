@@ -1,4 +1,5 @@
 
+#include "comptime/walk.h"
 #include "anf.h"
 
 #include <set>
@@ -108,6 +109,63 @@ static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* paren
     }
 }
 
+// `from __future__ import annotations` among the future imports at the top of the module
+// (after its docstring), python's PEP 563: the annotations are strings, never evaluated
+static bool future_annotations_of(Module* mod) {
+    bool first = true;
+    for (StmtNode* stmt: mod->body) {
+        if (Expr* e = cast<Expr>(stmt)) {
+            if (e->value != nullptr && e->value->kind == NodeKind::Comment) {
+                continue;
+            }
+            Constant* cst = cast<Constant>(e->value);
+            if (first && cst != nullptr && cst->value.is_type<String>()) {
+                first = false;
+                continue;  // the docstring
+            }
+            return false;
+        }
+        first           = false;
+        ImportFrom* imp = cast<ImportFrom>(stmt);
+        if (imp == nullptr || !imp->module.has_value() || text(imp->module.value()) != "__future__") {
+            return false;
+        }
+        for (Alias& alias: imp->names) {
+            if (text(alias.name) == "annotations") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// an annotation the compiler cannot evaluate as it is
+static bool needs_lowering(ExprNode* expr) { return comptime::is_value_expression(expr); }
+
+// the parameter and return annotations of a function in python's order of evaluation (the
+// regular parameters before the positional only ones, *args, the keyword only ones, **kwargs,
+// the return)
+static Array<Optional<ExprNode*>*> annotation_slots(Arguments& args, Optional<ExprNode*>& returns) {
+    Array<Optional<ExprNode*>*> slots;
+    for (Arg& arg: args.args) {
+        slots.push_back(&arg.annotation);
+    }
+    for (Arg& arg: args.posonlyargs) {
+        slots.push_back(&arg.annotation);
+    }
+    if (args.vararg.has_value()) {
+        slots.push_back(&args.vararg.value().annotation);
+    }
+    for (Arg& arg: args.kwonlyargs) {
+        slots.push_back(&arg.annotation);
+    }
+    if (args.kwarg.has_value()) {
+        slots.push_back(&args.kwarg.value().annotation);
+    }
+    slots.push_back(&returns);
+    return slots;
+}
+
 // Pick a temporary prefix no identifier of the module starts with.
 // Every identifier is printed, a match inside a string or a longer name only
 // makes us pick another prefix, which is harmless
@@ -127,6 +185,7 @@ ANF::ModRet ANF::module(Module_t* n, int depth) {
 
     rebindable.clear();
     collect_rebindable(n->body, rebindable);
+    future_annotations = future_annotations_of(n);
 
     Module_st cpy  = new_from(n, depth);
     cpy->docstring = n->docstring;
@@ -1783,15 +1842,37 @@ StmtRet ANF::augassign(AugAssign_t* n, int depth) {
 }
 
 // a: T = value
+//
+// a module or class body evaluates the annotation after the assignment (python), a function
+// body does not. An annotation the compiler cannot evaluate as it is (see needs_lowering):
+//
+//  a = value
+//  LY_0 = ...              (the lowered annotation)
+//  a: LY_0                 (__annotations__['a'] = LY_0)
+//
+// self.x: T = value  =>  setattr(self, "x", value); T          (T: evaluated, not recorded)
+// d[k]: T            =>  d; k; T                               (nothing is assigned; a function
+//                                                               body evaluates d and k, not T)
 StmtRet ANF::annassign(AnnAssign_t* n, int depth) {
-    if (Name* name = cast<Name>(n->target)) {
-        AnnAssign* assign  = new_object<AnnAssign>();
-        assign->target     = store(name->id);
-        assign->annotation = raw_copy(n->annotation);
-        assign->simple     = n->simple;
+    bool evaluated = scopes.empty() || scopes[scopes.size() - 1].kind == NodeKind::ClassDef;
 
+    if (Name* name = cast<Name>(n->target)) {
+        AnnAssign* assign = new_object<AnnAssign>();
+        assign->target    = store(name->id);
+        assign->simple    = n->simple;
+        if (!evaluated || future_annotations || !needs_lowering(n->annotation)) {
+            assign->annotation = raw_copy(n->annotation);
+            if (n->value.has_value()) {
+                assign->value = some<ExprNode*>(simple(n->value.value(), depth));
+            }
+            return assign;
+        }
         if (n->value.has_value()) {
-            assign->value = some<ExprNode*>(simple(n->value.value(), depth));
+            emit(located(make_assign(name->id, simple(n->value.value(), depth)), n));
+        }
+        assign->annotation = atom(n->annotation, depth);
+        if (Name* temp = cast<Name>(assign->annotation)) {
+            temp->value_annotation = true;
         }
         return assign;
     }
@@ -1799,6 +1880,34 @@ StmtRet ANF::annassign(AnnAssign_t* n, int depth) {
     // self.x: T = value  =>  setattr(self, "x", value)
     if (n->value.has_value()) {
         assign_to(n->target, simple(n->value.value(), depth), depth);
+    } else {
+        // python evaluates the target's operands without a value (in a function body too): the
+        // object, the index
+        if (Attribute* attr = cast<Attribute>(n->target)) {
+            emit(make_expr(simple(attr->value, depth)));
+        } else if (Subscript* sub = cast<Subscript>(n->target)) {
+            emit(make_expr(simple(sub->value, depth)));
+            std::function<void(ExprNode*)> index = [&](ExprNode* slice) {
+                if (lython::Slice* s = cast<lython::Slice>(slice)) {
+                    for (Optional<ExprNode*> const& part: {s->lower, s->upper, s->step}) {
+                        if (part.has_value()) {
+                            emit(make_expr(simple(part.value(), depth)));
+                        }
+                    }
+                } else if (TupleExpr* tuple = cast<TupleExpr>(slice)) {
+                    for (ExprNode* elt: tuple->elts) {
+                        index(elt);
+                    }
+                } else {
+                    emit(make_expr(simple(slice, depth)));
+                }
+            };
+            index(sub->slice);
+        }
+    }
+    // the annotation is evaluated, not recorded (nothing with `from __future__ import annotations`)
+    if (evaluated && !future_annotations) {
+        emit(make_expr(located(simple(n->annotation, depth), n->annotation)));
     }
     return nullptr;
 }
@@ -2475,6 +2584,24 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
         exprs.push_back(expr);
     }
 
+    // the annotations are evaluated after the defaults (when the function is defined): lowered
+    // with them when one of them needs it (an annotation the compiler cannot evaluate as is)
+    Optional<ExprNode*>         returns = n->returns;
+    Array<Optional<ExprNode*>*> slots   = annotation_slots(n->args, returns);
+    bool                        lower_annotations = false;
+    for (Optional<ExprNode*>* slot: slots) {
+        lower_annotations = lower_annotations || (slot->has_value() && needs_lowering(slot->value()));
+    }
+    lower_annotations = lower_annotations && !future_annotations;
+    std::size_t first_annotation = exprs.size();
+    if (lower_annotations) {
+        for (Optional<ExprNode*>* slot: slots) {
+            if (slot->has_value()) {
+                exprs.push_back(slot->value());
+            }
+        }
+    }
+
     Array<ExprNode*> ops = operands(exprs, depth);
 
     int              k = 0;
@@ -2514,6 +2641,20 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
 
     if (n->returns.has_value()) {
         def->returns = some<ExprNode*>(raw_copy(n->returns.value()));
+    }
+    if (lower_annotations) {
+        std::size_t                 i     = first_annotation;
+        Array<Optional<ExprNode*>*> lowered = annotation_slots(def->args, def->returns);
+        for (std::size_t j = 0; j < lowered.size(); j++) {
+            if (!lowered[j]->has_value()) {
+                continue;
+            }
+            ExprNode* op = ops[i++];
+            if (Name* name = cast<Name>(op)) {
+                name->value_annotation = needs_lowering(slots[j]->value());
+            }
+            *lowered[j] = some<ExprNode*>(op);
+        }
     }
 
     lower_body(def->body, n->body, depth);
