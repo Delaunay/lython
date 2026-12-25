@@ -1,10 +1,17 @@
 #include "garbage.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 
 namespace lython {
 
 int BoehmGarbageCollector::is_pointer(GCGen gen, void* ptr) {
+    // too low to follow a header (null)
+    if (reinterpret_cast<uintptr_t>(ptr) < sizeof(GCObjectHeader)) {
+        return false;
+    }
+
     // Check if the pointer is within the heap range
 
     // linux has issues with this
@@ -88,10 +95,12 @@ void BoehmGarbageCollector::mark_obj(void* obj, GCGen gen, Mark source) {
         kwdebug(outlog(), "{} marked {}", j, (void*)(hdr));
         j += 1;
 
-        for (int i = 0; i < hdr->size; i += 1) {
-            char* member = reinterpret_cast<char*>(ptr) + i;
-            if (is_pointer(gen, *(void**)(member))) {
-                pointers.push_back(*(void**)(member));
+        // every word of the object, at any offset (unaligned: read with memcpy)
+        for (std::size_t i = 0; i + sizeof(void*) <= hdr->size; i += 1) {
+            void* member = nullptr;
+            std::memcpy(&member, reinterpret_cast<char*>(ptr) + i, sizeof(void*));
+            if (is_pointer(gen, member)) {
+                pointers.push_back(member);
             }
         }
     }

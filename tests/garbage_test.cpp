@@ -6,6 +6,7 @@
 #define WITH_LOG 1
 #include "stdlib/garbage.h"
 #include <algorithm>
+#include <cstddef>
 
 
 
@@ -289,6 +290,10 @@ class GargabeCollector {
     MemorySegment const& get_segment(int idx) const { return segments[idx]; }
 
     Tuple<int, int> allocate(int size) {
+        // the segments are contiguous: every size is a multiple of the strictest alignment so
+        // every segment starts aligned
+        constexpr int align = int(alignof(std::max_align_t));
+        size                = (size + align - 1) / align * align;
 #if REUSE_SEGMENTS_BEFORE_COMPACT
         // Some memory segment got freed
         for (int i = int(free_list.size()) - 1; i >= 0; i--) {
@@ -428,6 +433,8 @@ TEST_CASE("Allocator_Concept") {
     gc.compact_memory();
     REQUIRE((*array).size() == 20);
     gc.display_memory();
+
+    array.destroy();
 }
 
 template <typename T>
@@ -572,7 +579,8 @@ KIWI_NOINLINE ListBool* test_relocated(BoehmGarbageCollector& gc) {
 
             GCObjectHeader* hdr = gc.header(ptr);
 
-            for (int i = 0; i < hdr->size; i++) {
+            // hdr->size is in bytes, the members are words
+            for (std::size_t i = 0; i < hdr->size / sizeof(void*); i++) {
                 void** member = reinterpret_cast<void**>(ptr) + i;
                 if (gc.is_pointer(GCGen::Temporary, *member)) {
                     member[0] = replacement;

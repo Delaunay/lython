@@ -21,6 +21,14 @@ struct Finalizer {
 #define KIWI_NOINLINE __declspec(noinline)
 #endif
 
+// The conservative scan reads every word of the stack and of the writable segments (the
+// redzones of AddressSanitizer included): its loads are not instrumented, like Boehm's GC
+#if defined(__GNUC__) || defined(__clang__)
+#define KIWI_NO_SANITIZE_ADDRESS __attribute__((no_sanitize("address")))
+#else
+#define KIWI_NO_SANITIZE_ADDRESS
+#endif
+
 enum class Mark {
     None,
     Stack,
@@ -157,11 +165,15 @@ public:
     // mark an object as live
     void mark_obj(void* obj, GCGen gen = GCGen::Temporary, Mark source = Mark::None);
 
+    // a word of memory that is not an object of the collector (a stack slot, a global)
+    KIWI_NO_SANITIZE_ADDRESS static void* load_word(void** current) { return *current; }
+
     void possible_pointer(GCGen gen, void** current, Mark source) {
         // maye this could be relocatable
         // Mark object as reachable in GC
-        if (is_pointer(gen, *current)) {
-            mark_obj(*current, gen, source);
+        void* value = load_word(current);
+        if (is_pointer(gen, value)) {
+            mark_obj(value, gen, source);
         }
     }
 
