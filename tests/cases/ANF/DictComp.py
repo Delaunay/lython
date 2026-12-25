@@ -15,8 +15,7 @@ def LY_0(LY_1):
     return LY_2
 
 
-LY_6 = __builtin_getattr(d, "items")
-LY_7 = LY_6()
+LY_7 = __builtin_getattr(d, "items")()
 LY_8 = __builtin_iter(LY_7)
 x = LY_0(LY_8)# <<
 

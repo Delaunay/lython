@@ -1197,10 +1197,14 @@ ExprRet ANF::call(Call_t* n, int depth) {
         }
     }
 
+    Attribute* method = cast<Attribute>(n->func);
+
     Array<ExprNode*> exprs;
     exprs.reserve(1 + n->args.size() + n->keywords.size() + n->varargs.size());
 
-    exprs.push_back(n->func);
+    if (method == nullptr) {
+        exprs.push_back(n->func);
+    }
     for (ExprNode* arg: n->args) {
         exprs.push_back(arg);
     }
@@ -1211,13 +1215,31 @@ ExprRet ANF::call(Call_t* n, int depth) {
         exprs.push_back(kw.value);
     }
 
-    Array<ExprNode*> ops = operands(exprs, depth);
+    // obj.m(a, b)  =>  __builtin_getattr(obj, "m")(a, b) when the arguments are atoms: the call
+    // of the method does not need a bound method (the VM looks it up with SELF); the method
+    // is looked up before the arguments are evaluated:
+    //   obj.m(f())  =>  LY_0 = __builtin_getattr(obj, "m"); LY_1 = f(); LY_0(LY_1)
+    ExprNode*        func = nullptr;
+    Array<ExprNode*> ops;
+    if (method != nullptr) {
+        ExprNode* obj    = atom(method->value, depth);
+        StringRef tmp    = new_temp();  // numbered before the temporaries of the arguments
+        Pin       before = pin();
+        ops              = operands(exprs, depth);
+        func = located(builtin_call("getattr", {obj, const_str(mangle(method->attr))}), method);
+        if (before.body != nullptr && before.body->size() != before.mark) {
+            before.body->insert(before.body->begin() + before.mark, make_assign(tmp, func));
+            func = load(tmp);
+        }
+        ops.insert(ops.begin(), func);
+    } else {
+        ops = operands(exprs, depth);
+    }
 
     Call* new_call = new_object<Call>();
     new_call->func = ops[0];
     // a method call spanning lines starts at the name of the method (python's
     // update_start_location_to_match_attr)
-    Attribute* method = cast<Attribute>(n->func);
     if (method != nullptr && n->lineno > 0 && method->end_lineno.has_value() &&
         method->end_col_offset.has_value() && method->end_lineno.value() != n->lineno) {
         static_cast<CommonAttributes&>(*new_call) = *n;

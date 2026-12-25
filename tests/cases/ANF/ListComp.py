@@ -34,8 +34,7 @@ async def f(ys):
         LY_2 = []
         async for x in LY_1:
             if x:
-                LY_3 = __builtin_getattr(LY_2, "append")
-                LY_3(x)
+                __builtin_getattr(LY_2, "append")(x)
         return LY_2
 
     LY_4 = __builtin_aiter(ys)

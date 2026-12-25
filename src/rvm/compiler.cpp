@@ -3859,16 +3859,31 @@ void Compiler::compile_call(Call* call, int target, bool discard) {
         return;
     }
 
-    // obj.name(...): a method call, the method is not bound (SELF / CALLSELF)
-    Attribute* method = cast<Attribute>(call->func);
-    int        method_k = method != nullptr ? constant_str(name_id(method->attr)) : 0;
-    if (method != nullptr && method_k <= MAXARG_C) {
+    // obj.name(...), lowered to __builtin_getattr(obj, "name")(...): a method call, the method
+    // is not bound (SELF / CALLSELF)
+    ExprNode* method_obj = nullptr;
+    int       method_k   = -1;
+    if (Call* lookup = cast<Call>(call->func)) {
+        Name*     fname = cast<Name>(lookup->func);
+        Constant* attr  = lookup->args.size() == 2 ? cast<Constant>(lookup->args[1]) : nullptr;
+        if (fname != nullptr && name_id(fname->id) == "__builtin_getattr" && lookup->keywords.empty() &&
+            lookup->varargs.empty() && lookup->args[0]->kind != NodeKind::Starred && attr != nullptr &&
+            attr->value.is_type<lython::String>()) {
+            lython::String text = attr->value.as<lython::String>();
+            method_obj          = lookup->args[0];
+            method_k            = constant_str(std::string(text.data(), text.size()));
+        }
+    } else if (Attribute* attr = cast<Attribute>(call->func)) {
+        method_obj = attr->value;
+        method_k   = constant_str(name_id(attr->attr));
+    }
+    if (method_obj != nullptr && method_k <= MAXARG_C) {
         int base = in_place ? target : alloc_reg();
         alloc_reg(1 + npos + nkw);
         {
-            LocationScope attr_location(fs, *method);
+            LocationScope attr_location(fs, *call->func);
             int           s   = fs->freereg;
-            int           obj = operand(method->value);
+            int           obj = operand(method_obj);
             emit_ABC(OpCode::SELF, base, obj, method_k);
             free_to(s);
         }
