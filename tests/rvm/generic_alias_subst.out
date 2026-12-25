@@ -1,0 +1,78 @@
+list[NoneType]
+dict[int, str]
+dict[int, list[str]]
+()
+(~T, Ts)
+tuple[int, str, bytes]
+tuple[int]
+tuple[()]
+tuple[int, *tuple[str, ...]]
+tuple[int, *tuple[str]]
+(*tuple[int],)
+True
+False
+list[*tuple[int, str]]
+<class 'types.GenericAlias'>
+False
+<method '__getitem__' of 'list' objects>
+True
+<slot wrapper '__len__' of 'list' objects>
+(<class 'list'>, <class 'object'>)
+list
+list
+builtins
+True
+<method 'append' of 'list' objects>
+{'a': None, 'b': None}
+<class 'types.GenericAlias'>
+1
+typing.Callable[[int, str], bool]
+typing.Callable[..., bool]
+list[(<class 'int'>, <class 'str'>)]
+list[(<class 'int'>, <class 'str'>)]
+TypeError Too many arguments for list[~T]; actual 2, expected 1
+TypeError Too few arguments for list[~T, ~U]; actual 1, expected 2
+TypeError list[int] is not a generic class
+list[int, str]
+(Ts,)
+list[int]
+tuple[int]
+TypeError Too few arguments for tuple[typing.Unpack[Ts], ~T]; actual 0, expected at least 1
+dict[int, list[str, bytes]]
+TypeError Too many arguments for list[~T]; actual 2, expected 1
+list[int]
+True
+False
+True
+True
+False
+TypeError isinstance() argument 2 cannot be a parameterized generic
+list[~T]
+(~T,)
+False
+None
+(<class 'int'>, <class 'str'>)
+(<class 'int'>, Ellipsis)
+AttributeError type object 'tuple' has no attribute '__typing_is_unpacked_typevartuple__'
+AttributeError 'types.GenericAlias' object has no attribute '__copy__'
+AttributeError 'types.GenericAlias' object has no attribute '__deepcopy__'
+(<class 'types.GenericAlias'>, (<class 'list'>, (<class 'int'>,)))
+<slot wrapper '__eq__' of 'list' objects>
+list[1]
+list[ForwardRef('int')]
+dict[int, NoneType]
+list[NoneType] | None
+list[int] | dict[int, str]
+(~P,)
+dict[int, (<class 'str'>,)]
+dict[int, ~Q]
+(Var,)
+list[('substituted', <class 'int'>)]
+list[__main__.Box[int]]
+list[Pair[str, int]]
+Pair[*tuple[int, str]]
+list[__main__.Many[int, str]]
+(<class 'int'>, <class 'str'>)
+*tuple[int, str] True <class 'tuple'> (<class 'int'>, <class 'str'>) () False
+True True *list[~T]
+*list[int] True next

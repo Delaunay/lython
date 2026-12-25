@@ -463,12 +463,9 @@ Register VM (src/rvm)
 * [ ] Type parameters: sema binds them as plain types (not TypeVars: no generic arrow types);
       a parameter annotation naming a class variable is an unknown type for sema (its types are
       expressions looked up again where they are used)
-* [ ] Generic aliases (types.GenericAlias): the substitution (`dict[T, U][int, str]`) does
-      not call the `__typing_subst__` of the type parameters (`list[T][None]` is `list[None]`,
-      python: `list[NoneType]`), treats TypeVarTuple and ParamSpec as plain type parameters,
-      there is no unpacking (`*tuple[int]`, `__unpacked__`); `list[int].__getitem__` (and the
-      other dunders the alias defines) is the alias' method (python forwards it to the origin:
-      list's)
+* [ ] Builtin classes: `list.__getattribute__`, `list.__sizeof__`, ... are object's (python:
+      each builtin type has its own slot wrappers), `list.__or__` does not find type.__or__ (the
+      metaclass), the builtin classes and functions have no docstring (`list.__doc__` is None)
 * [ ] Imports: the submodules of a package are searched in every directory of the import path
       (python only searches the package's `__path__`, extending it has no effect here)
 * [ ] `C.__dict__`: the namespace lacks `__dict__`, `__weakref__` (python:

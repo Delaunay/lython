@@ -8083,9 +8083,19 @@ static TValue typing_call(VM& vm, const char* name, std::vector<TValue> const& a
     return typing_call(vm, name, call);
 }
 
-// the type parameters of the args in order of appearance, list[T], dict[K, list[V]]: the type
-// parameters themselves, the __parameters__ of the rest (but the classes), within the tuples
-// and lists (Callable[[T], int])
+// arg.__typing_subst__ exists: a type parameter (or an object substituting itself like one)
+static bool has_typing_subst(VM& vm, TValue arg) {
+    if (is_type_param(vm, arg)) {
+        return true;
+    }
+    TValue ignored;
+    return arg.is<Instance>() && !is_generic_alias(vm, arg) && !is_a(arg, vm.b.uniontype) &&
+           optional_attr(vm, arg, "__typing_subst__", ignored);
+}
+
+// the type parameters of the args in order of appearance (python's _Py_make_parameters): the
+// args substituting themselves (TypeVar, ParamSpec, TypeVarTuple), the __parameters__ of the
+// others but the classes: list[T], dict[K, list[V]], tuple[T, *Ts] (typing.Unpack[Ts])
 static void add_parameters(VM& vm, TValue arg, std::vector<TValue>& params) {
     auto add = [&](TValue p) {
         for (TValue const& q: params) {
@@ -8095,24 +8105,17 @@ static void add_parameters(VM& vm, TValue arg, std::vector<TValue>& params) {
         }
         params.push_back(p);
     };
-    if (arg.is<Class>() || arg.is_none() || arg.is<String>() || !arg.is_obj()) {
+    if (arg.is<Class>() || !arg.is<Instance>()) {
         return;
     }
-    if (is_type_param(vm, arg)) {
+    if (has_typing_subst(vm, arg)) {
         add(arg);
-        return;
-    }
-    if (arg.is<Tuple>() || arg.is<List>()) {
-        std::vector<TValue> const& items = arg.is<Tuple>() ? arg.as<Tuple>()->items : arg.as<List>()->items;
-        for (std::size_t i = 0; i < items.size(); i++) {
-            add_parameters(vm, items[i], params);
-        }
         return;
     }
     TValue sub;
     if (is_generic_alias(vm, arg) || is_a(arg, vm.b.uniontype)) {
         sub = own_attr(vm, arg, "__parameters__");
-    } else if (!arg.is<Instance>() || !optional_attr(vm, arg, "__parameters__", sub)) {
+    } else if (!optional_attr(vm, arg, "__parameters__", sub)) {
         return;
     }
     if (sub.is<Tuple>()) {
@@ -8130,7 +8133,7 @@ static TValue collect_parameters(VM& vm, std::vector<TValue> const& args) {
     return obj(vm.new_tuple(std::move(params)));
 }
 
-TValue VM::new_generic_alias(TValue origin, TValue args) {
+TValue VM::new_generic_alias(TValue origin, TValue args, bool starred) {
     std::vector<TValue> items = args.is<Tuple>() ? args.as<Tuple>()->items : std::vector<TValue>{args};
     Instance* alias = alloc<Instance>();
     alias->cls      = b.genericalias;
@@ -8139,9 +8142,16 @@ TValue VM::new_generic_alias(TValue origin, TValue args) {
     HashTable& attrs = alias->attrs();
     attrs.set(str("__origin__"), origin);
     attrs.set(str("__args__"), args.is<Tuple>() ? args : obj(new_tuple(items)));
+    // *tuple[int]: an unpacked alias (PEP 646)
+    attrs.set(str("__unpacked__"), TValue::boolean(starred));
     TValue params = collect_parameters(*this, items);
     alias->attrs().set(str("__parameters__"), params);
     return result;
+}
+
+static bool is_starred(VM& vm, TValue alias) {
+    TValue flag = own_attr(vm, alias, "__unpacked__");
+    return flag.is_bool() && flag.b;
 }
 
 // an arg in the repr of a generic alias or a union: the classes and functions by their
@@ -8252,12 +8262,14 @@ static TValue alias_getter(VM& vm, TValue bound, CallArgs const& args, Class* cl
 ALIAS_GETTER(genericalias_origin, genericalias, "__origin__")
 ALIAS_GETTER(genericalias_args, genericalias, "__args__")
 ALIAS_GETTER(genericalias_parameters, genericalias, "__parameters__")
+ALIAS_GETTER(genericalias_unpacked, genericalias, "__unpacked__")
 ALIAS_GETTER(uniontype_args, uniontype, "__args__")
 ALIAS_GETTER(uniontype_parameters, uniontype, "__parameters__")
 #undef ALIAS_GETTER
 
 static std::string genericalias_text(VM& vm, TValue alias) {
-    std::string                out  = alias_repr_item(vm, own_attr(vm, alias, "__origin__"), false) + "[";
+    std::string out = is_starred(vm, alias) ? "*" : "";
+    out += alias_repr_item(vm, own_attr(vm, alias, "__origin__"), false) + "[";
     std::vector<TValue> const& args = own_items(vm, alias, "__args__");
     if (args.empty()) {
         out += "()";
@@ -8294,7 +8306,8 @@ static TValue genericalias_eq(VM& vm, TValue bound, CallArgs const& args) {
     if (!is_generic_alias(vm, p[0])) {
         return vm.not_implemented;
     }
-    return TValue::boolean(vm.equal(own_attr(vm, p.self, "__origin__"), own_attr(vm, p[0], "__origin__")) &&
+    return TValue::boolean(is_starred(vm, p.self) == is_starred(vm, p[0]) &&
+                           vm.equal(own_attr(vm, p.self, "__origin__"), own_attr(vm, p[0], "__origin__")) &&
                            vm.equal(own_attr(vm, p.self, "__args__"), own_attr(vm, p[0], "__args__")));
 }
 
@@ -8371,51 +8384,146 @@ static TValue genericalias_mro_entries(VM& vm, TValue bound, CallArgs const& arg
     return obj(vm.new_tuple({own_attr(vm, p.self, "__origin__")}));
 }
 
-// the type parameters of `alias` replaced by the values of `key`: list[T][int] is list[int],
-// the other args with type parameters are subscripted (list[dict[K, V]][int, str])
+// the args of an unpacked tuple (*tuple[int, str]: (int, str)), false when `arg` is not one
+// (python's _unpacked_tuple_args)
+static bool unpacked_tuple_args(VM& vm, TValue arg, TValue& out) {
+    if (is_generic_alias(vm, arg)) {
+        if (!is_starred(vm, arg) || !own_attr(vm, arg, "__origin__").same(obj(vm.b.tuple))) {
+            return false;
+        }
+        out = own_attr(vm, arg, "__args__");
+        return true;
+    }
+    if (!arg.is<Instance>() || !optional_attr(vm, arg, "__typing_unpacked_tuple_args__", out)) {
+        return false;
+    }
+    return !out.is_none();
+}
+
+// *Ts (typing.Unpack[Ts]): it substitutes a tuple of args
+static bool is_unpacked_typevartuple(VM& vm, TValue arg) {
+    TValue flag;
+    return arg.is<Instance>() && !is_generic_alias(vm, arg) &&
+           optional_attr(vm, arg, "__typing_is_unpacked_typevartuple__", flag) && vm.truthy(flag);
+}
+
+static int param_index(std::vector<TValue> const& params, TValue arg) {
+    for (std::size_t i = 0; i < params.size(); i++) {
+        if (params[i].same(arg)) {
+            return int(i);
+        }
+    }
+    return -1;
+}
+
+// obj[the args of its parameters] (python's subs_tvars): list[dict[K, V]][int, str] makes
+// dict[int, str]; the args of a TypeVarTuple (a tuple) are spread
+static TValue subs_tvars(VM& vm, TValue arg, std::vector<TValue> const& params, std::vector<TValue> const& items) {
+    TValue sub;
+    if (is_generic_alias(vm, arg) || is_a(arg, vm.b.uniontype)) {
+        sub = own_attr(vm, arg, "__parameters__");
+    } else if (arg.is<Class>() || !arg.is_obj() || !optional_attr(vm, arg, "__parameters__", sub)) {
+        return arg;
+    }
+    if (!sub.is<Tuple>() || sub.as<Tuple>()->items.empty()) {
+        return arg;
+    }
+    Pin                 pin(vm, {sub});
+    std::vector<TValue> subargs;
+    PinVector           pins(vm, subargs);
+    for (TValue const& p: sub.as<Tuple>()->items) {
+        int i = param_index(params, p);
+        if (i >= 0) {
+            TValue value = items[std::size_t(i)];
+            if (is_a(params[std::size_t(i)], vm.b.typevartuple) && value.is<Tuple>()) {
+                for (TValue const& v: value.as<Tuple>()->items) {
+                    subargs.push_back(v);
+                }
+                continue;
+            }
+            subargs.push_back(value);
+            continue;
+        }
+        subargs.push_back(p);
+    }
+    TValue key = obj(vm.new_tuple(subargs));
+    pin.add(key);
+    return vm.getitem(arg, key);
+}
+
+// the args of `alias` once its type parameters are replaced by the values of `key` (python's
+// _Py_subs_parameters): list[T][int] is list[int], list[T][None] is list[NoneType]
+// (T.__typing_subst__), tuple[T, *Ts][int, str, bytes] is tuple[int, str, bytes]
+// (Ts.__typing_prepare_subst__ groups the args of Ts in a tuple), the unpacked tuples in the
+// key are spread (list[T][*tuple[int]] is list[int])
 static std::vector<TValue> substitute(VM& vm, TValue alias, TValue key) {
     std::vector<TValue> const& params = own_items(vm, alias, "__parameters__");
     if (params.empty()) {
         vm.raise(vm.b.TypeError, vm.repr(alias) + " is not a generic class");
     }
-    std::vector<TValue> items = key.is<Tuple>() ? key.as<Tuple>()->items : std::vector<TValue>{key};
+    // the key: the unpacked tuples are spread (but tuple[int, ...])
+    std::vector<TValue> items;
+    PinVector           pins(vm, items);
+    std::vector<TValue> keys = key.is<Tuple>() ? key.as<Tuple>()->items : std::vector<TValue>{key};
+    PinVector           key_pins(vm, keys);
+    for (TValue const& item: keys) {
+        TValue sub;
+        if (!item.is<Class>() && unpacked_tuple_args(vm, item, sub) && sub.is<Tuple>()) {
+            std::vector<TValue> const& subitems = sub.as<Tuple>()->items;
+            if (subitems.empty() || !subitems.back().is<Ellipsis>()) {
+                items.insert(items.end(), subitems.begin(), subitems.end());
+                continue;
+            }
+        }
+        items.push_back(item);
+    }
+    Pin pin(vm, {obj(vm.new_tuple(items))});
+    for (TValue const& param: params) {
+        TValue prepare;
+        if (!param.is<Instance>() || !optional_attr(vm, param, "__typing_prepare_subst__", prepare) ||
+            prepare.is_none()) {
+            continue;
+        }
+        pin.add(prepare);
+        pin[0] = vm.call(prepare, {alias, pin[0]});
+        if (!pin[0].is<Tuple>()) {
+            vm.raise(vm.b.TypeError, "__typing_prepare_subst__ must return a tuple");
+        }
+    }
+    items = pin[0].as<Tuple>()->items;
     if (items.size() != params.size()) {
         vm.raise(vm.b.TypeError, std::string(items.size() > params.size() ? "Too many" : "Too few") +
                                      " arguments for " + vm.repr(alias) + "; actual " + std::to_string(items.size()) +
                                      ", expected " + std::to_string(params.size()));
     }
-    std::vector<TValue>           kept;
-    PinVector                     pins(vm, kept);
-    std::function<TValue(TValue)> subst = [&](TValue arg) -> TValue {
-        if (is_type_param(vm, arg)) {
-            for (std::size_t i = 0; i < params.size(); i++) {
-                if (params[i].same(arg)) {
-                    return items[i];
-                }
-            }
-            return arg;
-        }
-        if (arg.is<Class>() || !arg.is<Instance>()) {
-            return arg;
-        }
-        std::vector<TValue> sub;
-        add_parameters(vm, arg, sub);
-        if (sub.empty()) {
-            return arg;
-        }
-        std::vector<TValue> inner;
-        for (TValue const& p: sub) {
-            inner.push_back(subst(p));
-        }
-        TValue key = obj(vm.new_tuple(std::move(inner)));
-        Pin    pin(vm, {key});
-        TValue result = vm.getitem(arg, key);
-        kept.push_back(result);
-        return result;
-    };
     std::vector<TValue> out;
+    PinVector           out_pins(vm, out);
     for (TValue const& arg: own_items(vm, alias, "__args__")) {
-        out.push_back(subst(arg));
+        if (arg.is<Class>()) {
+            out.push_back(arg);
+            continue;
+        }
+        bool   unpack = is_unpacked_typevartuple(vm, arg);
+        TValue value;
+        TValue subst;
+        if (is_type_param(vm, arg) || (arg.is<Instance>() && has_typing_subst(vm, arg))) {
+            int i = param_index(params, arg);
+            if (i < 0 || !optional_attr(vm, arg, "__typing_subst__", subst)) {
+                out.push_back(arg);
+                continue;
+            }
+            Pin sp(vm, {subst});
+            value = vm.call(subst, {items[std::size_t(i)]});
+        } else {
+            value = subs_tvars(vm, arg, params, items);
+        }
+        if (unpack && value.is<Tuple>()) {
+            for (TValue const& v: value.as<Tuple>()->items) {
+                out.push_back(v);
+            }
+            continue;
+        }
+        out.push_back(value);
     }
     return out;
 }
@@ -8428,7 +8536,49 @@ static TValue genericalias_getitem(VM& vm, TValue bound, CallArgs const& args) {
     PinVector           pins(vm, out);
     TValue              key = obj(vm.new_tuple(out));
     Pin                 pin(vm, {key});
-    return vm.new_generic_alias(own_attr(vm, p.self, "__origin__"), key);
+    return vm.new_generic_alias(own_attr(vm, p.self, "__origin__"), key, is_starred(vm, p.self));
+}
+
+// *tuple[int]: iter(tuple[int]) gives its unpacked copy
+static TValue genericalias_iter(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__iter__");
+    alias_self(p, vm.b.genericalias, "__iter__");
+    TValue starred = vm.new_generic_alias(own_attr(vm, p.self, "__origin__"), own_attr(vm, p.self, "__args__"), true);
+    Pin    pin(vm, {starred});
+    TValue items = obj(vm.new_tuple({starred}));
+    pin.add(items);
+    return vm.iter(items);
+}
+
+// the args of *tuple[...], None for the other aliases
+static TValue genericalias_unpacked_tuple_args(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__typing_unpacked_tuple_args__");
+    alias_self(p, vm.b.genericalias, "__typing_unpacked_tuple_args__");
+    if (is_starred(vm, p.self) && own_attr(vm, p.self, "__origin__").same(obj(vm.b.tuple))) {
+        return own_attr(vm, p.self, "__args__");
+    }
+    return TValue::none();
+}
+
+// pickle: GenericAlias(origin, args), next(iter(GenericAlias(origin, args))) when unpacked
+static TValue genericalias_reduce(VM& vm, TValue bound, CallArgs const& args) {
+    Params p(vm, bound, args, "__reduce__");
+    alias_self(p, vm.b.genericalias, "__reduce__");
+    TValue origin = own_attr(vm, p.self, "__origin__");
+    TValue items  = own_attr(vm, p.self, "__args__");
+    TValue state  = obj(vm.new_tuple({origin, items}));
+    Pin    pin(vm, {state});
+    if (!is_starred(vm, p.self)) {
+        return obj(vm.new_tuple({obj(vm.b.genericalias), state}));
+    }
+    TValue plain = vm.new_generic_alias(origin, items);
+    pin.add(plain);
+    TValue it = vm.iter(plain);
+    pin.add(it);
+    TValue next = *vm.builtins->table.find_str(vm.intern("next"));
+    TValue call = obj(vm.new_tuple({it}));
+    pin.add(call);
+    return obj(vm.new_tuple({next, call}));
 }
 
 // (list[T] | int)[str] is list[str] | int
@@ -9732,6 +9882,10 @@ void VM::init_builtins() {
     def(b.genericalias, "__call__", genericalias_call, "*");
     def(b.genericalias, "__getitem__", genericalias_getitem);
     def(b.genericalias, "__mro_entries__", genericalias_mro_entries);
+    def(b.genericalias, "__iter__", genericalias_iter);
+    def(b.genericalias, "__reduce__", genericalias_reduce);
+    def_alias_attr(b.genericalias, "__unpacked__", genericalias_unpacked);
+    def_alias_attr(b.genericalias, "__typing_unpacked_tuple_args__", genericalias_unpacked_tuple_args);
     def_alias_attr(b.uniontype, "__args__", uniontype_args);
     def_alias_attr(b.uniontype, "__parameters__", uniontype_parameters);
     def(b.uniontype, "__repr__", union_repr);

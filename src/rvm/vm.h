@@ -512,7 +512,8 @@ struct VM {
 
     // Generic aliases and unions (builtins.cpp)
     // list[int]: a types.GenericAlias of origin and args (a tuple or a single value)
-    TValue new_generic_alias(TValue origin, TValue args);
+    // starred: *tuple[int] (an unpacked alias, __unpacked__)
+    TValue new_generic_alias(TValue origin, TValue args, bool starred = false);
     // a | b of types: a types.UnionType (or the single type when a and b are the same),
     // undef when a or b can not be part of a union
     TValue type_or(TValue a, TValue b);
