@@ -1651,7 +1651,10 @@ void Parser::parse_withitem(Node* parent, Array<WithItem>& out, int depth) {
 
         if (token().type() == tok_as) {
             next_token();
-            var = parse_expression_primary(parent, depth + 1);
+            // any expression: sema reports the invalid targets (`as f()`: cannot assign to
+            // function call)
+            var = parse_expression(parent, depth + 1);
+            set_context(var, ExprContext::Store);
         }
 
         out.push_back(WithItem{expr, var});
@@ -2027,6 +2030,172 @@ StmtNode* Parser::parse_global(Node* parent, int depth) {
 }
 
 // type_params: '[' ','.type_param+ [','] ']'
+// The value of a type alias and the bound of a type parameter are evaluated by a function of
+// their own (see the lowering): like python, they cannot contain a yield, an await or a := (the
+// lambdas are functions of their own, the comprehensions are scopes of their own except for
+// their first iterable). Returns the message of the first one found, empty if none
+static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode* comp = nullptr) {
+    if (expr == nullptr) {
+        return String();
+    }
+    auto all = [&](Array<ExprNode*> const& exprs, ExprNode* c) -> String {
+        for (ExprNode* e: exprs) {
+            String err = annotation_scope_error(e, where, c);
+            if (!err.empty()) {
+                return err;
+            }
+        }
+        return String();
+    };
+    auto opt = [&](Optional<ExprNode*> const& e) -> String {
+        return e.has_value() ? annotation_scope_error(e.value(), where, comp) : String();
+    };
+    // the generators of a comprehension: the first iterable is evaluated by the enclosing scope
+    auto generators = [&](ExprNode* self, Array<Comprehension> const& gens) -> String {
+        for (int i = 0; i < int(gens.size()); i++) {
+            if (gens[i].is_async && self->kind != NodeKind::GeneratorExp) {
+                return "asynchronous comprehension outside of an asynchronous function";
+            }
+            String err = annotation_scope_error(gens[i].iter, where, i == 0 ? comp : self);
+            if (err.empty()) {
+                err = annotation_scope_error(gens[i].target, where, self);
+            }
+            if (err.empty()) {
+                err = all(gens[i].ifs, self);
+            }
+            if (!err.empty()) {
+                return err;
+            }
+        }
+        return String();
+    };
+    auto forbidden = [&](char const* what) -> String {
+        if (comp == nullptr) {
+            return String(what) + " cannot be used within a " + where;
+        }
+        return String();
+    };
+    auto inside_comp = [&]() -> String {
+        switch (comp->kind) {
+        case NodeKind::SetComp: return "'yield' inside set comprehension";
+        case NodeKind::DictComp: return "'yield' inside dict comprehension";
+        case NodeKind::GeneratorExp: return "'yield' inside generator expression";
+        default: return "'yield' inside list comprehension";
+        }
+    };
+
+    switch (expr->kind) {
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom: return comp != nullptr ? inside_comp() : forbidden("yield expression");
+    case NodeKind::Await:
+        if (comp != nullptr) {
+            if (comp->kind == NodeKind::GeneratorExp) {
+                return annotation_scope_error(cast<Await>(expr)->value, where, comp);
+            }
+            return "asynchronous comprehension outside of an asynchronous function";
+        }
+        return forbidden("await expression");
+    case NodeKind::NamedExpr:
+        if (comp != nullptr) {
+            return String("assignment expression within a comprehension cannot be used in a ") + where;
+        }
+        return forbidden("named expression");
+    case NodeKind::Lambda: {
+        // the defaults are evaluated by the enclosing scope, the body is a function
+        Lambda* n = cast<Lambda>(expr);
+        String  err = all(n->args.defaults, comp);
+        return err.empty() ? all(n->args.kw_defaults, comp) : err;
+    }
+    case NodeKind::ListComp: {
+        ListComp* n   = cast<ListComp>(expr);
+        String    err = generators(n, n->generators);
+        return err.empty() ? annotation_scope_error(n->elt, where, n) : err;
+    }
+    case NodeKind::SetComp: {
+        SetComp* n   = cast<SetComp>(expr);
+        String   err = generators(n, n->generators);
+        return err.empty() ? annotation_scope_error(n->elt, where, n) : err;
+    }
+    case NodeKind::GeneratorExp: {
+        GeneratorExp* n   = cast<GeneratorExp>(expr);
+        String        err = generators(n, n->generators);
+        return err.empty() ? annotation_scope_error(n->elt, where, n) : err;
+    }
+    case NodeKind::DictComp: {
+        DictComp* n   = cast<DictComp>(expr);
+        String    err = generators(n, n->generators);
+        if (err.empty()) {
+            err = annotation_scope_error(n->key, where, n);
+        }
+        return err.empty() ? annotation_scope_error(n->value, where, n) : err;
+    }
+    case NodeKind::BoolOp: return all(cast<BoolOp>(expr)->values, comp);
+    case NodeKind::BinOp: {
+        BinOp* n   = cast<BinOp>(expr);
+        String err = annotation_scope_error(n->left, where, comp);
+        return err.empty() ? annotation_scope_error(n->right, where, comp) : err;
+    }
+    case NodeKind::UnaryOp: return annotation_scope_error(cast<UnaryOp>(expr)->operand, where, comp);
+    case NodeKind::IfExp: {
+        IfExp* n   = cast<IfExp>(expr);
+        String err = annotation_scope_error(n->test, where, comp);
+        if (err.empty()) {
+            err = annotation_scope_error(n->body, where, comp);
+        }
+        return err.empty() ? annotation_scope_error(n->orelse, where, comp) : err;
+    }
+    case NodeKind::DictExpr: {
+        DictExpr* n   = cast<DictExpr>(expr);
+        String    err = all(n->keys, comp);
+        return err.empty() ? all(n->values, comp) : err;
+    }
+    case NodeKind::SetExpr: return all(cast<SetExpr>(expr)->elts, comp);
+    case NodeKind::ListExpr: return all(cast<ListExpr>(expr)->elts, comp);
+    case NodeKind::TupleExpr: return all(cast<TupleExpr>(expr)->elts, comp);
+    case NodeKind::Compare: {
+        Compare* n   = cast<Compare>(expr);
+        String   err = annotation_scope_error(n->left, where, comp);
+        return err.empty() ? all(n->comparators, comp) : err;
+    }
+    case NodeKind::Call: {
+        Call*  n   = cast<Call>(expr);
+        String err = annotation_scope_error(n->func, where, comp);
+        if (err.empty()) {
+            err = all(n->args, comp);
+        }
+        if (err.empty()) {
+            err = all(n->varargs, comp);
+        }
+        for (int i = 0; err.empty() && i < int(n->keywords.size()); i++) {
+            err = annotation_scope_error(n->keywords[i].value, where, comp);
+        }
+        return err;
+    }
+    case NodeKind::JoinedStr: return all(cast<JoinedStr>(expr)->values, comp);
+    case NodeKind::FormattedValue: {
+        FormattedValue* n   = cast<FormattedValue>(expr);
+        String          err = annotation_scope_error(n->value, where, comp);
+        return err.empty() ? annotation_scope_error(n->format_spec, where, comp) : err;
+    }
+    case NodeKind::Attribute: return annotation_scope_error(cast<Attribute>(expr)->value, where, comp);
+    case NodeKind::Subscript: {
+        Subscript* n   = cast<Subscript>(expr);
+        String     err = annotation_scope_error(n->value, where, comp);
+        return err.empty() ? annotation_scope_error(n->slice, where, comp) : err;
+    }
+    case NodeKind::Starred: return annotation_scope_error(cast<Starred>(expr)->value, where, comp);
+    case NodeKind::Slice: {
+        Slice* n   = cast<Slice>(expr);
+        String err = opt(n->lower);
+        if (err.empty()) {
+            err = opt(n->upper);
+        }
+        return err.empty() ? opt(n->step) : err;
+    }
+    default: return String();
+    }
+}
+
 // type_param: NAME [':' expression] | '*' NAME | '**' NAME
 // (type X[T] = ..., def f[T](), class C[T])
 void Parser::parse_type_params(Node* stmt, Array<TypeParam>& type_params, int depth) {
@@ -2048,17 +2217,9 @@ void Parser::parse_type_params(Node* stmt, Array<TypeParam>& type_params, int de
             param.bound = parse_expression(stmt, depth + 1);
 
             // the bound is evaluated by a function of its own (see the lowering)
-            char const* forbidden = nullptr;
-            switch (param.bound->kind) {
-            case NodeKind::Yield:
-            case NodeKind::YieldFrom: forbidden = "yield expression"; break;
-            case NodeKind::Await: forbidden = "await expression"; break;
-            case NodeKind::NamedExpr: forbidden = "named expression"; break;
-            default: break;
-            }
-            if (forbidden != nullptr) {
-                ParsingError& error = parser_kwerror(
-                    LOC, "SyntaxError", String(forbidden) + " cannot be used within a TypeVar bound");
+            String forbidden = annotation_scope_error(param.bound, "TypeVar bound");
+            if (!forbidden.empty()) {
+                ParsingError& error = parser_kwerror(LOC, "SyntaxError", forbidden);
                 add_wip_expr(error, stmt);
                 PARSER_THROW(SyntaxError, error);
             }
@@ -2100,18 +2261,9 @@ StmtNode* Parser::parse_typealias(Node* parent, int depth) {
     stmt->value = parse_expression(stmt, depth + 1);
 
     // the value is evaluated by a function of its own (see the lowering)
-    // TODO: these expressions nested in the value are not rejected
-    char const* forbidden = nullptr;
-    switch (stmt->value->kind) {
-    case NodeKind::Yield:
-    case NodeKind::YieldFrom: forbidden = "yield expression"; break;
-    case NodeKind::Await: forbidden = "await expression"; break;
-    case NodeKind::NamedExpr: forbidden = "named expression"; break;
-    default: break;
-    }
-    if (forbidden != nullptr) {
-        ParsingError& error = parser_kwerror(
-            LOC, "SyntaxError", String(forbidden) + " cannot be used within a type alias");
+    String forbidden = annotation_scope_error(stmt->value, "type alias");
+    if (!forbidden.empty()) {
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", forbidden);
         add_wip_expr(error, stmt);
         PARSER_THROW(SyntaxError, error);
     }
@@ -2443,7 +2595,8 @@ ExprNode* Parser::parse_yield(Node* parent, int depth) {
     next_token();
 
     // a bare `yield` ends with its statement or its parentheses: `x = yield; f((yield))`
-    if (!is_tok_simple_statement_ender() && !in(token().type(), ')', ']', '}')) {
+    // `x = yield = 1` (an invalid target, reported by sema)
+    if (!is_tok_simple_statement_ender() && !in(token().type(), ')', ']', '}', tok_assign)) {
         expr->value = parse_expression(expr, depth + 1, true);
         end_code_loc(expr);
     } else {
@@ -2921,6 +3074,20 @@ ExprNode* Parser::parse_suffix_unary(Node* parent, ExprNode* primary, int depth)
     return not_implemented_expr(parent);
 }
 
+// python's grammar: the operand of an operator that binds tighter than `not` (a comparison,
+// an arithmetic operator, a unary - + ~) cannot be a `not` expression (`-not x`, `a == not b`)
+void Parser::reject_not_operand(Node* parent, int precedence) {
+    if (token().type() != tok_operator) {
+        return;
+    }
+    OpConfig const& conf = get_operator_config(token());
+    if (conf.unarykind == UnaryOperator::Not && precedence > conf.precedence) {
+        ParsingError& error = parser_kwerror(LOC, "SyntaxError", "invalid syntax");
+        add_wip_expr(error, parent);
+        PARSER_THROW(SyntaxError, error);
+    }
+}
+
 ExprNode* Parser::parse_prefix_unary(Node* parent, int depth) {
     TRACE_START();
     if (token().operator_name() == "*") {
@@ -2953,7 +3120,8 @@ ExprNode* Parser::parse_prefix_unary(Node* parent, int depth) {
     // unary + - ~ bind tighter (13), `not` is looser than comparisons (5)
     int unary_precedence = conf.unarykind == UnaryOperator::Not ? conf.precedence : 13;
 
-    expr->op      = conf.unarykind;
+    expr->op = conf.unarykind;
+    reject_not_operand(expr, unary_precedence);
     expr->operand = parse_operators(expr, parse_operand(expr, depth + 1), unary_precedence + 1, depth + 1);
 
     end_code_loc(expr);
@@ -3581,6 +3749,9 @@ ExprNode* Parser::parse_operators(Node* og_parent, ExprNode* lhs, int min_preced
 
         next_token();
         // in the case of 1 < 2 < 3
+
+        // `not x` binds looser than the comparisons: `1 is not not 2`, `a + not b` are invalid
+        reject_not_operand(parent, oppred);
 
         // Only parse the operand, the operators are handled by the precedence climbing
         auto* rhs = parse_operand(parent, depth);

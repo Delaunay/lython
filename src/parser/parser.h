@@ -231,6 +231,7 @@ class Parser {
 
     ExprNode* parse_operators(Node* parent, ExprNode* lhs, int min_precedence, int depth);
     ExprNode* parse_operand(Node* parent, int depth);  // primary + call/attribute/subscript
+    void      reject_not_operand(Node* parent, int precedence);
     ExprNode* parse_target(Node* parent, int depth);   // assignment / for target
 
     // Helpers

@@ -1715,6 +1715,82 @@ TEST_CASE("Parser_TypeAlias") {
     fails("type X[T] int\n");
 }
 
+// The syntax errors of the parser carry python's message (python 3.12)
+TEST_CASE("Parser_Python_Messages") {
+    auto message = [](String const& code) -> String {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        try {
+            parser.parse_to_module(&mod);
+        } catch (SyntaxError const&) {}
+        StringStream ss;
+        parser.show_diagnostics(ss);
+        String out   = ss.str();
+        auto   start = out.find("SyntaxError: ");
+        if (start == String::npos) {
+            return "<no error>";
+        }
+        auto end = out.find('\n', start);
+        return out.substr(start + 13, end == String::npos ? String::npos : end - start - 13);
+    };
+    auto same = [](String const& code) {
+        String printed;
+        INFO(code);
+        REQUIRE(reparse(code, printed));
+        CHECK(strip(printed) == strip(code));
+    };
+
+    // `not x` binds looser than the comparisons and the arithmetic operators
+    CHECK(message("1 is not not 2\n") == "invalid syntax");
+    CHECK(message("x = 1 + not 2\n") == "invalid syntax");
+    CHECK(message("x = -not 2\n") == "invalid syntax");
+    CHECK(message("x = a < not b\n") == "invalid syntax");
+    CHECK(message("x = a ** not b\n") == "invalid syntax");
+    same("x = a and not b\n");
+    same("x = not not a\n");
+    same("x = not a == b\n");
+    same("x = a is not b\n");
+    same("x = a not in b\n");
+
+    // the invalid targets are reported by sema (cannot assign to function call, assignment to
+    // yield expression not possible), the parser accepts any expression
+    same("with a as f():\n    pass\n");
+    same("with a as b.c, d as e[0]:\n    pass\n");
+    same("with a as [b, *c]:\n    pass\n");
+    String printed;
+    REQUIRE(reparse("def f():\n    x = yield = 1\n", printed));
+    CHECK(strip(printed) == "def f():\n    x = (yield) = 1");
+
+    // the value of a type alias, the bound of a type parameter: at any depth
+    CHECK(message("type X = await y\n") == "await expression cannot be used within a type alias");
+    CHECK(message("type X = [(yield)]\n") == "yield expression cannot be used within a type alias");
+    CHECK(message("type X = [await y]\n") == "await expression cannot be used within a type alias");
+    CHECK(message("type X = f(a := 1)\n") == "named expression cannot be used within a type alias");
+    CHECK(message("type X = (x for x in (yield))\n") == "yield expression cannot be used within a type alias");
+    CHECK(message("type X = lambda a=(yield): 1\n") == "yield expression cannot be used within a type alias");
+    CHECK(message("type X = [(yield) for x in y]\n") == "'yield' inside list comprehension");
+    CHECK(message("type X = {k: (yield) for k in y}\n") == "'yield' inside dict comprehension");
+    CHECK(message("type X = [x for x in y if (yield)]\n") == "'yield' inside list comprehension");
+    CHECK(message("type X = [(a := 1) for x in y]\n") ==
+          "assignment expression within a comprehension cannot be used in a type alias");
+    CHECK(message("type X = [await x for x in y]\n") ==
+          "asynchronous comprehension outside of an asynchronous function");
+    CHECK(message("type X = [x async for x in y]\n") ==
+          "asynchronous comprehension outside of an asynchronous function");
+    CHECK(message("type X[T: [(yield)]] = int\n") == "yield expression cannot be used within a TypeVar bound");
+    CHECK(message("type X[T: [await x]] = int\n") == "await expression cannot be used within a TypeVar bound");
+    CHECK(message("def f[T: [(a := 1)]](): pass\n") == "named expression cannot be used within a TypeVar bound");
+    CHECK(message("class C[T: [(a := 1) for x in y]]: pass\n") ==
+          "assignment expression within a comprehension cannot be used in a TypeVar bound");
+    // a lambda is a function of its own
+    same("type X = lambda: (yield)\n");
+    same("type X[T: lambda: (yield)] = int\n");
+    // PEP 695 defaults are python 3.13 (3.12: invalid syntax)
+    CHECK(message("type X[T = int] = int\n") != "<no error>");
+}
+
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
 
 // The parser does not keep blank lines, the printer decides where to put them

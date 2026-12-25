@@ -275,6 +275,13 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(error("print(1)\nf() = 1\n") ==
             "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 2)\n");
     REQUIRE(error("del f()\n") == "SyntaxError: cannot delete function call (line 1)\n");
+    REQUIRE(error("with a as f():\n    pass\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("with a as b + 1:\n    pass\n") == "SyntaxError: cannot assign to expression (line 1)\n");
+    REQUIRE(error("def f():\n    x = yield = 1\n") ==
+            "SyntaxError: assignment to yield expression not possible (line 2)\n");
+    REQUIRE(error("1 is not not 2\n").find("SyntaxError: invalid syntax") != std::string::npos);
+    REQUIRE(error("type X = [await y]\n").find("SyntaxError: await expression cannot be used within a type alias") !=
+            std::string::npos);
     REQUIRE(error("f() += 1\n") == "SyntaxError: 'function call' is an illegal expression for augmented assignment (line 1)\n");
     REQUIRE(error("(a.b := 1)\n") == "SyntaxError: cannot use assignment expressions with attribute (line 1)\n");
     REQUIRE(error("*a = 1\n") == "SyntaxError: starred assignment target must be in a list or tuple (line 1)\n");

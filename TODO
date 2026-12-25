@@ -5,11 +5,6 @@ Lexer / Parser
       expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
       except handlers and match cases are not; an `elif` has no If node of its own (it is a test
       of its If), the name of a type alias is not a Name
-* [ ] `1 is not not 2` is accepted (python: invalid syntax)
-* [ ] `with a as f(): pass`, `x = yield = 1` and an await / yield in a type alias are rejected
-      with "SyntaxError: Parsing error messages (1)" instead of python's message (cannot assign
-      to function call, assignment to yield expression not possible, await expression cannot be
-      used within a type alias)
 * [ ] Deep nesting: the limit of the AST passes is the C stack (utilities/recursion.h), a debug
       build compiles a sum of ~5000 terms (python ~10000); left-associative chains still
       recurse in every pass (no iterative handling)
@@ -28,8 +23,11 @@ Lexer / Parser
       every identifier up in two String keyed tables (default_precedence, keywords), every
       allocation updates the statistics of its type (utilities/allocator.h)
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
-      errors; a yield / await / := nested in the value of a type alias or in a bound is not
-      rejected (only at its top)
+      errors (like python 3.12). The yield / await / := of a type alias value or a bound are
+      rejected by the parser (annotation_scope_error), not by sema (it does not analyse the
+      value): its error points at the end of the statement, not at the expression
+* [ ] `x = (yield) = 1`: python says "cannot assign to yield expression" (parenthesized), sema
+      says "assignment to yield expression not possible" (the AST does not keep parentheses)
 
 
 Sema
