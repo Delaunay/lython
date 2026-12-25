@@ -24,10 +24,16 @@ argparse::ArgumentParser* FormatCmd::parser() {
         .implicit_value(true)
         .help("Reformat files inplace");
 
+    // the AST reformat is the default, --tokens selects the token based one
     p->add_argument("--ast")   //
-        .default_value(true)   //
+        .default_value(false)  //
         .implicit_value(true)  //
-        .help("Use the AST to reformat the code");
+        .help("Use the AST to reformat the code (the default)");
+
+    p->add_argument("--tokens")  //
+        .default_value(false)    //
+        .implicit_value(true)    //
+        .help("Use the tokens to reformat the code (no parsing)");
 
     p->add_argument("--fuzz")  //
         .default_value(false)  //
@@ -40,11 +46,16 @@ argparse::ArgumentParser* FormatCmd::parser() {
         .help("File extensions require, this is to prevent trying to reformat files that are not "
               "lython code");
 
+    // the AST is printed even with syntax errors unless --no-dump
     p->add_argument("--dump")  //
-        .default_value(true)   //
+        .default_value(false)  //
         .implicit_value(true)  //
-        .help(
-            "Allways dump parsed AST even if an error occured, (--inplace gets disabled on error)");
+        .help("Always print the parsed AST even if an error occurred (the default)");
+
+    p->add_argument("--no-dump")  //
+        .default_value(false)     //
+        .implicit_value(true)     //
+        .help("Do not print the parsed AST when an error occurred");
 
     return p;
 }
@@ -74,10 +85,19 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
 
     kwinfo(outlog(), "Found {} files", regular_files.size());
 
-    bool ast = args.get<bool>("--ast");
+    bool ast  = !args.get<bool>("--tokens");
+    bool dump = !args.get<bool>("--no-dump");
+    if (args.get<bool>("--tokens") && args.get<bool>("--ast")) {
+        std::cout << "--ast and --tokens cannot be used together" << std::endl;
+        return -1;
+    }
+    if (args.get<bool>("--no-dump") && args.get<bool>("--dump")) {
+        std::cout << "--dump and --no-dump cannot be used together" << std::endl;
+        return -1;
+    }
     if (args.get<bool>("--fuzz")) {
         if (ast) {
-            return ast_reformat_file("/dev/stdin", args.get<bool>("--dump"));
+            return ast_reformat_file("/dev/stdin", dump);
         } else {
             return tok_reformat_file("/dev/stdin");
         }
@@ -87,7 +107,7 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
 
     for (auto const& path: regular_files) {
         if (ast) {
-            result += ast_reformat_file(path, args.get<bool>("--dump"));
+            result += ast_reformat_file(path, dump);
         } else {
             result += tok_reformat_file(path);
         }

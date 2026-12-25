@@ -223,6 +223,32 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_fmt_fuzz PROPERTIES
   PASS_REGULAR_EXPRESSION "y = 2"
   FAIL_REGULAR_EXPRESSION "x = 1")
+# fmt --tokens: the token based reformat (no parsing, the syntax error is printed back)
+ADD_TEST(
+  NAME lython_fmt_tokens
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython fmt --tokens ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_tokens PROPERTIES
+  PASS_REGULAR_EXPRESSION "x = = 2"
+  FAIL_REGULAR_EXPRESSION "SyntaxError")
+# fmt prints the AST of a file with a syntax error (its invalid statements as written), not
+# with --no-dump
+ADD_TEST(
+  NAME lython_fmt_dump
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython fmt ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_dump PROPERTIES
+  PASS_REGULAR_EXPRESSION "SyntaxError.*# a syntax error, its message names this file\nx = = 2")
+ADD_TEST(
+  NAME lython_fmt_no_dump
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython fmt --no-dump ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_fmt_no_dump PROPERTIES
+  PASS_REGULAR_EXPRESSION "SyntaxError"
+  FAIL_REGULAR_EXPRESSION "# a syntax error")
 # repl with its input from a pipe: the statements are executed until the end of the input,
 # backslashes, open brackets and blocks continue on the next lines
 ADD_TEST(

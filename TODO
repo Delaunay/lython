@@ -19,8 +19,7 @@ Lexer / Parser
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] The `^` of an error is placed by counting characters: on a line indented with tabs it
       is not under the token (python expands the tabs or prints no `^`)
-* [ ] `lython fmt`: `--ast` and `--dump` default to true and have no way to be turned off,
-      the token based reformat (`tok_reformat_file`) is unreachable
+* [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)
 * [ ] The lisp printer (src/ast/ops/lisp.cpp) is not built: it is not in src/CMakeLists.txt, it is
       half-converted to Sexp return types (106 compile errors) and its `out` member is never
       initialised (it also prints a `class C(**kw)` keyword as `=kw`); fix, build and test it,
