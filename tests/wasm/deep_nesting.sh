@@ -40,7 +40,8 @@ check chain "RecursionError"
 awk 'BEGIN { print "a = [0]"; print "a[0] = a"; printf "x = a"; for (i = 0; i < 20000; i++) printf "[0]"; print ""; print "print(x)" }' > "$dir/subscripts.py"
 check subscripts "RecursionError"
 
-awk 'BEGIN { printf "x = 1"; for (i = 0; i < 20000; i++) printf " and 1"; print ""; print "print(x)" }' > "$dir/boolop.py"
+# (y is bound twice: the constant folding does not reduce the chain before the lowering)
+awk 'BEGIN { print "y = 1"; print "y = 1"; printf "x = y"; for (i = 0; i < 20000; i++) printf " and y"; print ""; print "print(x)" }' > "$dir/boolop.py"
 check boolop "RecursionError"
 
 awk 'BEGIN { printf "x = 1"; for (i = 0; i < 20000; i++) printf " ** 1"; print ""; print "print(x)" }' > "$dir/power.py"
