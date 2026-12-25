@@ -127,3 +127,37 @@ class Box[T]:
     def other[U](self, u: U) -> U:
         return u
 # <<
+
+
+# > 
+# >> code
+class Config:
+    """the class body runs top to bottom"""
+    base = 2
+    double = base * 2
+    names = [base, double]
+    for i in range(2):
+        pass
+
+    class Inner:
+        x: i32 = 1
+
+    def method(self) -> i32:
+        return __class__.base + self.Inner.x
+# <<
+
+
+# > 
+# >> code
+class Name(str):
+    pass
+
+class Meters(float):
+    pass
+
+def shout(n: Name) -> str:
+    return n.upper() + "!"
+
+def double(m: Meters) -> f64:
+    return m * 2
+# <<

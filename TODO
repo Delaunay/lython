@@ -41,6 +41,9 @@ reports errors for.
       could analyse the frozen modules (their python source is in the binary); relative imports
       and `from m import *` bind nothing sema can check
 * [ ] The type parameters of generic classes are erased (`Box[i32]` is `Box`)
+* [ ] Class bodies: only `name = value` / `name: T` and nested classes become class attributes,
+      the names bound by `for`, `with`, `a, b = ...` or imports in a class body are visible to
+      the body but are not attributes of the class
 * [ ] Calls of the functions of the program are checked without changing the AST, then
       reorder_arguments still rewrites the call (keywords to positional) for the tree evaluator
 * [ ] lython: a class with annotated fields and no `__init__` is built from its fields
@@ -58,21 +61,24 @@ reports errors for.
       where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`)
 * [ ] Decorated functions keep their own type (not the type the decorator returns);
       `Callable[..., R]` is not checked; keyword calls through a Callable are not checked
-* [ ] Returns of different types are an error for unannotated functions (no union types);
-      the termination analysis does not know NoReturn functions (sys.exit) or exhaustive matches
+* [ ] Unannotated functions whose returns disagree (`return 1` / `return None`) return an unknown
+      type, not a union: sema does not narrow (`if x is not None`), the members of an inferred
+      union would be reported at every use; the termination analysis does not know NoReturn
+      functions (sys.exit) or exhaustive matches
 * [ ] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
       call is `Iterator[T]` once the body of the generator was analysed, `T` before;
       GeneratorExp is typed as an Array
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Forward references: only the bodies of module level functions with a return annotation
-      are analysed at the end of the module; unannotated functions (their return type is
-      inferred from the body) and methods still cannot use a name defined after them
+      are analysed at the end of the module; in the other functions and the methods a module
+      name bound later (a class defined below) is unknown, not typed. A nested function using a
+      local of the enclosing function bound after it is still a NameError
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `in` / user comparisons can pass sema with no native_operator set: the tree evaluator
       gives up on them (`is` compares the values), the codegen does not handle them
-* [ ] `global x` for a module variable that does not exist yet binds it locally in sema
-      (the module level does not see it); `def f(x): global x` is not an error
+* [ ] `global x` for a module variable that does not exist yet binds it locally in sema: the
+      other functions see `x` with an unknown type
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
       the parser round trip tests reject), SEMA_Match_Details (empty), and the internal nodes
       (Exported, Placeholder, the *Type nodes, XML) that do not come from python source

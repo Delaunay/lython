@@ -63,3 +63,30 @@ def outer():
 # >> error:: SyntaxError: name 'x' is used prior to global declaration
 # >> error:: SyntaxError: name 'x' is assigned to before global declaration
 # >> error:: SyntaxError: name 'y' is used prior to nonlocal declaration
+
+
+# > 
+# >> code
+def setup():
+    global counter
+    counter = 0
+def bump():
+    global counter
+    counter = counter + 1
+def param(x):
+    global x
+def first() -> i32:
+    return second() + helper()
+def helper():
+    return Later().value
+def second():
+    return 2
+class Later:
+    def __init__(self):
+        self.value = 1
+def broken():
+    return missing_name
+# <<
+
+# >> error:: SyntaxError: name 'x' is parameter and global
+# >> error:: NameError: name 'missing_name' is not defined

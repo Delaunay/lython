@@ -798,3 +798,4 @@ __spec__: Any
 __loader__: Any
 __builtins__: Any
 __debug__: bool
+__annotations__: dict[str, Any]

@@ -284,6 +284,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     TypeParams receiver_params(TypeExpr* type, StubClass const* cls);
     // the type a builtin class produces (list[T] -> Array[T])
     TypeExpr* stub_instance_type(String const& name, TypeParams const& params, Node* parent);
+    TypeExpr* builtin_base(ClassDef* cls, int depth = 0);
 
     // `actual` can be passed where `expected` is (protocols, unions, Callable, ...)
     bool accepts(TypeExpr* expected, TypeExpr* actual, int depth = 0);
@@ -358,6 +359,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // functions whose body is analysed at the end of the module
     bool                defer_bodies = false;
     Array<FunctionDef*> deferred_bodies;
+
+    // the names the current module binds somewhere (assignments, definitions, imports, the
+    // `global` declarations of its functions): a function body can use them before they are
+    // bound, they are bound when the function runs
+    Array<StringRef> module_names;
+    bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
     void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
 

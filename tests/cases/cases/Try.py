@@ -136,3 +136,16 @@ w: LookupError = y
 # <<
 
 # >> error:: TypeError: ParseError.__init__() takes 2 positional arguments but 3 were given
+
+
+# > 
+# >> code
+def handled() -> str:
+    try:
+        value = int("x")
+    except ValueError as err:
+        message = str(err)
+    else:
+        message = ""
+    return message
+# <<

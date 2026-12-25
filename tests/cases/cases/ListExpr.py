@@ -16,3 +16,12 @@ def fun(a: i32) -> list[i32]:
 # >> call
 fun(1)# <<
 
+
+
+# > 
+# >> code
+mixed = [1, "a", [2]]
+numbers = [1, 2.5]
+x: f64 = numbers[0]
+table = {"a": 1, "b": "two"}
+# <<

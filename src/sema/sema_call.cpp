@@ -206,6 +206,46 @@ TypeExpr* SemanticAnalyser::elements_of(TypeExpr* type, int depth) {
     return nullptr;
 }
 
+// class S(str): the builtin type a user class derives from (its operators, conversions and
+// methods are the builtin's unless the class overrides them)
+TypeExpr* SemanticAnalyser::builtin_base(ClassDef* cls, int depth) {
+    if (cls == nullptr || depth > 32) {
+        return nullptr;
+    }
+    BuiltinStub const& stub = builtin_stub();
+    for (ExprNode* base: cls->bases) {
+        if (ClassDef* base_cls = find_class(base)) {
+            if (base_cls != cls && stub.regular_class(base_cls) == nullptr) {
+                if (TypeExpr* found = builtin_base(base_cls, depth + 1)) {
+                    return found;
+                }
+            }
+            continue;
+        }
+        // list[int], dict[str, int]: the generic base
+        ExprNode* origin = base;
+        if (Subscript* sub = cast<Subscript>(base)) {
+            origin = sub->value;
+        }
+        Name* name = cast<Name>(origin);
+        if (name == nullptr) {
+            continue;
+        }
+        String           id  = str(name->id);
+        StubClass const* def = stub.find_class(id);
+        if (def != nullptr && !def->protocol && def->def != nullptr && stub.regular_class(def->def) == nullptr &&
+            id != "object") {
+            return stub_instance_type(id, TypeParams(), cls);
+        }
+        if (BindingEntry const* entry = lookup(name)) {
+            if (BuiltinType* builtin = cast<BuiltinType>(entry->value)) {
+                return make_ref(cls, str(builtin->name), Type_t());
+            }
+        }
+    }
+    return nullptr;
+}
+
 bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     if (cls == nullptr || depth > 32) {
         return true;

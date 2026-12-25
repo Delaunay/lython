@@ -790,6 +790,27 @@ TypeExpr* SemanticAnalyser::binop(BinOp* n, int depth) {
             return result;
         }
 
+        // class S(str): the operators of the builtin base
+        ClassDef* lhs_cls  = find_class(lhs_t);
+        ClassDef* rhs_cls  = find_class(rhs_t);
+        TypeExpr* lhs_base = lhs_cls != nullptr ? builtin_base(lhs_cls) : nullptr;
+        TypeExpr* rhs_base = rhs_cls != nullptr ? builtin_base(rhs_cls) : nullptr;
+        if (lhs_base != nullptr || rhs_base != nullptr) {
+            TypeExpr* l = lhs_base != nullptr ? lhs_base : lhs_t;
+            TypeExpr* r = rhs_base != nullptr ? rhs_base : rhs_t;
+            if (find_class(l) == nullptr && find_class(r) == nullptr) {
+                if (TypeExpr* base_result = builtin_binop_type(n, n->op, l, r)) {
+                    return base_result;
+                }
+            }
+        }
+        // a class sema cannot see through (unknown bases, metaclass, __getattr__)
+        if ((lhs_cls != nullptr && open_class(lhs_cls)) || (rhs_cls != nullptr && open_class(rhs_cls))) {
+            if (!found && !rfound) {
+                return nullptr;
+            }
+        }
+
         SEMA_ERROR(n, UnsupportedOperand, str(n->op), lhs_t, rhs_t);
         return nullptr;
     }
@@ -975,62 +996,56 @@ TypeExpr* SemanticAnalyser::ifexp(IfExp* n, int depth) {
     }
     return make_union({body_t, orelse_t}, n);
 }
+// The element type of a literal: python containers are heterogeneous, `[1, "a"]` is a list of
+// unknown elements (the type the elements agree on, a base class of them, otherwise unknown)
+struct ElementJoin {
+    TypeExpr* type  = nullptr;
+    bool      mixed = false;
+
+    void add(SemanticAnalyser& sema, TypeExpr* elt) {
+        if (mixed || elt == nullptr) {
+            return;
+        }
+        if (type == nullptr || sema.compatible(elt, type)) {
+            type = elt;  // the first type, or a base class of the types so far
+        } else if (!sema.compatible(type, elt)) {
+            type  = nullptr;
+            mixed = true;
+        }
+    }
+};
+
 TypeExpr* SemanticAnalyser::dictexpr(DictExpr* n, int depth) {
-    TypeExpr* key_t = nullptr;
-    TypeExpr* val_t = nullptr;
+    ElementJoin keys;
+    ElementJoin values;
 
     for (int i = 0; i < n->keys.size(); i++) {
-        TypeExpr* key_type = nullptr;
-        TypeExpr* val_type = nullptr;
-
         if (n->keys[i] == nullptr) {
-            // {**other}: take the key and value types of the unpacked dict
+            // {**other}: the key and value types of the unpacked dict
             DictType* other = cast<DictType>(exec(n->values[i], depth));
-            if (other == nullptr) {
-                continue;
-            }
-            key_type = other->key;
-            val_type = other->value;
-
-            if (key_t == nullptr || val_t == nullptr) {
-                key_t = key_type;
-                val_t = val_type;
+            if (other != nullptr) {
+                keys.add(*this, other->key);
+                values.add(*this, other->value);
             }
             continue;
-        } else {
-            key_type = exec(n->keys[i], depth);
-            val_type = exec(n->values[i], depth);
         }
-
-        if (key_t != nullptr && val_t != nullptr) {
-            typecheck(n->keys[i], key_type, nullptr, key_t, LOC);
-            typecheck(n->values[i], val_type, nullptr, val_t, LOC);
-        } else {
-            key_t = key_type;
-            val_t = val_type;
-        }
+        keys.add(*this, exec(n->keys[i], depth));
+        values.add(*this, exec(n->values[i], depth));
     }
 
     DictType* type = n->new_object<DictType>();
-    type->key      = key_t;
-    type->value    = val_t;
+    type->key      = keys.type;
+    type->value    = values.type;
     return type;
 }
 TypeExpr* SemanticAnalyser::setexpr(SetExpr* n, int depth) {
-    TypeExpr* val_t = nullptr;
-
+    ElementJoin values;
     for (int i = 0; i < n->elts.size(); i++) {
-        auto* val_type = exec(n->elts[i], depth);
-
-        if (val_t != nullptr) {
-            typecheck(n->elts[i], val_type, nullptr, val_t, LOC);
-        } else {
-            val_t = val_type;
-        }
+        values.add(*this, exec(n->elts[i], depth));
     }
 
     SetType* type = n->new_object<SetType>();
-    type->value   = val_t;
+    type->value   = values.type;
     return type;
 }
 void SemanticAnalyser::exec_generators(Array<Comprehension>& generators, int depth) {
@@ -1184,6 +1199,9 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
     if (entry) {
         return entry->value;
     }
+    if (!function_scopes.empty() && is_module_name(n->id)) {
+        return nullptr;
+    }
     SEMA_ERROR(n, NameError, n, n->id);
     return nullptr;
 #if 0
@@ -1257,6 +1275,16 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
             }
         }
         return false;
+    }
+
+    // class S(str): an S is a str
+    if (ClassDef* actual_cls = find_class(actual)) {
+        if (find_class(expected) == nullptr) {
+            TypeExpr* base = builtin_base(actual_cls);
+            if (base != nullptr && compatible(expected, base, depth + 1)) {
+                return true;
+            }
+        }
     }
 
     Name* expected_name = cast<Name>(expected);
@@ -2122,6 +2150,158 @@ TypeExpr* SemanticAnalyser::starred(Starred* n, int depth) {
     // *a expands to the elements of a, the container type is forwarded
     return exec(n->value, depth);
 }
+// The names a target binds: a, (a, b), [a, *b]
+static void collect_target_names(ExprNode* target, Array<StringRef>& out) {
+    if (target == nullptr) {
+        return;
+    }
+    switch (target->kind) {
+    case NodeKind::Name: out.push_back(cast<Name>(target)->id); break;
+    case NodeKind::Starred: collect_target_names(cast<Starred>(target)->value, out); break;
+    case NodeKind::TupleExpr:
+        for (ExprNode* elt: cast<TupleExpr>(target)->elts) {
+            collect_target_names(elt, out);
+        }
+        break;
+    case NodeKind::ListExpr:
+        for (ExprNode* elt: cast<ListExpr>(target)->elts) {
+            collect_target_names(elt, out);
+        }
+        break;
+    default: break;
+    }
+}
+
+// The names bound by statements; `scope` is false inside the functions and classes of the
+// module, only their `global` declarations bind module names there
+static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& out, bool scope) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::FunctionDef: {
+            FunctionDef* def = cast<FunctionDef>(stmt);
+            if (scope) {
+                out.push_back(def->name);
+            }
+            collect_bound_names(def->body, out, false);
+            break;
+        }
+        case NodeKind::ClassDef: {
+            ClassDef* cls = cast<ClassDef>(stmt);
+            if (scope) {
+                out.push_back(cls->name);
+            }
+            collect_bound_names(cls->body, out, false);
+            break;
+        }
+        case NodeKind::Global:
+            for (Identifier const& name: cast<Global>(stmt)->names) {
+                out.push_back(name);
+            }
+            break;
+        case NodeKind::Assign:
+            if (scope) {
+                for (ExprNode* target: cast<Assign>(stmt)->targets) {
+                    collect_target_names(target, out);
+                }
+            }
+            break;
+        case NodeKind::AnnAssign:
+            if (scope) {
+                collect_target_names(cast<AnnAssign>(stmt)->target, out);
+            }
+            break;
+        case NodeKind::AugAssign:
+            if (scope) {
+                collect_target_names(cast<AugAssign>(stmt)->target, out);
+            }
+            break;
+        case NodeKind::TypeAlias:
+            if (scope) {
+                out.push_back(cast<TypeAlias>(stmt)->name);
+            }
+            break;
+        case NodeKind::Import:
+            if (scope) {
+                for (Alias const& alias: cast<Import>(stmt)->names) {
+                    if (alias.asname.has_value()) {
+                        out.push_back(alias.asname.value());
+                    } else {
+                        String      name(str(alias.name));
+                        std::size_t dot = name.find('.');
+                        out.push_back(StringRef(dot == String::npos ? name : name.substr(0, dot)));
+                    }
+                }
+            }
+            break;
+        case NodeKind::ImportFrom:
+            if (scope) {
+                for (Alias const& alias: cast<ImportFrom>(stmt)->names) {
+                    out.push_back(alias.asname.has_value() ? alias.asname.value() : alias.name);
+                }
+            }
+            break;
+        case NodeKind::For: {
+            For* loop = cast<For>(stmt);
+            if (scope) {
+                collect_target_names(loop->target, out);
+            }
+            collect_bound_names(loop->body, out, scope);
+            collect_bound_names(loop->orelse, out, scope);
+            break;
+        }
+        case NodeKind::While:
+            collect_bound_names(cast<While>(stmt)->body, out, scope);
+            collect_bound_names(cast<While>(stmt)->orelse, out, scope);
+            break;
+        case NodeKind::If: {
+            If* cond = cast<If>(stmt);
+            collect_bound_names(cond->body, out, scope);
+            for (Array<StmtNode*> const& branch: cond->bodies) {
+                collect_bound_names(branch, out, scope);
+            }
+            collect_bound_names(cond->orelse, out, scope);
+            break;
+        }
+        case NodeKind::With: {
+            With* with = cast<With>(stmt);
+            if (scope) {
+                for (WithItem const& item: with->items) {
+                    if (item.optional_vars.has_value()) {
+                        collect_target_names(item.optional_vars.value(), out);
+                    }
+                }
+            }
+            collect_bound_names(with->body, out, scope);
+            break;
+        }
+        case NodeKind::Try: {
+            Try* block = cast<Try>(stmt);
+            collect_bound_names(block->body, out, scope);
+            for (ExceptHandler const& handler: block->handlers) {
+                if (scope && handler.name.has_value()) {
+                    out.push_back(handler.name.value());
+                }
+                collect_bound_names(handler.body, out, scope);
+            }
+            collect_bound_names(block->orelse, out, scope);
+            collect_bound_names(block->finalbody, out, scope);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                collect_bound_names(branch.body, out, scope);
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
+bool SemanticAnalyser::is_module_name(StringRef name) const { return contains(module_names, name); }
+
 TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     BindingEntry const* entry = lookup(n);
     n->ctx                    = expr_context;
@@ -2144,6 +2324,12 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     // Generic type used without parameters: `a: list = []`
     if (generic_kind(bindings, n) != GenericKind::None) {
         return Type_t();
+    }
+
+    // a function using a module name bound later (a function or a class defined below it):
+    // the name is bound when the function runs
+    if (!function_scopes.empty() && is_module_name(n->id)) {
+        return nullptr;
     }
 
     SEMA_ERROR(n, NameError, n, n->id);
@@ -2206,22 +2392,16 @@ TypeExpr* SemanticAnalyser::xml(XML* n, int depth) {
 }
 
 TypeExpr* SemanticAnalyser::listexpr(ListExpr* n, int depth) {
-    TypeExpr* val_t = nullptr;
-
+    ElementJoin values;
     for (int i = 0; i < n->elts.size(); i++) {
-        auto* val_type = exec(n->elts[i], depth);
-
-        if (val_type == nullptr) {
-            // FIXME Could not find tyep for n->elts[i]
-        } else if (val_t == nullptr && is_type(val_type, depth, LOC)) {
-            val_t = val_type;
-        } else if (val_t != nullptr) {
-            typecheck(n->elts[i], val_type, nullptr, val_t, LOC);
+        TypeExpr* val_type = exec(n->elts[i], depth);
+        if (val_type != nullptr && is_type(val_type, depth, LOC)) {
+            values.add(*this, val_type);
         }
     }
 
     ArrayType* type = n->new_object<ArrayType>();
-    type->value     = val_t;
+    type->value     = values.type;
     return type;
 }
 TypeExpr* SemanticAnalyser::tupleexpr(TupleExpr* n, int depth) {
@@ -2555,7 +2735,9 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
         }
     }
 
-    // without annotation the returns must agree on a type (there are no union types)
+    // without annotation: the type the returns agree on (a base class of them). When they do
+    // not agree the type is unknown rather than a union: sema does not narrow (`if x is not
+    // None`), the members of an inferred `int | None` would be reported at every use
     if (return_t == nullptr) {
         Array<TypeExpr*> returned = return_types[return_types.size() - 1];
         if (falls_through && returned.size() > 0) {
@@ -2571,12 +2753,7 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
                 // the first type, or a base class of the types so far
                 unified = type;
             } else if (!compatible(unified, type)) {
-                SEMA_ERROR(n,
-                           TypeError,
-                           fmt::format("TypeError: inconsistent return types in {}: `{}` and `{}`",
-                                       str(n->name),
-                                       str(unified),
-                                       str(type)));
+                unified = nullptr;
                 break;
             }
         }
@@ -2669,6 +2846,11 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
             bindings.add(param.name, nullptr, Type_t());
         }
 
+        // a method sees its class as `__class__` (zero argument super() uses it)
+        if (lst != nullptr && lst->kind == NodeKind::ClassDef) {
+            bindings.add(StringRef("__class__"), lst, Type_t());
+        }
+
         // Create the function type from the arguments
         // this will also add the arguments to the context
         fun_type           = functiondef_arrow(n, lst, depth);
@@ -2737,8 +2919,6 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
                                          int                     depth) {
 
     for (auto& stmt: n->body) {
-        Scope scope(bindings);
-
         // Assignment
         ExprNode* target   = nullptr;
         TypeExpr* target_t = nullptr;
@@ -2776,13 +2956,25 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
         }
         case NodeKind::Pass: continue;
 
-        default: kwdebug(semalog, "Unhandled statement {}", str(stmt->kind)); continue;
+        // class Inner: a class attribute
+        case NodeKind::ClassDef: {
+            ClassDef* inner = cast<ClassDef>(stmt);
+            exec(stmt, depth);
+            n->insert_attribute(inner->name, stmt, Type_t());
+            continue;
+        }
+
+        // the other statements run in the class body (docstrings, loops, conditions, ...)
+        default: exec(stmt, depth); continue;
         }
 
         auto* name = cast<Name>(target);
 
-        // Not a variable, move on
+        // Not a variable (a, b = ...; x.y = ...): it still runs
         if (name == nullptr) {
+            if (value != nullptr) {
+                bind_target(target, value, exec(value, depth), depth);
+            }
             continue;
         }
 
@@ -2802,6 +2994,9 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
 
         // insert attribute using the annotation first
         n->insert_attribute(name->id, stmt, target_t != nullptr ? target_t : value_t);
+
+        // the next statements of the class body see it (not the methods)
+        bindings.add(name->id, nullptr, target_t != nullptr ? target_t : value_t);
     }
 }
 
@@ -2941,7 +3136,13 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
 
     // Do a first pass to look for special methods such as __init__
     // the attributes here are also static
-    record_attributes(n, n->body, methods, &ctor, depth);
+    // the names of the class body are visible to the body, not to the methods
+    {
+        Scope body(bindings);
+        bindings.add(StringRef("__qualname__"), nullptr, make_ref(n, "str", Type_t()));
+        bindings.add(StringRef("__module__"), nullptr, make_ref(n, "str", Type_t()));
+        record_attributes(n, n->body, methods, &ctor, depth);
+    }
     // -----------------------------
 
     // __new__(cls) -> Object
@@ -2987,11 +3188,10 @@ TypeExpr* SemanticAnalyser::invalidstmt(InvalidStatement_t* n, int depth) {
 #define EXCEPT_STAR_JUMP "'break', 'continue' and 'return' cannot appear in an except* block"
 
 TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
+    // `return` is None, `return value` is the type of the value (nullptr when unknown)
     TypeExpr* return_t = None_t();
-
-    auto v = exec<TypeExpr*>(n->value, depth);
-    if (v.has_value()) {
-        return_t = v.value();
+    if (n->value.has_value()) {
+        return_t = exec(n->value.value(), depth);
     }
 
     if (return_types.size() == 0) {
@@ -3247,9 +3447,8 @@ TypeExpr* SemanticAnalyser::trystmt(Try* n, int depth) {
 
     return_t1 = exec<TypeExpr*>(n->body, depth);
 
+    // the names assigned in a handler are names of the function (python has no block scope)
     for (ExceptHandler& handler: n->handlers) {
-        Scope _(bindings);
-
         TypeExpr* exception_type = nullptr;
 
         // except E: / except (E1, E2): the handler names classes
@@ -3274,9 +3473,19 @@ TypeExpr* SemanticAnalyser::trystmt(Try* n, int depth) {
 
         // except E as e: e is an instance of E
         // except* E as e: e is an exception group holding instances of E
+        int handler_binding = -1;
         if (handler.name.has_value()) {
+            handler_binding = int(bindings.bindings.size());
             bindings.add(handler.name.value(), nullptr, n->is_star ? nullptr : exception_type);
         }
+
+        // `e` is deleted at the end of the handler, the other names stay
+        auto unbind = [&]() {
+            if (handler_binding >= 0 && handler_binding < int(bindings.bindings.size()) &&
+                bindings.bindings[handler_binding].name == handler.name.value()) {
+                bindings.bindings[handler_binding].name = StringRef();
+            }
+        };
 
         if (n->is_star) {
             // a loop around the try cannot be broken from the handler
@@ -3287,6 +3496,7 @@ TypeExpr* SemanticAnalyser::trystmt(Try* n, int depth) {
         } else {
             return_t2 = exec<TypeExpr*>(handler.body, depth);
         }
+        unbind();
     }
 
     return_t3 = exec<TypeExpr*>(n->orelse, depth);
@@ -3322,10 +3532,27 @@ void SemanticAnalyser::check_declared_before_use(StmtNode* n, StringRef name, co
     }
 }
 
+static bool is_parameter(Arguments const& args, StringRef name) {
+    for (Array<Arg> const* group: {&args.posonlyargs, &args.args, &args.kwonlyargs}) {
+        for (Arg const& arg: *group) {
+            if (arg.arg == name) {
+                return true;
+            }
+        }
+    }
+    return (args.vararg.has_value() && args.vararg.value().arg == name) ||
+           (args.kwarg.has_value() && args.kwarg.value().arg == name);
+}
+
 TypeExpr* SemanticAnalyser::global(Global* n, int depth) {
     // module level `global x` does nothing
     if (!scope_declarations.empty()) {
+        FunctionDef* fun = cast<FunctionDef>(current_namespace());
         for (auto& name: n->names) {
+            if (fun != nullptr && is_parameter(fun->args, name)) {
+                SEMA_ERROR(n, SemaSyntaxError, fmt::format("name '{}' is parameter and global", str(name)));
+                continue;
+            }
             check_declared_before_use(n, name, "global");
             scope_declarations[scope_declarations.size() - 1].globals.push_back(name);
         }
@@ -3586,6 +3813,10 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     int old_module_start = module_start;
     module_start         = int(bindings.bindings.size());
 
+    Array<StringRef> old_module_names = module_names;
+    module_names.clear();
+    collect_bound_names(stmt->body, module_names, true);
+
     // TODO: Add a forward pass that simply add functions & variables
     // to the context so the SEMA can look everything up
 
@@ -3630,6 +3861,7 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         SEMA_ERROR(nullptr, RecursionError, err.what());
     }
     defer_bodies = old_defer;
+    module_names = old_module_names;
 
     // report the errors of the deferred bodies in source order
     if (errors.size() > error_count) {

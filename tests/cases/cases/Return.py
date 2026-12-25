@@ -122,9 +122,12 @@ def same(x: i32):
         return 1
     return 2
 a: i32 = same(1)
+b: str = mixed(1)
+c: i32 = falls(1)
+def passthrough(x):
+    return x
+d: i32 = passthrough(1)
 # <<
 
 # >> error:: TypeError: missing return statement in missing (declared to return `i32`)
 # >> error:: TypeError: missing return statement in loop_break (declared to return `i32`)
-# >> error:: TypeError: inconsistent return types in mixed: `i32` and `str`
-# >> error:: TypeError: inconsistent return types in falls: `i32` and `None`
