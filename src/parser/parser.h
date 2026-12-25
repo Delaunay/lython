@@ -26,17 +26,28 @@ enum class ParsingContext
 /* Saves all the token that makes up for the current line
  * this is used for printing better error message
  */
+// The tokens of the current line (the error messages print them): the slots of the previous
+// lines are reused, their strings keep their buffers
 struct TokenBuffer {
 
     void add(Token const& tok) {
         if (tok.type() == tok_newline) {
-            tokens.clear();
+            count = 0;
+        } else if (count < tokens.size()) {
+            tokens[count++] = tok;
         } else {
             tokens.push_back(tok);
+            count = tokens.size();
         }
     }
 
+    bool         empty() const { return count == 0; }
+    Token const& back() const { return tokens[count - 1]; }
+    Array<Token> line() const { return Array<Token>(tokens.begin(), tokens.begin() + count); }
+
+    private:
     Array<Token> tokens;
+    std::size_t  count = 0;
 };
 
 /**
@@ -236,9 +247,9 @@ class Parser {
 
     // Helpers
     // -------
-    void start_code_loc(CommonAttributes* target, Token tok);
+    void start_code_loc(CommonAttributes* target, Token const& tok);
 
-    void end_code_loc(CommonAttributes* target, Token tok);
+    void end_code_loc(CommonAttributes* target, Token const& tok);
 
     // end at the last token consumed (python's end_col_offset)
     void end_code_loc(CommonAttributes* target);
@@ -385,7 +396,9 @@ class Parser {
     private:
     Array<StmtNode*>      _pending_comments;
     int                   _block_indent = -1;  // column of the indent read by expect_block
-    Token                 _last_token;         // last token consumed (not a newline / indent)
+    // last token consumed (not a newline / indent): its kind and position, not its text (a copy
+    // of the token per token is slow in a -O0 build), a keyword knows its size
+    Token                 _last_token;
 
     struct Extent {
         int lineno, col_offset, end_lineno, end_col_offset;

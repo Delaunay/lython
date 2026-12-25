@@ -156,6 +156,9 @@ KeywordToString& keyword_as_string();
 
 int8 tok_name_size();
 
+// the number of characters of the keyword of a token type (if: 2), 0 for the other types
+int keyword_size(int8 type);
+
 class Token {
     public:
     Token(TokenType t, int32 l, int32 c): _type(t), _line(l), _col(c) {}
@@ -205,10 +208,9 @@ class Token {
         }
         // neither do the keywords (if, pass, None, ...)
         if (_identifier.empty()) {
-            KeywordToString const& names = keyword_as_string();
-            auto                   it    = names.find(int(_type));
-            if (it != names.end()) {
-                return it->second.size();
+            int size = keyword_size(_type);
+            if (size > 0) {
+                return std::size_t(size);
             }
         }
         return _identifier.size();

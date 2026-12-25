@@ -35,7 +35,14 @@ AllocationStat& get_stat() {
  
 }  // namespace meta
 
+// The allocations update the statistics of their type only when they are shown
+// (--show-alloc-stats): three atomic additions per allocation and the lookups of the
+// statistics are a large part of the time of a -O0 build. Set once at startup, before the
+// threads
+inline bool alloc_stats_enabled = false;
+
 inline void show_alloc_stats_on_destroy(bool enabled) {
+    alloc_stats_enabled                        = enabled;
     meta::TypeRegistry::instance().print_stats = enabled;
 }
 
@@ -68,7 +75,11 @@ inline void manual_free(meta::AllocationStat& stat, std::size_t n) {
     meta::AllocationStat::add(stat.size_free, int(n));
 }
 
-inline void manual_free(int class_id, std::size_t n) { manual_free(meta::get_stat(class_id), n); }
+inline void manual_free(int class_id, std::size_t n) {
+    if (alloc_stats_enabled) {
+        manual_free(meta::get_stat(class_id), n);
+    }
+}
 
 template <typename T, typename Device>
 class Allocator {
@@ -96,16 +107,26 @@ class Allocator {
     // }
 
     static void deallocate(pointer p, std::size_t n) {
-        manual_free(meta::get_stat<T>(), n);
+        if (alloc_stats_enabled) {
+            manual_free(meta::get_stat<T>(), n);
+        }
         Device::free(static_cast<void*>(p), n * sizeof(T));
     }
 
     static T* allocate(std::size_t n, const void* = nullptr) {
-        meta::register_type<T>(typeid(T).name());
-        meta::AllocationStat& stat = meta::get_stat<T>();
-        meta::AllocationStat::add(stat.allocated, 1);
-        meta::AllocationStat::add(stat.size_alloc, int(n));
-        stat.bytes.store(int(sizeof(T)), std::memory_order_relaxed);
+        // registered once (a flag, not a function local static: the registration can allocate
+        // a T again; the builtins are not calls in a -O0 build, std::atomic's methods are)
+        static bool registered = false;
+        if (!__atomic_load_n(&registered, __ATOMIC_ACQUIRE)) {
+            meta::register_type<T>(typeid(T).name());
+            __atomic_store_n(&registered, true, __ATOMIC_RELEASE);
+        }
+        if (alloc_stats_enabled) {
+            meta::AllocationStat& stat = meta::get_stat<T>();
+            meta::AllocationStat::add(stat.allocated, 1);
+            meta::AllocationStat::add(stat.size_alloc, int(n));
+            stat.bytes.store(int(sizeof(T)), std::memory_order_relaxed);
+        }
         return static_cast<T*>(Device::malloc(n * sizeof(T)));
     }
 

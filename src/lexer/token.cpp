@@ -1,3 +1,4 @@
+#include <array>
 #include "token.h"
 #include "utilities/strings.h"
 
@@ -92,6 +93,21 @@ ReservedKeyword& keywords() {
 #undef X
     };
     return _keywords;
+}
+
+int keyword_size(int8 type) {
+    // the token types of the keywords are negative
+    static std::array<int8, 128> const sizes = []() {
+        std::array<int8, 128> table{};
+#define X(str, tok)                                     \
+    if (int(tok) < 0 && int(tok) > -128) {              \
+        table[std::size_t(-int(tok))] = int8(sizeof(str) - 1); \
+    }
+        LYTHON_KEYWORDS(X)
+#undef X
+        return table;
+    }();
+    return type < 0 && type > -128 ? sizes[std::size_t(-int(type))] : 0;
 }
 
 KeywordToString& keyword_as_string() {

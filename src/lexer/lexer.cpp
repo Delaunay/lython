@@ -1,4 +1,9 @@
 #include "lexer.h"
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
 #include "unlex.h"
 #include "utilities/strings.h"
 #include "lexer/literals.h"
@@ -104,6 +109,64 @@ Dict<String, OpConfig> const& default_precedence()
 {    
     static Dict<String, OpConfig> val = _make_op_dict();
     return val;
+}
+
+// The words that are not names: the word operators (is, not, in, and, or) and the keywords. A
+// table by length and first character instead of two lookups in String keyed tables per name
+// (most names are not words: they are rejected by their length or their first character)
+struct LexerWord {
+    std::string     name;
+    OpConfig const* op      = nullptr;  // a word operator (default_precedence)
+    int8            keyword = 0;        // else a keyword (keywords())
+};
+
+static constexpr std::size_t max_word_size = 8;  // continue, nonlocal
+
+struct LexerWords {
+    std::vector<LexerWord> buckets[max_word_size + 1][128];
+};
+
+static LexerWords const& lexer_words() {
+    static LexerWords* words = []() {
+        LexerWords* table = new LexerWords();
+        auto        add   = [&](std::string const& name, OpConfig const* op, int8 keyword) {
+            if (name.empty() || name.size() > max_word_size || (unsigned char)name[0] >= 128) {
+                return;
+            }
+            for (LexerWord const& word: table->buckets[name.size()][(unsigned char)name[0]]) {
+                if (word.name == name) {
+                    return;  // the operators come first: `not` is an operator, not tok_not
+                }
+            }
+            table->buckets[name.size()][(unsigned char)name[0]].push_back(LexerWord{name, op, keyword});
+        };
+        for (auto const& item: default_precedence()) {
+            bool word = std::all_of(item.first.begin(), item.first.end(), [](char c) {
+                return std::isalpha((unsigned char)c) != 0;
+            });
+            if (word) {
+                add(std::string(item.first.c_str()), &item.second, 0);
+            }
+        }
+        for (auto const& item: keywords()) {
+            add(std::string(item.first.c_str()), nullptr, int8(item.second));
+        }
+        return table;
+    }();
+    return *words;
+}
+
+static LexerWord const* find_word(String const& identifier) {
+    std::size_t size = identifier.size();
+    if (size == 0 || size > max_word_size || (unsigned char)identifier[0] >= 128) {
+        return nullptr;
+    }
+    for (LexerWord const& word: lexer_words().buckets[size][(unsigned char)identifier[0]]) {
+        if (std::memcmp(word.name.data(), identifier.data(), size) == 0) {
+            return &word;
+        }
+    }
+    return nullptr;
 }
 
 std::ostream& AbstractLexer::debug_print(std::ostream& out) 
@@ -470,11 +533,12 @@ Token const& Lexer::next_token() {
         int32 end_line = line();
         int32 end_col  = col();
 
+        LexerWord const* word = find_word(identifier);
+
         // is it a string operator (is, not, in, and, or) ?
-        {
-            auto result = default_precedence().find(identifier);
-            if (result != default_precedence().end()) {
-                OpConfig const& conf = result->second;
+        if (word != nullptr && word->op != nullptr) {
+            {
+                OpConfig const& conf = *word->op;
                 Token           tok  = dummy();
 
                 // combine is not & not in right now; the word read ahead is not combined
@@ -504,11 +568,8 @@ Token const& Lexer::next_token() {
         }
 
         // is it a keyword ?
-        {
-            auto result = keywords().find(identifier);
-            if (result != keywords().end()) {
-                return make_token(result->second);
-            }
+        if (word != nullptr && word->op == nullptr) {
+            return make_token(word->keyword);
         }
 
         // string prefix: f"", r"", b"", rb"", fr"", ...

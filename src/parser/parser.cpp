@@ -50,11 +50,11 @@ ExprNode* not_implemented_expr(Node* parent) { return parent->new_object<NotImpl
 
 ExprNode* not_allowed_expr(Node* parent) { return parent->new_object<NotAllowedEpxr>(); }
 
-void Parser::start_code_loc(CommonAttributes* target, Token tok) {
+void Parser::start_code_loc(CommonAttributes* target, Token const& tok) {
     target->col_offset = tok.begin_col();
     target->lineno     = tok.line();
 }
-void Parser::end_code_loc(CommonAttributes* target, Token tok) {
+void Parser::end_code_loc(CommonAttributes* target, Token const& tok) {
     target->end_col_offset = tok.end_col();
     target->end_lineno = tok.line();
 }
@@ -181,6 +181,24 @@ void Parser::expect_block(String const&       what,
 
 OpConfig const& Parser::get_operator_config(Token const& tok) const {
     static OpConfig nothing;
+
+    // the names, literals and punctuation are not operators (no lookup of their text)
+    switch (tok.type()) {
+    case tok_identifier:
+    case tok_int:
+    case tok_float:
+    case tok_imaginary:
+    case tok_string:
+    case tok_docstring:
+    case tok_fstring:
+    case tok_formatstr:
+    case tok_comment:
+    case tok_incorrect: return nothing;
+    default: break;
+    }
+    if (tok.operator_name().empty()) {
+        return nothing;
+    }
 
     Dict<String, OpConfig> const& confs = default_precedence();
 
@@ -448,7 +466,7 @@ bool Parser::parse_inline_body(Node* parent, Array<StmtNode*>& out, Token& last,
         stmt->comment = parse_comment(stmt, depth);
     }
 
-    last = currentline.tokens.empty() ? token() : currentline.tokens.back();
+    last = currentline.empty() ? token() : currentline.back();
     expect_tokens({tok_newline, tok_eof}, true, parent, LOC);
     while (token().type() == tok_newline) {
         next_token();
@@ -3326,7 +3344,7 @@ void Parser::error_recovery(ParsingError* error) {
         error->remaining.push_back(token());
         next_token();
     }
-    error->line = currentline.tokens;
+    error->line = currentline.line();
 
     if (error->line.size() > 0) {
         Token const& start = error->line[0];
@@ -4557,11 +4575,18 @@ Token const& Parser::next_token() {
     COZ_BEGIN("T::Lexer::next_token");
 
     // desindent are issued right after newlines
-    is_empty_line = in(token().type(), tok_newline, tok_desindent, tok_indent);
+    int8 type     = token().type();
+    is_empty_line = type == tok_newline || type == tok_desindent || type == tok_indent;
 
-    currentline.add(token());
-    if (!in(token().type(), tok_newline, tok_indent, tok_desindent, tok_comment, tok_eof)) {
-        _last_token = token();
+    Token const& current = token();
+    currentline.add(current);
+    switch (current.type()) {
+    case tok_newline:
+    case tok_indent:
+    case tok_desindent:
+    case tok_comment:
+    case tok_eof: break;
+    default: _last_token.reset(current.type(), current.line(), current.end_col());
     }
     Token const& tok = _lex.next_token();
 

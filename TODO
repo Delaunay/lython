@@ -18,10 +18,12 @@ Lexer / Parser
 * [ ] Comments inside brackets are dropped by the lexer: `lython fmt` and the printer lose
       them (`f(a,  # why\n  b)` is printed `f(a, b)`)
 * [ ] `lython fmt --inplace` is accepted but does nothing (the reformatted code is printed)
-* [ ] Speed of a -O0 debug build (the tests run one): the parser copies every token twice
-      (Parser::next_token: the line kept for the error messages, `_last_token`), the lexer looks
-      every identifier up in two String keyed tables (default_precedence, keywords), every
-      allocation updates the statistics of its type (utilities/allocator.h)
+* [ ] Speed of a -O0 debug build (the tests run one): the parser still copies every token
+      into the line kept for the error messages (TokenBuffer, the slots are reused), every
+      identifier is interned (StringDatabase) and the operators are looked up by their text
+      (default_precedence, a String keyed table). `lython fmt` / `lint` / `internal` print
+      the traces of the parser and of sema (one line per node: a quarter of the time of
+      `lython fmt`)
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
       errors (like python 3.12). The yield / await / := of a type alias value or a bound are
       rejected by the parser (annotation_scope_error), not by sema (it does not analyse the
