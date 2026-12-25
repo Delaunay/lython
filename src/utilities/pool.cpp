@@ -7,7 +7,7 @@ namespace lython {
 #if BUILD_WEBASSEMBLY
 #else
 
-void worker_loop(ThreadPool* pool, std::size_t n);
+void worker_loop(ThreadPool* pool, ThreadPool::Stat_t* stat);
 
 ThreadPool::ThreadPool(std::size_t thread_count) {
     tasks.reserve(128);
@@ -32,43 +32,55 @@ std::optional<ThreadPool::Task_t> ThreadPool::pop() {
 }
 
 void ThreadPool::insert_worker() {
-    std::size_t n = threads.size();
-    stats.emplace_back();
-    threads.emplace_back(worker_loop, this, n);
+    std::lock_guard lock(mux);
+    stats.push_back(std::make_unique<Stat_t>());
+    threads.emplace_back(worker_loop, this, stats.back().get());
 }
 
 void ThreadPool::shutdown(bool wait) {
-    for (auto& state: stats) {
-        state.running = false;
-    }
-
-    if (wait) {
-        for (auto& thread: threads) {
-            thread.join();
+    std::vector<std::thread> stopped;
+    {
+        std::lock_guard lock(mux);
+        for (auto& state: stats) {
+            state->running = false;
         }
+        if (!wait) {
+            return;
+        }
+        stopped.swap(threads);
     }
 
-    threads.erase(std::begin(threads), std::end(threads));
-    stats.erase(std::begin(stats), std::end(stats));
+    // outside of the lock: a worker finishing its task pops under it
+    for (auto& thread: stopped) {
+        thread.join();
+    }
+
+    std::lock_guard lock(mux);
+    stats.clear();
 }
 
-std::size_t ThreadPool::size() const { return threads.size(); }
+std::size_t ThreadPool::size() const {
+    std::lock_guard lock(mux);
+    return threads.size();
+}
 
 std::ostream& ThreadPool::print(std::ostream& out) const {
-    auto end         = StopWatch<>::Clock::now();
-    int  total_tasks = 0;
+    std::lock_guard lock(mux);
+    auto            end         = StopWatch<>::Clock::now();
+    int             total_tasks = 0;
 
     out << fmt::format("| {:4} | {:6} | {:4} | {} |\n", "#id", "busy%", "task", "sleep");
     out << "|------+--------+------+-------|\n";
 
-    for (std::size_t i = 0; i < size(); ++i) {
-        Stat_t const& stat  = stats[i];
+    for (std::size_t i = 0; i < stats.size(); ++i) {
+        Stat_t const& stat  = *stats[i];
         auto          total = float(StopWatch<>::diff(stat.start, end));
-        auto          busy  = stat.work_time * 100 / total;
+        auto          busy  = stat.work_time.load() * 100 / total;
+        int           ntask = stat.task.load();
 
-        total_tasks += stat.task;
+        total_tasks += ntask;
 
-        out << fmt::format("| {:4} | {:6.2f} | {:4} | {:5} |\n", i, busy, stat.task, stat.sleeping);
+        out << fmt::format("| {:4} | {:6.2f} | {:4} | {:5} |\n", i, busy, ntask, stat.sleeping.load());
     }
 
     out << fmt::format("    Total Tasks: {}\n", total_tasks);
@@ -76,22 +88,20 @@ std::ostream& ThreadPool::print(std::ostream& out) const {
     return out;
 }
 
-void worker_loop(ThreadPool* pool, std::size_t n) {
-    pool->stats[n].start = StopWatch<>::Clock::now();
-
-    while (pool->stats[n].running) {
+void worker_loop(ThreadPool* pool, ThreadPool::Stat_t* stat) {
+    while (stat->running) {
         auto maybe_task = pool->pop();
 
         if (maybe_task.has_value()) {
-            pool->stats[n].sleeping = false;
+            stat->sleeping = false;
             StopWatch<> chrono;
 
             std::function<void()> task = maybe_task.value();
             task();
 
-            pool->stats[n].work_time += float(chrono.stop());
-            pool->stats[n].task += 1;
-            pool->stats[n].sleeping = true;
+            stat->work_time = stat->work_time.load() + float(chrono.stop());
+            stat->task += 1;
+            stat->sleeping = true;
         } else {
             std::this_thread::yield();
         }

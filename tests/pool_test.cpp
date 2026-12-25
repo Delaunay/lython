@@ -1,5 +1,7 @@
 #include <catch2/catch_all.hpp>
 #include <iostream>
+#include <sstream>
+#include <vector>
 
 #include "utilities/pool.h"
 
@@ -53,6 +55,34 @@ TEST_CASE("pool") {
         REQUIRE(pool.size() == 0);
         pool.insert_worker();
         REQUIRE(pool.size() == 1);
+        pool.shutdown(true);
+        REQUIRE(pool.size() == 0);
+    }
+
+    // the workers are inserted while the others run tasks (their state used to live in a vector
+    // that moved), the report is printed while they run (ThreadSanitizer: no data race)
+    SECTION("insert_worker while running") {
+        ThreadPool                    pool(1);
+        std::vector<std::future<int>> results;
+        for (int i = 0; i < 64; i++) {
+            results.push_back(pool.queue_task([](int v) { return v * 2; }, i));
+            if (i % 8 == 0) {
+                pool.insert_worker();
+            }
+        }
+        std::stringstream report;
+        pool.print(report);
+        int total = 0;
+        for (auto& result: results) {
+            total += result.get();
+        }
+        REQUIRE(total == 64 * 63);
+        REQUIRE(pool.size() == 1 + 8);
+    }
+
+    SECTION("shutdown without wait") {
+        ThreadPool pool(2);
+        pool.shutdown(false);
         pool.shutdown(true);
         REQUIRE(pool.size() == 0);
     }

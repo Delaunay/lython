@@ -1,6 +1,9 @@
+#include <atomic>
 #include <functional>
-
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
 
 #if !BUILD_WEBASSEMBLY
 #    include <future>
@@ -19,16 +22,17 @@ namespace lython {
 class ThreadPool {};
 #else
 
-class ThreadPool;
-void worker_loop(ThreadPool* pool, std::size_t n);
-
 // Linux std::async does not like when you spawn too many threads at once
+//
+// The workers pop the tasks under `mux`; each has its own Stat_t (heap allocated: its address
+// does not move when a worker is inserted), written by the worker and read by print (atomics)
 class ThreadPool {
     public:
     using Task_t = std::function<void()>;
     using PopFun = std::function<std::optional<Task_t>()>;
 
-    friend void worker_loop(ThreadPool* pool, std::size_t n);
+    struct Stat_t;
+    friend void worker_loop(ThreadPool* pool, Stat_t* stat);
 
     //! Instantiate a new thread pool
     //! use system default as the number of threads
@@ -48,9 +52,8 @@ class ThreadPool {
     std::future<Return_t<Fun, Args...>> queue_task(Fun&& fun, Args&&... args) {
         std::lock_guard lock(mux);
 
-        // Make an exception for that
-        if (size() == 0) {
-            throw;
+        if (threads.empty()) {
+            throw std::runtime_error("ThreadPool: no worker to run the task");
         }
 
         // bind all the arguments to make the task easier to pass around
@@ -73,7 +76,9 @@ class ThreadPool {
     //! Insert a new worker inside the thread pool
     void insert_worker();
 
-    //! Shutdown the threadpool
+    //! Shutdown the threadpool: the workers stop after their current task. With `wait` the
+    //! workers are joined and removed, without it they are only told to stop (joined by the
+    //! next shutdown(true) or the destructor)
     void shutdown(bool wait = false);
 
     //! Returns the number of threads
@@ -84,20 +89,21 @@ class ThreadPool {
 
     ~ThreadPool() { shutdown(true); }
 
-    private:
     struct Stat_t {
-        StopWatch<>::TimePoint start;             // time when the worker was instantiated
-        float                  work_time = 0;     // time delta the worker was busy with a task
-        int                    task      = 0;     // number of task the worker has completed
-        int                    error     = 0;     // number of errors
-        bool                   running   = true;  // used to shutdown the worker
-        bool                   sleeping  = true;  // is the worker processing a task
+        StopWatch<>::TimePoint start = StopWatch<>::Clock::now();  // when the worker was instantiated
+        std::atomic<float>     work_time{0};      // time delta the worker was busy with a task
+        std::atomic<int>       task{0};           // number of task the worker has completed
+        std::atomic<int>       error{0};          // number of errors
+        std::atomic<bool>      running{true};     // used to shutdown the worker
+        std::atomic<bool>      sleeping{true};    // is the worker processing a task
     };
 
-    std::mutex               mux;
-    std::vector<std::thread> threads;
-    std::vector<Stat_t>      stats;
-    std::vector<Task_t>      tasks;
+    private:
+    // the vectors are changed under `mux` (by insert_worker, shutdown)
+    mutable std::mutex                   mux;
+    std::vector<std::thread>             threads;
+    std::vector<std::unique_ptr<Stat_t>> stats;
+    std::vector<Task_t>                  tasks;
 };
 
 #endif
