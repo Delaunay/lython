@@ -35,11 +35,26 @@ struct Walk {
             }
             break;
         case NodeKind::Starred: target(cast<Starred>(e)->value); break;
-        case NodeKind::Attribute: expr(cast<Attribute>(e)->value); break;
-        case NodeKind::Subscript:
-            expr(cast<Subscript>(e)->value);
-            expr(cast<Subscript>(e)->slice);
+        // the loads of a chain: its base and the indices of its subscripts, by a loop
+        case NodeKind::Attribute: {
+            Array<Attribute*> chain;
+            Attribute*        head = cast<Attribute>(e);
+            ExprNode*         base = nullptr;
+            split_chain<Attribute, ExprNode*>(head, chain, base);
+            expr(base);
             break;
+        }
+        case NodeKind::Subscript: {
+            Array<Subscript*> chain;
+            Subscript*        head = cast<Subscript>(e);
+            ExprNode*         base = nullptr;
+            split_chain<Subscript, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Subscript* n: chain) {
+                expr(n->slice);
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -229,13 +244,21 @@ struct Walk {
             exprs(cast<Compare>(e)->comparators);
             break;
         case NodeKind::Call: {
-            Call* n = cast<Call>(e);
-            expr(n->func);
-            exprs(n->args);
-            for (Keyword& kw: n->keywords) {
-                expr(kw.value);
+            // f(1)(2)(3), x.a(1).b: the suffixes of the chain are visited by a loop (the base
+            // is the operand of its innermost node), a chain of thousands of calls does not
+            // recurse once per call
+            Array<Call*> chain;
+            Call*        head = cast<Call>(e);
+            ExprNode*    base = nullptr;
+            split_chain<Call, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Call* n: chain) {
+                exprs(n->args);
+                for (Keyword& kw: n->keywords) {
+                    expr(kw.value);
+                }
+                exprs(n->varargs);
             }
-            exprs(n->varargs);
             break;
         }
         case NodeKind::JoinedStr:
@@ -248,11 +271,27 @@ struct Walk {
             }
             break;
         case NodeKind::FormattedValue: formatted(cast<FormattedValue>(e)); break;
-        case NodeKind::Attribute: expr(cast<Attribute>(e)->value); break;
-        case NodeKind::Subscript:
-            expr(cast<Subscript>(e)->value);
-            expr(cast<Subscript>(e)->slice);
+        // x.a.b.c and x[i][j]: the suffixes of the chain are visited by a loop, the base is the
+        // operand of the innermost node
+        case NodeKind::Attribute: {
+            Array<Attribute*> chain;
+            Attribute*        head = cast<Attribute>(e);
+            ExprNode*         base = nullptr;
+            split_chain<Attribute, ExprNode*>(head, chain, base);
+            expr(base);
             break;
+        }
+        case NodeKind::Subscript: {
+            Array<Subscript*> chain;
+            Subscript*        head = cast<Subscript>(e);
+            ExprNode*         base = nullptr;
+            split_chain<Subscript, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Subscript* n: chain) {
+                expr(n->slice);
+            }
+            break;
+        }
         case NodeKind::Starred: expr(cast<Starred>(e)->value); break;
         case NodeKind::ListExpr: exprs(cast<ListExpr>(e)->elts); break;
         case NodeKind::TupleExpr: exprs(cast<TupleExpr>(e)->elts); break;

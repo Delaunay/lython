@@ -356,13 +356,12 @@ std::ostream& operator<<(std::ostream& out, Comprehension const& self) {
 //
 // (5).real: `5.real` would lex as the float `5.` followed by a name
 ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& out, int level) {
-    // the chain starts at the node itself, `base` becomes the expression it applies to
-    ExprNode const* base = self;
     Array<Attribute const*> chain;
-    split_chain<Attribute const, ExprNode const*>((base, chain, [](Attribute const*, ExprNode const*) {
-        return (ExprNode const*)nullptr;
-    });
+    ExprNode const*         base = nullptr;
+    split_chain<Attribute const, ExprNode const*>(self, chain, base);
 
+    // (5).real: `5.real` would lex as the float `5.` followed by a name. Only the base of the
+    // chain can be a digit literal (the operand of an attribute is a primary otherwise)
     if (cast<Constant>(base) != nullptr) {
         StringStream ss;
         exec(base, depth, ss, level);
@@ -387,11 +386,9 @@ ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& ou
 }
 
 ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& out, int level) {
-    ExprNode const* base = self;
     Array<Subscript const*> chain;
-    split_chain<Subscript const, ExprNode const*>((base, chain, [](Subscript const*, ExprNode const*) {
-        return (ExprNode const*)nullptr;
-    });
+    ExprNode const*         base = nullptr;
+    split_chain<Subscript const, ExprNode const*>(self, chain, base);
 
     PRINT_CHAIN_BASE(base);
     for (Subscript const* node: chain) {
@@ -404,11 +401,9 @@ ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& ou
 }
 
 ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int level) {
-    ExprNode const* base = self;
     Array<Call const*> chain;
-    split_chain<Call const, ExprNode const*>((base, chain, [](Call const*, ExprNode const*) {
-        return (ExprNode const*)nullptr;
-    });
+    ExprNode const*    base = nullptr;
+    split_chain<Call const, ExprNode const*>(self, chain, base);
 
     PRINT_CHAIN_BASE(base);
     for (Call const* node: chain) {

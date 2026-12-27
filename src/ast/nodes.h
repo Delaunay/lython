@@ -1515,19 +1515,16 @@ T const* cast(Node const* obj) {
 // not a recursion of the parser), the C stack must not be the limit (utilities/recursion.h).
 //
 // `split_chain` collects the chain in `suffixes`, innermost first (the last one is the outermost
-// suffix, applied last), and `chain` becomes the expression the chain applies to (a Name, a
-// Constant, ...). The base is left to the caller: it is lowered by a single recursive call.
-//
-// `visit` is called on every node of the chain, innermost first, with the expression it applies
-// to (the base for the innermost node, `func` for a call and `value` elsewhere). It returns the
-// node that replaces the operand it is given, nullptr keeps it.
+// suffix, applied last), and `base` becomes the expression the chain applies to (a Name, a
+// Constant, ...). The base is left to the caller: it is lowered, printed or walked by a single
+// recursive call.
 //
 // `Node` is the kind of the chain (Attribute, Subscript or Call), `Base` the kind of the
-// expression the chain applies to (`ExprNode`, or `ExprNode const` for the passes that do not
-// change the tree). `chain` is the outermost node of the chain: it is replaced by the expression
-// the chain applies to.
-template <typename Node, typename Base, typename Visit>
-void split_chain(Base*& chain, Array<Node*>& suffixes, Visit&& visit) {
+// expression the chain applies to (`ExprNode`, or `ExprNode const` for the passes that only read
+// the tree). The chain is passed by `chain`: it is the outermost suffix of the chain and it is
+// emptied by the call, the suffixes are in `suffixes` now.
+template <typename Node, typename Base>
+void split_chain(Node*& chain, Array<Node*>& suffixes, std::remove_pointer_t<Base>*& base) {
     using Kind = std::remove_cv_t<Node>;
     // the operand of the node: the callee of a call, the object of an attribute or a subscript
     auto operand = [](Node* node) -> ExprNode* {
@@ -1543,27 +1540,11 @@ void split_chain(Base*& chain, Array<Node*>& suffixes, Visit&& visit) {
         suffixes.push_back(node);
         node = cast<Kind>(operand(node));
     }
-    // the expression the chain applies to: the operand of the innermost suffix
-    ExprNode* base = operand(suffixes[suffixes.size() - 1]);
-    chain          = (Node*)base;
 
-    for (int i = int(suffixes.size()) - 1; i >= 0; i--) {
-        Node* suffix = suffixes[i];
-        // the operand of the innermost node is the base of the chain
-        Base* operand_of = i == 0 ? (Base*)base : (Base*)operand(suffix);
-        Base* replaced   = visit(suffix, operand_of);
-        // nullptr keeps the operand: the passes that only read the tree (the printer) do so
-        if (replaced != nullptr) {
-            if constexpr (!std::is_const_v<Node>) {
-                if constexpr (std::is_same_v<Kind, Call>) {
-                    suffix->func = replaced;
-                } else {
-                    suffix->value = replaced;
-                }
-            }
-        }
-    }
-    suffixes.clear();
+    // the expression the chain applies to: the operand of the innermost suffix
+    base = (std::remove_pointer_t<Base>*)operand(suffixes[suffixes.size() - 1]);
+    // the chain is gone: it is a loop over its suffixes now
+    chain = nullptr;
 }
 
 template <typename T>

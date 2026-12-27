@@ -1830,27 +1830,43 @@ void Compiler::compile_body(Array<StmtNode*>& body) {
 void Compiler::store_target(ExprNode* target, int src) {
     switch (target->kind) {
     case NodeKind::Name: store_name(name_id(cast<Name>(target)->id), src); return;
+    // x.a.b = v: the suffixes of the chain are applied by a loop (split_chain, ast/nodes.h)
     case NodeKind::Attribute: {
-        Attribute* attr = cast<Attribute>(target);
-        int        save = fs->freereg;
-        int        obj  = operand(attr->value);
-        int        k    = constant_str(name_id(attr->attr));
-        if (k <= MAXARG_B) {
-            emit_ABC(OpCode::SETATTR, obj, k, src);
-        } else {
-            int name = alloc_reg();
-            emit_ABx(OpCode::LOADK, name, k);
-            emit_ABC(OpCode::SETATTRR, obj, name, src);
+        Array<Attribute*> chain;
+        Attribute*        head = cast<Attribute>(target);
+        ExprNode*         base = nullptr;
+        split_chain<Attribute, ExprNode*>(head, chain, base);
+
+        int save = fs->freereg;
+        int obj  = operand(base);
+        for (Attribute* attr: chain) {
+            int k = constant_str(name_id(attr->attr));
+            if (k <= MAXARG_B) {
+                emit_ABC(OpCode::SETATTR, obj, k, src);
+            } else {
+                int name = alloc_reg();
+                emit_ABx(OpCode::LOADK, name, k);
+                emit_ABC(OpCode::SETATTRR, obj, name, src);
+            }
+            obj = src;
         }
         free_to(save);
         return;
     }
+    // x[i][j] = v: as above
     case NodeKind::Subscript: {
-        Subscript* sub  = cast<Subscript>(target);
-        int        save = fs->freereg;
-        int        obj  = operand(sub->value);
-        int        key  = operand(sub->slice);
-        emit_ABC(OpCode::SETITEM, obj, key, src);
+        Array<Subscript*> chain;
+        Subscript*        head = cast<Subscript>(target);
+        ExprNode*         base = nullptr;
+        split_chain<Subscript, ExprNode*>(head, chain, base);
+
+        int save = fs->freereg;
+        int obj  = operand(base);
+        for (Subscript* sub: chain) {
+            int key = operand(sub->slice);
+            emit_ABC(OpCode::SETITEM, obj, key, src);
+            obj = src;
+        }
         free_to(save);
         return;
     }
@@ -2026,19 +2042,37 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                 }
                 break;
             }
+            // del x.a.b.c: the suffixes of the chain are applied by a loop (split_chain,
+            // ast/nodes.h): the object of the next attribute is the value of the previous one
             case NodeKind::Attribute: {
-                Attribute* attr = cast<Attribute>(target);
-                int        obj  = operand(attr->value);
-                int        name = alloc_reg();
-                emit_ABx(OpCode::LOADK, name, constant_str(name_id(attr->attr)));
-                emit_ABC(OpCode::DELATTR, obj, name, 0);
+                Array<Attribute*> chain;
+                Attribute*        head = cast<Attribute>(target);
+                ExprNode*         base = nullptr;
+                split_chain<Attribute, ExprNode*>(head, chain, base);
+
+                int obj = operand(base);
+                for (Attribute* attr: chain) {
+                    int name = alloc_reg();
+                    emit_ABx(OpCode::LOADK, name, constant_str(name_id(attr->attr)));
+                    emit_ABC(OpCode::DELATTR, obj, name, 0);
+                    obj = alloc_reg();
+                    emit_ABC(OpCode::GETATTR, obj, obj, name);
+                }
                 break;
             }
             case NodeKind::Subscript: {
-                Subscript* sub = cast<Subscript>(target);
-                int        obj = operand(sub->value);
-                int        key = operand(sub->slice);
-                emit_ABC(OpCode::DELITEM, obj, key, 0);
+                Array<Subscript*> chain;
+                Subscript*        head = cast<Subscript>(target);
+                ExprNode*         base = nullptr;
+                split_chain<Subscript, ExprNode*>(head, chain, base);
+
+                int obj = operand(base);
+                for (Subscript* sub: chain) {
+                    int key = operand(sub->slice);
+                    emit_ABC(OpCode::DELITEM, obj, key, 0);
+                    obj = alloc_reg();
+                    emit_ABC(OpCode::GETITEM, obj, obj, key);
+                }
                 break;
             }
             default: fail("unsupported delete target");
@@ -3464,25 +3498,42 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
 
     case NodeKind::DictExpr: compile_dict(expr, target); break;
 
+    // x.a.b.c: the suffixes of the chain are applied by a loop (split_chain, ast/nodes.h), the
+    // object the chain applies to is compiled once
     case NodeKind::Attribute: {
-        Attribute* n   = cast<Attribute>(expr);
-        int        obj = operand(n->value);
-        int        k   = constant_str(name_id(n->attr));
-        if (k <= MAXARG_C) {
-            emit_ABC(OpCode::GETATTR, target, obj, k);
-        } else {
-            int name = alloc_reg();
-            emit_ABx(OpCode::LOADK, name, k);
-            emit_ABC(OpCode::GETATTRR, target, obj, name);
+        Array<Attribute*> chain;
+        Attribute*        head = cast<Attribute>(expr);
+        ExprNode*         base = nullptr;
+        split_chain<Attribute, ExprNode*>(head, chain, base);
+
+        int obj = operand(base);
+        for (Attribute* n: chain) {
+            int k = constant_str(name_id(n->attr));
+            if (k <= MAXARG_C) {
+                emit_ABC(OpCode::GETATTR, target, obj, k);
+            } else {
+                int name = alloc_reg();
+                emit_ABx(OpCode::LOADK, name, k);
+                emit_ABC(OpCode::GETATTRR, target, obj, name);
+            }
+            obj = target;
         }
         break;
     }
 
+    // x[i][j]: as above
     case NodeKind::Subscript: {
-        Subscript* n   = cast<Subscript>(expr);
-        int        obj = operand(n->value);
-        int        key = operand(n->slice);
-        emit_ABC(OpCode::GETITEM, target, obj, key);
+        Array<Subscript*> chain;
+        Subscript*        head = cast<Subscript>(expr);
+        ExprNode*         base = nullptr;
+        split_chain<Subscript, ExprNode*>(head, chain, base);
+
+        int obj = operand(base);
+        for (Subscript* n: chain) {
+            int key = operand(n->slice);
+            emit_ABC(OpCode::GETITEM, target, obj, key);
+            obj = target;
+        }
         break;
     }
 

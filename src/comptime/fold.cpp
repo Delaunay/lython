@@ -303,6 +303,50 @@ struct Folder: public Walk {
         return name == self || final_name(name) || pure_function(name) || comptime_name(name);
     }
 
+    // x.a.b.c and f(1)(2)(3): the suffixes of the chain are walked by a loop, the base is the
+    // operand of the innermost node (a chain of thousands of suffixes does not recurse once per
+    // suffix). `visit` is the rest of the analysis of a node, `operand` its object or callee
+    template <typename Node, typename Visit>
+    bool evaluable_chain(ExprNode* e, Visit&& visit) {
+        using Kind = std::remove_cv_t<Node>;
+        auto operand = [](Node* node) -> ExprNode* {
+            if constexpr (std::is_same_v<Kind, Call>) {
+                return node->func;
+            } else {
+                return node->value;
+            }
+        };
+
+        Array<Node*> chain;
+        ExprNode*    base = e;
+        while (Node* suffix = cast<Kind>(base)) {
+            chain.push_back(suffix);
+            base = operand(suffix);
+        }
+        // the base of the chain
+        if (!visit(base)) {
+            return false;
+        }
+        for (Node* suffix: chain) {
+            if constexpr (std::is_same_v<Kind, Subscript>) {
+                if (!evaluable(suffix->slice)) {
+                    return false;
+                }
+            }
+            if constexpr (std::is_same_v<Kind, Call>) {
+                if (!all(suffix->args) || !all(suffix->varargs)) {
+                    return false;
+                }
+                for (Keyword& kw: suffix->keywords) {
+                    if (!evaluable(kw.value)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     bool evaluable(ExprNode* e) {
         if (e == nullptr) {
             return false;
@@ -449,32 +493,23 @@ struct Folder: public Walk {
             IfExp* n = cast<IfExp>(e);
             return evaluable(n->test) && evaluable(n->body) && evaluable(n->orelse);
         }
-        case NodeKind::Subscript: {
-            Subscript* n = cast<Subscript>(e);
-            return evaluable(n->value) && evaluable(n->slice);
-        }
+        case NodeKind::Subscript:
+            return evaluable_chain<Subscript>(e, [&](ExprNode* base) { return evaluable(base); });
         case NodeKind::Slice: {
             Slice* n = cast<Slice>(e);
             return opt(n->lower) && opt(n->upper) && opt(n->step);
         }
-        case NodeKind::Attribute: {
-            Attribute* n = cast<Attribute>(e);
-            return is_pure_attribute(n->attr) && evaluable(n->value);
-        }
-        case NodeKind::Call: {
-            Call* n      = cast<Call>(e);
-            Name* callee = cast<Name>(n->func);
-            bool  called = callee != nullptr && options.user_functions && pure_function(name_id(callee->id));
-            if ((!called && !evaluable(n->func)) || !all(n->args) || !all(n->varargs)) {
-                return false;
-            }
-            for (Keyword& kw: n->keywords) {
-                if (!evaluable(kw.value)) {
-                    return false;
-                }
-            }
-            return true;
-        }
+        case NodeKind::Attribute:
+            return evaluable_chain<Attribute>(e, [&](ExprNode* base) {
+                return is_pure_attribute(cast<Attribute>(e)->attr) && evaluable(base);
+            });
+        case NodeKind::Call:
+            return evaluable_chain<Call>(e, [&](ExprNode* base) {
+                Name* callee = cast<Name>(base);
+                bool  called =
+                    callee != nullptr && options.user_functions && pure_function(name_id(callee->id));
+                return called || evaluable(base);
+            });
         case NodeKind::JoinedStr: return fstring(cast<JoinedStr>(e));
         case NodeKind::ListComp: return comprehension(cast<ListComp>(e)->generators, {cast<ListComp>(e)->elt});
         case NodeKind::SetComp: return comprehension(cast<SetComp>(e)->generators, {cast<SetComp>(e)->elt});
