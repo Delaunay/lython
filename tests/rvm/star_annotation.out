@@ -1,0 +1,6 @@
+(1, 'a') typing.Unpack[Ts]
+(2, 'A') {'args': *tuple[int, str]}
+(1, (2,), 3, {'z': 4}) {'a': <class 'int'>, 'args': <class 'str'>, 'k': 1, 'kw': 3, 'return': 4} ['a', 'args', 'k', 'kw', 'return']
+(1, 2) {'args': typing.Unpack[Ts]}
+ValueError too many values to unpack (expected 1)
+TypeError

@@ -290,6 +290,31 @@ TEST_CASE("RVM_compile_errors") {
             "SyntaxError: cannot assign to yield expression (line 2)\n");
     REQUIRE(error("def f():\n    for (yield) in x:\n        pass\n") ==
             "SyntaxError: cannot assign to yield expression (line 2)\n");
+    // __debug__ is a constant: nothing can bind it
+    for (char const* code: {"__debug__ = 1\n",
+                            "a.__debug__ = 1\n",
+                            "a, [*__debug__] = 1\n",
+                            "def f(*, __debug__): pass\n",
+                            "def __debug__(): pass\n",
+                            "class __debug__: pass\n",
+                            "import x as __debug__\n",
+                            "from x import __debug__\n",
+                            "for __debug__ in x: pass\n",
+                            "f(__debug__=1)\n",
+                            "(__debug__ := 1)\n",
+                            "__debug__ += 1\n",
+                            "[1 for __debug__ in x]\n",
+                            "lambda __debug__: 1\n",
+                            "type __debug__ = 1\n",
+                            "def f[__debug__](): pass\n"}) {
+        INFO(code);
+        REQUIRE(error(code).find("SyntaxError: cannot assign to __debug__") != std::string::npos);
+    }
+    REQUIRE(error("match x:\n    case [*__debug__]: pass\n").find("cannot assign to __debug__") != std::string::npos);
+    REQUIRE(error("try: pass\nexcept E as __debug__: pass\n").find("cannot assign to __debug__") !=
+            std::string::npos);
+    REQUIRE(error("del __debug__\n").find("SyntaxError: cannot delete __debug__") != std::string::npos);
+    REQUIRE(execute("def f():\n    if __debug__:\n        return 1\nf()\n").result.ok);
     REQUIRE(error("x = f() = 1\n") == "SyntaxError: cannot assign to function call (line 1)\n");
     REQUIRE(error("f() = x = 1\n") == "SyntaxError: cannot assign to function call (line 1)\n");
     REQUIRE(error("1 is not not 2\n").find("SyntaxError: invalid syntax") != std::string::npos);

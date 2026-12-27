@@ -52,6 +52,16 @@ for: only the intentional runtime errors and the annotation violations (python i
       sys.modules / sys.meta_path / sys.path / `builtins.__import__ = hook` make every import
       possible; `f.__defaults__ = ...` disables the missing-argument checks of the user
       functions. A per class / per object analysis would keep more checks
+* [ ] Type narrowing: sema reports false errors on the usual code for unions
+      (`def f(x: int | None): if x is None: return 0; return x + 1`: unsupported operand Add).
+      Needed: `is None`, isinstance, truthiness, `not` / `and` / `or`, assert, while, early
+      returns, the if else / comprehension conditions, match cases, `self.x` paths, the
+      assignments to an annotated name; merge the branches after an if / try / loop.
+      The lowered code keeps the tests in temporaries (`LY_0 = x is None; if LY_0:`, the chains
+      `if not LY_0: LY_0 = x > 3`): the second sema of SEMA -> LOWERING -> SEMA must see the
+      condition behind the name
+* [ ] The compile time SyntaxErrors of `def f(x: *Ts)` (only `*args` takes a starred annotation)
+      say "can't use starred expression here" (python: invalid syntax)
 * [ ] Annotated variables keep their type (`match: int = 6; match = [1]` is a TypeError, python
       accepts it): soft_keywords, annotations and union_type stay in rvm_failures.txt for it
 * [ ] builtins.pyi is analysed by every process that runs sema (`lython rvm print(1)` included):
@@ -66,11 +76,10 @@ for: only the intentional runtime errors and the annotation violations (python i
       of its classes unchanged; writes into the elements of their other arrays (the arguments of
       a FunctionDef, ...) are not covered
 * [ ] Compile time SyntaxErrors are sema's (the lowering and the register VM compiler assert
-      them, EXPECT_VALID in src/rvm/compiler.cpp). Gaps: `def f(*args: *Ts)` is rejected (can't
-      use starred expression here, python accepts it); the "here. Maybe you meant '==' instead
+      them, EXPECT_VALID in src/rvm/compiler.cpp). Gap: the "here. Maybe you meant '==' instead
       of '='?" of an invalid target approximates python's parser rule (the AST knows only the
       parentheses of a yield: `(a, f()) = x` gets the suggestion, `(a if b else c) = 1` does
-      not); `__debug__` can be assigned
+      not)
 * [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
       is unknown; range, generator[T], coroutine[T], dict_keys / dict_values / dict_items and
       ellipsis are object types of the stub (not bound as names), the other iterators are
@@ -189,6 +198,8 @@ Tests / CI
       early) and the time measured on the monotonic clock, never to the time a wait was asked
       for; the asyncio programs that check an order of completion keep their delays >= 0.05 s
       apart
+* [ ] tests/rvm/gc_builtins.py takes ~20 s in a -O0 build, in each of its 4 variants (the longest
+      tests of the suite): find what is slow or make it smaller
 * [ ] The conservative collector prototype (src/stdlib/garbage.*) scans the C stack between the
       frame address and the stack's end: under ASan with detect_stack_use_after_return=1 the
       locals live on a heap "fake stack" it does not scan (garbage_test passes with the default

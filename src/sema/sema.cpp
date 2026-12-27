@@ -323,6 +323,20 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return annotation;
     }
 
+    // tuple[*Ts], tuple[int, *tuple[str, ...]], Callable[[*Ts], R]: any number of elements,
+    // not modeled
+    auto unpacks = [](Array<ExprNode*> const& elts) {
+        for (ExprNode* elt: elts) {
+            if (elt != nullptr && elt->kind == NodeKind::Starred) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (unpacks(params)) {
+        return nullptr;
+    }
+
     // Resolve the type parameters, invalid parameters are reported by is_type
     auto param = [&](int i) -> TypeExpr* {
         if (i >= params.size()) {
@@ -362,7 +376,7 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
     case GenericKind::Callable: {
         // Callable[[A, B], R]; Callable[..., R] has unknown arguments, it is not checked
         ListExpr* args = params.size() == 2 ? cast<ListExpr>(params[0]) : nullptr;
-        if (args == nullptr) {
+        if (args == nullptr || unpacks(args->elts)) {
             return nullptr;
         }
         Arrow* type = annotation->new_object<Arrow>();
@@ -2141,7 +2155,128 @@ static String literal_string(ExprNode* expr) {
     return String();
 }
 
+// __debug__ is a constant: no statement nor expression can bind it (python's forbidden_name)
+void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
+    int  bound  = 0;
+    auto bind   = [&](StringRef name) { bound += name == debug; };
+    auto maybe  = [&](Optional<Identifier> const& name) { bound += name.has_value() && name.value() == debug; };
+    auto params = [&](Array<TypeParam> const& type_params) {
+        for (TypeParam const& param: type_params) {
+            bind(param.name);
+        }
+    };
+    auto keywords = [&](Array<Keyword> const& kws) {
+        for (Keyword const& kw: kws) {
+            bind(kw.arg);
+        }
+    };
+    auto arguments = [&](Arguments& args) {
+        args.visit([&](ArgumentIter<false> const& iter) { bind(iter.arg.arg); });
+    };
+    auto target = [&](ExprNode* expr, bool store_attribute = true) {
+        Array<ExprNode*> targets{expr};
+        while (!targets.empty()) {
+            ExprNode* item = targets.back();
+            targets.pop_back();
+            if (Name* name = cast<Name>(item)) {
+                bind(name->id);
+            } else if (Attribute* attr = cast<Attribute>(item)) {
+                if (store_attribute) {
+                    bind(attr->attr);
+                }
+            } else if (Starred* star = cast<Starred>(item)) {
+                targets.push_back(star->value);
+            } else if (TupleExpr* tuple = cast<TupleExpr>(item)) {
+                targets.insert(targets.end(), tuple->elts.begin(), tuple->elts.end());
+            } else if (ListExpr* list = cast<ListExpr>(item)) {
+                targets.insert(targets.end(), list->elts.begin(), list->elts.end());
+            }
+        }
+    };
+    auto generators = [&](Array<Comprehension> const& gens) {
+        for (Comprehension const& gen: gens) {
+            target(gen.target);
+        }
+    };
+
+    switch (node->kind) {
+    case NodeKind::Assign:
+        for (ExprNode* t: cast<Assign>(node)->targets) {
+            target(t);
+        }
+        break;
+    case NodeKind::AugAssign: target(cast<AugAssign>(node)->target, false); break;
+    case NodeKind::AnnAssign: target(cast<AnnAssign>(node)->target); break;
+    case NodeKind::NamedExpr: target(cast<NamedExpr>(node)->target); break;
+    case NodeKind::For: target(cast<For>(node)->target); break;
+    case NodeKind::With:
+        for (WithItem const& item: cast<With>(node)->items) {
+            if (item.optional_vars.has_value()) {
+                target(item.optional_vars.value());
+            }
+        }
+        break;
+    case NodeKind::Delete:
+        for (ExprNode* t: cast<Delete>(node)->targets) {
+            target(t, false);
+        }
+        if (bound > 0) {
+            SEMA_ERROR(node, SemaSyntaxError, "cannot delete __debug__");
+        }
+        return;
+    case NodeKind::ListComp: generators(cast<ListComp>(node)->generators); break;
+    case NodeKind::SetComp: generators(cast<SetComp>(node)->generators); break;
+    case NodeKind::DictComp: generators(cast<DictComp>(node)->generators); break;
+    case NodeKind::GeneratorExp: generators(cast<GeneratorExp>(node)->generators); break;
+    case NodeKind::Lambda: arguments(cast<Lambda>(node)->args); break;
+    case NodeKind::Call: keywords(cast<Call>(node)->keywords); break;
+    case NodeKind::FunctionDef: {
+        FunctionDef* def = cast<FunctionDef>(node);
+        bind(def->name);
+        params(def->type_params);
+        arguments(def->args);
+        break;
+    }
+    case NodeKind::ClassDef: {
+        ClassDef* cls = cast<ClassDef>(node);
+        bind(cls->name);
+        params(cls->type_params);
+        keywords(cls->keywords);
+        break;
+    }
+    case NodeKind::TypeAlias:
+        bind(cast<TypeAlias>(node)->name);
+        params(cast<TypeAlias>(node)->type_params);
+        break;
+    case NodeKind::Import:
+    case NodeKind::ImportFrom:
+        for (Alias const& alias: node->kind == NodeKind::Import ? cast<Import>(node)->names
+                                                                : cast<ImportFrom>(node)->names) {
+            bind(alias.asname.has_value() ? alias.asname.value() : alias.name);
+        }
+        break;
+    case NodeKind::Try:
+        for (ExceptHandler const& handler: cast<Try>(node)->handlers) {
+            maybe(handler.name);
+        }
+        break;
+    case NodeKind::MatchMapping: maybe(cast<MatchMapping>(node)->rest); break;
+    case NodeKind::MatchStar: maybe(cast<MatchStar>(node)->name); break;
+    case NodeKind::MatchAs: maybe(cast<MatchAs>(node)->name); break;
+    case NodeKind::MatchClass:
+        for (Identifier const& name: cast<MatchClass>(node)->kwd_attrs) {
+            bind(name);
+        }
+        break;
+    default: break;
+    }
+    if (bound > 0) {
+        SEMA_ERROR(node, SemaSyntaxError, "cannot assign to __debug__");
+    }
+}
+
 void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
+    StringRef const debug("__debug__");
     // an explicit stack: the nesting of a program is not bounded by the C++ stack
     Array<Node*> stack{root};
     while (!stack.empty()) {
@@ -2149,6 +2284,10 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
         stack.pop_back();
         if (node == nullptr) {
             continue;
+        }
+        // builtins.pyi declares it
+        if (!stub_mode) {
+            check_debug_binding(node, debug);
         }
         // the targets of the assignments, deletions, loops and with statements
         Array<ExprNode*> targets;
@@ -3029,16 +3168,24 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         // they are not part of the positional signature
         if (in(iter.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
             TypeExpr* ann_t = nullptr;
+            // *args: *tuple[int, str], the type of args itself; *args: *Ts, its elements are unknown
+            TypeExpr* unpacked_t = nullptr;
             if (iter.arg.annotation.has_value()) {
-                bool valid = false;
-                ann_t      = resolve_annotation(iter.arg.annotation.value(), depth, valid);
-                if (!valid) {
-                    ann_t = nullptr;
+                bool      valid      = false;
+                ExprNode* annotation = iter.arg.annotation.value();
+                Starred*  star       = iter.kind == ArgumentKind::VarArg ? cast<Starred>(annotation) : nullptr;
+                TypeExpr* type       = resolve_annotation(star != nullptr ? star->value : annotation, depth, valid);
+                if (valid && star == nullptr) {
+                    ann_t = type;
+                } else if (valid && cast<TupleType>(type) != nullptr) {
+                    unpacked_t = type;
                 }
             }
 
             TypeExpr* arg_t = nullptr;
-            if (iter.kind == ArgumentKind::VarArg) {
+            if (unpacked_t != nullptr) {
+                arg_t = unpacked_t;
+            } else if (iter.kind == ArgumentKind::VarArg) {
                 ArrayType* type = arrow->new_object<ArrayType>();
                 type->value     = ann_t;
                 arg_t           = type;
@@ -3514,13 +3661,27 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
 
     // the annotations that are values: evaluated in the enclosing scope (their := bind its
     // names), in the annotation scope of a generic function
-    n->args.visit([&](ArgumentIter<false> const& iter) {
-        if (iter.arg.annotation.has_value()) {
-            value_annotation(iter.arg.annotation.value(), n->type_params.empty(), depth);
+    auto value_annotations = [&]() {
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                ExprNode* annotation = iter.arg.annotation.value();
+                Starred*  star       = iter.kind == ArgumentKind::VarArg ? cast<Starred>(annotation) : nullptr;
+                value_annotation(star != nullptr ? star->value : annotation, n->type_params.empty(), depth);
+            }
+        });
+        if (n->returns.has_value()) {
+            value_annotation(n->returns.value(), n->type_params.empty(), depth);
         }
-    });
-    if (n->returns.has_value()) {
-        value_annotation(n->returns.value(), n->type_params.empty(), depth);
+    };
+    if (decorator_class != nullptr && lst != nullptr && lst->kind == NodeKind::ClassDef) {
+        // a method: they see the names of the class body
+        Scope class_scope(bindings);
+        for (ClassDef::Attr const& attr: decorator_class->attributes) {
+            bindings.add(attr.name, attr.stmt, attr.type);
+        }
+        value_annotations();
+    } else {
+        value_annotations();
     }
 
     // Insert the function into the global context

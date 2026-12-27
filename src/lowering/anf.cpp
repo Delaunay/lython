@@ -140,7 +140,10 @@ static bool future_annotations_of(Module* mod) {
 }
 
 // an annotation the compiler cannot evaluate as it is
-static bool needs_lowering(ExprNode* expr) { return comptime::is_value_expression(expr); }
+static bool needs_lowering(ExprNode* expr) {
+    // *args: *Ts, the one element Ts unpacks to
+    return expr->kind == NodeKind::Starred || comptime::is_value_expression(expr);
+}
 
 // the parameter and return annotations of a function in python's order of evaluation (the
 // regular parameters before the positional only ones, *args, the keyword only ones, **kwargs,
@@ -2596,7 +2599,17 @@ StmtRet ANF::functiondef(FunctionDef_t* n, int depth) {
     std::size_t first_annotation = exprs.size();
     if (lower_annotations) {
         for (Optional<ExprNode*>* slot: slots) {
-            if (slot->has_value()) {
+            if (!slot->has_value()) {
+                continue;
+            }
+            // def f(*args: *Ts): the annotation is `__builtin_unpack(Ts, 1)[0]`
+            if (Starred* star = cast<Starred>(slot->value())) {
+                Subscript* element = new_object<Subscript>();
+                element->value     = located(make_call("__builtin_unpack", {star->value, const_int(1)}), star);
+                element->slice     = const_int(0);
+                element->ctx       = ExprContext::Load;
+                exprs.push_back(element);
+            } else {
                 exprs.push_back(slot->value());
             }
         }

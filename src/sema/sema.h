@@ -479,6 +479,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<StringRef> lazy_functions;
     // a NameError for the name `n` (not reported when the names are dynamic)
     bool             unknown_name_is_error(ExprNode* n);
+    void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;
     // an exception class of builtins.pyi (BaseException and its subclasses)
