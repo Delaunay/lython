@@ -9,47 +9,60 @@
 namespace lython {
 
 #if BUILD_LINUX
-void BoehmGarbageCollector::mark_registers(GCGen gen) {
 
-#if BUILD_WEBASSEMBLY
-
-#else
-    void* registers[16];
-
-    // Inline assembly to capture register values
-    __asm__ volatile (
-        "movq %%rax, %0\n"
-        "movq %%rbx, %1\n"
-        "movq %%rcx, %2\n"
-        "movq %%rdx, %3\n"
-        "movq %%rsi, %4\n"
-        "movq %%rdi, %5\n"
-        "movq %%rbp, %6\n"
-        "movq %%rsp, %7\n"
-        "movq %%r8, %8\n"
-        "movq %%r9, %9\n"
-        "movq %%r10, %10\n"
-        "movq %%r11, %11\n"
-        "movq %%r12, %12\n"
-        "movq %%r13, %13\n"
-        "movq %%r14, %14\n"
-        "movq %%r15, %15\n"
-        : "=g"(registers[0]), "=g"(registers[1]), "=g"(registers[2]), "=g"(registers[3]),
-          "=g"(registers[4]), "=g"(registers[5]), "=g"(registers[6]), "=g"(registers[7]),
-          "=g"(registers[8]), "=g"(registers[9]), "=g"(registers[10]), "=g"(registers[11]),
-          "=g"(registers[12]), "=g"(registers[13]), "=g"(registers[14]), "=g"(registers[15])
-        :  // No input operands
-        : "memory" // Clobbers memory to avoid reordering
-    );
-
-    // Check each register to see if it contains a pointer
-    for (int i = 0; i < 16; ++i) {
-        // relocating registers mean changing their values
-        if (is_pointer(gen, registers[i])) {
-            mark_obj(registers[i], gen, Mark::Register);
-        }
-    }
+// The collector is conservative: it does not know where the live references are, so every word
+// of the stack and of the writable segments is scanned (mark_stack, mark_globals). The values
+// held in registers are not on the stack, they have to be spilled there first.
+//
+// x86_64 used to spill all 16 general purpose registers with inline assembly (movq %%rax, ...),
+// which only assembles on x86_64. The spill is portable now: __builtin_unwind_init() lays the
+// callee saved registers of the target out in the frame, no target specific assembly.
+//
+// A spilled word is only a root if it holds a pointer to one of our objects: the words are
+// filtered by is_pointer, exactly like the words of the stack and of the globals.
+#if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
+// gcc/clang: __builtin_unwind_init() spills the callee saved registers of the target into the
+// frame of the function that calls it. The spill is asked for in a separate noinline function
+// (so the registers are spilled in the frame of its caller, mark_registers, which is the frame
+// that holds the live references) and that frame is returned.
+void* lython_spill_registers(void) __attribute__((noinline));
+void* lython_spill_registers(void) {
+    __builtin_unwind_init();
+    return __builtin_frame_address(0);
+}
 #endif
+
+void** BoehmGarbageCollector::register_spill() {
+#if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
+    void** spilled = (void**)lython_spill_registers();
+
+    // the words of the spill area, up to the frame pointer of the caller (the frame of
+    // mark_registers): a target without a frame pointer does not spill, its values stay in
+    // registers and are not roots of this collector
+    void** frame = (void**)spilled[0];
+    if (frame == nullptr || frame < spilled) {
+        return nullptr;
+    }
+    return spilled;
+#else
+    return nullptr;
+#endif
+}
+
+void BoehmGarbageCollector::mark_registers(GCGen gen) {
+    void** spilled = register_spill();
+    if (spilled == nullptr) {
+        // webassembly (the values live on the stack), or a target that does not spill the
+        // callee saved registers: nothing to scan
+        return;
+    }
+
+    // the words of the spill area, up to the frame pointer of the caller
+    void** frame = (void**)spilled[0];
+    for (void** current = spilled; current < frame; ++current) {
+        // relocating registers mean changing their values
+        possible_pointer(gen, current, Mark::Register);
+    }
 }
 void BoehmGarbageCollector::mark_stack(GCGen gen) {
     pthread_attr_t attr;

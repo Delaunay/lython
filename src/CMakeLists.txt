@@ -217,7 +217,10 @@ SET(ADD_SOURCE
 IF(BUILD_WINDOWS)
 ENDIF()
 
-IF(BUILD_POSIX AND NOT BUILD_WEBASSEMBLY)
+# -mavx2 is an x86_64 only option: no lython source uses AVX2 intrinsics (xxHash picks its
+# vector backend from the target itself), so it is a pure auto-vectorisation hint for x86_64 and
+# must not be passed to other targets (arm64 g++ rejects it: "unrecognized command-line option")
+IF(BUILD_POSIX AND NOT BUILD_WEBASSEMBLY AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     ADD_COMPILE_OPTIONS(-mavx2)
 ENDIF()
 
