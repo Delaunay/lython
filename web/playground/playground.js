@@ -1,7 +1,10 @@
-// The page: an editor (editor.js), the requests are sent to the worker (worker.js)
+// The page: an editor (editor.js), the requests are sent to the worker (worker.js),
+// the errors of the code are shown below it as it is edited (checker.js)
 import { createEditor, createOutput } from "./editor.js";
+import { createChecker } from "./checker.js";
 
 const output = createOutput(document.getElementById("output"));
+const problems = document.getElementById("problems");
 const status = document.getElementById("status");
 const buttons = document.querySelectorAll("button[data-op]");
 const stop = document.getElementById("stop");
@@ -100,5 +103,13 @@ const editor = createEditor(document.getElementById("code"), saved || example, (
     if (stop.disabled) {
         send("run");
     }
+}, () => checker.edited());
+
+problems.textContent = "checking...";
+const checker = createChecker(() => editor.getValue(), (result) => {
+    problems.textContent = result.output;
+    problems.classList.toggle("error", !result.ok);
 });
+
 start();
+checker.check();
