@@ -1508,6 +1508,46 @@ T const* cast(Node const* obj) {
     return nullptr;
 }
 
+// the operand of a postfix chain node: the callee of a call, the object of an attribute or a
+// subscript (`Call::func`, `Attribute::value`, `Subscript::value`)
+template <typename Node>
+ExprNode* operand(Node* node) {
+    if constexpr (std::is_same_v<std::remove_cv_t<Node>, Call>) {
+        return node->func;
+    } else {
+        return node->value;
+    }
+}
+
+    // the statements a chain of postfix operations is lowered to (`a.x.b = v` is a setattr then a
+    // getattr, `del a[i][j]` a delitem then a getitem, ...): the statements follow each other, the
+    // passes over them (the lowering, the compiler) walk them by a loop and not by a recursion: a
+    // chain of thousands of suffixes is as many statements but the C stack must not be the limit
+    // (utilities/recursion.h)
+    //
+    // `stmt` is the statement the chain continues with, nullptr when it is not one of them. The
+    // lowering emits one `__builtin_getattr(object, "x")` or `__builtin_getitem(object, i)` per
+    // suffix of `x.a.b.c = v` / `del x.a.b`, an expression statement whose first argument is the
+    // object the next suffix applies to.
+    inline static StmtNode* chain_statement(StmtNode* stmt) {
+        if (Expr* expr = cast<Expr>(stmt)) {
+            Call* call = cast<Call>(expr->value);
+            if (call == nullptr) {
+                return nullptr;
+            }
+            Name* func = cast<Name>(call->func);
+            if (func == nullptr || call->args.size() != 2 || !call->keywords.empty() ||
+                !call->varargs.empty()) {
+                return nullptr;
+            }
+            StringRef id = func->id;
+            return id == StringRef("__builtin_getattr") || id == StringRef("__builtin_getitem")
+                       ? stmt
+                       : nullptr;
+        }
+        return nullptr;
+    }
+
 // The postfix chains: `x.a.b`, `f(1)(2)`, `s[0][1]`, `f(1).a[2].b` are chains of Attribute,
 // Subscript and Call nodes, each of them holding the expression it applies to (`value`, `func`).
 // The passes over the AST walk them by a loop instead of recursing once per suffix: `x.a.a.a...`
@@ -1525,20 +1565,10 @@ T const* cast(Node const* obj) {
 // emptied by the call, the suffixes are in `suffixes` now.
 template <typename Node, typename Base>
 void split_chain(Node*& chain, Array<Node*>& suffixes, std::remove_pointer_t<Base>*& base) {
-    using Kind = std::remove_cv_t<Node>;
-    // the operand of the node: the callee of a call, the object of an attribute or a subscript
-    auto operand = [](Node* node) -> ExprNode* {
-        if constexpr (std::is_same_v<Kind, Call>) {
-            return node->func;
-        } else {
-            return node->value;
-        }
-    };
-
-    Node* node = cast<Kind>(chain);
+    Node* node = cast<std::remove_cv_t<Node>>(chain);
     while (node != nullptr) {
         suffixes.push_back(node);
-        node = cast<Kind>(operand(node));
+        node = cast<std::remove_cv_t<Node>>(operand(node));
     }
 
     // the expression the chain applies to: the operand of the innermost suffix

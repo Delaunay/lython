@@ -303,37 +303,32 @@ struct Folder: public Walk {
         return name == self || final_name(name) || pure_function(name) || comptime_name(name);
     }
 
-    // x.a.b.c and f(1)(2)(3): the suffixes of the chain are walked by a loop, the base is the
-    // operand of the innermost node (a chain of thousands of suffixes does not recurse once per
-    // suffix). `visit` is the rest of the analysis of a node, `operand` its object or callee
+    // x.a.b.c, f(1)(2)(3) and s[0][1]: the suffixes of the chain are walked by a loop, the base
+    // of the chain (the operand of its innermost suffix) and the operands of the suffixes are
+    // analysed by `evaluable` (a chain of thousands of suffixes does not recurse once per suffix).
+    // `visit` is the rest of the analysis of a single suffix (the attribute name, the callee)
     template <typename Node, typename Visit>
     bool evaluable_chain(ExprNode* e, Visit&& visit) {
-        using Kind = std::remove_cv_t<Node>;
-        auto operand = [](Node* node) -> ExprNode* {
-            if constexpr (std::is_same_v<Kind, Call>) {
-                return node->func;
-            } else {
-                return node->value;
-            }
-        };
-
         Array<Node*> chain;
         ExprNode*    base = e;
-        while (Node* suffix = cast<Kind>(base)) {
+        while (Node* suffix = cast<Node>(base)) {
             chain.push_back(suffix);
             base = operand(suffix);
         }
-        // the base of the chain
-        if (!visit(base)) {
+        // the base of the chain: the object the innermost suffix applies to
+        if (!evaluable(base)) {
             return false;
         }
         for (Node* suffix: chain) {
-            if constexpr (std::is_same_v<Kind, Subscript>) {
+            if (!visit(suffix)) {
+                return false;
+            }
+            if constexpr (std::is_same_v<Node, Subscript>) {
                 if (!evaluable(suffix->slice)) {
                     return false;
                 }
             }
-            if constexpr (std::is_same_v<Kind, Call>) {
+            if constexpr (std::is_same_v<Node, Call>) {
                 if (!all(suffix->args) || !all(suffix->varargs)) {
                     return false;
                 }
@@ -500,15 +495,14 @@ struct Folder: public Walk {
             return opt(n->lower) && opt(n->upper) && opt(n->step);
         }
         case NodeKind::Attribute:
-            return evaluable_chain<Attribute>(e, [&](ExprNode* base) {
-                return is_pure_attribute(cast<Attribute>(e)->attr) && evaluable(base);
+            return evaluable_chain<Attribute>(e, [&](Attribute* suffix) {
+                return is_pure_attribute(suffix->attr);
             });
         case NodeKind::Call:
-            return evaluable_chain<Call>(e, [&](ExprNode* base) {
-                Name* callee = cast<Name>(base);
-                bool  called =
-                    callee != nullptr && options.user_functions && pure_function(name_id(callee->id));
-                return called || evaluable(base);
+            return evaluable_chain<Call>(e, [&](Call* suffix) {
+                Name* callee = cast<Name>(operand(suffix));
+                return callee != nullptr && options.user_functions &&
+                       pure_function(name_id(callee->id));
             });
         case NodeKind::JoinedStr: return fstring(cast<JoinedStr>(e));
         case NodeKind::ListComp: return comprehension(cast<ListComp>(e)->generators, {cast<ListComp>(e)->elt});

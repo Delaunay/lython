@@ -1902,6 +1902,27 @@ Compiler::LocationScope::~LocationScope() {
 }
 
 void Compiler::compile_stmt(StmtNode* stmt) {
+    // the statements a chain of postfix operations is lowered to follow each other (`x.a.b = v`
+    // is a setattr then a getattr, `del x.a.b` a delattr then a getattr, ...): they are compiled
+    // by a loop, a chain of thousands of suffixes is as many statements but the C stack is not
+    // the limit of the pass (utilities/recursion.h)
+    Array<StmtNode*> chain;
+    for (StmtNode* next = stmt; next != nullptr; next = chain_statement(next)) {
+        chain.push_back(next);
+    }
+
+    int save = fs->freereg;
+    for (StmtNode* stmt: chain) {
+        compile_statement(stmt);
+    }
+    // the registers of the chain are freed by its last statement (the value of the chain, or the
+    // object of its last suffix), like a single statement
+    if (chain.empty()) {
+        free_to(save);
+    }
+}
+
+void Compiler::compile_statement(StmtNode* stmt) {
     RecursionScope recursion_scope;
     set_location(*stmt);
     int save = fs->freereg;

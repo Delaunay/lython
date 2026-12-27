@@ -2685,7 +2685,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
 // recurse once per subscript
 TypeExpr* SemanticAnalyser::subscript_chain(Subscript* n, int depth) {
     // list[i32], Dict[str, i32]: a generic alias, its parameters are types
-    if (generic_kind(bindings, n) != GenericKind::None) {
+    if (generic_kind(bindings, n->value) != GenericKind::None) {
         bool old_unevaluated   = unevaluated_annotation;
         unevaluated_annotation = true;
         resolve_type(n, depth);
@@ -2710,6 +2710,9 @@ TypeExpr* SemanticAnalyser::subscript_of(TypeExpr* value_t, Subscript* node, int
     if (value_t == nullptr) {
         return nullptr;
     }
+
+    // a[i] = v (Store), a[i] += v (LoadStore): the context of this subscript
+    bool store = expr_context == ExprContext::Store || expr_context == ExprContext::LoadStore;
 
     TypeExpr* slice_t = exec_with_ctx(ExprContext::Load, node->slice, depth);
 
@@ -2743,14 +2746,14 @@ TypeExpr* SemanticAnalyser::subscript_of(TypeExpr* value_t, Subscript* node, int
         // a key of any type can be looked up (`{3: "x"}[3.0]`, a str subclass): python hashes
         // and compares it, only a store is checked (on an annotated dict)
         auto* dict = cast<DictType>(value_t);
-        if (store_context(node) && slice_t != nullptr && dict->key != nullptr) {
+        if (store && slice_t != nullptr && dict->key != nullptr) {
             typecheck(node->slice, slice_t, nullptr, dict->key, LOC);
         }
         return dict->value;
     }
     case NodeKind::TupleType: {
         auto* tuple = cast<TupleType>(value_t);
-        if (store_context(node)) {
+        if (store) {
             return immutable("tuple");
         }
         if (is_slice) {
@@ -2782,7 +2785,7 @@ TypeExpr* SemanticAnalyser::subscript_of(TypeExpr* value_t, Subscript* node, int
     }
     case NodeKind::Name: {
         if (str(cast<Name>(value_t)->id) == "str") {
-            if (store_context(node)) {
+            if (store) {
                 return immutable("str");
             }
             return value_t;
@@ -2796,7 +2799,7 @@ TypeExpr* SemanticAnalyser::subscript_of(TypeExpr* value_t, Subscript* node, int
     ClassDef*    cls    = nullptr;
     FunctionDef* getter = nullptr;
 
-    if (store_context(node)) {
+    if (store) {
         FunctionDef* setter     = nullptr;
         std::tie(cls, setter)   = find_method(value_t, "__setitem__", depth);
         if (cls != nullptr && setter == nullptr) {

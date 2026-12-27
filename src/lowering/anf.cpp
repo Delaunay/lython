@@ -58,40 +58,49 @@ static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* paren
 static void fill_children_locations(StmtNode* stmt) {
     // `a and b and ...` is lowered to nested ifs
     RecursionScope recursion_scope;
-    switch (stmt->kind) {
-    case NodeKind::If: {
-        If* n = cast<If>(stmt);
-        fill_locations(n->body, stmt);
-        for (auto& b: n->bodies) {
-            fill_locations(b, stmt);
-        }
-        fill_locations(n->orelse, stmt);
-        return;
+    // a chain of postfix operations is lowered to statements that follow each other (`x.a.b = v`
+    // is a setattr then a getattr, ...): they are walked by a loop, the scope counts one of them
+    Array<StmtNode*> chain;
+    for (StmtNode* next = stmt; next != nullptr; next = chain_statement(next)) {
+        chain.push_back(next);
     }
-    case NodeKind::While:
-        fill_locations(cast<While>(stmt)->body, stmt);
-        fill_locations(cast<While>(stmt)->orelse, stmt);
-        return;
-    case NodeKind::For:
-        fill_locations(cast<For>(stmt)->body, stmt);
-        fill_locations(cast<For>(stmt)->orelse, stmt);
-        return;
-    case NodeKind::With: fill_locations(cast<With>(stmt)->body, stmt); return;
-    case NodeKind::Try: {
-        Try* n = cast<Try>(stmt);
-        fill_locations(n->body, stmt);
-        for (ExceptHandler& handler: n->handlers) {
-            fill_locations(handler.body, stmt);
+    for (StmtNode* stmt: chain) {
+        switch (stmt->kind) {
+        case NodeKind::If: {
+            If* n = cast<If>(stmt);
+            fill_locations(n->body, stmt);
+            for (auto& b: n->bodies) {
+                fill_locations(b, stmt);
+            }
+            fill_locations(n->orelse, stmt);
+            return;
         }
-        fill_locations(n->orelse, stmt);
-        fill_locations(n->finalbody, stmt);
-        return;
-    }
-    case NodeKind::FunctionDef: fill_locations(cast<FunctionDef>(stmt)->body, stmt); return;
-    case NodeKind::ClassDef: fill_locations(cast<ClassDef>(stmt)->body, stmt); return;
-    default: return;
+        case NodeKind::While:
+            fill_locations(cast<While>(stmt)->body, stmt);
+            fill_locations(cast<While>(stmt)->orelse, stmt);
+            return;
+        case NodeKind::For:
+            fill_locations(cast<For>(stmt)->body, stmt);
+            fill_locations(cast<For>(stmt)->orelse, stmt);
+            return;
+        case NodeKind::With: fill_locations(cast<With>(stmt)->body, stmt); return;
+        case NodeKind::Try: {
+            Try* n = cast<Try>(stmt);
+            fill_locations(n->body, stmt);
+            for (ExceptHandler& handler: n->handlers) {
+                fill_locations(handler.body, stmt);
+            }
+            fill_locations(n->orelse, stmt);
+            fill_locations(n->finalbody, stmt);
+            return;
+        }
+        case NodeKind::FunctionDef: fill_locations(cast<FunctionDef>(stmt)->body, stmt); return;
+        case NodeKind::ClassDef: fill_locations(cast<ClassDef>(stmt)->body, stmt); return;
+        default: return;
+        }
     }
 }
+
 
 static void fill_locations(Array<StmtNode*>& body, CommonAttributes const* parent) {
     CommonAttributes const* next = parent;
