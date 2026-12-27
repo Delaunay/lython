@@ -1,10 +1,12 @@
 
 Lexer / Parser
 --------------
-* [ ] AST locations: the ones compared with python's (Parser_Python_Locations) are the
-      expressions, statements and patterns; the arguments, keywords, comprehensions, aliases,
-      except handlers and match cases are not; an `elif` has no If node of its own (it is a test
-      of its If), the name of a type alias is not a Name
+* [x] AST locations: the ones compared with python's (Parser_Python_Locations) are the
+      expressions, statements and patterns; the arguments, keywords, aliases, except handlers,
+      comprehensions, with items and match cases have python's four attributes too, except that
+      python gives no location to a comprehension, a with item or a match case (lython keeps the
+      span of the clause for the line information of the compiler); an `elif` has no If node of
+      its own (it is a test of its If), the name of a type alias is not a Name
 * [ ] Deep nesting: the limit of the AST passes is the C stack (utilities/recursion.h). The
       chains of binary operations (`a + b + ...`) are handled by loops in the parser, the
       printer, sema, the folding (comptime/walk.h enter_operation) and the lowering (flat

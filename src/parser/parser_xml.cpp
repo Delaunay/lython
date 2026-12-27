@@ -170,6 +170,8 @@ ExprNode* Parser::parse_xml(Node* parent, int depth) {
         while (token().type() == tok_identifier ||
                (token().type() != tok_operator && peek_token().type() == tok_assign)) {
             Keyword attr;
+            // python's keyword covers `name=value`
+            start_code_loc(&attr, token());
             attr.arg = token_text(token());
             next_token();
             expect_token(tok_assign, true, xml, LOC);
@@ -190,6 +192,7 @@ ExprNode* Parser::parse_xml(Node* parent, int depth) {
                 add_wip_expr(error, xml);
                 PARSER_THROW(SyntaxError, error);
             }
+            end_code_loc(&attr);
             xml->attributes.push_back(attr);
         }
 

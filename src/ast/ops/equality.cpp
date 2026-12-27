@@ -19,12 +19,14 @@ struct Equality {
 
     bool exec(MatchCase const& a, MatchCase const& b, int depth) {
         kwtrace(outlog(), depth, "MatchCase");
-        return exec(a.pattern, b.pattern, depth) && exec(a.guard, b.guard, depth) &&
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               exec(a.pattern, b.pattern, depth) && exec(a.guard, b.guard, depth) &&
                exec(a.body, b.body, depth);
     }
 
     bool exec(ExceptHandler const& a, ExceptHandler const& b, int depth) {
-        return exec(a.type, b.type, depth) && exec(a.name, b.name, depth) &&
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               exec(a.type, b.type, depth) && exec(a.name, b.name, depth) &&
                exec(a.body, b.body, depth);
     }
 
@@ -33,22 +35,26 @@ struct Equality {
     }
 
     bool exec(WithItem const& a, WithItem const& b, int depth) {
-        return exec(a.context_expr, b.context_expr, depth) &&
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               exec(a.context_expr, b.context_expr, depth) &&
                exec(a.optional_vars, b.optional_vars, depth);
     }
 
     bool exec(Comprehension const& a, Comprehension const& b, int depth) {
-        return exec(a.target, b.target, depth) && exec(a.iter, b.iter, depth) &&
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               exec(a.target, b.target, depth) && exec(a.iter, b.iter, depth) &&
                exec(a.ifs, b.ifs, depth);
     }
 
     bool exec(Alias const& a, Alias const& b, int depth) {
         // `import a` has no asname on both sides: equal
-        return a.asname == b.asname && a.name == b.name;
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               a.asname == b.asname && a.name == b.name;
     }
 
     bool exec(Arg const& a, Arg const& b, int depth) {
-        return a.arg == b.arg && exec(a.annotation, b.annotation, depth);
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               a.arg == b.arg && exec(a.annotation, b.annotation, depth);
     }
 
     bool exec(TypeParam const& a, TypeParam const& b, int depth) {
@@ -56,7 +62,8 @@ struct Equality {
     }
 
     bool exec(Keyword const& a, Keyword const& b, int depth) {
-        return a.arg == b.arg && exec(a.value, b.value, depth);
+        return static_cast<CommonAttributes const&>(a) == static_cast<CommonAttributes const&>(b) &&
+               a.arg == b.arg && exec(a.value, b.value, depth);
     }
 
     bool exec(Arguments const& a, Arguments const& b, int depth) {

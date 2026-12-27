@@ -962,11 +962,13 @@ TEST_CASE("Parser_Keyword_Locations") {
     stmt("yield a", 4);
 }
 
-// The locations of the expressions, statements and patterns are python's: the expected
+// The locations of the nodes compared with python's are python's: the expected
 // "<kind> lineno:col_offset-end_lineno:end_col_offset" of every node of a snippet come from
-// python3.12 ast.parse (ast.walk on the expr / stmt / pattern nodes, Tuple named TupleExpr, ...).
+// python3.12 ast.parse (ast.walk on the expr / stmt / pattern nodes and on the arg, keyword,
+// alias and ExceptHandler nodes, Tuple named TupleExpr, ...).
 // Not compared: f-strings (JoinedStr, FormattedValue), the If of an `elif` (a test of its If
-// in lython) and the name of a type alias (an identifier in lython).
+// in lython), the name of a type alias (an identifier in lython), the comprehensions, the
+// with items, the match cases and the `arguments` of a def (python gives them no location).
 // The node lists are generated: add a snippet with an empty list (`{"x = a\n", {}},`) and run
 // `python3.12 scripts/gen_python_locations.py` (`--check` to verify they are up to date)
 struct PythonLocations {
@@ -977,9 +979,9 @@ struct PythonLocations {
 // clang-format off
 Array<PythonLocations> python_locations = {
     {"x = [(lambda: x, lambda v: v) for x in y]\n",
-     {"Assign 1:0-1:41", "Lambda 1:17-1:28", "Lambda 1:6-1:15", "ListComp 1:4-1:41", "Name 1:0-1:1", "Name 1:14-1:15", "Name 1:27-1:28", "Name 1:34-1:35", "Name 1:39-1:40", "TupleExpr 1:5-1:29"}},
+     {"Assign 1:0-1:41", "Lambda 1:17-1:28", "Lambda 1:6-1:15", "ListComp 1:4-1:41", "Name 1:0-1:1", "Name 1:14-1:15", "Name 1:27-1:28", "Name 1:34-1:35", "Name 1:39-1:40", "TupleExpr 1:5-1:29", "arg 1:24-1:25"}},
     {"x = a[(1, 2):3, z[lambda a=1: a:2]]\n",
-     {"Assign 1:0-1:35", "Constant 1:10-1:11", "Constant 1:13-1:14", "Constant 1:27-1:28", "Constant 1:32-1:33", "Constant 1:7-1:8", "Lambda 1:18-1:31", "Name 1:0-1:1", "Name 1:16-1:17", "Name 1:30-1:31", "Name 1:4-1:5", "Slice 1:18-1:33", "Slice 1:6-1:14", "Subscript 1:16-1:34", "Subscript 1:4-1:35", "TupleExpr 1:6-1:12", "TupleExpr 1:6-1:34"}},
+     {"Assign 1:0-1:35", "Constant 1:10-1:11", "Constant 1:13-1:14", "Constant 1:27-1:28", "Constant 1:32-1:33", "Constant 1:7-1:8", "Lambda 1:18-1:31", "Name 1:0-1:1", "Name 1:16-1:17", "Name 1:30-1:31", "Name 1:4-1:5", "Slice 1:18-1:33", "Slice 1:6-1:14", "Subscript 1:16-1:34", "Subscript 1:4-1:35", "TupleExpr 1:6-1:12", "TupleExpr 1:6-1:34", "arg 1:25-1:26"}},
     {"x = [i for i in (a if b else c) if f(d if e else g)]\n",
      {"Assign 1:0-1:52", "Call 1:35-1:51", "IfExp 1:17-1:30", "IfExp 1:37-1:50", "ListComp 1:4-1:52", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:17-1:18", "Name 1:22-1:23", "Name 1:29-1:30", "Name 1:35-1:36", "Name 1:37-1:38", "Name 1:42-1:43", "Name 1:49-1:50", "Name 1:5-1:6"}},
     {"x = a + b * c\n",
@@ -993,7 +995,7 @@ Array<PythonLocations> python_locations = {
     {"x = a < b <= c\n",
      {"Assign 1:0-1:14", "Compare 1:4-1:14", "Name 1:0-1:1", "Name 1:13-1:14", "Name 1:4-1:5", "Name 1:8-1:9"}},
     {"f(a, b=1, *c, **d)\n",
-     {"Call 1:0-1:18", "Constant 1:7-1:8", "Expr 1:0-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:2-1:3", "Starred 1:10-1:12"}},
+     {"Call 1:0-1:18", "Constant 1:7-1:8", "Expr 1:0-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:2-1:3", "Starred 1:10-1:12", "keyword 1:14-1:17", "keyword 1:5-1:8"}},
     {"x = f(a)(b)\n",
      {"Assign 1:0-1:11", "Call 1:4-1:11", "Call 1:4-1:8", "Name 1:0-1:1", "Name 1:4-1:5", "Name 1:6-1:7", "Name 1:9-1:10"}},
     {"x = a.b.c\n",
@@ -1005,7 +1007,7 @@ Array<PythonLocations> python_locations = {
     {"x = b if a else c\n",
      {"Assign 1:0-1:17", "IfExp 1:4-1:17", "Name 1:0-1:1", "Name 1:16-1:17", "Name 1:4-1:5", "Name 1:9-1:10"}},
     {"f = lambda a, b=1: a + b\n",
-     {"Assign 1:0-1:24", "BinOp 1:19-1:24", "Constant 1:16-1:17", "Lambda 1:4-1:24", "Name 1:0-1:1", "Name 1:19-1:20", "Name 1:23-1:24"}},
+     {"Assign 1:0-1:24", "BinOp 1:19-1:24", "Constant 1:16-1:17", "Lambda 1:4-1:24", "Name 1:0-1:1", "Name 1:19-1:20", "Name 1:23-1:24", "arg 1:11-1:12", "arg 1:14-1:15"}},
     {"x = [i * 2 for i in y if i]\n",
      {"Assign 1:0-1:27", "BinOp 1:5-1:10", "Constant 1:9-1:10", "ListComp 1:4-1:27", "Name 1:0-1:1", "Name 1:15-1:16", "Name 1:20-1:21", "Name 1:25-1:26", "Name 1:5-1:6"}},
     {"x = {i: j for i, j in y}\n",
@@ -1049,9 +1051,9 @@ Array<PythonLocations> python_locations = {
     {"raise E from c\n",
      {"Name 1:13-1:14", "Name 1:6-1:7", "Raise 1:0-1:14"}},
     {"import a.b as c\n",
-     {"Import 1:0-1:15"}},
+     {"Import 1:0-1:15", "alias 1:7-1:15"}},
     {"from a import b\n",
-     {"ImportFrom 1:0-1:15"}},
+     {"ImportFrom 1:0-1:15", "alias 1:14-1:15"}},
     {"global g\n",
      {"Global 1:0-1:8"}},
     {"if a:\n    b = 1\nelif c:\n    d\nelse:\n    e\n",
@@ -1063,13 +1065,13 @@ Array<PythonLocations> python_locations = {
     {"with a as b, c:\n    d\n",
      {"Expr 2:4-2:5", "Name 1:10-1:11", "Name 1:13-1:14", "Name 1:5-1:6", "Name 2:4-2:5", "With 1:0-2:5"}},
     {"try:\n    a\nexcept E as e:\n    b\nfinally:\n    c\n",
-     {"Expr 2:4-2:5", "Expr 4:4-4:5", "Expr 6:4-6:5", "Name 2:4-2:5", "Name 3:7-3:8", "Name 4:4-4:5", "Name 6:4-6:5", "Try 1:0-6:5"}},
+     {"ExceptHandler 3:0-4:5", "Expr 2:4-2:5", "Expr 4:4-4:5", "Expr 6:4-6:5", "Name 2:4-2:5", "Name 3:7-3:8", "Name 4:4-4:5", "Name 6:4-6:5", "Try 1:0-6:5"}},
     {"def f(a, b=1) -> int:\n    return a\n",
-     {"Constant 1:11-1:12", "FunctionDef 1:0-2:12", "Name 1:17-1:20", "Name 2:11-2:12", "Return 2:4-2:12"}},
+     {"Constant 1:11-1:12", "FunctionDef 1:0-2:12", "Name 1:17-1:20", "Name 2:11-2:12", "Return 2:4-2:12", "arg 1:6-1:7", "arg 1:9-1:10"}},
     {"@deco\ndef f():\n    pass\n",
      {"FunctionDef 2:0-3:8", "Name 1:1-1:5", "Pass 3:4-3:8"}},
     {"class C(B):\n    x = 1\n    def m(self):\n        return self.x\n",
-     {"Assign 2:4-2:9", "Attribute 4:15-4:21", "ClassDef 1:0-4:21", "Constant 2:8-2:9", "FunctionDef 3:4-4:21", "Name 1:8-1:9", "Name 2:4-2:5", "Name 4:15-4:19", "Return 4:8-4:21"}},
+     {"Assign 2:4-2:9", "Attribute 4:15-4:21", "ClassDef 1:0-4:21", "Constant 2:8-2:9", "FunctionDef 3:4-4:21", "Name 1:8-1:9", "Name 2:4-2:5", "Name 4:15-4:19", "Return 4:8-4:21", "arg 3:10-3:14"}},
     {"x = (n := 10)\n",
      {"Assign 1:0-1:13", "Constant 1:10-1:12", "Name 1:0-1:1", "Name 1:5-1:6", "NamedExpr 1:5-1:12"}},
     {"x = a.b(c).d[e]\n",
@@ -1143,13 +1145,13 @@ Array<PythonLocations> python_locations = {
     {"raise\n",
      {"Raise 1:0-1:5"}},
     {"import a, b\n",
-     {"Import 1:0-1:11"}},
+     {"Import 1:0-1:11", "alias 1:10-1:11", "alias 1:7-1:8"}},
     {"from . import (a, b)\n",
-     {"ImportFrom 1:0-1:20"}},
+     {"ImportFrom 1:0-1:20", "alias 1:15-1:16", "alias 1:18-1:19"}},
     {"try:\n    a\nexcept E:\n    b\nelse:\n    c\n",
-     {"Expr 2:4-2:5", "Expr 4:4-4:5", "Expr 6:4-6:5", "Name 2:4-2:5", "Name 3:7-3:8", "Name 4:4-4:5", "Name 6:4-6:5", "Try 1:0-6:5"}},
+     {"ExceptHandler 3:0-4:5", "Expr 2:4-2:5", "Expr 4:4-4:5", "Expr 6:4-6:5", "Name 2:4-2:5", "Name 3:7-3:8", "Name 4:4-4:5", "Name 6:4-6:5", "Try 1:0-6:5"}},
     {"@a.b(c)\n@d\nclass C(B, metaclass=M):\n    pass\n",
-     {"Attribute 1:1-1:4", "Call 1:1-1:7", "ClassDef 3:0-4:8", "Name 1:1-1:2", "Name 1:5-1:6", "Name 2:1-2:2", "Name 3:21-3:22", "Name 3:8-3:9", "Pass 4:4-4:8"}},
+     {"Attribute 1:1-1:4", "Call 1:1-1:7", "ClassDef 3:0-4:8", "Name 1:1-1:2", "Name 1:5-1:6", "Name 2:1-2:2", "Name 3:21-3:22", "Name 3:8-3:9", "Pass 4:4-4:8", "keyword 3:11-3:22"}},
     {"match a:\n    case 1:\n        pass\n    case [b, *c]:\n        d = 1\n",
      {"Assign 5:8-5:13", "Constant 2:9-2:10", "Constant 5:12-5:13", "Match 1:0-5:13", "MatchAs 4:10-4:11", "MatchSequence 4:9-4:16", "MatchStar 4:13-4:15", "MatchValue 2:9-2:10", "Name 1:6-1:7", "Name 5:8-5:9", "Pass 3:8-3:12"}},
     {"x = lambda: a if b else c\n",
@@ -1171,7 +1173,7 @@ Array<PythonLocations> python_locations = {
     {"x = ...\n",
      {"Assign 1:0-1:7", "Constant 1:4-1:7", "Name 1:0-1:1"}},
     {"f(lambda a: a, *b)\n",
-     {"Call 1:0-1:18", "Expr 1:0-1:18", "Lambda 1:2-1:13", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:16-1:17", "Starred 1:15-1:17"}},
+     {"Call 1:0-1:18", "Expr 1:0-1:18", "Lambda 1:2-1:13", "Name 1:0-1:1", "Name 1:12-1:13", "Name 1:16-1:17", "Starred 1:15-1:17", "arg 1:9-1:10"}},
     {"x = [i for i in a for j in i if j if i]\n",
      {"Assign 1:0-1:39", "ListComp 1:4-1:39", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:22-1:23", "Name 1:27-1:28", "Name 1:32-1:33", "Name 1:37-1:38", "Name 1:5-1:6"}},
     {"x = {**a, 'b': 1}\n",
@@ -1213,31 +1215,137 @@ Array<PythonLocations> python_locations = {
     {"x = [\n    f(a)\n    for a in b\n    if a\n]\n",
      {"Assign 1:0-5:1", "Call 2:4-2:8", "ListComp 1:4-5:1", "Name 1:0-1:1", "Name 2:4-2:5", "Name 2:6-2:7", "Name 3:13-3:14", "Name 3:8-3:9", "Name 4:7-4:8"}},
     {"try:\n    f()\nexcept* (E, F) as e:\n    g(e)\nexcept* G:\n    pass\nfinally:\n    h()\n",
-     {"Call 2:4-2:7", "Call 4:4-4:8", "Call 8:4-8:7", "Expr 2:4-2:7", "Expr 4:4-4:8", "Expr 8:4-8:7", "Name 2:4-2:5", "Name 3:12-3:13", "Name 3:9-3:10", "Name 4:4-4:5", "Name 4:6-4:7", "Name 5:8-5:9", "Name 8:4-8:5", "Pass 6:4-6:8", "Try 1:0-8:7", "TupleExpr 3:8-3:14"}},
+     {"Call 2:4-2:7", "Call 4:4-4:8", "Call 8:4-8:7", "ExceptHandler 3:0-4:8", "ExceptHandler 5:0-6:8", "Expr 2:4-2:7", "Expr 4:4-4:8", "Expr 8:4-8:7", "Name 2:4-2:5", "Name 3:12-3:13", "Name 3:9-3:10", "Name 4:4-4:5", "Name 4:6-4:7", "Name 5:8-5:9", "Name 8:4-8:5", "Pass 6:4-6:8", "Try 1:0-8:7", "TupleExpr 3:8-3:14"}},
+    {"def f(a, b: int = 1, *args: str, c: bytes = None, **kw: float) -> bool: ...\n",
+     {"Constant 1:18-1:19", "Constant 1:44-1:48", "Constant 1:72-1:75", "Expr 1:72-1:75", "FunctionDef 1:0-1:75", "Name 1:12-1:15", "Name 1:28-1:31", "Name 1:36-1:41", "Name 1:56-1:61", "Name 1:66-1:70", "arg 1:22-1:31", "arg 1:33-1:41", "arg 1:52-1:61", "arg 1:6-1:7", "arg 1:9-1:15"}},
+    {"def g(a, /, b, *, c): ...\n",
+     {"Constant 1:22-1:25", "Expr 1:22-1:25", "FunctionDef 1:0-1:25", "arg 1:12-1:13", "arg 1:18-1:19", "arg 1:6-1:7"}},
+    {"f(a, b=1, *c, **d)\n",
+     {"Call 1:0-1:18", "Constant 1:7-1:8", "Expr 1:0-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:2-1:3", "Starred 1:10-1:12", "keyword 1:14-1:17", "keyword 1:5-1:8"}},
+    {"f(a =\n  1)\n",
+     {"Call 1:0-2:4", "Constant 2:2-2:3", "Expr 1:0-2:4", "Name 1:0-1:1", "keyword 1:2-2:3"}},
+    {"import a.b.c as d\n",
+     {"Import 1:0-1:17", "alias 1:7-1:17"}},
+    {"from m import (\n    x,\n    y as z,\n)\n",
+     {"ImportFrom 1:0-4:1", "alias 2:4-2:5", "alias 3:4-3:10"}},
+    {"from m import *\n",
+     {"ImportFrom 1:0-1:15", "alias 1:14-1:15"}},
+    {"try:\n    a\nexcept (E, F) as e:\n    b\nexcept G: pass\n",
+     {"ExceptHandler 3:0-4:5", "ExceptHandler 5:0-5:14", "Expr 2:4-2:5", "Expr 4:4-4:5", "Name 2:4-2:5", "Name 3:11-3:12", "Name 3:8-3:9", "Name 4:4-4:5", "Name 5:7-5:8", "Pass 5:10-5:14", "Try 1:0-5:14", "TupleExpr 3:7-3:13"}},
+    {"with a as b, c:\n    pass\n",
+     {"Name 1:10-1:11", "Name 1:13-1:14", "Name 1:5-1:6", "Pass 2:4-2:8", "With 1:0-2:8"}},
+    {"match a:\n    case [1, 2] | P(x) if g:\n        pass\n",
+     {"Constant 2:10-2:11", "Constant 2:13-2:14", "Match 1:0-3:12", "MatchAs 2:20-2:21", "MatchClass 2:18-2:22", "MatchOr 2:9-2:22", "MatchSequence 2:9-2:15", "MatchValue 2:10-2:11", "MatchValue 2:13-2:14", "Name 1:6-1:7", "Name 2:18-2:19", "Name 2:26-2:27", "Pass 3:8-3:12"}},
+    {"class C(B, metaclass=M): ...\n",
+     {"ClassDef 1:0-1:28", "Constant 1:25-1:28", "Expr 1:25-1:28", "Name 1:21-1:22", "Name 1:8-1:9", "keyword 1:11-1:22"}},
+    {"x = lambda a, b=1: a\n",
+     {"Assign 1:0-1:20", "Constant 1:16-1:17", "Lambda 1:4-1:20", "Name 1:0-1:1", "Name 1:19-1:20", "arg 1:11-1:12", "arg 1:14-1:15"}},
 };
 // clang-format on
 
+// the nodes whose location is compared with python's (see `Parser_Python_Locations` and
+// scripts/gen_python_locations.py)
+static Array<String> compared_kinds = {
+    "Assign", "AnnAssign", "AugAssign", "Assert", "Attribute", "Await", "BinOp", "BoolOp",
+    "Break", "Call", "ClassDef", "Compare", "Constant", "Continue", "Delete", "DictComp",
+    "DictExpr", "Expr", "For", "FunctionDef", "GeneratorExp", "Global", "If", "IfExp",
+    "Import", "ImportFrom", "Lambda", "ListComp", "ListExpr", "Match", "NamedExpr", "Name",
+    "Nonlocal", "Pass", "Raise", "Return", "SetComp", "SetExpr", "Slice", "Starred",
+    "Subscript", "Try", "TupleExpr", "TypeAlias", "UnaryOp", "While", "With", "Yield",
+    "YieldFrom", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping",
+    "MatchClass", "MatchStar", "MatchAs", "MatchOr",
+    // python gives a location to the arguments, the keywords, the aliases and the except
+    // handlers too (not to the comprehensions, the with items, the match cases and the
+    // `arguments` of a def): they are named after their python class in the expected data
+    "arg", "keyword", "alias", "ExceptHandler"};
+
 void collect_locations(GCObject* obj, Array<String>& out) {
-    static Array<String> kinds = {
-        "Assign", "AnnAssign", "AugAssign", "Assert", "Attribute", "Await", "BinOp", "BoolOp",
-        "Break", "Call", "ClassDef", "Compare", "Constant", "Continue", "Delete", "DictComp",
-        "DictExpr", "Expr", "For", "FunctionDef", "GeneratorExp", "Global", "If", "IfExp",
-        "Import", "ImportFrom", "Lambda", "ListComp", "ListExpr", "Match", "NamedExpr", "Name",
-        "Nonlocal", "Pass", "Raise", "Return", "SetComp", "SetExpr", "Slice", "Starred",
-        "Subscript", "Try", "TupleExpr", "TypeAlias", "UnaryOp", "While", "With", "Yield",
-        "YieldFrom", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping",
-        "MatchClass", "MatchStar", "MatchAs", "MatchOr"};
+    // the helper nodes (an arg, a keyword, an alias, an except handler) are not GC objects:
+    // they are stored by value in their owner, collected through it.  The expected data names
+    // them after their python class, the other nodes after their lython kind
+    auto helper = [&](CommonAttributes const& attrs, char const* kind) {
+        StringStream ss;
+        ss << kind << " " << attrs.lineno << ":" << attrs.col_offset << "-"
+           << (attrs.end_lineno.has_value() ? attrs.end_lineno.value() : -1) << ":"
+           << (attrs.end_col_offset.has_value() ? attrs.end_col_offset.value() : -1);
+        out.push_back(ss.str());
+    };
 
     Node*             node  = dynamic_cast<Node*>(obj);
     CommonAttributes* attrs = dynamic_cast<CommonAttributes*>(obj);
     if (node != nullptr && attrs != nullptr) {
         String kind = str(node->kind);
-        if (std::find(kinds.begin(), kinds.end(), kind) != kinds.end()) {
+        if (std::find(compared_kinds.begin(), compared_kinds.end(), kind) != compared_kinds.end()) {
             StringStream ss;
             ss << kind << " " << attrs->lineno << ":" << attrs->col_offset << "-"
                << (attrs->end_lineno.has_value() ? attrs->end_lineno.value() : -1) << ":"
                << (attrs->end_col_offset.has_value() ? attrs->end_col_offset.value() : -1);
             out.push_back(ss.str());
+        }
+
+        // the helper nodes of the statements and the expressions
+        switch (node->kind) {
+        case NodeKind::FunctionDef: {
+            Arguments const& args = cast<FunctionDef>(node)->args;
+            for (Arg const& arg: args.posonlyargs) {
+                helper(arg, "arg");
+            }
+            for (Arg const& arg: args.args) {
+                helper(arg, "arg");
+            }
+            for (Arg const& arg: args.kwonlyargs) {
+                helper(arg, "arg");
+            }
+            if (args.vararg.has_value()) {
+                helper(args.vararg.value(), "arg");
+            }
+            if (args.kwarg.has_value()) {
+                helper(args.kwarg.value(), "arg");
+            }
+            break;
+        }
+        case NodeKind::Lambda: {
+            Arguments const& args = cast<Lambda>(node)->args;
+            for (Arg const& arg: args.args) {
+                helper(arg, "arg");
+            }
+            for (Arg const& arg: args.kwonlyargs) {
+                helper(arg, "arg");
+            }
+            if (args.vararg.has_value()) {
+                helper(args.vararg.value(), "arg");
+            }
+            if (args.kwarg.has_value()) {
+                helper(args.kwarg.value(), "arg");
+            }
+            break;
+        }
+        case NodeKind::Call:
+        case NodeKind::ClassDef: {
+            Array<Keyword> const& keywords =
+                node->kind == NodeKind::Call ? cast<Call>(node)->keywords : cast<ClassDef>(node)->keywords;
+            for (Keyword const& kw: keywords) {
+                helper(kw, "keyword");
+            }
+            break;
+        }
+        case NodeKind::Import:
+        case NodeKind::ImportFrom: {
+            Array<Alias> const& names =
+                node->kind == NodeKind::Import ? cast<Import>(node)->names
+                                               : cast<ImportFrom>(node)->names;
+            for (Alias const& alias: names) {
+                helper(alias, "alias");
+            }
+            break;
+        }
+        case NodeKind::Try: {
+            for (ExceptHandler const& handler: cast<Try>(node)->handlers) {
+                helper(handler, "ExceptHandler");
+            }
+            break;
+        }
+        default: break;
         }
     }
     for (GCObject* child: obj->get_children()) {

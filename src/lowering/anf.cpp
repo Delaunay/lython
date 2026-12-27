@@ -1220,6 +1220,8 @@ ExprNode* ANF::lower_comprehension(
         loop->async  = gen.is_async;
         loop->target = gen.target;
         loop->iter   = i == 0 ? load(iterator) : gen.iter;
+        // the loop of a comprehension is where its `for` clause is
+        static_cast<CommonAttributes&>(*loop) = static_cast<CommonAttributes const&>(gen);
         cursor->push_back(loop);
         cursor = &loop->body;
 
@@ -2431,6 +2433,7 @@ void ANF::lower_with(With_t* n, int i, int depth) {
 
     WithItem lowered;
     lowered.context_expr = atom(item.context_expr, depth);
+    static_cast<CommonAttributes&>(lowered) = static_cast<CommonAttributes const&>(item);
 
     ExprNode* bind = nullptr;
     StringRef var;
@@ -2486,6 +2489,7 @@ StmtRet ANF::trystmt(Try_t* n, int depth) {
         ExceptHandler lowered;
         lowered.name    = handler.name;
         lowered.comment = handler.comment;
+        static_cast<CommonAttributes&>(lowered) = static_cast<CommonAttributes const&>(handler);
 
         // The exception type is only evaluated when an exception is raised
         // it cannot be hoisted, keep it as is
