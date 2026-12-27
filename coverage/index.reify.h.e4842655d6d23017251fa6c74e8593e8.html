@@ -73,14 +73,14 @@
     <div role="rowheader" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2 sortable">Blocks</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L115">&lt;unknown function 115&gt; (src/comptime/reify.h:115)</a>    </div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L117">&lt;unknown function 117&gt; (src/comptime/reify.h:117)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="-">excl</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L115">lython::AnnAssign* lython::comptime::Reifier::make&lt;lython::AnnAssign&gt;() (src/comptime/reify.h:115)</a>    </div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L117">lython::AnnAssign* lython::comptime::Reifier::make&lt;lython::AnnAssign&gt;() (src/comptime/reify.h:117)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="20">called 20 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">-%</div>
@@ -901,31 +901,45 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="w">    </span><span class="c1">// a conversion making more nodes is dropped as soon as it does</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L114" href="#L114">114</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">typename</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span></td>
+        <td class="src"><span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">max_nodes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="p">(</span><span class="mi">-1</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L115" href="#L115">115</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">268139</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">T</span><span class="o">*</span><span class="w"> </span><span class="n">make</span><span class="p">()</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L116" href="#L116">116</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">268139</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">T</span><span class="o">*</span><span class="w"> </span><span class="n">node</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">owner</span><span class="o">-&gt;</span><span class="n">new_object</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">();</span></td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="w">    </span><span class="n">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">typename</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L117" href="#L117">117</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">108314</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">T</span><span class="o">*</span><span class="w"> </span><span class="n">make</span><span class="p">()</span><span class="w"> </span><span class="p">{</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L118" href="#L118">118</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">108314</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">T</span><span class="o">*</span><span class="w"> </span><span class="n">node</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">owner</span><span class="o">-&gt;</span><span class="n">new_object</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">();</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L119" href="#L119">119</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>1/2</summary>
@@ -935,214 +949,221 @@
             </div>
           </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">268139</td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">108314</td>
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">locate</span><span class="p">(</span><span class="n">node</span><span class="p">);</span></td>
-      </tr>
-      <tr>
-        <td class="text-right src linenos"><a class="normal" id="L118" href="#L118">118</a></td>
-        <td class="text-right src linenos ws-unset">
-        </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">268139</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">made_nodes</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span></td>
-      </tr>
-      <tr>
-        <td class="text-right src linenos"><a class="normal" id="L119" href="#L119">119</a></td>
-        <td class="text-right src linenos ws-unset">
-        </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">268139</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">node</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L120" href="#L120">120</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="p">}</span></td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">108314</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">made_nodes</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L121" href="#L121">121</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
-        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">Name</span><span class="o">*</span><span class="w">     </span><span class="n">name_load</span><span class="p">(</span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">id</span><span class="p">);</span></td>
+        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">108314</td>
+        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">node</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L122" href="#L122">122</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">Name</span><span class="o">*</span><span class="w">     </span><span class="nf">name_store</span><span class="p">(</span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">id</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="p">}</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L123" href="#L123">123</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">Constant</span><span class="o">*</span><span class="w"> </span><span class="nf">str_constant</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="n">Name</span><span class="o">*</span><span class="w">     </span><span class="n">name_load</span><span class="p">(</span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">id</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L124" href="#L124">124</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">Assign</span><span class="o">*</span><span class="w">   </span><span class="nf">assign</span><span class="p">(</span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="n">target</span><span class="p">,</span><span class="w"> </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="n">Name</span><span class="o">*</span><span class="w">     </span><span class="nf">name_store</span><span class="p">(</span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">id</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L125" href="#L125">125</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="kt">void</span><span class="w">      </span><span class="nf">locate</span><span class="p">(</span><span class="n">CommonAttributes</span><span class="o">*</span><span class="w"> </span><span class="n">node</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="n">Constant</span><span class="o">*</span><span class="w"> </span><span class="nf">str_constant</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L126" href="#L126">126</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="w">    </span><span class="n">Assign</span><span class="o">*</span><span class="w">   </span><span class="nf">assign</span><span class="p">(</span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="n">target</span><span class="p">,</span><span class="w"> </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L127" href="#L127">127</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">private</span><span class="o">:</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">void</span><span class="w">      </span><span class="nf">locate</span><span class="p">(</span><span class="n">CommonAttributes</span><span class="o">*</span><span class="w"> </span><span class="n">node</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L128" href="#L128">128</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="k">struct</span><span class="w"> </span><span class="nc">Made</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L129" href="#L129">129</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">        </span><span class="n">StringRef</span><span class="w"> </span><span class="n">name</span><span class="p">;</span></td>
+        <td class="src"><span class="w">    </span><span class="n">private</span><span class="o">:</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L130" href="#L130">130</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">        </span><span class="kt">bool</span><span class="w">      </span><span class="n">done</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span></td>
+        <td class="src"><span class="w">    </span><span class="k">struct</span><span class="w"> </span><span class="nc">Made</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L131" href="#L131">131</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="p">};</span></td>
+        <td class="src"><span class="w">        </span><span class="n">StringRef</span><span class="w"> </span><span class="n">name</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L132" href="#L132">132</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">unordered_map</span><span class="o">&lt;</span><span class="n">rvm</span><span class="o">::</span><span class="n">GCObject</span><span class="o">*</span><span class="p">,</span><span class="w"> </span><span class="n">Made</span><span class="o">&gt;</span><span class="w"> </span><span class="n">made</span><span class="p">;</span></td>
+        <td class="src"><span class="w">        </span><span class="kt">bool</span><span class="w">      </span><span class="n">done</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L133" href="#L133">133</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="w">    </span><span class="p">};</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L134" href="#L134">134</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="n">through_func</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span><span class="w">  </span><span class="c1">// fixups of a static or class method go through __func__</span></td>
+        <td class="src"><span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">unordered_map</span><span class="o">&lt;</span><span class="n">rvm</span><span class="o">::</span><span class="n">GCObject</span><span class="o">*</span><span class="p">,</span><span class="w"> </span><span class="n">Made</span><span class="o">&gt;</span><span class="w"> </span><span class="n">made</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L135" href="#L135">135</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">unordered_map</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="o">&gt;</span><span class="w">     </span><span class="n">suffixes</span><span class="p">;</span><span class="w">  </span><span class="c1">// fresh_name: the last one used of a base</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L136" href="#L136">136</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">fail</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">why</span><span class="p">);</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L137" href="#L137">137</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">function_def</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">Closure</span><span class="o">*</span><span class="w"> </span><span class="n">fn</span><span class="p">,</span><span class="w"> </span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">rvm</span><span class="o">::</span><span class="n">Class</span><span class="o">*</span><span class="w"> </span><span class="n">in_class</span><span class="p">,</span><span class="w"> </span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">class_name</span><span class="p">,</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="n">through_func</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span><span class="w">  </span><span class="c1">// fixups of a static or class method go through __func__</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L138" href="#L138">138</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">                      </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">StmtNode</span><span class="o">*&gt;&amp;</span><span class="w"> </span><span class="n">body</span><span class="p">,</span><span class="w"> </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">Decorator</span><span class="o">&gt;</span><span class="w"> </span><span class="n">decorators</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{});</span></td>
+        <td class="src"></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L139" href="#L139">139</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">class_def</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">Class</span><span class="o">*</span><span class="w"> </span><span class="n">cls</span><span class="p">,</span><span class="w"> </span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">StmtNode</span><span class="o">*&gt;&amp;</span><span class="w"> </span><span class="n">body</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">fail</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">why</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L140" href="#L140">140</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="nf">builtin_name</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">TValue</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">function_def</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">Closure</span><span class="o">*</span><span class="w"> </span><span class="n">fn</span><span class="p">,</span><span class="w"> </span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">rvm</span><span class="o">::</span><span class="n">Class</span><span class="o">*</span><span class="w"> </span><span class="n">in_class</span><span class="p">,</span><span class="w"> </span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">class_name</span><span class="p">,</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L141" href="#L141">141</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="nf">module_value_name</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">TValue</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
+        <td class="src"><span class="w">                      </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">StmtNode</span><span class="o">*&gt;&amp;</span><span class="w"> </span><span class="n">body</span><span class="p">,</span><span class="w"> </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">Decorator</span><span class="o">&gt;</span><span class="w"> </span><span class="n">decorators</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{});</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L142" href="#L142">142</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w">      </span><span class="nf">fixup</span><span class="p">(</span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">owner_name</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="w"> </span><span class="n">attr</span><span class="p">,</span><span class="w"> </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">StmtNode</span><span class="o">*&gt;&amp;</span><span class="w"> </span><span class="n">body</span><span class="p">);</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="nf">class_def</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">Class</span><span class="o">*</span><span class="w"> </span><span class="n">cls</span><span class="p">,</span><span class="w"> </span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">StmtNode</span><span class="o">*&gt;&amp;</span><span class="w"> </span><span class="n">body</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L143" href="#L143">143</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">};</span></td>
+        <td class="src"><span class="w">    </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="nf">builtin_name</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">TValue</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L144" href="#L144">144</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="w">    </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="nf">module_value_name</span><span class="p">(</span><span class="n">rvm</span><span class="o">::</span><span class="n">TValue</span><span class="w"> </span><span class="n">value</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L145" href="#L145">145</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace comptime</span></td>
+        <td class="src"><span class="w">    </span><span class="kt">bool</span><span class="w">      </span><span class="nf">fixup</span><span class="p">(</span><span class="n">StringRef</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">owner_name</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="w"> </span><span class="n">attr</span><span class="p">,</span><span class="w"> </span><span class="n">ExprNode</span><span class="o">*</span><span class="w"> </span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="n">Array</span><span class="o">&lt;</span><span class="n">StmtNode</span><span class="o">*&gt;&amp;</span><span class="w"> </span><span class="n">body</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L146" href="#L146">146</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
+        <td class="src"><span class="p">};</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L147" href="#L147">147</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L148" href="#L148">148</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace comptime</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L149" href="#L149">149</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L150" href="#L150">150</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
@@ -1155,7 +1176,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-27 18:17:13+00:00
+          at 2026-12-27 18:29:38+00:00
         </footer>
       </div>
     </div>
