@@ -844,3 +844,26 @@ TEST_CASE("COMPTIME_pipeline_generated") {
     REQUIRE(r.error.find("strict") != std::string::npos);
     REQUIRE(out.str() == "1\n");
 }
+
+// many definitions with the same base name (`_ct_state_<i>`): the conversion is linear and stops
+// at the size limit
+TEST_CASE("Fold_factory_many_definitions") {
+    std::string const code = "def make(n):\n"
+                             "    out = []\n"
+                             "    for i in range(n):\n"
+                             "        def outer(start):\n"
+                             "            state = [start]\n"
+                             "            def inc():\n"
+                             "                return state\n"
+                             "            return inc\n"
+                             "        out.append(outer(i))\n"
+                             "    return out\n";
+    comptime::FoldStats stats;
+    std::string         text = folded(code + "fs = make(12)\n", &stats);
+    REQUIRE(stats.definitions == 1);
+    REQUIRE(text.find("_ct_state_11 = ") != std::string::npos);
+
+    text = folded(code + "fs = make(9000)\n", &stats);
+    REQUIRE(stats.definitions == 0);
+    REQUIRE(text.find("fs = make(9000)") != std::string::npos);
+}

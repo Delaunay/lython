@@ -425,8 +425,10 @@ StringRef Reifier::fresh_name(std::string const& base) {
     std::size_t start = clean.find_first_not_of('_');
     clean             = start == std::string::npos ? std::string("value") : clean.substr(start);
     std::string name  = "_ct_" + clean;
-    for (int i = 1; taken.count(name_id(name)) > 0; i++) {
-        name = "_ct_" + clean + "_" + std::to_string(i);
+    // the suffixes below were taken: thousands of definitions have the same base name
+    int& next = suffixes[clean];
+    while (taken.count(name_id(name)) > 0) {
+        name = "_ct_" + clean + "_" + std::to_string(++next);
     }
     taken.insert(name_id(name));
     return identifier(name);
@@ -483,6 +485,10 @@ ExprNode* Reifier::module_value_name(rvm::TValue value) {
 }
 
 ExprNode* Reifier::expression(rvm::TValue value, bool deferred, std::string const& hint) {
+    if (made_nodes > max_nodes) {
+        fail("the code made is too large");
+        return nullptr;
+    }
     if (value.is<rvm::String>() && value.as<rvm::String>()->data.find("__comptime__") != std::string::npos) {
         // the name of the module of the compile time evaluations (fold.cpp): not the program's
         fail("a value depends on the name of the module");

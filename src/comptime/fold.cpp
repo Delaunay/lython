@@ -1222,6 +1222,7 @@ struct Folder: public Walk {
 
         Array<StmtNode*> out;
         Reifier          r = reifier(s, &out);
+        r.max_nodes        = options.max_definition_nodes;
         if (annotated != nullptr) {
             AnnAssign* decl  = r.make<AnnAssign>();
             decl->target     = r.name_store(targets[0]->id);
@@ -1332,6 +1333,7 @@ struct Folder: public Walk {
         rvm::Pin         pin(*vm, {value});
         Array<StmtNode*> out;
         Reifier          r = reifier(s, &out);
+        r.max_nodes        = options.max_definition_nodes;
         if (!r.define(name, value, out, names.bound_once(name_id(name)))) {
             stats.failures += 1;
             return false;

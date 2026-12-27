@@ -110,6 +110,8 @@ struct Reifier {
     // the nodes made by the conversion
     // the nodes made so far
     std::size_t made_nodes = 0;
+    // a conversion making more nodes is dropped as soon as it does
+    std::size_t max_nodes = std::size_t(-1);
 
     template <typename T>
     T* make() {
@@ -130,6 +132,7 @@ struct Reifier {
         bool      done = false;
     };
     std::unordered_map<rvm::GCObject*, Made> made;
+    std::unordered_map<std::string, int>     suffixes;  // fresh_name: the last one used of a base
 
     bool through_func = false;  // fixups of a static or class method go through __func__
 
