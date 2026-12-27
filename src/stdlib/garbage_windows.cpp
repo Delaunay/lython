@@ -12,9 +12,7 @@ namespace lython {
 
 #if BUILD_WINDOWS
 // The registers are captured in a CONTEXT, they are not laid out in the stack: there is no
-// spill area to scan (see BoehmGarbageCollector::register_spill)
-void** BoehmGarbageCollector::register_spill() { return nullptr; }
-
+// spill area to scan (see BoehmGarbageCollector::mark_registers)
 void BoehmGarbageCollector::mark_registers(GCGen gen) {
     void* registers[16];
 

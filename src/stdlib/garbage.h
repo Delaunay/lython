@@ -224,12 +224,6 @@ public:
     // garbage_windows.cpp): a register holding a pointer to one of our objects is a root
     void mark_registers(GCGen gen);
 
-    // the words of the spill area of mark_registers: the callee saved registers of the target,
-    // laid out by __builtin_unwind_init() in the frame of the caller of mark_registers, and
-    // bounded by the frame pointer of that caller. Returns null when the registers are not
-    // spilled (webassembly, or a target without a frame pointer)
-    static void** register_spill();
-
     void get_heap_bounds();
     void dump(std::ostream& out);
 
