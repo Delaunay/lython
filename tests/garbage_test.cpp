@@ -26,10 +26,9 @@ struct PointerProxy {
     void destroy();
     T*   data();
 
-    PointerProxy(PointerProxy&& proxy) {
+    PointerProxy(PointerProxy&& proxy): collector(proxy.collector) {
         // the collector is a reference, it cannot be re-bound: the moved-from proxy keeps the
-        // collector of the original one (the move constructor of this test's allocator does not
-        // compile on every compiler otherwise)
+        // collector of the original one
         segment_id       = proxy.segment_id;
         version          = proxy.version;
         proxy.segment_id = -1;
@@ -692,13 +691,13 @@ TEST_CASE("BoehmGarbageCollector_Globals") {
 
 }
 
-// The registers are spilled portably (__builtin_unwind_init on gcc/clang, no x86_64 assembly):
-// the words of the spill area are roots of the collector.
+// The registers are spilled portably (setjmp into a local jmp_buf on gcc/clang, no x86_64
+// assembly): the words of the spill are roots of the collector.
 //
-// The object is reachable from a register only: the stack is cleared before the collection, so a
-// collector that does not scan the spilled registers frees it. (The x86_64 inline assembly this
-// replaced spilled all 16 general purpose registers on every target, which is why the object
-// survived there.)
+// This checks that collect() keeps a live object (reachable through the returned pointer, the
+// stack scan or a spilled callee saved register) and does not crash while scanning the spilled
+// registers. It does not check that the object is reachable from a register only: the stack scan
+// covers it as well.
 TEST_CASE("BoehmGarbageCollector_Register_Spill") {
     BoehmGarbageCollector gc;
     ListBool*   live = make_list(gc, 1, nullptr);

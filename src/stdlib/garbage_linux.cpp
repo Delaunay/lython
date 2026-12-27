@@ -15,54 +15,31 @@ namespace lython {
 // held in registers are not on the stack, they have to be spilled there first.
 //
 // x86_64 used to spill all 16 general purpose registers with inline assembly (movq %%rax, ...),
-// which only assembles on x86_64. The spill is portable now: __builtin_unwind_init() lays the
-// callee saved registers of the target out in the frame, no target specific assembly.
+// which only assembles on x86_64. The spill is portable now: setjmp() of a local jmp_buf lays
+// the callee saved registers of the target out in the buffer, no target specific assembly.
 //
 // A spilled word is only a root if it holds a pointer to one of our objects: the words are
 // filtered by is_pointer, exactly like the words of the stack and of the globals.
 #if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
-// gcc/clang: __builtin_unwind_init() spills the callee saved registers of the target into the
-// frame of the function that calls it. The spill is asked for in a separate noinline function
-// (so the registers are spilled in the frame of its caller, mark_registers, which is the frame
-// that holds the live references) and that frame is returned.
-void* lython_spill_registers(void) __attribute__((noinline));
-void* lython_spill_registers(void) {
-    __builtin_unwind_init();
-    return __builtin_frame_address(0);
-}
+#include <csetjmp>
 #endif
-
-void** BoehmGarbageCollector::register_spill() {
-#if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
-    void** spilled = (void**)lython_spill_registers();
-
-    // the words of the spill area, up to the frame pointer of the caller (the frame of
-    // mark_registers): a target without a frame pointer does not spill, its values stay in
-    // registers and are not roots of this collector
-    void** frame = (void**)spilled[0];
-    if (frame == nullptr || frame < spilled) {
-        return nullptr;
-    }
-    return spilled;
-#else
-    return nullptr;
-#endif
-}
 
 void BoehmGarbageCollector::mark_registers(GCGen gen) {
-    void** spilled = register_spill();
-    if (spilled == nullptr) {
-        // webassembly (the values live on the stack), or a target that does not spill the
-        // callee saved registers: nothing to scan
-        return;
+#if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
+    // setjmp() saves the callee saved registers of the target (rbx, r12-r15 on x86_64, x19-x28
+    // on aarch64, ...) into a jmp_buf that lives in the frame of this function, which is the
+    // frame that holds the live references. glibc mangles only the stack, frame and link
+    // registers (ptrauth on arm64), the callee saved registers are stored as-is. The buffer is
+    // scanned before mark_registers returns, so the words are still there when they are read.
+    jmp_buf regs;
+    if (setjmp(regs) == 0) {
+        for (void** current = (void**)&regs; current < (void**)&regs + 1; ++current) {
+            // relocating registers mean changing their values
+            possible_pointer(gen, current, Mark::Register);
+        }
     }
-
-    // the words of the spill area, up to the frame pointer of the caller
-    void** frame = (void**)spilled[0];
-    for (void** current = spilled; current < frame; ++current) {
-        // relocating registers mean changing their values
-        possible_pointer(gen, current, Mark::Register);
-    }
+#endif
+    // webassembly (the values live on the stack), or a target without setjmp: nothing to scan
 }
 void BoehmGarbageCollector::mark_stack(GCGen gen) {
     pthread_attr_t attr;
