@@ -30,7 +30,7 @@ void BoehmGarbageCollector::mark_registers(GCGen gen) {
     // scanned before mark_registers returns, so the words are still there when they are read.
     jmp_buf regs;
     if (setjmp(regs) == 0) {
-        for (void** current = (void**)&regs; current < (void**)&regs + 1; ++current) {
+        for (void** current = (void**)&regs; current < (void**)(&regs + 1); ++current) {
             // relocating registers mean changing their values
             possible_pointer(gen, current, Mark::Register);
         }
