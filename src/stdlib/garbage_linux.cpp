@@ -1,5 +1,6 @@
 #include "garbage.h"
 
+#include <csetjmp>
 
 #if __has_include(<pthread.h>)
 #include <pthread.h>
@@ -20,12 +21,8 @@ namespace lython {
 //
 // A spilled word is only a root if it holds a pointer to one of our objects: the words are
 // filtered by is_pointer, exactly like the words of the stack and of the globals.
-#if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
-#include <csetjmp>
-#endif
-
 void BoehmGarbageCollector::mark_registers(GCGen gen) {
-#if defined(__GNUC__) && !defined(BUILD_WEBASSEMBLY)
+#if defined(__GNUC__) && !BUILD_WEBASSEMBLY
     // setjmp() saves the callee saved registers of the target (rbx, r12-r15 on x86_64, x19-x28
     // on aarch64, ...) into a jmp_buf that lives in the frame of this function, which is the
     // frame that holds the live references. glibc mangles only the stack, frame and link
