@@ -1753,12 +1753,16 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
     while (token().type() != tok_desindent) {
         MatchCase case_;
         int case_line = token().line();
+        // python gives no location to a case: the span of the clause is kept for the line
+        // information of the compiler
+        Token case_tok = token();
         // `case` is a soft keyword (a name elsewhere)
         if (is_soft_keyword("case")) {
             next_token();
         } else {
             expect_token(tok_case, true, parent, LOC);
         }
+        start_code_loc(&case_, case_tok);
         // Patern
         case_.pattern = parse_case_patterns(parent, depth);
 
@@ -1775,6 +1779,14 @@ Token Parser::parse_match_case(Node* parent, Array<MatchCase>& out, int depth) {
             expect_newline(parent, LOC);
             expect_block("'case' statement", case_line, parent, LOC);
             last = parse_body(parent, case_.body, depth + 1);
+        }
+        // the case ends with its body: the `:` of an inline body (`case _: pass`) is not the
+        // last token, the newline of an inline body and the desindent ending the block are not
+        // part of it either
+        if (last.type() == tok_newline || last.type() == tok_desindent) {
+            end_code_loc(&case_);
+        } else {
+            end_code_loc(&case_, last);
         }
         out.push_back(case_);
 
@@ -1817,18 +1829,25 @@ void Parser::parse_withitem(Node* parent, Array<WithItem>& out, int depth) {
     TRACE_START();
 
     while (token().type() != ':') {
-        ExprNode* expr = parse_expression(parent, depth + 1);
-        ExprNode* var  = nullptr;
+        // python gives no location to a with item: the span of `a as b` is kept for the
+        // line information of the compiler
+        Token start = token();
+        WithItem item;
+        start_code_loc(&item, start);
+
+        item.context_expr = parse_expression(parent, depth + 1);
 
         if (token().type() == tok_as) {
             next_token();
             // any expression: sema reports the invalid targets (`as f()`: cannot assign to
             // function call)
-            var = parse_expression(parent, depth + 1);
-            set_context(var, ExprContext::Store);
+            item.optional_vars = parse_expression(parent, depth + 1);
+            set_context(item.optional_vars.value(), ExprContext::Store);
         }
 
-        out.push_back(WithItem{expr, var});
+        end_code_loc(&item);
+
+        out.push_back(item);
 
         if (token().type() == tok_comma) {
             next_token();
@@ -1898,8 +1917,10 @@ Token Parser::parse_except_handler(Try* parent, Array<ExceptHandler>& out, int d
     while (token().type() == tok_except) {
         int   except_line = token().line();
         Token except_tok  = token();
-        next_token();
         ExceptHandler handler;
+        // python's handler spans the `except` clause and its body
+        start_code_loc(&handler, except_tok);
+        next_token();
 
         // except* E: (PEP 654), every handler of the try is a star handler or none is
         bool star = is_star(token());
@@ -1938,7 +1959,15 @@ Token Parser::parse_except_handler(Try* parent, Array<ExceptHandler>& out, int d
             add_inline_comment(parent, &handler, depth);
             expect_newline(parent, LOC);
             expect_block("'except' statement", except_line, parent, LOC);
-            parse_body(parent, handler.body, depth + 1);
+            last = parse_body(parent, handler.body, depth + 1);
+        }
+        // the handler ends with its body: the `:` of an inline body (`except E: pass`) is not
+        // the last token, the newline of an inline body and the desindent ending the block are
+        // not part of it either
+        if (last.type() == tok_newline || last.type() == tok_desindent) {
+            end_code_loc(&handler);
+        } else {
+            end_code_loc(&handler, last);
         }
 
         out.push_back(handler);
@@ -2088,6 +2117,9 @@ void Parser::parse_alias(Node* parent, Array<Alias>& out, int depth, Array<int>*
             lines->push_back(token().line());
         }
 
+        // python's alias spans the dotted path and the `as name` (or just the `*`)
+        start_code_loc(&alias, token());
+
         int level  = 0;
         alias.name = parse_module_path(parent, level, depth);
 
@@ -2097,6 +2129,7 @@ void Parser::parse_alias(Node* parent, Array<Alias>& out, int depth, Array<int>*
             expect_token(tok_identifier, true, parent, LOC);
         }
 
+        end_code_loc(&alias);
         out.push_back(alias);
 
         if (token().type() == ',') {
@@ -2163,9 +2196,11 @@ StmtNode* Parser::parse_import_from(Node* parent, int depth) {
     if (is_operator(token(), "*")) {
         // from module import *
         Alias alias;
+        start_code_loc(&alias, token());
         alias.name = "*";
-        stmt->names.push_back(alias);
         next_token();
+        end_code_loc(&alias);
+        stmt->names.push_back(alias);
     } else if (token().type() == tok_parens) {
         // from module import (a, b,)
         next_token();
@@ -2878,7 +2913,10 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
             kwarg = true;
         }
 
-        start_code_loc(&arg, token());
+        // the `*` / `**` of a variadic argument are not part of its arg (python: `*args`)
+        Token name_tok = token();
+
+        start_code_loc(&arg, name_tok);
         arg.arg = get_identifier();
         expect_token(tok_identifier, true, parent, LOC);
 
@@ -2886,6 +2924,9 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
             next_token();
             arg.annotation = parse_expression(parent, depth + 1);
         }
+
+        // python's arg covers the name and the annotation, but not the default value
+        end_code_loc(&arg);
 
         if (token().type() == tok_assign) {
             next_token();
@@ -2903,7 +2944,6 @@ Arguments Parser::parse_arguments(Node* parent, char kind, int depth) {
             if (value) {
                 args.defaults.push_back(value);
             }
-            end_code_loc(&arg, token());
         } else {
             args.kwonlyargs.push_back(arg);
             // NB: value can be null here
@@ -2957,8 +2997,12 @@ void Parser::parse_comprehension(Node* parent, Array<Comprehension>& out, char k
             next_token();
             is_async = true;
         }
+        // python gives no location to a comprehension: the span of its clause is kept for
+        // the line information of the compiler
+        Token start = token();
         expect_token(tok_for, true, parent, LOC);
         Comprehension cmp;
+        start_code_loc(&cmp, start);
 
         cmp.target = parse_star_targets(parent, depth + 1);
         set_context(cmp.target, ExprContext::Store);
@@ -2972,6 +3016,7 @@ void Parser::parse_comprehension(Node* parent, Array<Comprehension>& out, char k
         }
 
         cmp.is_async = is_async;
+        end_code_loc(&cmp);
         out.push_back(cmp);
     }
 }
@@ -3380,9 +3425,11 @@ Token Parser::parse_call_args(Node*             expr,
         // f(**kwargs)
         if (is_starstar(token())) {
             auto kwarg = Keyword();
+            // python's keyword for `**d` covers `**d`, the value included
             start_code_loc(&kwarg, token());
             next_token();
             kwarg.value = parse_expression(expr, depth + 1);
+            end_code_loc(&kwarg);
             keywords.push_back(kwarg);
             keyword = true;
         }
@@ -3409,6 +3456,7 @@ Token Parser::parse_call_args(Node*             expr,
             args.push_back(arg);
         } else {
             auto kwarg = Keyword();
+            // python's keyword covers `name=value`, the value included
             start_code_loc(&kwarg, token());
             kwarg.arg  = get_identifier();  // <= NB: this checks for tok_identifier
                                             // if not returns a dummy identifier
@@ -3416,6 +3464,7 @@ Token Parser::parse_call_args(Node*             expr,
             expect_token(tok_assign, true, expr, LOC);
 
             kwarg.value = parse_expression(expr, depth + 1);
+            end_code_loc(&kwarg);
             keywords.push_back(kwarg);
         }
 

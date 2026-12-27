@@ -171,17 +171,20 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         dest = src; 
     }
     void copy(Arg& dest, Arg& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.arg, src.arg);
         KW_COPY(dest.annotation, src.annotation);
         dest.type_comment = src.type_comment;
     }
     void copy(Comprehension& dest, Comprehension& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.target, src.target);
         KW_COPY(dest.iter, src.iter);
         KW_COPY(dest.ifs, src.ifs);
         dest.is_async = src.is_async;
     }
     void copy(Keyword& dest, Keyword& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.arg, src.arg);
         KW_COPY(dest.value, src.value);
     }
@@ -190,10 +193,12 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         dest.comment = src.comment;
     }
     void copy(WithItem& dest, WithItem& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.context_expr, src.context_expr);
         KW_COPY(dest.optional_vars, src.optional_vars);
     }
     void copy(ExceptHandler& dest, ExceptHandler& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.type, src.type);
         KW_COPY(dest.name, src.name);
         KW_COPY(dest.body, src.body);
@@ -206,10 +211,12 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
     }
 
     void copy(Alias& dest, Alias& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.name, src.name);
         KW_COPY(dest.asname, src.asname);
     }
     void copy(MatchCase& dest, MatchCase& src, int depth, Args... args) {
+        static_cast<CommonAttributes&>(dest) = static_cast<CommonAttributes const&>(src);
         KW_COPY(dest.pattern, src.pattern);
         KW_COPY(dest.guard, src.guard);
         KW_COPY(dest.body, src.body);
