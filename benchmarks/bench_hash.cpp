@@ -4,7 +4,11 @@
 #include <iostream>
 #include <random>
 
-#define XXH_VECTOR XXH_AVX2
+// xxHash picks the vector backend of the target itself (NEON on arm64, AVX2/SSE2 on x86_64,
+// scalar elsewhere): forcing XXH_AVX2 does not compile on a target without it
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(XXH_VECTOR)
+#    define XXH_VECTOR XXH_AVX2
+#endif
 
 // only from Zen 4
 // #define XXH_VECTOR XXH_AVX512
