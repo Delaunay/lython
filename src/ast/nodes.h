@@ -1508,6 +1508,67 @@ T const* cast(Node const* obj) {
     return nullptr;
 }
 
+// The postfix chains: `x.a.b`, `f(1)(2)`, `s[0][1]`, `f(1).a[2].b` are chains of Attribute,
+// Subscript and Call nodes, each of them holding the expression it applies to (`value`, `func`).
+// The passes over the AST walk them by a loop instead of recursing once per suffix: `x.a.a.a...`
+// with thousands of attributes is nested thousands of nodes deep but python accepts it (it is
+// not a recursion of the parser), the C stack must not be the limit (utilities/recursion.h).
+//
+// `split_chain` collects the chain in `suffixes`, innermost first (the last one is the outermost
+// suffix, applied last), and `base` becomes the expression the chain applies to (a Name, a
+// Constant, ...). The base is left to the caller: it is lowered by a single recursive call.
+//
+// `visit` is called on every node of the chain, innermost first, with the expression it applies
+// to (the base for the innermost node, `func` for a call and `value` elsewhere). It returns the
+// node that replaces the operand it is given, nullptr keeps it.
+//
+// `Node` is the kind of the chain (Attribute, Subscript or Call), `Base` the kind of the
+// expression the chain applies to (ExprNode, or ExprNode const for the passes that do not change
+// the tree). `Mutable` is false when the pass only reads the tree (the printer): the nodes are
+// then the const ones and nothing is written back.
+template <typename Node, typename Base, typename Visit, bool Mutable = true>
+void split_chain(Base& base, Array<Node*>& suffixes, Visit&& visit) {
+    if (suffixes.empty()) {
+        return;
+    }
+    using Kind = std::remove_cv_t<Node>;
+    Node* node = cast<Kind>(base);
+    while (node != nullptr) {
+        suffixes.push_back(node);
+        if constexpr (std::is_same_v<Kind, Call>) {
+            node = cast<Kind>(node->func);
+        } else if constexpr (!std::is_same_v<Kind, Attribute>) {
+            node = cast<Kind>(node->value);
+        } else {
+            node = nullptr;
+        }
+    }
+    // the expression the chain applies to (the innermost node of the chain)
+    base = static_cast<Base*>(suffixes[suffixes.size() - 1]);
+
+    for (int i = int(suffixes.size()) - 1; i >= 0; i--) {
+        Node* suffix = suffixes[i];
+        Base* operand = nullptr;
+        if constexpr (std::is_same_v<Kind, Call>) {
+            operand = suffix->func;
+        } else if constexpr (!std::is_same_v<Kind, Attribute>) {
+            operand = suffix->value;
+        }
+        Base* replaced = visit(suffix, i == 0 ? static_cast<Base*>(base) : operand);
+        // the passes that change the tree (the lowering) are the only ones that write back
+        if constexpr (Mutable) {
+            if (replaced != nullptr) {
+                if constexpr (std::is_same_v<Kind, Call>) {
+                    suffix->func = replaced;
+                } else {
+                    suffix->value = replaced;
+                }
+            }
+        }
+    }
+    suffixes.clear();
+}
+
 template <typename T>
 T* checked_cast(Node* obj) {
     lyassert(

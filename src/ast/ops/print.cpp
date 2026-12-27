@@ -62,6 +62,9 @@ struct PrinterContext {
     //
 };
 
+// the suffixes of a chain as the printer sees them (it only reads the tree)
+using ChainSuffix = ExprNode const* (*)(Node const*, ExprNode const*);
+
 // Change this to return strings so we can change the format of partial results
 
 struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
@@ -345,32 +348,118 @@ std::ostream& operator<<(std::ostream& out, Comprehension const& self) {
         }                                 \
     }
 
+
+// The postfix chains (`x.a.b`, `f(1)(2)`, `s[0][1]`, `f(1).a[2]`) are printed by a loop over
+// their suffixes: the chain is split (split_chain, ast/nodes.h), its base is printed once and
+// each suffix follows it. A chain of thousands of suffixes is as many nested nodes deep but
+// python accepts it, the C stack must not be the limit (utilities/recursion.h).
+//
+// (5).real: `5.real` would lex as the float `5.` followed by a name
 ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& out, int level) {
-    // (5).real: `5.real` would lex as the float `5.` followed by a name
-    if (cast<Constant>(self->value) != nullptr) {
+    ExprNode const* base = self;
+    Array<Attribute const*> chain;
+    split_chain<Attribute const, ExprNode const*, ChainSuffix, false>(base, chain, [](Attribute const*, ExprNode const*) {
+        return (Attribute const*)nullptr;
+    });
+
+    if (cast<Constant>(base) != nullptr) {
         StringStream ss;
-        exec(self->value, depth, ss, level);
+        exec(base, depth, ss, level);
         String text   = ss.str();
         bool   digits = !text.empty() && std::all_of(text.begin(), text.end(), [](char c) {
             return std::isdigit((unsigned char)c) || c == '_';
         });
         if (digits) {
-            out << "(" << text << ")." << self->attr;
+            out << "(" << text << ")";
+            for (Attribute const* node: chain) {
+                out << "." << node->attr;
+            }
             return false;
         }
     }
-    PRINT_OPERAND(self->value, get_precedence(self->value) < 1000);
-    out << ".";
-    out << self->attr;
+
+    bool parens = get_precedence(base) < 1000;
+    if (parens) {
+        out << '(';
+    }
+    exec(base, depth, out, parens ? -1 : level);
+    if (parens) {
+        out << ')';
+    }
+    for (Attribute const* node: chain) {
+        out << "." << node->attr;
+    }
     return false;
 }
 
 ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& out, int level) {
-    PRINT_OPERAND(self->value, get_precedence(self->value) < 1000);
-    out << "[";
-    // a[1, 2]: the tuple does not need parenthesis
-    exec(self->slice, depth, out, -1);
-    out << "]";
+    ExprNode const* base = self;
+    Array<Subscript const*> chain;
+    split_chain<Subscript const, ExprNode const*, ChainSuffix, false>(base, chain, [](Subscript const*, ExprNode const*) {
+        return (Subscript const*)nullptr;
+    });
+
+    bool parens = get_precedence(base) < 1000;
+    if (parens) {
+        out << '(';
+    }
+    exec(base, depth, out, parens ? -1 : level);
+    if (parens) {
+        out << ')';
+    }
+    for (Subscript const* node: chain) {
+        out << "[";
+        // a[1, 2]: the tuple does not need parenthesis
+        exec(node->slice, depth, out, -1);
+        out << "]";
+    }
+    return false;
+}
+
+ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int level) {
+    ExprNode const* base = self;
+    Array<Call const*> chain;
+    split_chain<Call const, ExprNode const*, ChainSuffix, false>(base, chain, [](Call const*, ExprNode const*) { return (Call const*)nullptr; });
+
+    bool parens = get_precedence(base) < 1000;
+    if (parens) {
+        out << '(';
+    }
+    exec(base, depth, out, parens ? -1 : level);
+    if (parens) {
+        out << ')';
+    }
+    for (Call const* node: chain) {
+        out << "(";
+        int nargs    = int(node->args.size());
+        int nvarargs = int(node->varargs.size());
+        int n        = nargs + nvarargs + int(node->keywords.size());
+        elements(out, depth, n, node->comments, true, [&](int i) {
+            if (i < nargs) {
+                // never top level: f((a, b)), f(x := 1)
+                exec_bare(node->args[i], depth, out, 0, Bare::NamedExpr);
+                return;
+            }
+            if (i < nargs + nvarargs) {
+                exec_bare(node->varargs[i - nargs], depth, out, 0, Bare::NamedExpr);
+                return;
+            }
+
+            auto const& key = node->keywords[i - nargs - nvarargs];
+
+            // f(**kwargs) has no name
+            if (key.arg) {
+                out << key.arg;
+                out << "=";
+            } else {
+                out << "**";
+            }
+
+            // f(a=(x := 1)), f(**(x := 1))
+            exec(key.value, depth, out, 0);
+        });
+        out << ")";
+    }
     return false;
 }
 
@@ -841,47 +930,6 @@ ReturnType Printer::yieldfrom(YieldFrom const* self, int depth, std::ostream& ou
         out << "yield from ";
         exec(self->value, depth, out, 0);
     });
-    return false;
-}
-
-ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int level) {
-
-    // StringStream fname = fmt(self->func, depth, level);
-    // out << fname.str() << "(";
-
-    PRINT_OPERAND(self->func, get_precedence(self->func) < 1000);
-    out << "(";
-
-    int nargs    = int(self->args.size());
-    int nvarargs = int(self->varargs.size());
-    int n        = nargs + nvarargs + int(self->keywords.size());
-
-    elements(out, depth, n, self->comments, true, [&](int i) {
-        if (i < nargs) {
-            // never top level: f((a, b)), f(x := 1)
-            exec_bare(self->args[i], depth, out, 0, Bare::NamedExpr);
-            return;
-        }
-        if (i < nargs + nvarargs) {
-            exec_bare(self->varargs[i - nargs], depth, out, 0, Bare::NamedExpr);
-            return;
-        }
-
-        auto const& key = self->keywords[i - nargs - nvarargs];
-
-        // f(**kwargs) has no name
-        if (key.arg) {
-            out << key.arg;
-            out << "=";
-        } else {
-            out << "**";
-        }
-
-        // f(a=(x := 1)), f(**(x := 1))
-        exec(key.value, depth, out, 0);
-    });
-
-    out << ")";
     return false;
 }
 

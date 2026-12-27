@@ -208,6 +208,9 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // lower an expression to an atom; handles `*expr`
     ExprNode* operand(ExprNode* expr, int depth);
 
+    // lower one call of a chain (`f(1)(2)`, `f().a(1)`): `func` is the lowered callee
+    ExprNode* lower_call(Call_t* n, int depth, ExprNode* func);
+
     // lower a list of expressions to atoms, preserving left to right evaluation order
     // (a name read before an operand that emits statements is copied into a temporary)
     Array<ExprNode*> operands(Array<ExprNode*> const& exprs, int depth);
