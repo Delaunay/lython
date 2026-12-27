@@ -37,7 +37,8 @@ loading.then(
     (monaco) => dark.addEventListener("change", () => monaco.editor.setTheme(theme())),
     (e) => console.warn("no Monaco editor, using plain text:", e));
 
-function textareaEditor(textarea, onRun) {
+function textareaEditor(textarea, onRun, onEdit) {
+    textarea.addEventListener("input", onEdit);
     textarea.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
@@ -46,15 +47,16 @@ function textareaEditor(textarea, onRun) {
         if (event.key === "Tab") {
             event.preventDefault();
             textarea.setRangeText("    ", textarea.selectionStart, textarea.selectionEnd, "end");
+            onEdit();     // no input event for a change made by a script
         }
     });
     return {
         getValue: () => textarea.value,
-        setValue: (code) => { textarea.value = code; },
+        setValue: (code) => { textarea.value = code; onEdit(); },
     };
 }
 
-function monacoEditor(monaco, textarea, onRun) {
+function monacoEditor(monaco, textarea, onRun, onEdit) {
     const focused = document.activeElement === textarea;
     const { selectionStart, selectionEnd } = textarea;
 
@@ -68,6 +70,7 @@ function monacoEditor(monaco, textarea, onRun) {
     const model = editor.getModel();
     // the same line endings as the textarea, whatever the platform
     model.setEOL(monaco.editor.EndOfLineSequence.LF);
+    model.onDidChangeContent(onEdit);
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, onRun);
 
     // what was being typed goes on in the new editor
@@ -88,11 +91,12 @@ function monacoEditor(monaco, textarea, onRun) {
     };
 }
 
-// The editor in the place of `textarea`: usable at once, `onRun` is called on Ctrl+Enter
-export function createEditor(textarea, code, onRun) {
+// The editor in the place of `textarea`: usable at once, `onRun` is called on Ctrl+Enter,
+// `onEdit` on every change of the code
+export function createEditor(textarea, code, onRun, onEdit) {
     textarea.value = code;
-    let current = textareaEditor(textarea, onRun);
-    loading.then((monaco) => { current = monacoEditor(monaco, textarea, onRun); }, () => {});
+    let current = textareaEditor(textarea, onRun, onEdit);
+    loading.then((monaco) => { current = monacoEditor(monaco, textarea, onRun, onEdit); }, () => {});
     return {
         getValue: () => current.getValue(),
         setValue: (value) => current.setValue(value),
