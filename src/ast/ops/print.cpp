@@ -62,9 +62,6 @@ struct PrinterContext {
     //
 };
 
-// the suffixes of a chain as the printer sees them (it only reads the tree)
-using ChainSuffix = ExprNode const* (*)(Node const*, ExprNode const*);
-
 // Change this to return strings so we can change the format of partial results
 
 struct Printer: BaseVisitor<Printer, true, PrintTrait, std::ostream&, int> {
@@ -348,6 +345,9 @@ std::ostream& operator<<(std::ostream& out, Comprehension const& self) {
         }                                 \
     }
 
+// print the base of a postfix chain: with parenthesis if it binds looser than the chain
+#define PRINT_CHAIN_BASE(base) PRINT_OPERAND(base, get_precedence(base) < 1000)
+
 
 // The postfix chains (`x.a.b`, `f(1)(2)`, `s[0][1]`, `f(1).a[2]`) are printed by a loop over
 // their suffixes: the chain is split (split_chain, ast/nodes.h), its base is printed once and
@@ -356,10 +356,11 @@ std::ostream& operator<<(std::ostream& out, Comprehension const& self) {
 //
 // (5).real: `5.real` would lex as the float `5.` followed by a name
 ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& out, int level) {
+    // the chain starts at the node itself, `base` becomes the expression it applies to
     ExprNode const* base = self;
     Array<Attribute const*> chain;
-    split_chain<Attribute const, ExprNode const*, ChainSuffix, false>(base, chain, [](Attribute const*, ExprNode const*) {
-        return (Attribute const*)nullptr;
+    split_chain<Attribute const, ExprNode const*>((base, chain, [](Attribute const*, ExprNode const*) {
+        return (ExprNode const*)nullptr;
     });
 
     if (cast<Constant>(base) != nullptr) {
@@ -378,14 +379,7 @@ ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& ou
         }
     }
 
-    bool parens = get_precedence(base) < 1000;
-    if (parens) {
-        out << '(';
-    }
-    exec(base, depth, out, parens ? -1 : level);
-    if (parens) {
-        out << ')';
-    }
+    PRINT_CHAIN_BASE(base);
     for (Attribute const* node: chain) {
         out << "." << node->attr;
     }
@@ -395,18 +389,11 @@ ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& ou
 ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& out, int level) {
     ExprNode const* base = self;
     Array<Subscript const*> chain;
-    split_chain<Subscript const, ExprNode const*, ChainSuffix, false>(base, chain, [](Subscript const*, ExprNode const*) {
-        return (Subscript const*)nullptr;
+    split_chain<Subscript const, ExprNode const*>((base, chain, [](Subscript const*, ExprNode const*) {
+        return (ExprNode const*)nullptr;
     });
 
-    bool parens = get_precedence(base) < 1000;
-    if (parens) {
-        out << '(';
-    }
-    exec(base, depth, out, parens ? -1 : level);
-    if (parens) {
-        out << ')';
-    }
+    PRINT_CHAIN_BASE(base);
     for (Subscript const* node: chain) {
         out << "[";
         // a[1, 2]: the tuple does not need parenthesis
@@ -419,16 +406,11 @@ ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& ou
 ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int level) {
     ExprNode const* base = self;
     Array<Call const*> chain;
-    split_chain<Call const, ExprNode const*, ChainSuffix, false>(base, chain, [](Call const*, ExprNode const*) { return (Call const*)nullptr; });
+    split_chain<Call const, ExprNode const*>((base, chain, [](Call const*, ExprNode const*) {
+        return (ExprNode const*)nullptr;
+    });
 
-    bool parens = get_precedence(base) < 1000;
-    if (parens) {
-        out << '(';
-    }
-    exec(base, depth, out, parens ? -1 : level);
-    if (parens) {
-        out << ')';
-    }
+    PRINT_CHAIN_BASE(base);
     for (Call const* node: chain) {
         out << "(";
         int nargs    = int(node->args.size());

@@ -980,29 +980,27 @@ static void for_each_child(ExprNode* e, std::function<void(ExprNode*)> const& fn
             all(gen.ifs);
         }
     };
-    // the operands of a chain, innermost first
+    // the operands of a chain: the chain is split (split_chain, ast/nodes.h) and walked by a
+    // loop, the base of the chain is a sub expression of its innermost node so `fn` sees it too
     auto chain = [&](NodeKind kind) {
         switch (kind) {
         case NodeKind::BinOp: {
             Array<BinOp*> ops;
-            ExprNode*     base = e;
-            split_chain<BinOp, ExprNode, ExprNode, _>(base, ops, [](BinOp*, ExprNode*) {
-                return (BinOp*)nullptr;
+            ExprNode*     head = e;
+            split_chain<BinOp, ExprNode*>((head, ops, [](BinOp*, ExprNode*) {
+                return (ExprNode*)nullptr;
             });
-            for (int i = int(ops.size()) - 1; i >= 0; i--) {
-                fn(ops[i]->left);
-            }
             for (BinOp* node: ops) {
+                fn(node->left);
                 fn(node->right);
             }
-            fn(base);
             return;
         }
         case NodeKind::Call: {
             Array<Call*> calls;
-            ExprNode*    base = e;
-            split_chain<Call, ExprNode, ExprNode, _>(base, calls, [](Call*, ExprNode*) {
-                return (Call*)nullptr;
+            ExprNode*    head = e;
+            split_chain<Call, ExprNode*>((head, calls, [](Call*, ExprNode*) {
+                return (ExprNode*)nullptr;
             });
             for (Call* node: calls) {
                 fn(node->func);
@@ -1011,32 +1009,29 @@ static void for_each_child(ExprNode* e, std::function<void(ExprNode*)> const& fn
                     fn(kw.value);
                 }
             }
-            fn(base);
             return;
         }
         case NodeKind::Attribute: {
             Array<Attribute*> attrs;
-            ExprNode*         base = e;
-            split_chain<Attribute, ExprNode, ExprNode, _>(base, attrs, [](Attribute*, ExprNode*) {
-                return (Attribute*)nullptr;
+            ExprNode*         head = e;
+            split_chain<Attribute, ExprNode*>((head, attrs, [](Attribute*, ExprNode*) {
+                return (ExprNode*)nullptr;
             });
             for (Attribute* node: attrs) {
                 fn(node->value);
             }
-            fn(base);
             return;
         }
         case NodeKind::Subscript: {
             Array<Subscript*> subs;
-            ExprNode*         base = e;
-            split_chain<Subscript, ExprNode, ExprNode, _>(base, subs, [](Subscript*, ExprNode*) {
-                return (Subscript*)nullptr;
+            ExprNode*         head = e;
+            split_chain<Subscript, ExprNode*>((head, subs, [](Subscript*, ExprNode*) {
+                return (ExprNode*)nullptr;
             });
             for (Subscript* node: subs) {
                 fn(node->value);
                 fn(node->slice);
             }
-            fn(base);
             return;
         }
         default: return;
@@ -1400,21 +1395,22 @@ ExprRet ANF::generateexpr(GeneratorExp_t* n, int depth) {
 // a chain of calls (`f(1)(2)(3)`, `f().a(1).b`) applies its suffixes by a loop
 // (split_chain, ast/nodes.h): the callee of the innermost call is lowered by one call
 ExprRet ANF::call(Call_t* n, int depth) {
-    ExprNode* callee = n;
-    Array<Call*> chain;
-    split_chain<Call, ExprNode, ExprNode, _>(callee, chain, [](Call*, ExprNode*) {
-        return (Call*)nullptr;
-    });
-
     // super() inside a comprehension: the value computed by the enclosing method
-    if (!scopes.empty() && scopes[scopes.size() - 1].comprehension && is_zero_arg_super(callee)) {
+    if (!scopes.empty() && scopes[scopes.size() - 1].comprehension && is_zero_arg_super(n)) {
         StringRef temp = scopes[scopes.size() - 1].super_temp;
         if (temp != StringRef()) {
             return load(temp);
         }
     }
 
-    ExprNode* value = atom(callee, depth);
+    Array<Call*> chain;
+    ExprNode*    base = n;
+    split_chain<Call, ExprNode*>((base, chain, [](Call*, ExprNode*) {
+        return (ExprNode*)nullptr;
+    });
+
+    // the callee of the innermost call of the chain (`base` is it now)
+    ExprNode* value = atom(base, depth);
     for (Call_t* node: chain) {
         value = lower_call(node, depth, value);
     }
@@ -1491,13 +1487,14 @@ ExprNode* ANF::lower_call(Call_t* n, int depth, ExprNode* func) {
 // a.x.b.c  =>  getattr(getattr(a, "x"), "b").c: the suffixes of the chain are applied by a loop
 // (split_chain, ast/nodes.h), the object the chain applies to is lowered by one call
 ExprRet ANF::attribute(Attribute_t* n, int depth) {
-    ExprNode* obj = n;
     Array<Attribute*> chain;
-    split_chain<Attribute, ExprNode, ExprNode, _>(obj, chain, [](Attribute*, ExprNode*) {
-        return (Attribute*)nullptr;
+    ExprNode*         base = n;
+    split_chain<Attribute, ExprNode*>((base, chain, [](Attribute*, ExprNode*) {
+        return (ExprNode*)nullptr;
     });
 
-    ExprNode* value = atom(obj, depth);
+    // the object the chain applies to (`base` is it now)
+    ExprNode* value = atom(base, depth);
     for (Attribute* node: chain) {
         value = builtin_call("getattr", {value, const_str(mangle(node->attr))});
     }
@@ -1506,13 +1503,14 @@ ExprRet ANF::attribute(Attribute_t* n, int depth) {
 
 // a[i][j]  =>  getitem(getitem(a, i), j)
 ExprRet ANF::subscript(Subscript_t* n, int depth) {
-    ExprNode* obj = n;
     Array<Subscript*> chain;
-    split_chain<Subscript, ExprNode, ExprNode, _>(obj, chain, [](Subscript*, ExprNode*) {
-        return (Subscript*)nullptr;
+    ExprNode*         base = n;
+    split_chain<Subscript, ExprNode*>((base, chain, [](Subscript*, ExprNode*) {
+        return (ExprNode*)nullptr;
     });
 
-    ExprNode* value = atom(obj, depth);
+    // the object the chain applies to (`base` is it now)
+    ExprNode* value = atom(base, depth);
     for (Subscript* node: chain) {
         value = builtin_call("getitem", operands({value, node->slice}, depth));
     }
@@ -1728,18 +1726,20 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         return;
     }
 
-    // a.x.b = v  =>  setattr(a, "x", v) on the object of the chain
+    // a.x.b = v  =>  setattr(a, "x", v); setattr(a, "x", v)
+    // The chain is split (split_chain, ast/nodes.h) and applied by a loop: the object of every
+    // attribute of the chain is the same expression, it is evaluated once
     case NodeKind::Attribute: {
         Attribute* attr  = cast<Attribute>(target);
         ExprNode*  value = atomize(lowered);
-        ExprNode*  obj   = attr;
         Array<Attribute*> chain;
-        split_chain<Attribute, ExprNode, ExprNode, _>(obj, chain, [](Attribute*, ExprNode*) {
-            return (Attribute*)nullptr;
+        ExprNode*         base = attr;
+        split_chain<Attribute, ExprNode*>((base, chain, [](Attribute*, ExprNode*) {
+            return (ExprNode*)nullptr;
         });
 
-        // the object of every attribute is the same, it is evaluated once
-        ExprNode* object = atom(obj, depth);
+        // the object the chain applies to (`base` is it now)
+        ExprNode* object = atom(base, depth);
         for (Attribute* node: chain) {
             emit(make_expr(located(
                 builtin_call("setattr", {object, const_str(mangle(node->attr)), value}), node)));
@@ -1747,18 +1747,18 @@ void ANF::assign_to(ExprNode* target, ExprNode* lowered, int depth) {
         return;
     }
 
-    // a[i][j] = v  =>  setitem(a, i, v) on the object of the chain
+    // a[i][j] = v  =>  setitem(a, i, v); setitem(a, j, v): as above, the object is evaluated once
     case NodeKind::Subscript: {
         Subscript*        sub   = cast<Subscript>(target);
         ExprNode*         value = atomize(lowered);
-        ExprNode*         obj   = sub;
         Array<Subscript*> chain;
-        split_chain<Subscript, ExprNode, ExprNode, _>(obj, chain, [](Subscript*, ExprNode*) {
-            return (Subscript*)nullptr;
+        ExprNode*         base  = sub;
+        split_chain<Subscript, ExprNode*>((base, chain, [](Subscript*, ExprNode*) {
+            return (ExprNode*)nullptr;
         });
 
-        // the object of every subscript is the same, it is evaluated once
-        ExprNode* object = atom(obj, depth);
+        // the object the chain applies to (`base` is it now)
+        ExprNode* object = atom(base, depth);
         for (Subscript* node: chain) {
             emit(make_expr(located(
                 builtin_call("setitem", operands({object, node->slice}, depth)), node)));
@@ -2046,14 +2046,15 @@ void ANF::delete_target(ExprNode* target, int depth) {
     }
     case NodeKind::Attribute: {
         Attribute* attr = cast<Attribute>(target);
-        ExprNode*  obj  = attr;
         Array<Attribute*> chain;
-        split_chain<Attribute, ExprNode, ExprNode, _>(obj, chain, [](Attribute*, ExprNode*) {
-            return (Attribute*)nullptr;
+        ExprNode*         base = attr;
+        split_chain<Attribute, ExprNode*>((base, chain, [](Attribute*, ExprNode*) {
+            return (ExprNode*)nullptr;
         });
 
         // del a.x.b.c: the object of every attribute is the same, it is evaluated once
-        ExprNode* object = atom(obj, depth);
+        // (`base` is it now)
+        ExprNode* object = atom(base, depth);
         for (Attribute* node: chain) {
             emit(make_expr(located(
                 builtin_call("delattr", {object, const_str(mangle(node->attr))}), node)));
@@ -2062,13 +2063,14 @@ void ANF::delete_target(ExprNode* target, int depth) {
     }
     case NodeKind::Subscript: {
         Subscript* sub = cast<Subscript>(target);
-        ExprNode*  obj = sub;
         Array<Subscript*> chain;
-        split_chain<Subscript, ExprNode, ExprNode, _>(obj, chain, [](Subscript*, ExprNode*) {
-            return (Subscript*)nullptr;
+        ExprNode*         base = sub;
+        split_chain<Subscript, ExprNode*>((base, chain, [](Subscript*, ExprNode*) {
+            return (ExprNode*)nullptr;
         });
 
-        ExprNode* object = atom(obj, depth);
+        // the object the chain applies to (`base` is it now)
+        ExprNode* object = atom(base, depth);
         for (Subscript* node: chain) {
             emit(make_expr(located(
                 builtin_call("delitem", operands({object, node->slice}, depth)), node)));

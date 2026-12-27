@@ -1515,7 +1515,7 @@ T const* cast(Node const* obj) {
 // not a recursion of the parser), the C stack must not be the limit (utilities/recursion.h).
 //
 // `split_chain` collects the chain in `suffixes`, innermost first (the last one is the outermost
-// suffix, applied last), and `base` becomes the expression the chain applies to (a Name, a
+// suffix, applied last), and `chain` becomes the expression the chain applies to (a Name, a
 // Constant, ...). The base is left to the caller: it is lowered by a single recursive call.
 //
 // `visit` is called on every node of the chain, innermost first, with the expression it applies
@@ -1523,41 +1523,38 @@ T const* cast(Node const* obj) {
 // node that replaces the operand it is given, nullptr keeps it.
 //
 // `Node` is the kind of the chain (Attribute, Subscript or Call), `Base` the kind of the
-// expression the chain applies to (ExprNode, or ExprNode const for the passes that do not change
-// the tree). `Mutable` is false when the pass only reads the tree (the printer): the nodes are
-// then the const ones and nothing is written back.
-template <typename Node, typename Base, typename Visit, bool Mutable = true>
-void split_chain(Base& base, Array<Node*>& suffixes, Visit&& visit) {
-    if (suffixes.empty()) {
-        return;
-    }
+// expression the chain applies to (`ExprNode`, or `ExprNode const` for the passes that do not
+// change the tree). `chain` is the outermost node of the chain: it is replaced by the expression
+// the chain applies to.
+template <typename Node, typename Base, typename Visit>
+void split_chain(Base*& chain, Array<Node*>& suffixes, Visit&& visit) {
     using Kind = std::remove_cv_t<Node>;
-    Node* node = cast<Kind>(base);
+    // the operand of the node: the callee of a call, the object of an attribute or a subscript
+    auto operand = [](Node* node) -> ExprNode* {
+        if constexpr (std::is_same_v<Kind, Call>) {
+            return node->func;
+        } else {
+            return node->value;
+        }
+    };
+
+    Node* node = cast<Kind>(chain);
     while (node != nullptr) {
         suffixes.push_back(node);
-        if constexpr (std::is_same_v<Kind, Call>) {
-            node = cast<Kind>(node->func);
-        } else if constexpr (!std::is_same_v<Kind, Attribute>) {
-            node = cast<Kind>(node->value);
-        } else {
-            node = nullptr;
-        }
+        node = cast<Kind>(operand(node));
     }
-    // the expression the chain applies to (the innermost node of the chain)
-    base = static_cast<Base*>(suffixes[suffixes.size() - 1]);
+    // the expression the chain applies to: the operand of the innermost suffix
+    ExprNode* base = operand(suffixes[suffixes.size() - 1]);
+    chain          = (Node*)base;
 
     for (int i = int(suffixes.size()) - 1; i >= 0; i--) {
         Node* suffix = suffixes[i];
-        Base* operand = nullptr;
-        if constexpr (std::is_same_v<Kind, Call>) {
-            operand = suffix->func;
-        } else if constexpr (!std::is_same_v<Kind, Attribute>) {
-            operand = suffix->value;
-        }
-        Base* replaced = visit(suffix, i == 0 ? static_cast<Base*>(base) : operand);
-        // the passes that change the tree (the lowering) are the only ones that write back
-        if constexpr (Mutable) {
-            if (replaced != nullptr) {
+        // the operand of the innermost node is the base of the chain
+        Base* operand_of = i == 0 ? (Base*)base : (Base*)operand(suffix);
+        Base* replaced   = visit(suffix, operand_of);
+        // nullptr keeps the operand: the passes that only read the tree (the printer) do so
+        if (replaced != nullptr) {
+            if constexpr (!std::is_const_v<Node>) {
                 if constexpr (std::is_same_v<Kind, Call>) {
                     suffix->func = replaced;
                 } else {
