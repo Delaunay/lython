@@ -40,7 +40,9 @@ Sema
 
 The builtins are declared in src/sema/builtins.pyi (docs/sema.rst); `int` is python's integer,
 `float` is f64. tests/sema/rvm_failures.txt lists the tests/rvm programs sema reports errors
-for: only the intentional runtime errors and the annotation violations (python ignores them).
+for: the intentional runtime errors, the annotation violations (python ignores them) and the
+types of the modules of lib/ sema does not know yet (the modules of the standard library are
+analysed now, docs/sema.rst).
 
 * [ ] `lython rvm --strict` (VM::strict_sema) makes the sema diagnostics fatal for the files of
       the program, not for the standard library (lib/ is not analysed by the corpus test, its
@@ -92,9 +94,12 @@ for: only the intentional runtime errors and the annotation violations (python i
       ellipsis are object types of the stub (not bound as names), the other iterators are
       `Iterable[T]` / `Iterator[T]`; `Callable[..., R]` is unknown; the classes sema does not
       model (type, super, property, ...) have unknown attributes (`__getattr__ -> Any`)
-* [ ] The modules of the register VM (rvm::provides_module) are bound with unknown content: sema
-      could analyse the modules of the standard library (lib/, rvm/library.h); relative imports
-      bind nothing sema can check
+* [x] The modules of the register VM (rvm::provides_module) are analysed: the embedding gives
+      sema the source of the modules it has (ImportLib::read_source, rvm::module_source: the
+      frozen modules and the modules of lib/), the native modules (C++ code) stay unknown
+      (runtime_module). The module knows its own name and package (Module::name /
+      Module::package): the relative imports resolve against them, a relative import outside a
+      package is an ImportError. The errors of an imported module are its own
 * [ ] Generics are erased: a type parameter (`def f[T]`, `class C[T]`) is an unknown type in the
       annotations, `Box[i32]` is `Box`
 * [ ] Class bodies: the names bound by `for`, `with`, `a, b = ...` or imports in a class body are
