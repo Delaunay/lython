@@ -300,6 +300,52 @@ TEST_CASE("SEMA_Diagnostic_Parser") {
     delete mod;
 }
 
+// the one parsing error of `code`: its line, its column and its message (the module is deleted,
+// so only the values of the record are returned)
+struct ParserRecordLine {
+    int    lineno;
+    int    col;
+    String message;
+};
+
+ParserRecordLine parse_record_line(String const& code) {
+    String  text(code);
+    StringBuffer reader(text, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    Array<Diagnostic> diagnostics = parser.diagnostics();
+    REQUIRE(diagnostics.size() == 1);
+    Diagnostic const& diagnostic = diagnostics[0];
+    ParserRecordLine record{diagnostic.range.lineno, diagnostic.range.col_offset, diagnostic.message};
+    delete mod;
+    return record;
+}
+
+// the line of a parsing error: the token that was received is counted on the line after the
+// statement it ends (one line up), except an end of file that is not at the beginning of its line
+// (print_tok's rule) -- the record and the caret of the printer must be on the same line
+TEST_CASE("SEMA_Diagnostic_Parser_Line") {
+    // the statement ends on line 2 with an end of file in the middle of it: the error is on line 2
+    ParserRecordLine record = parse_record_line(String("x = 1\ny = (1 +"));
+    INFO(record.message);
+    REQUIRE(record.lineno == 2);
+    REQUIRE(record.col == 8);
+
+    // the same with a trailing newline: the end of file is at the beginning of line 3, the error
+    // is the statement it ends, on line 2
+    ParserRecordLine with_newline = parse_record_line(String("x = 1\ny = (1 +\n"));
+    INFO(with_newline.message);
+    REQUIRE(with_newline.lineno == 2);
+    REQUIRE(with_newline.col == 8);
+
+    // on line 1 the line never goes below 1 (no fallback to the anchor)
+    ParserRecordLine first = parse_record_line(String("x = (1 +"));
+    INFO(first.message);
+    REQUIRE(first.lineno == 1);
+    REQUIRE(first.col == 8);
+}
+
 // the text printer of the records: an error that points at a statement alone (`import nope`) has
 // no `^`, an error about an expression is underlined under its range
 TEST_CASE("SEMA_Diagnostic_Printer") {

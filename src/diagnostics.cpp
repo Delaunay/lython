@@ -67,10 +67,13 @@ DiagnosticRange DiagnosticRange::of(int32 lineno, int32 col_offset, int32 end_co
 DiagnosticRange DiagnosticRange::of_token(int32 lineno,
                                          int32     col_offset,
                                          int32     end_col_offset,
-                                         bool      at_end) {
-    // a newline or an end of file token is on the line after the statement it ends (an end of
-    // file at the beginning of a line is on that line), the error is on the line of the statement
-    if (at_end && (lineno > 1 || col_offset > 0)) {
+                                         bool      at_end,
+                                         bool      is_eof) {
+    // a newline or an end of file token is counted on the line after the statement it ends, so
+    // the error is on the line of the statement: one line up. An end of file is the exception,
+    // it stays on the line it is on unless it is at the beginning of one (print_tok's rule), and
+    // a line below 1 stays where it is
+    if (at_end && (!is_eof || col_offset == 0) && lineno > 1) {
         lineno -= 1;
     }
     return of(lineno, col_offset, end_col_offset);

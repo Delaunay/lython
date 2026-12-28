@@ -60,8 +60,13 @@ struct DiagnosticRange {
     // the range of a token (its line, its byte columns)
     static DiagnosticRange of(int32 lineno, int32 col_offset, int32 end_col_offset);
     // the range of the token a parsing error received: the line it is on, a newline or an end of
-    // file token being on the line after the statement it ends (see ParsingErrorPrinter::print_tok)
-    static DiagnosticRange of_token(int32 lineno, int32 col_offset, int32 end_col_offset, bool at_end);
+    // file token being counted on the line after the statement it ends (one line up), except an
+    // end of file that is not at the beginning of its line (see ParsingErrorPrinter::print_tok)
+    static DiagnosticRange of_token(int32 lineno,
+                                    int32     col_offset,
+                                    int32     end_col_offset,
+                                    bool      at_end,
+                                    bool      is_eof);
 
     // the attributes of the node of an AST node (nullptr when it is not an expression, a
     // statement or a pattern): the family tells which one carries them

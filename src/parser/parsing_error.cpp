@@ -185,7 +185,7 @@ Diagnostic ParsingErrorPrinter::diagnostic_of(ParsingError const& error, String 
     // file token is on the line after the statement it ends)
     Token const& tok = error.received_token;
     bool         at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
-    diag.range = DiagnosticRange::of_token(tok.line(), tok.begin_col(), tok.end_col(), at_end);
+    diag.range = DiagnosticRange::of_token(tok.line(), tok.begin_col(), tok.end_col(), at_end, tok.type() == tok_eof);
     if (diag.range.lineno <= 0) {
         diag.range = DiagnosticRange::of(anchor);
     }
