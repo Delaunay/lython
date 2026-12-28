@@ -84,6 +84,22 @@ class ChunkedStream: public std::istream
     Buffer buffer;
 };
 
+bool ascii_iequal(std::string_view text, std::string_view name) {
+    if (text.size() != name.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = char(c - 'A' + 'a');
+        }
+        if (c != name[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // the messages of a stream of protocol messages as the server writes them
 std::vector<std::string> split_messages(std::string const& text, Framing framing = Framing::Header) {
     std::vector<std::string> messages;
@@ -108,7 +124,36 @@ std::vector<std::string> split_messages(std::string const& text, Framing framing
             messages.push_back(text.substr(pos));
             break;
         }
-        std::size_t length = std::stoul(text.substr(pos + 16, end - pos - 16));
+        // the length is the number of the Content-Length line of the block, read as a line: the
+        // block may hold other headers (a Content-Type, a charset) before or after it
+        std::string_view block(text.data() + pos, end - pos);
+        std::size_t length = std::string_view::npos;
+        std::size_t line = 0;
+        while (line < block.size()) {
+            std::size_t stop = block.find('\n', line);
+            std::string_view header =
+                block.substr(line, stop == std::string_view::npos ? std::string_view::npos : stop - line);
+            if (!header.empty() && header.back() == '\r') {
+                header.remove_suffix(1);
+            }
+            std::size_t colon = header.find(':');
+            if (colon != std::string_view::npos) {
+                std::string_view name = header.substr(0, colon);
+                std::string_view value = header.substr(colon + 1);
+                while (!value.empty() && value.front() == ' ') {
+                    value.remove_prefix(1);
+                }
+                if (ascii_iequal(name, "Content-Length")) {
+                    length = std::stoul(std::string(value));
+                }
+            }
+            line = stop == std::string_view::npos ? block.size() : stop + 1;
+        }
+        if (length == std::string_view::npos) {
+            // a message the server wrote with no length: the bytes left are not a message of the
+            // protocol, and they are not checked here
+            break;
+        }
         messages.push_back(text.substr(end + 4, length));
         pos = end + 4 + length;
     }
@@ -305,7 +350,8 @@ TEST_CASE("Jsonrpc_header_framing") {
         frame = framer->feed(":\"2.0\"}");
         REQUIRE(frame.complete);
         CHECK(frame.body == "{\"jsonrpc\":\"2.0\"}");
-        CHECK(frame.consumed == 17);
+        // the whole message: the 22 bytes of the header block and the 17 of its body, counted once
+        CHECK(frame.consumed == 39);
     }
 
     SECTION("two messages split over one read each") {
@@ -498,6 +544,60 @@ TEST_CASE("Jsonrpc_framer_units") {
         CHECK(frame.complete);
         CHECK(frame.body == "123");
         CHECK(frame.consumed == 4);
+    }
+
+    SECTION("the header framer consumes its headers with the body") {
+        // `consumed` counts the bytes of the feed() that completed the frame: the header block is
+        // part of the frame, so a caller that feeds one read never feeds a byte twice
+        auto framer = header_framer();
+        Frame frame = framer->feed("Content-Length: 5\r\n\r\n12345");
+        REQUIRE(frame.complete);
+        CHECK(frame.body == "12345");
+        CHECK(frame.consumed == std::string_view("Content-Length: 5\r\n\r\n12345").size());
+        // the next message starts where the previous one ended
+        frame = framer->feed("Content-Length: 1\r\n\r\n6");
+        REQUIRE(frame.complete);
+        CHECK(frame.body == "6");
+        CHECK(frame.consumed == std::string_view("Content-Length: 1\r\n\r\n6").size());
+    }
+
+    SECTION("a message split over reads is counted once, by the feed that closes it") {
+        // a feed() that completes no message consumes nothing: its bytes stay in the buffer, and
+        // the feed() that closes the message counts the whole message, headers with its body
+        auto framer = header_framer();
+        Frame frame = framer->feed("Content-Length: 5\r\n\r");
+        CHECK(!frame.complete);
+        CHECK(frame.consumed == 0);
+        frame = framer->feed("\n123");
+        CHECK(!frame.complete);
+        CHECK(frame.consumed == 0);
+        frame = framer->feed("45");
+        REQUIRE(frame.complete);
+        CHECK(frame.body == "12345");
+        // 26 bytes of header block and body, every one of them counted once
+        CHECK(frame.consumed == 26);
+        // the bytes of the frame are gone: a feed() with nothing new completes nothing
+        CHECK(!framer->feed("").complete);
+    }
+
+    SECTION("one read holds two messages, each is answered once") {
+        // the framer completes one message per feed() and counts the bytes it took of the buffer:
+        // a caller that feeds one read and drops what a frame consumed feeds every byte once
+        auto framer = header_framer();
+        std::string first = std::string("Content-Length: 5\r\n\r\n12345");
+        std::string second = std::string("Content-Length: 1\r\n\r\n6");
+        std::string wire = first + second;
+        Frame frame = framer->feed(wire);
+        REQUIRE(frame.complete);
+        CHECK(frame.body == "12345");
+        CHECK(frame.consumed == first.size());
+        // the bytes of the second message stay in the buffer of the framer: the next feed() holds
+        // them and completes the message, counting its own bytes
+        frame = framer->feed("");
+        REQUIRE(frame.complete);
+        CHECK(frame.body == "6");
+        CHECK(frame.consumed == second.size());
+        CHECK(!framer->feed("").complete);
     }
 
     SECTION("a deeply nested document is a parse error, not a crash") {

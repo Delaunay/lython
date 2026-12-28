@@ -2,7 +2,9 @@
 
 #include "logging/logging.h"
 
+#include <cstdio>
 #include <iostream>
+#include <memory>
 
 #if BUILD_POSIX
 #include <unistd.h>
@@ -98,20 +100,26 @@ class ProtocolStream
 #endif
         if (fd != nullptr) {
             protocol = fd;
-            out_stream = std::make_unique<std::ostream>(std::make_unique<FileBuf>(fd).release());
+            // the streambuf is owned by `buffer`, declared before `out_stream`: an ostream does
+            // not own the streambuf it is built on, and the buffer outlives it
+            buffer = std::make_unique<FileBuf>(fd);
+            out_stream = std::make_unique<std::ostream>(buffer.get());
             std::freopen("/dev/null", "wb", stdout);
         }
+        // the input is read from the descriptor itself, byte by byte: `std::cin` is not
+        // synchronized with C stdio, so the bytes it holds are the bytes of the pipe
+        std::ios::sync_with_stdio(false);
         // no logger writes to stdout any more (the logs go to stderr)
         outlog().disable_all();
         LogSystem::system().remove_output(0);
     }
 
     ~ProtocolStream() {
-        // the stream of the protocol is flushed before the duplicate of fd 1 is closed: the
-        // messages have reached the client before the process ends
-        if (out_stream != nullptr) {
-            out_stream->flush();
-        }
+        // the stream of the protocol is flushed and destroyed before the duplicate of fd 1 is
+        // closed: the messages have reached the client before the process ends, and the streambuf
+        // of the stream is gone before the FILE* it writes to
+        out_stream.reset();
+        buffer.reset();
         if (protocol != nullptr) {
             std::fflush(protocol);
             std::fclose(protocol);
@@ -129,6 +137,8 @@ class ProtocolStream
 
   private:
     FILE* protocol = nullptr;
+    // the streambuf of the protocol stream: it owns the FILE* of the duplicate of fd 1
+    std::unique_ptr<FileBuf> buffer;
     std::unique_ptr<std::ostream> out_stream;
 };
 

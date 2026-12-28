@@ -309,7 +309,9 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
   PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
 
 \{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
-  FAIL_REGULAR_EXPRESSION "\[E\]|Traceback")
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 ADD_TEST(
   NAME lython_mcp
   WORKING_DIRECTORY .
@@ -318,7 +320,9 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   PASS_REGULAR_EXPRESSION "\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
-  FAIL_REGULAR_EXPRESSION "\[E\]|Traceback")
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(

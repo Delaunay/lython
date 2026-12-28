@@ -1,9 +1,17 @@
 #include "jsonrpc/jsonrpc.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
+#include <cstdio>
+#include <functional>
 #include <sstream>
 #include <utility>
+
+#if BUILD_POSIX
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
 
 namespace lython {
 namespace jsonrpc {
@@ -147,6 +155,49 @@ Object Response::to_object() const {
 
 namespace {
 
+// the read of a server: the bytes that are available now, up to `limit` of them, 0 at the end of
+// the stream.
+//
+// The stream is not synchronized with C stdio (the protocol stream of the servers is written
+// through a `FILE*` of its own), so the bytes a buffered stream holds are the bytes of the
+// descriptor. One byte is read first, which blocks until the first one arrives; the rest of what
+// is available is taken without blocking, so a client that waits for the reply of its request
+// before closing its side of the pipe is not left waiting for a read of the whole buffer.
+std::streamsize read_available(std::istream& in, char* buffer, std::streamsize limit) {
+    // the stream is cleared before the read: a stream left in a fail state (the eofbit of a
+    // previous read, a badbit) would read nothing and end the loop at once
+    in.clear();
+#if BUILD_POSIX
+    // the bytes of the pipe: `read` returns after the first of them, and a stream that is not
+    // synchronized with C stdio holds none of them
+    if (in.rdbuf() == std::cin.rdbuf()) {
+        std::streamsize count = ::read(STDIN_FILENO, buffer, std::size_t(limit));
+        if (count < 0) {
+            // EINTR: the read is tried again; EAGAIN on a descriptor in non blocking mode: nothing
+            // now, and the loop ends rather than spin on it
+            if (errno == EINTR) {
+                return read_available(in, buffer, limit);
+            }
+            return 0;
+        }
+        return std::streamsize(count);
+    }
+#endif
+    // what the stream serves now: `sgetn` asks the streambuf for up to `limit` bytes, and a
+    // streambuf that serves a piece at a time (a chunked test stream) serves one piece, a string
+    // stream serves what it holds. A stream that serves nothing serves nothing, the end of it
+        std::streamsize count = in.rdbuf()->sgetn(buffer, limit);
+        return count > 0 ? count : 0;
+}
+
+}  // namespace
+
+std::streamsize read_chunk(std::istream& in, char* buffer, std::streamsize limit) {
+    return read_available(in, buffer, limit);
+}
+
+namespace {
+
 // the header block ends with a blank line, `end` is the index after it: the last header of the
 // block may end with \r\n or with \n alone, a client that speaks LF is served as well
 std::size_t header_end(std::string_view buffer) {
@@ -185,7 +236,11 @@ class HeaderFramer: public Framer
     explicit HeaderFramer(FramingOptions options): options(options) {}
 
     Frame feed(std::string_view bytes) override {
-        buffer.append(bytes.data(), bytes.size());
+        // the bytes of the read are copied into the buffer of the framer: `bytes` point into the
+        // buffer the caller reads the stream into, and the framer keeps them past that read. The
+        // framer owns the bytes it was given: the caller feeds every read once and drops what a
+        // frame consumed, so no byte is ever fed twice
+        buffer.append(bytes);
         if (headers_pending) {
             std::size_t end = header_end(buffer);
             if (end == std::string_view::npos) {
@@ -193,36 +248,35 @@ class HeaderFramer: public Framer
                     throw FramingError("header block is larger than " +
                                        std::to_string(options.max_headers) + " bytes");
                 }
-                return Frame();
+                // the message is not whole: the framer holds every byte of it
+                return Frame{};
             }
             std::optional<std::size_t> parsed = parse_headers(buffer.substr(0, end));
-            // the header block leaves the buffer whatever it holds
             headers_pending = false;
-            // the bytes of the header block are consumed with it: the caller drops them
+            // the header block stays in the buffer until its body is read: its bytes are counted
+            // once, with the body
             headers = end;
-            buffer.erase(0, end);
             if (!parsed) {
                 throw FramingError("no Content-Length header");
             }
             body_length = *parsed;
         }
-        // the body is what is left of the buffer
-        if (buffer.size() < body_length) {
-            return Frame();
-        }
-        if (body_length == 0) {
-            // an empty body is not a message: the next byte starts the next one
-            Frame frame;
-            frame.consumed = headers;
-            return frame;
+        // the body is what is left of the buffer after the header block
+        if (buffer.size() < headers + body_length) {
+            // the message is not whole: the framer holds every byte of it
+            return Frame{};
         }
         Frame frame;
-        frame.complete = true;
-        frame.body.assign(buffer.data(), body_length);
-        frame.consumed = body_length;
-        buffer.erase(0, body_length);
+        // the bytes of the header block are consumed with the body: one frame, one stretch of the
+        // buffer, so the bytes of a message are counted once, whatever the reads
+        frame.complete = body_length > 0;
+        frame.body.assign(buffer.data() + headers, body_length);
+        std::size_t whole = headers + body_length;
+        frame.consumed = whole;
+        buffer.erase(0, whole);
         headers_pending = true;
         body_length = 0;
+        headers = 0;
         return frame;
     }
 
@@ -287,32 +341,44 @@ class LineFramer: public Framer
     explicit LineFramer(FramingOptions options): options(options) {}
 
     Frame feed(std::string_view bytes) override {
-        buffer.append(bytes.data(), bytes.size());
-        // one message per call: the buffer holds at most one line, so a line split over any number
-        // of reads is kept whole
-        std::size_t end = buffer.find('\n');
-        if (end == std::string::npos) {
-            // the line is not over: the next feed() continues it
-            if (buffer.size() > options.max_line) {
-                throw FramingError("a line is larger than " + std::to_string(options.max_line) + " bytes");
+        // the bytes of the read are copied into the buffer of the framer: `bytes` point into the
+        // buffer the caller reads the stream into, and the framer keeps them past that read
+        buffer.append(bytes);
+        // the bytes of the lines the framer has given out: `consumed` counts from the start of the
+        // buffer, so a caller that feeds one read never feeds a byte twice
+        std::size_t given = 0;
+        for (;;) {
+            std::size_t end = buffer.find('\n', given);
+            if (end == std::string::npos) {
+                // the line is not over: the bytes it holds stay, and the next feed() goes on
+                if (buffer.size() > options.max_line) {
+                    throw FramingError("a line is larger than " + std::to_string(options.max_line) + " bytes");
+                }
+                buffer.erase(0, given);
+                // every byte given is held: the caller feeds one read at a time and never feeds a
+                // byte twice
+                Frame incomplete;
+                incomplete.consumed = buffer.size();
+                return incomplete;
             }
-            return Frame();
+            std::string line = buffer.substr(given, end - given);
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            given = end + 1;
+            if (line.empty()) {
+                // an empty line is not a message: the next line is the next message
+                continue;
+            }
+            Frame frame;
+            frame.complete = true;
+            frame.body = std::move(line);
+            frame.consumed = given;
+            buffer.erase(0, given);
+            return frame;
         }
-        std::string line = buffer.substr(0, end);
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
-        }
-        buffer.erase(0, end + 1);
-        if (line.empty()) {
-            // an empty line is not a message: the next line is the next message
-            return feed(std::string_view());
-        }
-        Frame frame;
-        frame.complete = true;
-        frame.body = std::move(line);
-        frame.consumed = end + 1;
-        return frame;
     }
+
 
   private:
     FramingOptions options;
@@ -332,7 +398,7 @@ std::unique_ptr<Framer> line_framer(FramingOptions options) {
 // --------------------------------------------------------------------------------------------
 // Dispatcher
 
-// the log of a dispatcher with no log of its own: stderr, never the protocol stream
+// the log of a dispatcher or of a server with no log of its own: stderr, never the protocol stream
 static void default_log(std::string const& message) {
     std::cerr << message << std::endl;
 }
@@ -478,10 +544,10 @@ Format reply_format() {
 
 Server::Server(Framing framing, Dispatcher& dispatcher, ServerOptions options):
     framing(framing), dispatcher(dispatcher), options(std::move(options)) {
-    if (!options.log) {
-        options.log = [](std::string const& message) {
-            std::cerr << message << std::endl;
-        };
+    // the log of a server that was given none: stderr, never the protocol stream. The member is
+    // the one that is tested, not the parameter that was moved from
+    if (!this->options.log) {
+        this->options.log = default_log;
     }
 }
 
@@ -511,51 +577,51 @@ void Server::serve(std::istream& in, std::ostream& out) {
     std::unique_ptr<Framer> framer =
         framing == Framing::Line ? line_framer(options.framing) : header_framer(options.framing);
 
-    // the bytes read and not framed yet: a message may be split over any number of reads, and one
-    // read may hold any number of messages
-    std::string pending;
     std::vector<char> bytes(64 * 1024);
     for (;;) {
-        // the stream is cleared before the read: a stream left in a fail state (the eofbit of a
-        // previous read, a badbit) would read nothing and end the loop at once
-        in.clear();
-        in.read(bytes.data(), std::streamsize(bytes.size()));
-        std::streamsize read = in.gcount();
+        // the bytes that are available now: a read of the whole buffer would block until it is
+        // full or until the stream ends, and a client that waits for the reply of its request
+        // would then wait for the server
+        std::streamsize read = read_chunk(in, bytes.data(), std::streamsize(bytes.size()));
         if (read <= 0) {
             break;
         }
-        pending.append(bytes.data(), std::size_t(read));
 
-        for (;;) {
-            Frame frame;
-            try {
-                frame = framer->feed(std::string_view(pending));
-            } catch (FramingError const& err) {
-                // the bytes of the stream cannot be framed any more: the session is over, the
-                // reason goes to the log and never to the protocol stream
-                log("jsonrpc: " + std::string(err.what()));
-                return;
+        // the framer owns the bytes it is given: it appends them to what it holds and keeps the
+        // bytes of the messages that are not complete yet, so a message split over any number of
+        // reads is reassembled by the framer, and one read may hold any number of messages. Each
+        // byte of one read is fed once: `offset` is what the frames consumed of this read so far
+        std::size_t offset = 0;
+        Frame frame;
+        try {
+            // the framer owns the bytes it is given: it keeps what a message is not whole with, so
+            // a message split over any number of reads is reassembled. One feed() completes one
+            // message, so the read is fed again while it holds one
+            while (offset < std::size_t(read)) {
+                frame = framer->feed(std::string_view(bytes.data() + offset, std::size_t(read) - offset));
+                if (!frame.complete) {
+                    // the rest of the message arrives with the next read
+                    break;
+                }
+                // the frame took bytes of this read: the next message starts after them
+                offset += frame.consumed;
+                std::string body = std::move(frame.body);
+                if (!body.empty()) {
+                    // a message of the stream: its reply, written and flushed with the replies of
+                    // the messages of this read, before the next bytes are read
+                    std::string text = dispatcher.handle(body);
+                    if (!text.empty()) {
+                        out << frame_text(text);
+                        out.flush();
+                    }
+                }
             }
-            if (!frame.complete) {
-                break;
-            }
-            // what the framer consumed leaves the buffer, the rest of the read is the next message
-            std::size_t consumed = frame.consumed;
-            std::string body = std::move(frame.body);
-            if (consumed > pending.size()) {
-                log("jsonrpc: the framer consumed more than it was given");
-                return;
-            }
-            pending.erase(0, consumed);
-            if (body.empty()) {
-                continue;
-            }
-            std::string text = dispatcher.handle(body);
-            if (!text.empty()) {
-                out << frame_text(text);
-            }
+        } catch (FramingError const& err) {
+            // the bytes of the stream cannot be framed any more: the session is over, the reason
+            // goes to the log and never to the protocol stream
+            log("jsonrpc: " + std::string(err.what()));
+            return;
         }
-        out.flush();
     }
     out.flush();
 }

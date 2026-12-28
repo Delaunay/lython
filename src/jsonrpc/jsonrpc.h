@@ -135,9 +135,15 @@ struct Response {
 // --------------------------------------------------------------------------------------------
 // Framing
 
-// one message of the stream: `body` its bytes, `consumed` the bytes of the input it took. A
-// framer that needs more bytes returns a frame with `complete` false and `consumed` 0: nothing is
-// lost, the next feed() gets the rest of the stream
+// one message of the stream: `body` its bytes, `consumed` the bytes of this feed() the frame took.
+// A framer that needs more bytes returns a frame with `complete` false and `consumed` 0: nothing
+// is lost, the next feed() gets the rest of the stream
+//
+// The framer owns the bytes it was given: it keeps them past the read that brought them, so a
+// message split over any number of reads is reassembled and one read may hold any number of
+// messages. A caller feeds every read exactly once and drops what a frame consumed: a feed() that
+// completes no message consumes nothing and its bytes stay in the buffer, and `consumed` of a
+// complete frame counts every byte of the buffer the frame took, the header block with its body.
 struct Frame {
     bool        complete = false;
     std::string body;
@@ -150,13 +156,26 @@ struct FramingError: public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// the bytes of one read of a server: what is available now, up to `limit` bytes, or 0 at the end
+// of the stream.
+//
+// A read of the whole buffer would block until the buffer is full or the stream ends: a client
+// that waits for the reply of its request before closing its side of the pipe would then wait for
+// the server, and the server for it. `read_chunk` returns after the first bytes, so that the
+// server answers the messages that arrived.
+//
+// The stream is not synchronized with C stdio (the protocol stream of the servers is written
+// through a `FILE*` of its own): the bytes a buffered stream holds are the bytes of the pipe.
+std::streamsize read_chunk(std::istream& in, char* buffer, std::streamsize limit);
+
 class Framer
 {
   public:
     virtual ~Framer() = default;
 
     // the bytes read so far: one complete message, or nothing while the message is not complete.
-    // Throws FramingError when the stream cannot be trusted any more
+    // `bytes` are appended to what the framer holds; `consumed` counts from the start of that
+    // buffer. Throws FramingError when the stream cannot be trusted any more
     virtual Frame feed(std::string_view bytes) = 0;
 };
 
@@ -250,8 +269,9 @@ class Server
     // cannot be parsed becomes a parse error reply, a framing error is logged and ends the loop
     void serve(std::istream& in, std::ostream& out);
 
-    // one message, framed as this server frames its replies, and flushed: `message` is a
-    // protocol message (a request, a notification), the reply of a handler is written by `serve`
+    // one message of the server, framed as this server frames its replies, and flushed: the
+    // reply of a request is written, a notification and a message that is not a message of the
+    // protocol write nothing. The reply of the messages read by `serve` is written by `serve`
     void write(Value const& message, std::ostream& out);
     // one message as the text of the protocol (framed, with the trailing newline of the line
     // framing only)
