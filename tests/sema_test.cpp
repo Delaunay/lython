@@ -64,6 +64,26 @@ TEST_CASE("SEMA_Builtin_Stub") {
     REQUIRE(cast<ClassDef>(sema.bindings.find(StringRef("ValueError"))->value) != nullptr);
     REQUIRE(sema.bindings.find(StringRef("Iterable")) == nullptr);
     REQUIRE(sema.bindings.find(StringRef("list")) == nullptr);
+
+    // the object types of the stub (range, generator[T], dict_keys[T], ...) are not bound as
+    // names: they type the values, their name is a type in the annotations (range is the
+    // function of the stub, its values are typed `range`)
+    for (const char* name: {"generator", "coroutine", "dict_keys", "dict_values", "dict_items"}) {
+        REQUIRE(is_object_type(name));
+        REQUIRE(sema.bindings.find(StringRef(name)) == nullptr);
+    }
+    REQUIRE(is_object_type("range"));
+    REQUIRE(cast<FunctionDef>(sema.bindings.find(StringRef("range"))->value) != nullptr);
+
+    // the classes sema does not model are regular classes of the stub, their attributes are
+    // unknown (sema answers every attribute of them, builtins.pyi declares __getattr__ -> Any)
+    for (const char* name: {"type", "super", "property", "staticmethod", "classmethod", "bytearray",
+                            "memoryview", "slice"}) {
+        REQUIRE(is_open_class(name));
+        StubClass const* cls = stub.find_class(name);
+        REQUIRE(cls != nullptr);
+        REQUIRE(stub.regular_class(cls->def) != nullptr);
+    }
 }
 
 // from __future__ import annotations: python never evaluates the annotations, sema does not

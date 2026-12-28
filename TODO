@@ -87,11 +87,12 @@ for: only the intentional runtime errors and the annotation violations (python i
       of '='?" of an invalid target approximates python's parser rule (the AST knows only the
       parentheses of a yield: `(a, f()) = x` gets the suggestion, `(a if b else c) = 1` does
       not)
-* [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
-      is unknown; range, generator[T], coroutine[T], dict_keys / dict_values / dict_items and
-      ellipsis are object types of the stub (not bound as names), the other iterators are
-      `Iterable[T]` / `Iterator[T]`; `Callable[..., R]` is unknown; the classes sema does not
-      model (type, super, property, ...) have unknown attributes (`__getattr__ -> Any`)
+* [ ] builtins.pyi: modeled: `tuple[T, ...]` (a tuple of any length), the object types of the stub
+      (range, generator[T], coroutine[T], dict_keys / dict_values / dict_items, ellipsis: not
+      bound as names, types in the annotations), `Callable[..., R]` (the arguments are not known)
+      and the classes sema does not model (type, super, property, ...: every attribute is unknown).
+      Left: the element type of `tuple(xs)` (the elements of an arbitrary iterable are not known)
+      and the attributes of `type(...)` / `super()` beyond `__getattr__`
 * [ ] The modules of the register VM (rvm::provides_module) are bound with unknown content: sema
       could analyse the modules of the standard library (lib/, rvm/library.h); relative imports
       bind nothing sema can check

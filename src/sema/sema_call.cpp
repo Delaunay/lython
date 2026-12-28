@@ -164,7 +164,14 @@ TypeExpr* SemanticAnalyser::stub_instance_type(String const& name, TypeParams co
         return type;
     }
     if (name == "tuple") {
-        return nullptr;  // the number of elements is not known
+        // tuple[T, ...]: a tuple of any length, its elements are all T
+        if (params.size() > 0 && params[0].second != nullptr) {
+            TupleType* type = parent->new_object<TupleType>();
+            type->types.push_back(params[0].second);
+            type->variadic = true;
+            return type;
+        }
+        return nullptr;  // tuple(xs): the elements are not known
     }
     if (name == "float") {
         return make_ref(parent, "f64", Type_t());
@@ -378,6 +385,13 @@ bool SemanticAnalyser::satisfies(String const& protocol, TypeExpr* actual, int d
         if (cls == nullptr) {
             return true;  // a class object, a function, a module, ...: not checked
         }
+        // the classes sema does not model (type, super, property, ...): their attributes are
+        // unknown, they might have the method of the protocol
+        if (StubClass const* regular = stub.regular_class(cls)) {
+            if (is_open_class(regular->name)) {
+                return true;
+            }
+        }
         if (open_class(cls)) {
             return true;
         }
@@ -432,6 +446,16 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
 
     // Callable: functions, classes, objects with __call__ are not compared in detail
     if (expected->kind == NodeKind::Arrow) {
+        // Callable[..., R]: the arguments are not known, only the return type is
+        Arrow* e = cast<Arrow>(expected);
+        if (e != nullptr && e->args.empty() && e->names.size() == 1 && e->names[0] == StringRef("...") &&
+            actual->kind == NodeKind::Arrow) {
+            TypeExpr* got = cast<Arrow>(actual)->returns;
+            if (got == nullptr) {
+                return true;  // unknown (a generator, a coroutine, ...)
+            }
+            return accepts(e->returns, got, depth + 1);
+        }
         if (actual->kind == NodeKind::Arrow) {
             return compatible(expected, actual);
         }
@@ -474,6 +498,13 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
         if (actual->kind == NodeKind::TupleType) {
             TupleType* e = cast<TupleType>(expected);
             TupleType* a = cast<TupleType>(actual);
+            if (e->variadic && !e->types.empty()) {
+                // tuple[T, ...]: a tuple of any length whose elements are all T
+                return (a->variadic || accepts(e->types[0], element_type(a), depth + 1));
+            }
+            if (a->variadic && !a->types.empty()) {
+                return accepts(element_type(e), a->types[0], depth + 1);
+            }
             if (e->types.size() != a->types.size()) {
                 return false;
             }
@@ -531,6 +562,11 @@ void SemanticAnalyser::unify(TypeExpr* pattern, TypeExpr* actual, TypeParams& su
         if (actual->kind == NodeKind::TupleType) {
             TupleType* p = cast<TupleType>(pattern);
             TupleType* a = cast<TupleType>(actual);
+            // tuple[T, ...]: T is the type of the elements
+            if (p->variadic && !p->types.empty()) {
+                unify(p->types[0], element_type(a), subst, depth + 1);
+                return;
+            }
             if (p->types.size() == a->types.size()) {
                 for (std::size_t i = 0; i < p->types.size(); i++) {
                     unify(p->types[i], a->types[i], subst, depth + 1);

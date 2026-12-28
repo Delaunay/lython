@@ -1393,6 +1393,9 @@ struct TupleType: public ExprNode {
     TupleType(): ExprNode(NodeKind::TupleType) {}
 
     Array<ExprNode*> types;
+    // tuple[T, ...]: a tuple of any length, every element is types[0] (the number of elements
+    // is not known: unpacking and indexing do not check it)
+    bool variadic = false;
 };
 
 struct BuiltinType: public ExprNode {
