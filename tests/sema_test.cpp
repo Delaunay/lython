@@ -731,6 +731,77 @@ TEST_CASE("SEMA_Import_Shared") {
     // (the module is shared: another analysis reads the same class)
     CHECK(store_and_read("from import_test import holder\nholder.other = 1\nholder.other + 1\n") ==
           Array<String>{});
+    // an instance of an imported class: the store goes through the same class, the module is
+    // shared (SEMA_Import_Race checks it on the cached class)
+    CHECK(store_and_read("from import_test import holder\nh = holder()\nh.fresh = 1\nh.fresh + 1\n") ==
+          Array<String>{});
+}
+
+// several threads import the same modules through one empty cache: the modules are published
+// once, the ones that lose the race are freed, and the classes of the published module keep the
+// attributes they were declared with (an instance store from another analysis does not write into
+// them)
+TEST_CASE("SEMA_Import_Race") {
+    static char const* const programs[] = {
+        "from importpkg.sub.deep import Deep\nd = Deep()\nd.nope = 2\nd.nope + 1\n",
+        "import importpkg.helpers as h\nh.double(4)\n",
+    };
+
+    std::size_t nthreads = 4;
+    std::size_t rounds   = 20;
+
+    // a cache of its own, empty: the threads race to import and publish the same modules
+    ImportLib lib;
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    lib.add_to_path(String(folder.string().c_str()));
+
+    std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<Module*>>     modules(nthreads);
+    std::vector<std::thread>              threads;
+    std::atomic<int>                      ready{0};
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        threads.emplace_back([&, t]() {
+            ready += 1;
+            while (ready.load() < int(nthreads)) {
+                std::this_thread::yield();
+            }
+            for (std::size_t i = 0; i < rounds; i++) {
+                String       code(programs[(i + t) % (sizeof(programs) / sizeof(programs[0]))]);
+                StringBuffer reader(code);
+                Lexer        lex(reader);
+                Parser       parser(lex);
+                Module*      mod = parser.parse_module();
+                REQUIRE(!parser.has_errors());
+
+                SemanticAnalyser sema(&lib);
+                sema.exec(mod, 0);
+                for (auto& err: sema.errors) {
+                    errors[t].push_back(err->what());
+                }
+                modules[t].push_back(mod);
+            }
+        });
+    }
+    for (std::thread& th: threads) {
+        th.join();
+    }
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        INFO("thread " << t << ": " << errors[t].size() << " diagnostics");
+        CHECK(errors[t].empty());
+        for (Module* mod: modules[t]) {
+            delete mod;
+        }
+    }
+
+    // the class of the cached module is shared and the instance stores did not change it
+    ImportLib::ImportedLib* deep = lib.importfile(StringRef("importpkg.sub.deep"));
+    REQUIRE(deep != nullptr);
+    ClassDef* cls = cast<ClassDef>(lython::find(deep->mod->body, StringRef("Deep")));
+    REQUIRE(cls != nullptr);
+    CHECK(cls->shared);
+    CHECK(cls->get_attribute(StringRef("nope")) == -1);
 }
 
 TEST_CASE("SEMA_Soundness") {

@@ -83,11 +83,14 @@ tree evaluator use the process wide cache of ``ImportLib::instance()``.
 
 That cache is guarded by a mutex: two threads importing the same module at the same time each
 parse and analyse it (python's import lock does the same) and use their own copy, so no module
-is ever shared between two analyses. The types and the declarations of ``builtins.pyi`` are
+is ever shared between two analyses. The module that is published (the first one) is marked
+shared: the types the other analyses make from its nodes belong to their own module. The types
+and the declarations of ``builtins.pyi`` are
 shared by every analysis and are read only: sema never writes into them (the type it caches on
 a class, ``ctor_t``, belongs to the module being analysed). A class of an imported module is
-shared too, so a store on it (``c.x = 1``) is accepted but its type is not recorded on the
-class: ``c.x`` keeps the type the class declares, unknown when the class does not declare it.
+shared too, so a store on it (``c.x = 1``, on the class or on one of its instances) is accepted
+but its type is not recorded on the class: ``c.x`` keeps the type the class declares, unknown
+when the class does not declare it.
 
 Forward references
 ------------------

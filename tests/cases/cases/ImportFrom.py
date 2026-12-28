@@ -69,11 +69,14 @@ from __future__ import generator_stop
 x = 1
 # <<
 
-# > sema: a store on the class of an imported module keeps its attributes
+# > sema: a store on a class of an imported module keeps its attributes
 # >> code
 from import_test import holder
+h = holder()
+h.declared = 1
+h.declared + 1
+h.fresh = 1
+h.fresh + 1
 holder.declared = 1
 holder.declared + 1
-holder.other = "s"
-holder.other + "t"
 # <<

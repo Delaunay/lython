@@ -264,10 +264,18 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
         // FIXME
     }
 
+    // from now on other analyses read this module: the objects they make from its nodes belong to
+    // their own module (GCObject::new_object / GCObject::shared_owner) and sema never writes into
+    // them (attribute_assign, ctor_t), see GCObject::shared
+    mod->share_recursively();
+
     // publish it: the thread that gets there first owns the module, the other one frees its own
     // (the loser of the race is rare: it means two threads imported the same module at once)
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if (ImportedLib* published = published_import(modulepath)) {
+        // the analyser first: it refers to the nodes of the module
+        sema.reset();
+        delete mod;
         return published;
     }
 
