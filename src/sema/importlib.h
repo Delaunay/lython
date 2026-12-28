@@ -1,6 +1,9 @@
 #pragma once
 
 
+#include <memory>
+#include <mutex>
+
 #include <functional>
 
 #include "dtypes.h"
@@ -13,26 +16,32 @@ Array<String> python_paths();
 
 StmtNode* find(Array<StmtNode*> const& body, StringRef const& name);
 
-// Unique instance managing all the imported module
-// Currently it only lookup modules and cache the parsing
+// Manages the imported modules: it looks them up, parses them and caches the result.
 //
-// This is a singleton for convenience but SEMA should be able to take any instance
-// maybe this should become the owner of all the modules
+// One instance per analysis is enough (the register VM makes one for every module it compiles,
+// it never reads files); ImportLib::instance() is a process wide cache shared by the analyses
+// that do not bring their own (lython lint, the wasm API, the tree evaluator). The cache is
+// guarded by a mutex: two threads analysing at the same time do not share a module.
 //
-// it will also be the sync point if modules are parser + sema in parallel
+// The builtin types and the declarations of builtins.pyi are shared by every analysis (they are
+// read only, see GCObject::shared): the modules of this cache are not.
 class ImportLib 
 {
 public:
     struct ImportedLib {
         Module* mod = nullptr;
-        struct SemanticAnalyser* sema = nullptr;
+        std::unique_ptr<struct SemanticAnalyser> sema;
         // the module was parsed by importfile (add_module's module belongs to its caller)
         bool owns_mod = false;
+        // sema ran on mod (a module of add_module is analysed by its caller)
+        bool analysed = false;
     };
 
-    ImportLib() = default;
+    ImportLib();
     ImportLib(ImportLib const&) = delete;
     ImportLib& operator=(ImportLib const&) = delete;
+    ImportLib(ImportLib&&) = delete;
+    ImportLib& operator=(ImportLib&&) = delete;
 
     // frees the analysers and the modules it parsed
     ~ImportLib();
@@ -61,6 +70,12 @@ public:
     // content (the modules of every directory of the same name) is not read
     bool is_namespace_package(StringRef const& name) const;
 
+    // true: the cache holds an analysed module for this path (importfile parses it otherwise)
+    bool is_imported(StringRef const& modulepath) const;
+
+    // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
+    Array<String> paths() const;
+
     // false: the imports are not read from the disk (the modules are bound with unknown
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;
@@ -71,9 +86,15 @@ private:
 
     Module* internal_importfile(StringRef const& modulepath, Array<String> const& paths);
 
+    // the mutex must be held: the entry of a module that was parsed and analysed (nullptr)
+    ImportedLib* published_import(StringRef const& modulepath) const;
+
+    // guards the cache and the paths (the parsing and the sema run without it)
+    mutable std::recursive_mutex mutex;
+
     Dict<StringRef, ImportedLib> imported;
 
-    Array<String> syspaths = python_paths();
+    Array<String> syspaths;
 
     Array<UniquePtr<Module>> modules;
 };

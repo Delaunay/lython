@@ -477,8 +477,9 @@ ENDIF()
 
 # the label `threads`: the tests that run code on several threads, what the tsan job of CI runs
 # (ThreadSanitizer finds nothing in the single threaded ones and the whole suite takes ~40 min
-# under it)
-SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads
+# under it). `sema` runs SEMA_Import_Shared (several analyses importing the same modules) and
+# excludes SEMA_rvm_programs
+SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm.RVM_asyncio_loop_backends.asyncio_module rvm.RVM_asyncio_loop_backends.asyncio_wait_timeout
   rvm.RVM_asyncio_loop_backends.asyncio_channels rvm.RVM_asyncio_loop_backends.threads_asyncio
   rvm.RVM_asyncio_loop_backends.errors

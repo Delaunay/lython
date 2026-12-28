@@ -188,6 +188,11 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     for (auto& name: n->names) {
         StringRef nm = name.name;
         if (str(nm) == "*") {
+            // a module without an analyser (add_module): the names it binds are unknown
+            if (imported->sema == nullptr) {
+                bind_unknown();
+                continue;
+            }
             // from m import *: the public names of the module (the names it binds at its top
             // level, after the builtins); __all__ is not read: more names than python binds
             Bindings const& names = imported->sema->bindings;
@@ -213,8 +218,12 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         }
 
         ExprNode* type = nullptr;
-        if (BindingEntry* entry = imported->sema->bindings.find(nm)) {
-            type = entry->type;
+        // a module of the cache was parsed and analysed (a module of add_module has no analyser
+        // in the cache: its caller analysed it)
+        if (imported->sema != nullptr) {
+            if (BindingEntry* entry = imported->sema->bindings.find(nm)) {
+                type = entry->type;
+            }
         }
         bindings.add(bound, value, type);
     }

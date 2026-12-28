@@ -2638,10 +2638,10 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
         return nullptr;
     }
 
-    // a class of builtins.pyi (object, Exception, ...): shared by every analysis of the process
-    // (and the threads of the VM), it is never changed (the types of this module would dangle
-    // once it is freed)
-    if (builtin_stub().regular_class(class_t) != nullptr) {
+    // a class of builtins.pyi (object, Exception, ...) or of an imported module: shared by every
+    // analysis of the process (and the threads of the VM), it is never changed (the types of this
+    // module would dangle once it is freed, and another thread reads the same class)
+    if (class_t->shared || builtin_stub().regular_class(class_t) != nullptr) {
         int attrid = class_t->get_attribute(n->attr);
         if (attrid > 0 && class_t->attributes[attrid].type != nullptr) {
             return class_t->attributes[attrid].type;
@@ -2650,6 +2650,7 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
     }
 
     // python creates the attribute (classes have no fixed set of attributes)
+    // (a shared class keeps the attributes it was declared with: see above)
     n->attrid = class_t->get_attribute(n->attr);
     if (n->attrid == -1) {
         class_t->insert_attribute(n->attr, nullptr, expected);
@@ -2678,6 +2679,8 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
     if (attr.type != nullptr && is_type(attr.type, depth, LOC)) {
         return attr.type;
     }
+    // a shared class keeps the attributes it was declared with: the type of the store is not
+    // recorded on it (another thread reads the same class, the type would dangle)
     return nullptr;
 }
 

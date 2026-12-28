@@ -73,6 +73,22 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+Threads
+-------
+
+The analyses of a process run on their own: each one has its ``SemanticAnalyser``, its bindings
+and its module. The register VM never shares them (``rvm::compile_code`` makes an ``ImportLib``
+per module and does not read the imports from the disk), ``lython lint``, the wasm API and the
+tree evaluator use the process wide cache of ``ImportLib::instance()``.
+
+That cache is guarded by a mutex: two threads importing the same module at the same time each
+parse and analyse it (python's import lock does the same) and use their own copy, so no module
+is ever shared between two analyses. The types and the declarations of ``builtins.pyi`` are
+shared by every analysis and are read only: sema never writes into them (the type it caches on
+a class, ``ctor_t``, belongs to the module being analysed). A class of an imported module is
+shared too, so a store on it (``c.x = 1``) is accepted but its type is not recorded on the
+class: ``c.x`` reads as an attribute the class does not declare.
+
 Forward references
 ------------------
 
