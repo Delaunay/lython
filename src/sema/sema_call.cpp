@@ -1187,15 +1187,20 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             } else {
                 // the types of the arguments: the call is shown as the arrow it would need.
                 // An argument whose name sema could not resolve is not shown: the NameError is
-                // the only error of the call (the errors do not cascade)
-                bool unresolved_arg = false;
+                // the only error of the call (the errors do not cascade). An argument of a wrong
+                // type is still shown, and so is the call
+                bool only_unresolved = true;
                 for (CallArg const& arg: args.positional) {
-                    unresolved_arg = unresolved_arg || is_unresolved_type(arg.type);
+                    if (!is_unresolved_type(arg.type)) {
+                        only_unresolved = false;
+                    }
                 }
                 for (CallArg const& kw: args.keywords) {
-                    unresolved_arg = unresolved_arg || is_unresolved_type(kw.type);
+                    if (!is_unresolved_type(kw.type)) {
+                        only_unresolved = false;
+                    }
                 }
-                if (!unresolved_arg) {
+                if (!only_unresolved) {
                     Arrow* got   = n->new_object<Arrow>();
                     int    k     = 0;
                     int    npos  = int(args.positional.size());

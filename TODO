@@ -114,10 +114,11 @@ for: only the intentional runtime errors and the annotation violations (python i
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again
       where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`). Done for the
-      unresolved names (`NameError`) and the names of a module sema cannot read or could not
-      analyse (`ModuleNotFoundError`: unknown content, docs/sema.rst, Soundness); left: the names
-      of a module sema does not read (the standard library: unknown without an error) and a value
-      of unknown type where a builtin expects a type (`undefined_name + 1`)
+      unresolved names (`NameError`, and the unions of one) and the names of a module sema cannot
+      read (`ModuleNotFoundError`: unknown content, docs/sema.rst, Soundness); left: the names of
+      a module sema does not read (the standard library: unknown without an error), a value of
+      unknown type where a builtin expects a type (`undefined_name + 1`) and the annotation check,
+      which still cascades (`t: str = r` with `r: undefined_name | None` reports a TypeError)
 * [ ] Decorated functions: a decorator sema does not know (or that is not a typed function)
       makes the function unknown (no call check); the decorators that keep the function
       (staticmethod, classmethod, property, abstractmethod, overload, wraps(f), ...) are a fixed

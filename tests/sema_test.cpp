@@ -590,6 +590,8 @@ struct SoundnessCase {
 };
 
 static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_ok) {
+    // a module of this directory is read by ImportLib (it searches the source directory first)
+    ImportLib::instance()->add_to_path(String(_SOURCE_DIRECTORY) + "/tests/sema/modules");
     StringBuffer reader{String(code)};
     Lexer        lex(reader);
     Parser       parser(lex);
@@ -947,27 +949,50 @@ TEST_CASE("SEMA_Soundness") {
          "    pass\n"
          "f(undefined_name)\n",
          {"NameError: name 'undefined_name' is not defined"}},
-        {"unresolved_module_does_not_cascade",
-         "import missing_xyz\n"
-         "missing_xyz.a\n"
-         "from missing_xyz import thing\n"
-         "thing.a\n",
-         {"ModuleNotFoundError: No module named 'missing_xyz'",
-          "ModuleNotFoundError: No module named 'missing_xyz'"}},
         // the annotation of an unresolved name is not used: the variable is unknown afterwards
         {"unresolved_annotation_does_not_cascade",
          "x: undefined_name = 1\n"
          "y = x[0]\n",
          {"NameError: name 'undefined_name' is not defined"}},
-        // the names of a module sema could not analyse are unknown too: their uses are not
-        // reported again (the ModuleNotFoundError is the only error)
-        {"unanalysed_module_does_not_cascade",
-         "from importpkg import missing\n"
-         "missing.a\n"
-         "missing[0]\n"
-         "import importpkg.missing\n",
-         {"ModuleNotFoundError: No module named 'importpkg'",
-          "ModuleNotFoundError: No module named 'importpkg.missing'"}},
+        // a module sema cannot read binds its name as unknown: `missing_xyz(1)` is not reported
+        // again ('module' object is not callable), `x: int = missing_xyz` is not reported again
+        // (a wrong type) and `f(ma)` is not reported again (an argument of a wrong type)
+        {"unresolved_module_does_not_cascade",
+         "import missing_xyz\n"
+         "missing_xyz(1)\n"
+         "x: int = missing_xyz\n"
+         "def f(a: int) -> int:\n"
+         "    return a\n"
+         "import missing_abc as ma\n"
+         "f(ma)\n"
+         "from missing_xyz import thing\n"
+         "thing.a\n",
+         {"ModuleNotFoundError: No module named 'missing_xyz'",
+          "ModuleNotFoundError: No module named 'missing_abc'",
+          "ModuleNotFoundError: No module named 'missing_xyz'"}},
+        // a module the runtime provides is still a module: calling it is an error
+        {"runtime_module_is_not_callable", "import os\nos()\n", {"TypeError: 'module' object is not callable"}},
+        // a union of an unresolved name and a known type is unknown: it is not reported again
+        // where it is used, but a call whose arguments are of a wrong type still is
+        {"unresolved_union_does_not_cascade",
+         "def f(a: int, b: int) -> int:\n"
+         "    return a + b\n"
+         "def g(r: undefined_name | None) -> None:\n"
+         "    f(r, 1)\n"
+         "    len(r)\n"
+         "f(1, \"x\")\n",
+         {"NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(1, \"x\")` of type `(i32, str) -> int` is not compatible with expression `f` of type `(int, int) -> int"}},
+        // a module sema read but whose analysis reported errors keeps its names: the importer is
+        // checked with them (only a module sema could not read binds unknown names)
+        {"imported_module_errors_are_checked",
+         "from cascade_bad import f, K\n"
+         "f(\"wrong\")\n"
+         "K().nope\n"
+         "y: str = f(1)\n",
+         {"TypeError: expression `f(\"wrong\")` of type `(str) -> int` is not compatible with expression `f` of type `(int) -> int`",
+          "AttributeError: 'K' has no attribute 'nope'",
+          "TypeError: expression `y` of type `str` is not compatible with expression `f(1)` of type `int`"}},
         // a wrong type is reported where it is used: x: i32 = "a" keeps i32
         {"wrong_type_cascades",
          "x: i32 = \"a\"\n"

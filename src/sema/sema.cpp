@@ -64,7 +64,8 @@ bool SemanticAnalyser::unresolved_type(ExprNode* type, int depth) {
         return name != nullptr && !name->shared && unresolved_names.find(name) != unresolved_names.end();
     }
     case NodeKind::Subscript: {
-        // list[undefined_name]: the parameter is unknown too
+        // list[undefined_name] is still a list (the parameter is unknown, the container is not):
+        // only the value of the subscript can be an unresolved name
         Subscript* sub = cast<Subscript>(type);
         return sub != nullptr && unresolved_type(sub->value, depth + 1);
     }

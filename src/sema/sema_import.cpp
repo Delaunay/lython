@@ -205,9 +205,10 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
         StringRef bound = name.asname.has_value() ? name.asname.value() : nm;
 
-        // a module sema could not analyse (`from missing_xyz import thing`): its names are
-        // unknown, their uses are not reported again (the ModuleNotFoundError is the only error)
-        if (imported->sema == nullptr || imported->sema->has_errors()) {
+        // a module sema could not read (`from missing_xyz import thing`): its names are unknown,
+        // their uses are not reported again (the ModuleNotFoundError is the only error). A module
+        // sema *did* analyse keeps its own errors and its names are checked here too
+        if (imported->sema == nullptr) {
             bindings.add(bound, nullptr, nullptr);
             continue;
         }
