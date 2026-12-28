@@ -87,11 +87,12 @@ for: only the intentional runtime errors and the annotation violations (python i
       of '='?" of an invalid target approximates python's parser rule (the AST knows only the
       parentheses of a yield: `(a, f()) = x` gets the suggestion, `(a if b else c) = 1` does
       not)
-* [ ] builtins.pyi: `tuple[T, ...]` (a tuple of any length) is not modeled (unknown), `tuple(xs)`
-      is unknown; range, generator[T], coroutine[T], dict_keys / dict_values / dict_items and
-      ellipsis are object types of the stub (not bound as names), the other iterators are
-      `Iterable[T]` / `Iterator[T]`; `Callable[..., R]` is unknown; the classes sema does not
-      model (type, super, property, ...) have unknown attributes (`__getattr__ -> Any`)
+* [ ] builtins.pyi: modeled: `tuple[T, ...]` (a tuple of any length), the object types of the stub
+      (range, generator[T], coroutine[T], dict_keys / dict_values / dict_items, ellipsis: not
+      bound as names, types in the annotations), `Callable[..., R]` (the arguments are not known)
+      and the classes sema does not model (type, super, property, ...: every attribute is unknown).
+      Left: the element type of `tuple(xs)` (the elements of an arbitrary iterable are not known)
+      and the attributes of `type(...)` / `super()` beyond `__getattr__`
 * [ ] The modules of the register VM (rvm::provides_module) are bound with unknown content: sema
       could analyse the modules of the standard library (lib/, rvm/library.h); relative imports
       bind nothing sema can check
@@ -113,7 +114,12 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Mixed numeric operations (`i32 + f64`) and `/` on integers have no native operator for the
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again
-      where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`)
+      where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`). Done for the
+      unresolved names (`NameError`, and the unions of one) and the names of a module sema cannot
+      read (`ModuleNotFoundError`: unknown content, docs/sema.rst, Soundness); left: the names of
+      a module sema does not read (the standard library: unknown without an error), a value of
+      unknown type where a builtin expects a type (`undefined_name + 1`) and the annotation check,
+      which still cascades (`t: str = r` with `r: undefined_name | None` reports a TypeError)
 * [ ] Decorated functions: a decorator sema does not know (or that is not a typed function)
       makes the function unknown (no call check); the decorators that keep the function
       (staticmethod, classmethod, property, abstractmethod, overload, wraps(f), ...) are a fixed
@@ -179,6 +185,30 @@ Tree VM (src/vm)
 * [ ] `try: ... except* E:` (Try::is_star) is evaluated like a plain `except E:` (no exception
       groups)
 
+Diagnostics (src/diagnostics.*)
+-------------------------------
+* [x] One record the parser and sema both emit (`src/diagnostics.h`: a stable code, a severity,
+      the message, the file, python's four location attributes, the related locations), the
+      functions that return them (`SemanticAnalyser::diagnostics`, `Parser::diagnostics`), their
+      JSON document (`src/diagnostics_json.h`, `lython lint --json`, `ly.sema(code).diagnostics`)
+      and the text printers rebuilt on them (docs/sema.rst). The codes are the ones of the error
+      classes of sema (the `TypeError`s: the kind of type error) and of the error kinds of the
+      parser
+* [ ] One code per message: the ~40 messages of SemaSyntaxError share `E-syntax`, the parser
+      messages share the code of their kind. A table of codes (E-syntax-return-outside-function,
+      ...) would let a quickfix key on what is wrong, not on the class of the error. The
+      `TypeError`s are already split (E-type-incompatible, E-type-not-callable, E-type-arity,
+      E-type-unsupported-operand)
+* [ ] No warning is emitted yet (the severity exists, `is_blocking` is the decision point): the
+      unused imports, the unused variables, the shadowed names. `lython lint --strict` fails on
+      them, `lython lint` reports them
+* [ ] The related locations ("first defined here", `RelatedLocation`) are empty: nothing fills
+      them yet, the records carry no explanation of where a name comes from
+* [ ] The consumers of the records: the language server and the MCP server ship
+      `diagnostics_to_json`, the playground gets the document of a module (`ly.sema(code)` returns
+      it, src/wasm/api.cpp), TIDE draws the records (src/tide/ast_input.cpp). What is left there:
+      the highlighting of the ranges and the anchors ("go to the definition")
+
 Values / meta
 -------------
 * [ ] getattr always copies the attribute, getattrref returns a pointer; the VM does not use
@@ -226,7 +256,8 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
 * [ ] The hashes of str / bytes / objects are std::hash (size_t): 32 bits in wasm32, the
       numeric hashes are 64 bits everywhere (python: Py_hash_t)
 * [ ] The JS API (src/wasm/api.cpp): every run makes a new VM (no REPL-like session keeping
-      the globals between runs), there is no stdin (no input() in the VM either). The output is
+      the globals between runs). The input is done: input() reads what the page gives
+      (Session.setInput, VM::input_host in rvm/vm.h). The output is
       streamed (Session.setOutput) by the JSPI bundle only, at the suspensions: the waits, print
       every 0.1 s; a program that computes without printing nor waiting does not yield (no
       check in the interpreter loop) and stdout / stderr are sent apart (their order is lost)

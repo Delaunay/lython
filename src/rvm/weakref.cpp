@@ -926,6 +926,8 @@ void VM::init_weakref() {
     atexit_handlers = alloc_permanent<List>();
 
     def(b.type, "__subclasses__", type_subclasses);
+    // the native modules of the VM core: rvm/library.cpp lists their names (is_native_module /
+    // provides_module), checked against them by tests/rvm_library_test.cpp
     def("__native_module__weakref", module_weakref_native);
     def("__native_module_gc", module_gc);
     def("__native_module_atexit", module_atexit);

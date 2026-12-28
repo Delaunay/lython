@@ -180,7 +180,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         return r;
     }
 
-    void show_diagnostic(std::ostream& out, class AbstractLexer* lexer = nullptr);
+    // the diagnostics of the errors of the module (in source order, as the analyser sorted them)
+    Array<Diagnostic> diagnostics(AbstractLexer* lexer = nullptr);
+
+    void show_diagnostic(std::ostream& out, AbstractLexer* lexer = nullptr);
 
     bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc);
 
@@ -290,6 +293,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         Node*  node = nullptr;
         String message;
         bool   arity = false;  // the number or names of the arguments
+        // the stable code of the diagnostic of the message ("E-type-arity")
+        String code = "E-type-incompatible";
     };
     bool match_signature(Signature const&     sig,
                          CallArgs const&      args,
@@ -493,6 +498,23 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<StringRef> lazy_functions;
     // a NameError for the name `n` (not reported when the names are dynamic)
     bool             unknown_name_is_error(ExprNode* n);
+
+    // The errors do not cascade: the uses of a value of unknown type are not reported again.
+    // A name sema could not resolve (a NameError, a ModuleNotFoundError) gives an unknown type;
+    // the module bound by an import of a module sema cannot read does too. A value of a wrong
+    // type is reported where it is used (x: i32 = "a" keeps i32, `x + 1` is checked).
+    // `unresolved_names`: the nodes of the names that were reported (they are shared with the
+    // stub, only the nodes of the module being analysed are written)
+    Dict<Name_t*, bool> unresolved_names;
+    // the marks of the module being analysed, dropped by the module() of the analyser
+    Array<Name_t*> unresolved_marks;
+    // `n` was reported as an unresolved name (or as the name of a module sema cannot read)
+    void mark_unresolved(Name_t* n);
+    // the type `type` (an annotation, the type of a value) comes from a name sema could not
+    // resolve: the uses of the value are not checked again
+    bool is_unresolved_type(ExprNode* type);
+    // the same, walking the members of a union and the parameters of a subscript (shallow)
+    bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;
@@ -502,6 +524,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
     void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
+    // the body calls a function that never returns (`exit(1)`, `quit()`): the code after the
+    // call is not reached, the end of the body is not reachable
+    bool calls_no_return(Array<StmtNode*> const& body) const;
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
