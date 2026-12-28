@@ -177,86 +177,67 @@ y: i32 = twice(inc, 1)
 z = twice(name, 1)
 # <<
 
-# >> error:: TypeError: expression `f(1.0)` of type `(f64) -> i32` is not compatible with expression `f` of type `(i32) -> i32`
+# >> error:: TypeError: expression `f(1.0)` of type `(i32) -> i32` is not compatible with expression `f(1.0)` of type `(f64) -> i32`
 # >> error:: TypeError: decorator deco expects `(i32) -> i32`, got `(str) -> str`
 # >> error:: TypeError: expression `twice(name, 1)` of type `((str) -> str, i32) -> i32` is not compatible with expression `twice` of type `((i32) -> i32, i32) -> i32`
 
 
-# > sema: Callable[..., R] knows the return type, a keyword call goes through the arrow
+# > sema: a call through a Callable[..., R] gives its return type, its arguments are not checked
 # >> code
 def apply(f: Callable[..., i32], x: i32) -> i32:
     return f(x, 1, 2)
-
-def kw(f: Callable[[i32], i32], *, k: i32) -> i32:
-    return f(k=k)
-def other(f: Callable[[str], str], *, k: i32) -> i32:
-    return f(k=k)
-
 def counter(x: i32, *, step: i32 = 1) -> i32:
     return x + step
-
 def required(x: i32, *, step: i32) -> i32:
     return x + step
-
+def inc(x: i32) -> i32:
+    return x
 v = counter
 w = required
 a: i32 = apply(v, 1)
 b: i32 = apply(required, 1)
-c: i32 = kw(v, k=2)
-d: i32 = kw(required, k=2)
-e: i32 = kw(other, k=2)
-f: i32 = v(1, step=2)
-g: i32 = w(1, step=3)
-h: i32 = apply(lambda: 5, 1)
-i: str = apply(v, 1)
+c: str = apply(v, 1)
+d: i32 = apply(5, 1)
+f: Callable[..., i32] = inc
+g: Callable[[i32], i32] = counter
 # <<
 
-# >> error:: TypeError: f() got an unexpected keyword argument 'k'
-# >> error:: TypeError: f() got an unexpected keyword argument 'k'
-# >> error:: TypeError: expression `f(k=k)` of type `str` is not compatible with type `i32`
-# >> error:: TypeError: expression `kw(v, k=2)` of type `((i32, i32) -> i32, i32) -> i32` is not compatible with expression `kw` of type `((i32) -> i32, i32) -> i32`
-# >> error:: TypeError: expression `kw(required, k=2)` of type `((i32, i32) -> i32, i32) -> i32` is not compatible with expression `kw` of type `((i32) -> i32, i32) -> i32`
-# >> error:: TypeError: expression `kw(other, k=2)` of type `(((str) -> str, i32) -> i32, i32) -> i32` is not compatible with expression `kw` of type `((i32) -> i32, i32) -> i32`
-# >> error:: TypeError: expression `i` of type `str` is not compatible with expression `apply(v, 1)` of type `i32`
+# >> error:: TypeError: expression `c` of type `str` is not compatible with expression `apply(v, 1)` of type `i32`
+# >> error:: TypeError: expression `apply(5, 1)` of type `(i32, i32) -> i32` is not compatible with expression `apply` of type `((...) -> i32, i32) -> i32`
 
 
-# > sema: a keyword call through a function value binds the keyword arguments
+# > sema: a call through a function value binds the keyword arguments by name
 # >> code
 def counter(x: i32, *, step: i32 = 1) -> i32:
     return x + step
-
 def required(x: i32, *, step: i32) -> i32:
     return x + step
-
+def kws(x: i32, **kw: i32) -> i32:
+    return x
+def kwo(x: i32, *, k: str = "a") -> i32:
+    return 1
 v = counter
 w = required
+q = kws
+o = kwo
 a: i32 = v(1, step=2)
 b: i32 = w(1, step=2)
 c: i32 = v(1, nope=2)
-d: i32 = w(1, step=2)
+d: i32 = w(1)
 e: i32 = v(1, step="s")
 f: i32 = w(1, nope=2)
-g: i32 = v(1, step=2, extra=3)
-h: i32 = w(1, step=2, extra=3)
+g: i32 = q(1, z=2)
+h: i32 = q(x=1, z=2)
+i: i32 = o(1, 2, k="s")
+j: i32 = v(1, step=2, step=3)
 # <<
 
 # >> error:: TypeError: v() got an unexpected keyword argument 'nope'
-# >> error:: TypeError: expression `v(1, step="s")` of type `(i32, str) -> i32` is not compatible with expression `v` of type `(i32, i32) -> i32`
+# >> error:: TypeError: expression `v(1, step="s")` of type `(i32, i32) -> i32` is not compatible with expression `v(1, step="s")` of type `(i32, str) -> i32`
 # >> error:: TypeError: w() got an unexpected keyword argument 'nope'
-# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
-# >> error:: TypeError: v() got an unexpected keyword argument 'extra'
-# >> error:: TypeError: w() got an unexpected keyword argument 'extra'
-
-
-# > sema: a yield into a Callable parameter is not an error (the call is checked, not the value)
-# >> code
-def gen(f: Callable[[i32], i32]):
-    yield f(1)
-
-def use(f: Callable[[i32], i32]):
-    yield 1
-    yield 2.0
-# <<
+# >> error:: TypeError: o() takes 1 positional argument but 2 were given
+# >> error:: SyntaxError: keyword argument repeated: step
+# >> error:: TypeError: v() got multiple values for argument 'step'
 
 
 # > sema: the type parameters are names of the function

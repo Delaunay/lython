@@ -284,7 +284,8 @@ struct Equality {
     }
 
     bool arrow(Arrow* a, Arrow* b, int depth) {
-        return exec(a->args, b->args, depth) && exec(a->returns, b->returns, depth);
+        return exec(a->args, b->args, depth) && exec(a->returns, b->returns, depth) &&
+               a->variadic == b->variadic;
     }
 
     bool builtintype(BuiltinType* a, BuiltinType* b, int depth) {

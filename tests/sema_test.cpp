@@ -930,6 +930,29 @@ TEST_CASE("SEMA_Soundness") {
          "    return meth()\n",
          {"NameError: name 'helper' is not defined",
           "NameError: name 'meth' is not defined"}},
+        // a call through a Callable[..., R] gives its return type; a call through a function
+        // value binds the keyword arguments by name (**kwargs takes any name, the keyword
+        // only arguments without a default are required)
+        {"callable_values",
+         "def apply(f: Callable[..., int], x: int) -> int:\n"
+         "    return f(x, 1, 2)\n"
+         "def counter(x: int, *, step: int = 1) -> int:\n"
+         "    return x + step\n"
+         "def kws(x: int, **kw: int) -> int:\n"
+         "    return x\n"
+         "def both(x: int, *a: int, **kw: int) -> int:\n"
+         "    return x\n"
+         "def required(x: int, *, step: int) -> int:\n"
+         "    return x + step\n"
+         "v = counter\n"
+         "q = kws\n"
+         "b = both\n"
+         "lst = [1]\n"
+         "print(apply(v, 1), apply(required, 1), apply(lambda: 5, 1))\n"
+         "print(v(1, step=2), v(1), q(1, z=2), q(x=1, z=2), b(1, 2, 3, z=4), b(*lst, z=1))\n"
+         "kw = {'step': 3}\n"
+         "print(v(1, **kw))\n",
+         {}},
     };
 
     for (SoundnessCase const& c: cases) {

@@ -368,13 +368,19 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
     case GenericKind::Callable: {
         // Callable[[A, B], R]: the arguments and the return type; Callable[..., R]: any number
         // of arguments of any type (the arguments are not known, the return type is)
-        ListExpr* args = params.size() == 2 ? cast<ListExpr>(params[0]) : nullptr;
-        if (args == nullptr) {
-            return nullptr;
+        ExprNode* params_t = params.size() == 2 ? params[0] : nullptr;
+        ListExpr* args     = params_t != nullptr ? cast<ListExpr>(params_t) : nullptr;
+        // Callable[..., R]: `...` is a Constant, not a list of types
+        bool variadic = params_t != nullptr &&
+                        (args == nullptr || unpacks(args->elts) ||
+                         (cast<Constant>(params_t) != nullptr &&
+                          cast<Constant>(params_t)->value.is_type<_Ellipsis>()));
+        if (params_t != nullptr && args == nullptr && !variadic) {
+            return nullptr;  // a malformed annotation: the type is unknown
         }
         Arrow* type = annotation->new_object<Arrow>();
-        type->variadic = unpacks(args->elts);
-        if (!type->variadic) {
+        type->variadic = variadic;
+        if (!variadic) {
             for (ExprNode* arg: args->elts) {
                 TypeExpr* arg_t = resolve_type(arg, depth + 1);
                 type->args.push_back(is_type(arg_t, depth + 1, LOC) ? arg_t : nullptr);
@@ -1589,10 +1595,34 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         }
     }
 
-    // a function type: the arguments of the call are checked where the call is checked, not
-    // here (a `yield` of a value into a Callable[[i32], i32] parameter is not an error)
-    if (cast<Arrow>(expected) != nullptr) {
-        return true;
+    // a function type: the arguments are checked one by one, the keyword only and the
+    // defaulted ones of the value are not required by the call the type describes
+    Arrow* exp_arrow = cast<Arrow>(expected);
+    Arrow* act_arrow = cast<Arrow>(actual);
+    if (exp_arrow != nullptr && act_arrow != nullptr) {
+        if (exp_arrow->variadic) {
+            return compatible(exp_arrow->returns, act_arrow->returns, depth + 1);
+        }
+        int required = int(act_arrow->args.size());
+        for (int i = 0; i < required; i++) {
+            if (i < int(act_arrow->names.size()) && act_arrow->defaults.count(act_arrow->names[i]) > 0) {
+                required = i;
+                break;
+            }
+        }
+        if (exp_arrow->args.size() != std::size_t(required)) {
+            return false;
+        }
+        // unknown types (unannotated arguments) are not checked
+        auto check = [&](TypeExpr* e, TypeExpr* a) {
+            return e == nullptr || a == nullptr || compatible(e, a, depth + 1);
+        };
+        for (std::size_t i = 0; i < exp_arrow->args.size(); i++) {
+            if (!check(exp_arrow->args[i], act_arrow->args[i])) {
+                return false;
+            }
+        }
+        return check(exp_arrow->returns, act_arrow->returns);
     }
     return false;
 }
@@ -3323,10 +3353,12 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
 
         if (arrow != nullptr) {
             arrow->names.push_back(iter.arg.arg);
+            // the arguments of the signature that are given by keyword only (the ones that
+            // take any argument, `*` and `**`, are not part of the signature)
+            arrow->kwonly.push_back(iter.kind == ArgumentKind::KwOnly);
             // optional in a call: a default value; a keyword only argument is given by name
             // (the arrow of a function value reports the ones without a default)
-            arrow->kwonly.push_back(iter.kind == ArgumentKind::KwOnly);
-            if (iter.value != nullptr) {
+            if (iter.value != nullptr || iter.kind == ArgumentKind::KwOnly) {
                 arrow->defaults[iter.arg.arg] = true;
             }
 

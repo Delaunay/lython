@@ -1354,7 +1354,13 @@ ReturnType Printer::typealias(TypeAlias const* self, int depth, std::ostream& ou
 }
 
 ReturnType Printer::arrow(Arrow const* self, int depth, std::ostream& out, int level) {
-    out << '(' << join<ExprNode*>(", ", self->args) << ") -> ";
+    // Callable[..., R]: the arguments are not known
+    if (self->variadic) {
+        out << "(...)";
+    } else {
+        out << '(' << join<ExprNode*>(", ", self->args) << ')';
+    }
+    out << " -> ";
     out << str(self->returns);
     return false;
 }
