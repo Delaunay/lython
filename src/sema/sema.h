@@ -112,6 +112,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<std::unique_ptr<SemaException>> errors;
     Array<StmtNode*>                      nested;
 
+    // the module being analysed (module()): the types sema hands out belong to it, they must not
+    // point into the AST of another module (builtins.pyi, an imported module); nullptr outside
+    // of an analysis (the stub, the native modules)
+    Module* analysed_module = nullptr;
+
     // type of the value matched by the pattern being analysed (nullptr when unknown)
     Array<TypeExpr*> match_subjects;
 
@@ -222,34 +227,20 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     Arrow* build_constructor_type(ExprNode* fun, ClassDef* cls, int depth);
 
-    // The types sema returns are owned by the module it analyses (GCObject::shared_owner, set
-    // by module()): a type built from a node it does not own (a class of builtins.pyi, the
-    // builtin types) would be freed with the declarations of the stub, or cached on a class of
-    // another module. `owned` makes a type belong to the module being analysed, `owned_types`
-    // holds the ones it made (they are freed with the module)
-    Array<TypeExpr*> owned_types;
+    // A type sema hands out (the type of a name, the return type of a call) must not point into
+    // the AST of another module: the declarations of builtins.pyi and the modules it imported
+    // are freed by their own owner, while the types of this module live on. `owned` returns the
+    // type of the module being analysed for a type sema read from another one (the arrow of an
+    // imported function, the type of an imported class), `type` itself otherwise; `owned_types`
+    // maps the types it read to the ones it made, so a type is made once per analysis.
+    //
+    // The type is rebuilt from its parts (a Name holds a StringRef into the string database and
+    // a back pointer to its type: a bitwise copy of it is not a valid node), the parts sema made
+    // are kept as they are (they are owned by the module already).
+    Dict<TypeExpr*, TypeExpr*> owned_types;
 
-    // the objects sema made (the nodes it allocated under the module): they belong to the
-    // module, own_tree never moves them
-    std::unordered_set<GCObject*> made_by_sema_objects;
-
-    // the type sema returns: `type` when it is already owned by the module being analysed, a
-    // copy of it under the module otherwise
+    // the type sema hands out for `type`
     TypeExpr* owned(TypeExpr* type);
-
-    // the reference sema makes to a type (a name of a type, the parameter of a generic): it is
-    // a type of the module being analysed, not a node of the annotation it was made from
-    ExprNode* owned_ref(ExprNode* ref);
-
-    // every object of the tree of `obj` that is not owned by the module being analysed is moved
-    // under it (GCObject::move): the objects sema made stay theirs, see made_by_sema
-    void own_tree(GCObject* obj);
-
-    // an object sema made: it was allocated under the module being analysed
-    bool made_by_sema(GCObject const* obj);
-
-    // an object sema made (recorded by sema, see owned_ref)
-    void record(GCObject* obj);
 
     TypeExpr* oneof(Array<TypeExpr*> types) {
         if (types.size() > 0) {

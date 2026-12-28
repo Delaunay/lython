@@ -196,6 +196,8 @@ TEST_CASE("SEMA_Builtin_Ownership") {
     // would belong to the module that analysed them last)
     for (String const& name: Array<String>{"list", "range", "str"}) {
         ClassDef* cls = cast<ClassDef>(find(mod->body, StringRef(name)));
+        fprintf(stderr, "DBG test cls %s %p\n", name.c_str(), (void*)cls);
+        fflush(stderr);
         if (cls == nullptr) {
             continue;  // the name is bound to the builtin type, not to the declaration
         }

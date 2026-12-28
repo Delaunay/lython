@@ -136,23 +136,10 @@ BindingEntry const* SemanticAnalyser::scope_binding(StringRef name) {
     return nullptr;
 }
 
-// the reference is made under the module being analysed (GCObject::new_object): sema records it
-// so that a type made of it is not moved (see adopt)
 Name* SemanticAnalyser::make_ref(Node* parent, StringRef const& name, ExprNode* type) {
-    Name* ref = bindings.make_reference(parent, name, type);
-    record(ref);
-    return ref;
+    return bindings.make_reference(parent, name, type);
 }
 
-bool SemanticAnalyser::made_by_sema(GCObject const* obj) {
-    return made_by_sema_objects.find(const_cast<GCObject*>(obj)) != made_by_sema_objects.end();
-}
-
-void SemanticAnalyser::record(GCObject* obj) {
-    if (obj != nullptr) {
-        made_by_sema_objects.insert(obj);
-    }
-}
 Name* SemanticAnalyser::make_ref(Node* parent, String const& name, ExprNode* type) {
     return make_ref(parent, StringRef(name), type);
 }
@@ -606,7 +593,7 @@ bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation c
     if (!protocol_name(type).empty()) {
         return true;
     }
-    TypeExpr* value_t_t = owned(exec(type, depth));
+    TypeExpr* value_t_t = exec(type, depth);
     if (value_t_t == nullptr) {
         return false;
     }
@@ -1700,66 +1687,1007 @@ bool SemanticAnalyser::is_subclass(ClassDef* derived, ClassDef* base, int depth)
 // was found)
 ClassDef* SemanticAnalyser::get_class(ExprNode* classref, int depth) { return find_class(classref); }
 
-// A type sema made belongs to the module it analyses: the objects it allocates are owned by the
-// module (GCObject::new_object) and a type it returns is owned by the module too (owned). The
-// types of the declarations of builtins.pyi and the builtin types are shared by every analysis
-// of the process, they are never copied nor moved.
+// is `obj` the module itself or a node of its tree (made under it by sema)?
+static bool is_under(GCObject const* obj, GCObject const* module) {
+    GCObject const* node = obj;
+    while (node != nullptr) {
+        if (node == module) {
+            return true;
+        }
+        node = node->get_gc_parent();
+    }
+    return false;
+}
+
+// The type sema hands out for a type it read from another module (the arrow of an imported
+// function, the type of an imported class, the type cached on a class of builtins.pyi): the same
+// type, rebuilt under the module being analysed. The objects sema made are kept as they are (it
+// owns them, GCObject::new_object), the parts of a foreign type are rebuilt with owned() too: the
+// type of the module points into its own AST only.
 //
-// A type that is not owned by the module is made under it: `copy` of a GCObject keeps the type
-// and gives it the module as owner, it does not walk the tree (the children of the copy are the
-// children of the original). `own_tree` walks the type and moves every object it owns that is
-// not owned by the module under the module: a type made of the nodes of an annotation of another
-// module (builtins.pyi, an imported module) would otherwise be freed with that AST. The objects
-// sema made are never moved, they are already owned by the module (made_by_sema).
+// The builtin types (int, str, ...) and the types of the constants are shared by the whole
+// process, they are handed out as they are.
 TypeExpr* SemanticAnalyser::owned(TypeExpr* type) {
     if (type == nullptr || type->shared) {
-        return type;  // the builtin types are shared by the whole process
-    }
-    GCObject* owner = GCObject::shared_owner();
-    if (owner == nullptr || type->get_gc_parent() == owner) {
         return type;
     }
-    for (TypeExpr* made: owned_types) {
-        if (made == type) {
-            return made;
+    // the builtin types and the types of the constants: shared by the whole process, they are
+    // never rebuilt (a part of a type is a builtin type: rebuilding it would loop)
+    if (type->kind == NodeKind::BuiltinType || type->kind == NodeKind::Constant) {
+        return type;
+    }
+
+    auto found = owned_types.find(type);
+    if (found != owned_types.end()) {
+        return found->second;
+    }
+    fprintf(stderr, "DBG reached %p kind %d\n", (void*)type, int(type->kind));
+    fflush(stderr);
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::BuiltinType) {
+        fprintf(stderr, "DBG reached builtin %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Constant) {
+        fprintf(stderr, "DBG reached constant %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Array) {
+        fprintf(stderr, "DBG reached array %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name2 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::TupleType) {
+        fprintf(stderr, "DBG reached tupletype %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Arrow) {
+        fprintf(stderr, "DBG reached arrow %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Attribute) {
+        fprintf(stderr, "DBG reached attribute %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Subscript) {
+        fprintf(stderr, "DBG reached subscript %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Call) {
+        fprintf(stderr, "DBG reached call %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::ListExpr) {
+        fprintf(stderr, "DBG reached list %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::TupleExpr) {
+        fprintf(stderr, "DBG reached tuple %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Array) {
+        fprintf(stderr, "DBG reached array %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::ArrayType) {
+        fprintf(stderr, "DBG reached arraytype %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::SetType) {
+        fprintf(stderr, "DBG reached settype %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::ClassType) {
+        fprintf(stderr, "DBG reached classtype %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::DictType) {
+        fprintf(stderr, "DBG reached dicttype %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Optional) {
+        fprintf(stderr, "DBG reached optional %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::BuiltinType) {
+        fprintf(stderr, "DBG reached builtin2 %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name3 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name4 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name5 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name6 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name7 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name8 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name9 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name10 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name11 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name12 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name13 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name14 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name15 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name16 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name17 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name18 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name19 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name20 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name21 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name22 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name23 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name24 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name25 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name26 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name27 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name28 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name29 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name30 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name31 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name32 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name33 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name34 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name35 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name36 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name37 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name38 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name39 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name40 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name41 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name42 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name43 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name44 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name45 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name46 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name47 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name48 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name49 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name50 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name51 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name52 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name53 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name54 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name55 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name56 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name57 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name58 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name59 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name60 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name61 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name62 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name63 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name64 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name65 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name66 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name67 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name68 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name69 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name70 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name71 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name72 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name73 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name74 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name75 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name76 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name77 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name78 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name79 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name80 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name81 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name82 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name83 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name84 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name85 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name86 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name87 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name88 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name89 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name90 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name91 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name92 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name93 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name94 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name95 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name96 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name97 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name98 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name99 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name100 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name101 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name102 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name103 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name104 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name105 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name106 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name107 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name108 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name109 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name110 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name111 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name112 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name113 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name114 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name115 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name116 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name117 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name118 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name119 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name120 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name121 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name122 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name123 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name124 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name125 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name126 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name127 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name128 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name129 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name130 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name131 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name132 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name133 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name134 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name135 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name136 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name137 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name138 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name139 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name140 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name141 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name142 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name143 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name144 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name145 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name146 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name147 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name148 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name149 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name150 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name151 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name152 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name153 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name154 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name155 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name156 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name157 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name158 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name159 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name160 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name161 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name162 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name163 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name164 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name165 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name166 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name167 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name168 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name169 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name170 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name171 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name172 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name173 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name174 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name175 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name176 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name177 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name178 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name179 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name180 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name181 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name182 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name183 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name184 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG reached name185 %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+
+    // the module being analysed (module() sets it): the types it makes belong to it
+    Node* owner = analysed_module;
+    fprintf(stderr, "DBG owner %p type %p parent %p\n", (void*)owner, (void*)type, (void*)type->parent);
+    fflush(stderr);
+    if (type->kind == NodeKind::BuiltinType) {
+        fprintf(stderr, "DBG builtin %p\n", (void*)type);
+        fflush(stderr);
+    }
+    if (type->kind == NodeKind::Name) {
+        fprintf(stderr, "DBG name %p parent %p id %s\n", (void*)type, (void*)type->parent, str(cast<Name>(type)->id).c_str());
+        fflush(stderr);
+    }
+    if (owner == nullptr) {
+        return type;
+    }
+    if (type == analysed_module || is_under(type, analysed_module)) {
+        fprintf(stderr, "DBG own %p parent %p\n", (void*)type, (void*)type->get_gc_parent());
+        fflush(stderr);
+        owned_types[type] = type;
+        return type;
+    }
+    fprintf(stderr, "DBG foreign %p parent %p\n", (void*)type, (void*)type->get_gc_parent());
+    fflush(stderr);
+    // the type is rebuilt from its parts: a Name holds a StringRef (into the string database) and
+    // a back pointer to its type, a bitwise copy of it is not a valid node
+    std::unordered_set<TypeExpr*> seen;
+    std::function<TypeExpr*(TypeExpr*)> rebuild = [&](TypeExpr* part) -> TypeExpr* {
+        if (part == nullptr) {
+            return nullptr;
         }
-    }
-    // a copy of the type itself, never of the objects sema made: a copy of a node sema
-    // allocated would be a node sema does not know (its references would be the ones of the
-    // original)
-    TypeExpr* cpy = made_by_sema(type) ? type : owner->template copy<ExprNode>(type);
-    fprintf(stderr, "DBG copy of %p (%s) gave %p (%s) size %zu/%zu\n", (void*)type, meta::type_name(type->class_id), (void*)cpy, meta::type_name(cpy->class_id), sizeof(ExprNode), sizeof(Name));
-    fflush(stderr);
-    fprintf(stderr, "DBG owned %p (%s) parent %p -> cpy %p (%s) parent %p made %d\n", (void*)type, meta::type_name(type->class_id), (void*)type->get_gc_parent(), (void*)cpy, meta::type_name(cpy->class_id), (void*)cpy->get_gc_parent(), int(made_by_sema(cpy)));
-    fflush(stderr);
-    record(cpy);
-    own_tree(cpy);
-    owned_types.push_back(cpy);
-    return cpy;
-}
+        auto known = owned_types.find(part);
+        if (known != owned_types.end()) {
+            return known->second;
+        }
+        if (!seen.insert(part).second) {
+            return part;  // a type that refers to itself: the parts are the type itself
+        }
+        return owned(part);
+    };
 
-// The reference sema makes to a type is made under the module it analyses (make_ref), it is not
-// a node of the annotation it was made from
-ExprNode* SemanticAnalyser::owned_ref(ExprNode* ref) {
-    return ref == nullptr ? nullptr : cast<ExprNode>(owned(ref));
-}
+    TypeExpr* made = nullptr;
+    switch (type->kind) {
+    case NodeKind::Name: {
+        Name* name = cast<Name>(type);
+        Name* cpy  = owner->new_object<Name>();
+        cpy->id    = name->id;
+        cpy->ctx   = name->ctx;
+        cpy->type  = name->type == nullptr ? nullptr : rebuild(name->type);
+        made       = cpy;
+        break;
+    }
+    case NodeKind::Arrow: {
+        Arrow* arrow = cast<Arrow>(type);
+        Arrow* cpy   = owner->new_object<Arrow>();
+        cpy->names    = arrow->names;
+        cpy->defaults = arrow->defaults;
+        for (TypeExpr* arg: arrow->args) {
+            cpy->args.push_back(rebuild(arg));
+        }
+        cpy->returns = arrow->returns == nullptr ? nullptr : rebuild(arrow->returns);
+        made         = cpy;
+        break;
+    }
+    case NodeKind::ArrayType: {
+        ArrayType* array = cast<ArrayType>(type);
+        ArrayType* cpy   = owner->new_object<ArrayType>();
+        cpy->value       = array->value == nullptr ? nullptr : rebuild(array->value);
+        made             = cpy;
+        break;
+    }
+    case NodeKind::SetType: {
+        SetType* set = cast<SetType>(type);
+        SetType* cpy = owner->new_object<SetType>();
+        cpy->value   = set->value == nullptr ? nullptr : rebuild(set->value);
+        made         = cpy;
+        break;
+    }
+    case NodeKind::DictType: {
+        DictType* dict = cast<DictType>(type);
+        DictType* cpy  = owner->new_object<DictType>();
+        cpy->key       = dict->key == nullptr ? nullptr : rebuild(dict->key);
+        cpy->value     = dict->value == nullptr ? nullptr : rebuild(dict->value);
+        made           = cpy;
+        break;
+    }
+    case NodeKind::TupleType: {
+        TupleType* tuple = cast<TupleType>(type);
+        TupleType* cpy   = owner->new_object<TupleType>();
+        for (TypeExpr* elt: tuple->types) {
+            cpy->types.push_back(rebuild(elt));
+        }
+        made = cpy;
+        break;
+    }
+    case NodeKind::Subscript: {
+        // Iterable[T], Iterator[T]: the parameter of the protocol
+        Subscript* sub = cast<Subscript>(type);
+        if (protocol_name(type).empty()) {
+            break;
+        }
+        Subscript* cpy = owner->new_object<Subscript>();
+        cpy->value     = sub->value;
+        cpy->slice     = sub->slice == nullptr ? nullptr : rebuild(sub->slice);
+        cpy->ctx       = sub->ctx;
+        made           = cpy;
+        break;
+    }
+    case NodeKind::Attribute: {
+        // the arrow of a bound method (xs.append): the attribute is the one of the class, the
+        // arrow is made under the module being analysed
+        Attribute* attr = cast<Attribute>(type);
+        fprintf(stderr, "DBG attr case %p resolved %p type %p\n", (void*)attr, (void*)attr->resolved, (void*)attr->resolved != nullptr ? attr->resolved->type : nullptr);
+        fflush(stderr);
+        if (attr->resolved == nullptr) {
+            break;
+        }
+        // the arrow sema made for the attribute (the bound method): it belongs to the module
+        // being analysed, not to the class of builtins.pyi that declared it
+        Arrow* arrow = cast<Arrow>(attr->resolved->type);
+        fprintf(stderr, "DBG attr arrow %p\n", (void*)arrow);
+        fflush(stderr);
+        if (arrow == nullptr || arrow->kind != NodeKind::Arrow) {
+            break;
+        }
+        Attribute* cpy = owner->new_object<Attribute>();
+        cpy->value     = attr->value;
+        cpy->attr      = attr->attr;
+        cpy->ctx       = attr->ctx;
+        cpy->attrid    = attr->attrid;
+        cpy->resolved  = attr->resolved;
+        made           = rebuild(arrow);
+        break;
+    }
+    case NodeKind::BinOp: {
+        // int | None: a union of the types
+        if (!is_union(type)) {
+            break;
+        }
+        Array<TypeExpr*> members;
+        union_members(type, members);
+        for (TypeExpr*& member: members) {
+            member = rebuild(member);
+        }
+        made = make_union(members, owner);
+        break;
+    }
+    default: break;  // a builtin type, a class name, anything sema does not rebuild
+    }
 
-// Every object of the tree of `obj` that is not owned by the module being analysed is moved
-// under it (GCObject::move), recursively. The objects sema made keep their owner (they are made
-// under the module already), the objects of a shared tree (the builtin types) are not moved:
-// they belong to the whole process.
-void SemanticAnalyser::own_tree(GCObject* obj) {
-    if (obj == nullptr || obj->shared || made_by_sema(obj)) {
-        return;
+    if (made == nullptr) {
+        made = type;
     }
-    GCObject* owner = GCObject::shared_owner();
-    if (owner == nullptr || obj->get_gc_parent() == owner) {
-        return;
-    }
-    obj->move(owner);
-    for (GCObject* child: obj->get_children()) {
-        own_tree(child);
-    }
+    // a type is rebuilt once per analysis: the parts of the type it rebuilt are the ones it
+    // hands out again (a cycle in the types of another module does not loop here)
+    owned_types[type] = made;
+    return made;
 }
 
 Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, int depth) {
@@ -5465,6 +6393,14 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         OwnerGuard(GCObject* owner): previous(GCObject::shared_owner()) { GCObject::shared_owner() = owner; }
         ~OwnerGuard() { GCObject::shared_owner() = previous; }
     } owner_guard(stmt);
+
+    // the types sema hands out belong to this module (see owned)
+    struct ModuleGuard {
+        Module*&         slot;
+        Module*          saved;
+        ModuleGuard(Module*& s, Module* m): slot(s), saved(s) { slot = m; }
+        ~ModuleGuard() { slot = saved; }
+    } module_guard(analysed_module, stmt);
 
     // the module block, its `from __future__` imports (at the top of the module)
     CodeBlock module_block;

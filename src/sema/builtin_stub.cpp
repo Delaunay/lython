@@ -391,6 +391,15 @@ static Signature make_signature(SemanticAnalyser&       sema,
         }
         return substitute(type, any, def);
     };
+    // the types of the declarations are the ones of the stub: sema does not rebuild them for
+    // the module that reads them (they are shared by every analysis of the process)
+    Module* analysed = sema.analysed_module;
+    sema.analysed_module = nullptr;
+    struct RestoreModule {
+        SemanticAnalyser& sema;
+        Module*           saved;
+        ~RestoreModule() { sema.analysed_module = saved; }
+    } restore_module{sema, analysed};
 
     def->args.visit([&](ArgumentIter<false> const& iter) {
         StubParam param;
@@ -489,6 +498,16 @@ static void load_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* cls)
     // the regular classes are analysed like the classes of a program: the user classes inherit
     // their attributes
     if (!type_class && !entry.protocol && !marker) {
+        // the types of the declarations are the ones of the stub: sema does not rebuild them
+        // for the module that reads them (they are shared by every analysis of the process)
+        Module* analysed = sema.analysed_module;
+        sema.analysed_module = nullptr;
+        struct RestoreModule {
+            SemanticAnalyser& sema;
+            Module*           saved;
+            ~RestoreModule() { sema.analysed_module = saved; }
+        } restore_module{sema, analysed};
+
         sema.exec(cls, 0);
         strip_any(cls);
         stub.class_defs[cls] = name;
