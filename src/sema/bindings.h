@@ -63,7 +63,9 @@ struct Bindings {
                 continue;
             }
             BindingEntry& entry = bindings[i];
-            if (name == entry.name) {
+            // the forward references are not bindings of this point: they are seen only from a
+            // function or a method, through Bindings::forward
+            if (!entry.forward && name == entry.name) {
                 return &entry;
             }
         }

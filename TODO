@@ -129,8 +129,9 @@ for: only the intentional runtime errors and the annotation violations (python i
       mapping patterns on a class subject are not checked
 * [ ] Forward references: the bodies of the module level functions are analysed at the end of the
       module and the names the module binds with a `def` or a `class` are bound before its body is
-      analysed, so a function or a method can use a class defined below it (a class is a type, its
-      instances and its attributes are typed). At module level a name used before its definition is
+      analysed, so a function or a method can use a class defined below it (a class is a type, so
+      the reference is typed; the attributes the class records in its body are not: a body analysed
+      before the class sees them as unknown). At module level a name used before its definition is
       a NameError, like python. The type of a function whose body is not analysed yet is unknown
       (an unannotated function called at module level before its body is analysed); a nested
       function using a local of the enclosing function bound after it is a NameError: python
