@@ -114,7 +114,12 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Mixed numeric operations (`i32 + f64`) and `/` on integers have no native operator for the
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again
-      where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`)
+      where it is used; a wrong type still is (`x: i32 = "a"; y: str = x + 1`). Done for the
+      unresolved names (`NameError`, and the unions of one) and the names of a module sema cannot
+      read (`ModuleNotFoundError`: unknown content, docs/sema.rst, Soundness); left: the names of
+      a module sema does not read (the standard library: unknown without an error), a value of
+      unknown type where a builtin expects a type (`undefined_name + 1`) and the annotation check,
+      which still cascades (`t: str = r` with `r: undefined_name | None` reports a TypeError)
 * [ ] Decorated functions: a decorator sema does not know (or that is not a typed function)
       makes the function unknown (no call check); the decorators that keep the function
       (staticmethod, classmethod, property, abstractmethod, overload, wraps(f), ...) are a fixed
@@ -360,11 +365,11 @@ Register VM (src/rvm)
       gives the same dict through mappingproxy.__ror__); the argument count errors of the dunders
       say `__trunc__() takes exactly 0 arguments (1 given)` (python: `float.__trunc__() takes no
       arguments (1 given)`)
-* [ ] Event loop backends (src/rvm/loop.h): timers, the inbox (ids posted from any thread) and
-      TCP streams on libuv (the host names are resolved synchronously, "localhost" is
-      127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes is closed by the
-      finalizer of its StreamWriter (no ResourceWarning); a Server nobody closes stays open until
-      its VM is destroyed; the portable backend has no I/O (NotImplementedError)
+* [x] Event loop backends (src/rvm/loop.h, docs/stdlib.rst): timers, the inbox (ids posted from
+      any thread) and TCP streams on libuv (the host names are resolved synchronously,
+      "localhost" is 127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes is
+      closed by the finalizer of its StreamWriter (no ResourceWarning); a Server nobody closes
+      stays open until its VM is destroyed; the portable backend has no I/O (NotImplementedError)
       and blocks its thread while it waits (wasm: lython-jspi.js uses the "host" backend, the
       VM suspended on the JS event loop); a wakeup from another thread does not end a wait of
       the host; without threads a loop whose tasks only wait for channels / threads raises
@@ -506,9 +511,10 @@ Register VM (src/rvm)
       containers ~1.3x; arith, attributes, calls, generators, globals are faster than CPython
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
       None
-* [ ] Annotations: sema takes an annotation that is a value (`x: (y := int)`, `x: [...]`, `and` /
-      `or`, ...) for an unknown type, the other non-type annotations (`x: 1`) are errors (python
-      accepts any expression); `def g(): x: (yield)` does not make g a generator (python: it is)
+* [ ] Annotations: `from __future__ import annotations` keeps the annotation as its source text, so
+      a `yield` in it does not make the function a generator (python's compiler sees it: CPython
+      3.12 rejects it with `SyntaxError: yield expression cannot be used within an annotation`,
+      which sema reports here too); the tree evaluator (`lython vm`) does not make it one either
 * [ ] Type parameters: sema binds them as plain types (not TypeVars: no generic arrow types);
       a parameter annotation naming a class variable is an unknown type for sema (its types are
       expressions looked up again where they are used)

@@ -884,6 +884,9 @@ struct SoundnessCase {
 };
 
 static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_ok) {
+    // ImportLib reads the modules of this directory (it searches the source directory first):
+    // `from cascade_bad import f` of the cases below
+    ImportLib::instance()->add_to_path(String(_SOURCE_DIRECTORY) + "/tests/sema/modules");
     StringBuffer reader{String(code)};
     Lexer        lex(reader);
     Parser       parser(lex);
@@ -1255,6 +1258,92 @@ TEST_CASE("SEMA_Soundness") {
          "kw = {'step': 3}\n"
          "print(v(1, **kw))\n",
          {}},
+        // the errors do not cascade: the uses of a value of unknown type are not reported again
+        // (an unresolved name, a module sema cannot read); a wrong type is reported where it is
+        // used
+        {"unresolved_name_does_not_cascade",
+         "undefined_name.foo\n"
+         "undefined_name[0]\n"
+         "undefined_name(1)\n"
+         "undefined_name.f(1)\n",
+         {"NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined"}},
+        {"unresolved_name_argument",
+         "def f(a: i32) -> None:\n"
+         "    pass\n"
+         "f(undefined_name)\n",
+         {"NameError: name 'undefined_name' is not defined"}},
+        // the annotation of an unresolved name is not used: the variable is unknown afterwards
+        {"unresolved_annotation_does_not_cascade",
+         "x: undefined_name = 1\n"
+         "y = x[0]\n",
+         {"NameError: name 'undefined_name' is not defined"}},
+        // a module sema cannot read binds its name as unknown: `missing_xyz(1)` is not reported
+        // again ('module' object is not callable), `x: int = missing_xyz` is not reported again
+        // (a wrong type) and `f(ma)` is not reported again (an argument of a wrong type)
+        {"unresolved_module_does_not_cascade",
+         "import missing_xyz\n"
+         "missing_xyz(1)\n"
+         "x: int = missing_xyz\n"
+         "def f(a: int) -> int:\n"
+         "    return a\n"
+         "import missing_abc as ma\n"
+         "f(ma)\n"
+         "from missing_xyz import thing\n"
+         "thing.a\n",
+         {"ModuleNotFoundError: No module named 'missing_xyz'",
+          "ModuleNotFoundError: No module named 'missing_abc'",
+          "ModuleNotFoundError: No module named 'missing_xyz'"}},
+        // a module the runtime provides is still a module: calling it is an error
+        {"runtime_module_is_not_callable", "import os\nos()\n", {"TypeError: 'module' object is not callable"}},
+        // a union of an unresolved name and a known type is unknown: it is not reported again
+        // where it is used, but a call whose arguments are of a wrong type still is: `f(r, "x")`
+        // (one argument of a wrong type) is reported, `f3(r, r, 1)` (only unresolved arguments) is
+        // not
+        {"unresolved_union_does_not_cascade",
+         "def f(a: int, b: int) -> int:\n"
+         "    return a + b\n"
+         "def f3(a: int, b: int, c: int) -> int:\n"
+         "    return a + b + c\n"
+         "def g(r: undefined_name | None) -> None:\n"
+         "    f(r, 1)\n"
+         "    len(r)\n"
+         "    f(r, \"x\")\n"
+         "    f3(r, r, 1)\n"
+         "f(1, \"x\")\n"
+         "f(undefined_name, \"x\")\n",
+         {"NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(r, \"x\")` of type `(undefined_name | None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
+          "TypeError: expression `f(1, \"x\")` of type `(i32, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
+          "NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(undefined_name, \"x\")` of type `(None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`"}},
+        // a module sema read but whose analysis reported errors keeps its names: the importer is
+        // checked with them (only a module sema could not read binds unknown names)
+        {"imported_module_errors_are_checked",
+         "from cascade_bad import f, K\n"
+         "f(\"wrong\")\n"
+         "K().nope\n"
+         "y: str = f(1)\n",
+         {"TypeError: expression `f(\"wrong\")` of type `(str) -> int` is not compatible with expression `f` of type `(int) -> int`",
+          "AttributeError: 'K' has no attribute 'nope'",
+          "TypeError: expression `y` of type `str` is not compatible with expression `f(1)` of type `int`"}},
+        // a wrong type is reported where it is used: x: i32 = "a" keeps i32
+        {"wrong_type_cascades",
+         "x: i32 = \"a\"\n"
+         "y: str = x + 1\n"
+         "class P:\n"
+         "    pass\n"
+         "p: i32 = P()\n"
+         "p.x\n"
+         "xs: list[i32] = [1, 2]\n"
+         "xs[0] = \"a\"\n",
+         {"TypeError: expression `x` of type `i32` is not compatible with expression `\"a\"` of type `str`",
+          "TypeError: expression `y` of type `str` is not compatible with expression `x + 1` of type `i32`",
+          "TypeError: expression `p` of type `i32` is not compatible with expression `P()` of type `P`",
+          "AttributeError: 'int' object has no attribute 'x'",
+          "TypeError: expression `xs[0]` of type `i32` is not compatible with expression `\"a\"` of type `str`"}},
     };
 
     for (SoundnessCase const& c: cases) {

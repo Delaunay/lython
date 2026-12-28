@@ -176,6 +176,25 @@ ignores it too). The element type of an annotated container is still checked
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
+could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
+not reported and is unknown too) gives an unknown type: ``undefined_name.foo``,
+``undefined_name[0]``, ``undefined_name(1)``, ``undefined_name.f(1)`` and ``f(undefined_name)``
+report their ``NameError`` only, and a union of an unknown type and a known one is unknown too
+(``r: undefined_name | None`` then ``f(r, 1)`` or ``len(r)``: only the ``NameError``). The name of a
+module sema cannot read is unknown too: ``import missing_xyz`` then ``missing_xyz(1)``,
+``x: int = missing_xyz``, ``import missing_abc as ma`` then ``f(ma)``, ``from missing_xyz import
+thing`` then ``thing.a`` report their ``ModuleNotFoundError`` only. The modules of the standard
+library sema does not read are unknown too, nothing is reported for them and their attributes and
+calls are not checked (``os.path.nope`` is silent). The names of a module sema *read* keep their
+type even when its own analysis reported errors: ``from m import f`` then ``f("wrong")`` is
+reported in the importer.
+
+A value of a **wrong** type is reported where it is used: the annotation is checked against the
+value written with it and the variable keeps the annotated type, so ``x: i32 = "a"`` reports a
+``TypeError`` and ``y: str = x + 1`` reports another one; ``p: i32 = P()`` then ``p.x`` reports the
+``AttributeError`` of the ``int``.
+
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).
 
