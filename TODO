@@ -333,11 +333,11 @@ Register VM (src/rvm)
       gives the same dict through mappingproxy.__ror__); the argument count errors of the dunders
       say `__trunc__() takes exactly 0 arguments (1 given)` (python: `float.__trunc__() takes no
       arguments (1 given)`)
-* [ ] Event loop backends (src/rvm/loop.h): timers, the inbox (ids posted from any thread) and
-      TCP streams on libuv (the host names are resolved synchronously, "localhost" is
-      127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes is closed by the
-      finalizer of its StreamWriter (no ResourceWarning); a Server nobody closes stays open until
-      its VM is destroyed; the portable backend has no I/O (NotImplementedError)
+* [x] Event loop backends (src/rvm/loop.h, docs/stdlib.rst): timers, the inbox (ids posted from
+      any thread) and TCP streams on libuv (the host names are resolved synchronously,
+      "localhost" is 127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes is
+      closed by the finalizer of its StreamWriter (no ResourceWarning); a Server nobody closes
+      stays open until its VM is destroyed; the portable backend has no I/O (NotImplementedError)
       and blocks its thread while it waits (wasm: lython-jspi.js uses the "host" backend, the
       VM suspended on the JS event loop); a wakeup from another thread does not end a wait of
       the host; without threads a loop whose tasks only wait for channels / threads raises

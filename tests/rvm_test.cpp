@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -1133,9 +1134,12 @@ TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
     REQUIRE(backends.front() == "libuv");
 #endif
 
-    // the asyncio programs, and the tasks awaiting channels and threads (the inbox of the loop)
+    // the asyncio programs (the streams need the sockets of libuv: the portable backend raises
+    // NotImplementedError, the branch below pins it), and the tasks awaiting channels and threads
+    // (the inbox of the loop)
     for (const char* name:
-         {"asyncio_module", "asyncio_wait_timeout", "asyncio_channels", "threads_asyncio"}) {
+         {"asyncio_module", "asyncio_wait_timeout", "asyncio_channels", "threads_asyncio",
+          "asyncio_streams"}) {
         SECTION(name) {
             std::filesystem::path program =
                 std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
@@ -1153,8 +1157,17 @@ TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
                 vm.loop_backend       = backend;
                 rvm::RunResult result = vm.run_source(read(program.string()), program.string());
                 INFO(result.error);
-                REQUIRE(result.ok);
-                REQUIRE(out.str() == read(expected.string()));
+                if (name == std::string_view("asyncio_streams") && backend == "portable") {
+                    // the streams program needs the sockets of libuv
+                    REQUIRE(!result.ok);
+                    REQUIRE(result.error.find(
+                                "NotImplementedError: the event loop backend 'portable' has no I/O") !=
+                            std::string::npos);
+                    REQUIRE(out.str().empty());
+                } else {
+                    REQUIRE(result.ok);
+                    REQUIRE(out.str() == read(expected.string()));
+                }
 
                 std::stringstream loop_name;
                 vm.out = &loop_name;
@@ -1232,6 +1245,31 @@ struct CountingHost: rvm::LoopHost {
         waits  = 0;
         asked  = 0;
         waited = 0;
+    }
+};
+
+// a host that does not sleep: it waits until the loop posts an id to it (a wakeup, or a post of
+// another thread), then it posts the id back so the loop can end its wait
+struct PostingHost: rvm::LoopHost {
+    std::shared_ptr<rvm::LoopInbox> inbox;
+    int64_t                         id = 1;
+    std::atomic<int>                waits{0};
+    bool                            failed = false;
+
+    bool busy() override { return true; }
+
+    void wait(rvm::VM& vm, double) override {
+        waits += 1;
+        std::unique_lock<std::mutex> lock(inbox->mutex);
+        inbox->cond.wait(lock, [&]() { return !inbox->posted.empty(); });
+        int64_t posted = inbox->posted.front();
+        inbox->posted.erase(inbox->posted.begin());
+        lock.unlock();
+        // the post the loop just took: the loop must not wait for anything else (a REQUIRE in
+        // another thread would abort the test binary: the failure is reported by the test)
+        if (!inbox->post(id)) {
+            failed = true;
+        }
     }
 };
 }  // namespace
@@ -1326,6 +1364,55 @@ TEST_CASE("RVM_loop_host_backend") {
         REQUIRE(other.run_source("for i in range(64):\n    print(i)\n").ok);
         REQUIRE(host.waits == 0);
     }
+}
+
+// a wait of the host is ended by the host alone: a wakeup or a post from another thread does not
+// end it (the post is seen at the next iteration of the loop), unlike the portable backend whose
+// blocked iteration a wakeup interrupts (RVM_loop_backend_timers)
+TEST_CASE("RVM_loop_host_wakeup") {
+    outlog().disable_all();
+    PostingHost host;
+    host.slice = 0;  // the yields of the VM do not wait in the host either: one wait only
+
+    rvm::VM           vm;
+    vm.loop_backend   = "host";
+    vm.loop_host.host = &host;
+    rvm::RunResult result = vm.run_source("import _loop\nprint(_loop.backend)\n");
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(rvm::loop_backends(&vm).back() == "host");
+    host.inbox = rvm::loop_of(vm).inbox();
+    host.waits = 0;
+
+    // a far timer, no post: the loop waits in the host (busy), which waits for a post
+    std::unique_ptr<rvm::LoopBackend> loop = rvm::make_loop_backend("host", &vm);
+    REQUIRE(loop != nullptr);
+    loop->timer_start(1, 30.0);
+
+    std::thread waker([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        loop->wakeup();
+    });
+    std::thread poster([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        REQUIRE(host.inbox->post(7));
+    });
+    double                start  = loop->time();
+    std::vector<int64_t> fired;
+    loop->run_once(true, fired);
+    waker.join();
+    poster.join();
+
+    // the wakeup did not end the wait (the host was still waiting when it came, 20 ms after the
+    // start): only the post did, and the loop posted an id back to the host (the id the host
+    // posted is not in the output of this iteration: it is taken by the next one)
+    REQUIRE(host.waits == 1);
+    REQUIRE(!host.failed);
+    REQUIRE(fired.size() <= 1);
+    REQUIRE(loop->time() - start >= 0.04);
+    REQUIRE(loop->pending() == 1);
+    loop->timer_stop(1);
+    REQUIRE(loop->pending() == 0);
 }
 
 // the host is the VM's (VM::loop_host): VMs on several threads yield and wait in their hosts at
