@@ -163,6 +163,49 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
     underline(error.received_token);
 }
 
+Diagnostic ParsingErrorPrinter::diagnostic_of(ParsingError const& error, String const& file) {
+    Diagnostic diag;
+    diag.code     = code(error);
+    diag.severity = Severity::Error;
+    diag.message  = error.error_kind + ": " + message(error);
+    diag.file     = file;
+
+    // the node the parser was working on: an in process consumer finds its scope in it (the
+    // printer has the tokens of the line, it prints them)
+    Node* anchor = error.stmt;
+    if (anchor == nullptr) {
+        anchor = error.expr;
+    }
+    if (anchor == nullptr) {
+        anchor = error.pat;
+    }
+    diag.anchor = anchor;
+
+    // the line of the printer: the one of the token that was received (a newline or an end of
+    // file token is on the line after the statement it ends)
+    Token const& tok = error.received_token;
+    bool         at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+    diag.range = DiagnosticRange::of_token(tok.line(), tok.begin_col(), tok.end_col(), at_end, tok.type() == tok_eof);
+    if (diag.range.lineno <= 0) {
+        diag.range = DiagnosticRange::of(anchor);
+    }
+    return diag;
+}
+
+String ParsingErrorPrinter::code(ParsingError const& error) {
+    String const& kind = error.error_kind;
+    if (kind == "IndentationError") {
+        return "E-indentation";
+    }
+    if (kind == "TabError") {
+        return "E-tab";
+    }
+    if (kind == "RecursionError") {
+        return "E-recursion";
+    }
+    return "E-syntax";
+}
+
 void ParsingErrorPrinter::print(ParsingError const& error) {
     String            filename = get_filename();
     Node*             node     = get_expr(error);

@@ -22,6 +22,10 @@ Types
 
 The native types are ``i8 .. i64``, ``u8 .. u64``, ``f32``, ``f64``, ``bool``, ``str``, ``bytes``,
 ``complex`` and the containers ``list[T]``, ``dict[K, V]``, ``set[T]``, ``tuple[A, B, ...]``.
+``tuple[T, ...]`` is a tuple of any length: its elements are all ``T`` (the number of them is not
+known, unpacking and indexing do not check it); it is a different type from ``tuple[T]``, which
+holds one element. ``Callable[..., R]`` is a callable whose arguments are not known: a call of it is
+not checked, its result is ``R``.
 
 ``int`` and ``float`` follow python:
 
@@ -73,6 +77,23 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+The functions
+-------------
+
+The type of a function is its arrow. An annotated function is checked against it: a path of the
+body that reaches the end without returning is ``TypeError: missing return statement in f
+(declared to return `i32`)``. A path ends when it returns, raises, loops forever, or calls a
+function that never returns (``exit(1)``, ``quit()``: the calls of the builtins, ``sys.exit`` is
+not known because the modules of the register VM are bound with unknown content).
+
+An unannotated function deduces its return type from the values it returns: the first type
+returned, or a base class of the types returned when they are not the same. ``None`` added by a
+path that reaches the end of the body is one of the values returned. When the returns do not agree
+(``return 1`` and ``return None``) the type is unknown rather than a union: sema does not narrow
+(``if x is not None``), the members of an inferred ``int | None`` would be reported at every use.
+A function whose returns do not agree has no type: ``f(1)`` is an unknown value, an annotation it
+is assigned to is not checked against it.
+
 Forward references
 ------------------
 
@@ -94,9 +115,15 @@ cell is filled before the call), lython reports a ``NameError``.
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
 declared as classes of the stub too, but are not bound as names: they type the values
-(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack. The
-classes of the stub inherit the methods of ``object`` (unless the class declares the attribute,
-``__hash__: None``).
+(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack.
+Their names are types in the annotations (``def f() -> range``, ``g: generator[int]``,
+``d: dict[str, dict_keys[int]]``) even when the name is bound to something else (``range`` is the
+function of the stub). The classes of the stub inherit the methods of ``object`` (unless the
+class declares the attribute, ``__hash__: None``).
+
+The classes sema does not model (``type``, ``super``, ``property``, ``staticmethod``,
+``classmethod``, ``bytearray``, ``memoryview``, ``slice``) answer every attribute: their
+attributes are of unknown type, not an ``AttributeError``.
 
 Soundness
 ---------
@@ -145,3 +172,49 @@ error and a listed program sema accepts fails its test (remove it from the list)
 the list is the metric of the progress of sema. It only lists the programs that raise the
 errors on purpose (they catch them) and those that violate their annotations; every other program
 runs under ``--strict``.
+
+Diagnostics
+-----------
+
+The parser and sema emit the same record (``src/diagnostics.h``): a stable ``code``, a
+``severity`` (``error``, ``warning``, ``info``, ``hint``), the ``message``, the ``file``, the
+``range`` of the node it points at (python's four location attributes: ``lineno``,
+``col_offset``, ``end_lineno``, ``end_col_offset``, ``-1`` when the node has none) and the
+related locations that explain it.
+
+``SemanticAnalyser::diagnostics(lexer)`` and ``Parser::diagnostics()`` return the records of a
+module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
+through ``src/json`` for the language server, the MCP server and the wasm bundle
+(``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
+document of the module). ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
+``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /
+``has_blocking``): a warning is reported and does not stop the program (``lython lint --strict``
+fails on the warnings too, nothing emits one yet).
+
+The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
+ones of what it reports):
+
+=========================================== ===============================
+error                                       code
+=========================================== ===============================
+``NameError``                               ``E-name-undefined``
+``AttributeError``                          ``E-attr-undefined``
+``TypeError``                               ``E-type-incompatible``
+``TypeError`` (not callable)                ``E-type-not-callable``
+``TypeError`` (wrong number of arguments)   ``E-type-arity``
+``UnsupportedOperand``                      ``E-type-unsupported-operand``
+``ModuleNotFoundError``                     ``E-import-module-not-found``
+``ImportError``                             ``E-import-name-not-found``
+``ValueError``                              ``E-value-unpack``
+``IndexError``                              ``E-index-out-of-range``
+``SemaSyntaxError``                         ``E-syntax``
+``RecursionError``                          ``E-recursion``
+``RecursiveDefinition``                     ``E-definition-recursive``
+=========================================== ===============================
+
+The codes of the parser are the ones of its error kinds: ``E-syntax`` (``SyntaxError``),
+``E-indentation`` (``IndentationError``), ``E-tab`` (``TabError``), ``E-recursion``.
+
+The codes are stable: a consumer (an LSP quickfix, an MCP tool, TIDE) keys its behaviour on them,
+never on the message. One code per message is left to do (``TODO``): the ~40 messages of
+``SemaSyntaxError`` share ``E-syntax``.

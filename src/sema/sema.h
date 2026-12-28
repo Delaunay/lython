@@ -180,7 +180,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         return r;
     }
 
-    void show_diagnostic(std::ostream& out, class AbstractLexer* lexer = nullptr);
+    // the diagnostics of the errors of the module (in source order, as the analyser sorted them)
+    Array<Diagnostic> diagnostics(AbstractLexer* lexer = nullptr);
+
+    void show_diagnostic(std::ostream& out, AbstractLexer* lexer = nullptr);
 
     // is this expression a type? A value (`x: 1`, `x: f()`) is not one; an annotation that is
     // not a type is an unknown type, not an error (python accepts any expression), so `report`
@@ -293,6 +296,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         Node*  node = nullptr;
         String message;
         bool   arity = false;  // the number or names of the arguments
+        // the stable code of the diagnostic of the message ("E-type-arity")
+        String code = "E-type-incompatible";
     };
     bool match_signature(Signature const&     sig,
                          CallArgs const&      args,
@@ -508,6 +513,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
     void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
+    // the body calls a function that never returns (`exit(1)`, `quit()`): the code after the
+    // call is not reached, the end of the body is not reachable
+    bool calls_no_return(Array<StmtNode*> const& body) const;
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);

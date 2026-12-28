@@ -57,7 +57,10 @@
 //
 // The host also does the waits of time.sleep, and is given a chance to run (yield) by the loops
 // that do not wait (a busy asyncio loop) and by print, at most every LoopHost::slice seconds:
-// the page stays responsive and the output is shown while the program runs
+// the page stays responsive and the output is shown while the program runs.
+//
+// The input of the process is given the same way (VM::input_host, VMInput in rvm/vm.h): a host
+// that suspends the VM while it waits for the line of the program (input(), sys.stdin)
 
 #include <condition_variable>
 #include <cstdint>

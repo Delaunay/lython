@@ -7,7 +7,14 @@ Core (``src/rvm``, always in the binary)
    the builtins, ``sys``, ``builtins``, and the native modules: ``math``, ``types``,
    ``errno``, ``gc``, ``atexit``, ``_weakref``, ``importlib``, ``threads``, and the native
    halves of library modules (``_loop``, ``_os``, ``_json``, ``_regex``, ``_random``,
-   ``_time``, ``_typing``). A program that imports nothing else runs without the library.
+   ``_time``, ``_typing``), plus ``comptime`` (a lython only module, docs/comptime.rst).
+   A program that imports nothing else runs without the library.
+
+   ``rvm/library.cpp`` is the single list of their names (``is_native_module``,
+   ``native_module_names``); the VM registers each one as ``__native_module_<name>``
+   (``builtins.cpp``, ``weakref.cpp``; the ``comptime`` factory is defined in
+   ``comptime/builders.cpp``). ``rvm_library_test`` checks the two against each other and imports
+   every name of the list without the library.
 
 Library (``lib/``, python files)
    CPython stdlib ports written in python: ``abc``, ``asyncio``, ``typing``, ``io``, ``os``,
@@ -56,6 +63,27 @@ with a ``ModuleNotFoundError`` naming the feature (``VM::import_library``):
 
 The warnings of the VM (``VM::warn``) go through ``warnings.warn``; without the library they
 are printed on ``sys.stderr`` as ``file:line: Category: message`` (CPython's fallback).
+
+The standard input of the host
+------------------------------
+
+``input()`` and ``sys.stdin`` read the standard input of the process, which needs the ``Input``
+capability (``src/rvm/capabilities.h``): without it they raise a ``PermissionError``. A host
+gives its own input two ways:
+
+* ``VM::in`` (a ``std::istream``, ``std::cin`` by default with the capability): the stream a
+  program reads character by character, as CPython does
+* ``VM::input_host`` (a ``VMInput``, ``src/rvm/vm.h``): the host gives **one line of text at a
+  time**, and may suspend the VM while it waits for it. It wins over ``VM::in``. ``sys.stdin``
+  is then line based: every line comes back with its newline (``readline``, ``read``,
+  ``readlines``, iterating over the stream), ``input()`` gets the line as it is; ``isatty()`` is
+  false. ``false`` from the host is the end of the input (``EOFError`` for ``input()``)
+
+The WebAssembly JS API uses the second one: ``session.setInput(fn)`` (JSPI bundle only,
+``src/wasm/api.cpp``) asks the page for a line while the run is suspended; without JSPI the
+handler is never called. In both bundles ``input()`` raises a ``PermissionError`` without the
+``Input`` capability. With the capability but no handler the input is empty (``EOFError``): the
+page never reads the process' stdin.
 
 Tests
 -----

@@ -275,6 +275,22 @@ struct Builtins {
 #undef X
 };
 
+// The input of the process the host gives a VM (VM::input_host), the same way its output is
+// given by VM::out / VM::err: the embedder replaces it. Unlike a stream, a host can suspend the
+// VM while it waits for the host's input (WebAssembly / JSPI: the JS event loop runs meanwhile,
+// src/wasm/api.cpp asks the page for a line).
+//
+// The input of a host is line based: one line of text at a time, without its newline. A program
+// that reads sys.stdin with a host sees every line ending with '\n' (readline, read, readlines,
+// iterating over sys.stdin); input() gets the line as it is.
+struct VMInput {
+    virtual ~VMInput() = default;
+
+    // reads one line of text (without its newline) into `line`; false at the end of the input
+    // (input(): an EOFError, sys.stdin: the end). May suspend the VM (JSPI) and raise
+    virtual bool line(VM& vm, std::string& line) = 0;
+};
+
 struct VM {
     // `caps`: what the VM may do besides computing (capabilities.h), everything by default
     explicit VM(Capabilities caps = Capabilities::all());
@@ -320,8 +336,15 @@ struct VM {
     std::ostream*            out = nullptr;
     std::ostream*            err = nullptr;  // sys.stderr: std::cerr or a buffer
     // input(): std::cin with the Input capability, else null (a PermissionError) unless the
-    // host sets it
-    std::istream*            in  = nullptr;
+    // host sets it; VM::input_host below when the embedder gives one (it wins over `in`)
+    std::istream*            in = nullptr;
+    // the input of the process the host gives this VM (VMInput, set by the embedder before the
+    // VM runs): input() and sys.stdin read through it instead of `in`. Null by default, the VM
+    // then reads `in` (std::cin with the Input capability)
+    std::unique_ptr<VMInput> input_host;
+    // one line of the input (VM::input_host when there is one, else VM::in): false at the end
+    // of the input. The errors of the missing capability are raised here
+    bool read_input_line(std::string& line);
     // what was written to the buffers of a VM without the Output capability
     std::string captured_stdout() const;
     std::string captured_stderr() const;

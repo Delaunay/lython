@@ -242,6 +242,11 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
     }
 
     if (Name* name = cast<Name>(annotation)) {
+        // range, generator[T], dict_keys[T], ...: the object types of builtins.pyi are types
+        // even though their name is not bound (range is the function of the same name)
+        if (!protocol_name(annotation).empty()) {
+            return annotation;
+        }
         // float is f64: the type is named after the native type
         if (BindingEntry* entry = bindings.find(name->id)) {
             // the generics are erased: a type parameter is any type
@@ -280,12 +285,24 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
                 return result;
             }
         }
-        // tuple[T, ...]: a tuple of any length (not modeled)
+        // tuple[T, ...]: a tuple of any length, its elements are all T
         if (TupleExpr* params = cast<TupleExpr>(sub->slice)) {
             if (generic_kind(bindings, sub->value) == GenericKind::Tuple && params->elts.size() == 2) {
                 Constant* cst = cast<Constant>(params->elts[1]);
                 if (cst != nullptr && cst->value.is_type<_Ellipsis>()) {
-                    return nullptr;
+                    // the element type is not evaluated at the annotation (a name unknown there
+                    // is not an error: python does not evaluate the annotation)
+                    bool old_unevaluated   = unevaluated_annotation;
+                    unevaluated_annotation = true;
+                    TypeExpr* elt          = resolve_type(params->elts[0], depth + 1);
+                    unevaluated_annotation = old_unevaluated;
+                    if (!is_type(elt, depth + 1, LOC)) {
+                        return nullptr;
+                    }
+                    TupleType* type = annotation->new_object<TupleType>();
+                    type->types.push_back(elt);
+                    type->variadic = true;
+                    return type;
                 }
             }
         }
@@ -315,8 +332,8 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return annotation;
     }
 
-    // tuple[*Ts], tuple[int, *tuple[str, ...]], Callable[[*Ts], R]: any number of elements,
-    // not modeled
+    // tuple[*Ts], tuple[int, *tuple[str, ...]]: any number of elements, not modeled
+    // (Callable[[*Ts], R] is: its arguments are unknown, see below)
     auto unpacks = [](Array<ExprNode*> const& elts) {
         for (ExprNode* elt: elts) {
             if (elt != nullptr && elt->kind == NodeKind::Starred) {
@@ -325,7 +342,7 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         }
         return false;
     };
-    if (unpacks(params)) {
+    if (kind != GenericKind::Callable && unpacks(params)) {
         return nullptr;
     }
 
@@ -366,10 +383,22 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return type;
     }
     case GenericKind::Callable: {
-        // Callable[[A, B], R]; Callable[..., R] has unknown arguments, it is not checked
+        // Callable[[A, B], R]; Callable[..., R] takes any arguments (they are not checked)
         ListExpr* args = params.size() == 2 ? cast<ListExpr>(params[0]) : nullptr;
-        if (args == nullptr || unpacks(args->elts)) {
+        if (args == nullptr) {
             return nullptr;
+        }
+        // Callable[..., R]: the arguments are not known (the `...` of the declaration)
+        if (args->elts.size() == 1 && cast<Constant>(args->elts[0]) != nullptr) {
+            Arrow* type = annotation->new_object<Arrow>();
+            type->names.push_back(StringRef("..."));
+            type->returns = param(1);
+            return type;
+        }
+        if (unpacks(args->elts)) {
+            Arrow* type = annotation->new_object<Arrow>();
+            type->returns = param(1);
+            return type;
         }
         Arrow* type = annotation->new_object<Arrow>();
         for (ExprNode* arg: args->elts) {
@@ -397,6 +426,9 @@ TypeExpr* SemanticAnalyser::element_type(TypeExpr* container) {
     case NodeKind::TupleType: {
         // only homogeneous tuples have a known element type
         TupleType* tuple = cast<TupleType>(container);
+        if (tuple->variadic) {
+            return tuple->types.empty() ? nullptr : tuple->types[0];
+        }
         TypeExpr*  type  = nullptr;
         for (int i = 0; i < tuple->types.size(); i++) {
             if (i == 0) {
@@ -484,7 +516,8 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         }
 
         // Check the number of values to unpack when it is known
-        if (tuple != nullptr) {
+        // (a tuple of any length, tuple[T, ...], has no known number of elements)
+        if (tuple != nullptr && !tuple->variadic) {
             int value_count = int(tuple->types.size());
 
             if (starred == -1 && value_count != elt_count) {
@@ -516,15 +549,18 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
                 if (i == starred) {
                     // a, *b = 1, 2, 3 => b: Array[i32]
                     // the element type is known if the captured values are homogeneous
-                    int        rest_count = int(tuple->types.size()) - (elt_count - 1);
-                    TupleType  captured;
-                    for (int k = 0; k < rest_count; k++) {
-                        captured.types.push_back(tuple->types[starred + k]);
-                    }
-
                     ArrayType* rest = elt->new_object<ArrayType>();
-                    rest->value     = element_type(&captured);
-                    elt_t           = rest;
+                    if (tuple->variadic) {
+                        rest->value = element_type(tuple);
+                    } else {
+                        int       rest_count = int(tuple->types.size()) - (elt_count - 1);
+                        TupleType captured;
+                        for (int k = 0; k < rest_count; k++) {
+                            captured.types.push_back(tuple->types[starred + k]);
+                        }
+                        rest->value = element_type(&captured);
+                    }
+                    elt_t = rest;
                 } else if (idx >= 0 && idx < tuple->types.size()) {
                     elt_t = tuple->types[idx];
                 }
@@ -1603,6 +1639,14 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         case NodeKind::TupleType: {
             TupleType* e = cast<TupleType>(expected);
             TupleType* a = cast<TupleType>(actual);
+            // tuple[T, ...]: a tuple of any length whose elements are all T
+            if (e->variadic && !e->types.empty()) {
+                return elements(e->types[0], a->variadic && !a->types.empty() ? element_type(a) : nullptr);
+            }
+            if (a->variadic && !a->types.empty()) {
+                // a tuple of any length: every element is a T
+                return elements(nullptr, a->types[0]);
+            }
             if (e->types.size() != a->types.size()) {
                 return false;
             }
@@ -1931,15 +1975,12 @@ bool SemanticAnalyser::reorder_arguments(Call* call, FunctionDef* def) {
     for(Keyword kw: args) {
         if (kw.value == nullptr) {
             is_ok = false;
-            SEMA_ERROR(
-                call,
-                TypeError, 
-                fmt::format(
-                    "TypeError: {} missing 1 required positional argument: '{}'",
-                    str(call),
-                    str(kw.arg)
-                )
-            );
+            SEMA_ERROR(call,
+                       TypeError,
+                       fmt::format("TypeError: {} missing 1 required positional argument: '{}'",
+                                   str(call),
+                                   str(kw.arg)),
+                       "E-type-arity");
         }
         final_args.push_back(kw.value);
     }
@@ -2573,6 +2614,11 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         if (stub_cls->name == "super") {
             return nullptr;
         }
+        // the classes sema does not model (type, property, staticmethod, classmethod,
+        // bytearray, memoryview, slice): every attribute is of unknown type
+        if (is_open_class(stub_cls->name)) {
+            return nullptr;
+        }
     }
 
     if (class_t->type_id > -1) {
@@ -3134,8 +3180,11 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
 
     if (unknown_name_is_error(n)) {
         // a module name used before its definition (a forward reference at module level):
-        // python reports a NameError
-        SEMA_ERROR(n, NameError, n, n->id);
+        // python reports a NameError. The object types of builtins.pyi (range, generator[T],
+        // dict_keys[T], ...) are not bound: their name is a type in an annotation, not a value
+        if (protocol_name(n).empty()) {
+            SEMA_ERROR(n, NameError, n, n->id);
+        }
     }
     return nullptr;
 
@@ -3589,6 +3638,107 @@ static bool always_terminates(Array<StmtNode*> const& body) {
     return false;
 }
 
+static ExprNode* optional_value(Optional<ExprNode*> const& opt) {
+    return opt.has_value() ? opt.value() : nullptr;
+}
+
+// The functions that never return (python's `exit()` / `quit()`, `sys.exit()`): the code after
+// the call is not reached. The modules of the register VM are bound with an unknown content, so
+// `sys.exit` cannot be typed NoReturn: the names the termination analysis knows are the builtins
+// (builtins.pyi declares `exit` / `quit`), and a name the module binds itself is not one of them
+static bool no_return_call(ExprNode* expr) {
+    Call* call = cast<Call>(expr);
+    if (call == nullptr) {
+        return false;
+    }
+    StringRef name;
+    if (Name* fun = cast<Name>(call->func)) {
+        name = fun->id;
+    } else if (Attribute* attr = cast<Attribute>(call->func)) {
+        name = attr->attr;
+    }
+    return name == StringRef("exit") || name == StringRef("quit");
+}
+
+// a call of a function that never returns written in the body (the calls inside an expression are
+// not looked at: `return exit(1)` is a return, the end of the body is not reachable anyway)
+bool SemanticAnalyser::calls_no_return(Array<StmtNode*> const& body) const {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::Expr:
+            if (no_return_call(cast<Expr>(stmt)->value)) {
+                return true;
+            }
+            break;
+        case NodeKind::Assign:
+            if (no_return_call(cast<Assign>(stmt)->value)) {
+                return true;
+            }
+            break;
+        case NodeKind::AnnAssign:
+            if (no_return_call(optional_value(cast<AnnAssign>(stmt)->value))) {
+                return true;
+            }
+            break;
+        case NodeKind::If: {
+            If* n = cast<If>(stmt);
+            if (no_return_call(n->test) || calls_no_return(n->body) || calls_no_return(n->orelse)) {
+                return true;
+            }
+            for (Array<StmtNode*> const& branch: n->bodies) {
+                if (calls_no_return(branch)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        case NodeKind::While: {
+            While* n = cast<While>(stmt);
+            if (no_return_call(n->test) || calls_no_return(n->body) || calls_no_return(n->orelse)) {
+                return true;
+            }
+            break;
+        }
+        case NodeKind::Inline:
+            if (calls_no_return(cast<Inline>(stmt)->body)) {
+                return true;
+            }
+            break;
+        case NodeKind::With:
+            if (calls_no_return(cast<With>(stmt)->body)) {
+                return true;
+            }
+            break;
+        case NodeKind::Try: {
+            Try* n = cast<Try>(stmt);
+            if (calls_no_return(n->body) || calls_no_return(n->orelse) ||
+                calls_no_return(n->finalbody)) {
+                return true;
+            }
+            for (ExceptHandler const& handler: n->handlers) {
+                if (calls_no_return(handler.body)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        case NodeKind::Match: {
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                if (no_return_call(optional_value(branch.guard)) || calls_no_return(branch.body)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    return false;
+}
+
 // `pass`, `...` or a docstring: a stub, the missing return is not reported
 static bool trivial_body(Array<StmtNode*> const& body) {
     for (StmtNode* stmt: body) {
@@ -3627,8 +3777,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     }
 
     // The end of the body is reachable: the function can return None
-    bool falls_through = !get_context().yield && n->native == nullptr &&
-                         !always_terminates(n->body);
+    // (every path returns, raises, loops forever, or calls a function that never returns)
+    bool terminates = always_terminates(n->body) ||
+                      (!get_context().yield && n->native == nullptr && calls_no_return(n->body));
+    bool falls_through = !get_context().yield && n->native == nullptr && !terminates;
 
     // The return statements are checked against the annotation as they are found
     if (return_t != nullptr) {
@@ -3643,9 +3795,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
         }
     }
 
-    // without annotation: the type the returns agree on (a base class of them). When they do
-    // not agree the type is unknown rather than a union: sema does not narrow (`if x is not
-    // None`), the members of an inferred `int | None` would be reported at every use
+    // without annotation: the type the returns agree on (a base class of them). When they do not
+    // agree the type is unknown rather than a union: sema does not narrow (`if x is not None`),
+    // the members of an inferred `int | None` would be reported at every use. `None` on its own
+    // is the type None (`return None`); with another type the returns disagree
     if (return_t == nullptr) {
         Array<TypeExpr*> returned = return_types[return_types.size() - 1];
         if (falls_through && returned.size() > 0) {
@@ -3653,17 +3806,35 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
         }
 
         TypeExpr* unified = nullptr;
+        bool      saw_none = false;
+        bool      agrees   = true;
         for (TypeExpr* type: returned) {
             if (type == nullptr) {
                 continue;
             }
-            if (unified == nullptr || compatible(type, unified)) {
+            if (equal(type, None_t())) {
+                saw_none = true;
+                continue;
+            }
+            if (unified == nullptr) {
                 // the first type, or a base class of the types so far
                 unified = type;
-            } else if (!compatible(unified, type)) {
+                continue;
+            }
+            if (!compatible(type, unified) && !compatible(unified, type)) {
                 unified = nullptr;
+                agrees = false;
                 break;
             }
+        }
+        // None and another type: the returns do not agree
+        if (saw_none && unified != nullptr) {
+            agrees = false;
+        }
+        if (!agrees) {
+            unified = nullptr;
+        } else if (saw_none && unified == nullptr) {
+            unified = None_t();
         }
 
         if (returned.size() > 0) {
@@ -3913,7 +4084,8 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
                        TypeError,
                        fmt::format("TypeError: {}() takes {} positional arguments but 1 was given",
                                    str(expr),
-                                   deco_t->arg_count()));
+                                   deco_t->arg_count()),
+                       "E-type-arity");
         } else if (value_t != nullptr && deco_t->args[0] != nullptr &&
                    !compatible(deco_t->args[0], value_t)) {
             SEMA_ERROR(expr,
@@ -5677,12 +5849,22 @@ TypeExpr* SemanticAnalyser::functiontype(FunctionType* n, int depth) { return Ty
 TypeExpr* SemanticAnalyser::expression(Expression* n, int depth) { return exec(n->body, depth); }
 
 bool SemanticAnalyser::has_errors() const { return !errors.empty(); }
-void SemanticAnalyser::show_diagnostic(std::ostream& out, class AbstractLexer* lexer) {
+
+Array<Diagnostic> SemanticAnalyser::diagnostics(AbstractLexer* lexer) {
+    Array<Diagnostic> diagnostics;
+    diagnostics.reserve(errors.size());
+    for (auto const& error: errors) {
+        diagnostics.push_back(error.get()->diagnostic(SemaErrorPrinter::filename(lexer)));
+    }
+    return diagnostics;
+}
+
+void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) {
     SemaErrorPrinter printer(out, lexer);
 
-    for (auto& diag: errors) {
+    for (Diagnostic const& diag: diagnostics(lexer)) {
         out << "  ";
-        printer.print(*diag.get());
+        printer.print(diag);
         out << "\n";
     }
 }

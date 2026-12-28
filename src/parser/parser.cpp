@@ -222,6 +222,19 @@ void Parser::ensure_valid() {
     }
 }
 
+Array<Diagnostic> Parser::diagnostics() {
+    Array<Diagnostic> diagnostics;
+    diagnostics.reserve(errors.size());
+    for (ParsingError const& error: errors) {
+        diagnostics.push_back(diagnostic(error));
+    }
+    return diagnostics;
+}
+
+Diagnostic Parser::diagnostic(ParsingError const& error) {
+    return ParsingErrorPrinter::diagnostic_of(error, _lex.file_name());
+}
+
 void Parser::show_diagnostics(std::ostream& out) {
     //
     if (has_errors()) {

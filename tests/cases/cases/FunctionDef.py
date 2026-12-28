@@ -182,6 +182,28 @@ z = twice(name, 1)
 # >> error:: TypeError: expression `twice(name, 1)` of type `((str) -> str, i32) -> i32` is not compatible with expression `twice` of type `((i32) -> i32, i32) -> i32`
 
 
+# > sema: Callable[..., R]: the arguments are not known (the call is not checked), the return type is
+# >> code
+def run(f: Callable[..., i32]) -> i32:
+    return f(1, 2, 3)
+
+def any_call(f: Callable[..., i32]) -> i32:
+    return f("a", 1.0)
+
+run(lambda a, b: a + b)
+run(lambda: 1)
+any_call(lambda: 1)
+any_call(lambda a, b: a)
+# <<
+
+
+# > sema: the classes sema does not model (type, super, property, ...) answer every attribute
+# >> code
+def fun(t: type, s: super, p: property, m: memoryview, sl: slice) -> i32:
+    return len(t.__name__) + len(s.__class__.__doc__) + len(p.fget) + len(m) + len(sl.start)
+# <<
+
+
 # > sema: the type parameters are names of the function
 # >> code
 def first[T](xs: list[T]) -> T:
