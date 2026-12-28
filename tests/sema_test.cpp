@@ -948,7 +948,10 @@ TEST_CASE("SEMA_Import_Shared") {
     std::vector<std::string> before = stub_snapshot();
     REQUIRE(before.size() > 1000);
 
+    // the parse errors are collected per thread and checked on the main thread: the assertions
+    // of Catch2 are not thread safe
     std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<std::string>> parse_errors(nthreads);
     std::vector<std::vector<Module*>>     modules(nthreads);
     std::vector<std::thread>              threads;
     std::atomic<int>                      ready{0};
@@ -966,7 +969,10 @@ TEST_CASE("SEMA_Import_Shared") {
                 Lexer        lex(reader);
                 Parser       parser(lex);
                 Module*      mod = parser.parse_module();
-                REQUIRE(!parser.has_errors());
+                for (auto const& err: parser.get_errors()) {
+                    parse_errors[t].push_back(std::string(err.error_kind.c_str()) + ": " +
+                                              std::string(err.message.c_str()));
+                }
 
                 SemanticAnalyser sema;
                 sema.exec(mod, 0);
@@ -987,6 +993,8 @@ TEST_CASE("SEMA_Import_Shared") {
     for (std::size_t t = 0; t < nthreads; t++) {
         INFO("thread " << t << ": " << modules[t].size() << " analyses, " << errors[t].size()
                        << " diagnostics");
+        INFO("thread " << t << ": " << parse_errors[t].size() << " parse errors");
+        CHECK(parse_errors[t].empty());
         REQUIRE(modules[t].size() == rounds);
         CHECK(errors[t].empty());
         for (Module* mod: modules[t]) {
@@ -1052,7 +1060,10 @@ TEST_CASE("SEMA_Import_Race") {
     std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
     lib.add_to_path(String(folder.string().c_str()));
 
+    // the parse errors are collected per thread and checked on the main thread: the assertions
+    // of Catch2 are not thread safe
     std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<std::string>> parse_errors(nthreads);
     std::vector<std::vector<Module*>>     modules(nthreads);
     std::vector<std::thread>              threads;
     std::atomic<int>                      ready{0};
@@ -1069,7 +1080,10 @@ TEST_CASE("SEMA_Import_Race") {
                 Lexer        lex(reader);
                 Parser       parser(lex);
                 Module*      mod = parser.parse_module();
-                REQUIRE(!parser.has_errors());
+                for (auto const& err: parser.get_errors()) {
+                    parse_errors[t].push_back(std::string(err.error_kind.c_str()) + ": " +
+                                              std::string(err.message.c_str()));
+                }
 
                 SemanticAnalyser sema(&lib);
                 sema.exec(mod, 0);
@@ -1085,6 +1099,8 @@ TEST_CASE("SEMA_Import_Race") {
     }
 
     for (std::size_t t = 0; t < nthreads; t++) {
+        INFO("thread " << t << ": " << parse_errors[t].size() << " parse errors");
+        CHECK(parse_errors[t].empty());
         INFO("thread " << t << ": " << errors[t].size() << " diagnostics");
         CHECK(errors[t].empty());
         for (Module* mod: modules[t]) {
