@@ -632,7 +632,7 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             return;
         }
         // an argument whose name sema could not resolve: its NameError is the only error
-        if (is_unresolved_type(arg.type, depth)) {
+        if (is_unresolved_type(arg.type)) {
             return;
         }
         unify(param.type, arg.type, subst);
@@ -807,7 +807,7 @@ TypeExpr* SemanticAnalyser::call_overloads(Call*             n,
     Array<MatchProblem> checked;
     if (report != nullptr) {
         for (MatchProblem const& problem: *report) {
-            if (!problem.arity && is_unresolved_type(argument_type(problem.node), depth)) {
+            if (!problem.arity && is_unresolved_type(argument_type(problem.node))) {
                 continue;
             }
             checked.push_back(problem);
@@ -853,7 +853,7 @@ TypeExpr* SemanticAnalyser::call_overloads(Call*             n,
         report = &all_problems[0];
     }
     for (MatchProblem const& problem: *report) {
-        if (!problem.arity && is_unresolved_type(argument_type(problem.node), depth)) {
+        if (!problem.arity && is_unresolved_type(argument_type(problem.node))) {
             continue;
         }
         sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
@@ -1090,7 +1090,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             }
             return make_ref(n, str(builtin->name), Type_t());
         }
-    } else if (name != nullptr && type != nullptr && !is_unresolved_type(type, depth)) {
+    } else if (name != nullptr && type != nullptr && !is_unresolved_type(type)) {
         // list(xs), dict(a=1), set(), tuple(xs), frozenset(xs): the generic aliases
         String           id  = str(name->id);
         StubClass const* cls = stub.find_class(id);
@@ -1190,10 +1190,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                 // the only error of the call (the errors do not cascade)
                 bool unresolved_arg = false;
                 for (CallArg const& arg: args.positional) {
-                    unresolved_arg = unresolved_arg || is_unresolved_type(arg.type, depth);
+                    unresolved_arg = unresolved_arg || is_unresolved_type(arg.type);
                 }
                 for (CallArg const& kw: args.keywords) {
-                    unresolved_arg = unresolved_arg || is_unresolved_type(kw.type, depth);
+                    unresolved_arg = unresolved_arg || is_unresolved_type(kw.type);
                 }
                 if (!unresolved_arg) {
                     Arrow* got   = n->new_object<Arrow>();
@@ -1242,7 +1242,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     }
 
     // an object with __call__
-    bool known = type != nullptr && !is_unresolved_type(type, depth);
+    bool known = type != nullptr && !is_unresolved_type(type);
     if (ClassDef* cls = known ? find_class(type) : nullptr) {
         int call_id = cls->get_attribute(StringRef("__call__"));
         if (call_id != -1) {

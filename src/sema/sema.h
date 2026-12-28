@@ -507,7 +507,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     void mark_unresolved(Name_t* n);
     // the type `type` (an annotation, the type of a value) comes from a name sema could not
     // resolve: the uses of the value are not checked again
-    bool is_unresolved_type(ExprNode* type, int depth = 0);
+    bool is_unresolved_type(ExprNode* type);
+    // the same, walking the members of a union and the parameters of a subscript (shallow)
+    bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;

@@ -49,7 +49,12 @@ void SemanticAnalyser::mark_unresolved(Name_t* n) {
 }
 
 // the type of a name sema could not resolve: the uses of the value are not reported again
-bool SemanticAnalyser::is_unresolved_type(ExprNode* type, int depth) {
+bool SemanticAnalyser::is_unresolved_type(ExprNode* type) {
+    return type != nullptr && !unresolved_names.empty() && unresolved_type(type, 0);
+}
+
+// the same, walking the members of a union and the parameters of a subscript (shallow)
+bool SemanticAnalyser::unresolved_type(ExprNode* type, int depth) {
     if (type == nullptr || unresolved_names.empty() || depth > 4) {
         return false;
     }
@@ -61,13 +66,13 @@ bool SemanticAnalyser::is_unresolved_type(ExprNode* type, int depth) {
     case NodeKind::Subscript: {
         // list[undefined_name]: the parameter is unknown too
         Subscript* sub = cast<Subscript>(type);
-        return sub != nullptr && is_unresolved_type(sub->value, depth + 1);
+        return sub != nullptr && unresolved_type(sub->value, depth + 1);
     }
     case NodeKind::BinOp: {
         // undefined_name | int: a union of an unknown type is unknown
         BinOp* op = cast<BinOp>(type);
         return op != nullptr && op->op == BinaryOperator::BitOr &&
-               (is_unresolved_type(op->left, depth + 1) || is_unresolved_type(op->right, depth + 1));
+               (unresolved_type(op->left, depth + 1) || unresolved_type(op->right, depth + 1));
     }
     default: return false;
     }
@@ -2577,7 +2582,7 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
 
     // a name sema could not resolve: the attribute is not reported again (the NameError is the
     // only error of the expression)
-    if (is_unresolved_type(type_t, depth)) {
+    if (is_unresolved_type(type_t)) {
         return nullptr;
     }
 
@@ -2748,7 +2753,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     }
 
     // a name sema could not resolve: the subscript is not reported again
-    if (is_unresolved_type(value_t, depth)) {
+    if (is_unresolved_type(value_t)) {
         return nullptr;
     }
 
