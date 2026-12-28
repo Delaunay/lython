@@ -100,12 +100,12 @@ Sema never reports an error on code python runs: when it cannot know, the type i
 * an unknown operand gives an unknown result; a variable assigned values of different types
   without annotation is unknown afterwards
 
-An annotation is checked against the value written with it (``x: f32 = 2.0`` is an error) and so is
-a function return type, as a type checker would (python ignores them). It does not restrict what
-comes later: an annotated variable that is assigned another value, or a ``+=`` whose result does not
-fit, is unknown afterwards (python ignores it too). The element type of an annotated container is
-still checked (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the
-parameter defaults and the return type of a function.
+An annotation is checked against the value written with it (``x: f32 = 2.0`` is an error), as a type
+checker would (python ignores them). It does not restrict what comes later: an annotated variable
+that is assigned another value, or a ``+=`` whose result does not fit, is unknown afterwards (python
+ignores it too). The element type of an annotated container is still checked
+(``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
+and the return type of a function.
 
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).
