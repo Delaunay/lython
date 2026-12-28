@@ -27,12 +27,18 @@
 //   ly.disassemble(code)  // {ok, output, error}  the bytecode of the register VM
 //   ly.capabilities()     // the names of the capabilities a Session can grant
 //
+//   session.setInput(() => ...);            // (JSPI) the line input() / sys.stdin reads: a string
+//                                            // or a Promise of it, false at the end (EOFError)
+//
 // Every run makes a new VM: no state is kept between runs, except the files of the session.
 // The VM gets the capabilities of the session (Session.setCapabilities(["clock", ...])); by
 // default everything but the disk (FileRead, FileWrite), the process' stdin / stdout / stderr
 // (Input, Output: print() is captured), sys.argv and os.environ (Environment), threads and the
-// network (no sockets: the portable loop has no I/O). The modules are found in the frozen stdlib
-// and in the files of the session (a MemoryFileSystem, "/" is sys.path).
+// network (no sockets: the portable loop has no I/O). With the Input capability and a handler
+// (Session.setInput, JSPI only) input() and sys.stdin read what the page gives: the VM is
+// suspended while it waits for the line, the prompt goes to the output handler. The modules are
+// found in the frozen stdlib and in the files of the session (a MemoryFileSystem, "/" is
+// sys.path).
 //
 // JSPI (the browsers that have WebAssembly.Suspending: Chrome / Edge 137+, node with
 // --experimental-wasm-jspi): the VM runs the "host" event loop backend (rvm/loop.h): while the
@@ -206,6 +212,51 @@ EM_JS(double, ly_take_ready, (), {
 
 EM_JS(int, ly_js_pending, (), { return Module.lyPending ?? 0; });
 
+// the standard input of the page: the handler of the session (Session.setInput, Module.lyInput)
+// gives the line the program reads (a string, or a Promise of it), false / null / undefined at
+// the end of the input (an EOFError). The line is copied to the wasm heap (Module.lyInputLine:
+// its address, 0 at the end of the input), ly_input_take reads it back and frees it. The VM is
+// suspended while the promise is pending (JSPI): the JS event loop runs meanwhile
+EM_ASYNC_JS(void, ly_input_line, (), {
+    Module.lyInputLine = 0;
+    let answer = null;
+    try {
+        answer = await Module.lyInput();
+    } catch (e) {
+        answer = false;
+    }
+    if (answer === false || answer === null || answer === undefined) {
+        return;
+    }
+    const bytes = new TextEncoder().encode(String(answer));
+    const ptr   = Module._malloc(bytes.length + 1);
+    Module.HEAPU8.set(bytes, ptr);
+    Module.HEAPU8[bytes.length] = 0;
+    Module.lyInputLine          = ptr;
+});
+
+// copies the line the page gave to `out` (a buffer of `max` bytes, the last one for the NUL) and
+// frees it; false at the end of the input (no line was given)
+EM_JS(bool, ly_input_take, (const char* out, int max), {
+    const ptr = Module.lyInputLine;
+    Module.lyInputLine = 0;
+    if (!ptr) {
+        return false;
+    }
+    const src = Module.HEAPU8;
+    let n     = 0;
+    for (; n < max - 1; n++) {
+        const c = src[ptr + n];
+        if (c === 0) {
+            break;
+        }
+        Module.HEAPU8[out + n] = c;
+    }
+    Module.HEAPU8[out + n] = 0;
+    Module._free(ptr);
+    return true;
+});
+
 // the python side of the module js (the JSPI bundle only)
 // src/wasm/js.py, embedded at build time (scripts/embed_python.py)
 extern char const js_module_source[];
@@ -244,7 +295,6 @@ rvm::TValue module_js_native(rvm::VM& vm, rvm::TValue, rvm::CallArgs const&) {
     vm.def(mod->globals, "fetch_result", js_fetch_result);
     return rvm::TValue::object(mod);
 }
-#endif
 
 class Session;
 
@@ -304,6 +354,19 @@ class Session {
     // fn(stream, text), stream: "stdout" / "stderr", called with the new output before the VM is
     // suspended (JSPI only: the other bundle never calls it); null removes it
     void set_output(val fn) { output = fn; }
+
+    // fn(): the line the program's input() / sys.stdin reads (a string, or a Promise of it),
+    // false / null / undefined at the end of the input (an EOFError). JSPI only (the other
+    // bundle never calls it: input() keeps its PermissionError there); the "input" capability is
+    // needed too. Null removes it. The handler is called while the run is suspended: it must not
+    // start another run (the session's) nor delete the session. It gets no prompt: the VM wrote
+    // it to its own output (shown by the output handler, if there is one)
+    void set_input(val fn) {
+        input = fn;
+#if LY_WASM_JSPI
+        val::module_property("lyInput").set<val>(fn);  // the JS side of the input of the run
+#endif
+    }
 
     // calls the output handler with what the VM printed since the last call: the streams of the
     // run are moved to `out_sent` / `err_sent` (no copy of the whole output at each call)
@@ -368,6 +431,12 @@ class Session {
             vm.out = &out_stream;
             vm.err = &err_stream;
         }
+        // the standard input of the page: the handler of the session (JSPI only, without it a run
+        // cannot be suspended while it waits for the host). The "input" capability is still the
+        // gate: input() and sys.stdin raise a PermissionError without it
+        if (!input.isNull() && !input.isUndefined()) {
+            vm.input_host = std::make_unique<JSInput>();
+        }
 
         std::string    file = absolute(filename.empty() ? "main.py" : filename);
         rvm::RunResult result;
@@ -408,6 +477,7 @@ class Session {
     std::shared_ptr<rvm::MemoryFileSystem> fs;
     rvm::Capabilities                      caps;
     val                                    output = val::null();
+    val                                    input  = val::null();
     std::stringstream                      out_stream;  // the output of the run, not sent yet
     std::stringstream                      err_stream;
     std::string                            out_sent;  // the output given to `output`
@@ -440,6 +510,32 @@ JSHost js_host;
 struct InstallHost {
     InstallHost() { page_host = &js_host; }
 } install_host;
+
+// the standard input of the page (see ly_input_line): what the program printed so far is sent to
+// the output handler first (the prompt of input() is part of it), then the VM is suspended until
+// the page answers (Module.lyInput, Session.setInput)
+class JSInput: public rvm::VMInput {
+    public:
+    JSInput() = default;
+
+    bool line(rvm::VM&, std::string& text) override {
+        if (running != nullptr) {
+            running->flush_output();
+        }
+        // a line of at most max_line - 1 bytes (the NUL is written by ly_input_take)
+        line_buf.assign(max_line, '\0');
+        ly_input_line();
+        if (!ly_input_take(line_buf.data(), max_line)) {
+            return false;
+        }
+        text.assign(line_buf.data());
+        return true;
+    }
+
+    private:
+    static const int max_line = 1 << 16;
+    std::string      line_buf;  // the line, NUL terminated (ly_input_take writes it)
+};
 #endif
 
 // the code printed back from its AST
@@ -580,6 +676,7 @@ EMSCRIPTEN_BINDINGS(lython) {
         .function("setCapabilities", &Session::set_capabilities)
         .function("capabilities", &Session::capabilities)
         .function("setOutput", &Session::set_output)
+        .function("setInput", &Session::set_input)
 #if LY_WASM_JSPI
         .function("run", &Session::run, emscripten::async());
 #else

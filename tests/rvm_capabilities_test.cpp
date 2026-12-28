@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <vector>
 
 using namespace lython;
 using rvm::Capabilities;
@@ -488,6 +489,46 @@ TEST_CASE("RVM_capabilities_io") {
         INFO(r.result.error);
         REQUIRE(r.result.ok);
         REQUIRE(r.out == "name? ['first line', 'second']\nEOFError EOF when reading a line\n");
+    }
+
+    // the input the host of the process gives the VM (VM::input_host): input() and sys.stdin
+    // read it, a line at a time (the JS API of wasm asks the page, src/wasm/api.cpp)
+    {
+        struct HostInput: rvm::VMInput {
+            std::vector<std::string> lines{"first line", "second", "third"};
+            std::size_t              asked = 0;
+            bool                     line(rvm::VM&, std::string& text) override {
+                asked += 1;
+                if (lines.empty()) {
+                    return false;
+                }
+                text = lines.front();
+                lines.erase(lines.begin());
+                return true;
+            }
+        };
+        std::unique_ptr<HostInput> host = std::make_unique<HostInput>();
+        HostInput*                 raw  = host.get();
+        rvm::VM                    vm(Capabilities::comptime().with(Capability::Input));
+        vm.input_host                  = std::move(host);
+        Run r = run(vm, "import sys\n"
+                        "a = input('name? ')\n"
+                        "print(a, repr(sys.stdin.readline()))\n"
+                        "print(repr(sys.stdin.read()))\n"
+                        "try:\n"
+                        "    input()\n"
+                        "except EOFError as e:\n"
+                        "    print('EOFError', e)\n"
+                        "print('readable', sys.stdin.readable(), sys.stdin.isatty())\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "name? first line 'second\\n'\n"
+                         "'third\\n'\n"
+                         "EOFError EOF when reading a line\n"
+                         "readable True False\n");
+        // the host is line based: sys.stdin gives every line back with its newline, even the
+        // last one (VM::input_host, src/rvm/vm.h); read() read the input to its end
+        REQUIRE(raw->asked == 5);
     }
 
     // the files a program does not close are closed with its VM

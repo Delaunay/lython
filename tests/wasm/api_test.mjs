@@ -231,5 +231,46 @@ if (ly.suspending) {
     server.close();
 }
 
+// the standard input of the host: Session.setInput (JSPI only, the "input" capability): the VM
+// is suspended while it waits for the line the page gives
+{
+    const input = new ly.Session();
+    input.setCapabilities([...input.capabilities(), "input"]);
+    if (ly.suspending) {
+        const answers = ["ada", "guido"];
+        input.setInput(() => (answers.length > 0 ? Promise.resolve(answers.shift()) : false));
+        let r = await input.run(
+            "name = input('name? ')\nprint('hi', name)\nprint(input())\n",
+            "main.py",
+        );
+        check("api_jspi_input", r.ok && r.stdout === "name? hi ada\nguido\n", JSON.stringify(r));
+        // the end of the input: an EOFError
+        r = await input.run("try:\n    input()\nexcept EOFError as e:\n    print('EOFError', e)\n", "main.py");
+        check("api_jspi_input_eof", r.ok && r.stdout === "EOFError EOF when reading a line\n", JSON.stringify(r));
+        // sys.stdin reads the same lines
+        answers.push("a\n", "b\n");
+        r = await input.run(
+            "import sys\nprint(repr(sys.stdin.readline()), repr(sys.stdin.read()))\n",
+            "main.py",
+        );
+        check("api_jspi_input_stdin", r.ok && r.stdout === "'a\\n' 'b\\n'\n", JSON.stringify(r));
+        // the capability is still the gate: without it input() raises a PermissionError
+        input.setCapabilities([...input.capabilities().filter((c) => c !== "input")]);
+        r = await input.run("input()\n", "main.py");
+        check("api_jspi_input_no_capability", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+        // no handler anymore: the VM has no input to read (the capability alone is not enough)
+        input.setCapabilities([...input.capabilities(), "input"]);
+        input.setInput(null);
+        r = await input.run("input()\n", "main.py");
+        check("api_jspi_input_no_handler", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+    } else {
+        // lython.js cannot suspend a run: the handler is never called, input() keeps its error
+        input.setInput(() => "ada");
+        const r = await input.run("input()\n", "main.py");
+        check("api_input_no_jspi", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+    }
+    input.delete();
+}
+
 console.log(`passed: ${passed}, failed: ${failed}`);
 process.exit(failed === 0 ? 0 : 1);

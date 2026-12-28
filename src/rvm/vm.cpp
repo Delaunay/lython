@@ -67,6 +67,20 @@ OpMode opcode_mode(OpCode op) {
 // Life cycle
 // =============================================================================
 
+// one line of the input: the host's when it gave one (VM::input_host), else the stream of the
+// process (VM::in, std::cin with the Input capability). False at the end of the input
+bool VM::read_input_line(std::string& line) {
+    if (input_host) {
+        return input_host->line(*this, line);
+    }
+    if (in == nullptr) {
+        require(Capability::Input, "input()");
+        raise(b.RuntimeError, "input(): lost sys.stdin");
+    }
+    line.clear();
+    return static_cast<bool>(std::getline(*in, line));
+}
+
 VM::VM(Capabilities caps): capabilities(caps) {
     ActiveVM active(this);
     if (allowed(Capability::Input)) {
