@@ -590,7 +590,8 @@ struct SoundnessCase {
 };
 
 static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_ok) {
-    // a module of this directory is read by ImportLib (it searches the source directory first)
+    // ImportLib reads the modules of this directory (it searches the source directory first):
+    // `from cascade_bad import f` of the cases below
     ImportLib::instance()->add_to_path(String(_SOURCE_DIRECTORY) + "/tests/sema/modules");
     StringBuffer reader{String(code)};
     Lexer        lex(reader);
