@@ -247,16 +247,23 @@ if (ly.suspending) {
         input.setCapabilities([...input.capabilities().filter((c) => c !== "input")]);
         r = await input.run("input()\n", "main.py");
         check("api_jspi_input_no_capability", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
-        // no handler anymore: the VM has no input to read (the capability alone is not enough)
+        // no handler anymore: the page never reads the process' stdin, so the input is empty
         input.setCapabilities([...input.capabilities(), "input"]);
         input.setInput(null);
         r = await input.run("input()\n", "main.py");
-        check("api_jspi_input_no_handler", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+        check("api_jspi_input_no_handler", !r.ok && r.error.includes("EOFError"), JSON.stringify(r));
     } else {
-        // lython.js cannot suspend a run: the handler is never called, input() keeps its error
-        input.setInput(() => "ada");
-        const r = await input.run("input()\n", "main.py");
-        check("api_input_no_jspi", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+        // lython.js cannot suspend a run: the handler is never called, the input is empty
+        let called = false;
+        input.setInput(() => {
+            called = true;
+            return "ada";
+        });
+        let r = await input.run("input()\n", "main.py");
+        check("api_input_no_jspi", !r.ok && r.error.includes("EOFError") && !called, JSON.stringify(r));
+        input.setCapabilities(input.capabilities().filter((c) => c !== "input"));
+        r = await input.run("input()\n", "main.py");
+        check("api_input_no_jspi_no_capability", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
     }
     input.delete();
 }

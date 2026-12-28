@@ -549,6 +549,16 @@ TEST_CASE("RVM_capabilities_io") {
                                         "print([l for l in sys.stdin])\n");
         REQUIRE(out == "['x\\n', 'y\\n', 'z\\n']\n[]\n");
         REQUIRE(asked == 5);
+        // the host is the input of the VM: it needs the Input capability like VM::in does
+        {
+            std::unique_ptr<HostInput> host = std::make_unique<HostInput>();
+            host->lines                     = {"ada"};
+            rvm::VM vm(Capabilities::comptime());
+            vm.input_host                   = std::move(host);
+            Run r = run(vm, "input()\n");
+            REQUIRE(!r.result.ok);
+            REQUIRE(r.result.error.find("PermissionError") != std::string::npos);
+        }
     }
 
     // the files a program does not close are closed with its VM

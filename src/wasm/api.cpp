@@ -37,9 +37,11 @@
 // (Input, Output: print() is captured), sys.argv and os.environ (Environment), threads and the
 // network (no sockets: the portable loop has no I/O). With the Input capability and a handler
 // (Session.setInput, JSPI only) input() and sys.stdin read what the page gives: the VM is
-// suspended while it waits for the line, the prompt goes to the output handler. The modules are
-// found in the frozen stdlib and in the files of the session (a MemoryFileSystem, "/" is
-// sys.path).
+// suspended while it waits for the line, the prompt goes to the output handler. Without the
+// capability they raise a PermissionError; with the capability but without a handler the input is
+// empty (EOFError): the page never reads the process' stdin (std::cin, window.prompt()).
+// The modules are found in the frozen stdlib and in the files of the session (a MemoryFileSystem,
+// "/" is sys.path).
 //
 // JSPI (the browsers that have WebAssembly.Suspending: Chrome / Edge 137+, node with
 // --experimental-wasm-jspi): the VM runs the "host" event loop backend (rvm/loop.h): while the
@@ -279,10 +281,6 @@ rvm::TValue module_js_native(rvm::VM& vm, rvm::TValue, rvm::CallArgs const&) {
     return rvm::TValue::object(mod);
 }
 
-// the standard input of a run: what the page gives (JSInput below, defined after Session: it
-// flushes the output of the run that is suspended before it asks)
-std::unique_ptr<rvm::VMInput> make_page_input();
-
 // removes one trailing newline of the answer of the page (a page may give lines with it): the
 // lines of sys.stdin get their newline back (host_read_line), input() gets the line as it is
 std::string strip_newline(std::string text) {
@@ -364,12 +362,13 @@ class Session {
 
     // fn(): the line the program's input() / sys.stdin reads (a string, or a Promise of it),
     // false / null / undefined at the end of the input (an EOFError). JSPI only (the other
-    // bundle never calls it: input() keeps its PermissionError there); the "input" capability is
-    // needed too. Null removes it. The handler is called while the run is suspended: it must not
-    // start another run (the session's) nor delete the session. It gets no prompt: the VM wrote
-    // it to its own output (shown by the output handler, if there is one). The handler of a run
-    // is the one of the session that started it (run() puts it where the JS side reads it): two
-    // sessions cannot overwrite each other
+    // bundle never calls it). The "input" capability is needed too: without it input() raises a
+    // PermissionError, with it but without a handler the input is empty (EOFError): the page
+    // never reads the process' stdin. Null removes the handler. The handler is called while the
+    // run is suspended: it must not start another run (the session's) nor delete the session. It
+    // gets no prompt: the VM wrote it to its own output (shown by the output handler, if there is
+    // one). The handler of a run is the one of the session that started it (run() puts it where
+    // the JS side reads it): two sessions cannot overwrite each other
     void set_input(val fn) { input = fn; }
 
     // calls the output handler with what the VM printed since the last call: the streams of the
@@ -435,18 +434,24 @@ class Session {
             vm.out = &out_stream;
             vm.err = &err_stream;
         }
+        // the page has no process stdin: with the "input" capability and no handler the input is
+        // empty (input(): EOFError), never std::cin (window.prompt() in a browser)
+        std::istringstream no_input;
+        if (vm.in != nullptr) {
+            vm.in = &no_input;
+        }
         std::string    file = absolute(filename.empty() ? "main.py" : filename);
         rvm::RunResult result;
         running = this;
 #if LY_WASM_JSPI
         // the standard input of the page: the handler of this session, put where the JS side
-        // reads it (Module.lyIn.fn) for the whole run: two sessions cannot overwrite each other.
-        // The "input" capability is still the gate: input() and sys.stdin raise a PermissionError
-        // without it
+        // reads it (Module.lyIn.fn) for the whole run: two sessions cannot overwrite each other,
+        // and the closure is not kept alive after the run. The "input" capability is still the
+        // gate: without it input() and sys.stdin raise a PermissionError
         ly_input_slot();
         val::module_property("lyIn").set(
             "fn", input.isNull() || input.isUndefined() ? val::null() : input);
-        if (!input.isNull() && !input.isUndefined()) {
+        if (caps.has(rvm::Capability::Input) && !input.isNull() && !input.isUndefined()) {
             vm.input_host = make_page_input();
         }
 #endif
@@ -456,9 +461,15 @@ class Session {
             vm.shutdown();
         } catch (...) {
             running = nullptr;
+#if LY_WASM_JSPI
+            val::module_property("lyIn").set("fn", val::null());
+#endif
             throw;
         }
         running = nullptr;
+#if LY_WASM_JSPI
+        val::module_property("lyIn").set("fn", val::null());
+#endif
 
         std::string out = out_sent + out_stream.str();
         std::string err = err_sent + err_stream.str();
