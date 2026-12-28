@@ -95,6 +95,7 @@ channels or threads raises ``RuntimeError`` there (nothing can post to end the w
 A stream nobody closed is closed by the finalizer of its ``StreamWriter`` (``lib/asyncio.py``,
 ``StreamWriter.__del__``; CPython also emits a ``ResourceWarning``, ignored by default). A
 ``Server`` nobody closes stays open until its VM is destroyed (the loop closes what is left).
+
 The standard input of the host
 ------------------------------
 
