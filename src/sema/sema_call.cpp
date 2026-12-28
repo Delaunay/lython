@@ -455,8 +455,7 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
     if (expected->kind == NodeKind::Arrow) {
         // Callable[..., R]: the arguments are not known, only the return type is
         Arrow* e = cast<Arrow>(expected);
-        if (e != nullptr && e->args.empty() && e->names.size() == 1 && e->names[0] == StringRef("...") &&
-            actual->kind == NodeKind::Arrow) {
+        if (e != nullptr && e->variadic && actual->kind == NodeKind::Arrow) {
             TypeExpr* got = cast<Arrow>(actual)->returns;
             if (got == nullptr) {
                 return true;  // unknown (a generator, a coroutine, ...)
@@ -464,7 +463,7 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
             return accepts(e->returns, got, depth + 1);
         }
         if (actual->kind == NodeKind::Arrow) {
-            return compatible(expected, actual);
+            return compatible(expected, actual, depth);
         }
         String kind = stub_type_name(actual);
         return kind.empty() || kind == "Iterator" || kind == "Iterable";
@@ -1325,34 +1324,162 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
 
     // a function value (an argument, a variable, a lambda): Callable[[A, B], R]
     if (Arrow* arrow = known ? cast<Arrow>(type) : nullptr) {
-        bool positional = args.keywords.empty() && !args.star && !args.kwstar;
-        // the arrows of the functions of the program know their optional arguments and
-        // whether they take *args (Arrow::defaults)
-        int  given    = int(args.positional.size());
-        int  required = 0;
-        for (int i = 0; i < arrow->arg_count(); i++) {
-            bool optional = i < int(arrow->names.size()) && arrow->defaults.count(arrow->names[i]) > 0;
-            required += optional ? 0 : 1;
+        // Callable[..., R]: any number of arguments of any type
+        if (arrow->variadic) {
+            return arrow->returns;
         }
-        bool variadic = arrow->defaults.count(StringRef("*")) > 0;
-        if (positional && (given < required || (!variadic && given > arrow->arg_count()))) {
-            SEMA_ERROR(n,
-                       TypeError,
-                       fmtstr("TypeError: {}() takes {} but {} {} given",
-                                   str(n->func), plural(arrow->arg_count(), "positional argument"),
-                                   args.positional.size(), args.positional.size() == 1 ? "was" : "were"));
-        } else if (positional) {
-            for (std::size_t i = 0; i < args.positional.size() && int(i) < arrow->arg_count(); i++) {
-                if (!accepts(arrow->args[i], args.positional[i].type)) {
-                    Arrow* got = n->new_object<Arrow>();
-                    for (CallArg const& arg: args.positional) {
-                        got->args.push_back(arg.type);
-                    }
-                    got->returns = arrow->returns;
-                    SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
-                    break;
+        // the arrow of a function of the program knows its optional arguments and its
+        // keyword only ones (Arrow::defaults, Arrow::kwonly), whether it takes *args and
+        // **kwargs (the `*` and `**` entries of Arrow::defaults)
+        auto is_kwonly = [&](int i) {
+            return i < int(arrow->kwonly.size()) && arrow->kwonly[i];
+        };
+        auto takes_kw = [&]() { return arrow->defaults.count(StringRef("**")) > 0; };
+        // the slot of a parameter, or -1 when the name is not one of them
+        auto slot_of = [&](StringRef name) {
+            for (int i = 0; i < arrow->arg_count(); i++) {
+                if (i < int(arrow->names.size()) && arrow->names[i] == name) {
+                    return i;
                 }
             }
+            return -1;
+        };
+        // the parameters that can be given by position, in the order of the declaration: the
+        // keyword only ones are given by name, the ones that take any argument (`*`, `**`) are
+        // not parameters of the signature
+        Array<int> pos_slots;
+        for (int i = 0; i < arrow->arg_count(); i++) {
+            if (!is_kwonly(i)) {
+                pos_slots.push_back(i);
+            }
+        }
+        int npos_params = int(pos_slots.size());
+        int given = int(args.positional.size());
+        // the arguments the call must have: the ones without a default, given by position
+        // (the keyword only ones are given by name) or by keyword
+        Array<String> missing_pos;
+        Array<String> missing_kw;
+        // the arguments of the signature the call gives, by position or by keyword; the
+        // keyword arguments are bound by name, a keyword that is given twice is an error
+        int  nparams = arrow->arg_count();
+        Array<char> taken(Array<char>(nparams, 0));
+        Array<char> twice(Array<char>(nparams, 0));
+        Array<int>  pos_slot(Array<int>(given, -1));
+        for (int j = 0; j < given; j++) {
+            // a positional argument goes to the parameter that takes it; the ones after the
+            // parameters that take them (a keyword only argument is never given by position)
+            // have nowhere to go
+            int slot = j < npos_params ? pos_slots[j] : -1;
+            pos_slot[j] = slot;
+            if (slot >= 0 && slot < nparams) {
+                twice[slot] = taken[slot];
+                taken[slot] = 1;
+            }
+        }
+        for (CallArg const& kw: args.keywords) {
+            int slot = slot_of(kw.name);
+            if (slot >= 0 && slot < nparams) {
+                twice[slot] = taken[slot];
+                taken[slot] = 1;
+            }
+        }
+        // the positional arguments the call must have (f(*xs) might give them), in the
+        // order of the declaration; the keyword only ones are given by name
+        int nfree = 0;
+        if (!args.star) {
+            for (int i = 0; i < arrow->arg_count(); i++) {
+                if (is_kwonly(i)) {
+                    continue;
+                }
+                if (!taken[i] && arrow->defaults.count(arrow->names[i]) == 0) {
+                    missing_pos.push_back(str(arrow->names[i]));
+                }
+                if (!taken[i]) {
+                    nfree++;
+                }
+            }
+            // too many positional arguments: the ones after the parameters that take them
+            // have nowhere to go
+            if (arrow->defaults.count(StringRef("*")) == 0 && given > npos_params && nfree == 0) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmtstr("TypeError: {}() takes {} but {} {} given",
+                                  str(n->func), plural(npos_params, "positional argument"), given,
+                                  given == 1 ? "was" : "were"),
+                           "E-type-arity");
+            }
+        }
+        // the keyword arguments: a name that is not one of them goes to **kwargs, one that
+        // is given twice (by position and by keyword, or twice by keyword) is an error
+        for (CallArg const& kw: args.keywords) {
+            int slot = slot_of(kw.name);
+            if (slot == -1 && !takes_kw()) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
+                                  str(n->func), str(kw.name)),
+                           "E-type-arity");
+                break;
+            }
+        }
+        for (int i = 0; i < arrow->arg_count(); i++) {
+            if (twice[i]) {
+                SEMA_ERROR(n,
+                           TypeError,
+                           fmtstr("TypeError: {}() got multiple values for argument '{}'",
+                                  str(n->func), str(arrow->names[i])),
+                           "E-type-arity");
+                break;
+            }
+        }
+        // the keyword only arguments without a default (f(**kw) might give them)
+        if (!args.kwstar) {
+            for (int i = 0; i < arrow->arg_count(); i++) {
+                if (i >= int(arrow->names.size())) {
+                    break;  // **kwargs: any name
+                }
+                if (is_kwonly(i) && !taken[i] && arrow->defaults.count(arrow->names[i]) == 0) {
+                    missing_kw.push_back(str(arrow->names[i]));
+                }
+            }
+        }
+        if (!missing_pos.empty()) {
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmtstr("TypeError: {}() missing {}: {}",
+                              str(n->func), plural(int(missing_pos.size()), "required positional argument"),
+                              quoted_list(missing_pos)),
+                       "E-type-arity");
+        }
+        if (!missing_kw.empty()) {
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmtstr("TypeError: {}() missing {}: {}",
+                              str(n->func), plural(int(missing_kw.size()), "required keyword-only argument"),
+                              quoted_list(missing_kw)),
+                       "E-type-arity");
+        }
+        // the types of the arguments: the call is shown as the arrow it would need. The
+        // arguments that are not given (they have a default, or the call does not give
+        // them) are unknown, the ones that are not bound at all (f(**kw), f(*xs)) as well
+        Arrow* got = n->new_object<Arrow>();
+        for (int i = 0; i < arrow->arg_count(); i++) {
+            TypeExpr* actual = nullptr;
+            for (int j = 0; j < given; j++) {
+                if (pos_slot[j] == i) {
+                    actual = args.positional[j].type;
+                }
+            }
+            for (CallArg const& kw: args.keywords) {
+                if (slot_of(kw.name) == i) {
+                    actual = kw.type;
+                }
+            }
+            got->args.push_back(actual);
+        }
+        got->returns = arrow->returns;
+        if (!compatible(arrow, got)) {
+            SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
         }
         return arrow->returns;
     }

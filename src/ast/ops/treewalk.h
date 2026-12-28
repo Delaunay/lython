@@ -477,6 +477,10 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         Arrow_st cpy = new_from(n, depth, args...);
         KW_COPY(cpy->args, n->args);
         KW_COPY(cpy->returns, n->returns);
+        cpy->names    = n->names;
+        cpy->defaults = n->defaults;
+        cpy->kwonly   = n->kwonly;
+        cpy->variadic = n->variadic;
         return cpy;
     }
     virtual ExprRet builtintype(BuiltinType_t* n, int depth, Args... args) {

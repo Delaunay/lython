@@ -425,27 +425,28 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return type;
     }
     case GenericKind::Callable: {
-        // Callable[[A, B], R]; Callable[..., R] takes any arguments (they are not checked)
-        ListExpr* args = params.size() == 2 ? cast<ListExpr>(params[0]) : nullptr;
-        if (args == nullptr) {
-            return nullptr;
-        }
-        // Callable[..., R]: the arguments are not known (the `...` of the declaration)
-        if (args->elts.size() == 1 && cast<Constant>(args->elts[0]) != nullptr) {
-            Arrow* type = annotation->new_object<Arrow>();
-            type->names.push_back(StringRef("..."));
-            type->returns = param(1);
-            return type;
-        }
-        if (unpacks(args->elts)) {
-            Arrow* type = annotation->new_object<Arrow>();
-            type->returns = param(1);
-            return type;
+        // Callable[[A, B], R]: the arguments and the return type; Callable[..., R]: any number
+        // of arguments of any type (the arguments are not known, the return type is)
+        auto ellipsis = [](ExprNode* e) {
+            Constant* constant = e != nullptr ? cast<Constant>(e) : nullptr;
+            return constant != nullptr && constant->value.is_type<_Ellipsis>();
+        };
+        ExprNode* params_t = params.size() == 2 ? params[0] : nullptr;
+        ListExpr* args     = params_t != nullptr ? cast<ListExpr>(params_t) : nullptr;
+        // Callable[..., R], Callable[[...], R] and Callable[[*Ts], R]: the arguments are not known
+        bool variadic = params_t != nullptr &&
+                        (args == nullptr || unpacks(args->elts) || ellipsis(params_t) ||
+                         (args->elts.size() == 1 && ellipsis(args->elts[0])));
+        if (args == nullptr && !variadic) {
+            return nullptr;  // a malformed annotation: the type is unknown
         }
         Arrow* type = annotation->new_object<Arrow>();
-        for (ExprNode* arg: args->elts) {
-            TypeExpr* arg_t = resolve_type(arg, depth + 1);
-            type->args.push_back(is_type(arg_t, depth + 1, LOC, false) ? arg_t : nullptr);
+        type->variadic = variadic;
+        if (!variadic) {
+            for (ExprNode* arg: args->elts) {
+                TypeExpr* arg_t = resolve_type(arg, depth + 1);
+                type->args.push_back(is_type(arg_t, depth + 1, LOC, false) ? arg_t : nullptr);
+            }
         }
         type->returns = param(1);
         return type;
@@ -1706,11 +1707,37 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         }
     }
 
-    // calls: the arguments are checked one by one
+    // a function type: the arguments are checked one by one, the keyword only and the
+    // defaulted ones of the value are not required by the call the type describes
     Arrow* exp_arrow = cast<Arrow>(expected);
     Arrow* act_arrow = cast<Arrow>(actual);
     if (exp_arrow != nullptr && act_arrow != nullptr) {
-        if (exp_arrow->args.size() != act_arrow->args.size()) {
+        if (exp_arrow->variadic) {
+            return compatible(exp_arrow->returns, act_arrow->returns, depth + 1);
+        }
+        auto kwonly = [](Arrow* a, int i) {
+            return i < int(a->kwonly.size()) && a->kwonly[i];
+        };
+        auto defaulted = [](Arrow* a, int i) {
+            return i < int(a->names.size()) && a->defaults.count(a->names[i]) > 0;
+        };
+        // a required keyword only argument of the value: a call the type describes gives its
+        // arguments by position, so such a value is not one of them
+        for (std::size_t i = 0; i < act_arrow->args.size(); i++) {
+            if (kwonly(act_arrow, int(i)) && !defaulted(act_arrow, int(i))) {
+                return false;
+            }
+        }
+        // the arguments the value requires: the ones without a default, given by position
+        // (a keyword only argument is given by name, a defaulted one is optional)
+        int required = int(act_arrow->args.size());
+        for (int i = 0; i < required; i++) {
+            if (kwonly(act_arrow, i) || defaulted(act_arrow, i)) {
+                required = i;
+                break;
+            }
+        }
+        if (int(exp_arrow->args.size()) != required) {
             return false;
         }
         // unknown types (unannotated arguments) are not checked
@@ -3472,8 +3499,12 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
 
         if (arrow != nullptr) {
             arrow->names.push_back(iter.arg.arg);
-            // optional in a call: a default value, or given by keyword only
-            if (iter.value != nullptr || iter.kind == ArgumentKind::KwOnly) {
+            // the arguments of the signature that are given by keyword only (the ones that
+            // take any argument, `*` and `**`, are not part of the signature)
+            arrow->kwonly.push_back(iter.kind == ArgumentKind::KwOnly);
+            // optional in a call: a parameter with a default value. A keyword only parameter
+            // without a default is required: the call of a function value must give it
+            if (iter.value != nullptr) {
                 arrow->defaults[iter.arg.arg] = true;
             }
 
@@ -4146,7 +4177,7 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
                                    deco_t->arg_count()),
                        "E-type-arity");
         } else if (value_t != nullptr && deco_t->args[0] != nullptr &&
-                   !compatible(deco_t->args[0], value_t)) {
+                   !accepts(deco_t->args[0], value_t, depth)) {
             SEMA_ERROR(expr,
                        TypeError,
                        fmt::format("TypeError: decorator {} expects `{}`, got `{}`",

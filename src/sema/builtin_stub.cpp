@@ -257,7 +257,9 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
         result->args     = args;
         result->names    = arrow->names;
         result->defaults = arrow->defaults;
+        result->kwonly   = arrow->kwonly;
         result->returns  = returns;
+        result->variadic = arrow->variadic;
         return result;
     }
     case NodeKind::BinOp: {

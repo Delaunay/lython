@@ -1364,6 +1364,11 @@ struct Arrow: public ExprNode {
     Array<StringRef>      names;     // Allow the names to be there as well
     Dict<StringRef, bool> defaults;  //
     ExprNode*             returns = nullptr;
+    // Callable[..., R]: any number of arguments of any type, the arguments are not known
+    bool variadic = false;
+    // the arguments that can only be given by keyword (the same length as `names` when the
+    // arrow is built by add_arguments), the ones that take any argument (`*`, `**`) are not
+    Array<bool> kwonly;
 
     int arg_count() const { return int(args.size()); }
 
