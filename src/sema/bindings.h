@@ -27,7 +27,7 @@ struct BindingEntry {
     int       type_id = -1;
     int       store_id = 0;
     int       load_id  = 0;
-    bool      annotated = false;  // `x: T`: the assignments must keep the type T
+    bool      annotated = false;  // `x: T`: the container element type is checked (`x[0] = v`)
     bool      type_param = false; // def f[T] / class C[T]: T is an unknown type in annotations
     // a forward reference: the name of the module is bound after this point (a function or a
     // class defined below it), the binding is the definition itself, its type is not known yet

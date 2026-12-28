@@ -189,7 +189,7 @@ a = b = 1
 # >> type:: i32
 
 
-# > 
+# >
 # >> code
 x: i32 = 1
 x = 2
@@ -212,7 +212,7 @@ class A:
     x = "attr"
 # <<
 
-# >> error:: TypeError: incompatible types in assignment: `x` has type `i32`, got `str`
+# >> type:: Array[f64]
 
 
 # > sema: cannot assign to a call

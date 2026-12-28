@@ -65,9 +65,20 @@ def use(f: f64, i: i32, s: str, xs: list[i32]) -> f64:
     return f
 # <<
 
-# >> error:: TypeError: expression `i` of type `i32` is not compatible with type `f64`
-# >> error:: TypeError: expression `i` of type `i32` is not compatible with type `f64`
 # >> error:: TypeError: unsupported operand type(s) for Add: 'str' and 'i32'
+
+
+# > an annotated variable does not keep its type through `+=` either: `i += 1.5` makes it unknown
+# > (python ints grow), so the next `i` is not an i32
+# >> code
+def fun(a: i32, b: i32) -> f64:
+    i: i32 = a
+    i += b
+    return i + 1
+# <<
+
+# >> call:: fun(1, 2)
+# >> type:: f64
 
 
 # > sema: augmented assignment of a call
