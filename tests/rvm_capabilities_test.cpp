@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <vector>
 
 using namespace lython;
 using rvm::Capabilities;
@@ -488,6 +489,76 @@ TEST_CASE("RVM_capabilities_io") {
         INFO(r.result.error);
         REQUIRE(r.result.ok);
         REQUIRE(r.out == "name? ['first line', 'second']\nEOFError EOF when reading a line\n");
+    }
+
+    // the input the host of the process gives the VM (VM::input_host): input() and sys.stdin
+    // read it, a line at a time (the JS API of wasm asks the page, src/wasm/api.cpp)
+    {
+        struct HostInput: rvm::VMInput {
+            std::vector<std::string> lines;
+            std::size_t              asked = 0;
+            bool                     line(rvm::VM&, std::string& text) override {
+                asked += 1;
+                if (lines.empty()) {
+                    return false;
+                }
+                text = lines.front();
+                lines.erase(lines.begin());
+                return true;
+            }
+        };
+        // readlines() and the iteration over sys.stdin (a second VM: the host is line based, a
+        // program that read it to its end has nothing left to read)
+        auto run_host = [](std::vector<std::string> lines, std::string const& code) {
+            std::unique_ptr<HostInput> host = std::make_unique<HostInput>();
+            host->lines                     = std::move(lines);
+            HostInput*                 raw  = host.get();
+            rvm::VM                    vm(Capabilities::comptime().with(Capability::Input));
+            vm.input_host                   = std::move(host);
+            Run                        r    = run(vm, code);
+            INFO(r.result.error);
+            REQUIRE(r.result.ok);
+            return std::pair<std::string, std::size_t>{r.out, raw->asked};
+        };
+        auto [out, asked] = run_host({"first line", "second", "third"},
+                                     "import sys\n"
+                                     "a = input('name? ')\n"
+                                     "print(a, repr(sys.stdin.readline()))\n"
+                                     "print(repr(sys.stdin.read()))\n"
+                                     "try:\n"
+                                     "    input()\n"
+                                     "except EOFError as e:\n"
+                                     "    print('EOFError', e)\n"
+                                     "print('readable', sys.stdin.readable(), sys.stdin.isatty())\n"
+                                     "print(sys.stdin.readlines(), [l for l in sys.stdin])\n");
+        REQUIRE(out == "name? first line 'second\\n'\n"
+                       "'third\\n'\n"
+                       "EOFError EOF when reading a line\n"
+                       // the read() above read the host to its end: nothing is left for
+                       // readlines() and for the iteration
+                       "readable True False\n"
+                       "[] []\n");
+        // the host is line based: sys.stdin gives every line back with its newline, even the
+        // last one (VM::input_host, src/rvm/vm.h); read() read the input to its end (it asked
+        // for the line that showed the end of it: the host is asked one time more than the lines
+        // it gave)
+        REQUIRE(asked == 7);
+        std::tie(out, asked) = run_host({"x", "y", "z"},
+                                        "import sys\n"
+                                        "print(sys.stdin.readlines())\n"
+                                        "print([l for l in sys.stdin])\n");
+        REQUIRE(out == "['x\\n', 'y\\n', 'z\\n']\n[]\n");
+        REQUIRE(asked == 5);
+        // the host is the input of the VM: it needs the Input capability like VM::in does
+        {
+            std::unique_ptr<HostInput> host = std::make_unique<HostInput>();
+            host->lines                     = {"ada"};
+            rvm::VM vm(Capabilities::comptime());
+            vm.input_host                   = std::move(host);
+            Run r = run(vm, "input()\n");
+            REQUIRE(!r.result.ok);
+            REQUIRE(r.result.error.find("PermissionError") != std::string::npos);
+        }
     }
 
     // the files a program does not close are closed with its VM
