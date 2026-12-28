@@ -959,6 +959,15 @@ TEST_CASE("SEMA_Soundness") {
          "x: undefined_name = 1\n"
          "y = x[0]\n",
          {"NameError: name 'undefined_name' is not defined"}},
+        // the names of a module sema could not analyse are unknown too: their uses are not
+        // reported again (the ModuleNotFoundError is the only error)
+        {"unanalysed_module_does_not_cascade",
+         "from importpkg import missing\n"
+         "missing.a\n"
+         "missing[0]\n"
+         "import importpkg.missing\n",
+         {"ModuleNotFoundError: No module named 'importpkg'",
+          "ModuleNotFoundError: No module named 'importpkg.missing'"}},
         // a wrong type is reported where it is used: x: i32 = "a" keeps i32
         {"wrong_type_cascades",
          "x: i32 = \"a\"\n"

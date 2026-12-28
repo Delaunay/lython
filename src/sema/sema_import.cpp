@@ -205,6 +205,13 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
         StringRef bound = name.asname.has_value() ? name.asname.value() : nm;
 
+        // a module sema could not analyse (`from missing_xyz import thing`): its names are
+        // unknown, their uses are not reported again (the ModuleNotFoundError is the only error)
+        if (imported->sema == nullptr || imported->sema->has_errors()) {
+            bindings.add(bound, nullptr, nullptr);
+            continue;
+        }
+
         // functions and classes are statements, variables are the targets of assignments;
         // a name sema does not find (a submodule, a name bound in a branch or by an import)
         // is unknown
