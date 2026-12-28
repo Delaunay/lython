@@ -243,7 +243,7 @@ TValue textio_readlines(VM& vm, TValue bound, CallArgs const& args) {
     List* lines = vm.new_list();
     Pin   pin(vm, {obj(lines)});
     while (true) {
-        std::string line = read_line(vm, -1);
+        std::string line = vm.input_host ? host_read_line(vm, "readlines()") : read_line(vm, -1);
         if (line.empty()) {
             break;
         }
@@ -261,7 +261,7 @@ TValue textio_next(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "__next__", first);
     not_readable(vm, self);
-    std::string line = read_line(vm, -1);
+    std::string line = vm.input_host ? host_read_line(vm, "__next__()") : read_line(vm, -1);
     if (line.empty()) {
         vm.raise(vm.b.StopIteration, "");
     }

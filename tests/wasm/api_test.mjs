@@ -254,6 +254,13 @@ if (ly.suspending) {
             "main.py",
         );
         check("api_jspi_input_stdin", r.ok && r.stdout === "'a\\n' 'b\\n'\n", JSON.stringify(r));
+        // readlines() and iterating over sys.stdin read the host too
+        answers.push("x\n", "y\n");
+        r = await input.run(
+            "import sys\nprint(sys.stdin.readlines(), [l for l in sys.stdin])\n",
+            "main.py",
+        );
+        check("api_jspi_input_stdin_lines", r.ok && r.stdout === "['x\\n', 'y\\n'] []\n", JSON.stringify(r));
         // the capability is still the gate: without it input() raises a PermissionError
         input.setCapabilities([...input.capabilities().filter((c) => c !== "input")]);
         r = await input.run("input()\n", "main.py");
