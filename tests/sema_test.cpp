@@ -930,6 +930,50 @@ TEST_CASE("SEMA_Soundness") {
          "    return meth()\n",
          {"NameError: name 'helper' is not defined",
           "NameError: name 'meth' is not defined"}},
+        // the errors do not cascade: the uses of a value of unknown type are not reported again
+        // (an unresolved name, a module sema cannot read); a wrong type is reported where it is
+        // used
+        {"unresolved_name_does_not_cascade",
+         "undefined_name.foo\n"
+         "undefined_name[0]\n"
+         "undefined_name(1)\n"
+         "undefined_name.f(1)\n",
+         {"NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined"}},
+        {"unresolved_name_argument",
+         "def f(a: i32) -> None:\n"
+         "    pass\n"
+         "f(undefined_name)\n",
+         {"NameError: name 'undefined_name' is not defined"}},
+        {"unresolved_module_does_not_cascade",
+         "import missing_xyz\n"
+         "missing_xyz.a\n"
+         "from missing_xyz import thing\n"
+         "thing.f(1)\n",
+         {"ModuleNotFoundError: No module named 'missing_xyz'",
+          "ModuleNotFoundError: No module named 'missing_xyz'"}},
+        // the annotation of an unresolved name is not used: the variable is unknown afterwards
+        {"unresolved_annotation_does_not_cascade",
+         "x: undefined_name = 1\n"
+         "y = x[0]\n",
+         {"NameError: name 'undefined_name' is not defined"}},
+        // a wrong type is reported where it is used: x: i32 = "a" keeps i32
+        {"wrong_type_cascades",
+         "x: i32 = \"a\"\n"
+         "y: str = x + 1\n"
+         "class P:\n"
+         "    pass\n"
+         "p: i32 = P()\n"
+         "p.x\n"
+         "xs: list[i32] = [1, 2]\n"
+         "xs[0] = \"a\"\n",
+         {"TypeError: expression `x` of type `i32` is not compatible with expression `\"a\"` of type `str`",
+          "TypeError: expression `y` of type `str` is not compatible with expression `x + 1` of type `i32`",
+          "TypeError: expression `p` of type `i32` is not compatible with expression `P()` of type `P`",
+          "AttributeError: 'int' object has no attribute 'x'",
+          "TypeError: expression `xs[0]` of type `i32` is not compatible with expression `\"a\"` of type `str`"}},
     };
 
     for (SoundnessCase const& c: cases) {

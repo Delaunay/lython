@@ -125,6 +125,20 @@ ignores it too). The element type of an annotated container is still checked
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
+could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
+not reported and is unknown too) and the name of a module sema cannot read (``import missing_xyz``,
+``from missing_xyz import thing``: a ``ModuleNotFoundError``, and the names of a module sema cannot
+read are bound with an unknown type) give an unknown type: ``undefined_name.foo``,
+``undefined_name[0]``, ``undefined_name(1)`` and ``f(undefined_name)`` report their ``NameError``
+only. The modules of the standard library sema does not read are unknown too, but nothing is
+reported for them: their attributes and calls are not checked (``os.path.nope`` is silent).
+
+A value of a **wrong** type is reported where it is used: the annotation is checked against the
+value written with it and the variable keeps the annotated type, so ``x: i32 = "a"`` reports a
+``TypeError`` and ``y: str = x + 1`` reports another one; ``p: i32 = P()`` then ``p.x`` reports the
+``AttributeError`` of the ``int``.
+
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).
 

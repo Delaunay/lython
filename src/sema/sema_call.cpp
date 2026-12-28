@@ -31,6 +31,13 @@ static String plural(int count, const char* word) {
     return fmtstr("{} {}{}", count, word, count == 1 ? "" : "s");
 }
 
+// the type of the argument a MatchProblem was reported for (nullptr: the call itself)
+static TypeExpr* argument_type(Node* node) {
+    using CallArg = SemanticAnalyser::CallArg;
+    CallArg* arg  = node != nullptr ? dynamic_cast<CallArg*>(node) : nullptr;
+    return arg != nullptr ? arg->type : nullptr;
+}
+
 // 'a' | 'a' and 'b' | 'a', 'b', and 'c' (python's lists of missing arguments)
 static String quoted_list(Array<String> const& names) {
     String out;
@@ -620,7 +627,12 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
     };
 
     auto bind = [&](StubParam const& param, CallArg const& arg) {
+        // an argument of unknown type does not bind the parameter
         if (param.type == nullptr || arg.type == nullptr) {
+            return;
+        }
+        // an argument whose name sema could not resolve: its NameError is the only error
+        if (is_unresolved_type(arg.type, depth)) {
             return;
         }
         unify(param.type, arg.type, subst);
@@ -790,6 +802,22 @@ TypeExpr* SemanticAnalyser::call_overloads(Call*             n,
         }
     }
 
+    // an argument of unknown type is not reported (the errors do not cascade): when every
+    // problem of the candidate was one of them the call is not reported at all
+    Array<MatchProblem> checked;
+    if (report != nullptr) {
+        for (MatchProblem const& problem: *report) {
+            if (!problem.arity && is_unresolved_type(argument_type(problem.node), depth)) {
+                continue;
+            }
+            checked.push_back(problem);
+        }
+        if (checked.empty()) {
+            return nullptr;
+        }
+        report = &checked;
+    }
+
     if (report == nullptr && overloads.size() > 1 && overloads[0].builtin) {
         // the range of the numbers of arguments of the declarations
         int  npos    = int(args.positional.size());
@@ -825,6 +853,9 @@ TypeExpr* SemanticAnalyser::call_overloads(Call*             n,
         report = &all_problems[0];
     }
     for (MatchProblem const& problem: *report) {
+        if (!problem.arity && is_unresolved_type(argument_type(problem.node), depth)) {
+            continue;
+        }
         sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
     }
     return nullptr;
@@ -1059,7 +1090,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             }
             return make_ref(n, str(builtin->name), Type_t());
         }
-    } else if (name != nullptr && type != nullptr) {
+    } else if (name != nullptr && type != nullptr && !is_unresolved_type(type, depth)) {
         // list(xs), dict(a=1), set(), tuple(xs), frozenset(xs): the generic aliases
         String           id  = str(name->id);
         StubClass const* cls = stub.find_class(id);
@@ -1154,33 +1185,44 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                     }
                 }
             } else {
-                // the types of the arguments: the call is shown as the arrow it would need
-                Arrow* got   = n->new_object<Arrow>();
-                int    k     = 0;
-                int    npos  = int(args.positional.size());
-                for (std::size_t p = 0; p < sig.params.size(); p++) {
-                    StubParam const& param = sig.params[p];
-                    if (in(param.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
-                        continue;
-                    }
-                    TypeExpr* actual = k < arrow->arg_count() ? arrow->args[k] : nullptr;
-                    int       pos    = int(p) - (method ? 1 : 0);
-                    if (method && p == 0) {
-                        actual = arrow->args[0];
-                    } else if (pos >= 0 && pos < npos && param.kind != ArgumentKind::KwOnly) {
-                        actual = args.positional[pos].type;
-                    } else {
-                        for (CallArg const& kw: args.keywords) {
-                            if (kw.name == param.name) {
-                                actual = kw.type;
+                // the types of the arguments: the call is shown as the arrow it would need.
+                // An argument whose name sema could not resolve is not shown: the NameError is
+                // the only error of the call (the errors do not cascade)
+                bool unresolved_arg = false;
+                for (CallArg const& arg: args.positional) {
+                    unresolved_arg = unresolved_arg || is_unresolved_type(arg.type, depth);
+                }
+                for (CallArg const& kw: args.keywords) {
+                    unresolved_arg = unresolved_arg || is_unresolved_type(kw.type, depth);
+                }
+                if (!unresolved_arg) {
+                    Arrow* got   = n->new_object<Arrow>();
+                    int    k     = 0;
+                    int    npos  = int(args.positional.size());
+                    for (std::size_t p = 0; p < sig.params.size(); p++) {
+                        StubParam const& param = sig.params[p];
+                        if (in(param.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
+                            continue;
+                        }
+                        TypeExpr* actual = k < arrow->arg_count() ? arrow->args[k] : nullptr;
+                        int       pos    = int(p) - (method ? 1 : 0);
+                        if (method && p == 0) {
+                            actual = arrow->args[0];
+                        } else if (pos >= 0 && pos < npos && param.kind != ArgumentKind::KwOnly) {
+                            actual = args.positional[pos].type;
+                        } else {
+                            for (CallArg const& kw: args.keywords) {
+                                if (kw.name == param.name) {
+                                    actual = kw.type;
+                                }
                             }
                         }
+                        got->args.push_back(actual);
+                        k += 1;
                     }
-                    got->args.push_back(actual);
-                    k += 1;
+                    got->returns = arrow->returns;
+                    SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
                 }
-                got->returns = arrow->returns;
-                SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
             }
         } else if (rewrite_calls && !method && entry != nullptr && !args.star && !args.kwstar) {
             // positional arguments in the order of the declaration (tree evaluator)
@@ -1200,7 +1242,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     }
 
     // an object with __call__
-    if (ClassDef* cls = find_class(type)) {
+    bool known = type != nullptr && !is_unresolved_type(type, depth);
+    if (ClassDef* cls = known ? find_class(type) : nullptr) {
         int call_id = cls->get_attribute(StringRef("__call__"));
         if (call_id != -1) {
             FunctionDef* fun = cast<FunctionDef>(cls->attributes[call_id].stmt);
@@ -1213,7 +1256,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     }
 
     // a function value (an argument, a variable, a lambda): Callable[[A, B], R]
-    if (Arrow* arrow = cast<Arrow>(type)) {
+    if (Arrow* arrow = known ? cast<Arrow>(type) : nullptr) {
         bool positional = args.keywords.empty() && !args.star && !args.kwstar;
         // the arrows of the functions of the program know their optional arguments and
         // whether they take *args (Arrow::defaults)
@@ -1247,7 +1290,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     }
 
     // values that cannot be called: numbers, strings, containers, modules
-    if (type != nullptr) {
+    if (known) {
         String kind = stub_type_name(type);
         bool   none = equal(type, None_t()) || type_id(type) == "None";
         if ((!kind.empty() && kind != "Iterator" && kind != "Iterable") || none || equal(type, lython::Module_t())) {
