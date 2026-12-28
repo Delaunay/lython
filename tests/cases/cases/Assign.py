@@ -212,8 +212,6 @@ class A:
     x = "attr"
 # <<
 
-# >> type:: Array[f64]
-
 
 # > sema: cannot assign to a call
 # >> code
