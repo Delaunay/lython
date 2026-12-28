@@ -223,12 +223,6 @@ void Parser::ensure_valid() {
     }
 }
 
-// a file read from one of the import paths: its name is the module name the importer gives it
-// (a directory of the path is not a package of the module name), not the path itself
-static bool is_import_path(String const& path) {
-    return ImportLib::instance()->is_import_path(path);
-}
-
 // the file name without its extension (`a/b.py` gives `b`)
 static String without_extension(String const& path) {
     std::size_t dot = path.find_last_of('.');
@@ -239,12 +233,12 @@ Module* Parser::parse_module() {
     Module* module   = new Module();
     module->class_id = meta::type_id<Module>();
 
-    // the module is named after the file it is read from: the diagnostics of a module imported
-    // by another one show where it comes from and `__name__` / `__package__` are bound with it.
-    // The names of the modules are the ones the host gives them (ImportLib::read_source), the
-    // path of the file is not a module name
+    // the module is named after the file it is read from: `a/b.py` is `a.b`, `a/__init__.py` is
+    // the package `a` (Module::name / Module::package, the relative imports and `__name__`).
+    // The names of the modules are the ones the host gives them (ImportLib::read_source): a file
+    // read from one of the import paths is named by the importer, not by its path
     String path(_lex.file_name().c_str());
-    if (!path.empty() && path[0] != '<' && !is_import_path(path)) {
+    if (!path.empty() && path[0] != '<' && !ImportLib::instance()->is_import_path(path)) {
         std::size_t slash = path.find_last_of('/');
         if (slash == String::npos) {
             module->name = without_extension(path);
