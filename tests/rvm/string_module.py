@@ -33,6 +33,69 @@ print(f.format("{:{width}.{prec}f}|{{}}", 3.14159, width=8, prec=2))
 print(list(f.parse("a{0}b{x!r:>3}c{{d}}")))
 
 
+# a custom pattern: the placeholders are the digits between two @
+class At(Template):
+    pattern = r'@(?P<named>\d+)@'
+
+
+print(At("a@1@b@2@c").substitute({"1": "one", "2": "two"}))
+print(At("a@1@b@2@c").get_identifiers())
+print(At.pattern)
+
+# idpattern and braceidpattern of a subclass, flags
+class Dashes(Template):
+    delimiter = "#"
+    idpattern = r"(?a:_?[_a-z]+(?:-[a-z]+)*)"
+    braceidpattern = r"(?a:_?[a-z]+)"
+
+
+print(Dashes("#foo-bar and ${baz} and #qux").get_identifiers())
+print(Dashes("#foo-bar").safe_substitute())
+
+
+# flags: the pattern of a subclass is compiled with cls.flags | re.VERBOSE
+class NoFlags(Template):
+    delimiter = "$"
+    flags = 0
+
+
+print(NoFlags("$Foo ${BAR}").get_identifiers())
+
+# a braced identifier may be a non-ASCII letter (the ?a local flag of idpattern)
+print(Template("${é} and $é").get_identifiers())
+print(Template("${é} and $é").safe_substitute({"é": "accent"}))
+
+# a group of the pattern that is not one of the four
+class Weird(Template):
+    pattern = r"\$(?:(?P<named>(?a:[_a-z]+))|(?P<other>x))"
+
+
+print(Weird("$a x $b").get_identifiers())
+try:
+    Weird("$a x").safe_substitute()
+except ValueError as e:
+    print("ValueError:", e)
+
+# the invalid group of a custom pattern, and the line / column of _invalid
+class Multi(Template):
+    pattern = r"\$(?:(?P<escaped>\$)|(?P<named>(?a:[_a-z]+))|(?P<braced>[0-9]+)|(?P<invalid>[*]+))"
+
+
+print(Multi("$a $1 $b ${2} $*").get_identifiers())
+try:
+    Multi("a\n$*").substitute()
+except ValueError as e:
+    print("ValueError:", e)
+
+# the delimiter is escaped: it may be several characters, and a regex character
+class Hash(Template):
+    delimiter = "##"
+
+
+print(Hash("##a #### ##{a}").substitute(a="A"))
+print(Hash("##a #### ##{a}").get_identifiers())
+
+
 class Upper(Formatter):
     def format_field(self, value, spec):
         return str(value).upper()
