@@ -1,4 +1,5 @@
 #include "error_printer.h"
+
 #include "ast/nodes.h"
 #include "lexer/lexer.h"
 
@@ -49,6 +50,17 @@ void BaseErrorPrinter::underline(CommonAttributes const& attr) {
     codeline() << padding(std::max(0, attr.col_offset)) << String(size, '^');
 }
 
+void BaseErrorPrinter::underline(DiagnosticRange const& range) {
+    int32 begin = char_column(std::max(0, range.col_offset));
+    int32 size  = 1;
+
+    if (range.end_col_offset >= 0) {
+        size = std::max(char_column(range.end_col_offset) - begin, 1);
+    }
+
+    codeline() << padding(std::max(0, range.col_offset)) << String(size, '^');
+}
+
 String BaseErrorPrinter::get_filename() const {
     if (lexer != nullptr) {
         return lexer->file_name();
@@ -82,8 +94,8 @@ StmtNode* get_parent_stmt(Node* node) {
 }
 
 void BaseErrorPrinter::underline(Token const& tok) {
-    int32 begin     = char_column(tok.begin_col());
-    int32 tok_size  = std::max(1, char_column(tok.end_col()) - begin);
+    int32 begin    = char_column(tok.begin_col());
+    int32 tok_size = std::max(1, char_column(tok.end_col()) - begin);
     codeline() << padding(std::max(0, tok.begin_col())) << String(tok_size, '^');
 }
 

@@ -3553,25 +3553,34 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         }
     }
     auto report_strict = [&](auto& errors) {
-        std::string all;
+        // the diagnostics of the errors of the module: an error stops the program, a warning is
+        // reported and does not (nothing emits one yet)
+        Array<Diagnostic> diagnostics;
         for (auto& err: errors) {
-            CommonAttributes const* where = err->expr;
-            if (where == nullptr || where->lineno <= 0) {
-                where = err->stmt;
-            }
+            diagnostics.push_back(err.get()->diagnostic(lython::String(filename.c_str())));
+        }
+
+        std::string all;
+        for (std::size_t i = 0; i < diagnostics.size(); i++) {
+            Diagnostic const& diagnostic = diagnostics[i];
             all += filename;
-            if (where != nullptr && where->lineno > 0) {
-                all += ":" + std::to_string(where->lineno);
+            if (diagnostic.range.lineno > 0) {
+                all += ":" + std::to_string(diagnostic.range.lineno);
             }
-            all += ": " + std::string(err->what()) + "\n";
+            all += ": " + std::string(diagnostic.message.data(), diagnostic.message.size()) + "\n";
         }
-        auto&                   first = errors[0];
-        CommonAttributes const* where = first->expr;
+
+        // the location of the first error: the node it points at, the statement that holds it
+        // when the node has no line of its own
+        Diagnostic const&     first = diagnostics[0];
+        SemaException const*  err   = errors[0].get();
+        CommonAttributes const* where =
+            first.anchor == nullptr ? nullptr : DiagnosticRange::attributes(first.anchor);
         if (where == nullptr || where->lineno <= 0) {
-            where = first->stmt;
+            where = err->stmt;
         }
-        invalid("strict mode: " + std::string(first->what()), where);
-        error.formatted = all + std::to_string(errors.size()) + " error(s) (--strict)";
+        invalid("strict mode: " + std::string(first.message.data(), first.message.size()), where);
+        error.formatted = all + std::to_string(count_blocking(diagnostics)) + " error(s) (--strict)";
     };
 
     // SEMA -> LOWERING -> VM. The errors python reports when it compiles (`return` outside a

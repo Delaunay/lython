@@ -180,7 +180,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         return r;
     }
 
-    void show_diagnostic(std::ostream& out, class AbstractLexer* lexer = nullptr);
+    // the diagnostics of the errors of the module (in source order, as the analyser sorted them)
+    Array<Diagnostic> diagnostics(AbstractLexer* lexer = nullptr);
+
+    void show_diagnostic(std::ostream& out, AbstractLexer* lexer = nullptr);
 
     bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc);
 
@@ -290,6 +293,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         Node*  node = nullptr;
         String message;
         bool   arity = false;  // the number or names of the arguments
+        // the stable code of the diagnostic of the message ("E-type-arity")
+        String code = "E-type-incompatible";
     };
     bool match_signature(Signature const&     sig,
                          CallArgs const&      args,

@@ -49,6 +49,8 @@ check("api_lowered", low.ok && low.output.length > 0, JSON.stringify(low));
 
 let sem = ly.sema("import sys, asyncio\nfrom dataclasses import dataclass\ndef f(a: int) -> int:\n    return a + 1\nprint(f(1))\n");
 check("api_sema", sem.ok && sem.output === "no errors\n" && sem.error === "", JSON.stringify(sem));
+// a program without errors has an empty diagnostics array (the playground parses it)
+check("api_sema_diagnostics_empty", JSON.stringify(JSON.parse(sem.diagnostics)) === "[]", JSON.stringify(sem.diagnostics));
 
 sem = ly.sema("import nope\nprint(undefined)\nx: int = 's'\n");
 check("api_sema_errors",
@@ -58,8 +60,24 @@ check("api_sema_errors",
           sem.error.includes("TypeError"),
       JSON.stringify(sem));
 
+// the records themselves: one JSON document (code, severity, message, file, range)
+let records = JSON.parse(sem.diagnostics);
+check("api_sema_diagnostics",
+      Array.isArray(records) && records.length === 3 &&
+          records.every((d) => d.severity === "error" && typeof d.code === "string" && d.code.startsWith("E-")) &&
+          records.some((d) => d.code === "E-name-undefined" &&
+              d.range.lineno === 2 && d.range.col_offset === 6 && d.range.end_col_offset === 15),
+      JSON.stringify(sem.diagnostics));
+
 sem = ly.sema("def f(:\n");
 check("api_sema_syntax", !sem.ok && sem.error.startsWith("SyntaxError"), JSON.stringify(sem));
+// the records of a program that does not parse: the ones of the parser
+let syntax_records = JSON.parse(sem.diagnostics);
+check("api_sema_syntax_diagnostics",
+      Array.isArray(syntax_records) && syntax_records.length === 1 &&
+          syntax_records[0].code === "E-syntax" && syntax_records[0].severity === "error" &&
+          syntax_records[0].message.startsWith("SyntaxError: "),
+      JSON.stringify(sem.diagnostics));
 
 const dis = ly.disassemble("print(1 + 2)\n");
 check("api_disassemble", dis.ok && dis.output.length > 0, JSON.stringify(dis));
