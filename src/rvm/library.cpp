@@ -87,12 +87,13 @@ std::string const& default_library_dir() {
     return dir;
 }
 
-// the factories registered as `__native_module_<name>` in builtins.cpp (math ... builtins), in
-// weakref.cpp (_weakref, gc, atexit) and in comptime/builders.cpp (comptime, the lython only
-// module of the code builders). This is the single list of the native modules: sema binds them
-// through provides_module without reading a file (ImportLib::runtime_module), the VM imports them
-// without a loader (VM::import); tests/rvm_library_test.cpp checks it against the factories the
-// VM registers.
+// the factories registered as `__native_module_<name>` in builtins.cpp (math ... builtins, and
+// comptime, the lython only module of the code builders whose factory, comptime::module_comptime,
+// is defined in comptime/builders.cpp), in weakref.cpp (_weakref, gc, atexit). This is the single
+// list of the native modules: sema binds them through provides_module without reading a file
+// (ImportLib::runtime_module), the VM imports them without a loader (VM::import); the wasm host
+// adds `__native_module__js` (src/wasm/api.cpp), a platform specific native outside of this list.
+// tests/rvm_library_test.cpp checks the list against the factories the VM registers.
 static std::vector<std::string> const& names() {
     static std::vector<std::string> const natives = {
         "math",     "types",    "_loop",       "_random", "_time",  "_os",

@@ -6,6 +6,7 @@
 #include "rvm/vm.h"
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -136,7 +137,38 @@ TEST_CASE("RVM_without_library") {
     // through provides_module without reading a file). Every one of them is registered by the VM
     // and importable without the standard library.
     std::vector<std::string> const& natives = rvm::native_module_names();
-    REQUIRE(natives.size() == 18);
+
+    SECTION("the list is the list of the factories the VM registers") {
+        // the other direction: a `__native_module_<name>` factory added in builtins.cpp /
+        // weakref.cpp and left out of library.cpp would be invisible to sema (a false
+        // ModuleNotFoundError of `lython lint`) and would not be imported by the VM without a
+        // loader. `__native_module__js` (src/wasm/api.cpp) is the one platform specific native,
+        // registered by the wasm host only, outside of a VM built here.
+        outlog().disable_all();
+        rvm::VM vm;
+        vm.set_library("");
+        std::vector<std::string> registered;
+        for (auto const& entry: vm.builtins->table.entries) {
+            if (!entry.alive || !entry.key.is<rvm::String>()) {
+                continue;
+            }
+            std::string const key = entry.key.as<rvm::String>()->data;
+            if (key.rfind("__native_module_", 0) == 0) {
+                registered.push_back(key.substr(strlen("__native_module_")));
+            }
+        }
+        vm.shutdown();
+
+        std::sort(registered.begin(), registered.end());
+        std::vector<std::string> sorted = natives;
+        std::sort(sorted.begin(), sorted.end());
+        std::string joined;
+        for (std::string const& name: registered) {
+            joined += name + " ";
+        }
+        INFO(joined);
+        REQUIRE(registered == sorted);
+    }
 
     SECTION("every native module is provided by the VM core") {
         for (std::string const& name: natives) {
