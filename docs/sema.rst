@@ -73,6 +73,23 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+The functions
+-------------
+
+The type of a function is its arrow. An annotated function is checked against it: a path of the
+body that reaches the end without returning is ``TypeError: missing return statement in f
+(declared to return `i32`)``. A path ends when it returns, raises, loops forever, or calls a
+function that never returns (``exit(1)``, ``quit()``: the calls of the builtins, ``sys.exit`` is
+not known because the modules of the register VM are bound with unknown content).
+
+An unannotated function deduces its return type from the values it returns: the first type
+returned, or a base class of the types returned when they are not the same. ``None`` added by a
+path that reaches the end of the body is one of the values returned. When the returns do not agree
+(``return 1`` and ``return None``) the type is unknown rather than a union: sema does not narrow
+(``if x is not None``), the members of an inferred ``int | None`` would be reported at every use.
+A function whose returns do not agree has no type: ``f(1)`` is an unknown value, an annotation it
+is assigned to is not checked against it.
+
 Forward references
 ------------------
 
