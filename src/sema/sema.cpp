@@ -3606,6 +3606,107 @@ static bool always_terminates(Array<StmtNode*> const& body) {
     return false;
 }
 
+static ExprNode* optional_value(Optional<ExprNode*> const& opt) {
+    return opt.has_value() ? opt.value() : nullptr;
+}
+
+// The functions that never return (python's `exit()` / `quit()`, `sys.exit()`): the code after
+// the call is not reached. The modules of the register VM are bound with an unknown content, so
+// `sys.exit` cannot be typed NoReturn: the names the termination analysis knows are the builtins
+// (builtins.pyi declares `exit` / `quit`), and a name the module binds itself is not one of them
+static bool no_return_call(ExprNode* expr) {
+    Call* call = cast<Call>(expr);
+    if (call == nullptr) {
+        return false;
+    }
+    StringRef name;
+    if (Name* fun = cast<Name>(call->func)) {
+        name = fun->id;
+    } else if (Attribute* attr = cast<Attribute>(call->func)) {
+        name = attr->attr;
+    }
+    return name == StringRef("exit") || name == StringRef("quit");
+}
+
+// a call of a function that never returns written in the body (the calls inside an expression are
+// not looked at: `return exit(1)` is a return, the end of the body is not reachable anyway)
+bool SemanticAnalyser::calls_no_return(Array<StmtNode*> const& body) const {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::Expr:
+            if (no_return_call(cast<Expr>(stmt)->value)) {
+                return true;
+            }
+            break;
+        case NodeKind::Assign:
+            if (no_return_call(cast<Assign>(stmt)->value)) {
+                return true;
+            }
+            break;
+        case NodeKind::AnnAssign:
+            if (no_return_call(optional_value(cast<AnnAssign>(stmt)->value))) {
+                return true;
+            }
+            break;
+        case NodeKind::If: {
+            If* n = cast<If>(stmt);
+            if (no_return_call(n->test) || calls_no_return(n->body) || calls_no_return(n->orelse)) {
+                return true;
+            }
+            for (Array<StmtNode*> const& branch: n->bodies) {
+                if (calls_no_return(branch)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        case NodeKind::While: {
+            While* n = cast<While>(stmt);
+            if (no_return_call(n->test) || calls_no_return(n->body) || calls_no_return(n->orelse)) {
+                return true;
+            }
+            break;
+        }
+        case NodeKind::Inline:
+            if (calls_no_return(cast<Inline>(stmt)->body)) {
+                return true;
+            }
+            break;
+        case NodeKind::With:
+            if (calls_no_return(cast<With>(stmt)->body)) {
+                return true;
+            }
+            break;
+        case NodeKind::Try: {
+            Try* n = cast<Try>(stmt);
+            if (calls_no_return(n->body) || calls_no_return(n->orelse) ||
+                calls_no_return(n->finalbody)) {
+                return true;
+            }
+            for (ExceptHandler const& handler: n->handlers) {
+                if (calls_no_return(handler.body)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        case NodeKind::Match: {
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                if (no_return_call(optional_value(branch.guard)) || calls_no_return(branch.body)) {
+                    return true;
+                }
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    return false;
+}
+
 // `pass`, `...` or a docstring: a stub, the missing return is not reported
 static bool trivial_body(Array<StmtNode*> const& body) {
     for (StmtNode* stmt: body) {
@@ -3644,8 +3745,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     }
 
     // The end of the body is reachable: the function can return None
-    bool falls_through = !get_context().yield && n->native == nullptr &&
-                         !always_terminates(n->body);
+    // (every path returns, raises, loops forever, or calls a function that never returns)
+    bool terminates = always_terminates(n->body) ||
+                      (!get_context().yield && n->native == nullptr && calls_no_return(n->body));
+    bool falls_through = !get_context().yield && n->native == nullptr && !terminates;
 
     // The return statements are checked against the annotation as they are found
     if (return_t != nullptr) {
@@ -3660,9 +3763,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
         }
     }
 
-    // without annotation: the type the returns agree on (a base class of them). When they do
-    // not agree the type is unknown rather than a union: sema does not narrow (`if x is not
-    // None`), the members of an inferred `int | None` would be reported at every use
+    // without annotation: the type the returns agree on (a base class of them). When they do not
+    // agree the type is unknown rather than a union: sema does not narrow (`if x is not None`),
+    // the members of an inferred `int | None` would be reported at every use. `None` on its own
+    // is the type None (`return None`); with another type the returns disagree
     if (return_t == nullptr) {
         Array<TypeExpr*> returned = return_types[return_types.size() - 1];
         if (falls_through && returned.size() > 0) {
@@ -3670,17 +3774,35 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
         }
 
         TypeExpr* unified = nullptr;
+        bool      saw_none = false;
+        bool      agrees   = true;
         for (TypeExpr* type: returned) {
             if (type == nullptr) {
                 continue;
             }
-            if (unified == nullptr || compatible(type, unified)) {
+            if (equal(type, None_t())) {
+                saw_none = true;
+                continue;
+            }
+            if (unified == nullptr) {
                 // the first type, or a base class of the types so far
                 unified = type;
-            } else if (!compatible(unified, type)) {
+                continue;
+            }
+            if (!compatible(type, unified) && !compatible(unified, type)) {
                 unified = nullptr;
+                agrees = false;
                 break;
             }
+        }
+        // None and another type: the returns do not agree
+        if (saw_none && unified != nullptr) {
+            agrees = false;
+        }
+        if (!agrees) {
+            unified = nullptr;
+        } else if (saw_none && unified == nullptr) {
+            unified = None_t();
         }
 
         if (returned.size() > 0) {

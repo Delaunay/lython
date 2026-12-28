@@ -507,6 +507,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
     void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
+    // the body calls a function that never returns (`exit(1)`, `quit()`): the code after the
+    // call is not reached, the end of the body is not reachable
+    bool calls_no_return(Array<StmtNode*> const& body) const;
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
