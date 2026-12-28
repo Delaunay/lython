@@ -389,6 +389,14 @@ class Parser {
 
     Array<ParsingError> const& get_errors() const { return errors; }
 
+    // the diagnostics of the parsing errors (in source order): the code of the error kind, the
+    // message, the range of the token that was received
+    Array<Diagnostic> diagnostics();
+
+    // the diagnostic of a parsing error: its code, its message, the range of the token it
+    // received (the one of the node it was parsing otherwise), the file of the lexer
+    Diagnostic diagnostic(ParsingError const& error);
+
     enum class Mode
     {
         Stmt,

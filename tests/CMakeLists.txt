@@ -277,6 +277,18 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_fmt_no_dump PROPERTIES
   PASS_REGULAR_EXPRESSION "SyntaxError"
   FAIL_REGULAR_EXPRESSION "# a syntax error")
+# the text of the diagnostics of `lython lint`: a sema error that points at a statement alone
+# (`import nope`) prints the statement and no caret, a parsing error prints the source line as
+# written (not the text of the half built node) and the location of the compiler
+ADD_TEST(
+  NAME lython_lint_text
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_text.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_text PROPERTIES
+  PASS_REGULAR_EXPRESSION "Parsing error messages \\(1\\)\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 2[^\n]*\n[^\n]*    \|x = = 2\n[^\n]*    \|    \^\n[^\n]*SyntaxError: Expected an expression\n[^\n]*\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 3, in <module>\n    \|import nope\nModuleNotFoundError: No module named 'nope'\n\nstatus=1")
+
 # repl with its input from a pipe: the statements are executed until the end of the input,
 # backslashes, open brackets and blocks continue on the next lines
 ADD_TEST(
@@ -455,6 +467,16 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
+
+# the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
+# severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
+ADD_TEST(
+  NAME lython_lint_json
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint --json ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
 
 ADD_TEST(
   NAME lython_profile

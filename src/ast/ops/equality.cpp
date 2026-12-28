@@ -280,7 +280,8 @@ struct Equality {
     }
     bool settype(SetType* a, SetType* b, int depth) { return exec(a->value, b->value, depth); }
     bool tupletype(TupleType* a, TupleType* b, int depth) {
-        return exec(a->types, b->types, depth);
+        // tuple[T, ...] and tuple[T] are not the same type: the first is a tuple of any length
+        return a->variadic == b->variadic && exec(a->types, b->types, depth);
     }
 
     bool arrow(Arrow* a, Arrow* b, int depth) {

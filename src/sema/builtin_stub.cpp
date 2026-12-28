@@ -18,8 +18,23 @@ static const char* const object_type_names[] = {
     "range", "generator", "coroutine", "dict_keys", "dict_items", "dict_values", "ellipsis",
 };
 
-static bool is_object_type(StringView name) {
+bool is_object_type(String const& name) {
     for (const char* n: object_type_names) {
+        if (name == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the classes sema does not model: builtins.pyi declares `__getattr__ -> Any` on them, every
+// attribute they answer is of unknown type
+static const char* const open_class_names[] = {
+    "type", "super", "property", "staticmethod", "classmethod", "bytearray", "memoryview", "slice",
+};
+
+bool is_open_class(String const& name) {
+    for (const char* n: open_class_names) {
         if (name == n) {
             return true;
         }
@@ -39,7 +54,7 @@ static bool is_type_class(String const& name) {
             return true;
         }
     }
-    return is_object_type(StringView(name.c_str()));
+    return is_object_type(name);
 }
 
 // the protocols of the stub (classes deriving from Protocol)
@@ -60,7 +75,7 @@ String protocol_name(TypeExpr* type) {
     }
     if (Name* name = cast<Name>(type)) {
         StringView id = name->id;
-        if (is_protocol(id) || is_object_type(id)) {
+        if (is_protocol(id) || is_object_type(String(id))) {
             return String(id);
         }
     }
@@ -217,11 +232,12 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
             types.push_back(substitute(elt, params, parent));
             changed = changed || types.back() != elt;
         }
-        if (!changed) {
+        if (!changed && !tuple->variadic) {
             return type;
         }
         TupleType* result = parent->new_object<TupleType>();
         result->types     = types;
+        result->variadic  = tuple->variadic;
         return result;
     }
     case NodeKind::Arrow: {
