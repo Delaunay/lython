@@ -95,6 +95,26 @@ channels or threads raises ``RuntimeError`` there (nothing can post to end the w
 A stream nobody closed is closed by the finalizer of its ``StreamWriter`` (``lib/asyncio.py``,
 ``StreamWriter.__del__``; CPython also emits a ``ResourceWarning``, ignored by default). A
 ``Server`` nobody closes stays open until its VM is destroyed (the loop closes what is left).
+The standard input of the host
+------------------------------
+
+``input()`` and ``sys.stdin`` read the standard input of the process, which needs the ``Input``
+capability (``src/rvm/capabilities.h``): without it they raise a ``PermissionError``. A host
+gives its own input two ways:
+
+* ``VM::in`` (a ``std::istream``, ``std::cin`` by default with the capability): the stream a
+  program reads character by character, as CPython does
+* ``VM::input_host`` (a ``VMInput``, ``src/rvm/vm.h``): the host gives **one line of text at a
+  time**, and may suspend the VM while it waits for it. It wins over ``VM::in``. ``sys.stdin``
+  is then line based: every line comes back with its newline (``readline``, ``read``,
+  ``readlines``, iterating over the stream), ``input()`` gets the line as it is; ``isatty()`` is
+  false. ``false`` from the host is the end of the input (``EOFError`` for ``input()``)
+
+The WebAssembly JS API uses the second one: ``session.setInput(fn)`` (JSPI bundle only,
+``src/wasm/api.cpp``) asks the page for a line while the run is suspended; without JSPI the
+handler is never called. In both bundles ``input()`` raises a ``PermissionError`` without the
+``Input`` capability. With the capability but no handler the input is empty (``EOFError``): the
+page never reads the process' stdin.
 
 Tests
 -----

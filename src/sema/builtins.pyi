@@ -17,6 +17,16 @@
 # -----------
 #   - `class list[T]`, `class str`, ... (the names in BUILTIN_TYPE_CLASSES of builtin_stub.cpp)
 #     declare the methods and attributes of the builtin types; they are not bound as names
+#   - `range`, `generator[T]`, `coroutine[T]`, `dict_keys[T]` / `dict_values[T]` / `dict_items[T]`
+#     and `ellipsis` are classes of the stub that are not bound as names either: they type the
+#     values python creates (range(3), the result of `iter(d.keys())`, an awaitable) and their
+#     names are types in the annotations even when a name of the stub is bound to something else
+#   - `tuple[T, ...]` (a tuple of any length) and `Callable[..., R]` (the arguments are not known)
+#     are declared with the variadic parameter of the stub syntax; `tuple[T, ...]` is a container
+#     of any length whose elements are T, `Callable[..., R]` accepts any arguments and gives R
+#   - the classes sema does not model (type, super, property, staticmethod, classmethod, bytearray,
+#     memoryview, slice) are declared here so their values are known: every attribute of them is
+#     of unknown type (they answer `__getattr__`)
 #   - the classes deriving from Protocol describe the arguments of the declarations, they are not
 #     visible to the programs: an argument satisfies a protocol when its type has its methods
 #   - `Any` is an unknown type: it is not checked

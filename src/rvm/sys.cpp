@@ -129,13 +129,29 @@ const char* stream_name(VM& vm, TValue self) {
 }
 
 // the input stream of sys.stdin: VM::in (the host's, or the standard input with the Input
-// capability)
+// capability). Only for a VM reading a stream: a VM whose host gives the input (VM::input_host)
+// reads it line by line (VM::read_input_line), it has no stream
 std::istream& input_of(VM& vm, const char* what) {
     if (vm.in == nullptr) {
         vm.require(Capability::Input, what);
         vm.raise(vm.b.RuntimeError, std::string(what) + ": lost sys.stdin");
     }
     return *vm.in;
+}
+
+// one line of the input of a VM whose host gives it (VM::input_host): a line with its newline,
+// '' at the end of the input. The host is line based: every line it gives ends with a newline
+// here, and the lines it gives are cut by `size` (what is cut is lost: the host reads a line at
+// a time). `what`: the name of the call, for the errors of a missing capability
+std::string host_read_line(VM& vm, const char* what) {
+    if (!vm.allowed(Capability::Input)) {
+        vm.require(Capability::Input, what);
+    }
+    std::string line;
+    if (!vm.read_input_line(line)) {
+        return "";
+    }
+    return line + "\n";
 }
 
 void not_readable(VM& vm, TValue self) {
@@ -177,14 +193,37 @@ TValue textio_readline(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "readline", first);
     not_readable(vm, self);
-    return vm.str(read_line(vm, size_arg(vm, args, first)));
+    int64_t size = size_arg(vm, args, first);
+    if (vm.input_host) {
+        std::string line = host_read_line(vm, "readline()");
+        if (size >= 0 && int64_t(line.size()) > size) {
+            line.resize(size);
+        }
+        return vm.str(line);
+    }
+    return vm.str(read_line(vm, size));
 }
 
 TValue textio_read(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "read", first);
     not_readable(vm, self);
-    int64_t       size = size_arg(vm, args, first);
+    int64_t size = size_arg(vm, args, first);
+    if (vm.input_host) {
+        // the host reads a line at a time: `size` cuts it, the rest of the line is lost
+        std::string text;
+        while (size < 0 || int64_t(text.size()) < size) {
+            std::string line = host_read_line(vm, "read()");
+            if (line.empty()) {
+                break;
+            }
+            text += line;
+        }
+        if (size >= 0 && int64_t(text.size()) > size) {
+            text.resize(size);
+        }
+        return vm.str(text);
+    }
     std::istream& in   = input_of(vm, "read()");
     std::string   text;
     int           c;
@@ -204,7 +243,7 @@ TValue textio_readlines(VM& vm, TValue bound, CallArgs const& args) {
     List* lines = vm.new_list();
     Pin   pin(vm, {obj(lines)});
     while (true) {
-        std::string line = read_line(vm, -1);
+        std::string line = vm.input_host ? host_read_line(vm, "readlines()") : read_line(vm, -1);
         if (line.empty()) {
             break;
         }
@@ -222,7 +261,7 @@ TValue textio_next(VM& vm, TValue bound, CallArgs const& args) {
     int    first = 0;
     TValue self  = receiver(vm, bound, args, vm.b.textio, "__next__", first);
     not_readable(vm, self);
-    std::string line = read_line(vm, -1);
+    std::string line = vm.input_host ? host_read_line(vm, "__next__()") : read_line(vm, -1);
     if (line.empty()) {
         vm.raise(vm.b.StopIteration, "");
     }
@@ -338,7 +377,7 @@ TValue textio_isatty(VM& vm, TValue bound, CallArgs const& args) {
     TValue self  = receiver(vm, bound, args, vm.b.textio, "isatty", first);
     // a VM writing to a stream of its own (tests, embedding) is not a terminal
     if (self.same(vm.sys_stdin)) {
-        return TValue::boolean(vm.in == &std::cin && ::isatty(0) != 0);
+        return TValue::boolean(vm.input_host == nullptr && vm.in == &std::cin && ::isatty(0) != 0);
     }
     bool own = self.same(vm.sys_stderr) ? vm.err != &std::cerr : vm.out != &std::cout;
     return TValue::boolean(!own && ::isatty(self.same(vm.sys_stderr) ? 2 : 1) != 0);

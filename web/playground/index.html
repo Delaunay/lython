@@ -30,6 +30,9 @@
   #source, #editor, #result { min-height: 0; }
   #editor { flex: 1; }
   #problems { flex: none; height: 25%; }
+  #modules { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #modules select { font: inherit; max-width: 40%; }
+  #modules label { color: var(--muted); font-size: 0.9rem; }
   .code { height: 100%; }
   .monaco-editor { outline: 1px solid var(--border); }
   pre { overflow: auto; white-space: pre-wrap; }
@@ -47,11 +50,19 @@
   <button data-op="lowered">Lowered</button>
   <button data-op="disassemble">Bytecode</button>
   <button id="stop" disabled>Stop</button>
+  <button id="share" title="A link to this program: the code and the modules are in the link">Share</button>
   <span id="status"></span>
 </header>
 <main>
   <div id="source">
     <div id="editor"><textarea id="code" spellcheck="false" aria-label="code"></textarea></div>
+    <div id="modules">
+      <label for="files">Modules</label>
+      <select id="files" title="The file the editor shows; main.py is the program itself"></select>
+      <button id="add-module" title="A new module, imported by the program with `import <name>`">New module</button>
+      <button id="del-module" title="Delete the module shown by the editor">Delete</button>
+      <span id="modules-status" role="status"></span>
+    </div>
     <pre id="problems" role="status" aria-label="problems"
          title="Semantic analysis: the errors in the syntax, names and types, updated as you type"></pre>
   </div>

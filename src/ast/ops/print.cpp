@@ -1390,7 +1390,12 @@ ReturnType Printer::arraytype(ArrayType const* self, int depth, std::ostream& ou
 
 ReturnType Printer::tupletype(TupleType const* self, int depth, std::ostream& out, int level) {
     out << "Tuple[";
-    out << join<ExprNode*>(", ", self->types) << "]";
+    out << join<ExprNode*>(", ", self->types);
+    // tuple[T, ...]: a tuple of any length
+    if (self->variadic) {
+        out << ", ...";
+    }
+    out << "]";
     return false;
 }
 

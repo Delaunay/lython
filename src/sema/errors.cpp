@@ -95,54 +95,94 @@ String get_parent(SemaException const& error) {
     return "<module>";
 }
 
-void SemaErrorPrinter::print(SemaException const& err) {
-    String filename = get_filename();
-    Node*  node     = err.expr;
-    String parent   = get_parent(err);
+Diagnostic SemaException::diagnostic(String const& file) const {
+    Diagnostic diag;
+    diag.code     = code;
+    diag.severity = Severity::Error;
+    diag.message  = what();
+    diag.file     = file;
 
-    int  line    = 0;
-    bool written = false;
-
-    if (err.stmt != nullptr) {
-        line = err.stmt->lineno;
+    // the node the error is about: the expression it points at, the statement otherwise
+    Node const* anchor = expr;
+    if (anchor == nullptr) {
+        anchor = stmt;
     }
-    // the line that is printed below (an expression statement has no line of its own)
-    if (err.expr != nullptr && err.expr->lineno > 0) {
-        line = err.expr->lineno;
+    diag.anchor = anchor;
+    diag.range  = DiagnosticRange::of(anchor);
+
+    // the line of the printer: the line of the expression, the one of its statement otherwise
+    // (an expression statement has no line of its own)
+    if (expr != nullptr && expr->lineno > 0) {
+        diag.range.lineno = expr->lineno;
+    } else if (stmt != nullptr) {
+        diag.range.lineno = stmt->lineno;
+    }
+    return diag;
+}
+
+// the text printer of a diagnostic: the source line the lexer kept (its columns refer to it),
+// the text of the statement the error points at otherwise, the `^` under the range of the
+// expression the error points at (an error about a statement alone has no `^`)
+void SemaErrorPrinter::print(Diagnostic const& diag) {
+    String parent = "<module>";
+    if (diag.anchor != nullptr) {
+        parent = shortprint(get_parent(diag.anchor));
     }
 
-    firstline() << "File \"" << filename << "\", line " << line << ", in " << parent;
+    int line = diag.range.lineno;
+
+    firstline() << "File \"" << diag.file << "\", line " << line << ", in " << parent;
 
     {
         auto         noline_buf = NoNewLine(out);
         std::ostream noline(&noline_buf);
         codeline();
 
-        // the source line of the expression when the lexer kept it, its columns refer to it
+        // the source line of the expression the error points at (its columns refer to it), the
+        // text of the statement it belongs to otherwise
         String source;
         bool   complete = false;
-        int    lineno   = err.expr != nullptr ? err.expr->lineno : -1;
+        bool   written  = false;
+
+        // the line of the expression, the one of its statement otherwise (an expression statement
+        // has no line of its own)
+        int lineno = diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression
+                         ? diag.range.lineno
+                         : -1;
 
         if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
             complete) {
             current_line = source;
             written      = true;
-        } else if (err.stmt != nullptr) {
-            current_line = str(err.stmt);
-            written      = true;
-        } else {
-            current_line = str(node);
+        } else if (diag.anchor != nullptr) {
+            StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
+                                     ? (StmtNode const*)diag.anchor
+                                     : get_parent_stmt(const_cast<Node*>(diag.anchor));
+            current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
+            written              = true;
         }
         noline << current_line;
         noline.flush();
+
+        // the `^` under the expression the error is about: an error that points at a statement
+        // alone (`import nope`) has none
+        if (written && diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression) {
+            underline(diag.range);
+        }
     }
 
-    if (written && err.expr != nullptr) {
-        underline(*err.expr);
-    }
-
-    errorline() << err.what();
+    errorline() << diag.message;
     end();
 }
+
+String SemaErrorPrinter::filename(AbstractLexer* lexer) {
+    if (lexer != nullptr) {
+        return lexer->file_name();
+    }
+    return "<input>";
+}
+
+// the printer of the errors of the analyser: the record of the error, the file of the lexer
+void SemaErrorPrinter::print(SemaException const& err) { print(err.diagnostic(filename(lexer))); }
 
 }  // namespace lython

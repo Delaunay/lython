@@ -164,7 +164,14 @@ TypeExpr* SemanticAnalyser::stub_instance_type(String const& name, TypeParams co
         return type;
     }
     if (name == "tuple") {
-        return nullptr;  // the number of elements is not known
+        // tuple[T, ...]: a tuple of any length, its elements are all T
+        if (params.size() > 0 && params[0].second != nullptr) {
+            TupleType* type = parent->new_object<TupleType>();
+            type->types.push_back(params[0].second);
+            type->variadic = true;
+            return type;
+        }
+        return nullptr;  // tuple(xs): the elements are not known
     }
     if (name == "float") {
         return make_ref(parent, "f64", Type_t());
@@ -378,6 +385,13 @@ bool SemanticAnalyser::satisfies(String const& protocol, TypeExpr* actual, int d
         if (cls == nullptr) {
             return true;  // a class object, a function, a module, ...: not checked
         }
+        // the classes sema does not model (type, super, property, ...): their attributes are
+        // unknown, they might have the method of the protocol
+        if (StubClass const* regular = stub.regular_class(cls)) {
+            if (is_open_class(regular->name)) {
+                return true;
+            }
+        }
         if (open_class(cls)) {
             return true;
         }
@@ -432,6 +446,16 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
 
     // Callable: functions, classes, objects with __call__ are not compared in detail
     if (expected->kind == NodeKind::Arrow) {
+        // Callable[..., R]: the arguments are not known, only the return type is
+        Arrow* e = cast<Arrow>(expected);
+        if (e != nullptr && e->args.empty() && e->names.size() == 1 && e->names[0] == StringRef("...") &&
+            actual->kind == NodeKind::Arrow) {
+            TypeExpr* got = cast<Arrow>(actual)->returns;
+            if (got == nullptr) {
+                return true;  // unknown (a generator, a coroutine, ...)
+            }
+            return accepts(e->returns, got, depth + 1);
+        }
         if (actual->kind == NodeKind::Arrow) {
             return compatible(expected, actual);
         }
@@ -474,6 +498,13 @@ bool SemanticAnalyser::accepts(TypeExpr* expected, TypeExpr* actual, int depth) 
         if (actual->kind == NodeKind::TupleType) {
             TupleType* e = cast<TupleType>(expected);
             TupleType* a = cast<TupleType>(actual);
+            if (e->variadic && !e->types.empty()) {
+                // tuple[T, ...]: a tuple of any length whose elements are all T
+                return (a->variadic || accepts(e->types[0], element_type(a), depth + 1));
+            }
+            if (a->variadic && !a->types.empty()) {
+                return accepts(element_type(e), a->types[0], depth + 1);
+            }
             if (e->types.size() != a->types.size()) {
                 return false;
             }
@@ -531,6 +562,11 @@ void SemanticAnalyser::unify(TypeExpr* pattern, TypeExpr* actual, TypeParams& su
         if (actual->kind == NodeKind::TupleType) {
             TupleType* p = cast<TupleType>(pattern);
             TupleType* a = cast<TupleType>(actual);
+            // tuple[T, ...]: T is the type of the elements
+            if (p->variadic && !p->types.empty()) {
+                unify(p->types[0], element_type(a), subst, depth + 1);
+                return;
+            }
             if (p->types.size() == a->types.size()) {
                 for (std::size_t i = 0; i < p->types.size(); i++) {
                     unify(p->types[i], a->types[i], subst, depth + 1);
@@ -614,8 +650,8 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
         return -1;
     };
 
-    auto arity = [&](Node* node, String const& message) {
-        problems.push_back({node, message, true});
+    auto arity = [&](Node* node, String const& message, String const& code) {
+        problems.push_back({node, message, true, code});
         ok = false;
     };
 
@@ -661,8 +697,10 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             if (i < npos) {
                 if (kw >= 0) {
                     kw_used[kw] = true;
-                    arity(n, fmtstr("TypeError: {}() got multiple values for argument '{}'",
-                                         sig.name, str(param.name)));
+                    arity(n,
+                              fmtstr("TypeError: {}() got multiple values for argument '{}'",
+                                     sig.name, str(param.name)),
+                              "E-type-arity");
                 }
                 bind(param, args.positional[i]);
                 i += 1;
@@ -699,16 +737,22 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
     int offset = sig.method ? 1 : 0;  // python counts self in the messages of the methods
     if (i < npos && !varargs) {
         if (sig.builtin) {
-            arity(n, fmtstr("TypeError: {} expected at most {}, got {}",
-                                 sig.name, plural(max_pos, "argument"), npos));
+            arity(n,
+                      fmtstr("TypeError: {} expected at most {}, got {}",
+                             sig.name, plural(max_pos, "argument"), npos),
+                      "E-type-arity");
         } else if (min_pos == max_pos) {
-            arity(n, fmtstr("TypeError: {}() takes {} but {} {} given",
-                                 sig.name, plural(max_pos + offset, "positional argument"),
-                                 npos + offset, npos + offset == 1 ? "was" : "were"));
+            arity(n,
+                      fmtstr("TypeError: {}() takes {} but {} {} given",
+                             sig.name, plural(max_pos + offset, "positional argument"),
+                             npos + offset, npos + offset == 1 ? "was" : "were"),
+                      "E-type-arity");
         } else {
-            arity(n, fmtstr("TypeError: {}() takes from {} to {} positional arguments but {} {} given",
-                                 sig.name, min_pos + offset, max_pos + offset,
-                                 npos + offset, npos + offset == 1 ? "was" : "were"));
+            arity(n,
+                      fmtstr("TypeError: {}() takes from {} to {} positional arguments but {} {} given",
+                             sig.name, min_pos + offset, max_pos + offset,
+                             npos + offset, npos + offset == 1 ? "was" : "were"),
+                      "E-type-arity");
         }
     }
     // f.__defaults__ = (...), f.__kwdefaults__ = {...}, f.__code__ = ...: the program changes
@@ -719,12 +763,16 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
                                          contains(stored_attributes, StringRef("__code__")));
     if (!missing_pos.empty() && !redefaults) {
         if (sig.builtin) {
-            arity(n, fmtstr("TypeError: {} expected at least {}, got {}",
-                                 sig.name, plural(min_pos, "argument"), npos));
+            arity(n,
+                      fmtstr("TypeError: {} expected at least {}, got {}",
+                             sig.name, plural(min_pos, "argument"), npos),
+                      "E-type-arity");
         } else {
-            arity(n, fmtstr("TypeError: {}() missing {}: {}",
-                                 sig.name, plural(int(missing_pos.size()), "required positional argument"),
-                                 quoted_list(missing_pos)));
+            arity(n,
+                      fmtstr("TypeError: {}() missing {}: {}",
+                             sig.name, plural(int(missing_pos.size()), "required positional argument"),
+                             quoted_list(missing_pos)),
+                      "E-type-arity");
         }
     }
     for (std::size_t k = 0; k < args.keywords.size(); k++) {
@@ -735,14 +783,17 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             bind(*kwargs, args.keywords[k]);
         } else {
             arity(args.keywords[k].node,
-                  fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
-                              sig.name, str(args.keywords[k].name)));
+                      fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
+                             sig.name, str(args.keywords[k].name)),
+                      "E-type-arity");
         }
     }
     if (!missing_kw.empty() && !rekwdefaults) {
-        arity(n, fmtstr("TypeError: {}() missing {}: {}",
-                             sig.name, plural(int(missing_kw.size()), "required keyword-only argument"),
-                             quoted_list(missing_kw)));
+        arity(n,
+                  fmtstr("TypeError: {}() missing {}: {}",
+                         sig.name, plural(int(missing_kw.size()), "required keyword-only argument"),
+                         quoted_list(missing_kw)),
+                  "E-type-arity");
     }
     return ok;
 }
@@ -825,7 +876,10 @@ TypeExpr* SemanticAnalyser::call_overloads(Call*             n,
         report = &all_problems[0];
     }
     for (MatchProblem const& problem: *report) {
-        sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
+        sema_error<TypeError>(problem.node,
+                              LOC,
+                              std::string(problem.message.c_str()),
+                              std::string(problem.code.data(), problem.code.size()));
     }
     return nullptr;
 }
@@ -958,7 +1012,10 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     Array<MatchProblem> problems;
     if (!match_signature(sig, args, subst, problems, n, depth)) {
         for (MatchProblem const& problem: problems) {
-            sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
+            sema_error<TypeError>(problem.node,
+                                  LOC,
+                                  std::string(problem.message.c_str()),
+                                  std::string(problem.code.data(), problem.code.size()));
         }
     }
     return result;
@@ -1150,7 +1207,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             if (!arity_ok) {
                 for (MatchProblem const& problem: problems) {
                     if (problem.arity) {
-                        sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
+                        sema_error<TypeError>(problem.node,
+                                              LOC,
+                                              std::string(problem.message.c_str()),
+                                              std::string(problem.code.data(), problem.code.size()));
                     }
                 }
             } else {
@@ -1207,7 +1267,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
         }
         if (!open_class(cls)) {
-            SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", str(cls->name)));
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmtstr("TypeError: '{}' object is not callable", str(cls->name)),
+                       "E-type-not-callable");
         }
         return nullptr;
     }
@@ -1252,7 +1315,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         bool   none = equal(type, None_t()) || type_id(type) == "None";
         if ((!kind.empty() && kind != "Iterator" && kind != "Iterable") || none || equal(type, lython::Module_t())) {
             String shown = !kind.empty() ? kind : String(none ? "NoneType" : "module");
-            SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", shown));
+            SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", shown),
+                      "E-type-not-callable");
         }
     }
     return nullptr;

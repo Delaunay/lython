@@ -152,3 +152,29 @@ def fun():
 
 # >> error:: TypeError: expression `xs[0]` of type `i32` is not compatible with expression `"a"` of type `str`
 # >> error:: TypeError: list.append() argument 'object' must be `i32`, got `str`
+
+# > sema: a tuple of any length: the elements are checked, the number of them is not
+# >> code
+def fun(t: tuple[i32, ...]) -> i32:
+    a, *b = t
+    return t[0] + len(b)
+
+fun((1, 2, 3))
+fun((1,))
+# <<
+
+# > sema: a tuple of any length rejects the elements it cannot hold
+# >> code
+def fun(t: tuple[i32, ...]) -> i32:
+    return t[0] + "a"
+
+fun((1, 2))
+# <<
+
+# >> error:: TypeError: unsupported operand type(s) for Add: 'i32' and 'str'
+
+# > sema: the object types of builtins.pyi are types (range, generator[T], dict_keys[T], ...)
+# >> code
+def fun(r: range, g: generator[i32], v: dict_keys[str], c: coroutine[i32], w: dict_values[i32], x: dict_items[tuple[str, i32]]) -> i32:
+    return len(r) + next(iter(g)) + len(v) + len(w) + len(x)
+# <<
