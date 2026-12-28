@@ -18,6 +18,7 @@
 // `--no-stdlib`).
 
 #include <string>
+#include <vector>
 
 namespace lython {
 namespace rvm {
@@ -33,6 +34,13 @@ bool provides_module(std::string const& name);
 
 // the module is one of the native modules of the VM core
 bool is_native_module(std::string const& name);
+
+// the names of the native modules of the VM core, in the order of library.cpp (the single list:
+// the factories registered as `__native_module_<name>` in builtins.cpp / weakref.cpp, the ones
+// of the comptime builders). `comptime` is among them: a lython only module (docs/comptime.rst)
+// the VM registers for its own compile time code, not a module of the python standard library.
+// The tests check the list against the factories the VM registers (tests/rvm_library_test.cpp).
+std::vector<std::string> const& native_module_names();
 
 }  // namespace rvm
 }  // namespace lython
