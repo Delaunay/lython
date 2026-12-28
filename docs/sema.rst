@@ -73,6 +73,19 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+Forward references
+------------------
+
+The names a module binds with a ``def`` or a ``class`` are bound before its body is analysed: a
+function or a method can use a class or a function defined after it. A class is a type, so its
+instances, its attributes and its methods are typed even when its body is analysed later; the
+type of a function is its arrow, known when its signature is analysed (the bodies of the module
+level functions are analysed at the end of the module, once every name is bound, so a call to one
+of them is checked against its arguments and its return annotation). The annotations of a module
+level function are resolved when its signature is analysed: ``def f() -> Point:`` before
+``class Point`` is a ``NameError``, like python. A nested function using a local of the enclosing
+function bound after it is still a ``NameError``.
+
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
 declared as classes of the stub too, but are not bound as names: they type the values

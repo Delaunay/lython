@@ -34,6 +34,15 @@ struct SemaContext {
     bool arrow = false;
 };
 
+// a name the module binds with a `def` or a `class` (its definition node): the binding is added
+// before the module body is analysed, the type of a class is known right away, the type of a
+// function is its arrow once the signature was analysed
+struct ForwardName {
+    StringRef name;
+    Node*     value;
+    bool      is_class;
+};
+
 /* The semantic analysis (SEM-A) happens after the parsing, the AST can be assumed to be
  * syntactically correct its job is to detect issues that could prevent a succesful compilation.
  *
@@ -439,6 +448,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // functions whose body is analysed at the end of the module
     bool                defer_bodies = false;
     Array<FunctionDef*> deferred_bodies;
+    // the names bound by the module level functions and classes (in source order), bound before
+    // the module body is analysed so a body can use the definitions of the module after it
+    Array<ForwardName>  forward_names;
+    void                bind_forward_names(Array<StmtNode*> const& body);
+    void                unbind_forward_names();
 
     // the names the current module binds somewhere (assignments, definitions, imports, the
     // `global` declarations of its functions): a function body can use them before they are

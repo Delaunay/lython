@@ -11,9 +11,10 @@ struct BindingEntry {
                  Node*     b       = nullptr,
                  TypeExpr* c       = nullptr,
                  int       type_id = -1,
-                 int       store_id = -1):
+                 int       store_id = -1,
+                 bool      d       = false):
         name(a),
-        value(b), type(c), type_id(type_id), store_id(store_id)
+        value(b), type(c), type_id(type_id), store_id(store_id), forward(d)
     {}
 
     bool operator==(BindingEntry const& b) const {
@@ -28,6 +29,9 @@ struct BindingEntry {
     int       load_id  = 0;
     bool      annotated = false;  // `x: T`: the assignments must keep the type T
     bool      type_param = false; // def f[T] / class C[T]: T is an unknown type in annotations
+    // a forward reference: the name of the module is bound after this point (a function or a
+    // class defined below it), the binding is the definition itself, its type is not known yet
+    bool      forward = false;
 };
 
 std::ostream& print(std::ostream& out, BindingEntry const& entry);
@@ -38,7 +42,16 @@ struct Bindings {
     struct Name* make_reference(Node* parent, StringRef const& name, ExprNode* type = nullptr);
 
     // returns the varid it was inserted as
-    int add(StringRef const& name, Node* value, TypeExpr* type, int type_id=-1);
+    int add(StringRef const& name, Node* value, TypeExpr* type, int type_id = -1, int store_id = -1,
+            bool forward = false);
+
+    // the forward reference of `name`: the binding of the definition of the module bound after
+    // this point (nullptr when the name is not forward bound)
+    BindingEntry const* forward(StringRef const& name) const;
+
+    // the forward references added to `bindings` (in order), dropped by drop_forward
+    Array<int> forward_ids;
+    void       drop_forward();
 
     BindingEntry* find(StringRef const& name) {
         lyassert(bindings.size() > 0 , "");

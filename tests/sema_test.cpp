@@ -279,6 +279,9 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             std::tie(deduced_type, errors) = sema_it(code, "", mod);
 
+            // the bodies of the module level functions and methods are analysed at the end of
+            // the module: their errors come after the errors of the module level statements
+            // (in source order among themselves)
             REQUIRE(errors == expected_errors);
 
             // SEMA -> LOWERING: the lowering assumes the code has no SyntaxError
@@ -884,6 +887,33 @@ TEST_CASE("SEMA_Soundness") {
         // builtins.__import__ = hook: an import binds whatever the hook returns
         {"import_hook", "import builtins\nbuiltins.__import__ = lambda *a: 42\nimport anything\n", {}},
         {"lowered_builtins_store", "import builtins\nbuiltins.injected = 1\nprint(injected)\n", {}},
+        // a function or a method can use a class or a function of the module defined after it
+        // (a nested function using a local of the enclosing function bound after it is a NameError)
+        {"forward_references",
+         "def make() -> Point:\n"
+         "    return Point(1, 2)\n"
+         "def make_any():\n"
+         "    return Point(3, 4)\n"
+         "class Point:\n"
+         "    def __init__(self, x: int, y: int):\n"
+         "        self.x = x\n"
+         "        self.y = y\n"
+         "class A:\n"
+         "    def other(self) -> B:\n"
+         "        return B()\n"
+         "class B:\n"
+         "    pass\n"
+         "def outer():\n"
+         "    def inner():\n"
+         "        return later\n"
+         "    later = 1\n"
+         "    return inner\n"
+         "print(make().x + make_any().y, A().other().__class__.__name__)\n"
+         "try:\n"
+         "    outer()()\n"
+         "except NameError:\n"
+         "    pass\n",
+         {"NameError: name 'later' is not defined"}},
     };
 
     for (SoundnessCase const& c: cases) {
