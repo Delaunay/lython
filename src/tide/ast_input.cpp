@@ -389,16 +389,17 @@ void ASTEditor::draw(float dt) {
         }
     }
 
-    // Show sema error
+    // Show the diagnostics of the module (the records of src/diagnostics.h: the code of the
+    // problem, its message; the ranges and the anchors are what the editor highlights)
     // if (sema != nullptr)
     {
         float col = 550;
         ImVec2 cursor = ImVec2(col, 0);
 
-        for(auto& error: sema.errors) {
-            const char* txt = error->what();
-            drawlist->AddText(cursor, ImColor(255, 255, 255), txt);
-            ImVec2 size =  style.font->CalcTextSizeA(style.font_size, FLT_MAX, 0.0f, txt);
+        for (Diagnostic const& diagnostic: sema.diagnostics()) {
+            String const& txt = diagnostic.message;
+            drawlist->AddText(cursor, ImColor(255, 255, 255), txt.c_str());
+            ImVec2 size =  style.font->CalcTextSizeA(style.font_size, FLT_MAX, 0.0f, txt.c_str());
             cursor = ImVec2(col, size.y + cursor.y);
         }
     }

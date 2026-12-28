@@ -3404,23 +3404,23 @@ static void parse_error_info(ParsingError const& perr, std::string const& code, 
     if (error.kind != "IndentationError" && error.kind != "TabError") {
         error.kind = "SyntaxError";
     }
+    // the message of the error (without its kind)
     lython::String msg = ParsingErrorPrinter::message(perr);
-    error.msg  = std::string(msg.data(), msg.size());
+    error.msg          = std::string(msg.data(), msg.size());
 
-    // a newline / end of file token is on the line after the statement it ends (see
-    // ParsingErrorPrinter::print_tok): the error is after the last character of the statement
-    Token const& tok    = perr.received_token;
-    bool         at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
-    int          line   = tok.line();
-    if (at_end && (tok.type() != tok_eof || tok.col() == 0) && line > 1) {
-        line -= 1;
-    }
-    error.lineno = line;
-    error.text   = text_line(code, line);
+    // the diagnostic of the error: the line and the columns of the token it received (a newline /
+    // end of file token is on the line after the statement it ends, see
+    // ParsingErrorPrinter::print_tok)
+    Diagnostic diagnostic = ParsingErrorPrinter::diagnostic_of(perr, lython::String("<input>"));
+    Token const& tok      = perr.received_token;
+    bool         at_end   = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+
+    error.lineno = diagnostic.range.lineno;
+    error.text   = text_line(code, error.lineno);
     if (at_end || error.kind != "SyntaxError") {
         error.offset = char_offset(error.text, line_size(error.text)) + 1;
     } else {
-        error.offset = char_offset(error.text, std::max(0, int(tok.begin_col()))) + 1;
+        error.offset = char_offset(error.text, std::max(0, diagnostic.range.col_offset)) + 1;
     }
     error.end_lineno = error.lineno;
     error.end_offset = error.offset;
@@ -3553,25 +3553,28 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         }
     }
     auto report_strict = [&](auto& errors) {
-        std::string all;
+        // the diagnostics of the errors of the module: an error stops the program, a warning is
+        // reported and does not (nothing emits one yet)
+        Array<Diagnostic> diagnostics;
         for (auto& err: errors) {
-            CommonAttributes const* where = err->expr;
-            if (where == nullptr || where->lineno <= 0) {
-                where = err->stmt;
-            }
+            diagnostics.push_back(err.get()->diagnostic(lython::String(filename.c_str())));
+        }
+
+        std::string all;
+        for (Diagnostic const& diagnostic: diagnostics) {
             all += filename;
-            if (where != nullptr && where->lineno > 0) {
-                all += ":" + std::to_string(where->lineno);
+            if (diagnostic.range.lineno > 0) {
+                all += ":" + std::to_string(diagnostic.range.lineno);
             }
-            all += ": " + std::string(err->what()) + "\n";
+            all += ": " + std::string(diagnostic.message.data(), diagnostic.message.size()) + "\n";
         }
-        auto&                   first = errors[0];
-        CommonAttributes const* where = first->expr;
-        if (where == nullptr || where->lineno <= 0) {
-            where = first->stmt;
+        Diagnostic const& first           = diagnostics[0];
+        CommonAttributes const* where     = first.anchor == nullptr ? nullptr : (CommonAttributes const*)first.anchor;
+        if (where != nullptr && where->lineno <= 0) {
+            where = nullptr;
         }
-        invalid("strict mode: " + std::string(first->what()), where);
-        error.formatted = all + std::to_string(errors.size()) + " error(s) (--strict)";
+        invalid("strict mode: " + std::string(first.message.data(), first.message.size()), where);
+        error.formatted = all + std::to_string(count_blocking(diagnostics)) + " error(s) (--strict)";
     };
 
     // SEMA -> LOWERING -> VM. The errors python reports when it compiles (`return` outside a

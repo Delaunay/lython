@@ -22,7 +22,8 @@
 //   ly.format(code)       // {ok, output, error}  the code printed back from its AST
 //   ly.tokens(code)       // {ok, output, error}  the tokens of the lexer
 //   ly.lowered(code)      // {ok, output, error}  the A-normal form the compiler gets
-//   ly.sema(code)         // {ok, output, error}  the errors of the semantic analysis (types, names)
+//   ly.sema(code)         // {ok, output, error, diagnostics}  the errors of the semantic analysis
+//                          //   (types, names); `diagnostics` is their JSON document
 //   ly.disassemble(code)  // {ok, output, error}  the bytecode of the register VM
 //   ly.capabilities()     // the names of the capabilities a Session can grant
 //
@@ -47,6 +48,7 @@
 // freezes the page when it runs on the main thread of a browser.
 
 #include "ast/ops.h"
+#include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "logging/logging.h"
@@ -496,7 +498,9 @@ val lowered(std::string const& code) {
     return text_result(ok, output, error);
 }
 
-// the semantic analysis (names, types): not ok when it finds errors, `error` has all of them.
+// the semantic analysis (names, types): not ok when it finds errors, `error` has all of them
+// (the text of the records of src/diagnostics.h), `diagnostics` the records themselves as a JSON
+// document (code, severity, message, file, range) the playground draws.
 // The VM does not need it, a program with errors can still run
 val sema(std::string const& code) {
     quiet();
@@ -512,6 +516,7 @@ val sema(std::string const& code) {
     lython::Module* mod = parser.parse_module();
     StringStream    ss;
     std::string     error;
+    std::string     diagnostics;
     if (parser.has_errors()) {
         parser.show_diagnostics(ss);
         error = std::string("SyntaxError: ") + ss.str().c_str();
@@ -520,6 +525,9 @@ val sema(std::string const& code) {
             SemanticAnalyser analyser;
             analyser.exec(mod, 0);
             if (analyser.has_errors()) {
+                // the records of sema, as a JSON document (code, severity, message, file, range)
+                // the playground draws
+                diagnostics = diagnostics_to_json(analyser.diagnostics(&lex));
                 ss << "Semantic errors (" << analyser.errors.size() << ")\n";
                 analyser.show_diagnostic(ss, &lex);
                 error = ss.str().c_str();
@@ -529,7 +537,9 @@ val sema(std::string const& code) {
         }
     }
     delete mod;
-    return text_result(error.empty(), error.empty() ? "no errors\n" : "", error);
+    val result = text_result(error.empty(), error.empty() ? "no errors\n" : "", error);
+    result.set("diagnostics", diagnostics);
+    return result;
 }
 
 // the bytecode of the register VM

@@ -456,6 +456,16 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
 
+# the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
+# severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
+ADD_TEST(
+  NAME lython_lint_json
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint --json ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+
 ADD_TEST(
   NAME lython_profile
   WORKING_DIRECTORY .

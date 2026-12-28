@@ -138,3 +138,49 @@ error and a listed program sema accepts fails its test (remove it from the list)
 the list is the metric of the progress of sema. It only lists the programs that raise the
 errors on purpose (they catch them) and those that violate their annotations; every other program
 runs under ``--strict``.
+
+Diagnostics
+-----------
+
+The parser and sema emit the same record (``src/diagnostics.h``): a stable ``code``, a
+``severity`` (``error``, ``warning``, ``info``, ``hint``), the ``message``, the ``file``, the
+``range`` of the node it points at (python's four location attributes: ``lineno``,
+``col_offset``, ``end_lineno``, ``end_col_offset``, ``-1`` when the node has none) and the
+related locations that explain it.
+
+``SemanticAnalyser::diagnostics(lexer)`` and ``Parser::diagnostics()`` return the records of a
+module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
+through ``src/json`` for the language server, the MCP server and the wasm bundle
+(``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
+document of the module). ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
+``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /
+``has_blocking``): a warning is reported and does not stop the program (``lython lint --strict``
+fails on the warnings too, nothing emits one yet).
+
+The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
+ones of what it reports):
+
+=========================================== ===============================
+error                                       code
+=========================================== ===============================
+``NameError``                               ``E-name-undefined``
+``AttributeError``                          ``E-attr-undefined``
+``TypeError``                               ``E-type-incompatible``
+``TypeError`` (not callable)                ``E-type-not-callable``
+``TypeError`` (wrong number of arguments)   ``E-type-arity``
+``UnsupportedOperand``                      ``E-type-unsupported-operand``
+``ModuleNotFoundError``                     ``E-import-module-not-found``
+``ImportError``                             ``E-import-name-not-found``
+``ValueError``                              ``E-value-unpack``
+``IndexError``                              ``E-index-out-of-range``
+``SemaSyntaxError``                         ``E-syntax``
+``RecursionError``                          ``E-recursion``
+``RecursiveDefinition``                     ``E-definition-recursive``
+=========================================== ===============================
+
+The codes of the parser are the ones of its error kinds: ``E-syntax`` (``SyntaxError``),
+``E-indentation`` (``IndentationError``), ``E-tab`` (``TabError``), ``E-recursion``.
+
+The codes are stable: a consumer (an LSP quickfix, an MCP tool, TIDE) keys its behaviour on them,
+never on the message. One code per message is left to do (``TODO``): the ~40 messages of
+``SemaSyntaxError`` share ``E-syntax``.

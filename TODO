@@ -179,6 +179,30 @@ Tree VM (src/vm)
 * [ ] `try: ... except* E:` (Try::is_star) is evaluated like a plain `except E:` (no exception
       groups)
 
+Diagnostics (src/diagnostics.*)
+-------------------------------
+* [x] One record the parser and sema both emit (`src/diagnostics.h`: a stable code, a severity,
+      the message, the file, python's four location attributes, the related locations), the
+      functions that return them (`SemanticAnalyser::diagnostics`, `Parser::diagnostics`), their
+      JSON document (`src/diagnostics_json.h`, `lython lint --json`, `ly.sema(code).diagnostics`)
+      and the text printers rebuilt on them (docs/sema.rst). The codes are the ones of the error
+      classes of sema (the `TypeError`s: the kind of type error) and of the error kinds of the
+      parser
+* [ ] One code per message: the ~40 messages of SemaSyntaxError share `E-syntax`, the parser
+      messages share the code of their kind. A table of codes (E-syntax-return-outside-function,
+      ...) would let a quickfix key on what is wrong, not on the class of the error. The
+      `TypeError`s are already split (E-type-incompatible, E-type-not-callable, E-type-arity,
+      E-type-unsupported-operand)
+* [ ] No warning is emitted yet (the severity exists, `is_blocking` is the decision point): the
+      unused imports, the unused variables, the shadowed names. `lython lint --strict` fails on
+      them, `lython lint` reports them
+* [ ] The related locations ("first defined here", `RelatedLocation`) are empty: nothing fills
+      them yet, the records carry no explanation of where a name comes from
+* [ ] The consumers of the records: the language server and the MCP server ship
+      `diagnostics_to_json`, the playground gets the document of a module (`ly.sema(code)` returns
+      it, src/wasm/api.cpp), TIDE draws the records (src/tide/ast_input.cpp). What is left there:
+      the highlighting of the ranges and the anchors ("go to the definition")
+
 Values / meta
 -------------
 * [ ] getattr always copies the attribute, getattrref returns a pointer; the VM does not use

@@ -1899,15 +1899,12 @@ bool SemanticAnalyser::reorder_arguments(Call* call, FunctionDef* def) {
     for(Keyword kw: args) {
         if (kw.value == nullptr) {
             is_ok = false;
-            SEMA_ERROR(
-                call,
-                TypeError, 
-                fmt::format(
-                    "TypeError: {} missing 1 required positional argument: '{}'",
-                    str(call),
-                    str(kw.arg)
-                )
-            );
+            SEMA_ERROR(call,
+                       TypeError,
+                       fmt::format("TypeError: {} missing 1 required positional argument: '{}'",
+                                   str(call),
+                                   str(kw.arg)),
+                       "E-type-arity");
         }
         final_args.push_back(kw.value);
     }
@@ -3881,7 +3878,8 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
                        TypeError,
                        fmt::format("TypeError: {}() takes {} positional arguments but 1 was given",
                                    str(expr),
-                                   deco_t->arg_count()));
+                                   deco_t->arg_count()),
+                       "E-type-arity");
         } else if (value_t != nullptr && deco_t->args[0] != nullptr &&
                    !compatible(deco_t->args[0], value_t)) {
             SEMA_ERROR(expr,
@@ -5641,12 +5639,22 @@ TypeExpr* SemanticAnalyser::functiontype(FunctionType* n, int depth) { return Ty
 TypeExpr* SemanticAnalyser::expression(Expression* n, int depth) { return exec(n->body, depth); }
 
 bool SemanticAnalyser::has_errors() const { return !errors.empty(); }
-void SemanticAnalyser::show_diagnostic(std::ostream& out, class AbstractLexer* lexer) {
+
+Array<Diagnostic> SemanticAnalyser::diagnostics(AbstractLexer* lexer) {
+    Array<Diagnostic> diagnostics;
+    diagnostics.reserve(errors.size());
+    for (auto const& error: errors) {
+        diagnostics.push_back(error.get()->diagnostic(SemaErrorPrinter::filename(lexer)));
+    }
+    return diagnostics;
+}
+
+void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) {
     SemaErrorPrinter printer(out, lexer);
 
-    for (auto& diag: errors) {
+    for (Diagnostic const& diag: diagnostics(lexer)) {
         out << "  ";
-        printer.print(*diag.get());
+        printer.print(diag);
         out << "\n";
     }
 }
