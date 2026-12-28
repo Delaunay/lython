@@ -37,6 +37,48 @@ bool SemanticAnalyser::add_name(StringRef name, ExprNode* value, ExprNode* type)
     return true;
 }
 
+void SemanticAnalyser::mark_unresolved(Name_t* n) {
+    // the names of builtins.pyi are shared by every analysis (and thread): not written
+    if (n == nullptr || n->shared) {
+        return;
+    }
+    if (unresolved_names.find(n) == unresolved_names.end()) {
+        unresolved_marks.push_back(n);
+    }
+    unresolved_names[n] = true;
+}
+
+// the type of a name sema could not resolve: the uses of the value are not reported again
+bool SemanticAnalyser::is_unresolved_type(ExprNode* type) {
+    return type != nullptr && !unresolved_names.empty() && unresolved_type(type, 0);
+}
+
+// the same, walking the members of a union and the parameters of a subscript (shallow)
+bool SemanticAnalyser::unresolved_type(ExprNode* type, int depth) {
+    if (type == nullptr || unresolved_names.empty() || depth > 4) {
+        return false;
+    }
+    switch (type->kind) {
+    case NodeKind::Name: {
+        Name* name = cast<Name>(type);
+        return name != nullptr && !name->shared && unresolved_names.find(name) != unresolved_names.end();
+    }
+    case NodeKind::Subscript: {
+        // list[undefined_name] is still a list (the parameter is unknown, the container is not):
+        // only the value of the subscript can be an unresolved name
+        Subscript* sub = cast<Subscript>(type);
+        return sub != nullptr && unresolved_type(sub->value, depth + 1);
+    }
+    case NodeKind::BinOp: {
+        // undefined_name | int: a union of an unknown type is unknown
+        BinOp* op = cast<BinOp>(type);
+        return op != nullptr && op->op == BinaryOperator::BitOr &&
+               (unresolved_type(op->left, depth + 1) || unresolved_type(op->right, depth + 1));
+    }
+    default: return false;
+    }
+}
+
 BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
     if (scope_declarations.empty() || function_scopes.empty()) {
         return nullptr;
@@ -1500,6 +1542,9 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
     }
     if (unknown_name_is_error(n)) {
         SEMA_ERROR(n, NameError, n, n->id);
+        // the name is not resolved: the type of its value is unknown, its uses are not reported
+        // again (the errors do not cascade)
+        mark_unresolved(n);
     }
     return nullptr;
 #if 0
@@ -2609,6 +2654,12 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         return nullptr;
     }
 
+    // a name sema could not resolve: the attribute is not reported again (the NameError is the
+    // only error of the expression)
+    if (is_unresolved_type(type_t)) {
+        return nullptr;
+    }
+
     // super(): the attributes of the next class of the mro (not modeled), not of super itself
     if (StubClass const* stub_cls = builtin_stub().regular_class(class_t)) {
         if (stub_cls->name == "super") {
@@ -2777,6 +2828,11 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     auto* slice_t = exec_with_ctx(ExprContext::Load, n->slice, depth);
 
     if (value_t == nullptr) {
+        return nullptr;
+    }
+
+    // a name sema could not resolve: the subscript is not reported again
+    if (is_unresolved_type(value_t)) {
         return nullptr;
     }
 
@@ -3184,6 +3240,7 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
         // dict_keys[T], ...) are not bound: their name is a type in an annotation, not a value
         if (protocol_name(n).empty()) {
             SEMA_ERROR(n, NameError, n, n->id);
+            mark_unresolved(n);
         }
     }
     return nullptr;
@@ -5762,6 +5819,23 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     dynamic_attributes = false;
     dynamic_names      = false;
     collect_stored_attributes(stmt);
+
+    // the names reported unresolved by the analysis of a nested module (an import) are not the
+    // names of this module: their marks do not suppress anything here
+    Array<Name_t*> outer_unresolved = unresolved_marks;
+    struct RestoreUnresolved {
+        SemanticAnalyser& self;
+        Array<Name_t*>    saved;
+        ~RestoreUnresolved() {
+            self.unresolved_marks = saved;
+            self.unresolved_names.clear();
+            for (Name_t* name: saved) {
+                self.unresolved_names[name] = true;
+            }
+        }
+    } restore_unresolved{*this, outer_unresolved};
+    unresolved_marks.clear();
+    unresolved_names.clear();
 
     // create an entry point per module
     FunctionDef* entry = stmt->new_object<FunctionDef>();

@@ -504,6 +504,23 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<StringRef> lazy_functions;
     // a NameError for the name `n` (not reported when the names are dynamic)
     bool             unknown_name_is_error(ExprNode* n);
+
+    // The errors do not cascade: the uses of a value of unknown type are not reported again.
+    // A name sema could not resolve (a NameError, a ModuleNotFoundError) gives an unknown type;
+    // the module bound by an import of a module sema cannot read does too. A value of a wrong
+    // type is reported where it is used (x: i32 = "a" keeps i32, `x + 1` is checked).
+    // `unresolved_names`: the nodes of the names that were reported (they are shared with the
+    // stub, only the nodes of the module being analysed are written)
+    Dict<Name_t*, bool> unresolved_names;
+    // the marks of the module being analysed, dropped by the module() of the analyser
+    Array<Name_t*> unresolved_marks;
+    // `n` was reported as an unresolved name (or as the name of a module sema cannot read)
+    void mark_unresolved(Name_t* n);
+    // the type `type` (an annotation, the type of a value) comes from a name sema could not
+    // resolve: the uses of the value are not checked again
+    bool is_unresolved_type(ExprNode* type);
+    // the same, walking the members of a union and the parameters of a subscript (shallow)
+    bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;
