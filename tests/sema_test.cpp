@@ -974,16 +974,23 @@ TEST_CASE("SEMA_Soundness") {
         // a module the runtime provides is still a module: calling it is an error
         {"runtime_module_is_not_callable", "import os\nos()\n", {"TypeError: 'module' object is not callable"}},
         // a union of an unresolved name and a known type is unknown: it is not reported again
-        // where it is used, but a call whose arguments are of a wrong type still is
+        // where it is used, but a call whose arguments are of a wrong type still is: `f(r, "x")`
+        // (one argument of a wrong type) is reported, `f3(r, r, 1)` (only unresolved arguments) is
+        // not
         {"unresolved_union_does_not_cascade",
          "def f(a: int, b: int) -> int:\n"
          "    return a + b\n"
+         "def f3(a: int, b: int, c: int) -> int:\n"
+         "    return a + b + c\n"
          "def g(r: undefined_name | None) -> None:\n"
          "    f(r, 1)\n"
          "    len(r)\n"
+         "    f(r, \"x\")\n"
+         "    f3(r, r, 1)\n"
          "f(1, \"x\")\n"
          "f(undefined_name, \"x\")\n",
          {"NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(r, \"x\")` of type `(undefined_name | None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
           "TypeError: expression `f(1, \"x\")` of type `(i32, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
           "NameError: name 'undefined_name' is not defined",
           "TypeError: expression `f(undefined_name, \"x\")` of type `(None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`"}},
