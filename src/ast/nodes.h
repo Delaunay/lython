@@ -861,6 +861,14 @@ struct Module: public ModNode {
 
     struct FunctionDef* __init__ = nullptr;
 
+    // the name the module is imported as and the package of a relative import (`from .m import x`
+    // inside a package: the module of the package), empty for the code given to exec / eval /
+    // compile. The parser names a module after the file it reads it from, ImportLib names the
+    // modules the host provides; sema binds `__name__` / `__package__` with them and resolves
+    // the relative imports against them
+    String name;
+    String package;
+
     Module(): ModNode(NodeKind::Module) {}
 };
 

@@ -200,60 +200,125 @@ bool ImportLib::is_namespace_package(StringRef const& modulepath) const {
 }
 
 ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
+    // the module being imported is reserved before its source is read: a module that imports
+    // itself (`import json` inside json) does not import it again
+    ImportedLib& importedlib = imported[modulepath];
+    importedlib.owns_mod     = true;
+
     if (!read_files) {
         return nullptr;
     }
 
-    ImportedLib& importedlib = imported[modulepath];
+    // the modules the host provides (the standard library of the register VM): its source is read
+    // when the embedding gave it, the module is otherwise one of unknown content
+    if (is_runtime_module(modulepath)) {
+        if (read_source) {
+            ModuleSource source = read_source(str(modulepath));
+            if (!source.code.empty()) {
+                return import_source(modulepath, source.file, source.code);
+            }
+        }
+        return nullptr;
+    }
 
     if (importedlib.mod == nullptr) {
         Module* mod = internal_importfile(modulepath, syspaths);
-
-        if (mod != nullptr) {
-            // Check ownership of Module
-            // we could make the import statement the owner
-            // but it could be imported multiple times
-            // in that case we would like to avoid doing SEMA
-            // and reuse the same version
-            // we could also import modules using multiple threads
-            // so we will need a place to manage all those modules
-            // sounds like shared_ptr might the easiest
-            // mod->move(n);
-
-            // TODO: this needs to be kept somewhere
-            // TODO: this module also has init that will need to be called
-
-            // Run sema on this module
-            SemanticAnalyser* sema = new SemanticAnalyser(this);
-            sema->exec(mod, 0);
-
-            //
-            if (sema->has_errors()) {
-                // FIXME
-            }
-            //
-
-            Dict<StringRef, ImportedLib>::iterator elem;
-            bool ok = false;
-
-            importedlib.mod = mod;
-            importedlib.sema = sema;
-            importedlib.owns_mod = true;
-
-            return &importedlib;
-            // std::tie(elem, ok) = imported.insert({modulepath, ImportedLib{mod, sema}});
-            // if (ok) {
-            //     ImportedLib* val = &elem->second;
-            //     return val;
-            // }
-            // kwwarn("Could not insert imported module to system");
+        if (mod == nullptr) {
+            kwwarn(outlog(), "Could not load file {}", modulepath);
+            return nullptr;
         }
 
-        kwwarn(outlog(), "Could not load file {}", modulepath);
-        return nullptr;;
+        // Check ownership of Module
+        // we could make the import statement the owner
+        // but it could be imported multiple times
+        // in that case we would like to avoid doing SEMA
+        // and reuse the same version
+        // we could also import modules using multiple threads
+        // so we will need a place to manage all those modules
+        // sounds like shared_ptr might the easiest
+        // mod->move(n);
+
+        // TODO: this needs to be kept somewhere
+        // TODO: this module also has init that will need to be called
+
+        // Run sema on this module
+        SemanticAnalyser* sema = new SemanticAnalyser(this);
+        // the errors of the module are its own: the module importing it is not blamed for them
+        sema->rewrite_calls = false;
+        sema->exec(mod, 0);
+        if (sema->has_errors()) {
+            sema->errors.clear();
+        }
+
+        importedlib.mod  = mod;
+        importedlib.sema = sema;
     }
 
     return &importedlib;
+}
+
+ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String const& file,
+                                                 String const& code) {
+    // the source is read under the name of the host, the file names it for the diagnostics
+    String name_str = str(name);
+    StringBuffer reader(code, file.empty() ? name_str : String(file.c_str()));
+    Lexer        lexer(reader);
+    Parser       parser(lexer);
+    Module*      mod = parser.parse_module();
+
+    // the name of the module is the name it is imported as: the file of the host names it for
+    // the diagnostics, not for the imports (`from .base import x` inside `json` reads json.base)
+    mod->name    = name_str;
+    mod->package = name_str;
+    std::size_t  dot = mod->package.find_last_of('.');
+    mod->package    = dot != String::npos ? mod->package.substr(0, dot) : String();
+
+    // the module is reserved before it is analysed: a module that imports itself does not
+    // import it again
+    ImportedLib& importedlib = imported[name];
+    importedlib.owns_mod     = true;
+
+    // the module is imported once: the second import of the same name gets the same analysers
+    if (importedlib.mod != nullptr) {
+        delete mod;
+        return &importedlib;
+    }
+
+    // Run sema on this module
+    SemanticAnalyser* sema = new SemanticAnalyser(this);
+    // the errors of the module are its own: the module importing it is not blamed for them
+    sema->rewrite_calls = false;
+    sema->exec(mod, 0);
+    if (sema->has_errors()) {
+        sema->errors.clear();
+    }
+
+    importedlib.mod  = mod;
+    importedlib.sema = sema;
+    return &importedlib;
+}
+
+ImportLib::ImportedLib* ImportLib::import(StringRef const& name, StringRef const& package) {
+    ImportedLib* imported = importfile(name);
+    if (imported != nullptr) {
+        return imported;
+    }
+
+    // a relative import (`from .base import x` inside a package): the module is `package.name`
+    String package_str = str(package);
+    String name_str    = str(name);
+    if (package_str.empty() || name_str.empty()) {
+        return nullptr;
+    }
+
+    String full = package_str + "." + name_str;
+    if (is_runtime_module(StringRef(full)) && read_source) {
+        ModuleSource source = read_source(full);
+        if (!source.code.empty()) {
+            return import_source(StringRef(full), source.file, source.code);
+        }
+    }
+    return importfile(StringRef(full));
 }
 
 Module* ImportLib::internal_importfile(StringRef const& modulepath, Array<String> const& paths) {
@@ -281,6 +346,15 @@ void ImportLib::add_to_path(String const& path) {
         }
     }
     syspaths.push_back(path);
+}
+
+bool ImportLib::is_import_path(String const& path) const {
+    for (String const& dir: syspaths) {
+        if (!dir.empty() && path.compare(0, dir.size() + 1, dir + "/") == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 

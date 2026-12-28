@@ -34,6 +34,14 @@ static bool runtime_module(ImportLib* importsys, String const& name) {
     return dot != String::npos && importsys->is_runtime_module(StringRef(name.substr(0, dot)));
 }
 
+// the module `from . import x` names inside a package: `package.x`
+static String relative_name(String const& package, String const& name) {
+    if (package.empty()) {
+        return name;
+    }
+    return name.empty() ? package : package + "." + name;
+}
+
 TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
     // import datetime, time
     // import math as m
@@ -129,11 +137,35 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         }
     };
 
-    // relative import (from . import x, from .m import y)
-    // TODO: sema does not know the package of the module, the names are not resolved
+    // relative import (from . import x, from .m import y): the module is read from the package
+    // the module being analysed belongs to (`from .base import VALUE` in pkg.sub reads pkg.base)
     if (n->level.has_value() && n->level.value() > 0) {
-        bind_unknown();
-        return nullptr;
+        String package = analyser_package();
+        // the dots above the package go up: `from ..base import x` in pkg.sub reads pkg.base
+        int level = n->level.value();
+        while (level > 1 && !package.empty()) {
+            std::size_t dot = package.find_last_of('.');
+            package         = dot != String::npos ? package.substr(0, dot) : String();
+            level--;
+        }
+        String module = n->module.has_value() ? str(n->module.value()) : String();
+        String full   = relative_name(package, module);
+
+        if (package.empty() && type_checking_only == 0 && !dynamic_imports) {
+            SEMA_ERROR(n, RelativeImportError, n->level.value());
+            bind_unknown();
+            return nullptr;
+        }
+
+        ImportLib::ImportedLib* imported = importsys->import(StringRef(full), StringRef(package));
+        if (imported == nullptr || imported->mod == nullptr) {
+            if (!runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
+                SEMA_ERROR(n, ModuleNotFoundError, StringRef(full));
+            }
+            bind_unknown();
+            return nullptr;
+        }
+        return bind_imported(imported, n);
     }
 
     if (!n->module.has_value()) {
@@ -185,6 +217,13 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         return nullptr;
     }
 
+    return bind_imported(imported, n);
+}
+
+// the names of `from m import x` of a module sema read: every alias is bound with the value it
+// names in the module and the type sema deduced for it. A name sema does not find (a submodule, a
+// name bound in a branch or by an import) is unknown
+TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, ImportFrom* n) {
     for (auto& name: n->names) {
         StringRef nm = name.name;
         if (str(nm) == "*") {
@@ -203,9 +242,9 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
         StringRef bound = name.asname.has_value() ? name.asname.value() : nm;
 
-        // functions and classes are statements, variables are the targets of assignments;
-        // a name sema does not find (a submodule, a name bound in a branch or by an import)
-        // is unknown
+        // functions and classes are statements, variables are the targets of assignments; a name
+        // sema does not find (a submodule, a name bound in a branch or by an import, a name of a
+        // native module sema does not read) is unknown
         StmtNode* value = find(imported->mod->body, nm);
         if (value == nullptr) {
             bindings.add(bound, nullptr, nullptr);

@@ -3869,20 +3869,28 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
     }
 
     for (int i = int(decorators.size()) - 1; i >= 0; i--) {
+        ExprNode* expr = decorators[i].expr;
         Arrow* deco_t = cast<Arrow>(types[i]);
         if (deco_t == nullptr) {
             value_t = nullptr;  // unknown or not a function (class, callable object)
             continue;
         }
 
-        ExprNode* expr = decorators[i].expr;
-        if (deco_t->arg_count() != 1) {
+        // @deco: the decorator takes the decorated value. @deco(args...): the factory is
+        // applied to its arguments and returns the decorator applied here; its arguments are
+        // checked where the factory's name is bound, what it returns is unknown here (sema does
+        // not run the module), so the factory is not applied again
+        //
+        // `def deco(cls=None)` is a factory too: python applies it with the decorated value or
+        // without it (`@deco` and `@deco(...)`), and what it returns is unknown here
+        bool factory = cast<Call>(expr) != nullptr || !deco_t->defaults.empty();
+        if (deco_t->arg_count() != 1 && !factory) {
             SEMA_ERROR(expr,
                        TypeError,
                        fmt::format("TypeError: {}() takes {} positional arguments but 1 was given",
                                    str(expr),
                                    deco_t->arg_count()));
-        } else if (value_t != nullptr && deco_t->args[0] != nullptr &&
+        } else if (!factory && value_t != nullptr && deco_t->args[0] != nullptr &&
                    !compatible(deco_t->args[0], value_t)) {
             SEMA_ERROR(expr,
                        TypeError,
@@ -3891,7 +3899,7 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
                                    str(deco_t->args[0]),
                                    str(value_t)));
         }
-        value_t = deco_t->returns;
+        value_t = factory ? nullptr : deco_t->returns;
     }
     return value_t;
 }
@@ -5522,6 +5530,23 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     module_names.clear();
     global_names.clear();
     collect_bound_names(stmt->body, module_names, true, global_names);
+
+    // the module knows its own name and its package: the relative imports resolve against them
+    // (`from .base import x` in pkg.sub reads pkg.base)
+    String old_name    = module_name;
+    String old_package = module_package;
+    module_name        = stmt->name;
+    module_package     = stmt->package;
+    struct RestoreModuleName {
+        SemanticAnalyser& self;
+        String            name;
+        String            package;
+        ~RestoreModuleName() {
+            self.module_name    = name;
+            self.module_package = package;
+        }
+    } restore_name{*this, old_name, old_package};
+
     // the module level definitions are bound right away (forward references)
     bind_forward_names(stmt->body);
     struct RestoreForward {

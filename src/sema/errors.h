@@ -235,6 +235,17 @@ struct ImportError: public SemaException {
     StringRef name;
 };
 
+// a relative import outside a package (`from .m import x` in a script)
+struct RelativeImportError: public SemaException {
+    RelativeImportError(int level): level(level) {}
+
+    std::string message() const override {
+        return "ImportError: attempted relative import with no known parent package";
+    }
+
+    int level;
+};
+
 struct SemaErrorPrinter: public BaseErrorPrinter {
     SemaErrorPrinter(std::ostream& out, class AbstractLexer* lexer = nullptr):
         BaseErrorPrinter(out, lexer)  //

@@ -430,6 +430,88 @@ static std::vector<std::string> stub_snapshot() {
     return snapshot;
 }
 
+// the modules of the register VM: sema reads the source of the ones it has (the standard library
+// of lib/, the frozen modules), the native modules (C++ code) are bound with unknown content
+static void rvm_read_source() {
+    ImportLib::instance()->read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
+    };
+}
+
+// the modules of the register VM are analysed by sema (its standard library, lib/): the names
+// they bind are known, the relative imports inside them resolve, the native modules (C++ code)
+// stay unknown
+TEST_CASE("SEMA_RVM_Library_Modules") {
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    rvm_read_source();
+
+    // the packages of the tests (importpkg, nspkg) are modules of the import paths
+    ImportLib::instance()->add_to_path(
+        String((std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm").string().c_str()));
+
+    // the errors of the module `code`, read as the file `file` (a relative import resolves
+    // against it)
+    auto analyse = [](String const& code, String const& file) {
+        StringBuffer    reader(String(code.c_str()), file);
+        Lexer           lex(reader);
+        Parser          parser(lex);
+        Module*         mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+        SemanticAnalyser sema;
+        sema.rewrite_calls = false;
+        sema.exec(mod, 0);
+        std::vector<std::string> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        delete mod;
+        return errors;
+    };
+    auto here = [&analyse](String const& code) { return analyse(code, String("<test>")); };
+
+    SECTION("the standard library of the VM is analysed") {
+        // json, collections, pathlib and typing are the modules of lib/ (python code)
+        CHECK(here("import json\nfrom collections import OrderedDict\n"
+                   "from pathlib import Path\n"
+                   "from typing import Optional\n"
+                   "print(json.dumps({\"a\": 1}), Path(\".\"), OrderedDict(), Optional[int])\n")
+                  .empty());
+        // a name the module does not bind is unknown (python: ImportError, sema: unknown)
+        CHECK(here("from json import no_such_name_at_all\nprint(no_such_name_at_all)\n").empty());
+    }
+
+    SECTION("the native modules are unknown") {
+        // math is C++ code: every name it binds is unknown, but there is no error
+        CHECK(here("import math\nprint(math.sqrt(4), math.nope())\n").empty());
+    }
+
+    SECTION("the relative imports of the package of the tests resolve") {
+        // tests/rvm/importpkg: `from .base import VALUE`, `from . import helpers`,
+        // `from .sub import deep` and, inside sub, `from ..base import public`
+        CHECK(here("import importpkg.relative_user\n"
+                   "print(importpkg.relative_user.VALUE, importpkg.relative_user.helpers.double(2))\n"
+                   "print(importpkg.relative_user.sub.deep.DEEP)\n")
+                  .empty());
+        // a submodule is a module: the names it binds are not the names of the package
+        CHECK(here("from importpkg.sub import deep\nprint(deep.DEEP)\n").empty());
+    }
+
+    SECTION("a relative import outside a package") {
+        CHECK(here("from .base import VALUE\n") ==
+              std::vector<std::string>{
+                  "ImportError: attempted relative import with no known parent package"});
+    }
+}
+
 static std::string stub_changes(std::vector<std::string> const& before,
                                 std::vector<std::string> const& after) {
     if (before.size() != after.size()) {
@@ -452,6 +534,7 @@ TEST_CASE("SEMA_rvm_programs") {
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
+    rvm_read_source();
 
     std::vector<std::filesystem::path> programs;
     for (auto const& entry: std::filesystem::directory_iterator(folder)) {
@@ -476,6 +559,9 @@ TEST_CASE("SEMA_rvm_programs") {
             Parser       parser(lex);
             Module*      mod = parser.parse_module();
             REQUIRE(!parser.has_errors());
+            // the program is the module `name`: its relative imports and `__name__` resolve
+            mod->name    = name;
+            mod->package = String();
 
             // as the register VM runs it (rvm::compile_code): the calls are not rewritten
             std::vector<std::string> stub_before = stub_snapshot();
@@ -624,6 +710,7 @@ TEST_CASE("SEMA_Soundness") {
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
+    rvm_read_source();
 
     static const SoundnessCase cases[] = {
         // an operand of unknown type gives an unknown result (`path / "a"` is not a str)

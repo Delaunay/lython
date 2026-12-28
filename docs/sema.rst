@@ -73,6 +73,26 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+Imports
+-------
+
+The imports are followed: the module an ``import`` names is read and analysed (once, the analysers
+are kept), so ``from m import x`` binds ``x`` with the value and the type ``m`` gives it, and
+``import m`` binds the module ``m`` (its attributes are checked when ``m`` is read). The modules
+are looked up in this order: the modules the embedding added (the native modules of the VM, a test
+module), the modules already imported under this name, the source of the host (``read_source``: the
+standard library of the register VM, its frozen modules), the directories of the import paths
+(``sys.path``). What none of them finds is a module sema does not read: the embedding says whether
+it exists (``runtime_module``) and, when it does, the names it binds are unknown (a native module:
+``import math`` then ``math.sqrt(4)`` is not checked).
+
+The module being analysed knows its own name (``Module::name``, the file the parser read it from,
+the name the host gives a module it provides) and its package (``Module::package``): the relative
+imports resolve against them (``from .base import VALUE`` in ``pkg.sub`` reads ``pkg.base``,
+``from ..base import x`` goes up one package) and a relative import outside a package is an
+``ImportError`` (``attempted relative import with no known parent package``). The errors of an
+imported module are its own: the module importing it is not blamed for them.
+
 Forward references
 ------------------
 
@@ -103,8 +123,9 @@ Soundness
 
 Sema never reports an error on code python runs: when it cannot know, the type is unknown (``Any``).
 
-* the modules the register VM provides (``rvm::provides_module``: json, pathlib, typing, ...)
-  and the optional python library are bound with unknown content
+* the modules the register VM provides without a source sema can read (its native modules,
+  ``rvm::is_native_module``: math, ...) and the optional python library are bound with unknown
+  content
 * an attribute stored anywhere in the module (``o.x = v``, ``setattr(o, "x", v)``) may exist on
   any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned
   later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has

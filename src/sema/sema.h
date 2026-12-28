@@ -141,6 +141,17 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool                                  rewrite_calls = true;
     ExprContext                           expr_context = ExprContext::Load;
 
+    // the module being analysed: its name and its package (Module::name / Module::package, the
+    // file it was read from), empty for the code given to exec / eval / compile. The relative
+    // imports (`from .m import x`) are resolved against them
+    String module_name;
+    String module_package;
+    String analyser_package() const {
+        return module_package.empty() ? module_name : module_package;
+    }
+    // the names of `from m import x` of a module sema read
+    TypeExpr* bind_imported(ImportLib::ImportedLib* imported, class ImportFrom* n);
+
     Logger& semalog = lython::outlog();
 
     // Should I remove the types for the runtime info

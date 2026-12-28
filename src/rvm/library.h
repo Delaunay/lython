@@ -31,6 +31,12 @@ std::string const& default_library_dir();
 // them as modules it does not read (ImportLib::runtime_module)
 bool provides_module(std::string const& name);
 
+// the source of a module the VM provides (the frozen modules and the modules of the standard
+// library on the disk), false for the native modules (C++ code) and for a module there is none.
+// `file` names the module for the diagnostics of sema (the path of the file, `<frozen json>`):
+// sema analyses the modules it can read the source of (ImportLib::read_source)
+bool module_source(std::string const& name, std::string& code, std::string& file);
+
 // the module is one of the native modules of the VM core
 bool is_native_module(std::string const& name);
 

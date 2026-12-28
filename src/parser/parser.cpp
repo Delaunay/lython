@@ -5,6 +5,7 @@
 #include "utilities/printing.h"
 #include "utilities/guard.h"
 #include "utilities/strings.h"
+#include "sema/importlib.h"
 
 #define TRACE_START2(tok) \
     kwtrace_start((this->parsinglog),         \
@@ -220,6 +221,48 @@ void Parser::ensure_valid() {
     if (has_errors()) {
         throw ParsingException();
     }
+}
+
+// a file read from one of the import paths: its name is the module name the importer gives it
+// (a directory of the path is not a package of the module name), not the path itself
+static bool is_import_path(String const& path) {
+    return ImportLib::instance()->is_import_path(path);
+}
+
+// the file name without its extension (`a/b.py` gives `b`)
+static String without_extension(String const& path) {
+    std::size_t dot = path.find_last_of('.');
+    return dot != String::npos && dot > 0 ? path.substr(0, dot) : path;
+}
+
+Module* Parser::parse_module() {
+    Module* module   = new Module();
+    module->class_id = meta::type_id<Module>();
+
+    // the module is named after the file it is read from: the diagnostics of a module imported
+    // by another one show where it comes from and `__name__` / `__package__` are bound with it.
+    // The names of the modules are the ones the host gives them (ImportLib::read_source), the
+    // path of the file is not a module name
+    String path(_lex.file_name().c_str());
+    if (!path.empty() && path[0] != '<' && !is_import_path(path)) {
+        std::size_t slash = path.find_last_of('/');
+        if (slash == String::npos) {
+            module->name = without_extension(path);
+        } else {
+            String directory = path.substr(0, slash);
+            String file      = without_extension(path.substr(slash + 1));
+            module->name     = file == "__init__" ? directory : directory + "." + file;
+            std::replace(std::begin(module->name), std::end(module->name), '/', '.');
+            std::replace(std::begin(module->name), std::end(module->name), '\\', '.');
+        }
+        // the package of a relative import: the module of the directory holding the file
+        module->package = module->name;
+        std::size_t dot = module->package.find_last_of('.');
+        module->package = dot != String::npos ? module->package.substr(0, dot) : String();
+    }
+
+    parse_to_module(module);
+    return module;
 }
 
 void Parser::show_diagnostics(std::ostream& out) {

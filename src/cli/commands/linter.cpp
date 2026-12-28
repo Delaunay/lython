@@ -60,9 +60,20 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         ImportLib::instance()->add_to_path(String(path.c_str()));
     }
 
-    // the modules of the register VM have no source sema can read
+    // the modules of the register VM: the ones it has the source of are analysed by sema, the
+    // native modules (C++ code) are bound with unknown content
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
+    };
+    ImportLib::instance()->read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
     };
 
     SemanticAnalyser sema;

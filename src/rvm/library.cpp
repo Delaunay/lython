@@ -115,5 +115,27 @@ bool provides_module(std::string const& name) {
     return library.find(name, {}, source);
 }
 
+bool module_source(std::string const& name, std::string& code, std::string& file) {
+    // the frozen modules: their source is compiled into the binary
+    if (FrozenModule const* frozen = find_frozen(name)) {
+        code = frozen->source;
+        file = "<frozen " + name + ">";
+        return true;
+    }
+    // the modules of the standard library on the disk
+    std::string const& dir = default_library_dir();
+    if (dir.empty()) {
+        return false;
+    }
+    LibraryLoader library(dir);
+    ModuleSource  source;
+    if (!library.find(name, {}, source)) {
+        return false;
+    }
+    code = source.code;
+    file = source.file;
+    return true;
+}
+
 }  // namespace rvm
 }  // namespace lython
