@@ -479,9 +479,10 @@ Register VM (src/rvm)
       containers ~1.3x; arith, attributes, calls, generators, globals are faster than CPython
 * [ ] Builtin types and their instances have no docstring: `int.__doc__` and `(1).__doc__` are
       None
-* [ ] Annotations: `from __future__ import annotations` keeps the annotation as its source text, so a
-      `yield` in it does not make the function a generator (python: it does); the tree evaluator
-      (`lython vm`) does not make it one either
+* [ ] Annotations: `from __future__ import annotations` keeps the annotation as its source text, so
+      a `yield` in it does not make the function a generator (python's compiler sees it: CPython
+      3.12 rejects it with `SyntaxError: yield expression cannot be used within an annotation`,
+      which sema reports here too); the tree evaluator (`lython vm`) does not make it one either
 * [ ] Type parameters: sema binds them as plain types (not TypeVars: no generic arrow types);
       a parameter annotation naming a class variable is an unknown type for sema (its types are
       expressions looked up again where they are used)

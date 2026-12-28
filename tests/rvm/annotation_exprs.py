@@ -132,3 +132,21 @@ def agen():
 
 print(inspect.isgeneratorfunction(gen), list(gen()))
 print(inspect.isgeneratorfunction(agen), list(agen()))
+
+
+# the same for an `async def`: an annotation with a `yield` makes it an async generator
+import asyncio
+
+
+async def ag():
+    x: (yield)
+
+
+async def drive():
+    print(inspect.isasyncgenfunction(ag), type(ag()).__name__)
+    async for value in ag():
+        print(value)
+    print("done")
+
+
+asyncio.run(drive())

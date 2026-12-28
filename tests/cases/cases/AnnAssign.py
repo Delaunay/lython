@@ -180,3 +180,13 @@ def fun() -> 2:
 # >> call:: fun()
 # >> result:: 1.0
 # >> type:: f64
+
+
+# > sema: a `yield` in the annotation of a function body makes it a generator (an async generator for an `async def`), python's compiler sees it
+# >> code
+async def ag():
+    x: (yield)
+    return 1
+# <<
+
+# >> error:: SyntaxError: 'return' with value in async generator

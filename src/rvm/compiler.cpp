@@ -341,7 +341,8 @@ struct ScopeAnalysis {
     }
 
     // a `yield` / `yield from` anywhere in an expression that is not compiled (an annotation of
-    // a function body): the function is still a generator (python's compiler sees it)
+    // a function body): the function is still a generator, and an `async def` is still an async
+    // generator (python's compiler sees it, `yields` as well as `generator`)
     void annotation_yield(ExprNode* node) {
         if (node == nullptr) {
             return;
@@ -350,12 +351,14 @@ struct ScopeAnalysis {
         switch (node->kind) {
         case NodeKind::Yield:
             generator = true;
+            yields    = true;
             if (cast<Yield>(node)->value.has_value()) {
                 annotation_yield(cast<Yield>(node)->value.value());
             }
             return;
         case NodeKind::YieldFrom:
             generator = true;
+            yields    = true;
             annotation_yield(cast<YieldFrom>(node)->value);
             return;
         default: expr(node); return;

@@ -130,7 +130,7 @@ An annotation python accepts and sema cannot read as a type is an unknown type, 
 type (the value is still evaluated where python evaluates it, so its ``NameError`` stays). A
 ``yield`` / ``yield from`` inside an annotation of a function body is not evaluated there, but it
 makes the function a generator like python's compiler does it (``def g(): x: (yield)`` is a
-generator function).
+generator function, ``async def ag(): x: (yield)`` an async generator function).
 
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).
