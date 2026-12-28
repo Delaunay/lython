@@ -2650,7 +2650,6 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
     }
 
     // python creates the attribute (classes have no fixed set of attributes)
-    // (a shared class keeps the attributes it was declared with: see above)
     n->attrid = class_t->get_attribute(n->attr);
     if (n->attrid == -1) {
         class_t->insert_attribute(n->attr, nullptr, expected);
