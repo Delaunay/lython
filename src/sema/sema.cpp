@@ -1427,6 +1427,11 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
     if (entry) {
         return entry->value;
     }
+    // a module name bound later (a function or a class defined below): the forward binding
+    // gives its definition, its type is not known yet (the body is analysed at the end)
+    if (BindingEntry const* forward = bindings.forward(n->id)) {
+        return forward->value;
+    }
     if (!function_scopes.empty() && is_module_name(n->id)) {
         return nullptr;
     }
@@ -1464,6 +1469,10 @@ ClassDef* SemanticAnalyser::find_class(ExprNode* ref) {
         return nullptr;
     }
     BindingEntry const* entry = bindings.find(name->id);
+    if (entry == nullptr) {
+        // a module name bound later (a class defined below): its definition is known
+        entry = bindings.forward(name->id);
+    }
     return entry != nullptr ? cast<ClassDef>(entry->value) : nullptr;
 }
 
@@ -2973,6 +2982,84 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
     }
 }
 
+// The forward references of the module: the names bound by the module level `def` and `class`
+// (in source order, the last binding of a name is the one a forward reference gives)
+static void collect_forward_names(Array<StmtNode*> const& body, Array<ForwardName>& out) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::FunctionDef: {
+            FunctionDef* def = cast<FunctionDef>(stmt);
+            if (def->store_as == StringRef()) {
+                out.push_back({def->name, def, false});
+            }
+            collect_forward_names(def->body, out);
+            break;
+        }
+        case NodeKind::ClassDef: {
+            ClassDef* cls = cast<ClassDef>(stmt);
+            if (cls->store_as == StringRef()) {
+                out.push_back({cls->name, cls, true});
+            }
+            collect_forward_names(cls->body, out);
+            break;
+        }
+        case NodeKind::If: {
+            If* cond = cast<If>(stmt);
+            collect_forward_names(cond->body, out);
+            for (Array<StmtNode*> const& branch: cond->bodies) {
+                collect_forward_names(branch, out);
+            }
+            collect_forward_names(cond->orelse, out);
+            break;
+        }
+        case NodeKind::While:
+            collect_forward_names(cast<While>(stmt)->body, out);
+            collect_forward_names(cast<While>(stmt)->orelse, out);
+            break;
+        case NodeKind::With:
+            collect_forward_names(cast<With>(stmt)->body, out);
+            break;
+        case NodeKind::Try: {
+            Try* block = cast<Try>(stmt);
+            collect_forward_names(block->body, out);
+            for (ExceptHandler const& handler: block->handlers) {
+                collect_forward_names(handler.body, out);
+            }
+            collect_forward_names(block->orelse, out);
+            collect_forward_names(block->finalbody, out);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                collect_forward_names(branch.body, out);
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
+// The module level definitions are bound before the module body is analysed: a function or a
+// method can use a class or a function defined after it (its type is unknown until it is
+// analysed, a class is a type). The forward bindings come first, the real ones shadow them
+void SemanticAnalyser::bind_forward_names(Array<StmtNode*> const& body) {
+    forward_names.clear();
+    collect_forward_names(body, forward_names);
+    for (ForwardName const& name: forward_names) {
+        // a class is a type (Type_t()), the type of a function is its arrow, not known yet
+        bindings.add(name.name, name.value, name.is_class ? Type_t() : nullptr, -1, -1, true);
+    }
+}
+
+// the forward bindings are dropped: the module level bindings are the real ones
+void SemanticAnalyser::unbind_forward_names() {
+    bindings.drop_forward();
+    forward_names.clear();
+}
+
 bool SemanticAnalyser::is_module_name(StringRef name) const { return contains(module_names, name); }
 
 TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
@@ -3008,6 +3095,12 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     // the name is bound when the function runs. A name a `global` declaration binds is bound
     // if the function (or class body) declaring it ran
     if ((!function_scopes.empty() && is_module_name(n->id)) || contains(global_names, n->id)) {
+        // a class defined below: its type is the class (a class is a type), the body of the
+        // function can use it; the type of a function is its arrow, known once it is analysed
+        BindingEntry const* forward = bindings.forward(n->id);
+        if (forward != nullptr && cast<ClassDef>(forward->value) != nullptr) {
+            return Type_t();
+        }
         return nullptr;
     }
 
@@ -5431,6 +5524,13 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     module_names.clear();
     global_names.clear();
     collect_bound_names(stmt->body, module_names, true, global_names);
+    // the module level definitions are bound right away (forward references)
+    bind_forward_names(stmt->body);
+    struct RestoreForward {
+        SemanticAnalyser&  self;
+        Array<ForwardName> saved;
+        ~RestoreForward() { self.forward_names = saved; }
+    } restore_forward{*this, forward_names};
 
     struct RestoreAttributes {
         SemanticAnalyser& self;
@@ -5456,9 +5556,6 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     dynamic_attributes = false;
     dynamic_names      = false;
     collect_stored_attributes(stmt);
-
-    // TODO: Add a forward pass that simply add functions & variables
-    // to the context so the SEMA can look everything up
 
     // create an entry point per module
     FunctionDef* entry = stmt->new_object<FunctionDef>();
@@ -5492,6 +5589,9 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     stmt->__init__ = entry;
 
     module_start = old_module_start;
+
+    // every module level name is bound by its definition now: the forward references are gone
+    unbind_forward_names();
 
     // every module level name is known now
     std::size_t error_count = errors.size();

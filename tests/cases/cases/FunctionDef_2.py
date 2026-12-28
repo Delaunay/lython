@@ -137,3 +137,49 @@ fun(10)# <<
 # >> result
 10# <<
 
+
+# > sema: a function uses a class defined after it (a forward reference): the body is
+# analysed at the end of the module, the class is typed
+# >> code
+def make() -> Point:
+    return Point(1, 2)
+
+def make_any():
+    return Point(3, 4)
+
+class Point:
+    def __init__(self, x: i32, y: i32):
+        self.x = x
+        self.y = y
+
+p = make()
+q = make_any()
+s: i32 = p.x + q.y
+# <<
+
+# > sema: the methods can use a class defined after the class
+# >> code
+class A:
+    def make(self) -> B:
+        return B()
+
+class B:
+    def __init__(self):
+        self.v = 1
+
+b = A().make()
+n: i32 = b.v
+# <<
+
+# > sema: a nested function using a local of the enclosing function bound after it is a NameError
+# >> code
+def outer():
+    def inner():
+        return later
+    later = 1
+    return inner
+
+f = outer()
+# <<
+
+# >> error:: NameError: name 'later' is not defined
