@@ -127,12 +127,13 @@ and the return type of a function.
 
 The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
 could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
-not reported and is unknown too) and the name of a module sema cannot read (``import missing_xyz``,
-``from missing_xyz import thing``: a ``ModuleNotFoundError``, and the names of a module sema cannot
-read are bound with an unknown type) give an unknown type: ``undefined_name.foo``,
-``undefined_name[0]``, ``undefined_name(1)`` and ``f(undefined_name)`` report their ``NameError``
-only. The modules of the standard library sema does not read are unknown too, but nothing is
-reported for them: their attributes and calls are not checked (``os.path.nope`` is silent).
+not reported and is unknown too) gives an unknown type: ``undefined_name.foo``,
+``undefined_name[0]``, ``undefined_name(1)``, ``undefined_name.f(1)`` and ``f(undefined_name)``
+report their ``NameError`` only. A module sema cannot read is reported (``ModuleNotFoundError``)
+and its name is bound with an unknown content: ``import missing_xyz`` then ``missing_xyz.a`` and
+``from missing_xyz import thing`` then ``thing.a`` are not reported again. The modules of the
+standard library sema does not read are unknown too, nothing is reported for them and their
+attributes and calls are not checked (``os.path.nope`` is silent).
 
 A value of a **wrong** type is reported where it is used: the annotation is checked against the
 value written with it and the variable keeps the annotated type, so ``x: i32 = "a"`` reports a

@@ -43,25 +43,14 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         Module* mod     = imported != nullptr ? imported->mod : nullptr;
 
         if (mod == nullptr && !runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
-            // the module is not bound: the name is not resolved, its uses are not reported again
-            // (the errors do not cascade). The error keeps the name node (it is printed with the
-            // location of the statement)
-            Name* unresolved = n->new_object<Name>();
-            unresolved->id   = name.name;
-            SEMA_ERROR(unresolved, ModuleNotFoundError, name.name);
-            mark_unresolved(unresolved);
+            SEMA_ERROR(n, ModuleNotFoundError, name.name);
         }
 
         // the name is bound even when the module was not found: its uses are not reported again
-        // (a module sema cannot read has an unknown content)
+        // (a module sema cannot read has an unknown content: it is not a module sema can call)
+        bool missing = mod == nullptr && !runtime_module(importsys, full);
         if (name.asname.has_value()) {
-            bindings.add(name.asname.value(), mod, lython::Module_t());
-            if (mod == nullptr && !runtime_module(importsys, full)) {
-                if (Name* alias = cast<Name>(n->new_object<Name>())) {
-                    alias->id = name.asname.value();
-                    mark_unresolved(alias);
-                }
-            }
+            bindings.add(name.asname.value(), mod, missing ? nullptr : lython::Module_t());
             continue;
         }
 
@@ -70,7 +59,7 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         if (dot != String::npos) {
             bindings.add(StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
         } else {
-            bindings.add(name.name, mod, lython::Module_t());
+            bindings.add(name.name, mod, missing ? nullptr : lython::Module_t());
         }
     }
     return nullptr;
@@ -139,12 +128,6 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
                 continue;
             }
             bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
-            // the module was not found (or sema cannot read it): the name is not resolved, its
-            // uses are not reported again
-            if (Name* alias = cast<Name>(n->new_object<Name>())) {
-                alias->id = name.asname.has_value() ? name.asname.value() : name.name;
-                mark_unresolved(alias);
-            }
         }
     };
 
@@ -228,11 +211,6 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         StmtNode* value = find(imported->mod->body, nm);
         if (value == nullptr) {
             bindings.add(bound, nullptr, nullptr);
-            // a name sema does not find is unknown: its uses are not reported again
-            if (Name* alias = cast<Name>(n->new_object<Name>())) {
-                alias->id = bound;
-                mark_unresolved(alias);
-            }
             continue;
         }
 

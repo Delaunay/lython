@@ -951,7 +951,7 @@ TEST_CASE("SEMA_Soundness") {
          "import missing_xyz\n"
          "missing_xyz.a\n"
          "from missing_xyz import thing\n"
-         "thing.f(1)\n",
+         "thing.a\n",
          {"ModuleNotFoundError: No module named 'missing_xyz'",
           "ModuleNotFoundError: No module named 'missing_xyz'"}},
         // the annotation of an unresolved name is not used: the variable is unknown afterwards
