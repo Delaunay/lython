@@ -42,13 +42,6 @@ struct CommonAttributes {
 
     KPROPERTY(b) 
     Optional<int> end_col_offset;
-
-    // two nodes are at the same location when the parser gave them the same span
-    bool operator==(CommonAttributes const& other) const {
-        return lineno == other.lineno && col_offset == other.col_offset &&
-               end_lineno == other.end_lineno && end_col_offset == other.end_col_offset;
-    }
-    bool operator!=(CommonAttributes const& other) const { return !(*this == other); }
 };
 
 template <typename T>

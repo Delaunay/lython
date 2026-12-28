@@ -1220,8 +1220,8 @@ Array<PythonLocations> python_locations = {
      {"Constant 1:18-1:19", "Constant 1:44-1:48", "Constant 1:72-1:75", "Expr 1:72-1:75", "FunctionDef 1:0-1:75", "Name 1:12-1:15", "Name 1:28-1:31", "Name 1:36-1:41", "Name 1:56-1:61", "Name 1:66-1:70", "arg 1:22-1:31", "arg 1:33-1:41", "arg 1:52-1:61", "arg 1:6-1:7", "arg 1:9-1:15"}},
     {"def g(a, /, b, *, c): ...\n",
      {"Constant 1:22-1:25", "Expr 1:22-1:25", "FunctionDef 1:0-1:25", "arg 1:12-1:13", "arg 1:18-1:19", "arg 1:6-1:7"}},
-    {"f(a, b=1, *c, **d)\n",
-     {"Call 1:0-1:18", "Constant 1:7-1:8", "Expr 1:0-1:18", "Name 1:0-1:1", "Name 1:11-1:12", "Name 1:16-1:17", "Name 1:2-1:3", "Starred 1:10-1:12", "keyword 1:14-1:17", "keyword 1:5-1:8"}},
+    {"x = lambda a, /, b, *, c: a\n",
+     {"Assign 1:0-1:27", "Lambda 1:4-1:27", "Name 1:0-1:1", "Name 1:26-1:27", "arg 1:11-1:12", "arg 1:17-1:18", "arg 1:23-1:24"}},
     {"f(a =\n  1)\n",
      {"Call 1:0-2:4", "Constant 2:2-2:3", "Expr 1:0-2:4", "Name 1:0-1:1", "keyword 1:2-2:3"}},
     {"import a.b.c as d\n",
@@ -1306,6 +1306,9 @@ void collect_locations(GCObject* obj, Array<String>& out) {
         }
         case NodeKind::Lambda: {
             Arguments const& args = cast<Lambda>(node)->args;
+            for (Arg const& arg: args.posonlyargs) {
+                helper(arg, "arg");
+            }
             for (Arg const& arg: args.args) {
                 helper(arg, "arg");
             }
