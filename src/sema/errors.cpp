@@ -102,8 +102,8 @@ Diagnostic SemaException::diagnostic(String const& file) const {
     diag.message  = what();
     diag.file     = file;
 
-    // the expression the error is about, the statement that holds it
-    Node* anchor = expr;
+    // the node the error is about: the expression it points at, the statement otherwise
+    Node const* anchor = expr;
     if (anchor == nullptr) {
         anchor = stmt;
     }
@@ -112,8 +112,8 @@ Diagnostic SemaException::diagnostic(String const& file) const {
 
     // the line of the printer: the line of the expression, the one of its statement otherwise
     // (an expression statement has no line of its own)
-    if (this->expr != nullptr && this->expr->lineno > 0) {
-        diag.range.lineno = this->expr->lineno;
+    if (expr != nullptr && expr->lineno > 0) {
+        diag.range.lineno = expr->lineno;
     } else if (stmt != nullptr) {
         diag.range.lineno = stmt->lineno;
     }
@@ -121,13 +121,12 @@ Diagnostic SemaException::diagnostic(String const& file) const {
 }
 
 // the text printer of a diagnostic: the source line the lexer kept (its columns refer to it),
-// the text of the node it points at otherwise, the `^` under its range
+// the text of the statement the error points at otherwise, the `^` under the range of the
+// expression the error points at (an error about a statement alone has no `^`)
 void SemaErrorPrinter::print(Diagnostic const& diag) {
-    String parent;
+    String parent = "<module>";
     if (diag.anchor != nullptr) {
         parent = shortprint(get_parent(diag.anchor));
-    } else {
-        parent = "<module>";
     }
 
     int line = diag.range.lineno;
@@ -139,8 +138,8 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
         std::ostream noline(&noline_buf);
         codeline();
 
-        // the source line when the lexer kept it, the text of the statement the node belongs to
-        // otherwise (an expression statement has no line of its own)
+        // the source line of the expression the error points at (its columns refer to it), the
+        // text of the statement it belongs to otherwise
         String source;
         bool   complete = false;
         bool   written  = false;
@@ -150,16 +149,18 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
             current_line = source;
             written      = true;
         } else if (diag.anchor != nullptr) {
-            StmtNode* stmt = diag.anchor->family() == NodeFamily::Statement
-                               ? (StmtNode*)diag.anchor
+            StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
+                               ? (StmtNode const*)diag.anchor
                                : get_parent_stmt((Node*)diag.anchor);
-            current_line   = stmt != nullptr ? str(stmt) : str(diag.anchor);
-            written        = true;
+            current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
+            written              = true;
         }
         noline << current_line;
         noline.flush();
 
-        if (written && diag.anchor != nullptr) {
+        // the `^` under the expression the error is about: an error that points at a statement
+        // alone (`import nope`) has none
+        if (written && diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression) {
             underline(diag.range);
         }
     }

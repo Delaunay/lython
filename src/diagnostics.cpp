@@ -35,19 +35,19 @@ DiagnosticRange DiagnosticRange::of(CommonAttributes const* node) {
 }
 
 DiagnosticRange DiagnosticRange::of(Node const* node) {
+    return of(attributes(node));
+}
+
+CommonAttributes const* DiagnosticRange::attributes(Node const* node) {
     if (node == nullptr) {
-        return DiagnosticRange();
+        return nullptr;
     }
-    if (node->family() == NodeFamily::Expression) {
-        return of((CommonAttributes const*)(ExprNode const*)node);
+    switch (node->family()) {
+    case NodeFamily::Expression: return (CommonAttributes const*)(ExprNode const*)node;
+    case NodeFamily::Statement: return (CommonAttributes const*)(StmtNode const*)node;
+    case NodeFamily::Pattern: return (CommonAttributes const*)(Pattern const*)node;
+    default: return nullptr;
     }
-    if (node->family() == NodeFamily::Statement) {
-        return of((CommonAttributes const*)(StmtNode const*)node);
-    }
-    if (node->family() == NodeFamily::Pattern) {
-        return of((CommonAttributes const*)(Pattern const*)node);
-    }
-    return DiagnosticRange();
 }
 
 DiagnosticRange DiagnosticRange::of(int32 lineno, int32 col_offset, int32 end_col_offset) {
@@ -62,6 +62,18 @@ DiagnosticRange DiagnosticRange::of(int32 lineno, int32 col_offset, int32 end_co
         range.end_col_offset = end_col_offset;
     }
     return range;
+}
+
+DiagnosticRange DiagnosticRange::of_token(int32 lineno,
+                                         int32     col_offset,
+                                         int32     end_col_offset,
+                                         bool      at_end) {
+    // a newline or an end of file token is on the line after the statement it ends (an end of
+    // file at the beginning of a line is on that line), the error is on the line of the statement
+    if (at_end && (lineno > 1 || col_offset > 0)) {
+        lineno -= 1;
+    }
+    return of(lineno, col_offset, end_col_offset);
 }
 
 bool has_blocking(Array<Diagnostic> const& diagnostics) {

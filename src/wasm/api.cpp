@@ -500,7 +500,8 @@ val lowered(std::string const& code) {
 
 // the semantic analysis (names, types): not ok when it finds errors, `error` has all of them
 // (the text of the records of src/diagnostics.h), `diagnostics` the records themselves as a JSON
-// document (code, severity, message, file, range) the playground draws.
+// document (code, severity, message, file, range) the playground draws: always a JSON array,
+// `[]` when the program has none.
 // The VM does not need it, a program with errors can still run
 val sema(std::string const& code) {
     quiet();
@@ -516,18 +517,18 @@ val sema(std::string const& code) {
     lython::Module* mod = parser.parse_module();
     StringStream    ss;
     std::string     error;
-    std::string     diagnostics;
+    Array<Diagnostic> diagnostics;
     if (parser.has_errors()) {
+        // the records of the parser are the diagnostics of the program too
+        diagnostics = parser.diagnostics();
         parser.show_diagnostics(ss);
         error = std::string("SyntaxError: ") + ss.str().c_str();
     } else {
         try {
             SemanticAnalyser analyser;
             analyser.exec(mod, 0);
+            diagnostics = analyser.diagnostics(&lex);
             if (analyser.has_errors()) {
-                // the records of sema, as a JSON document (code, severity, message, file, range)
-                // the playground draws
-                diagnostics = diagnostics_to_json(analyser.diagnostics(&lex));
                 ss << "Semantic errors (" << analyser.errors.size() << ")\n";
                 analyser.show_diagnostic(ss, &lex);
                 error = ss.str().c_str();
@@ -538,7 +539,8 @@ val sema(std::string const& code) {
     }
     delete mod;
     val result = text_result(error.empty(), error.empty() ? "no errors\n" : "", error);
-    result.set("diagnostics", diagnostics);
+    // the records as a JSON document, `[]` when the program has none
+    result.set("diagnostics", diagnostics_to_json(diagnostics));
     return result;
 }
 
