@@ -74,7 +74,9 @@ gives its own input two ways:
 
 The WebAssembly JS API uses the second one: ``session.setInput(fn)`` (JSPI bundle only,
 ``src/wasm/api.cpp``) asks the page for a line while the run is suspended; without JSPI the
-handler is never called and ``input()`` keeps its ``PermissionError``.
+handler is never called. In both bundles ``input()`` raises a ``PermissionError`` without the
+``Input`` capability. With the capability but no handler the input is empty (``EOFError``): the
+page never reads the process' stdin.
 
 Tests
 -----

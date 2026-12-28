@@ -71,6 +71,7 @@ OpMode opcode_mode(OpCode op) {
 // process (VM::in, std::cin with the Input capability). False at the end of the input
 bool VM::read_input_line(std::string& line) {
     if (input_host) {
+        require(Capability::Input, "input()");
         return input_host->line(*this, line);
     }
     if (in == nullptr) {
