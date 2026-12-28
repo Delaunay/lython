@@ -226,7 +226,8 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
 * [ ] The hashes of str / bytes / objects are std::hash (size_t): 32 bits in wasm32, the
       numeric hashes are 64 bits everywhere (python: Py_hash_t)
 * [ ] The JS API (src/wasm/api.cpp): every run makes a new VM (no REPL-like session keeping
-      the globals between runs), there is no stdin (no input() in the VM either). The output is
+      the globals between runs). The input is done: input() reads what the page gives
+      (Session.setInput, VM::input_host in rvm/vm.h). The output is
       streamed (Session.setOutput) by the JSPI bundle only, at the suspensions: the waits, print
       every 0.1 s; a program that computes without printing nor waiting does not yield (no
       check in the interpreter loop) and stdout / stderr are sent apart (their order is lost)

@@ -1455,12 +1455,8 @@ static TValue fn_input(VM& vm, TValue, CallArgs const& args) {
         }
         return vm.str(text);
     }
-    if (vm.in == nullptr) {
-        vm.require(Capability::Input, "input()");
-        vm.raise(vm.b.RuntimeError, "input(): lost sys.stdin");
-    }
     std::string line;
-    if (!std::getline(*vm.in, line)) {
+    if (!vm.read_input_line(line)) {
         vm.raise(vm.b.EOFError, "EOF when reading a line");
     }
     return vm.str(line);
