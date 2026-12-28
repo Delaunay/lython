@@ -3398,13 +3398,6 @@ static int line_size(std::string const& line) {
     return int(n);
 }
 
-// the token a parsing error received ends the statement (a newline, an end of file or a dedent):
-// the error is after the last character of the statement, not under a token
-static bool at_end_of(ParsingError const& perr) {
-    Token const& tok = perr.received_token;
-    return tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
-}
-
 // the location of a parse error (python's SyntaxError attributes)
 static void parse_error_info(ParsingError const& perr, std::string const& code, SyntaxErrorInfo& error) {
     error.kind = perr.error_kind.empty() ? "SyntaxError" : std::string(perr.error_kind.c_str());
@@ -3412,19 +3405,22 @@ static void parse_error_info(ParsingError const& perr, std::string const& code, 
         error.kind = "SyntaxError";
     }
     lython::String msg = ParsingErrorPrinter::message(perr);
-    error.msg          = std::string(msg.data(), msg.size());
+    error.msg  = std::string(msg.data(), msg.size());
 
-    // the diagnostic of the error: the line and the columns of the token it received (a newline /
-    // end of file token is on the line after the statement it ends, see
-    // ParsingErrorPrinter::print_tok)
-    Diagnostic diagnostic = ParsingErrorPrinter::diagnostic_of(perr, lython::String("<input>"));
-
-    error.lineno = diagnostic.range.lineno;
-    error.text   = text_line(code, error.lineno);
-    if (diagnostic.range.col_offset >= 0 && !at_end_of(perr) && error.kind == "SyntaxError") {
-        error.offset = char_offset(error.text, diagnostic.range.col_offset) + 1;
-    } else {
+    // a newline / end of file token is on the line after the statement it ends (see
+    // ParsingErrorPrinter::print_tok): the error is after the last character of the statement
+    Token const& tok    = perr.received_token;
+    bool         at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+    int          line   = tok.line();
+    if (at_end && (tok.type() != tok_eof || tok.col() == 0) && line > 1) {
+        line -= 1;
+    }
+    error.lineno = line;
+    error.text   = text_line(code, line);
+    if (at_end || error.kind != "SyntaxError") {
         error.offset = char_offset(error.text, line_size(error.text)) + 1;
+    } else {
+        error.offset = char_offset(error.text, std::max(0, int(tok.begin_col()))) + 1;
     }
     error.end_lineno = error.lineno;
     error.end_offset = error.offset;
