@@ -9403,8 +9403,10 @@ void VM::init_builtins() {
     def("__builtin_match_args", fn_match_args, "*");
     def("__builtin_check_keys", fn_check_keys, "*");
 
-    // the native modules: library.cpp lists their names for sema (provides_module); abc,
-    // asyncio, typing... are modules of the standard library (lib/) on top of them
+    // the native modules of the VM core: rvm/library.cpp is the single list of their names
+    // (is_native_module / provides_module, what sema binds without reading a file); abc,
+    // asyncio, typing... are modules of the standard library (lib/) on top of them. The names
+    // registered here are checked against that list by tests/rvm_library_test.cpp
     def("__native_module_math", module_math);
     def("__native_module_types", module_types);
     def("__native_module__loop", module_loop);

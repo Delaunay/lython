@@ -7,7 +7,13 @@ Core (``src/rvm``, always in the binary)
    the builtins, ``sys``, ``builtins``, and the native modules: ``math``, ``types``,
    ``errno``, ``gc``, ``atexit``, ``_weakref``, ``importlib``, ``threads``, and the native
    halves of library modules (``_loop``, ``_os``, ``_json``, ``_regex``, ``_random``,
-   ``_time``, ``_typing``). A program that imports nothing else runs without the library.
+   ``_time``, ``_typing``), plus ``comptime`` (a lython only module, docs/comptime.rst).
+   A program that imports nothing else runs without the library.
+
+   ``rvm/library.cpp`` is the single list of their names (``is_native_module``,
+   ``native_module_names``); the VM registers each one as ``__native_module_<name>``
+   (``builtins.cpp``, ``weakref.cpp``, ``comptime/builders.cpp``). ``rvm_library_test`` checks
+   the two against each other and imports every name of the list without the library.
 
 Library (``lib/``, python files)
    CPython stdlib ports written in python: ``abc``, ``asyncio``, ``typing``, ``io``, ``os``,
