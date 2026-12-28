@@ -31,9 +31,10 @@ public:
     struct ImportedLib {
         Module* mod = nullptr;
         std::unique_ptr<struct SemanticAnalyser> sema;
-        // the module was parsed by importfile (add_module's module belongs to its caller)
+        // the module was parsed by importfile (the module of add_module belongs to its caller)
         bool owns_mod = false;
-        // sema ran on mod (a module of add_module is analysed by its caller)
+        // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
+        // has no analyser: its names are unknown)
         bool analysed = false;
     };
 

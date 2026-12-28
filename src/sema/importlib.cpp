@@ -310,16 +310,20 @@ void ImportLib::add_to_path(String const& path) {
 
 bool ImportLib::add_module(String const& name, Module* module) 
 {
-    // the caller analysed the module: only the cache is written (the analyser of the caller is
-    // not kept, it does not belong to the cache)
+    // the module is analysed here (the caller gives the module): the analyser belongs to the
+    // cache, it is freed with it
+    std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
+    sema->exec(module, 0);
+
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if (imported.count(name) != 0) {
+        // the cache holds another module under this name: the one given is dropped
         return false;
     }
 
     ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
-    importedlib.sema.reset();
+    importedlib.sema         = std::move(sema);
     importedlib.owns_mod     = false;
     importedlib.analysed     = true;
     return true;

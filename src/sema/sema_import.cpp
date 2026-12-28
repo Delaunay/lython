@@ -188,7 +188,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     for (auto& name: n->names) {
         StringRef nm = name.name;
         if (str(nm) == "*") {
-            // a module without an analyser (add_module): the names it binds are unknown
+            // a module of the cache without an analyser: the names it binds are unknown
             if (imported->sema == nullptr) {
                 bind_unknown();
                 continue;
@@ -218,8 +218,8 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         }
 
         ExprNode* type = nullptr;
-        // a module of the cache was parsed and analysed (a module of add_module has no analyser
-        // in the cache: its caller analysed it)
+        // a module of the cache has no analyser when it was not parsed and analysed here
+        // (add_module gives a module the cache does not analyse): its names are unknown
         if (imported->sema != nullptr) {
             if (BindingEntry* entry = imported->sema->bindings.find(nm)) {
                 type = entry->type;
