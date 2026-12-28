@@ -8,6 +8,7 @@
 #include "sema/builtin_stub.h"
 #include "sema/errors.h"
 #include "sema/importlib.h"
+#include "utilities/object.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
@@ -220,6 +221,35 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Arrow* get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 
     Arrow* build_constructor_type(ExprNode* fun, ClassDef* cls, int depth);
+
+    // The types sema returns are owned by the module it analyses (GCObject::shared_owner, set
+    // by module()): a type built from a node it does not own (a class of builtins.pyi, the
+    // builtin types) would be freed with the declarations of the stub, or cached on a class of
+    // another module. `owned` makes a type belong to the module being analysed, `owned_types`
+    // holds the ones it made (they are freed with the module)
+    Array<TypeExpr*> owned_types;
+
+    // the objects sema made (the nodes it allocated under the module): they belong to the
+    // module, own_tree never moves them
+    std::unordered_set<GCObject*> made_by_sema_objects;
+
+    // the type sema returns: `type` when it is already owned by the module being analysed, a
+    // copy of it under the module otherwise
+    TypeExpr* owned(TypeExpr* type);
+
+    // the reference sema makes to a type (a name of a type, the parameter of a generic): it is
+    // a type of the module being analysed, not a node of the annotation it was made from
+    ExprNode* owned_ref(ExprNode* ref);
+
+    // every object of the tree of `obj` that is not owned by the module being analysed is moved
+    // under it (GCObject::move): the objects sema made stay theirs, see made_by_sema
+    void own_tree(GCObject* obj);
+
+    // an object sema made: it was allocated under the module being analysed
+    bool made_by_sema(GCObject const* obj);
+
+    // an object sema made (recorded by sema, see owned_ref)
+    void record(GCObject* obj);
 
     TypeExpr* oneof(Array<TypeExpr*> types) {
         if (types.size() > 0) {

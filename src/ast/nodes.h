@@ -981,6 +981,9 @@ struct ClassDef: public StmtNode {
     Optional<Docstring> docstring;
     int                 type_id = -1;
 
+    // the type of the constructor sema built: it belongs to the module sema analysed, not to
+    // this class (a class of builtins.pyi is shared by every analysis). Sema sets it only for
+    // a class of the program it analysed (see SemanticAnalyser::build_constructor_type)
     Arrow* ctor_t = nullptr;
 
     // LOWERING: the variable the class is stored in when it is not `name` (class C[T])

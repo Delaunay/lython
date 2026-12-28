@@ -136,8 +136,22 @@ BindingEntry const* SemanticAnalyser::scope_binding(StringRef name) {
     return nullptr;
 }
 
+// the reference is made under the module being analysed (GCObject::new_object): sema records it
+// so that a type made of it is not moved (see adopt)
 Name* SemanticAnalyser::make_ref(Node* parent, StringRef const& name, ExprNode* type) {
-    return bindings.make_reference(parent, name, type);
+    Name* ref = bindings.make_reference(parent, name, type);
+    record(ref);
+    return ref;
+}
+
+bool SemanticAnalyser::made_by_sema(GCObject const* obj) {
+    return made_by_sema_objects.find(const_cast<GCObject*>(obj)) != made_by_sema_objects.end();
+}
+
+void SemanticAnalyser::record(GCObject* obj) {
+    if (obj != nullptr) {
+        made_by_sema_objects.insert(obj);
+    }
 }
 Name* SemanticAnalyser::make_ref(Node* parent, String const& name, ExprNode* type) {
     return make_ref(parent, StringRef(name), type);
@@ -592,7 +606,7 @@ bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation c
     if (!protocol_name(type).empty()) {
         return true;
     }
-    TypeExpr* value_t_t = exec(type, depth);
+    TypeExpr* value_t_t = owned(exec(type, depth));
     if (value_t_t == nullptr) {
         return false;
     }
@@ -1685,6 +1699,68 @@ bool SemanticAnalyser::is_subclass(ClassDef* derived, ClassDef* base, int depth)
 // the class of an instance type (no error: a type sema does not know was reported where it
 // was found)
 ClassDef* SemanticAnalyser::get_class(ExprNode* classref, int depth) { return find_class(classref); }
+
+// A type sema made belongs to the module it analyses: the objects it allocates are owned by the
+// module (GCObject::new_object) and a type it returns is owned by the module too (owned). The
+// types of the declarations of builtins.pyi and the builtin types are shared by every analysis
+// of the process, they are never copied nor moved.
+//
+// A type that is not owned by the module is made under it: `copy` of a GCObject keeps the type
+// and gives it the module as owner, it does not walk the tree (the children of the copy are the
+// children of the original). `own_tree` walks the type and moves every object it owns that is
+// not owned by the module under the module: a type made of the nodes of an annotation of another
+// module (builtins.pyi, an imported module) would otherwise be freed with that AST. The objects
+// sema made are never moved, they are already owned by the module (made_by_sema).
+TypeExpr* SemanticAnalyser::owned(TypeExpr* type) {
+    if (type == nullptr || type->shared) {
+        return type;  // the builtin types are shared by the whole process
+    }
+    GCObject* owner = GCObject::shared_owner();
+    if (owner == nullptr || type->get_gc_parent() == owner) {
+        return type;
+    }
+    for (TypeExpr* made: owned_types) {
+        if (made == type) {
+            return made;
+        }
+    }
+    // a copy of the type itself, never of the objects sema made: a copy of a node sema
+    // allocated would be a node sema does not know (its references would be the ones of the
+    // original)
+    TypeExpr* cpy = made_by_sema(type) ? type : owner->template copy<ExprNode>(type);
+    fprintf(stderr, "DBG copy of %p (%s) gave %p (%s) size %zu/%zu\n", (void*)type, meta::type_name(type->class_id), (void*)cpy, meta::type_name(cpy->class_id), sizeof(ExprNode), sizeof(Name));
+    fflush(stderr);
+    fprintf(stderr, "DBG owned %p (%s) parent %p -> cpy %p (%s) parent %p made %d\n", (void*)type, meta::type_name(type->class_id), (void*)type->get_gc_parent(), (void*)cpy, meta::type_name(cpy->class_id), (void*)cpy->get_gc_parent(), int(made_by_sema(cpy)));
+    fflush(stderr);
+    record(cpy);
+    own_tree(cpy);
+    owned_types.push_back(cpy);
+    return cpy;
+}
+
+// The reference sema makes to a type is made under the module it analyses (make_ref), it is not
+// a node of the annotation it was made from
+ExprNode* SemanticAnalyser::owned_ref(ExprNode* ref) {
+    return ref == nullptr ? nullptr : cast<ExprNode>(owned(ref));
+}
+
+// Every object of the tree of `obj` that is not owned by the module being analysed is moved
+// under it (GCObject::move), recursively. The objects sema made keep their owner (they are made
+// under the module already), the objects of a shared tree (the builtin types) are not moved:
+// they belong to the whole process.
+void SemanticAnalyser::own_tree(GCObject* obj) {
+    if (obj == nullptr || obj->shared || made_by_sema(obj)) {
+        return;
+    }
+    GCObject* owner = GCObject::shared_owner();
+    if (owner == nullptr || obj->get_gc_parent() == owner) {
+        return;
+    }
+    obj->move(owner);
+    for (GCObject* child: obj->get_children()) {
+        own_tree(child);
+    }
+}
 
 Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, int depth) {
     static StringRef __init_name("__init__");
@@ -2991,7 +3067,7 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
         if (!n->shared) {
             n->type = entry->type;
         }
-        return entry->type;
+        return owned(entry->type);
     }
 
     if (expr_context == ExprContext::Store) {

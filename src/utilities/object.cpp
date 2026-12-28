@@ -158,4 +158,35 @@ void GCObject::share_recursively() {
     }
 }
 
+
+// What the object is, for the audit of the ownership of a tree
+static String object_name(GCObject const* obj) {
+    if (Node const* node = dynamic_cast<Node const*>(obj)) {
+        return String("node ") + str(node->kind);
+    }
+    return String(meta::type_name(obj->class_id));
+}
+
+// The objects of the tree that are not owned by `module` (the module sema analysed): the types
+// sema built from a node of another module (builtins.pyi, an imported module) point into an AST
+// that can be freed (the cached ClassDef::ctor_t of a class of builtins.pyi did). An object
+// whose parent is another module is not reported: the objects made under the owner of an
+// analysis (GCObject::shared_owner) belong to the module being analysed
+void GCObject::audit_ownership(GCObject const* module, Array<String>& out, std::unordered_map<GCObject*, int>& seen) const {
+    if (seen.find(const_cast<GCObject*>(this)) != seen.end()) {
+        return;
+    }
+    seen[const_cast<GCObject*>(this)] = 1;
+
+    if (parent != nullptr && parent != module && parent->parent != module) {
+        out.push_back(object_name(this) + " is owned by " + object_name(parent));
+    }
+
+    for (GCObject* child: children) {
+        if (child != nullptr) {
+            child->audit_ownership(module, out, seen);
+        }
+    }
+}
+
 }  // namespace lython

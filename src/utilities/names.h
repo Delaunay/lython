@@ -136,6 +136,14 @@ class StringRef {
     // a copy is the id (and the view of the debugger)
     StringRef(StringRef const& name) = default;
 
+    // the id of a reference that was never in the database (the empty one): reading it must not
+    // read the database with it
+    static constexpr std::size_t empty_id = 0;
+
+    // a reference that was never in the database: the printing of a debug dump must not read
+    // the database with it
+    StringRef(std::nullptr_t): ref(empty_id) {}
+
     bool operator==(StringRef const& b) const { return ref == b.ref; }
 
     bool operator!=(StringRef const& b) const { return ref != b.ref; }
@@ -155,6 +163,9 @@ class StringRef {
     void print(std::ostream& out) const;
 
     operator StringView() const;
+
+    // the string of the reference, StringView() for the empty one (see view)
+    StringView view() const;
 
     operator bool() const { return ref != 0; }
 

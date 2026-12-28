@@ -115,6 +115,15 @@ struct GCObject {
     // mark this object and everything it owns as shared
     void share_recursively();
 
+    GCObject* get_gc_parent() const { return parent; }
+
+    // The objects of the tree that are not owned by `module` (the module sema analysed): the
+    // types sema built from a node of another module (builtins.pyi, an imported module) point
+    // into an AST that can be freed. `out` gets one message per object, `seen` stops the walk
+    // at the objects already visited (a type can be owned by several objects)
+    void audit_ownership(GCObject const* module, Array<String>& out,
+                         std::unordered_map<GCObject*, int>& seen) const;
+
     Array<GCObject*> const& get_children() const { return children; }
 
     private:
@@ -128,8 +137,6 @@ struct GCObject {
 
     protected:
     Array<GCObject*> children;
-
-    GCObject* get_gc_parent() const { return parent; }
 
     private:
     GCObject* parent = nullptr;

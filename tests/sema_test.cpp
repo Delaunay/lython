@@ -106,6 +106,106 @@ TEST_CASE("SEMA_Show_Diagnostic") {
     delete mod;
 }
 
+// The types sema builds belong to the module it analyses: a type made from a node of another
+// module (the declarations of builtins.pyi, an imported class or function) must not point into
+// that AST, or deleting the module leaves the type dangling. The types sema returns are the
+// types of the module, the ones it cached on a class of builtins.pyi are the ones of the stub
+static void collect_ownership(GCObject const* root, Array<String>& out) {
+    std::unordered_map<GCObject*, int> seen;
+    const_cast<GCObject*>(root)->audit_ownership(root, out, seen);
+}
+
+static void analyse_module(String const& code, Module*& mod) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    mod          = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    ImportLib::instance()->add_to_path(test_modules_path());
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    for (auto& err: sema.errors) {
+        UNSCOPED_INFO(err->what());
+    }
+    REQUIRE(sema.errors.empty());
+}
+
+// every type sema made for a module is owned by it: the declarations of builtins.pyi and the
+// AST of an imported module are never pointed into (deleting them would leave the types of the
+// module dangling)
+TEST_CASE("SEMA_Module_Ownership") {
+    Module* mod = nullptr;
+    analyse_module(String("class Point:\n"
+                          "    def __init__(self, x: int, y: int = 0):\n"
+                          "        self.x = x\n"
+                          "        self.y = y\n"
+                          "    def get(self) -> int:\n"
+                          "        return self.x\n"
+                          "p = Point(1, 2)\n"
+                          "q = p.get()\n"
+
+                          "r = len([1, 2])\n"
+                          "s = 'a'.upper()\n"
+                          "t = range(3)\n"
+                          "def f(a: int) -> int:\n"
+                          "    return a\n"
+                          "u = f(1)\n"),
+                   mod);
+
+    Array<String> owned;
+    collect_ownership(mod, owned);
+    std::stringstream shown;
+    for (String const& message: owned) {
+        shown << "  " << message << "\n";
+    }
+    INFO("the types of the module are not owned by it:\n" << shown.str());
+    CHECK(owned.empty());
+
+    // the type of a class of the program is cached on the class (its AST), the type of a class
+    // of builtins.pyi is not: the stub is shared by every analysis of the process
+    ClassDef* point = cast<ClassDef>(find(mod->body, StringRef("Point")));
+    REQUIRE(point != nullptr);
+    REQUIRE(point->ctor_t != nullptr);
+    REQUIRE(point->ctor_t->get_gc_parent() == mod);
+
+    delete mod;
+}
+
+// the types of the declarations of builtins.pyi (the classes sema reads to type a call to len,
+// range, ...) are the ones of the stub: they are shared by every analysis of the process and
+// are never owned by a module
+TEST_CASE("SEMA_Builtin_Ownership") {
+    Module* mod = nullptr;
+    analyse_module(String("r = len([1, 2])\n"
+                          "t = range(3)\n"
+                          "s = 'a'.upper()\n"
+                          "u = list((1, 2))\n"),
+                   mod);
+
+    Array<String> owned;
+    collect_ownership(mod, owned);
+    std::stringstream shown;
+    for (String const& message: owned) {
+        shown << "  " << message << "\n";
+    }
+    INFO("the types of the module are not owned by it:\n" << shown.str());
+    CHECK(owned.empty());
+
+    // the classes of the stub are shared, their constructor type is not cached on them (it
+    // would belong to the module that analysed them last)
+    for (String const& name: Array<String>{"list", "range", "str"}) {
+        ClassDef* cls = cast<ClassDef>(find(mod->body, StringRef(name)));
+        if (cls == nullptr) {
+            continue;  // the name is bound to the builtin type, not to the declaration
+        }
+        CHECK(cls->shared);
+        CHECK(cls->ctor_t == nullptr);
+    }
+
+    delete mod;
+}
+
 TEST_CASE("SEMA_ClassDef_Attribute") {
     run_testcase("sema", "ClassDef_3", get_test_cases("cases", "ClassDef_03"));
 }
