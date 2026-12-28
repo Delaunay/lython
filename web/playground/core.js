@@ -4,9 +4,11 @@
 //   request:  {op: "run" | "format" | "tokens" | "lowered" | "sema" | "disassemble", code, files}
 //   response: {ok, output, error, status} (a Promise)
 //
-// `files` ({path: content}) are the modules the program can import. `onOutput(text)` is given
-// what a run prints while it runs (the JSPI bundle: before each wait of the program, and every
-// 0.1 s of a program that prints); the response has the whole output.
+// `files` ({path: content}) are the modules the program can import; the names are checked here
+// (checkPath / checkContent of modules.js) before they reach the session. `onOutput(text)` is
+// given what a run prints while it runs (the JSPI bundle: before each wait of the program, and
+// every 0.1 s of a program that prints); the response has the whole output.
+import { checkContent } from "./modules.js";
 
 // the bundle to load: the JSPI one when WebAssembly can suspend (Chrome / Edge 137+, node with
 // --experimental-wasm-jspi), else the one whose waits block the worker
@@ -21,6 +23,13 @@ export async function handle(ly, request, onOutput) {
             const session = new ly.Session();
             try {
                 for (const [file, content] of Object.entries(request.files ?? {})) {
+                    const problem = checkContent(file, content);
+                    if (problem) {
+                        // Session::addFile would take it (MemoryFileSystem::normalize accepts
+                        // `../..`, api.cpp prefixes it with "/"): the run is not started
+                        return { ok: false, output: `bad module name: ${file}: ${problem}`,
+                                 error: `bad module name: ${file}`, status: 1 };
+                    }
                     session.addFile(file, content);
                 }
                 session.setOutput(onOutput ? (stream, text) => onOutput(text) : null);

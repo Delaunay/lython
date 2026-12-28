@@ -100,7 +100,7 @@ TEST_MACRO(vm .)
 TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress" "~RVM_programs_no_fold" "~[parts]")
 TEST_PARTS(rvm RVM_gc_in_native_callbacks part0 part1 part2)
 TEST_PARTS(rvm RVM_asyncio_loop_backends
-  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio errors)
+  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio asyncio_streams errors)
 FILE(GLOB RVM_PROGRAMS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/rvm/*.py)
 FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
   GET_FILENAME_COMPONENT(RVM_PROGRAM_NAME ${RVM_PROGRAM} NAME_WE)
@@ -277,6 +277,18 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_fmt_no_dump PROPERTIES
   PASS_REGULAR_EXPRESSION "SyntaxError"
   FAIL_REGULAR_EXPRESSION "# a syntax error")
+# the text of the diagnostics of `lython lint`: a sema error that points at a statement alone
+# (`import nope`) prints the statement and no caret, a parsing error prints the source line as
+# written (not the text of the half built node) and the location of the compiler
+ADD_TEST(
+  NAME lython_lint_text
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_text.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_text PROPERTIES
+  PASS_REGULAR_EXPRESSION "Parsing error messages \\(1\\)\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 2[^\n]*\n[^\n]*    \|x = = 2\n[^\n]*    \|    \^\n[^\n]*SyntaxError: Expected an expression\n[^\n]*\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 3, in <module>\n    \|import nope\nModuleNotFoundError: No module named 'nope'\n\nstatus=1")
+
 # repl with its input from a pipe: the statements are executed until the end of the input,
 # backslashes, open brackets and blocks continue on the next lines
 ADD_TEST(
@@ -456,6 +468,16 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
 
+# the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
+# severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
+ADD_TEST(
+  NAME lython_lint_json
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint --json ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+
 ADD_TEST(
   NAME lython_profile
   WORKING_DIRECTORY .
@@ -477,11 +499,12 @@ ENDIF()
 
 # the label `threads`: the tests that run code on several threads, what the tsan job of CI runs
 # (ThreadSanitizer finds nothing in the single threaded ones and the whole suite takes ~40 min
-# under it)
-SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads
+# under it). `sema` runs SEMA_Import_Shared (several analyses importing the same modules) and
+# excludes SEMA_rvm_programs
+SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm.RVM_asyncio_loop_backends.asyncio_module rvm.RVM_asyncio_loop_backends.asyncio_wait_timeout
   rvm.RVM_asyncio_loop_backends.asyncio_channels rvm.RVM_asyncio_loop_backends.threads_asyncio
-  rvm.RVM_asyncio_loop_backends.errors
+  rvm.RVM_asyncio_loop_backends.asyncio_streams rvm.RVM_asyncio_loop_backends.errors
   rvm_threads.RVM_concurrent_vms.part0 rvm_threads.RVM_concurrent_vms.part1
   rvm_threads.RVM_concurrent_vms.part2 rvm_threads.RVM_concurrent_vms.part3
   rvm_threads.RVM_concurrent_vms.part4

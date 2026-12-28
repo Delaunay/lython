@@ -28,9 +28,6 @@ Modules
         (python execs them too: same behavior, other __code__)
       - `random`: CPython's module on the Mersenne Twister of the native `_random` (random.cpp,
         the same sequences as python for the same seeds)
-      - `string`: CPython's module without re: Template only knows its default placeholders
-        ($$, $identifier, ${identifier} with the class delimiter; a custom pattern, idpattern or
-        flags is ignored): it can now use CPython's version on `re`
       - `time`: the clocks, sleep, gmtime / localtime / mktime / strftime / asctime / ctime on the
         C library (native `_time`, time.cpp); no strptime, tzset, clock_gettime, thread_time
       - `enum`: CPython's module (with the DynamicClassAttribute of types.py)

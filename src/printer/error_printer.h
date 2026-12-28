@@ -1,6 +1,8 @@
 #pragma once
 
+#include "diagnostics.h"
 #include "dtypes.h"
+#include "lexer/lexer.h"
 
 namespace lython {
 
@@ -40,7 +42,7 @@ namespace lython {
 //
 
 struct BaseErrorPrinter {
-    BaseErrorPrinter(std::ostream& out, class AbstractLexer* lexer = nullptr):
+    BaseErrorPrinter(std::ostream& out, AbstractLexer* lexer = nullptr):
         out(out), lexer(lexer)  //
     {}
 
@@ -57,22 +59,24 @@ struct BaseErrorPrinter {
     virtual std::ostream& codeline();
     virtual void          end();
 
-    void underline(class Token const& tok);
-    void underline(struct CommonAttributes const& attr);
+    void underline(Token const& tok);
+    void underline(CommonAttributes const& attr);
+    // the range of a diagnostic (the columns are the byte offsets of its node)
+    void underline(DiagnosticRange const& range);
 
     // columns are byte offsets in the utf8 line, the underline needs one `^` per character
-    int32 char_column(int32 byte_col) const;
+    int32  char_column(int32 byte_col) const;
     String padding(int32 byte_col) const;
 
     // the code line printed after codeline(), used to convert the columns
     String current_line;
 
     //
-    int                  indent = 1;
-    class AbstractLexer* lexer  = nullptr;
-    std::ostream&        out;
+    int            indent = 1;
+    AbstractLexer* lexer  = nullptr;
+    std::ostream&  out;
 };
 
-struct StmtNode* get_parent_stmt(struct Node* node);
+StmtNode* get_parent_stmt(Node* node);
 
 }  // namespace lython

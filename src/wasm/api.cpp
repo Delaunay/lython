@@ -22,16 +22,27 @@
 //   ly.format(code)       // {ok, output, error}  the code printed back from its AST
 //   ly.tokens(code)       // {ok, output, error}  the tokens of the lexer
 //   ly.lowered(code)      // {ok, output, error}  the A-normal form the compiler gets
-//   ly.sema(code)         // {ok, output, error}  the errors of the semantic analysis (types, names)
+//   ly.sema(code)         // {ok, output, error, diagnostics}  the errors of the semantic analysis
+//                          //   (types, names); `diagnostics` is their JSON document
 //   ly.disassemble(code)  // {ok, output, error}  the bytecode of the register VM
 //   ly.capabilities()     // the names of the capabilities a Session can grant
+//
+//   session.setInput(() => ...);            // (JSPI) the line input() / sys.stdin reads: a string
+//                                            // or a Promise of it, false at the end (EOFError).
+//                                            // A page may give the lines with their newline: one
+//                                            // trailing newline is removed
 //
 // Every run makes a new VM: no state is kept between runs, except the files of the session.
 // The VM gets the capabilities of the session (Session.setCapabilities(["clock", ...])); by
 // default everything but the disk (FileRead, FileWrite), the process' stdin / stdout / stderr
 // (Input, Output: print() is captured), sys.argv and os.environ (Environment), threads and the
-// network (no sockets: the portable loop has no I/O). The modules are found in the frozen stdlib
-// and in the files of the session (a MemoryFileSystem, "/" is sys.path).
+// network (no sockets: the portable loop has no I/O). With the Input capability and a handler
+// (Session.setInput, JSPI only) input() and sys.stdin read what the page gives: the VM is
+// suspended while it waits for the line, the prompt goes to the output handler. Without the
+// capability they raise a PermissionError; with the capability but without a handler the input is
+// empty (EOFError): the page never reads the process' stdin (std::cin, window.prompt()).
+// The modules are found in the frozen stdlib and in the files of the session (a MemoryFileSystem,
+// "/" is sys.path).
 //
 // JSPI (the browsers that have WebAssembly.Suspending: Chrome / Edge 137+, node with
 // --experimental-wasm-jspi): the VM runs the "host" event loop backend (rvm/loop.h): while the
@@ -47,6 +58,7 @@
 // freezes the page when it runs on the main thread of a browser.
 
 #include "ast/ops.h"
+#include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "logging/logging.h"
@@ -73,6 +85,7 @@
 #include <emscripten/em_js.h>
 #endif
 
+#include <cstdlib>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -204,6 +217,33 @@ EM_JS(double, ly_take_ready, (), {
 
 EM_JS(int, ly_js_pending, (), { return Module.lyPending ?? 0; });
 
+// The standard input of the page: the handler of the run that is suspended (Session.setInput,
+// put in Module.lyIn.fn by Session::run, a slot ly_input_slot makes: it is not a property of the
+// Module object) gives the line the program reads (a string, or a Promise of it), false / null /
+// undefined at the end of the input (an EOFError). The line comes back as a C string the caller
+// frees (stringToNewUTF8), 0 at the end of the input. The VM is suspended while the promise is
+// pending (JSPI): the JS event loop runs meanwhile
+EM_JS_DEPS(ly_input, "$stringToNewUTF8");
+
+EM_ASYNC_JS(char*, ly_input_line, (), {
+    const fn = Module.lyIn && Module.lyIn.fn;
+    let answer = null;
+    if (typeof fn === "function") {
+        try {
+            answer = await fn();
+        } catch (e) {
+            answer = false;
+        }
+    }
+    if (answer === false || answer === null || answer === undefined) {
+        return 0;
+    }
+    return stringToNewUTF8(String(answer));
+});
+
+// the slot of the handler of the input (Module.lyIn)
+EM_JS(void, ly_input_slot, (), { Module.lyIn ??= {}; });
+
 // the python side of the module js (the JSPI bundle only)
 // src/wasm/js.py, embedded at build time (scripts/embed_python.py)
 extern char const js_module_source[];
@@ -242,7 +282,20 @@ rvm::TValue module_js_native(rvm::VM& vm, rvm::TValue, rvm::CallArgs const&) {
     vm.def(mod->globals, "fetch_result", js_fetch_result);
     return rvm::TValue::object(mod);
 }
-#endif
+
+// removes one trailing newline of the answer of the page (a page may give lines with it): the
+// lines of sys.stdin get their newline back (host_read_line), input() gets the line as it is
+std::string strip_newline(std::string text) {
+    if (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+        if (!text.empty() && text.back() == '\r') {
+            text.pop_back();
+        }
+    }
+    return text;
+}
+
+#endif  // LY_WASM_JSPI
 
 class Session;
 
@@ -251,6 +304,12 @@ Session* running = nullptr;
 
 // the host that does the waits of the VMs of the runs (JSHost below; null without JSPI)
 rvm::LoopHost* page_host = nullptr;
+
+#if LY_WASM_JSPI
+// the standard input of a run: what the page gives (JSInput below, defined after Session: it
+// flushes the output of the run that is suspended before it asks)
+std::unique_ptr<rvm::VMInput> make_page_input();
+#endif
 
 class Session {
     public:
@@ -302,6 +361,17 @@ class Session {
     // fn(stream, text), stream: "stdout" / "stderr", called with the new output before the VM is
     // suspended (JSPI only: the other bundle never calls it); null removes it
     void set_output(val fn) { output = fn; }
+
+    // fn(): the line the program's input() / sys.stdin reads (a string, or a Promise of it),
+    // false / null / undefined at the end of the input (an EOFError). JSPI only (the other
+    // bundle never calls it). The "input" capability is needed too: without it input() raises a
+    // PermissionError, with it but without a handler the input is empty (EOFError): the page
+    // never reads the process' stdin. Null removes the handler. The handler is called while the
+    // run is suspended: it must not start another run (the session's) nor delete the session. It
+    // gets no prompt: the VM wrote it to its own output (shown by the output handler, if there is
+    // one). The handler of a run is the one of the session that started it (run() puts it where
+    // the JS side reads it): two sessions cannot overwrite each other
+    void set_input(val fn) { input = fn; }
 
     // calls the output handler with what the VM printed since the last call: the streams of the
     // run are moved to `out_sent` / `err_sent` (no copy of the whole output at each call)
@@ -366,19 +436,42 @@ class Session {
             vm.out = &out_stream;
             vm.err = &err_stream;
         }
-
+        // the page has no process stdin: with the "input" capability and no handler the input is
+        // empty (input(): EOFError), never std::cin (window.prompt() in a browser)
+        std::istringstream no_input;
+        if (vm.in != nullptr) {
+            vm.in = &no_input;
+        }
         std::string    file = absolute(filename.empty() ? "main.py" : filename);
         rvm::RunResult result;
         running = this;
+#if LY_WASM_JSPI
+        // the standard input of the page: the handler of this session, put where the JS side
+        // reads it (Module.lyIn.fn) for the whole run: two sessions cannot overwrite each other,
+        // and the closure is not kept alive after the run. The "input" capability is still the
+        // gate: without it input() and sys.stdin raise a PermissionError
+        ly_input_slot();
+        val::module_property("lyIn").set(
+            "fn", input.isNull() || input.isUndefined() ? val::null() : input);
+        if (caps.has(rvm::Capability::Input) && !input.isNull() && !input.isUndefined()) {
+            vm.input_host = make_page_input();
+        }
+#endif
         try {
             result = vm.run_source(code, file);
             // atexit, the finalizers of the objects left (their output is part of the run)
             vm.shutdown();
         } catch (...) {
             running = nullptr;
+#if LY_WASM_JSPI
+            val::module_property("lyIn").set("fn", val::null());
+#endif
             throw;
         }
         running = nullptr;
+#if LY_WASM_JSPI
+        val::module_property("lyIn").set("fn", val::null());
+#endif
 
         std::string out = out_sent + out_stream.str();
         std::string err = err_sent + err_stream.str();
@@ -406,6 +499,7 @@ class Session {
     std::shared_ptr<rvm::MemoryFileSystem> fs;
     rvm::Capabilities                      caps;
     val                                    output = val::null();
+    val                                    input  = val::null();
     std::stringstream                      out_stream;  // the output of the run, not sent yet
     std::stringstream                      err_stream;
     std::string                            out_sent;  // the output given to `output`
@@ -438,6 +532,29 @@ JSHost js_host;
 struct InstallHost {
     InstallHost() { page_host = &js_host; }
 } install_host;
+
+// the standard input of the page (see ly_input_line): what the program printed so far is sent to
+// the output handler first (the prompt of input() is part of it), then the VM is suspended until
+// the page answers (Module.lyIn.fn, Session.setInput)
+class JSInput: public rvm::VMInput {
+    public:
+    JSInput() = default;
+
+    bool line(rvm::VM&, std::string& text) override {
+        if (running != nullptr) {
+            running->flush_output();
+        }
+        char* p = ly_input_line();
+        if (p == nullptr) {
+            return false;
+        }
+        text = strip_newline(p);
+        free(p);
+        return true;
+    }
+};
+
+std::unique_ptr<rvm::VMInput> make_page_input() { return std::make_unique<JSInput>(); }
 #endif
 
 // the code printed back from its AST
@@ -496,7 +613,10 @@ val lowered(std::string const& code) {
     return text_result(ok, output, error);
 }
 
-// the semantic analysis (names, types): not ok when it finds errors, `error` has all of them.
+// the semantic analysis (names, types): not ok when it finds errors, `error` has all of them
+// (the text of the records of src/diagnostics.h), `diagnostics` the records themselves as a JSON
+// document (code, severity, message, file, range) the playground draws: always a JSON array,
+// `[]` when the program has none.
 // The VM does not need it, a program with errors can still run
 val sema(std::string const& code) {
     quiet();
@@ -512,13 +632,17 @@ val sema(std::string const& code) {
     lython::Module* mod = parser.parse_module();
     StringStream    ss;
     std::string     error;
+    Array<Diagnostic> diagnostics;
     if (parser.has_errors()) {
+        // the records of the parser are the diagnostics of the program too
+        diagnostics = parser.diagnostics();
         parser.show_diagnostics(ss);
         error = std::string("SyntaxError: ") + ss.str().c_str();
     } else {
         try {
             SemanticAnalyser analyser;
             analyser.exec(mod, 0);
+            diagnostics = analyser.diagnostics(&lex);
             if (analyser.has_errors()) {
                 ss << "Semantic errors (" << analyser.errors.size() << ")\n";
                 analyser.show_diagnostic(ss, &lex);
@@ -529,7 +653,10 @@ val sema(std::string const& code) {
         }
     }
     delete mod;
-    return text_result(error.empty(), error.empty() ? "no errors\n" : "", error);
+    val result = text_result(error.empty(), error.empty() ? "no errors\n" : "", error);
+    // the records as a JSON document, `[]` when the program has none
+    result.set("diagnostics", diagnostics_to_json(diagnostics));
+    return result;
 }
 
 // the bytecode of the register VM
@@ -568,6 +695,7 @@ EMSCRIPTEN_BINDINGS(lython) {
         .function("setCapabilities", &Session::set_capabilities)
         .function("capabilities", &Session::capabilities)
         .function("setOutput", &Session::set_output)
+        .function("setInput", &Session::set_input)
 #if LY_WASM_JSPI
         .function("run", &Session::run, emscripten::async());
 #else
