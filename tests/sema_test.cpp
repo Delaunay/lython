@@ -1,10 +1,13 @@
 // 
 #include <catch2/catch_all.hpp>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
 #include <set>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 // Kiwi
 #include "diagnostics.h"
@@ -915,6 +918,203 @@ static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_o
     }
     delete mod;
     return errors;
+}
+
+// several threads analyse modules that import the same modules: the cache of the process wide
+// ImportLib and the nodes it shares are read only
+TEST_CASE("SEMA_Import_Shared") {
+    // the modules of the process wide cache (ImportLib::instance()) are shared by every analysis
+    // that imports them, and the threads of the VM analyse at the same time: an analysis must
+    // never write into a module (or into the declarations of builtins.pyi) it did not parse
+    static char const* const programs[] = {
+        "import importpkg\nimportpkg.PKG = 'other'\n",
+        "import importpkg.helpers as h\nh.double(4)\nh.triple(2)\n",
+        "from importpkg.sub.deep import Deep\nDeep.nope = 2\n",
+        "from importpkg.sub.deep import Deep\nDeep.Nested.value = 1\nDeep.Nested.value + 1\n",
+    };
+
+    std::size_t nthreads = 4;
+    std::size_t rounds   = 20;
+
+    // the modules are looked up in the directory of the tests (the working directory of a ctest
+    // is the build directory)
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    ImportLib::instance()->add_to_path(String(folder.string().c_str()));
+    for (String const& name: {String("importpkg"), String("importpkg.helpers"), String("importpkg.sub.deep")}) {
+        INFO("module " << name << " not found in " << join(": ", ImportLib::instance()->paths()));
+        REQUIRE(ImportLib::instance()->importfile(name) != nullptr);
+    }
+
+    std::vector<std::string> before = stub_snapshot();
+    REQUIRE(before.size() > 1000);
+
+    // the parse errors are collected per thread and checked on the main thread: the assertions
+    // of Catch2 are not thread safe
+    std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<std::string>> parse_errors(nthreads);
+    std::vector<std::vector<Module*>>     modules(nthreads);
+    std::vector<std::thread>              threads;
+    std::atomic<int>                      ready{0};
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        threads.emplace_back([&, t]() {
+            // start together: the threads import the same modules at the same time
+            ready += 1;
+            while (ready.load() < int(nthreads)) {
+                std::this_thread::yield();
+            }
+            for (std::size_t i = 0; i < rounds; i++) {
+                String       code(programs[(i + t) % (sizeof(programs) / sizeof(programs[0]))]);
+                StringBuffer reader(code);
+                Lexer        lex(reader);
+                Parser       parser(lex);
+                Module*      mod = parser.parse_module();
+                for (auto const& err: parser.get_errors()) {
+                    parse_errors[t].push_back(std::string(err.error_kind.c_str()) + ": " +
+                                              std::string(err.message.c_str()));
+                }
+
+                SemanticAnalyser sema;
+                sema.exec(mod, 0);
+                for (auto& err: sema.errors) {
+                    errors[t].push_back(err->what());
+                }
+                // the modules are freed once every thread is done: the modules of the cache
+                // (the ones two threads share) are still alive
+                modules[t].push_back(mod);
+            }
+        });
+    }
+    for (std::thread& th: threads) {
+        th.join();
+    }
+
+    // every thread sees the same modules and reports the same (empty) diagnostics
+    for (std::size_t t = 0; t < nthreads; t++) {
+        INFO("thread " << t << ": " << modules[t].size() << " analyses, " << errors[t].size()
+                       << " diagnostics");
+        INFO("thread " << t << ": " << parse_errors[t].size() << " parse errors");
+        CHECK(parse_errors[t].empty());
+        REQUIRE(modules[t].size() == rounds);
+        CHECK(errors[t].empty());
+        for (Module* mod: modules[t]) {
+            delete mod;
+        }
+    }
+
+    std::string changes = stub_changes(before, stub_snapshot());
+    INFO("sema wrote into the nodes of builtins.pyi: " << changes);
+    REQUIRE(changes.empty());
+
+    // the classes of an imported module keep the attributes they were declared with: the type of
+    // a store made from another analysis is not recorded on them (the module is shared). The
+    // module is looked up in the directory of the tests (code/import_test.py)
+    ImportLib::instance()->add_to_path(test_modules_path());
+    auto store_and_read = [](String const& code) {
+        String       source(code);
+        StringBuffer reader(source);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<String> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        delete mod;
+        return errors;
+    };
+
+    // the attribute the class declares keeps its type, the type of a store is not recorded on it
+    CHECK(store_and_read("from import_test import holder\nholder.declared = 1\nholder.declared + 1\n") ==
+          Array<String>{});
+    // an attribute the class does not declare: the store is accepted (python creates it) but the
+    // class keeps the attributes it was declared with, the type of the store is not recorded
+    // (the module is shared: another analysis reads the same class)
+    CHECK(store_and_read("from import_test import holder\nholder.other = 1\nholder.other + 1\n") ==
+          Array<String>{});
+    // an instance of an imported class: the store goes through the same class, the module is
+    // shared (SEMA_Import_Race checks it on the cached class)
+    CHECK(store_and_read("from import_test import holder\nh = holder()\nh.fresh = 1\nh.fresh + 1\n") ==
+          Array<String>{});
+}
+
+// several threads import the same modules through one empty cache: the modules are published
+// once, the ones that lose the race are freed, and the classes of the published module keep the
+// attributes they were declared with (an instance store from another analysis does not write into
+// them)
+TEST_CASE("SEMA_Import_Race") {
+    static char const* const programs[] = {
+        "from importpkg.sub.deep import Deep\nd = Deep()\nd.nope = 2\nd.nope + 1\n",
+        "import importpkg.helpers as h\nh.double(4)\n",
+    };
+
+    std::size_t nthreads = 4;
+    std::size_t rounds   = 20;
+
+    // a cache of its own, empty: the threads race to import and publish the same modules
+    ImportLib lib;
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    lib.add_to_path(String(folder.string().c_str()));
+
+    // the parse errors are collected per thread and checked on the main thread: the assertions
+    // of Catch2 are not thread safe
+    std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<std::string>> parse_errors(nthreads);
+    std::vector<std::vector<Module*>>     modules(nthreads);
+    std::vector<std::thread>              threads;
+    std::atomic<int>                      ready{0};
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        threads.emplace_back([&, t]() {
+            ready += 1;
+            while (ready.load() < int(nthreads)) {
+                std::this_thread::yield();
+            }
+            for (std::size_t i = 0; i < rounds; i++) {
+                String       code(programs[(i + t) % (sizeof(programs) / sizeof(programs[0]))]);
+                StringBuffer reader(code);
+                Lexer        lex(reader);
+                Parser       parser(lex);
+                Module*      mod = parser.parse_module();
+                for (auto const& err: parser.get_errors()) {
+                    parse_errors[t].push_back(std::string(err.error_kind.c_str()) + ": " +
+                                              std::string(err.message.c_str()));
+                }
+
+                SemanticAnalyser sema(&lib);
+                sema.exec(mod, 0);
+                for (auto& err: sema.errors) {
+                    errors[t].push_back(err->what());
+                }
+                modules[t].push_back(mod);
+            }
+        });
+    }
+    for (std::thread& th: threads) {
+        th.join();
+    }
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        INFO("thread " << t << ": " << parse_errors[t].size() << " parse errors");
+        CHECK(parse_errors[t].empty());
+        INFO("thread " << t << ": " << errors[t].size() << " diagnostics");
+        CHECK(errors[t].empty());
+        for (Module* mod: modules[t]) {
+            delete mod;
+        }
+    }
+
+    // the class of the cached module is shared and the instance stores did not change it
+    ImportLib::ImportedLib* deep = lib.importfile(StringRef("importpkg.sub.deep"));
+    REQUIRE(deep != nullptr);
+    ClassDef* cls = cast<ClassDef>(lython::find(deep->mod->body, StringRef("Deep")));
+    REQUIRE(cls != nullptr);
+    CHECK(cls->shared);
+    CHECK(cls->get_attribute(StringRef("nope")) == -1);
 }
 
 TEST_CASE("SEMA_Soundness") {
