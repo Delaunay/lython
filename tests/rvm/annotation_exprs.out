@@ -12,3 +12,5 @@ NameError name 'undefined_key' is not defined
 {'a': 'C.a', 'b': 'walrus', 'c': [0, 1]} C.a value
 1 {} ['body key']
 NameError name 'undefined_key' is not defined
+True []
+True []

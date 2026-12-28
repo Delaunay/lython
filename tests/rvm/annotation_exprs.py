@@ -114,3 +114,21 @@ try:
     missing()
 except NameError as e:
     print("NameError", e)
+
+
+# an annotation of a function body is not evaluated, but a `yield` in it still makes the
+# function a generator (python's compiler sees it)
+import inspect
+
+
+def gen():
+    x: (yield)
+    return 1
+
+
+def agen():
+    x: (yield from iter([1, 2]))
+
+
+print(inspect.isgeneratorfunction(gen), list(gen()))
+print(inspect.isgeneratorfunction(agen), list(agen()))

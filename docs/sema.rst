@@ -125,6 +125,13 @@ ignores it too). The element type of an annotated container is still checked
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+An annotation python accepts and sema cannot read as a type is an unknown type, not an error:
+``x: 1``, ``x: f()``, ``x: -1``, a parameter ``def f(a: 1)`` or a return ``-> 2`` give an unknown
+type (the value is still evaluated where python evaluates it, so its ``NameError`` stays). A
+``yield`` / ``yield from`` inside an annotation of a function body is not evaluated there, but it
+makes the function a generator like python's compiler does it (``def g(): x: (yield)`` is a
+generator function).
+
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).
 

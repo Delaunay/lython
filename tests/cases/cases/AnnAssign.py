@@ -152,3 +152,31 @@ def fun():
 
 # >> error:: TypeError: expression `xs[0]` of type `i32` is not compatible with expression `"a"` of type `str`
 # >> error:: TypeError: list.append() argument 'object' must be `i32`, got `str`
+
+
+# > sema: an annotation that is not a type is an unknown type, not an error (python accepts any expression)
+# >> code
+a: 1 = 1
+b: "a" + "b" = "ab"
+c: -1
+d: b"x"
+def fun(a: 1, b: -1) -> 2:
+    return a
+class K:
+    x: 1 = 1
+# <<
+
+# >> call:: fun(1, 2)
+# >> result:: 1
+# >> type:: None
+
+# > sema: an annotation that is not a type is not checked against the value either
+# >> code
+a: 1 = "s"
+def fun() -> 2:
+    return 1.0
+# <<
+
+# >> call:: fun()
+# >> result:: 1.0
+# >> type:: f64
