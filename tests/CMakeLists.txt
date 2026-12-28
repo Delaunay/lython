@@ -47,9 +47,6 @@ ADD_EXECUTABLE(docgen
 TARGET_LINK_LIBRARIES(docgen liblython liblogging)
  
 
-ADD_EXECUTABLE(probe_test main.cpp probe_test.cpp ${TEST_HEADERS})
-TARGET_LINK_LIBRARIES(probe_test ${TEST_LIBRARIES})
-
 # Add your test to CMAKE
 # to run all tests run 'make test'
 MACRO(TEST_MACRO NAME PATH)

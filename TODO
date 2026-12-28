@@ -64,8 +64,13 @@ for: only the intentional runtime errors and the annotation violations (python i
       condition behind the name
 * [ ] The compile time SyntaxErrors of `def f(x: *Ts)` (only `*args` takes a starred annotation)
       say "can't use starred expression here" (python: invalid syntax)
-* [ ] Annotated variables keep their type (`match: int = 6; match = [1]` is a TypeError, python
-      accepts it): soft_keywords, annotations and union_type stay in rvm_failures.txt for it
+* [ ] The annotation violations that are left in rvm_failures.txt (python does not check them,
+      lython does): the return type of a function (`annotations`: `def f(...) -> None: return n`)
+      and the type of a parameter default (`union_type`: `b: list[int] | dict[str, int] = ()`).
+      An annotated variable no longer keeps its type (`match: int = 6; match = [1]` runs, the
+      variable is unknown afterwards), so `soft_keywords` left the list; the element type of an
+      annotated container is still checked (`xs: list[int]` then `xs[0] = "a"`), decide whether
+      that should go too
 * [ ] builtins.pyi is analysed by every process that runs sema (`lython rvm print(1)` included):
       about 5 ms in an optimized build, 35 ms in a -O0 debug build (two thirds parsing; it was
       35 ms / 100+ ms before the lock free StringRef and the lazy log arguments). Further cuts:

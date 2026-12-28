@@ -127,8 +127,7 @@ x: (y := int) = 1
 # >> error:: SyntaxError: named expression cannot be used within an annotation
 
 
-# > sema: the annotation is the type of its own value, it does not restrict the next assignments
-# > (python ignores it: `match: int = 6; match = [1]` runs, the variable is unknown afterwards)
+# > sema: the annotation is the type of its own value, it does not restrict the next assignments (python ignores it: `match: int = 6; match = [1]` runs, the variable is unknown afterwards)
 # >> code
 match: int = 6
 match = [1, 2, 3]
@@ -136,24 +135,10 @@ match[0] = "a"
 match = {"a": 1}
 match = lambda x: x * 2
 match = 7
-match = 8
-match = 9
-match = 10
-match = 11
-match = 12
-match = 13
-match = 14
-match = 15
-match = 16
-match = 17
-match = 18
-match = 19
-match = 20
 # <<
 
 
-# > sema: an annotated container keeps its element type for the stores and the mutators
-# > (the only annotation check left for a variable)
+# > sema: an annotated container keeps its element type for the stores and the mutators (the only annotation check left for a variable)
 # >> code
 def fun():
     xs: list[i32] = [1]
@@ -166,4 +151,4 @@ def fun():
 # <<
 
 # >> error:: TypeError: expression `xs[0]` of type `i32` is not compatible with expression `"a"` of type `str`
-# >> error:: TypeError: expression `xs.append("b")` of type `None` is not compatible with expression `"b"` of type `str`
+# >> error:: TypeError: list.append() argument 'object' must be `i32`, got `str`
