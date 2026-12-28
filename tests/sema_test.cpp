@@ -261,7 +261,7 @@ TEST_CASE("SEMA_Diagnostic_Parser") {
     StringBuffer reader(code, String("snippet.ly"));
     Lexer    lex(reader);
     Parser   parser(lex);
-    parser.parse_module();
+    Module* mod = parser.parse_module();
 
     REQUIRE(parser.has_errors());
     Array<Diagnostic> diagnostics = parser.diagnostics();
@@ -278,13 +278,60 @@ TEST_CASE("SEMA_Diagnostic_Parser") {
     REQUIRE(diagnostic.range.end_col_offset == 5);
     REQUIRE(has_blocking(diagnostics));
 
+    // the text of the record: the printer of the parser has the tokens of the line, it prints
+    // them (the source line and the location of the compiler, not the text of the half built node)
     std::stringstream out;
     ParsingErrorPrinter printer(out, &lex);
-    printer.print(diagnostics[0]);
+    printer.with_compiler_code_loc = true;
+    printer.indent                 = 1;
+    printer.print(parser.get_errors()[0]);
     String report = String(out.str().c_str());
     INFO(report);
     REQUIRE(report.find("File \"snippet.ly\", line 1, in <module>") != String::npos);
+    REQUIRE(report.find("|x = = 2") != String::npos);
     REQUIRE(report.find("SyntaxError: Expected an expression") != String::npos);
+
+    // the records are the JSON document too
+    std::string text = diagnostics_to_json(diagnostics);
+    json::Value document = json::parse(text);
+    REQUIRE(document.as_array().size() == 1);
+    REQUIRE(document.as_array()[0].find("code")->as_string() == "E-syntax");
+
+    delete mod;
+}
+
+// the text printer of the records: an error that points at a statement alone (`import nope`) has
+// no `^`, an error about an expression is underlined under its range
+TEST_CASE("SEMA_Diagnostic_Printer") {
+    String  code(String("import nope\nprint(undefined_name)\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+    REQUIRE(diagnostics.size() == 2);
+    REQUIRE(diagnostics[0].code == "E-import-module-not-found");
+    REQUIRE(diagnostics[1].code == "E-name-undefined");
+
+    StringStream ss;
+    {
+        SemaErrorPrinter printer(ss, &lex);
+        printer.print(diagnostics[0]);
+        printer.print(diagnostics[1]);
+    }
+    std::string report(ss.str());
+    INFO(report);
+    // the statement alone: its text, no caret
+    REQUIRE(report.find("|import nope\nModuleNotFoundError") != std::string::npos);
+    // the expression: the source line, the caret under its range
+    REQUIRE(report.find("|print(undefined_name)") != std::string::npos);
+    REQUIRE(report.find("      ^^^^^^^^^^^^^^") != std::string::npos);
+    REQUIRE(report.find("NameError: name 'undefined_name' is not defined") != std::string::npos);
+    delete mod;
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {

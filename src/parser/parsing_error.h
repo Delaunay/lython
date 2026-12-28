@@ -2,11 +2,11 @@
 #define LYTHON_PARSER_ERROR_H
 
 #include "ast/nodes.h"
-#include "compatibility/compatibility.h"
 #include "diagnostics.h"
 #include "dtypes.h"
 #include "lexer/token.h"
 #include "printer/error_printer.h"
+#include "compatibility/compatibility.h"
 
 namespace lython {
 
@@ -39,11 +39,10 @@ class EndOfFileError: public ParsingException {};
 
 class ParsingErrorPrinter: public BaseErrorPrinter {
     public:
-    ParsingErrorPrinter(std::ostream& out, AbstractLexer* lexer = nullptr):
+    ParsingErrorPrinter(std::ostream& out, class AbstractLexer* lexer = nullptr):
         BaseErrorPrinter(out, lexer)  //
     {}
 
-    void print(Diagnostic const& diag);
     void print(ParsingError const& err);
     void print_ast(ParsingError const& error, Node* node, CommonAttributes* srcloc);
     void print_tok(ParsingError const& error, CommonAttributes* srcloc);
@@ -55,7 +54,9 @@ class ParsingErrorPrinter: public BaseErrorPrinter {
     static String code(ParsingError const& error);
 
     // the diagnostic of a parsing error: its code, its message, the range of the token it
-    // received (the one of the node it was parsing otherwise), the file of the lexer
+    // received (the one of the node it was parsing otherwise), the file of the lexer. The
+    // text of a record is not printed: the printer of the parser has the tokens of the
+    // line, it prints them (`print(ParsingError const&)`)
     static Diagnostic diagnostic_of(ParsingError const& error, String const& file);
 
     bool with_compiler_code_loc = false;

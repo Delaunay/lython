@@ -22,8 +22,8 @@ struct SemaException: public LythonException {
     // (`NameError` names its node `code`, python does: it sets `SemaException::code`)
     String code;
 
-    // the code of the diagnostic of an error: the code of the class, its message, the file of
-    // the lexer ("<input>" without one), the range of the node it points at
+    // the diagnostic of an error: the code of the class, its message, the file of the lexer
+    // ("<input>" without one), the range of the node it points at
     Diagnostic diagnostic(String const& file = "<input>") const;
 
     SemaException(ExprNode* expr): expr(expr), stmt(get_parent_stmt(expr)), cached_message("") {}

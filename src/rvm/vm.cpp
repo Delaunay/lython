@@ -3398,13 +3398,19 @@ static int line_size(std::string const& line) {
     return int(n);
 }
 
+// the token a parsing error received ends the statement (a newline, an end of file or a dedent):
+// the error is after the last character of the statement, not under a token
+static bool at_end_of(ParsingError const& perr) {
+    Token const& tok = perr.received_token;
+    return tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+}
+
 // the location of a parse error (python's SyntaxError attributes)
 static void parse_error_info(ParsingError const& perr, std::string const& code, SyntaxErrorInfo& error) {
     error.kind = perr.error_kind.empty() ? "SyntaxError" : std::string(perr.error_kind.c_str());
     if (error.kind != "IndentationError" && error.kind != "TabError") {
         error.kind = "SyntaxError";
     }
-    // the message of the error (without its kind)
     lython::String msg = ParsingErrorPrinter::message(perr);
     error.msg          = std::string(msg.data(), msg.size());
 
@@ -3412,15 +3418,13 @@ static void parse_error_info(ParsingError const& perr, std::string const& code, 
     // end of file token is on the line after the statement it ends, see
     // ParsingErrorPrinter::print_tok)
     Diagnostic diagnostic = ParsingErrorPrinter::diagnostic_of(perr, lython::String("<input>"));
-    Token const& tok      = perr.received_token;
-    bool         at_end   = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
 
     error.lineno = diagnostic.range.lineno;
     error.text   = text_line(code, error.lineno);
-    if (at_end || error.kind != "SyntaxError") {
-        error.offset = char_offset(error.text, line_size(error.text)) + 1;
+    if (diagnostic.range.col_offset >= 0 && !at_end_of(perr) && error.kind == "SyntaxError") {
+        error.offset = char_offset(error.text, diagnostic.range.col_offset) + 1;
     } else {
-        error.offset = char_offset(error.text, std::max(0, diagnostic.range.col_offset)) + 1;
+        error.offset = char_offset(error.text, line_size(error.text)) + 1;
     }
     error.end_lineno = error.lineno;
     error.end_offset = error.offset;
@@ -3561,17 +3565,23 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         }
 
         std::string all;
-        for (Diagnostic const& diagnostic: diagnostics) {
+        for (std::size_t i = 0; i < diagnostics.size(); i++) {
+            Diagnostic const& diagnostic = diagnostics[i];
             all += filename;
             if (diagnostic.range.lineno > 0) {
                 all += ":" + std::to_string(diagnostic.range.lineno);
             }
             all += ": " + std::string(diagnostic.message.data(), diagnostic.message.size()) + "\n";
         }
-        Diagnostic const& first           = diagnostics[0];
-        CommonAttributes const* where     = first.anchor == nullptr ? nullptr : (CommonAttributes const*)first.anchor;
-        if (where != nullptr && where->lineno <= 0) {
-            where = nullptr;
+
+        // the location of the first error: the node it points at, the statement that holds it
+        // when the node has no line of its own
+        Diagnostic const&     first = diagnostics[0];
+        SemaException const*  err   = errors[0].get();
+        CommonAttributes const* where =
+            first.anchor == nullptr ? nullptr : DiagnosticRange::attributes(first.anchor);
+        if (where == nullptr || where->lineno <= 0) {
+            where = err->stmt;
         }
         invalid("strict mode: " + std::string(first.message.data(), first.message.size()), where);
         error.formatted = all + std::to_string(count_blocking(diagnostics)) + " error(s) (--strict)";

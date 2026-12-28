@@ -59,6 +59,13 @@ struct DiagnosticRange {
     static DiagnosticRange of(Node const* node);
     // the range of a token (its line, its byte columns)
     static DiagnosticRange of(int32 lineno, int32 col_offset, int32 end_col_offset);
+    // the range of the token a parsing error received: the line it is on, a newline or an end of
+    // file token being on the line after the statement it ends (see ParsingErrorPrinter::print_tok)
+    static DiagnosticRange of_token(int32 lineno, int32 col_offset, int32 end_col_offset, bool at_end);
+
+    // the attributes of the node of an AST node (nullptr when it is not an expression, a
+    // statement or a pattern): the family tells which one carries them
+    static CommonAttributes const* attributes(Node const* node);
 
     bool known() const { return lineno > 0; }
 };
@@ -71,7 +78,7 @@ struct RelatedLocation {
 
 struct Diagnostic {
     // the stable code of the problem ("E-name-undefined")
-    String code;
+    String   code;
     // error | warning | info | hint
     Severity severity = Severity::Error;
     // the message of the error, as the text printer prints it ("NameError: name 'x' is not
@@ -80,7 +87,7 @@ struct Diagnostic {
     // the file the diagnostic was found in ("<input>" when the source has no name)
     String file;
     // the range of the node it points at
-    DiagnosticRange range;
+    DiagnosticRange        range;
     // the locations that explain it
     Array<RelatedLocation> related;
     // the AST node it points at (not owned, nullptr when the diagnostic has no node): the text

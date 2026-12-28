@@ -111,13 +111,12 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
 
     // the source line when the lexer kept it, the columns of the tokens refer to it;
     // a newline or eof token is on the next line, the tokens of the statement are printed
-    String       source;
-    bool         complete = false;
-    Token const& tok      = error.received_token;
-    bool at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+    String source;
+    bool   complete = false;
+    Token const& tok = error.received_token;
+    bool   at_end   = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
 
-    if (!at_end && lexer != nullptr && lexer->source_line(tok.line(), source, complete) &&
-        complete) {
+    if (!at_end && lexer != nullptr && lexer->source_line(tok.line(), source, complete) && complete) {
         current_line = source;
     } else if (at_end && lexer != nullptr) {
         // the statement ended too early: the line it ends on, `^` after its last character
@@ -164,20 +163,6 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
     underline(error.received_token);
 }
 
-String ParsingErrorPrinter::code(ParsingError const& error) {
-    String const& kind = error.error_kind;
-    if (kind == "IndentationError") {
-        return "E-indentation";
-    }
-    if (kind == "TabError") {
-        return "E-tab";
-    }
-    if (kind == "RecursionError") {
-        return "E-recursion";
-    }
-    return "E-syntax";
-}
-
 Diagnostic ParsingErrorPrinter::diagnostic_of(ParsingError const& error, String const& file) {
     Diagnostic diag;
     diag.code     = code(error);
@@ -185,8 +170,8 @@ Diagnostic ParsingErrorPrinter::diagnostic_of(ParsingError const& error, String 
     diag.message  = error.error_kind + ": " + message(error);
     diag.file     = file;
 
-    // the node the parser was working on: the printer prints its text when the lexer has no
-    // source line, an in process consumer finds its scope in it
+    // the node the parser was working on: an in process consumer finds its scope in it (the
+    // printer has the tokens of the line, it prints them)
     Node* anchor = error.stmt;
     if (anchor == nullptr) {
         anchor = error.expr;
@@ -199,42 +184,26 @@ Diagnostic ParsingErrorPrinter::diagnostic_of(ParsingError const& error, String 
     // the line of the printer: the one of the token that was received (a newline or an end of
     // file token is on the line after the statement it ends)
     Token const& tok = error.received_token;
-    bool at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
-    int  line   = tok.line();
-    if (at_end && (tok.type() != tok_eof || tok.col() == 0)) {
-        line -= 1;
-    }
-    diag.range = DiagnosticRange::of(line, tok.begin_col(), tok.end_col());
+    bool         at_end = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+    diag.range = DiagnosticRange::of_token(tok.line(), tok.begin_col(), tok.end_col(), at_end);
     if (diag.range.lineno <= 0) {
         diag.range = DiagnosticRange::of(anchor);
     }
     return diag;
 }
 
-void ParsingErrorPrinter::print(Diagnostic const& diag) {
-    String parent = "<module>";
-    if (diag.anchor != nullptr) {
-        parent = shortprint(get_parent(diag.anchor));
+String ParsingErrorPrinter::code(ParsingError const& error) {
+    String const& kind = error.error_kind;
+    if (kind == "IndentationError") {
+        return "E-indentation";
     }
-
-    firstline() << "File \"" << diag.file << "\", line " << diag.range.lineno << ", in " << parent;
-
-    // the code line of the diagnostic: the text of the node it points at, the caret under its
-    // range (the printer of the parser has the tokens of the line, it prints them)
-    {
-        auto         noline_buf = NoNewLine(out);
-        std::ostream noline(&noline_buf);
-        codeline();
-        if (diag.anchor != nullptr) {
-            current_line = str(diag.anchor);
-        }
-        noline << current_line;
-        noline.flush();
-        underline(diag.range);
+    if (kind == "TabError") {
+        return "E-tab";
     }
-
-    errorline() << diag.message;
-    end();
+    if (kind == "RecursionError") {
+        return "E-recursion";
+    }
+    return "E-syntax";
 }
 
 void ParsingErrorPrinter::print(ParsingError const& error) {
@@ -279,8 +248,7 @@ String ParsingErrorPrinter::message(ParsingError const& error) {
                        [](int tok) -> String { return to_human_name(tok); });
 
         String expected = join("|", toks);
-        return String("Expected: ") + expected + " token but got " +
-               to_human_name(error.received_token.type());
+        return String("Expected: ") + expected + " token but got " + to_human_name(error.received_token.type());
     }
     return error.message;
 }

@@ -87,7 +87,7 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     // an error fails the lint, a warning only with --strict (nothing emits one yet)
     std::size_t blocking = count_blocking(diagnostics);
     bool warned = std::any_of(diagnostics.begin(), diagnostics.end(), [](Diagnostic const& d) {
-        return d.severity != Severity::Error;
+        return d.severity == Severity::Warning;
     });
     bool failed = blocking > 0 || (strict && warned);
 
@@ -95,23 +95,21 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         std::cout << diagnostics_to_json(diagnostics, json::Format::indented("    ")) << "\n";
     } else if (!diagnostics.empty()) {
         if (quiet) {
-            for (Diagnostic const& diagnostic: diagnostics) {
-                std::cout << diagnostic.message << "\n";
-            }
-        } else {
-            // the records of the parser and of sema are printed in source order, the ones of the
-            // parser with its printer (it has the tokens of the line)
+            // the messages of the diagnostics, the parsing errors in full (--quiet shortens the
+            // ones of sema: they have a location of their own)
             std::size_t parsed = parser.get_errors().size();
             if (parsed > 0) {
-                std::cout << "Parsing error messages (" << parsed << ")\n";
-                ParsingErrorPrinter printer(std::cout, &lex);
-                printer.with_compiler_code_loc = false;
-                printer.indent                 = 1;
-                for (std::size_t i = 0; i < parsed; i++) {
-                    std::cout << "  ";
-                    printer.print(diagnostics[i]);
-                    std::cout << "\n";
-                }
+                parser.show_diagnostics(std::cout);
+            }
+            for (std::size_t i = parsed; i < diagnostics.size(); i++) {
+                std::cout << diagnostics[i].message << "\n";
+            }
+        } else {
+            // the parsing errors first, with the printer of the parser (it has the tokens of the
+            // line and the location of the compiler), then the records of sema
+            std::size_t parsed = parser.get_errors().size();
+            if (parsed > 0) {
+                parser.show_diagnostics(std::cout);
             }
             for (std::size_t i = parsed; i < diagnostics.size(); i++) {
                 std::cout << "  ";
