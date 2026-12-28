@@ -87,7 +87,7 @@ is ever shared between two analyses. The types and the declarations of ``builtin
 shared by every analysis and are read only: sema never writes into them (the type it caches on
 a class, ``ctor_t``, belongs to the module being analysed). A class of an imported module is
 shared too, so a store on it (``c.x = 1``) is accepted but its type is not recorded on the
-class: ``c.x`` reads as an attribute the class does not declare.
+class: ``c.x`` keeps the type the class declares, unknown when the class does not declare it.
 
 Forward references
 ------------------
