@@ -144,14 +144,20 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
         bool   complete = false;
         bool   written  = false;
 
-        if (line > 0 && lexer != nullptr && lexer->source_line(line, source, complete) &&
+        // the line of the expression, the one of its statement otherwise (an expression statement
+        // has no line of its own)
+        int lineno = diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression
+                         ? diag.range.lineno
+                         : -1;
+
+        if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
             complete) {
             current_line = source;
             written      = true;
         } else if (diag.anchor != nullptr) {
             StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
-                               ? (StmtNode const*)diag.anchor
-                               : get_parent_stmt((Node*)diag.anchor);
+                                     ? (StmtNode const*)diag.anchor
+                                     : get_parent_stmt(const_cast<Node*>(diag.anchor));
             current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
             written              = true;
         }
