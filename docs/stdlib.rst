@@ -64,6 +64,45 @@ with a ``ModuleNotFoundError`` naming the feature (``VM::import_library``):
 The warnings of the VM (``VM::warn``) go through ``warnings.warn``; without the library they
 are printed on ``sys.stderr`` as ``file:line: Category: message`` (CPython's fallback).
 
+The event loop backends
+-----------------------
+
+``asyncio`` runs on an event loop owned by the VM (``VM::loop``, made when ``_loop`` is first
+imported); nothing is global, the VMs of ``threads`` each have their own. The backend is chosen
+with ``VM::loop_backend`` (``lython rvm --loop <name>``, ``lython-rvm.js --loop=<name>``); the
+empty name is the default one, the first of ``rvm::loop_backends()`` (``libuv`` when lython is
+built with it, else ``portable``). ``lython repl`` never sets it: the repl always runs on the
+default backend. An unknown name raises ``ImportError`` listing the available ones
+(``rvm/loop.h``, ``rvm/loop.cpp``, ``rvm/uvloop.cpp``).
+
+``libuv`` (``uvloop.cpp``)
+   the timers, the inbox and the TCP streams. A host name is resolved synchronously before the
+   socket is used (``localhost`` is 127.0.0.1, a literal address is used as it is); the errors of
+   the resolution are the ``OSError`` of their errno. No files, pipes, subprocesses or UDP.
+
+``portable`` (``loop.cpp``)
+   the timers (``std::chrono``) and the inbox only, and it **blocks its thread** while it waits:
+   it has no I/O, ``asyncio.open_connection`` / ``asyncio.start_server`` and the ``_loop``
+   functions of the streams raise ``NotImplementedError`` (the sockets need libuv). It is the
+   backend of the builds without libuv (WebAssembly).
+
+``host`` (``loop.cpp``, ``PortableLoop`` with ``VM::loop_host``)
+   the portable timers, but the waits are done by the host of the VM (``rvm::LoopHost``) instead
+   of blocking the thread: the JSPI bundle of WebAssembly (``lython-jspi.js``,
+   ``src/wasm/api.cpp``) suspends the VM and returns to the JS event loop (``setTimeout``) while
+   the program waits. It is listed by ``loop_backends(vm)`` for a VM that has a host, and made
+   only with one. A wait of the host is ended by the host alone: a post to the inbox or a
+   ``wakeup()`` from another thread does not end it (the post is seen at the next iteration).
+
+The inbox (``LoopInbox``) is how another thread wakes a loop up: a native object a task waits on
+(``threads.Channel``, ``threads.Thread``) posts the id the python loop maps to a future, from any
+thread. ``_loop.threads`` is false in a build without threads: a loop whose tasks only wait for
+channels or threads raises ``RuntimeError`` there (nothing can post to end the wait).
+
+A stream nobody closed is closed by the finalizer of its ``StreamWriter`` (``lib/asyncio.py``,
+``StreamWriter.__del__``; CPython also emits a ``ResourceWarning``, ignored by default). A
+``Server`` nobody closes stays open until its VM is destroyed (the loop closes what is left).
+
 The standard input of the host
 ------------------------------
 

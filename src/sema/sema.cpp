@@ -260,7 +260,7 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         std::size_t before = errors.size();
         resolving_lazy     = true;
         TypeExpr* type     = resolve_type(annotation, depth);
-        if (type != nullptr && !is_type(type, depth, LOC)) {
+        if (type != nullptr && !is_type(type, depth, LOC, false)) {
             type = nullptr;
         }
         resolving_lazy = false;
@@ -394,7 +394,7 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
             return nullptr;
         }
         TypeExpr* type = resolve_type(params[i], depth + 1);
-        if (!is_type(type, depth + 1, LOC)) {
+        if (!is_type(type, depth + 1, LOC, false)) {
             return nullptr;
         }
         return type;
@@ -445,7 +445,7 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         Arrow* type = annotation->new_object<Arrow>();
         for (ExprNode* arg: args->elts) {
             TypeExpr* arg_t = resolve_type(arg, depth + 1);
-            type->args.push_back(is_type(arg_t, depth + 1, LOC) ? arg_t : nullptr);
+            type->args.push_back(is_type(arg_t, depth + 1, LOC, false) ? arg_t : nullptr);
         }
         type->returns = param(1);
         return type;
@@ -652,7 +652,7 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
     }
 }
 
-bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation const& loc) {
+bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation const& loc, bool report) {
     // an annotation sema cannot resolve (an unknown name was reported, a name of an unknown
     // module): the annotation is not used
     if (type == nullptr) {
@@ -667,6 +667,11 @@ bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation c
         return false;
     }
 
+    // a value where a type is expected: not one, and not an error (an annotation is any
+    // expression python accepts)
+    if (!report) {
+        return compatible(value_t_t, Type_t());
+    }
     return typecheck(type,       // int
                      value_t_t,  // Type
                      nullptr,    //
@@ -1418,6 +1423,33 @@ void SemanticAnalyser::check_yielded(ExprNode* value, TypeExpr* value_t) {
     if (fun_t != nullptr && fun_t->returns != nullptr) {
         typecheck(value, value_t, nullptr, fun_t->returns, LOC);
     }
+}
+
+// `yield` / `yield from` in an annotation of a function body: the annotation is not evaluated
+// there, but python's compiler still sees it and makes the function a generator
+// (`def g(): x: (yield)` is a generator function). The value is not checked: it is never
+// yielded
+bool SemanticAnalyser::annotation_makes_generator(ExprNode* annotation) {
+    struct Find: comptime::Walk {
+        bool found = false;
+        void expr(ExprNode*& slot) override {
+            if (found || slot == nullptr) {
+                return;
+            }
+            if (slot->kind == NodeKind::Yield || slot->kind == NodeKind::YieldFrom) {
+                found = true;
+                return;
+            }
+            children(slot);
+        }
+    } find;
+    ExprNode* slot = annotation;
+    find.expr(slot);
+    if (!find.found || !check_yield_block(annotation)) {
+        return false;
+    }
+    get_context().yield = true;
+    return true;
 }
 
 TypeExpr* SemanticAnalyser::yield(Yield* n, int depth) {
@@ -4178,7 +4210,7 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             value     = ann->value.fold(nullptr);
             if (!value_annotation(ann->annotation, true, depth)) {
                 target_t = resolve_type(ann->annotation, depth);
-                target_t = is_type(target_t, depth, LOC) ? target_t : nullptr;
+                target_t = is_type(target_t, depth, LOC, false) ? target_t : nullptr;
             }
             break;
         }
@@ -4662,7 +4694,7 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
         unevaluated_annotation = block_kind() == CodeBlock::Function;
         constraint             = resolve_type(n->annotation, depth);
         unevaluated_annotation = old_unevaluated;
-        ann_valid              = constraint != nullptr && is_type(constraint, depth, LOC);
+        ann_valid              = constraint != nullptr && is_type(constraint, depth, LOC, false);
     }
 
     ExprNode* value   = n->value.fold(nullptr);
@@ -5369,6 +5401,10 @@ bool SemanticAnalyser::value_annotation(ExprNode* annotation, bool evaluated, in
     }
     if (evaluated) {
         exec(annotation, depth);
+    } else {
+        // a function body does not evaluate the annotation, python's compiler still sees a
+        // `yield` in it and makes the function a generator
+        annotation_makes_generator(annotation);
     }
     return true;
 }
@@ -5382,7 +5418,7 @@ TypeExpr* SemanticAnalyser::resolve_annotation(ExprNode* annotation, int depth, 
     }
     if (annotation_view == nullptr) {
         TypeExpr* type = resolve_type(annotation, depth);
-        valid          = is_type(type, depth, LOC);
+        valid          = is_type(type, depth, LOC, false);
         return type;
     }
     Scope scope(bindings);
@@ -5407,7 +5443,7 @@ TypeExpr* SemanticAnalyser::resolve_annotation(ExprNode* annotation, int depth, 
         }
     }
     TypeExpr* type        = resolve_type(annotation, depth);
-    valid                 = is_type(type, depth, LOC);
+    valid                 = is_type(type, depth, LOC, false);
     bindings.hidden_begin = hidden_begin;
     bindings.hidden_end   = hidden_end;
 

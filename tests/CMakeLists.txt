@@ -100,7 +100,7 @@ TEST_MACRO(vm .)
 TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress" "~RVM_programs_no_fold" "~[parts]")
 TEST_PARTS(rvm RVM_gc_in_native_callbacks part0 part1 part2)
 TEST_PARTS(rvm RVM_asyncio_loop_backends
-  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio errors)
+  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio asyncio_streams errors)
 FILE(GLOB RVM_PROGRAMS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/rvm/*.py)
 FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
   GET_FILENAME_COMPONENT(RVM_PROGRAM_NAME ${RVM_PROGRAM} NAME_WE)
@@ -504,7 +504,7 @@ ENDIF()
 SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm.RVM_asyncio_loop_backends.asyncio_module rvm.RVM_asyncio_loop_backends.asyncio_wait_timeout
   rvm.RVM_asyncio_loop_backends.asyncio_channels rvm.RVM_asyncio_loop_backends.threads_asyncio
-  rvm.RVM_asyncio_loop_backends.errors
+  rvm.RVM_asyncio_loop_backends.asyncio_streams rvm.RVM_asyncio_loop_backends.errors
   rvm_threads.RVM_concurrent_vms.part0 rvm_threads.RVM_concurrent_vms.part1
   rvm_threads.RVM_concurrent_vms.part2 rvm_threads.RVM_concurrent_vms.part3
   rvm_threads.RVM_concurrent_vms.part4
