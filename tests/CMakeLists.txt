@@ -185,6 +185,14 @@ IF(UNIX AND WITH_COVERAGE)
 ENDIF()
 ADD_TEST(NAME json WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/json_test)
 
+# the JSON-RPC 2.0 transport alone (src/jsonrpc), without the VM
+ADD_EXECUTABLE(jsonrpc_test standalone_main.cpp jsonrpc_test.cpp)
+TARGET_LINK_LIBRARIES(jsonrpc_test Catch2::Catch2 libjsonrpc)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage jsonrpc_test)
+ENDIF()
+ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
+
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
 TARGET_LINK_LIBRARIES(regex_test Catch2::Catch2 libregex)
@@ -288,6 +296,29 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_repl PROPERTIES
   PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nfive\n5\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
   FAIL_REGULAR_EXPRESSION "SyntaxError")
+
+# the servers speak JSON-RPC 2.0 over stdio: the framed replies are the only thing written to
+# stdout (the logs go to stderr), for both framings. The body of the LSP message is 40 bytes
+ADD_TEST(
+  NAME lython_lsp
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf 'Content-Length: 40\\r\\n\\r\\n{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}' | \"$0\" lsp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  FAIL_REGULAR_EXPRESSION "\[E\]|Traceback")
+ADD_TEST(
+  NAME lython_mcp
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf '{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}\n' | \"$0\" mcp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
+  PASS_REGULAR_EXPRESSION "\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  FAIL_REGULAR_EXPRESSION "\[E\]|Traceback")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
