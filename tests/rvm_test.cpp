@@ -1255,6 +1255,7 @@ struct PostingHost: rvm::LoopHost {
     int64_t                         id = 1;
     std::atomic<int>                waits{0};
     bool                            failed = false;
+    int64_t                         first = 0;  // the id that ended the first wait
 
     bool busy() override { return true; }
 
@@ -1264,6 +1265,9 @@ struct PostingHost: rvm::LoopHost {
         inbox->cond.wait(lock, [&]() { return !inbox->posted.empty(); });
         int64_t posted = inbox->posted.front();
         inbox->posted.erase(inbox->posted.begin());
+        if (first == 0) {
+            first = posted;
+        }
         lock.unlock();
         // the post the loop just took: the loop must not wait for anything else (a REQUIRE in
         // another thread would abort the test binary: the failure is reported by the test)
@@ -1384,32 +1388,34 @@ TEST_CASE("RVM_loop_host_wakeup") {
     host.inbox = rvm::loop_of(vm).inbox();
     host.waits = 0;
 
-    // a far timer, no post: the loop waits in the host (busy), which waits for a post
-    std::unique_ptr<rvm::LoopBackend> loop = rvm::make_loop_backend("host", &vm);
-    REQUIRE(loop != nullptr);
+    // a far timer, no post: the loop waits in the host (busy), which waits for a post. The VM's
+    // own loop (loop_of) is used: its inbox is the one the host waits on, so a wakeup and a post
+    // from another thread can both reach it
+    rvm::LoopBackend* loop = &rvm::loop_of(vm);
     loop->timer_start(1, 30.0);
 
     std::thread waker([&]() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         loop->wakeup();
     });
+    std::atomic<bool> posted_ok{false};
     std::thread poster([&]() {
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        REQUIRE(host.inbox->post(7));
+        // no REQUIRE off the main thread: the result is checked after the join
+        posted_ok = host.inbox->post(7);
     });
-    double                start  = loop->time();
     std::vector<int64_t> fired;
     loop->run_once(true, fired);
     waker.join();
     poster.join();
 
-    // the wakeup did not end the wait (the host was still waiting when it came, 20 ms after the
-    // start): only the post did, and the loop posted an id back to the host (the id the host
-    // posted is not in the output of this iteration: it is taken by the next one)
+    REQUIRE(posted_ok);
+    // the wakeup did not end the wait: the host was ended by the post of the other thread (id 7,
+    // not by a wakeup), and the id the host posted back (1) was drained by this same iteration
     REQUIRE(host.waits == 1);
+    REQUIRE(host.first == 7);
     REQUIRE(!host.failed);
-    REQUIRE(fired.size() <= 1);
-    REQUIRE(loop->time() - start >= 0.04);
+    REQUIRE(fired == std::vector<int64_t>{1});
     REQUIRE(loop->pending() == 1);
     loop->timer_stop(1);
     REQUIRE(loop->pending() == 0);

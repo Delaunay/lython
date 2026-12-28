@@ -42,8 +42,8 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
     p->add_argument("--loop")
-        .help("the event loop backend of asyncio: libuv (the default), portable, or host (a VM "
-              "with a host, VM::loop_host)")
+        .help("the event loop backend of asyncio: libuv or portable (default: libuv when lython "
+              "is built with it, else portable); 'host' needs an embedder that sets VM::loop_host")
         .default_value(std::string(""));
     p->add_argument("--stdlib")
         .help("the directory of the standard library (default: library.h, $LYTHONHOME)")
