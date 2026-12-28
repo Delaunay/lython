@@ -87,11 +87,18 @@ check("modules_main", mods.has("main.py") && !mods.remove("main.py") &&
 check("modules_add", mods.add("helper.py") && mods.has("helper.py") &&
       mods.paths().join() === "main.py,helper.py", mods.paths());
 check("modules_add_twice", !mods.add("helper.py") && notes.at(-1).includes("already exists"), notes);
-check("modules_add_bad", !mods.add("../x.py") && !mods.add("/x.py") && !mods.add("x.txt") &&
-      notes.at(-1).includes("module ../x.py"), notes);
+check("modules_add_bad", !mods.add("../x.py") && !mods.add("/x.py") && !mods.add("x.txt"), notes);
+check("modules_add_bad_notes", notes.slice(-3)[0].includes("module ../x.py") &&
+      notes.slice(-3)[1].includes("module /x.py") && notes.at(-1).includes("module x.txt"), notes);
 mods.set("helper.py", "X = 7\n");
-check("modules_collect", JSON.stringify(mods.collect("print(1)\n")) ===
-      JSON.stringify({ "helper.py": "X = 7\n" }), mods.collect("print(1)\n"));
+check("modules_collect", JSON.stringify(mods.collect()) ===
+      JSON.stringify({ "helper.py": "X = 7\n" }), mods.collect());
+mods.add("e.py");
+check("modules_collect_empty", mods.collect()["e.py"] === "", mods.collect());
+mods.remove("e.py");
+mods.set("main.py", "print(2)\n");
+check("modules_main_code", mods.get("main.py") === "print(2)\n" &&
+      !("main.py" in mods.collect()), mods.paths());
 check("modules_rename", mods.rename("helper.py", "pkg/helper.py") &&
       mods.has("pkg/helper.py") && !mods.has("helper.py") &&
       mods.get("pkg/helper.py") === "X = 7\n", mods.paths());
@@ -106,6 +113,12 @@ for (let i = 0; i < modules.maxFiles + 5; ++i) {
 }
 check("modules_max_files", modules.maxFiles === 64 && Object.keys(modules.validFiles(many)).length ===
       modules.maxFiles, Object.keys(modules.validFiles(many)).length);
+
+// add() stops at maxFiles modules (main.py does not count)
+const capped = modules.createModules(null, (text) => notes.push(text));
+for (let i = 0; capped.add(`f${i}.py`); ++i) {}
+check("modules_add_cap", capped.paths().length === modules.maxFiles + 1 &&
+      notes.at(-1).includes("at most"), { paths: capped.paths().length, notes: notes.at(-1) });
 
 // --- the share link ---------------------------------------------------------------
 const code = "print('héllo → 🐍')\nx = [1, 2, 3]\n";
