@@ -914,6 +914,22 @@ TEST_CASE("SEMA_Soundness") {
          "except NameError:\n"
          "    pass\n",
          {"NameError: name 'later' is not defined"}},
+        // the names a function or a class binds in its body (a nested function, a method) are not
+        // names of the module: another function of the module cannot use them
+        {"forward_references_not_module_names",
+         "def f():\n"
+         "    def helper():\n"
+         "        return 1\n"
+         "    return helper()\n"
+         "def g():\n"
+         "    return helper()\n"
+         "class C:\n"
+         "    def meth(self):\n"
+         "        return 1\n"
+         "def h():\n"
+         "    return meth()\n",
+         {"NameError: name 'helper' is not defined",
+          "NameError: name 'meth' is not defined"}},
     };
 
     for (SoundnessCase const& c: cases) {

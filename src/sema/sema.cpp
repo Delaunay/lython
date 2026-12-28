@@ -1427,10 +1427,13 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
     if (entry) {
         return entry->value;
     }
-    // a module name bound later (a function or a class defined below): the forward binding
-    // gives its definition, its type is not known yet (the body is analysed at the end)
-    if (BindingEntry const* forward = bindings.forward(n->id)) {
-        return forward->value;
+    // a module name bound later (a function or a class defined below): the forward binding gives
+    // its definition, its type is not known yet (the body is analysed at the end). Only from a
+    // function or a method: at module level a name used before its definition is a NameError
+    if (!function_scopes.empty()) {
+        if (BindingEntry const* forward = bindings.forward(n->id)) {
+            return forward->value;
+        }
     }
     if (!function_scopes.empty() && is_module_name(n->id)) {
         return nullptr;
@@ -1469,8 +1472,9 @@ ClassDef* SemanticAnalyser::find_class(ExprNode* ref) {
         return nullptr;
     }
     BindingEntry const* entry = bindings.find(name->id);
-    if (entry == nullptr) {
-        // a module name bound later (a class defined below): its definition is known
+    if (entry == nullptr && !function_scopes.empty()) {
+        // a module name bound later (a class defined below): its definition is known, but only
+        // from a function or a method (at module level a name used before its class is unknown)
         entry = bindings.forward(name->id);
     }
     return entry != nullptr ? cast<ClassDef>(entry->value) : nullptr;
@@ -2982,8 +2986,10 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
     }
 }
 
-// The forward references of the module: the names bound by the module level `def` and `class`
-// (in source order, the last binding of a name is the one a forward reference gives)
+// The forward references of the module: the names the module binds with a `def` or a `class`
+// (in source order, the last binding of a name is the one a forward reference gives). The bodies
+// of the functions and the classes are not walked: the names they bind (a nested function, a
+// method) are not names of the module, they are not visible from the module
 static void collect_forward_names(Array<StmtNode*> const& body, Array<ForwardName>& out) {
     for (StmtNode* stmt: body) {
         if (stmt == nullptr) {
@@ -2995,7 +3001,6 @@ static void collect_forward_names(Array<StmtNode*> const& body, Array<ForwardNam
             if (def->store_as == StringRef()) {
                 out.push_back({def->name, def, false});
             }
-            collect_forward_names(def->body, out);
             break;
         }
         case NodeKind::ClassDef: {
@@ -3003,7 +3008,6 @@ static void collect_forward_names(Array<StmtNode*> const& body, Array<ForwardNam
             if (cls->store_as == StringRef()) {
                 out.push_back({cls->name, cls, true});
             }
-            collect_forward_names(cls->body, out);
             break;
         }
         case NodeKind::If: {
@@ -3105,6 +3109,8 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
     }
 
     if (unknown_name_is_error(n)) {
+        // a module name used before its definition (a forward reference at module level):
+        // python reports a NameError
         SEMA_ERROR(n, NameError, n, n->id);
     }
     return nullptr;

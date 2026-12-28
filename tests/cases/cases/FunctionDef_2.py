@@ -183,3 +183,38 @@ f = outer()
 # <<
 
 # >> error:: NameError: name 'later' is not defined
+
+
+# > sema: a nested function is a local of the function that defines it: a function of the module
+# cannot use it (python reports a NameError too)
+# >> code
+def f():
+    def helper():
+        return 1
+    return helper()
+def g():
+    return helper()
+# <<
+
+# >> error:: NameError: name 'helper' is not defined
+
+# > sema: a method is not a name of the module: a function of the module cannot use it
+# >> code
+class C:
+    def meth(self):
+        return 1
+def h():
+    return meth()
+# <<
+
+# >> error:: NameError: name 'meth' is not defined
+
+# > sema: at module level a name used before its definition is a NameError: the forward
+# references are seen from the bodies of the functions, not from the module itself
+# >> code
+x = Later()
+class Later:
+    pass
+# <<
+
+# >> error:: NameError: name 'Later' is not defined

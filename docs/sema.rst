@@ -81,10 +81,13 @@ function or a method can use a class or a function defined after it. A class is 
 instances, its attributes and its methods are typed even when its body is analysed later; the
 type of a function is its arrow, known when its signature is analysed (the bodies of the module
 level functions are analysed at the end of the module, once every name is bound, so a call to one
-of them is checked against its arguments and its return annotation). The annotations of a module
-level function are resolved when its signature is analysed: ``def f() -> Point:`` before
-``class Point`` is a ``NameError``, like python. A nested function using a local of the enclosing
-function bound after it is still a ``NameError``.
+of them is checked against its arguments and its return annotation). The forward references are
+seen from the bodies: at module level a name used before its definition is a ``NameError``, like
+python (``x = Later()`` before ``class Later``). The names a function or a class binds inside its
+body (a nested function, a method) are not names of the module: ``helper()`` in another function
+of the module is a ``NameError`` too. A nested function using a local of the enclosing function
+bound after it is a ``NameError``: python accepts it (the closure cell is filled before the call),
+lython reports a ``NameError``.
 
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
