@@ -86,24 +86,16 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
-        // x: i32 = 1; x = "s": an annotated variable keeps its type in its scope (not in class
-        // bodies, whose names are attributes, nor for comprehension variables).
-        // x = 1; x = "s" is python: the variable has no single type, it is unknown afterwards
+        // x: i32 = 1; x = "s" is python: the annotation documents the first assignment, it does
+        // not restrict the next ones (a type checker would report it, python does not). The
+        // variable has no single type afterwards, it is unknown (not in class bodies, whose names
+        // are attributes, nor for comprehension variables)
         bool annotated = false;
         if (BindingEntry const* previous = scope_binding(name->id)) {
             annotated = previous->annotated;
-            if (!previous->annotated && type != nullptr &&
+            if (type != nullptr &&
                 (previous->type == nullptr || !compatible(previous->type, type))) {
                 type = nullptr;
-            } else if (previous->type != nullptr && type != nullptr && !compatible(previous->type, type)) {
-                SEMA_ERROR(name,
-                           TypeError,
-                           fmt::format("TypeError: incompatible types in assignment: `{}` has type "
-                                       "`{}`, got `{}`",
-                                       str(name->id),
-                                       str(previous->type),
-                                       str(type)));
-                type = previous->type;
             }
         }
 
@@ -4399,11 +4391,11 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
         return nullptr;
     }
 
-    // x += v is x = x + v: an unannotated variable takes the type of the result (python ints
-    // grow: an i32 total adding i64 values), an annotated one keeps its type
+    // x += v is x = x + v: the variable takes the type of the result (python ints grow: an i32
+    // total adding i64 values), annotated or not: the annotation does not restrict it
     if (Name* name = cast<Name>(n->target)) {
         BindingEntry const* previous = scope_binding(name->id);
-        if (previous != nullptr && !previous->annotated) {
+        if (previous != nullptr) {
             if (!compatible(expected_type, result)) {
                 bindings.add(name->id, nullptr, nullptr);
             }

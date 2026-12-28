@@ -189,11 +189,12 @@ a = b = 1
 # >> type:: i32
 
 
-# > 
+# > sema: an annotated variable can be reassigned another type (python ignores the annotation), the variable is unknown afterwards
 # >> code
 x: i32 = 1
 x = 2
 x = "s"
+x = 1.5
 len = 3
 y = 1
 y = "s"
@@ -211,8 +212,6 @@ def fun(a: i32) -> i32:
 class A:
     x = "attr"
 # <<
-
-# >> error:: TypeError: incompatible types in assignment: `x` has type `i32`, got `str`
 
 
 # > sema: cannot assign to a call
