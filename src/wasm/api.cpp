@@ -210,7 +210,8 @@ EM_JS(double, ly_take_ready, (), {
 
 EM_JS(int, ly_js_pending, (), { return Module.lyPending ?? 0; });
 
-// the standard input of the page: the handler of the session (Session.setInput, Module.lyInput)
+// the standard input of the page: the handler of the session (Session.setInput, in
+// Module.lyIn.fn, a slot ly_input_slot makes: it is not a property of the Module object)
 // gives the line the program reads (a string, or a Promise of it), false / null / undefined at
 // the end of the input (an EOFError). The line is copied to the wasm heap (Module.lyInputLine:
 // its address, 0 at the end of the input), ly_input_take reads it back and frees it. The VM is
@@ -219,7 +220,7 @@ EM_ASYNC_JS(void, ly_input_line, (), {
     Module.lyInputLine = 0;
     let answer = null;
     try {
-        answer = await Module.lyInput();
+        answer = await Module.lyIn.fn();
     } catch (e) {
         answer = false;
     }
@@ -232,6 +233,9 @@ EM_ASYNC_JS(void, ly_input_line, (), {
     Module.HEAPU8[bytes.length] = 0;
     Module.lyInputLine          = ptr;
 });
+
+// the slot of the handler of the input (Module.lyIn)
+EM_JS(void, ly_input_slot, (), { Module.lyIn ??= {}; });
 
 // copies the line the page gave to `out` (a buffer of `max` bytes, the last one for the NUL) and
 // frees it; false at the end of the input (no line was given)
@@ -302,6 +306,12 @@ Session* running = nullptr;
 // the host that does the waits of the VMs of the runs (JSHost below; null without JSPI)
 rvm::LoopHost* page_host = nullptr;
 
+#if LY_WASM_JSPI
+// the standard input of a run: what the page gives (JSInput below, defined after Session: it
+// flushes the output of the run that is suspended before it asks)
+std::unique_ptr<rvm::VMInput> make_page_input();
+#endif
+
 class Session {
     public:
     Session(): fs(std::make_shared<rvm::MemoryFileSystem>()), caps(default_capabilities()) {
@@ -362,7 +372,9 @@ class Session {
     void set_input(val fn) {
         input = fn;
 #if LY_WASM_JSPI
-        val::module_property("lyInput").set<val>(fn);  // the JS side of the input of the run
+        // the JS side of the input of the run (ly_input_line reads it)
+        ly_input_slot();
+        val::module_property("lyIn").set("fn", fn);
 #endif
     }
 
@@ -433,7 +445,7 @@ class Session {
         // cannot be suspended while it waits for the host). The "input" capability is still the
         // gate: input() and sys.stdin raise a PermissionError without it
         if (!input.isNull() && !input.isUndefined()) {
-            vm.input_host = std::make_unique<JSInput>();
+            vm.input_host = make_page_input();
         }
 
         std::string    file = absolute(filename.empty() ? "main.py" : filename);
@@ -511,7 +523,7 @@ struct InstallHost {
 
 // the standard input of the page (see ly_input_line): what the program printed so far is sent to
 // the output handler first (the prompt of input() is part of it), then the VM is suspended until
-// the page answers (Module.lyInput, Session.setInput)
+// the page answers (Module.lyIn.fn, Session.setInput)
 class JSInput: public rvm::VMInput {
     public:
     JSInput() = default;
@@ -534,6 +546,8 @@ class JSInput: public rvm::VMInput {
     static const int max_line = 1 << 16;
     std::string      line_buf;  // the line, NUL terminated (ly_input_take writes it)
 };
+
+std::unique_ptr<rvm::VMInput> make_page_input() { return std::make_unique<JSInput>(); }
 #endif
 
 // the code printed back from its AST
