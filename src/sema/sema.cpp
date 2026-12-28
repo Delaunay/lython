@@ -242,6 +242,11 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
     }
 
     if (Name* name = cast<Name>(annotation)) {
+        // range, generator[T], dict_keys[T], ...: the object types of builtins.pyi are types
+        // even though their name is not bound (range is the function of the same name)
+        if (!protocol_name(annotation).empty()) {
+            return annotation;
+        }
         // float is f64: the type is named after the native type
         if (BindingEntry* entry = bindings.find(name->id)) {
             // the generics are erased: a type parameter is any type
@@ -280,12 +285,24 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
                 return result;
             }
         }
-        // tuple[T, ...]: a tuple of any length (not modeled)
+        // tuple[T, ...]: a tuple of any length, its elements are all T
         if (TupleExpr* params = cast<TupleExpr>(sub->slice)) {
             if (generic_kind(bindings, sub->value) == GenericKind::Tuple && params->elts.size() == 2) {
                 Constant* cst = cast<Constant>(params->elts[1]);
                 if (cst != nullptr && cst->value.is_type<_Ellipsis>()) {
-                    return nullptr;
+                    // the element type is not evaluated at the annotation (a name unknown there
+                    // is not an error: python does not evaluate the annotation)
+                    bool old_unevaluated   = unevaluated_annotation;
+                    unevaluated_annotation = true;
+                    TypeExpr* elt          = resolve_type(params->elts[0], depth + 1);
+                    unevaluated_annotation = old_unevaluated;
+                    if (!is_type(elt, depth + 1, LOC)) {
+                        return nullptr;
+                    }
+                    TupleType* type = annotation->new_object<TupleType>();
+                    type->types.push_back(elt);
+                    type->variadic = true;
+                    return type;
                 }
             }
         }
@@ -315,8 +332,8 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return annotation;
     }
 
-    // tuple[*Ts], tuple[int, *tuple[str, ...]], Callable[[*Ts], R]: any number of elements,
-    // not modeled
+    // tuple[*Ts], tuple[int, *tuple[str, ...]]: any number of elements, not modeled
+    // (Callable[[*Ts], R] is: its arguments are unknown, see below)
     auto unpacks = [](Array<ExprNode*> const& elts) {
         for (ExprNode* elt: elts) {
             if (elt != nullptr && elt->kind == NodeKind::Starred) {
@@ -325,7 +342,7 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         }
         return false;
     };
-    if (unpacks(params)) {
+    if (kind != GenericKind::Callable && unpacks(params)) {
         return nullptr;
     }
 
@@ -366,10 +383,22 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return type;
     }
     case GenericKind::Callable: {
-        // Callable[[A, B], R]; Callable[..., R] has unknown arguments, it is not checked
+        // Callable[[A, B], R]; Callable[..., R] takes any arguments (they are not checked)
         ListExpr* args = params.size() == 2 ? cast<ListExpr>(params[0]) : nullptr;
-        if (args == nullptr || unpacks(args->elts)) {
+        if (args == nullptr) {
             return nullptr;
+        }
+        // Callable[..., R]: the arguments are not known (the `...` of the declaration)
+        if (args->elts.size() == 1 && cast<Constant>(args->elts[0]) != nullptr) {
+            Arrow* type = annotation->new_object<Arrow>();
+            type->names.push_back(StringRef("..."));
+            type->returns = param(1);
+            return type;
+        }
+        if (unpacks(args->elts)) {
+            Arrow* type = annotation->new_object<Arrow>();
+            type->returns = param(1);
+            return type;
         }
         Arrow* type = annotation->new_object<Arrow>();
         for (ExprNode* arg: args->elts) {
@@ -397,6 +426,9 @@ TypeExpr* SemanticAnalyser::element_type(TypeExpr* container) {
     case NodeKind::TupleType: {
         // only homogeneous tuples have a known element type
         TupleType* tuple = cast<TupleType>(container);
+        if (tuple->variadic) {
+            return tuple->types.empty() ? nullptr : tuple->types[0];
+        }
         TypeExpr*  type  = nullptr;
         for (int i = 0; i < tuple->types.size(); i++) {
             if (i == 0) {
@@ -484,7 +516,8 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         }
 
         // Check the number of values to unpack when it is known
-        if (tuple != nullptr) {
+        // (a tuple of any length, tuple[T, ...], has no known number of elements)
+        if (tuple != nullptr && !tuple->variadic) {
             int value_count = int(tuple->types.size());
 
             if (starred == -1 && value_count != elt_count) {
@@ -516,15 +549,18 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
                 if (i == starred) {
                     // a, *b = 1, 2, 3 => b: Array[i32]
                     // the element type is known if the captured values are homogeneous
-                    int        rest_count = int(tuple->types.size()) - (elt_count - 1);
-                    TupleType  captured;
-                    for (int k = 0; k < rest_count; k++) {
-                        captured.types.push_back(tuple->types[starred + k]);
-                    }
-
                     ArrayType* rest = elt->new_object<ArrayType>();
-                    rest->value     = element_type(&captured);
-                    elt_t           = rest;
+                    if (tuple->variadic) {
+                        rest->value = element_type(tuple);
+                    } else {
+                        int       rest_count = int(tuple->types.size()) - (elt_count - 1);
+                        TupleType captured;
+                        for (int k = 0; k < rest_count; k++) {
+                            captured.types.push_back(tuple->types[starred + k]);
+                        }
+                        rest->value = element_type(&captured);
+                    }
+                    elt_t = rest;
                 } else if (idx >= 0 && idx < tuple->types.size()) {
                     elt_t = tuple->types[idx];
                 }
@@ -1571,6 +1607,14 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         case NodeKind::TupleType: {
             TupleType* e = cast<TupleType>(expected);
             TupleType* a = cast<TupleType>(actual);
+            // tuple[T, ...]: a tuple of any length whose elements are all T
+            if (e->variadic && !e->types.empty()) {
+                return elements(e->types[0], a->variadic && !a->types.empty() ? element_type(a) : nullptr);
+            }
+            if (a->variadic && !a->types.empty()) {
+                // a tuple of any length: every element is a T
+                return elements(nullptr, a->types[0]);
+            }
             if (e->types.size() != a->types.size()) {
                 return false;
             }
@@ -2541,6 +2585,11 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         if (stub_cls->name == "super") {
             return nullptr;
         }
+        // the classes sema does not model (type, property, staticmethod, classmethod,
+        // bytearray, memoryview, slice): every attribute is of unknown type
+        if (is_open_class(stub_cls->name)) {
+            return nullptr;
+        }
     }
 
     if (class_t->type_id > -1) {
@@ -3102,8 +3151,11 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
 
     if (unknown_name_is_error(n)) {
         // a module name used before its definition (a forward reference at module level):
-        // python reports a NameError
-        SEMA_ERROR(n, NameError, n, n->id);
+        // python reports a NameError. The object types of builtins.pyi (range, generator[T],
+        // dict_keys[T], ...) are not bound: their name is a type in an annotation, not a value
+        if (protocol_name(n).empty()) {
+            SEMA_ERROR(n, NameError, n, n->id);
+        }
     }
     return nullptr;
 

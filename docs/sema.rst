@@ -22,6 +22,9 @@ Types
 
 The native types are ``i8 .. i64``, ``u8 .. u64``, ``f32``, ``f64``, ``bool``, ``str``, ``bytes``,
 ``complex`` and the containers ``list[T]``, ``dict[K, V]``, ``set[T]``, ``tuple[A, B, ...]``.
+``tuple[T, ...]`` is a tuple of any length: its elements are all ``T`` (the number of them is not
+known, unpacking and indexing do not check it). ``Callable[..., R]`` is a callable whose arguments
+are not known: a call of it is not checked, its result is ``R``.
 
 ``int`` and ``float`` follow python:
 
@@ -94,9 +97,15 @@ cell is filled before the call), lython reports a ``NameError``.
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
 declared as classes of the stub too, but are not bound as names: they type the values
-(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack. The
-classes of the stub inherit the methods of ``object`` (unless the class declares the attribute,
-``__hash__: None``).
+(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack.
+Their names are types in the annotations (``def f() -> range``, ``g: generator[int]``,
+``d: dict[str, dict_keys[int]]``) even when the name is bound to something else (``range`` is the
+function of the stub). The classes of the stub inherit the methods of ``object`` (unless the
+class declares the attribute, ``__hash__: None``).
+
+The classes sema does not model (``type``, ``super``, ``property``, ``staticmethod``,
+``classmethod``, ``bytearray``, ``memoryview``, ``slice``) answer every attribute: their
+attributes are of unknown type, not an ``AttributeError``.
 
 Soundness
 ---------
