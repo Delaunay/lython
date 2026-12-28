@@ -95,54 +95,87 @@ String get_parent(SemaException const& error) {
     return "<module>";
 }
 
-void SemaErrorPrinter::print(SemaException const& err) {
-    String filename = get_filename();
-    Node*  node     = err.expr;
-    String parent   = get_parent(err);
+Diagnostic SemaException::diagnostic(String const& file) const {
+    Diagnostic diag;
+    diag.code     = code;
+    diag.severity = Severity::Error;
+    diag.message  = what();
+    diag.file     = file;
 
-    int  line    = 0;
-    bool written = false;
-
-    if (err.stmt != nullptr) {
-        line = err.stmt->lineno;
+    // the expression the error is about, the statement that holds it
+    Node* anchor = expr;
+    if (anchor == nullptr) {
+        anchor = stmt;
     }
-    // the line that is printed below (an expression statement has no line of its own)
-    if (err.expr != nullptr && err.expr->lineno > 0) {
-        line = err.expr->lineno;
+    diag.anchor = anchor;
+    diag.range  = DiagnosticRange::of(anchor);
+
+    // the line of the printer: the line of the expression, the one of its statement otherwise
+    // (an expression statement has no line of its own)
+    if (this->expr != nullptr && this->expr->lineno > 0) {
+        diag.range.lineno = this->expr->lineno;
+    } else if (stmt != nullptr) {
+        diag.range.lineno = stmt->lineno;
+    }
+    return diag;
+}
+
+// the text printer of a diagnostic: the source line the lexer kept (its columns refer to it),
+// the text of the node it points at otherwise, the `^` under its range
+void SemaErrorPrinter::print(Diagnostic const& diag) {
+    String parent;
+    if (diag.anchor != nullptr) {
+        parent = shortprint(get_parent(diag.anchor));
+    } else {
+        parent = "<module>";
     }
 
-    firstline() << "File \"" << filename << "\", line " << line << ", in " << parent;
+    int line = diag.range.lineno;
+
+    firstline() << "File \"" << diag.file << "\", line " << line << ", in " << parent;
 
     {
         auto         noline_buf = NoNewLine(out);
         std::ostream noline(&noline_buf);
         codeline();
 
-        // the source line of the expression when the lexer kept it, its columns refer to it
+        // the source line when the lexer kept it, the text of the statement the node belongs to
+        // otherwise (an expression statement has no line of its own)
         String source;
         bool   complete = false;
-        int    lineno   = err.expr != nullptr ? err.expr->lineno : -1;
+        bool   written  = false;
 
-        if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
+        if (line > 0 && lexer != nullptr && lexer->source_line(line, source, complete) &&
             complete) {
             current_line = source;
             written      = true;
-        } else if (err.stmt != nullptr) {
-            current_line = str(err.stmt);
-            written      = true;
-        } else {
-            current_line = str(node);
+        } else if (diag.anchor != nullptr) {
+            StmtNode* stmt = diag.anchor->family() == NodeFamily::Statement
+                               ? (StmtNode*)diag.anchor
+                               : get_parent_stmt((Node*)diag.anchor);
+            current_line   = stmt != nullptr ? str(stmt) : str(diag.anchor);
+            written        = true;
         }
         noline << current_line;
         noline.flush();
+
+        if (written && diag.anchor != nullptr) {
+            underline(diag.range);
+        }
     }
 
-    if (written && err.expr != nullptr) {
-        underline(*err.expr);
-    }
-
-    errorline() << err.what();
+    errorline() << diag.message;
     end();
 }
+
+String SemaErrorPrinter::filename(AbstractLexer* lexer) {
+    if (lexer != nullptr) {
+        return lexer->file_name();
+    }
+    return "<input>";
+}
+
+// the printer of the errors of the analyser: the record of the error, the file of the lexer
+void SemaErrorPrinter::print(SemaException const& err) { print(err.diagnostic(filename(lexer))); }
 
 }  // namespace lython

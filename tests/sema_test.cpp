@@ -2,10 +2,14 @@
 #include <catch2/catch_all.hpp>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 #include <set>
 #include <sstream>
 
 // Kiwi
+#include "diagnostics.h"
+#include "diagnostics_json.h"
+#include "json/parser.h"
 #include "utilities/printing.h"
 #include "lexer/buffer.h"
 #include "parser/parser.h"
@@ -104,6 +108,183 @@ TEST_CASE("SEMA_Show_Diagnostic") {
     REQUIRE(report.find("line 2, in <module>") != String::npos);
     REQUIRE(report.find("NameError: name 'undefined' is not defined") != String::npos);
     delete mod;
+}
+
+//
+// The diagnostics: one record (a code, a severity, a message, a range, a file) the parser and
+// sema both emit, the text printers print them, `src/json` serializes them
+//
+
+// an undefined name and a type error: the code, the severity and the exact range of each
+TEST_CASE("SEMA_Diagnostic_Records") {
+    String  code(String("x = 1\nprint(undefined_name)\ny: int = \"text\"\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+
+    Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+    for (Diagnostic const& diagnostic: diagnostics) {
+        INFO(diagnostic.code << ": " << diagnostic.message);
+    }
+    REQUIRE(diagnostics.size() == 2);
+
+    // the undefined name: the range of the name itself (python's 0 based columns)
+    Diagnostic const& name = diagnostics[0];
+    REQUIRE(name.code == "E-name-undefined");
+    REQUIRE(name.severity == Severity::Error);
+    REQUIRE(is_blocking(name.severity));
+    REQUIRE(name.message == "NameError: name 'undefined_name' is not defined");
+    REQUIRE(name.file == "snippet.ly");
+    REQUIRE(name.range.lineno == 2);
+    REQUIRE(name.range.col_offset == 6);
+    REQUIRE(name.range.end_lineno == 2);
+    REQUIRE(name.range.end_col_offset == 20);
+    REQUIRE(name.anchor != nullptr);
+    REQUIRE(DiagnosticRange::of(name.anchor).lineno == 2);
+
+    // the type error: the range of the annotated target
+    Diagnostic const& type = diagnostics[1];
+    REQUIRE(type.severity == Severity::Error);
+    REQUIRE(type.code == "E-type-incompatible");
+    REQUIRE(type.message.rfind("TypeError: ", 0) == 0);
+    REQUIRE(type.file == "snippet.ly");
+    REQUIRE(type.range.lineno == 3);
+    REQUIRE(type.range.col_offset == 0);
+    REQUIRE(type.range.end_lineno == 3);
+    REQUIRE(type.range.end_col_offset == 1);
+
+    REQUIRE(has_blocking(diagnostics));
+    REQUIRE(count_blocking(diagnostics) == 2);
+    delete mod;
+}
+
+// the records of a module are the JSON document the language server, the MCP server and the wasm
+// bundle ship: every member is written, an unknown location is null
+TEST_CASE("SEMA_Diagnostic_Json") {
+    String  code(String("print(undefined_name)\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+
+    std::string text = diagnostics_to_json(sema.diagnostics(&lex), json::Format::indented("  "));
+    INFO(text);
+
+    json::Value document = json::parse(text);
+    REQUIRE(document.is_array());
+    REQUIRE(document.as_array().size() == 1);
+
+    json::Value const& diagnostic = document.as_array()[0];
+    REQUIRE(diagnostic.is_object());
+    REQUIRE(diagnostic.find("code")->as_string() == "E-name-undefined");
+    REQUIRE(diagnostic.find("severity")->as_string() == "error");
+    REQUIRE(diagnostic.find("message")->as_string() == "NameError: name 'undefined_name' is not defined");
+    REQUIRE(diagnostic.find("file")->as_string() == "snippet.ly");
+    REQUIRE(diagnostic.find("related")->is_array());
+
+    json::Value const& range = *diagnostic.find("range");
+    REQUIRE(range.find("lineno")->as_int() == 1);
+    REQUIRE(range.find("col_offset")->as_int() == 6);
+    REQUIRE(range.find("end_lineno")->as_int() == 1);
+    REQUIRE(range.find("end_col_offset")->as_int() == 20);
+    delete mod;
+}
+
+// the severities: only an error is blocking (`lython lint`, `lython rvm --strict` decide what
+// fails), a diagnostic without a node has no range and its members are written as null
+TEST_CASE("SEMA_Diagnostic_Severity") {
+    REQUIRE(severity_name(Severity::Error) == StringView("error"));
+    REQUIRE(severity_name(Severity::Warning) == StringView("warning"));
+    REQUIRE(severity_name(Severity::Info) == StringView("info"));
+    REQUIRE(severity_name(Severity::Hint) == StringView("hint"));
+
+    REQUIRE(is_blocking(Severity::Error));
+    REQUIRE_FALSE(is_blocking(Severity::Warning));
+    REQUIRE_FALSE(is_blocking(Severity::Info));
+    REQUIRE_FALSE(is_blocking(Severity::Hint));
+
+    Diagnostic warning;
+    warning.code     = "E-example";
+    warning.severity = Severity::Warning;
+    warning.message  = "an example";
+
+    Array<Diagnostic> diagnostics{warning};
+    REQUIRE_FALSE(has_blocking(diagnostics));
+    REQUIRE(count_blocking(diagnostics) == 0);
+
+    std::string text = diagnostics_to_json(diagnostics);
+    INFO(text);
+    json::Value document = json::parse(text);
+    REQUIRE(document.as_array().size() == 1);
+    REQUIRE(document.as_array()[0].find("severity")->as_string() == "warning");
+
+    json::Value const& range = *document.as_array()[0].find("range");
+    REQUIRE(range.find("lineno")->is_null());
+    REQUIRE(range.find("col_offset")->is_null());
+    REQUIRE(range.find("end_lineno")->is_null());
+    REQUIRE(range.find("end_col_offset")->is_null());
+
+    // the codes of the type errors of the calls: what is wrong, not the class of the error
+    // (the arity of the call, the value that cannot be called)
+    String  call(String("def f(a: int, b: int) -> int:\n    return a + b\nf(1)\nf(1, 2, 3)\nx = 1\nx(2)\n"));
+    StringBuffer calls(call, String("snippet.ly"));
+    Lexer        call_lex(calls);
+    Parser       call_parser(call_lex);
+    Module*      call_mod = call_parser.parse_module();
+    REQUIRE(!call_parser.has_errors());
+
+    SemanticAnalyser call_sema;
+    call_sema.exec(call_mod, 0);
+    Array<String> codes;
+    for (Diagnostic const& diagnostic: call_sema.diagnostics(&call_lex)) {
+        INFO(diagnostic.message);
+        codes.push_back(diagnostic.code);
+    }
+    REQUIRE(std::find(codes.begin(), codes.end(), String("E-type-arity")) != codes.end());
+    REQUIRE(std::find(codes.begin(), codes.end(), String("E-type-not-callable")) != codes.end());
+    delete call_mod;
+}
+
+// the parser emits the same records: the code of its error kind, the range of the token it
+// received, the text of the record is the one the printer prints
+TEST_CASE("SEMA_Diagnostic_Parser") {
+    String  code(String("x = = 2\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    parser.parse_module();
+
+    REQUIRE(parser.has_errors());
+    Array<Diagnostic> diagnostics = parser.diagnostics();
+    REQUIRE(diagnostics.size() == 1);
+
+    Diagnostic const& diagnostic = diagnostics[0];
+    REQUIRE(diagnostic.code == "E-syntax");
+    REQUIRE(diagnostic.severity == Severity::Error);
+    REQUIRE(diagnostic.message == "SyntaxError: Expected an expression");
+    REQUIRE(diagnostic.file == "snippet.ly");
+    // the `=` that was received, on line 1 (the columns are byte offsets)
+    REQUIRE(diagnostic.range.lineno == 1);
+    REQUIRE(diagnostic.range.col_offset == 4);
+    REQUIRE(diagnostic.range.end_col_offset == 5);
+    REQUIRE(has_blocking(diagnostics));
+
+    std::stringstream out;
+    ParsingErrorPrinter printer(out, &lex);
+    printer.print(diagnostics[0]);
+    String report = String(out.str().c_str());
+    INFO(report);
+    REQUIRE(report.find("File \"snippet.ly\", line 1, in <module>") != String::npos);
+    REQUIRE(report.find("SyntaxError: Expected an expression") != String::npos);
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {

@@ -614,8 +614,8 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
         return -1;
     };
 
-    auto arity = [&](Node* node, String const& message) {
-        problems.push_back({node, message, true});
+    auto arity = [&](Node* node, String const& message, String const& code) {
+        problems.push_back({node, message, true, code});
         ok = false;
     };
 
@@ -661,8 +661,10 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             if (i < npos) {
                 if (kw >= 0) {
                     kw_used[kw] = true;
-                    arity(n, fmtstr("TypeError: {}() got multiple values for argument '{}'",
-                                         sig.name, str(param.name)));
+                    arity(n,
+                              fmtstr("TypeError: {}() got multiple values for argument '{}'",
+                                     sig.name, str(param.name)),
+                              "E-type-arity");
                 }
                 bind(param, args.positional[i]);
                 i += 1;
@@ -699,16 +701,22 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
     int offset = sig.method ? 1 : 0;  // python counts self in the messages of the methods
     if (i < npos && !varargs) {
         if (sig.builtin) {
-            arity(n, fmtstr("TypeError: {} expected at most {}, got {}",
-                                 sig.name, plural(max_pos, "argument"), npos));
+            arity(n,
+                      fmtstr("TypeError: {} expected at most {}, got {}",
+                             sig.name, plural(max_pos, "argument"), npos),
+                      "E-type-arity");
         } else if (min_pos == max_pos) {
-            arity(n, fmtstr("TypeError: {}() takes {} but {} {} given",
-                                 sig.name, plural(max_pos + offset, "positional argument"),
-                                 npos + offset, npos + offset == 1 ? "was" : "were"));
+            arity(n,
+                      fmtstr("TypeError: {}() takes {} but {} {} given",
+                             sig.name, plural(max_pos + offset, "positional argument"),
+                             npos + offset, npos + offset == 1 ? "was" : "were"),
+                      "E-type-arity");
         } else {
-            arity(n, fmtstr("TypeError: {}() takes from {} to {} positional arguments but {} {} given",
-                                 sig.name, min_pos + offset, max_pos + offset,
-                                 npos + offset, npos + offset == 1 ? "was" : "were"));
+            arity(n,
+                      fmtstr("TypeError: {}() takes from {} to {} positional arguments but {} {} given",
+                             sig.name, min_pos + offset, max_pos + offset,
+                             npos + offset, npos + offset == 1 ? "was" : "were"),
+                      "E-type-arity");
         }
     }
     // f.__defaults__ = (...), f.__kwdefaults__ = {...}, f.__code__ = ...: the program changes
@@ -719,12 +727,16 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
                                          contains(stored_attributes, StringRef("__code__")));
     if (!missing_pos.empty() && !redefaults) {
         if (sig.builtin) {
-            arity(n, fmtstr("TypeError: {} expected at least {}, got {}",
-                                 sig.name, plural(min_pos, "argument"), npos));
+            arity(n,
+                      fmtstr("TypeError: {} expected at least {}, got {}",
+                             sig.name, plural(min_pos, "argument"), npos),
+                      "E-type-arity");
         } else {
-            arity(n, fmtstr("TypeError: {}() missing {}: {}",
-                                 sig.name, plural(int(missing_pos.size()), "required positional argument"),
-                                 quoted_list(missing_pos)));
+            arity(n,
+                      fmtstr("TypeError: {}() missing {}: {}",
+                             sig.name, plural(int(missing_pos.size()), "required positional argument"),
+                             quoted_list(missing_pos)),
+                      "E-type-arity");
         }
     }
     for (std::size_t k = 0; k < args.keywords.size(); k++) {
@@ -735,14 +747,17 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             bind(*kwargs, args.keywords[k]);
         } else {
             arity(args.keywords[k].node,
-                  fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
-                              sig.name, str(args.keywords[k].name)));
+                      fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
+                             sig.name, str(args.keywords[k].name)),
+                      "E-type-arity");
         }
     }
     if (!missing_kw.empty() && !rekwdefaults) {
-        arity(n, fmtstr("TypeError: {}() missing {}: {}",
-                             sig.name, plural(int(missing_kw.size()), "required keyword-only argument"),
-                             quoted_list(missing_kw)));
+        arity(n,
+                  fmtstr("TypeError: {}() missing {}: {}",
+                         sig.name, plural(int(missing_kw.size()), "required keyword-only argument"),
+                         quoted_list(missing_kw)),
+                  "E-type-arity");
     }
     return ok;
 }
@@ -825,7 +840,10 @@ TypeExpr* SemanticAnalyser::call_overloads(Call*             n,
         report = &all_problems[0];
     }
     for (MatchProblem const& problem: *report) {
-        sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
+        sema_error<TypeError>(problem.node,
+                              LOC,
+                              std::string(problem.message.c_str()),
+                              std::string(problem.code.data(), problem.code.size()));
     }
     return nullptr;
 }
@@ -958,7 +976,10 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     Array<MatchProblem> problems;
     if (!match_signature(sig, args, subst, problems, n, depth)) {
         for (MatchProblem const& problem: problems) {
-            sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
+            sema_error<TypeError>(problem.node,
+                                  LOC,
+                                  std::string(problem.message.c_str()),
+                                  std::string(problem.code.data(), problem.code.size()));
         }
     }
     return result;
@@ -1150,7 +1171,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             if (!arity_ok) {
                 for (MatchProblem const& problem: problems) {
                     if (problem.arity) {
-                        sema_error<TypeError>(problem.node, LOC, std::string(problem.message.c_str()));
+                        sema_error<TypeError>(problem.node,
+                                              LOC,
+                                              std::string(problem.message.c_str()),
+                                              std::string(problem.code.data(), problem.code.size()));
                     }
                 }
             } else {
@@ -1207,7 +1231,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
         }
         if (!open_class(cls)) {
-            SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", str(cls->name)));
+            SEMA_ERROR(n,
+                       TypeError,
+                       fmtstr("TypeError: '{}' object is not callable", str(cls->name)),
+                       "E-type-not-callable");
         }
         return nullptr;
     }
@@ -1252,7 +1279,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         bool   none = equal(type, None_t()) || type_id(type) == "None";
         if ((!kind.empty() && kind != "Iterator" && kind != "Iterable") || none || equal(type, lython::Module_t())) {
             String shown = !kind.empty() ? kind : String(none ? "NoneType" : "module");
-            SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", shown));
+            SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", shown),
+                      "E-type-not-callable");
         }
     }
     return nullptr;

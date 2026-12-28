@@ -58,6 +58,15 @@ check("api_sema_errors",
           sem.error.includes("TypeError"),
       JSON.stringify(sem));
 
+// the records themselves: one JSON document (code, severity, message, file, range)
+let records = JSON.parse(sem.diagnostics);
+check("api_sema_diagnostics",
+      Array.isArray(records) && records.length === 3 &&
+          records.every((d) => d.severity === "error" && typeof d.code === "string" && d.code.startsWith("E-")) &&
+          records.some((d) => d.code === "E-name-undefined" &&
+              d.range.lineno === 2 && d.range.col_offset === 6 && d.range.end_col_offset === 15),
+      JSON.stringify(sem.diagnostics));
+
 sem = ly.sema("def f(:\n");
 check("api_sema_syntax", !sem.ok && sem.error.startsWith("SyntaxError"), JSON.stringify(sem));
 
