@@ -79,8 +79,9 @@ a function, a lambda) is checked by name — the number of positional arguments,
 'k'``), the keyword only arguments without a default (``f() missing 1 required keyword-only
 argument: 'step'``) and the types of the arguments. ``Callable[..., R]`` takes any arguments and
 gives the return type. A value used where such an arrow is expected is compared with it: the
-arguments and the return type, the keyword only and defaulted arguments of the value not being
-required by the call the type describes.
+arguments and the return type; the defaulted arguments of the value are optional for the call the
+type describes, and a value with a required keyword only argument is not one of them (the call
+the type describes gives its arguments by position).
 
 Decorators
 ----------

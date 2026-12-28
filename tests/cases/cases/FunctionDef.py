@@ -190,6 +190,8 @@ def counter(x: i32, *, step: i32 = 1) -> i32:
     return x + step
 def required(x: i32, *, step: i32) -> i32:
     return x + step
+def take1(f: Callable[[i32], i32]) -> i32:
+    return f(1)
 def inc(x: i32) -> i32:
     return x
 v = counter
@@ -200,10 +202,14 @@ c: str = apply(v, 1)
 d: i32 = apply(5, 1)
 f: Callable[..., i32] = inc
 g: Callable[[i32], i32] = counter
+g2: Callable[[i32], i32] = required
+h: i32 = take1(required)
 # <<
 
 # >> error:: TypeError: expression `c` of type `str` is not compatible with expression `apply(v, 1)` of type `i32`
 # >> error:: TypeError: expression `apply(5, 1)` of type `(i32, i32) -> i32` is not compatible with expression `apply` of type `((...) -> i32, i32) -> i32`
+# >> error:: TypeError: expression `g2` of type `(i32) -> i32` is not compatible with expression `required` of type `(i32, i32) -> i32`
+# >> error:: TypeError: expression `take1(required)` of type `((i32, i32) -> i32) -> i32` is not compatible with expression `take1` of type `((i32) -> i32) -> i32`
 
 
 # > sema: a call through a function value binds the keyword arguments by name
@@ -241,11 +247,11 @@ j: i32 = v(1, step=2, step=3)
 # >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
 # >> error:: TypeError: expression `v(1, step="s")` of type `(i32, str) -> i32` is not compatible with expression `v` of type `(i32, i32) -> i32`
 # >> error:: TypeError: w() takes 1 positional argument but 2 were given
+# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
 # >> error:: TypeError: kw2() missing 1 required keyword-only argument: 'k'
 # >> error:: TypeError: w() got an unexpected keyword argument 'nope'
 # >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
 # >> error:: TypeError: o() takes 1 positional argument but 2 were given
-# >> error:: TypeError: o() got multiple values for argument 'k'
 # >> error:: SyntaxError: keyword argument repeated: step
 # >> error:: TypeError: v() got multiple values for argument 'step'
 

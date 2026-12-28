@@ -1603,26 +1603,29 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         if (exp_arrow->variadic) {
             return compatible(exp_arrow->returns, act_arrow->returns, depth + 1);
         }
+        auto kwonly = [](Arrow* a, int i) {
+            return i < int(a->kwonly.size()) && a->kwonly[i];
+        };
+        auto defaulted = [](Arrow* a, int i) {
+            return i < int(a->names.size()) && a->defaults.count(a->names[i]) > 0;
+        };
+        // a required keyword only argument of the value: a call the type describes gives its
+        // arguments by position, so such a value is not one of them
+        for (std::size_t i = 0; i < act_arrow->args.size(); i++) {
+            if (kwonly(act_arrow, int(i)) && !defaulted(act_arrow, int(i))) {
+                return false;
+            }
+        }
         // the arguments the value requires: the ones without a default, given by position
         // (a keyword only argument is given by name, a defaulted one is optional)
         int required = int(act_arrow->args.size());
         for (int i = 0; i < required; i++) {
-            bool kwonly = i < int(act_arrow->kwonly.size()) && act_arrow->kwonly[i];
-            if (kwonly || (i < int(act_arrow->names.size()) &&
-                          act_arrow->defaults.count(act_arrow->names[i]) > 0)) {
+            if (kwonly(act_arrow, i) || defaulted(act_arrow, i)) {
                 required = i;
                 break;
             }
         }
-        // a required keyword only argument is not one of the arguments the call gives by
-        // position: the call of the value gives it by name
-        int nkw = 0;
-        for (int i = 0; i < required; i++) {
-            if (i < int(act_arrow->kwonly.size()) && act_arrow->kwonly[i]) {
-                nkw++;
-            }
-        }
-        if (int(exp_arrow->args.size()) + nkw != required) {
+        if (int(exp_arrow->args.size()) != required) {
             return false;
         }
         // unknown types (unannotated arguments) are not checked

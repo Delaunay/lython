@@ -1234,29 +1234,21 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             }
             return -1;
         };
-        // the parameters that can be given by position: the keyword only ones are given
-        // by name, the ones that take any argument are not parameters of the signature
-        int npos_params = 0;
+        // the parameters that can be given by position, in the order of the declaration: the
+        // keyword only ones are given by name, the ones that take any argument (`*`, `**`) are
+        // not parameters of the signature
+        Array<int> pos_slots;
         for (int i = 0; i < arrow->arg_count(); i++) {
             if (!is_kwonly(i)) {
-                npos_params++;
+                pos_slots.push_back(i);
             }
         }
+        int npos_params = int(pos_slots.size());
         int given = int(args.positional.size());
         // the arguments the call must have: the ones without a default, given by position
         // (the keyword only ones are given by name) or by keyword
         Array<String> missing_pos;
         Array<String> missing_kw;
-        // the positional arguments fill the parameters that take them, in the order of the
-        // declaration: a keyword only argument is never given by position
-        int npos = 0;
-        int filled = 0;
-        while (filled < given && npos < int(arrow->arg_count())) {
-            if (!is_kwonly(npos)) {
-                filled++;
-            }
-            npos++;
-        }
         // the arguments of the signature the call gives, by position or by keyword; the
         // keyword arguments are bound by name, a keyword that is given twice is an error
         int  nparams = arrow->arg_count();
@@ -1264,7 +1256,10 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         Array<char> twice(Array<char>(nparams, 0));
         Array<int>  pos_slot(Array<int>(given, -1));
         for (int j = 0; j < given; j++) {
-            int slot = j < npos ? j : -1;
+            // a positional argument goes to the parameter that takes it; the ones after the
+            // parameters that take them (a keyword only argument is never given by position)
+            // have nowhere to go
+            int slot = j < npos_params ? pos_slots[j] : -1;
             pos_slot[j] = slot;
             if (slot >= 0 && slot < nparams) {
                 twice[slot] = taken[slot];
