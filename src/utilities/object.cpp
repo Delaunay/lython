@@ -167,24 +167,63 @@ static String object_name(GCObject const* obj) {
     return String(meta::type_name(obj->class_id));
 }
 
-// The objects of the tree that are not owned by `module` (the module sema analysed): the types
-// sema built from a node of another module (builtins.pyi, an imported module) point into an AST
-// that can be freed (the cached ClassDef::ctor_t of a class of builtins.pyi did). An object
-// whose parent is another module is not reported: the objects made under the owner of an
-// analysis (GCObject::shared_owner) belong to the module being analysed
-void GCObject::audit_ownership(GCObject const* module, Array<String>& out, std::unordered_map<GCObject*, int>& seen) const {
+// the objects of the analysis are made under the module (GCObject::shared_owner) or under the
+// objects sema read (GCObject::new_object): `obj` is one of them when it is the module or when
+// its tree reaches it
+static bool is_owned_by(GCObject const* obj, GCObject const* module) {
+    std::unordered_map<GCObject*, int> seen;
+    Array<GCObject*>                   pending{const_cast<GCObject*>(obj)};
+    while (!pending.empty()) {
+        GCObject* node = pending.back();
+        pending.pop_back();
+        if (node == module || seen.count(node) != 0) {
+            continue;
+        }
+        seen[const_cast<GCObject*>(node)] = 1;
+        for (GCObject* child: node->children) {
+            if (child != nullptr) {
+                pending.push_back(child);
+            }
+        }
+    }
+    return seen.count(module) != 0;
+}
+
+// The objects sema built for a module are made under the module (GCObject::shared_owner) or
+// under the objects sema read (GCObject::new_object). One of them owned by another tree is a
+// type of this module that points into an AST it does not own: deleting that module frees the
+// nodes of the type (the cached ClassDef::ctor_t of a class of builtins.pyi did).
+//
+// The walk starts at the module (the objects sema made under it are its children, the ones made
+// under a node of another module are reached through the bindings and the attributes of the
+// module) and stops at the objects that belong to another module: the declarations of
+// builtins.pyi and the AST of an imported module are owned by their own module, the types sema
+// read from them are not built for this one. The builtin types and the constants are shared by
+// the whole process (they are never freed).
+void GCObject::audit_sema_types(GCObject const* module, Array<String>& out,
+                                std::unordered_map<GCObject*, int>& seen) const {
     if (seen.find(const_cast<GCObject*>(this)) != seen.end()) {
         return;
     }
     seen[const_cast<GCObject*>(this)] = 1;
 
-    if (parent != nullptr && parent != module && parent->parent != module) {
+    if (this != module && shared) {
+        return;  // the builtin types, the declarations of builtins.pyi, the constants
+    }
+    if (Node const* node = dynamic_cast<Node const*>(this)) {
+        if (node->kind == NodeKind::BuiltinType) {
+            return;
+        }
+    }
+
+    if (parent != nullptr && parent != module && !is_owned_by(parent, module)) {
         out.push_back(object_name(this) + " is owned by " + object_name(parent));
+        return;  // the children of a node of another module are its own
     }
 
     for (GCObject* child: children) {
         if (child != nullptr) {
-            child->audit_ownership(module, out, seen);
+            child->audit_sema_types(module, out, seen);
         }
     }
 }

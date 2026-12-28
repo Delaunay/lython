@@ -137,3 +137,84 @@ fun(10)# <<
 # >> result
 10# <<
 
+
+# > sema: a function uses a class defined after it (a forward reference): the body is
+# analysed at the end of the module, the class is typed
+# >> code
+def make() -> Point:
+    return Point(1, 2)
+
+def make_any():
+    return Point(3, 4)
+
+class Point:
+    def __init__(self, x: i32, y: i32):
+        self.x = x
+        self.y = y
+
+p = make()
+q = make_any()
+s: i32 = p.x + q.y
+# <<
+
+# > sema: the methods can use a class defined after the class
+# >> code
+class A:
+    def make(self) -> B:
+        return B()
+
+class B:
+    def __init__(self):
+        self.v = 1
+
+b = A().make()
+n: i32 = b.v
+# <<
+
+# > sema: a nested function using a local of the enclosing function bound after it is a NameError
+# >> code
+def outer():
+    def inner():
+        return later
+    later = 1
+    return inner
+
+f = outer()
+# <<
+
+# >> error:: NameError: name 'later' is not defined
+
+
+# > sema: a nested function is a local of the function that defines it: a function of the module
+# cannot use it (python reports a NameError too)
+# >> code
+def f():
+    def helper():
+        return 1
+    return helper()
+def g():
+    return helper()
+# <<
+
+# >> error:: NameError: name 'helper' is not defined
+
+# > sema: a method is not a name of the module: a function of the module cannot use it
+# >> code
+class C:
+    def meth(self):
+        return 1
+def h():
+    return meth()
+# <<
+
+# >> error:: NameError: name 'meth' is not defined
+
+# > sema: at module level a name used before its definition is a NameError: the forward
+# references are seen from the bodies of the functions, not from the module itself
+# >> code
+x = Later()
+class Later:
+    pass
+# <<
+
+# >> error:: NameError: name 'Later' is not defined

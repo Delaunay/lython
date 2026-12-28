@@ -8,18 +8,12 @@ std::ostream& operator<<(std::ostream& out, StringRef ref) {
     return out << StringDatabase::instance()[ref.__id__()];
 }
 
-// the empty reference (a copy of a name of an object that was freed, an id that was never in
-// the database) has no entry to read: the database is only read with a published id
-StringView StringRef::view() const {
-    return ref == StringRef::empty_id ? StringView() : StringDatabase::instance()[ref];
-}
-
 void StringRef::print(std::ostream& out) const {
-    StringView str = view();
-    out << String(str);
+    auto view = StringDatabase::instance()[ref];
+    out << String(view);
 }
 
-StringRef::operator StringView() const { return view(); }
+StringRef::operator StringView() const { return StringDatabase::instance()[ref]; }
 
 std::ostream& StringDatabase::report(std::ostream& out) const {
     std::size_t size  = 0;

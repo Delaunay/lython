@@ -1196,9 +1196,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         if (def->async && !def->generator) {
             return make_object_type("coroutine", arrow->returns, n);
         }
-        // the return type is the arrow of the declaration (of another module for an imported
-        // function): the module being analysed owns it
-        return owned(arrow->returns);
+        return arrow->returns;
     }
 
     // an object with __call__
@@ -1206,7 +1204,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         int call_id = cls->get_attribute(StringRef("__call__"));
         if (call_id != -1) {
             FunctionDef* fun = cast<FunctionDef>(cls->attributes[call_id].stmt);
-            return fun != nullptr && fun->type != nullptr ? owned(fun->type->returns) : nullptr;
+            return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
         }
         if (!open_class(cls)) {
             SEMA_ERROR(n, TypeError, fmtstr("TypeError: '{}' object is not callable", str(cls->name)));
@@ -1245,7 +1243,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                 }
             }
         }
-        return owned(arrow->returns);
+        return arrow->returns;
     }
 
     // values that cannot be called: numbers, strings, containers, modules

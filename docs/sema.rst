@@ -73,6 +73,24 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+Forward references
+------------------
+
+The names a module binds with a ``def`` or a ``class`` are bound before its body is analysed: a
+function or a method can use a class or a function defined after it. A class is a type, so the
+forward reference to it is typed (its instances, its methods); the attributes it records in its
+body are not: a body analysed before the class (an unannotated function is analysed where it is
+defined) sees ``Later().v`` as an unknown type, ``Later().v + "s"`` is not a ``TypeError`` until
+the class comes first. The type of a function is its arrow, known when its signature is analysed
+(the bodies of the module level functions are analysed at the end of the module, once every name
+is bound, so a call to one of them is checked against its arguments and its return annotation).
+The forward references are seen from the bodies: at module level a name used before its definition
+is a ``NameError``, like python (``x = Later()`` before ``class Later``). The names a function or
+a class binds inside its body (a nested function, a method) are not names of the module:
+``helper()`` in another function of the module is a ``NameError`` too. A nested function using a
+local of the enclosing function bound after it is a ``NameError``: python accepts it (the closure
+cell is filled before the call), lython reports a ``NameError``.
+
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
 declared as classes of the stub too, but are not bound as names: they type the values
@@ -100,8 +118,12 @@ Sema never reports an error on code python runs: when it cannot know, the type i
 * an unknown operand gives an unknown result; a variable assigned values of different types
   without annotation is unknown afterwards
 
-The annotations are the exception: an annotated variable keeps its type and a function its return
-type, as a type checker would (python ignores them).
+An annotation is checked against the value written with it (``x: f32 = 2.0`` is an error), as a type
+checker would (python ignores them). It does not restrict what comes later: an annotated variable
+that is assigned another value, or a ``+=`` whose result does not fit, is unknown afterwards (python
+ignores it too). The element type of an annotated container is still checked
+(``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
+and the return type of a function.
 
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).

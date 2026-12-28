@@ -8,7 +8,6 @@
 #include "sema/builtin_stub.h"
 #include "sema/errors.h"
 #include "sema/importlib.h"
-#include "utilities/object.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
@@ -33,6 +32,15 @@ struct SemaVisitorTrait {
 struct SemaContext {
     bool yield = false;
     bool arrow = false;
+};
+
+// a name the module binds with a `def` or a `class` (its definition node): the binding is added
+// before the module body is analysed, the type of a class is known right away, the type of a
+// function is its arrow once the signature was analysed
+struct ForwardName {
+    StringRef name;
+    Node*     value;
+    bool      is_class;
 };
 
 /* The semantic analysis (SEM-A) happens after the parsing, the AST can be assumed to be
@@ -111,11 +119,6 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool     forwardpass = false;
     Array<std::unique_ptr<SemaException>> errors;
     Array<StmtNode*>                      nested;
-
-    // the module being analysed (module()): the types sema hands out belong to it, they must not
-    // point into the AST of another module (builtins.pyi, an imported module); nullptr outside
-    // of an analysis (the stub, the native modules)
-    Module* analysed_module = nullptr;
 
     // type of the value matched by the pattern being analysed (nullptr when unknown)
     Array<TypeExpr*> match_subjects;
@@ -226,21 +229,6 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Arrow* get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 
     Arrow* build_constructor_type(ExprNode* fun, ClassDef* cls, int depth);
-
-    // A type sema hands out (the type of a name, the return type of a call) must not point into
-    // the AST of another module: the declarations of builtins.pyi and the modules it imported
-    // are freed by their own owner, while the types of this module live on. `owned` returns the
-    // type of the module being analysed for a type sema read from another one (the arrow of an
-    // imported function, the type of an imported class), `type` itself otherwise; `owned_types`
-    // maps the types it read to the ones it made, so a type is made once per analysis.
-    //
-    // The type is rebuilt from its parts (a Name holds a StringRef into the string database and
-    // a back pointer to its type: a bitwise copy of it is not a valid node), the parts sema made
-    // are kept as they are (they are owned by the module already).
-    Dict<TypeExpr*, TypeExpr*> owned_types;
-
-    // the type sema hands out for `type`
-    TypeExpr* owned(TypeExpr* type);
 
     TypeExpr* oneof(Array<TypeExpr*> types) {
         if (types.size() > 0) {
@@ -460,6 +448,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // functions whose body is analysed at the end of the module
     bool                defer_bodies = false;
     Array<FunctionDef*> deferred_bodies;
+    // the names bound by the module level functions and classes (in source order), bound before
+    // the module body is analysed so a body can use the definitions of the module after it
+    Array<ForwardName>  forward_names;
+    void                bind_forward_names(Array<StmtNode*> const& body);
+    void                unbind_forward_names();
 
     // the names the current module binds somewhere (assignments, definitions, imports, the
     // `global` declarations of its functions): a function body can use them before they are

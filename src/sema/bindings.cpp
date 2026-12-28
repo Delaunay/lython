@@ -62,16 +62,42 @@ inline std::ostream& print(std::ostream& out, int i, BindingEntry const& entry) 
     return out;
 }
 
+// the forward reference of `name`: the binding of the definition of the module bound after this
+// point (the names of the module are bound before its body is analysed, see SemanticAnalyser)
+BindingEntry const* Bindings::forward(StringRef const& name) const {
+    for (int i = int(bindings.size()) - 1; i >= 0; i--) {
+        BindingEntry const& entry = bindings[i];
+        if (entry.forward && entry.name == name) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+// the forward bindings are dropped: the module level bindings are the real ones
+void Bindings::drop_forward() {
+    for (int i: forward_ids) {
+        if (i >= 0 && i < int(bindings.size())) {
+            bindings[i].name = StringRef();
+        }
+    }
+    forward_ids.clear();
+}
+
 // returns the varid it was inserted as
-int Bindings::add(StringRef const& name, Node* value, TypeExpr* type, int type_id) {
+int Bindings::add(StringRef const& name, Node* value, TypeExpr* type, int type_id, int store_id,
+                  bool forward) {
     COZ_BEGIN("T::Bindings::add");
 
     // It is possile the name is missing during edit
     // lyassert(name != StringRef(), "Should have a name");
-    auto size = int(bindings.size());
 
     bool dynamic = !nested;
-    bindings.push_back({name, value, type, type_id, size});
+    int  id      = int(bindings.size());
+    bindings.push_back({name, value, type, type_id, store_id < 0 ? id : store_id, forward});
+    if (forward) {
+        forward_ids.push_back(id);
+    }
 
     if (!nested) {
         global_index += 1;
@@ -79,7 +105,7 @@ int Bindings::add(StringRef const& name, Node* value, TypeExpr* type, int type_i
 
     COZ_PROGRESS_NAMED("Bindings::add");
     COZ_END("T::Bindings::add");
-    return size;
+    return id;
 }
 
 struct Name* Bindings::make_reference(Node* parent, StringRef const& name, ExprNode* type) {

@@ -117,12 +117,18 @@ struct GCObject {
 
     GCObject* get_gc_parent() const { return parent; }
 
-    // The objects of the tree that are not owned by `module` (the module sema analysed): the
-    // types sema built from a node of another module (builtins.pyi, an imported module) point
-    // into an AST that can be freed. `out` gets one message per object, `seen` stops the walk
-    // at the objects already visited (a type can be owned by several objects)
-    void audit_ownership(GCObject const* module, Array<String>& out,
-                         std::unordered_map<GCObject*, int>& seen) const;
+    // The audit of the ownership of the nodes sema built for a module: `module` is the module
+    // sema analysed (SemanticAnalyser::module), the objects of the analysis are made under it
+    // (GCObject::shared_owner) or under the objects sema read (GCObject::new_object).
+    //
+    // Every node sema built that is owned by another tree (the AST of an imported module, the
+    // declarations of builtins.pyi) is reported: deleting that module frees the nodes the types
+    // of this module point into (the cached ClassDef::ctor_t of a class of builtins.pyi did).
+    // `out` gets one message per node sema built, `seen` stops the walk at the objects already
+    // visited (a node is reachable from several others). The nodes of the tree of `module` are
+    // its own: they are walked, never reported.
+    void audit_sema_types(GCObject const* module, Array<String>& out,
+                          std::unordered_map<GCObject*, int>& seen) const;
 
     Array<GCObject*> const& get_children() const { return children; }
 

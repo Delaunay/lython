@@ -32,6 +32,5 @@ type_params           # class Fail[T](Undefined)
 unbound               # UnboundLocalError
 
 # the program violates its annotations (python does not check them, lython does)
-annotations           # def f(...) -> None: return n
-soft_keywords         # match: int = 6, then match = [1, 2, 3]
-union_type            # b: list[int] | dict[str, int] = ()
+annotations           # def f(...) -> None: return n (the return type)
+union_type            # b: list[int] | dict[str, int] = () (a default value)

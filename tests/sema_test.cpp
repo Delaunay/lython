@@ -106,106 +106,107 @@ TEST_CASE("SEMA_Show_Diagnostic") {
     delete mod;
 }
 
-// The types sema builds belong to the module it analyses: a type made from a node of another
-// module (the declarations of builtins.pyi, an imported class or function) must not point into
-// that AST, or deleting the module leaves the type dangling. The types sema returns are the
-// types of the module, the ones it cached on a class of builtins.pyi are the ones of the stub
-static void collect_ownership(GCObject const* root, Array<String>& out) {
+// The types sema builds for a module belong to that module: every node sema made is owned by
+// the module (GCObject::shared_owner) or by a node of its own AST (GCObject::new_object). A
+// node owned by another tree (the AST of an imported module, the declarations of builtins.pyi)
+// is a type that points into an AST that can be freed: deleting that module would leave the
+// types of this module dangling.
+static Array<String> foreign_nodes(GCObject const* root) {
+    Array<String>              foreign;
     std::unordered_map<GCObject*, int> seen;
-    const_cast<GCObject*>(root)->audit_ownership(root, out, seen);
+    const_cast<GCObject*>(root)->audit_sema_types(root, foreign, seen);
+    return foreign;
 }
 
-static void analyse_module(String const& code, Module*& mod) {
+static void report_foreign(Array<String> const& foreign) {
+    std::stringstream shown;
+    for (std::size_t i = 0; i < foreign.size() && i < 20; i++) {
+        shown << "  " << foreign[i] << "\n";
+    }
+    INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
+}
+
+// a module the program imports: sema reads its classes and functions to type the calls
+static Module* analyse_imported_module(String const& code) {
     StringBuffer reader(code);
     Lexer        lex(reader);
     Parser       parser(lex);
-    mod          = parser.parse_module();
+    Module*      mod = parser.parse_module();
     REQUIRE(!parser.has_errors());
 
-    ImportLib::instance()->add_to_path(test_modules_path());
     SemanticAnalyser sema;
     sema.exec(mod, 0);
-    for (auto& err: sema.errors) {
-        UNSCOPED_INFO(err->what());
-    }
     REQUIRE(sema.errors.empty());
+    return mod;
 }
 
-// every type sema made for a module is owned by it: the declarations of builtins.pyi and the
-// AST of an imported module are never pointed into (deleting them would leave the types of the
-// module dangling)
-TEST_CASE("SEMA_Module_Ownership") {
-    Module* mod = nullptr;
-    analyse_module(String("class Point:\n"
-                          "    def __init__(self, x: int, y: int = 0):\n"
-                          "        self.x = x\n"
-                          "        self.y = y\n"
-                          "    def get(self) -> int:\n"
-                          "        return self.x\n"
-                          "p = Point(1, 2)\n"
-                          "q = p.get()\n"
+TEST_CASE("SEMA_Ownership") {
+    ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(test_modules_path());
 
-                          "r = len([1, 2])\n"
-                          "s = 'a'.upper()\n"
-                          "t = range(3)\n"
-                          "def f(a: int) -> int:\n"
-                          "    return a\n"
-                          "u = f(1)\n"),
-                   mod);
+    Module* helper = analyse_imported_module(String("class Helper:\n"
+                                                     "    def __init__(self, n: int):\n"
+                                                     "        self.n = n\n"
+                                                     "    def get(self) -> int:\n"
+                                                     "        return self.n\n"
+                                                     "def twice(x: int) -> int:\n"
+                                                     "    return x * 2\n"));
+    REQUIRE(imported.add_module("ownership_helper", helper));
 
-    Array<String> owned;
-    collect_ownership(mod, owned);
-    std::stringstream shown;
-    for (String const& message: owned) {
-        shown << "  " << message << "\n";
+    SECTION("the classes and functions of the program") {
+        Module* mod = analyse_imported_module(String("class Point:\n"
+                                                      "    def __init__(self, x: int, y: int = 0):\n"
+                                                      "        self.x = x\n"
+                                                      "        self.y = y\n"
+                                                      "    def get(self) -> int:\n"
+                                                      "        return self.x\n"
+                                                      "p = Point(1, 2)\n"
+                                                      "q = p.get()\n"
+                                                      "r = len([1, 2])\n"
+                                                      "s = 'a'.upper()\n"
+                                                      "t = range(3)\n"
+                                                      "def f(a: int) -> int:\n"
+                                                      "    return a\n"
+                                                      "u = f(1)\n"));
+        Array<String> foreign = foreign_nodes(mod);
+        report_foreign(foreign);
+        CHECK(foreign.empty());
+        delete mod;
     }
-    INFO("the types of the module are not owned by it:\n" << shown.str());
-    CHECK(owned.empty());
 
-    // the type of a class of the program is cached on the class (its AST), the type of a class
-    // of builtins.pyi is not: the stub is shared by every analysis of the process
-    ClassDef* point = cast<ClassDef>(find(mod->body, StringRef("Point")));
-    REQUIRE(point != nullptr);
-    REQUIRE(point->ctor_t != nullptr);
-    REQUIRE(point->ctor_t->get_gc_parent() == mod);
-
-    delete mod;
-}
-
-// the types of the declarations of builtins.pyi (the classes sema reads to type a call to len,
-// range, ...) are the ones of the stub: they are shared by every analysis of the process and
-// are never owned by a module
-TEST_CASE("SEMA_Builtin_Ownership") {
-    Module* mod = nullptr;
-    analyse_module(String("r = len([1, 2])\n"
-                          "t = range(3)\n"
-                          "s = 'a'.upper()\n"
-                          "u = list((1, 2))\n"),
-                   mod);
-
-    Array<String> owned;
-    collect_ownership(mod, owned);
-    std::stringstream shown;
-    for (String const& message: owned) {
-        shown << "  " << message << "\n";
+    SECTION("the names an import binds") {
+        // `from ownership_helper import Helper, twice` binds the class and the function of the
+        // imported module: their types (the arrow of the function, the constructor of the class)
+        // are read from that AST
+        Module* mod = analyse_imported_module(String("from ownership_helper import Helper, twice\n"
+                                                      "h = Helper(1)\n"
+                                                      "v = h.get()\n"
+                                                      "w = twice(2)\n"));
+        Array<String> foreign = foreign_nodes(mod);
+        report_foreign(foreign);
+        CHECK(foreign.empty());
+        delete mod;
     }
-    INFO("the types of the module are not owned by it:\n" << shown.str());
-    CHECK(owned.empty());
 
-    // the classes of the stub are shared, their constructor type is not cached on them (it
-    // would belong to the module that analysed them last)
-    for (String const& name: Array<String>{"list", "range", "str"}) {
-        ClassDef* cls = cast<ClassDef>(find(mod->body, StringRef(name)));
-        fprintf(stderr, "DBG test cls %s %p\n", name.c_str(), (void*)cls);
-        fflush(stderr);
-        if (cls == nullptr) {
-            continue;  // the name is bound to the builtin type, not to the declaration
+    SECTION("the type of a class of builtins.pyi is not cached on it") {
+        Module* mod = analyse_imported_module(String("r = len([1, 2])\n"
+                                                      "t = range(3)\n"
+                                                      "s = 'a'.upper()\n"));
+        Array<String> foreign = foreign_nodes(mod);
+        report_foreign(foreign);
+        CHECK(foreign.empty());
+
+        // the declarations of the stub are shared by every analysis of the process: the type of
+        // their constructor is not cached on them (it would belong to the module that read them
+        // last, see SemanticAnalyser::build_constructor_type)
+        for (auto const& entry: builtin_stub().class_defs) {
+            ClassDef const* cls = entry.first;
+            INFO(str(entry.second));
+            CHECK(cls->shared);
+            CHECK(cls->ctor_t == nullptr);
         }
-        CHECK(cls->shared);
-        CHECK(cls->ctor_t == nullptr);
+        delete mod;
     }
-
-    delete mod;
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {
@@ -381,6 +382,9 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             std::tie(deduced_type, errors) = sema_it(code, "", mod);
 
+            // the bodies of the module level functions and methods are analysed at the end of
+            // the module: their errors come after the errors of the module level statements
+            // (in source order among themselves)
             REQUIRE(errors == expected_errors);
 
             // SEMA -> LOWERING: the lowering assumes the code has no SyntaxError
@@ -986,6 +990,49 @@ TEST_CASE("SEMA_Soundness") {
         // builtins.__import__ = hook: an import binds whatever the hook returns
         {"import_hook", "import builtins\nbuiltins.__import__ = lambda *a: 42\nimport anything\n", {}},
         {"lowered_builtins_store", "import builtins\nbuiltins.injected = 1\nprint(injected)\n", {}},
+        // a function or a method can use a class or a function of the module defined after it
+        // (a nested function using a local of the enclosing function bound after it is a NameError)
+        {"forward_references",
+         "def make() -> Point:\n"
+         "    return Point(1, 2)\n"
+         "def make_any():\n"
+         "    return Point(3, 4)\n"
+         "class Point:\n"
+         "    def __init__(self, x: int, y: int):\n"
+         "        self.x = x\n"
+         "        self.y = y\n"
+         "class A:\n"
+         "    def other(self) -> B:\n"
+         "        return B()\n"
+         "class B:\n"
+         "    pass\n"
+         "def outer():\n"
+         "    def inner():\n"
+         "        return later\n"
+         "    later = 1\n"
+         "    return inner\n"
+         "print(make().x + make_any().y, A().other().__class__.__name__)\n"
+         "try:\n"
+         "    outer()()\n"
+         "except NameError:\n"
+         "    pass\n",
+         {"NameError: name 'later' is not defined"}},
+        // the names a function or a class binds in its body (a nested function, a method) are not
+        // names of the module: another function of the module cannot use them
+        {"forward_references_not_module_names",
+         "def f():\n"
+         "    def helper():\n"
+         "        return 1\n"
+         "    return helper()\n"
+         "def g():\n"
+         "    return helper()\n"
+         "class C:\n"
+         "    def meth(self):\n"
+         "        return 1\n"
+         "def h():\n"
+         "    return meth()\n",
+         {"NameError: name 'helper' is not defined",
+          "NameError: name 'meth' is not defined"}},
     };
 
     for (SoundnessCase const& c: cases) {

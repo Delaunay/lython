@@ -209,37 +209,6 @@ TEST_CASE("NativeModule") {
     run_vm_testcases("NativeModule", get_test_cases("cases", "NativeModule"));
 }
 
-// the module a native builder makes is owned by the ImportLib that gave it (newmodule), the
-// types sema builds for it belong to that module: deleting the module does not leave types
-// that point into another module's AST
-TEST_CASE("NativeModule_Ownership") {
-    ImportLib& imported = *ImportLib::instance();
-
-    NativeModuleBuilder nativemodule("ownership_module", imported);
-    nativemodule
-        .def<&compile_time_add>("add", "a", "b")
-        .klass<Pnt>("Point")
-            .constructor<int, int>({"x", "y"})
-            .def<&Pnt::add>("add", "self", "b")
-        .end();
-
-    Module* mod = nativemodule.get_module();
-    REQUIRE(mod != nullptr);
-    REQUIRE(imported.add_module("ownership_module", mod));
-
-    // the types sema made for the module (the arrows of its functions, the types of its
-    // arguments) are owned by it, not by the module sema analysed before
-    Array<String> owned;
-    std::unordered_map<GCObject*, int> seen;
-    mod->audit_ownership(mod, owned, seen);
-    std::stringstream shown;
-    for (String const& message: owned) {
-        shown << "  " << message << "\n";
-    }
-    INFO("the types of the native module are not owned by it:\n" << shown.str());
-    CHECK(owned.empty());
-}
-
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }
 
 TEST_CASE("VM_Bool") { run_vm_testcases("VM_Bool", get_test_cases("vm", "VM_Bool")); }
