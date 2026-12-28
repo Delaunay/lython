@@ -49,6 +49,8 @@ check("api_lowered", low.ok && low.output.length > 0, JSON.stringify(low));
 
 let sem = ly.sema("import sys, asyncio\nfrom dataclasses import dataclass\ndef f(a: int) -> int:\n    return a + 1\nprint(f(1))\n");
 check("api_sema", sem.ok && sem.output === "no errors\n" && sem.error === "", JSON.stringify(sem));
+// a program without errors has an empty diagnostics array (the playground parses it)
+check("api_sema_diagnostics_empty", JSON.stringify(JSON.parse(sem.diagnostics)) === "[]", JSON.stringify(sem.diagnostics));
 
 sem = ly.sema("import nope\nprint(undefined)\nx: int = 's'\n");
 check("api_sema_errors",
@@ -58,8 +60,24 @@ check("api_sema_errors",
           sem.error.includes("TypeError"),
       JSON.stringify(sem));
 
+// the records themselves: one JSON document (code, severity, message, file, range)
+let records = JSON.parse(sem.diagnostics);
+check("api_sema_diagnostics",
+      Array.isArray(records) && records.length === 3 &&
+          records.every((d) => d.severity === "error" && typeof d.code === "string" && d.code.startsWith("E-")) &&
+          records.some((d) => d.code === "E-name-undefined" &&
+              d.range.lineno === 2 && d.range.col_offset === 6 && d.range.end_col_offset === 15),
+      JSON.stringify(sem.diagnostics));
+
 sem = ly.sema("def f(:\n");
 check("api_sema_syntax", !sem.ok && sem.error.startsWith("SyntaxError"), JSON.stringify(sem));
+// the records of a program that does not parse: the ones of the parser
+let syntax_records = JSON.parse(sem.diagnostics);
+check("api_sema_syntax_diagnostics",
+      Array.isArray(syntax_records) && syntax_records.length === 1 &&
+          syntax_records[0].code === "E-syntax" && syntax_records[0].severity === "error" &&
+          syntax_records[0].message.startsWith("SyntaxError: "),
+      JSON.stringify(sem.diagnostics));
 
 const dis = ly.disassemble("print(1 + 2)\n");
 check("api_disassemble", dis.ok && dis.output.length > 0, JSON.stringify(dis));
@@ -211,6 +229,61 @@ if (ly.suspending) {
     check("api_jspi_fetch_no_network", !r.ok && r.error.includes("PermissionError: fetch is not allowed"), JSON.stringify(r));
     net.delete();
     server.close();
+}
+
+// the standard input of the host: Session.setInput (JSPI only, the "input" capability): the VM
+// is suspended while it waits for the line the page gives
+{
+    const input = new ly.Session();
+    input.setCapabilities([...input.capabilities(), "input"]);
+    if (ly.suspending) {
+        const answers = ["ada", "guido"];
+        input.setInput(() => (answers.length > 0 ? Promise.resolve(answers.shift()) : false));
+        let r = await input.run(
+            "name = input('name? ')\nprint('hi', name)\nprint(input())\n",
+            "main.py",
+        );
+        check("api_jspi_input", r.ok && r.stdout === "name? hi ada\nguido\n", JSON.stringify(r));
+        // the end of the input: an EOFError
+        r = await input.run("try:\n    input()\nexcept EOFError as e:\n    print('EOFError', e)\n", "main.py");
+        check("api_jspi_input_eof", r.ok && r.stdout === "EOFError EOF when reading a line\n", JSON.stringify(r));
+        // sys.stdin reads the same lines
+        answers.push("a\n", "b\n");
+        r = await input.run(
+            "import sys\nprint(repr(sys.stdin.readline()), repr(sys.stdin.read()))\n",
+            "main.py",
+        );
+        check("api_jspi_input_stdin", r.ok && r.stdout === "'a\\n' 'b\\n'\n", JSON.stringify(r));
+        // readlines() and iterating over sys.stdin read the host too
+        answers.push("x\n", "y\n");
+        r = await input.run(
+            "import sys\nprint(sys.stdin.readlines(), [l for l in sys.stdin])\n",
+            "main.py",
+        );
+        check("api_jspi_input_stdin_lines", r.ok && r.stdout === "['x\\n', 'y\\n'] []\n", JSON.stringify(r));
+        // the capability is still the gate: without it input() raises a PermissionError
+        input.setCapabilities([...input.capabilities().filter((c) => c !== "input")]);
+        r = await input.run("input()\n", "main.py");
+        check("api_jspi_input_no_capability", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+        // no handler anymore: the page never reads the process' stdin, so the input is empty
+        input.setCapabilities([...input.capabilities(), "input"]);
+        input.setInput(null);
+        r = await input.run("input()\n", "main.py");
+        check("api_jspi_input_no_handler", !r.ok && r.error.includes("EOFError"), JSON.stringify(r));
+    } else {
+        // lython.js cannot suspend a run: the handler is never called, the input is empty
+        let called = false;
+        input.setInput(() => {
+            called = true;
+            return "ada";
+        });
+        let r = await input.run("input()\n", "main.py");
+        check("api_input_no_jspi", !r.ok && r.error.includes("EOFError") && !called, JSON.stringify(r));
+        input.setCapabilities(input.capabilities().filter((c) => c !== "input"));
+        r = await input.run("input()\n", "main.py");
+        check("api_input_no_jspi_no_capability", !r.ok && r.error.includes("PermissionError"), JSON.stringify(r));
+    }
+    input.delete();
 }
 
 console.log(`passed: ${passed}, failed: ${failed}`);
