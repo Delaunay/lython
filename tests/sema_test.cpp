@@ -936,6 +936,8 @@ TEST_CASE("SEMA_Soundness") {
         {"callable_values",
          "def apply(f: Callable[..., int], x: int) -> int:\n"
          "    return f(x, 1, 2)\n"
+         "def three(a: int, b: int, c: int) -> int:\n"
+         "    return a\n"
          "def counter(x: int, *, step: int = 1) -> int:\n"
          "    return x + step\n"
          "def kws(x: int, **kw: int) -> int:\n"
@@ -948,7 +950,9 @@ TEST_CASE("SEMA_Soundness") {
          "q = kws\n"
          "b = both\n"
          "lst = [1]\n"
-         "print(apply(v, 1), apply(required, 1), apply(lambda: 5, 1))\n"
+         "w = required\n"
+         "print(apply(three, 1), apply(lambda a, b, c: 5, 1))\n"
+         "print(w(1, step=2))\n"
          "print(v(1, step=2), v(1), q(1, z=2), q(x=1, z=2), b(1, 2, 3, z=4), b(*lst, z=1))\n"
          "kw = {'step': 3}\n"
          "print(v(1, **kw))\n",

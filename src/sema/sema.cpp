@@ -1603,14 +1603,26 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         if (exp_arrow->variadic) {
             return compatible(exp_arrow->returns, act_arrow->returns, depth + 1);
         }
+        // the arguments the value requires: the ones without a default, given by position
+        // (a keyword only argument is given by name, a defaulted one is optional)
         int required = int(act_arrow->args.size());
         for (int i = 0; i < required; i++) {
-            if (i < int(act_arrow->names.size()) && act_arrow->defaults.count(act_arrow->names[i]) > 0) {
+            bool kwonly = i < int(act_arrow->kwonly.size()) && act_arrow->kwonly[i];
+            if (kwonly || (i < int(act_arrow->names.size()) &&
+                          act_arrow->defaults.count(act_arrow->names[i]) > 0)) {
                 required = i;
                 break;
             }
         }
-        if (exp_arrow->args.size() != std::size_t(required)) {
+        // a required keyword only argument is not one of the arguments the call gives by
+        // position: the call of the value gives it by name
+        int nkw = 0;
+        for (int i = 0; i < required; i++) {
+            if (i < int(act_arrow->kwonly.size()) && act_arrow->kwonly[i]) {
+                nkw++;
+            }
+        }
+        if (int(exp_arrow->args.size()) + nkw != required) {
             return false;
         }
         // unknown types (unannotated arguments) are not checked
@@ -3356,9 +3368,9 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
             // the arguments of the signature that are given by keyword only (the ones that
             // take any argument, `*` and `**`, are not part of the signature)
             arrow->kwonly.push_back(iter.kind == ArgumentKind::KwOnly);
-            // optional in a call: a default value; a keyword only argument is given by name
-            // (the arrow of a function value reports the ones without a default)
-            if (iter.value != nullptr || iter.kind == ArgumentKind::KwOnly) {
+            // optional in a call: a parameter with a default value. A keyword only parameter
+            // without a default is required: the call of a function value must give it
+            if (iter.value != nullptr) {
                 arrow->defaults[iter.arg.arg] = true;
             }
 

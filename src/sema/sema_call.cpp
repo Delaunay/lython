@@ -1247,10 +1247,14 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         // (the keyword only ones are given by name) or by keyword
         Array<String> missing_pos;
         Array<String> missing_kw;
-        // the positional arguments fill the parameters in order, up to the first keyword
-        // only one (a keyword only argument is never given by position)
+        // the positional arguments fill the parameters that take them, in the order of the
+        // declaration: a keyword only argument is never given by position
         int npos = 0;
-        while (npos < given && !is_kwonly(npos)) {
+        int filled = 0;
+        while (filled < given && npos < int(arrow->arg_count())) {
+            if (!is_kwonly(npos)) {
+                filled++;
+            }
             npos++;
         }
         // the arguments of the signature the call gives, by position or by keyword; the
@@ -1275,9 +1279,9 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             }
         }
         // the positional arguments the call must have (f(*xs) might give them), in the
-        // order of the declaration
+        // order of the declaration; the keyword only ones are given by name
+        int nfree = 0;
         if (!args.star) {
-            int free_slots = 0;
             for (int i = 0; i < arrow->arg_count(); i++) {
                 if (is_kwonly(i)) {
                     continue;
@@ -1286,11 +1290,12 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                     missing_pos.push_back(str(arrow->names[i]));
                 }
                 if (!taken[i]) {
-                    free_slots++;
+                    nfree++;
                 }
             }
-            if (arrow->defaults.count(StringRef("*")) == 0 && given > npos_params &&
-                free_slots == 0) {
+            // too many positional arguments: the ones after the parameters that take them
+            // have nowhere to go
+            if (arrow->defaults.count(StringRef("*")) == 0 && given > npos_params && nfree == 0) {
                 SEMA_ERROR(n,
                            TypeError,
                            fmtstr("TypeError: {}() takes {} but {} {} given",
@@ -1363,7 +1368,9 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             got->args.push_back(actual);
         }
         got->returns = arrow->returns;
-        typecheck(n, type, n, got, LOC);
+        if (!compatible(arrow, got)) {
+            SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
+        }
         return arrow->returns;
     }
 

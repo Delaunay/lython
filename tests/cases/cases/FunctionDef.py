@@ -159,7 +159,7 @@ class C:
 # >> code
 def twice(f: Callable[[i32], i32], x: i32) -> i32:
     a: i32 = f(f(x))
-    b = f(1.0)
+    b = f("s")
     return a
 def inc(x: i32) -> i32:
     return x + 1
@@ -177,7 +177,7 @@ y: i32 = twice(inc, 1)
 z = twice(name, 1)
 # <<
 
-# >> error:: TypeError: expression `f(1.0)` of type `(i32) -> i32` is not compatible with expression `f(1.0)` of type `(f64) -> i32`
+# >> error:: TypeError: expression `f("s")` of type `(str) -> i32` is not compatible with expression `f` of type `(i32) -> i32`
 # >> error:: TypeError: decorator deco expects `(i32) -> i32`, got `(str) -> str`
 # >> error:: TypeError: expression `twice(name, 1)` of type `((str) -> str, i32) -> i32` is not compatible with expression `twice` of type `((i32) -> i32, i32) -> i32`
 
@@ -216,6 +216,8 @@ def kws(x: i32, **kw: i32) -> i32:
     return x
 def kwo(x: i32, *, k: str = "a") -> i32:
     return 1
+def kw2(x: i32, *, k: str) -> i32:
+    return 1
 v = counter
 w = required
 q = kws
@@ -225,6 +227,9 @@ b: i32 = w(1, step=2)
 c: i32 = v(1, nope=2)
 d: i32 = w(1)
 e: i32 = v(1, step="s")
+e2: i32 = w(1, 2)
+e3: i32 = o(1, k="s")
+e4: i32 = kw2(1)
 f: i32 = w(1, nope=2)
 g: i32 = q(1, z=2)
 h: i32 = q(x=1, z=2)
@@ -233,9 +238,14 @@ j: i32 = v(1, step=2, step=3)
 # <<
 
 # >> error:: TypeError: v() got an unexpected keyword argument 'nope'
-# >> error:: TypeError: expression `v(1, step="s")` of type `(i32, i32) -> i32` is not compatible with expression `v(1, step="s")` of type `(i32, str) -> i32`
+# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
+# >> error:: TypeError: expression `v(1, step="s")` of type `(i32, str) -> i32` is not compatible with expression `v` of type `(i32, i32) -> i32`
+# >> error:: TypeError: w() takes 1 positional argument but 2 were given
+# >> error:: TypeError: kw2() missing 1 required keyword-only argument: 'k'
 # >> error:: TypeError: w() got an unexpected keyword argument 'nope'
+# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
 # >> error:: TypeError: o() takes 1 positional argument but 2 were given
+# >> error:: TypeError: o() got multiple values for argument 'k'
 # >> error:: SyntaxError: keyword argument repeated: step
 # >> error:: TypeError: v() got multiple values for argument 'step'
 
