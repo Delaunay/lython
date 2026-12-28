@@ -980,9 +980,12 @@ TEST_CASE("SEMA_Soundness") {
          "def g(r: undefined_name | None) -> None:\n"
          "    f(r, 1)\n"
          "    len(r)\n"
-         "f(1, \"x\")\n",
+         "f(1, \"x\")\n"
+         "f(undefined_name, \"x\")\n",
          {"NameError: name 'undefined_name' is not defined",
-          "TypeError: expression `f(1, \"x\")` of type `(i32, str) -> int` is not compatible with expression `f` of type `(int, int) -> int"}},
+          "TypeError: expression `f(1, \"x\")` of type `(i32, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
+          "NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(undefined_name, \"x\")` of type `(None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`"}},
         // a module sema read but whose analysis reported errors keeps its names: the importer is
         // checked with them (only a module sema could not read binds unknown names)
         {"imported_module_errors_are_checked",
