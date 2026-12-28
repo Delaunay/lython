@@ -34,23 +34,21 @@ const pythonOutputs = ["format", "lowered"];
 let worker = null;
 let pending = null;
 let next = 0;
-let current = MAIN;      // the file the editor shows
-let shown = "";          // what the editor holds for `current`
+let current = MAIN;      // the file the editor shows (its text is in `modules`)
 let busy = false;        // a request goes on: the program of the page does not change
 
 function save() {
     // a module the program made at run time is not kept: every run makes a new VM (api.cpp)
     try {
-        localStorage.setItem("lython.code", modules.content(MAIN, editor.getValue()));
-        localStorage.setItem("lython.files", JSON.stringify(modules.collect(editor.getValue())));
+        localStorage.setItem("lython.code", modules.get(MAIN));
+        localStorage.setItem("lython.files", JSON.stringify(modules.collect()));
     } catch (e) {}
 }
 
 // the address bar holds the program: a copy of it is a link that opens the same page
 function updateAddress() {
     try {
-        history.replaceState(null, "", encodeShare(modules.content(MAIN, editor.getValue()),
-                                                   modules.collect(editor.getValue())));
+        history.replaceState(null, "", encodeShare(modules.get(MAIN), modules.collect()));
     } catch (e) {}
 }
 
@@ -94,10 +92,9 @@ function select(path) {
     if (path === current || !modules.has(path)) {
         return;
     }
-    modules.set(current, shown);
+    modules.set(current, editor.getValue());
     current = path;
-    shown = modules.content(current, editor.getValue());
-    editor.setValue(shown);
+    editor.setValue(modules.get(path));
     showFiles();
     checker.check();
 }
@@ -129,8 +126,6 @@ function start() {
             status.textContent = `${pending.op}: ${msg.ok ? "ok" : "status " + msg.status} (${ms} ms)`;
             if (pending.op === "format" && msg.ok) {
                 // the formatted file, the one the editor shows
-                shown = msg.output;
-                modules.set(current, shown);
                 editor.setValue(msg.output);
             }
             pending = null;
@@ -143,6 +138,7 @@ function start() {
 }
 
 function send(op) {
+    modules.set(current, editor.getValue());
     pending = { id: next++, op, start: performance.now() };
     setBusy(true);
     status.textContent = `${op}...`;
@@ -151,7 +147,10 @@ function send(op) {
     }
     save();
     updateAddress();
-    worker.postMessage({ id: pending.id, op, code: shown, files: modules.collect(shown) });
+    // a run always runs the program; the other operations work on the file the editor shows
+    worker.postMessage({ id: pending.id, op,
+                         code: op === "run" ? modules.get(MAIN) : editor.getValue(),
+                         files: modules.collect() });
 }
 
 for (const b of buttons) {
@@ -171,8 +170,7 @@ stop.addEventListener("click", () => {
 // the link: the code and the modules in the address bar, copied to the clipboard
 share.addEventListener("click", async () => {
     save();
-    const url = location.href.split("#")[0] + encodeShare(modules.content(MAIN, editor.getValue()),
-                                                          modules.collect(editor.getValue()));
+    const url = location.href.split("#")[0] + encodeShare(modules.get(MAIN), modules.collect());
     history.replaceState(null, "", url.slice(url.indexOf("#")));
     try {
         await navigator.clipboard.writeText(url);
@@ -205,8 +203,7 @@ delModule.addEventListener("click", () => {
         return;
     }
     current = MAIN;
-    shown = modules.content(MAIN, editor.getValue());
-    editor.setValue(shown);
+    editor.setValue(modules.get(MAIN));
     showFiles();
     checker.check();
 });
@@ -222,7 +219,11 @@ const editor = createEditor(document.getElementById("code"), saved || example, (
     if (stop.disabled) {
         send("run");
     }
-}, () => checker.edited());
+}, () => {
+    // what the editor shows belongs to the file it shows
+    modules.set(current, editor.getValue());
+    checker.edited();
+});
 
 problems.textContent = "checking...";
 const checker = createChecker(() => editor.getValue(), (result) => {
@@ -238,12 +239,15 @@ if (link) {
     }
     modules.load(link.files);
     current = MAIN;
-    shown = modules.content(MAIN, editor.getValue());
+    modules.set(MAIN, editor.getValue());
+    save();
     // the link is now the state of the page: a copy of the address bar is not a 10 KB link
     history.replaceState(null, "", location.pathname + location.search);
     status.textContent = "loaded from the link";
 } else {
     modules.load(savedFiles ?? {});
+    modules.set(MAIN, editor.getValue());
+    save();
 }
 showFiles();
 

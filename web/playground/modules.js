@@ -45,7 +45,7 @@ export function checkContent(path, content) {
     if (typeof content !== "string") {
         return "not text";
     }
-    if (content.length > maxContentSize) {
+    if (new TextEncoder().encode(content).length > maxContentSize) {
         return "more than 64 KB";
     }
     return null;
@@ -55,6 +55,9 @@ export function checkContent(path, content) {
 export function validFiles(files) {
     const out = {};
     for (const [path, content] of Object.entries(files ?? {})) {
+        if (Object.keys(out).length === maxFiles) {
+            break;
+        }
         if (checkContent(path, content) === null) {
             out[path] = content;
         }
@@ -83,7 +86,7 @@ export function createModules(onChange, note) {
             note(`module ${path} already exists`);
             return false;
         }
-        if (files.size >= maxFiles) {
+        if (files.size - 1 >= maxFiles) {
             note(`at most ${maxFiles} modules`);
             return false;
         }
@@ -135,14 +138,14 @@ export function createModules(onChange, note) {
         return true;
     }
 
-    // the files of a run: `main.py` is the code of the editor, not a module
-    function collect(code) {
+    // the files of a run: `main.py` is the code of the request, not a module
+    function collect() {
         const out = {};
         for (const [path, content] of files) {
             if (path === MAIN) {
                 continue;
             }
-            out[path] = content === "" ? code : content;
+            out[path] = content;
         }
         return out;
     }
@@ -161,7 +164,7 @@ export function createModules(onChange, note) {
                 note(`module ${path} not kept: ${problem}`);
                 continue;
             }
-            if (files.size >= maxFiles) {
+            if (files.size - 1 >= maxFiles) {
                 dropped += 1;
                 continue;
             }
@@ -183,9 +186,6 @@ export function createModules(onChange, note) {
         has: (path) => files.has(path),
         get: (path) => files.get(path) ?? "",
         paths: () => [...files.keys()],
-        // what the editor shows for `path`: the code of the editor for main.py, the module for the
-        // others (a module the editor edited is kept here, so switching back and forth keeps it)
-        content: (path, code) => (path === MAIN ? code : files.get(path) ?? ""),
         set: (path, content) => {
             if (!files.has(path)) {
                 return false;
