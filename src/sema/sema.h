@@ -257,7 +257,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
                            int                     depth);
 
     // a value of type `actual` can be used where `expected` is: same type, subclass,
-    // or a function whose arguments are compatible
+    // or a function whose arguments and return type are compatible
     bool compatible(TypeExpr* expected, TypeExpr* actual, int depth = 0);
 
     ClassDef* find_class(ExprNode* ref);

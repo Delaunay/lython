@@ -1227,6 +1227,37 @@ TEST_CASE("SEMA_Soundness") {
          "    return meth()\n",
          {"NameError: name 'helper' is not defined",
           "NameError: name 'meth' is not defined"}},
+        // a call through a Callable[..., R] gives its return type; a call through a function
+        // value binds the keyword arguments by name (**kwargs takes any name, the keyword
+        // only arguments without a default are required)
+        {"callable_values",
+         "def apply(f: Callable[..., int], x: int) -> int:\n"
+         "    return f(x, 1, 2)\n"
+         "def three(a: int, b: int, c: int) -> int:\n"
+         "    return a\n"
+         "def counter(x: int, *, step: int = 1) -> int:\n"
+         "    return x + step\n"
+         "def kws(x: int, **kw: int) -> int:\n"
+         "    return x\n"
+         "def both(x: int, *a: int, **kw: int) -> int:\n"
+         "    return x\n"
+         "def kwo(x: int, *, k: str = 'a') -> int:\n"
+         "    return 1\n"
+         "def required(x: int, *, step: int) -> int:\n"
+         "    return x + step\n"
+         "v = counter\n"
+         "q = kws\n"
+         "b = both\n"
+         "o = kwo\n"
+         "lst = [1]\n"
+         "w = required\n"
+         "print(apply(three, 1), apply(lambda a, b, c: 5, 1))\n"
+         "print(w(1, step=2))\n"
+         "print(v(1, step=2), v(1), q(1, z=2), q(x=1, z=2), b(1, 2, 3, z=4), b(*lst, z=1))\n"
+         "print(o(1), o(1, k='s'), o(x=1, k='s'))\n"
+         "kw = {'step': 3}\n"
+         "print(v(1, **kw))\n",
+         {}},
         // the errors do not cascade: the uses of a value of unknown type are not reported again
         // (an unresolved name, a module sema cannot read); a wrong type is reported where it is
         // used

@@ -77,6 +77,30 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+``Callable[[A, B], R]`` is an arrow: a call through such a value (a parameter, a variable bound to
+a function, a lambda) is checked by name — the number of positional arguments, the keyword ones
+(a name that is not one of them goes to ``**kwargs``, ``f() got an unexpected keyword argument
+'k'``), the keyword only arguments without a default (``f() missing 1 required keyword-only
+argument: 'step'``) and the types of the arguments. ``Callable[..., R]`` takes any arguments and
+gives the return type. A value used where such an arrow is expected is compared with it: the
+arguments and the return type; the defaulted arguments of the value are optional for the call the
+type describes, and a value with a required keyword only argument is not one of them (the call
+the type describes gives its arguments by position).
+
+Decorators
+----------
+
+``@a @b def f`` is ``f = a(b(f))``: each decorator must be callable with one argument. A decorator
+sema does not know (a name it cannot resolve, a class, a callable object) makes the decorated
+value unknown: its calls are not checked. The decorators that keep the function as it is
+(``staticmethod``, ``classmethod``, ``property``, ``cached_property``, ``abstractmethod``,
+``overload``, ``override``, ``final``, ``setter`` / ``getter`` / ``deleter``, ``wraps``) are a
+fixed list of names (``transparent_decorators`` in ``src/sema/sema.cpp``), not declarations of
+``builtins.pyi``: the name keeps the arrow of the function it decorates. A decorator that is a
+function of the program is checked against the decorated value: its argument is a
+``Callable[[A], R]``, so its arguments and its return type are compared
+(``TypeError: decorator deco expects (i32) -> i32, got (str) -> str``).
+
 The functions
 -------------
 
