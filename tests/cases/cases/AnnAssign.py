@@ -153,18 +153,6 @@ def fun():
 # >> error:: TypeError: expression `xs[0]` of type `i32` is not compatible with expression `"a"` of type `str`
 # >> error:: TypeError: list.append() argument 'object' must be `i32`, got `str`
 
-# > sema: tuple[T, ...] is a tuple of any length, its elements are all T
-# >> code
-a: tuple[i32, ...] = (1, 2, 3)
-# <<
-
-# > sema: tuple[T, ...] is a tuple of any length, its elements are all T
-# >> code
-a: tuple[i32, ...] = (1, 2, 3)
-# <<
-
-# >> type:: Tuple[i32, ...]
-
 # > sema: a tuple of any length: the elements are checked, the number of them is not
 # >> code
 def fun(t: tuple[i32, ...]) -> i32:

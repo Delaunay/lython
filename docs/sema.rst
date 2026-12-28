@@ -23,8 +23,9 @@ Types
 The native types are ``i8 .. i64``, ``u8 .. u64``, ``f32``, ``f64``, ``bool``, ``str``, ``bytes``,
 ``complex`` and the containers ``list[T]``, ``dict[K, V]``, ``set[T]``, ``tuple[A, B, ...]``.
 ``tuple[T, ...]`` is a tuple of any length: its elements are all ``T`` (the number of them is not
-known, unpacking and indexing do not check it). ``Callable[..., R]`` is a callable whose arguments
-are not known: a call of it is not checked, its result is ``R``.
+known, unpacking and indexing do not check it); it is a different type from ``tuple[T]``, which
+holds one element. ``Callable[..., R]`` is a callable whose arguments are not known: a call of it is
+not checked, its result is ``R``.
 
 ``int`` and ``float`` follow python:
 
