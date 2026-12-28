@@ -131,6 +131,7 @@ def gen_sum() -> i32:
 # <<
 
 # >> error:: TypeError: expression `"s"` of type `str` is not compatible with type `i32`
+# >> error:: NameError: name 'third' is not defined
 
 
 # > 
