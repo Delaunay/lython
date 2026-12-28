@@ -185,7 +185,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     void show_diagnostic(std::ostream& out, AbstractLexer* lexer = nullptr);
 
-    bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc);
+    // is this expression a type? A value (`x: 1`, `x: f()`) is not one; an annotation that is
+    // not a type is an unknown type, not an error (python accepts any expression), so `report`
+    // is false for the annotations and true for the values used as types
+    bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc, bool report = true);
 
     bool reorder_arguments(Call* call, FunctionDef* def);
 
@@ -358,6 +361,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // not a type: true. `evaluated`: python evaluates it there (its := bind names of the scope).
     // With `from __future__ import annotations` the :=, yield and await are errors
     bool value_annotation(ExprNode* annotation, bool evaluated, int depth);
+    // a `yield` / `yield from` of an annotation of a function body (not evaluated) makes the
+    // enclosing function a generator, like python's compiler does
+    bool annotation_makes_generator(ExprNode* annotation);
 
     // the value of a type alias, the bound of a type parameter: evaluated lazily, a name
     // unknown when the statement runs is not an error
