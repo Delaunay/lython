@@ -119,7 +119,8 @@ The command line reaches it with ``lython rvm``:
 * ``--sandbox``: no capability, the default denied modules
 * ``--allow=<list>`` / ``--deny=<list>``: the capabilities by name (``FileRead``, ``Output``,
   ``Clock``, ...; ``file_read`` and ``File-Read`` name the same one), or ``all``. An unknown name
-  is an error. ``--allow`` implies ``--sandbox``
+  is an error. ``--allow`` and ``--deny`` both imply ``--sandbox``: the names are granted to (or
+  taken out of) the whole set, and the default denied modules apply
 * ``--root=<dir>``: the directory ``FileRead`` / ``FileWrite`` are scoped to
 * ``--steps``, ``--memory``, ``--time``, ``--max-output``, ``--max-depth``: the limits, ``0`` for
   "no limit"
@@ -128,8 +129,8 @@ The command line reaches it with ``lython rvm``:
 ``RunResult::reason`` says why a run stopped (``StopReason``: ``finished``, ``exit``, ``exception``,
 ``budget``, ``memory``, ``time``, ``output``, ``depth``, ``internal``) and ``RunResult::output_bytes``
 how much the program wrote (``print()`` and the prompt of ``input()``; the writes of a stream are
-added by the output limit of the next part). Without ``--sandbox`` and without ``--allow`` the VM
-keeps every capability, as before the sandbox flags existed.
+added by the output limit of the next part). Without ``--sandbox``, ``--allow`` and ``--deny`` the
+VM keeps every capability, as before the sandbox flags existed.
 
 The standard input of the host
 ------------------------------

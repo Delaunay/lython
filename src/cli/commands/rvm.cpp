@@ -48,16 +48,18 @@ std::vector<std::string> split_list(std::string const& text) {
     return items;
 }
 
+// 'all' in a list of names: every capability (--allow=all) or none of them (--deny=all)
 bool is_all(std::vector<std::string> const& items) {
     return std::any_of(items.begin(), items.end(),
                        [](std::string const& item) { return item == "all" || item == "ALL"; });
 }
 
-// the capabilities of `--allow` / `--deny`: an unknown name is an error
+// the capabilities of a list of names: 'all' is the whole set, an unknown name is an error
 rvm::Capabilities parse_capabilities(std::vector<std::string> const& items) {
     rvm::Capabilities caps;
     for (std::string const& item: items) {
-        caps = caps.with(rvm::parse_capability(item));
+        caps = item == "all" || item == "ALL" ? rvm::Capabilities::all()
+                                              : caps.with(rvm::parse_capability(item));
     }
     return caps;
 }
@@ -127,7 +129,8 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
               "--sandbox")
         .default_value(std::string(""));
     p->add_argument("--deny")
-        .help("comma separated list of the capabilities refused ('all' refuses every one)")
+        .help("comma separated list of the capabilities refused ('all' refuses every one); implies "
+              "--sandbox")
         .default_value(std::string(""));
     p->add_argument("--root")
         .help("the directory FileRead / FileWrite are scoped to")
@@ -162,26 +165,27 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         outlog().disable_all();
     }
 
-    // the sandbox (rvm/limits.h): without --sandbox and without --allow the VM keeps every
-    // capability, like before the sandbox flags existed
-    bool sandbox = args.get<bool>("--sandbox") || !args.get<std::string>("--allow").empty();
+    // the sandbox (rvm/limits.h): --sandbox, --allow and --deny are the three ways to say what
+    // the program may do. Without any of them the VM keeps every capability, like before the
+    // sandbox flags existed (every existing ctest stays byte identical)
+    bool sandbox = args.get<bool>("--sandbox") || !args.get<std::string>("--allow").empty() ||
+                   !args.get<std::string>("--deny").empty();
     rvm::SandboxOptions options;
     try {
         if (sandbox) {
             std::vector<std::string> allow = split_list(args.get<std::string>("--allow"));
             std::vector<std::string> deny  = split_list(args.get<std::string>("--deny"));
-            if (is_all(allow)) {
-                options.caps = rvm::Capabilities::all();
-            } else if (is_all(deny)) {
-                options.caps = rvm::Capabilities::none();
+            // granted, then every refused name taken out of it: 'all' in --allow is the whole
+            // set, 'all' in --deny nothing at all
+            rvm::Capabilities granted = parse_capabilities(allow);
+            if (is_all(deny)) {
+                granted = rvm::Capabilities::none();
             } else {
-                // granted, then every refused name taken out of it
-                rvm::Capabilities granted = parse_capabilities(allow);
                 for (std::string const& name: deny) {
                     granted = granted.without(rvm::parse_capability(name));
                 }
-                options.caps = granted;
             }
+            options.caps = granted;
             options.root = args.get<std::string>("--root");
             options.limits.steps      = parse_number(args.get<std::string>("--steps"), "--steps");
             options.limits.memory     = parse_number(args.get<std::string>("--memory"), "--memory");
