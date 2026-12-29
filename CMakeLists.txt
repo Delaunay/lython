@@ -109,7 +109,15 @@ ELSEIF(UNIX)
 ELSEIF(WIN32)
     MESSAGE(" * Platform: Windows")
     SET(BUILD_WINDOWS 1)
+    # windows.h (through libuv) defines min / max macros; <cmath> has M_PI only with _USE_MATH_DEFINES
+    add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
+    # the stack of the main thread and of the threads made without a size: 8 MB like linux (the
+    # default is 1 MB; a Debug build of the recursive descent of the parser / sema / VM needs more)
+    add_link_options(/STACK:8388608)
     add_compile_options(/EHsc)
+    # the sources and the string literals are UTF-8, like gcc and clang (MSVC uses the code page:
+    # "\u00e9" became the byte 0xE9)
+    add_compile_options(/utf-8)
     add_compile_options(/Z7)
 
     # /RTCcsu

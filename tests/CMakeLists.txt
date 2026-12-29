@@ -48,6 +48,7 @@ TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
 ADD_EXECUTABLE(garbage 
   garbage.cpp
 )
+TARGET_LINK_LIBRARIES(garbage libos)
 
 ADD_EXECUTABLE(docgen 
   docgen.cpp
