@@ -37,8 +37,8 @@ to suppress it.
 -- Conan: Component target declared 'Catch2::Catch2WithMain'
 -- libuv: conan (libuv::uv_a)
 -- Git info
-    * Hash  : 3c8c7b588b34899bd12c15e37506a0866e1b7a4d 
-    * Date  : 2026-12-29 18:39:18 +0000 
+    * Hash  : 55781a135986cc26dd0186aefe4c9add66ed2b17 
+    * Date  : 2026-12-29 20:17:59 +0000 
     * Branch: acai/745c3f32-tooling-doctest-extraction-and-collectio
 -- Debug 
 -- LLVM disabled
@@ -65,8 +65,8 @@ CMake Warning (policy) at tests/CMakeLists.txt:476 (DEEP_INPUT_TEST):
 This warning is for project developers.  Use -Wno-author or -Wno-policy to
 suppress it.
 
--- Configuring done (2.5s)
--- Generating done (0.0s)
+-- Configuring done (2.2s)
+-- Generating done (0.1s)
 -- Build files have been written to: /opt/acai/workspace/.worktrees/.task-clones/task-745c3f32-solver/build/build/Debug
 [0/2] Re-checking globbed directories...
 [1/5] Building CXX object src/CMakeFiles/liblython.dir/doctest/extract.cpp.o
