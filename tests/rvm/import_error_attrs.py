@@ -1,12 +1,12 @@
 # ImportError(*args, name=None, path=None): the name, path and msg attributes
 e = ImportError("m", name="n", path="p")
 print(e.name, e.path, e.msg, e.args, str(e), repr(e))
-e = ImportError()
-print(e.name, e.path, e.msg, e.args, repr(str(e)))
-e = ImportError("a", "b")
-print(e.msg, e.args, str(e))
-e = ModuleNotFoundError("x", name="x")
-print(e.name, e.path, e.msg, isinstance(e, ImportError))
+e2 = ImportError()
+print(e2.name, e2.path, e2.msg, e2.args, repr(str(e2)))
+e3 = ImportError("a", "b")
+print(e3.msg, e3.args, str(e3))
+e4 = ModuleNotFoundError("x", name="x")
+print(e4.name, e4.path, e4.msg, isinstance(e4, ImportError))
 try:
     ImportError(foo=1)
 except TypeError as t:
@@ -15,10 +15,10 @@ try:
     ValueError(name=1)
 except TypeError as t:
     print(t)
-e = ImportError("z")
-e.name = 3
-e.msg = "q"
-print(e.name, e.msg, str(e), e.args)
+e5 = ImportError("z")
+e5.name = 3
+e5.msg = "q"
+print(e5.name, e5.msg, str(e5), e5.args)
 
 
 class MyImportError(ImportError):
@@ -26,8 +26,8 @@ class MyImportError(ImportError):
         super().__init__("my " + what, name=what)
 
 
-e = MyImportError("thing")
-print(e, e.name, e.path, e.msg)
+e6 = MyImportError("thing")
+print(e6, e6.name, e6.path, e6.msg)
 
 # the importer sets name (and path)
 try:

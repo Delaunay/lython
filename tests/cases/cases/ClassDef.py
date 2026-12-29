@@ -26,8 +26,6 @@ class Name:
 # <<
 
 
-
-
 # > 
 # >> code
 class Base:

@@ -253,6 +253,7 @@ struct RedeclaredName: public SemaException {
         name(name), old_t(old_t), new_t(new_t), first(first), annotated(annotated) {
         code = annotated ? "E-type-redeclared" : "E-type-incompatible";
         if (first != nullptr) {
+            // the first declaration of the name: the node sema bound for its first binding
             related.push_back({"first declared here", DiagnosticRange::of(first)});
         }
     }

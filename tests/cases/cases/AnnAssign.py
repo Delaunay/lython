@@ -136,7 +136,7 @@ match = lambda x: x * 2
 match = 7
 # <<
 
-# >> error:: TypeError: 'match' redeclared as Array[i32], was int at line 1
+# >> error:: TypeError: 'match' is int, it cannot be a Array[i32]; annotate it Any to allow both
 
 # > sema: a name declared `Any` holds values of several types (the escape hatch of the rule)
 # >> code
@@ -167,14 +167,14 @@ def fun():
 
 # > sema: an annotation that is not a type is an unknown type, not an error (python accepts any expression)
 # >> code
-a = 1
+a: 1 = 1
 b: "a" + "b" = "ab"
 c: -1
 d: b"x"
 def fun(a: 1, b: -1) -> 2:
     return a
 class K:
-    x = 1
+    x: 1 = 1
 # <<
 
 # >> call:: fun(1, 2)
@@ -183,7 +183,7 @@ class K:
 
 # > sema: an annotation that is not a type is not checked against the value either
 # >> code
-a: Any = 1
+a: 1 = "s"
 def fun() -> 2:
     return 1.0
 # <<

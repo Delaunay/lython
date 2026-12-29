@@ -245,8 +245,9 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
                 open_type(name->id, previous->value)) {
                 mark_open_type(name->id, expr);
             } else {
-                bool annotated_binding = annotated || previous->annotated;
-                check_one_type(expr, value, type, annotated_binding);
+                // the report is about the binding that carries an annotation of its own: a plain
+                // assignment does not redeclare the name, it is checked against its type
+                check_one_type(expr, value, type, annotated);
             }
             // the name keeps the type of its first binding: the report of the rule is the only
             // diagnostic of the name, its later uses are not reported again (a class of the
@@ -416,18 +417,13 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     if (type_is_any(old_t) || type_is_any(type)) {
         return;
     }
-    // `x: int = 1` then `x: str = "s"` (a second annotation) or `x = "s"`: the name is bound
-    // again with another type. A statement that carries an annotation of its own *or* follows an
-    // annotated binding is a redeclaration of the name, a plain assignment is not
-    bool redeclared = annotated || was_annotated;
-    // `x: i32 = 0` of a class body then `self.x = 2` of a method is the same type, not a
-    // redeclaration
-    if (equal(old_t, type)) {
-        return;
-    }
-    // the same type: not a retype of the name. A statement that carries an annotation of its
-    // own redeclares the name (`x: int = 1` then `x: str = "s"`), which the rule reports
-    if (compatible(old_t, type, depth) && !redeclared) {
+    // `x: int = 1` then `x: str = "s"`: a second annotation of another type redeclares the
+    // name. A plain assignment (`x = "s"`) does not redeclare it: it is a value of another type
+    // assigned to the name, whatever the annotation of the name is
+    bool redeclared = annotated;
+    // the same type (`x: i32 = 0` of a class body then `self.x = 2` of a method, `x: int = 0`
+    // then `x = 2`): not a retype of the name, a plain assignment of it is never reported
+    if (equal(old_t, type) || compatible(old_t, type, depth)) {
         return;
     }
     // the type parameters of a generic class are unknown types: `d: dict[str, T]` then
@@ -448,8 +444,9 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
         return;
     }
     // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
-    // and reports it once, at the binding that does not match it
-    if (contains(reported_types, name)) {
+    // and reports it once, at the binding that does not match it: one report per name of the
+    // scope now analysed (the names of two functions are two names)
+    if (name_reported(name)) {
         return;
     }
     // the value is computed from the name itself (`seed = seed * 3 % 2 ** 64`, `t = (t, i)`):
@@ -458,9 +455,22 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     if (mentions_name(value, name)) {
         return;
     }
-    reported_types.push_back(name);
-    // the statement that binds the name the second time (the report is anchored on it)
+    mark_reported(name);
+    // the statement that binds the name the second time (the report is anchored on it); the
+    // first declaration of the name is the related location of the record
     SEMA_ERROR(target, RedeclaredName, name, old_t, type, first, redeclared);
+}
+
+// The report of the rule is made once per name of the scope now analysed: the names of two
+// functions are two names, so the list of the reported names belongs to the scope
+bool SemanticAnalyser::name_reported(StringRef name) const {
+    return !scope_reported.empty() && contains(scope_reported[scope_reported.size() - 1], name);
+}
+
+void SemanticAnalyser::mark_reported(StringRef name) {
+    if (!scope_reported.empty()) {
+        scope_reported[scope_reported.size() - 1].push_back(name);
+    }
 }
 
 // The binding of `name` in the current function or module scope (nullptr in class bodies,
@@ -605,7 +615,9 @@ bool SemanticAnalyser::unknown_type(TypeExpr* type) {
         Name* name = cast<Name>(sub->value);
         if (name != nullptr && !protocol_name(name).empty() &&
             (is_protocol_type(str(name->id)) || is_object_type(str(name->id)))) {
-            return unknown_type(sub->slice);
+            // the type sema does not know the content of (an `async def` without a return
+            // annotation gives `coroutine[None]`, a coroutine of an unknown value)
+            return sub->slice == nullptr || unknown_type(sub->slice);
         }
         return generic_kind(bindings, sub->value) != GenericKind::None;
     }
@@ -1023,7 +1035,8 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         return;
     }
     case NodeKind::Attribute: {
-        auto* attr_t = attribute_assign(cast<Attribute>(target), depth, type);
+        Attribute* attr = cast<Attribute>(target);
+        auto*      attr_t = attribute_assign(attr, depth, type);
         if (attr_t != nullptr && type != nullptr) {
             typecheck(target, attr_t, value, type, LOC);
         }
@@ -1546,6 +1559,7 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     // (it can use the module names bound later), loops around it cannot be broken from it
     Scope    scope(bindings);
     PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+    PopGuard fscope_reported(scope_reported, Array<StringRef>());
     PopGuard ctx(semactx, SemaContext());
     PopGuard returns(return_types, Array<TypeExpr*>());
     PopGuard loops(loop_depth, 0);
@@ -4363,6 +4377,7 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
         PopGuard nested_stmt(nested, (StmtNode*)n);
         Scope    scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fscope_reported(scope_reported, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // the arguments with the types of the signature
@@ -4500,6 +4515,7 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         // Enter function context
         Scope scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fscope_reported(scope_reported, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // def f[T](x: T): the type parameters are names of the function scope
@@ -5322,6 +5338,14 @@ TypeExpr* SemanticAnalyser::ifstmt(If* n, int depth) {
     for (int i = 0; i < n->tests.size(); i++) {
         exec(n->tests[i], depth);
         exec<TypeExpr*>(n->bodies[i], depth);
+    }
+
+    // the `else` of the chain: the branches are two bindings of the same name of the same
+    // scope, the "one name, one type" rule checks the second one against the first (there is no
+    // implicit join of the branches to a union). An `elif` is an `If` of its own, walked the
+    // same way
+    for (StmtNode* stmt: n->orelse) {
+        exec(stmt, depth);
     }
 
     return oneof(types);
@@ -6247,6 +6271,10 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     // (restored at the end: imported modules are analysed on the way)
     int old_module_start = module_start;
     module_start         = int(bindings.bindings.size());
+
+    // the "one name, one type" rule reports a name once per scope: the module is a scope of its
+    // own (the names of the functions of the module are reported in theirs)
+    PopGuard module_reported(scope_reported, Array<StringRef>());
 
     // the types made from the builtin types and builtins.pyi belong to this module
     struct OwnerGuard {

@@ -185,11 +185,13 @@ Sema never reports an error on code python runs: when it cannot know, the type i
 * ``sys.modules``, ``sys.meta_path``, ``sys.path`` or ``builtins.__import__ = hook`` make every
   import possible; so does ``if TYPE_CHECKING:``
 * the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
-* an unknown operand gives an unknown result; a variable assigned values of different types
-  without annotation is unknown afterwards
+* an unknown operand gives an unknown result
+
+Differences from python
+-----------------------
 
 One name, one type
-------------------
+~~~~~~~~~~~~~~~~~~
 
 A variable has exactly one type in its scope: the type of its *first* binding fixes it, a later
 binding of another type is an error. This is stricter than python, which rebinds a name freely.
@@ -209,9 +211,13 @@ binding of another type is an error. This is stricter than python, which rebinds
   the target of a ``for`` (the loop binds it again at every step) and the temporaries of the
   lowering pass. The next binding of such a name is its first one sema knows
 * a name declared with an annotation keeps that annotation: another annotation of a different type
-  is a redeclaration of the name and reports the line of the first declaration
+  is a redeclaration of the name (``E-type-redeclared``) and reports the line of the first
+  declaration. A plain assignment is not a redeclaration: it is a value of another type assigned
+  to the name (``E-type-incompatible``), whatever the annotation of the name is, and a value the
+  name accepts is not reported at all (``x: int = 0`` then ``x = 2``)
 * ``Any`` (``Any``, ``typing.Any``, a union holding one of them) opts out of the rule: the name
-  holds values of several types and every later binding is accepted
+  holds values of several types and every later binding is accepted. ``Any`` is a marker of
+  ``builtins.pyi``: it is written in an annotation, it is not a name of a program
 
    .. code-block:: python
 
@@ -229,7 +235,12 @@ binding of another type is an error. This is stricter than python, which rebinds
   error. ``self.x`` of a method and the ``x`` of the class body are two names of the class,
   checked apart; the attributes a subclass redefines are its own names
 * the report is the only diagnostic of the name: the uses of it after the second binding are not
-  reported again
+  reported again. A name is reported once per scope: the same name of two functions is two names
+  of the rule, and an accumulator loop (``seed = 0`` then ``seed = seed * 3``) is reported once
+* two instances of classes of the program (``p = P(3)`` then ``p = Pos(-5)``) are not reported:
+  sema does not know the whole of a class the program defines (an attribute can be stored
+  anywhere) and a subclass relation is not always visible. A class and a type sema does know
+  (``p = P()`` then ``p = 1``) is a retype of the name and is reported
 
 An annotation is checked against the value written with it (``x: f32 = 2.0`` is an error), as a type
 checker would (python ignores them). The element type of an annotated container is still checked
@@ -282,7 +293,10 @@ related locations that explain it.
 module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
 through ``src/json`` for the language server, the MCP server and the wasm bundle
 (``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
-document of the module). ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
+document of the module). The related locations of a record (the line of the first declaration of a
+name the "one name, one type" rule reports, ``"first declared here"``) are in the JSON record
+only: the text printers print the message, which carries that line too.
+``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
 ``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /
 ``has_blocking``): a warning is reported and does not stop the program (``lython lint --strict``
 fails on the warnings too, nothing emits one yet).

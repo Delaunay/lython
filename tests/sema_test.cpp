@@ -1587,10 +1587,13 @@ TEST_CASE("SEMA_One_Name_One_Type") {
     }
     SECTION("annotated name assigned another type") {
         bool lowered = true;
+        // a plain assignment does not redeclare the name: it is a value of another type
+        // assigned to it, the message of the inferred names (the line of the first declaration
+        // is in the related location of the record)
         auto errors  = sema_errors_of("x: i32 = 1\nx = \"s\"\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 1);
-        CHECK(has(errors, "redeclared as str, was i32 at line 1"));
+        CHECK(has(errors, "'x' is i32, it cannot be a str"));
     }
     SECTION("unannotated name assigned another type") {
         bool lowered = true;
@@ -1612,12 +1615,17 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         // the rule is per scope: the same name of two functions is reported once per function
         // (the name of the module is a third one of its own)
         auto errors  = sema_errors_of("def f():\n    x = 1\n    x = \"s\"\n"
-                                      "def g():\n    y = 1\n    y = \"s\"\n",
+                                      "def g():\n    x = 1\n    x = \"s\"\n",
                                       lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 2);
         CHECK(has(errors, "'x' is i32, it cannot be a str"));
-        CHECK(has(errors, "'y' is i32, it cannot be a str"));
+        // a name reported in one scope does not silence the same name of another one
+        auto nested  = sema_errors_of("def f():\n    x = 1\n    x = \"s\"\n"
+                                      "def g():\n    def h():\n        x = 1\n        x = \"s\"\n",
+                                      lowered);
+        INFO(join("\n", Array<String>(nested.begin(), nested.end())));
+        REQUIRE(nested.size() == 2);
     }
     SECTION("the branches do not join") {
         bool lowered = true;
@@ -1628,14 +1636,22 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         auto errors  = sema_errors_of("c = True\nif c:\n    x = 1\n    x = \"s\"\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         CHECK(has(errors, "is i32, it cannot be a str"));
-        // the two branches of the same `if` are two bindings of the same name, but sema analyses
-        // them one after the other and the name is bound again in the second one: the rule
-        // reports it only when the two bindings are seen together (a name bound before the `if`
-        // and again in a branch). The branches are not joined to a union
+        // the two branches of an `if` bind the same name with two types: the rule reports it,
+        // the branches are not joined to a union
         auto branches = sema_errors_of("c = True\nif c:\n    y = 1\nelse:\n    y = \"s\"\n",
                                        lowered);
         INFO(join("\n", Array<String>(branches.begin(), branches.end())));
-        CHECK(branches.empty());
+        REQUIRE(branches.size() == 1);
+        CHECK(has(branches, "'y' is i32, it cannot be a str"));
+        // the same inside a function
+        auto local = sema_errors_of("def f(c):\n    if c:\n        y = 1\n    else:\n        y = \"s\"\n",
+                                    lowered);
+        INFO(join("\n", Array<String>(local.begin(), local.end())));
+        REQUIRE(local.size() == 1);
+        CHECK(has(local, "'y' is i32, it cannot be a str"));
+        // the branches of a name declared `Any` hold values of several types
+        CHECK(sema_errors_of("c = True\nif c:\n    y: Any = 1\nelse:\n    y = \"s\"\n", lowered)
+                  .empty());
     }
     SECTION("a class attribute keeps its first type") {
         bool lowered = true;
@@ -1648,6 +1664,22 @@ TEST_CASE("SEMA_One_Name_One_Type") {
                              "        self.x = 2\n",
                              lowered)
                   .empty());
+    }
+    SECTION("a value of the type of the name is not a retype") {
+        bool lowered = true;
+        // a plain assignment of a value the name accepts is not a redeclaration of it, whatever
+        // the annotation of the name is (`x: int = 0` then `x = 2`)
+        CHECK(sema_errors_of("x: int = 0\nx = 2\ny: i32 = 0\ny = 3\n", lowered).empty());
+        // the same for the attributes a method binds on `self`
+        CHECK(sema_errors_of("class N:\n    x: int = 0\n\n    def set(self, v: int):\n"
+                             "        self.x = v\n",
+                             lowered)
+                  .empty());
+        // a value of another type is still an error
+        auto errors = sema_errors_of("x: int = 0\nx = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is int, it cannot be a str"));
     }
     SECTION("an unannotated parameter does not fix the type of the name") {
         bool lowered = true;
@@ -1662,10 +1694,20 @@ TEST_CASE("SEMA_One_Name_One_Type") {
     }
     SECTION("an annotated parameter keeps its annotation") {
         bool lowered = true;
+        // the annotation of the parameter fixes its type: a value of another type is an error,
+        // a plain assignment does not redeclare the name (the message is the one of an inferred
+        // name)
         auto errors  = sema_errors_of("def f(a: i32):\n    a = \"s\"\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 1);
-        CHECK(has(errors, "'a' redeclared as str, was i32"));
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+        // a second annotation of another type redeclares the parameter
+        auto again   = sema_errors_of("def f(a: i32):\n    a: str = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(again.begin(), again.end())));
+        REQUIRE(again.size() == 1);
+        CHECK(has(again, "'a' redeclared as str, was i32"));
+        // a value of the type of the annotation is not a retype of it
+        CHECK(sema_errors_of("def f(a: i32):\n    a = 2\n", lowered).empty());
     }
     SECTION("the target of a for does not fix the type of the name") {
         bool lowered = true;

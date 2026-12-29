@@ -71,5 +71,3 @@ def fun():
 
 # >> call
 fun()# <<
-
-

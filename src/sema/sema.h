@@ -283,9 +283,15 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // an instance of a class of the program (sema does not know its whole content)
     bool is_class_type(TypeExpr* type);
 
-    // the names the "one name, one type" rule reported: one report per name, the errors do not
-    // cascade (an accumulator loop binds its name again at every step)
-    Array<StringRef> reported_types;
+    // the names the "one name, one type" rule reported in the scope now analysed, one entry per
+    // scope: a name of one function is not the name of another one, so the report of the rule is
+    // made once per scope and name
+    Array<Array<StringRef>> scope_reported;
+
+    // the report of the rule is made once per name of the scope now analysed (an accumulator
+    // loop binds its name again at every step, the errors do not cascade)
+    bool name_reported(StringRef name) const;
+    void mark_reported(StringRef name);
 
     // the bindings the "one name, one type" rule accepted without a report: the value of a
     // binding is unknown to sema (an unannotated parameter, the target of a `for`, a name bound
@@ -315,7 +321,6 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         return it != open_types.end() && it->second.find(binding) != it->second.end();
     }
 
-
     // a name is bound a second time in its scope with a type that does not match the one its
     // first binding gave it: an error, unless the name is `Any`. `annotated` is the annotation
     // of an `x: T` statement (the name is redeclared), false for a plain assignment.
@@ -341,10 +346,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
                        Node* first, bool was_annotated, TypeExpr* type, bool annotated,
                        int depth = 0);
 
-
-
-    // the binding `add_name` is making now comes from an `x: T` annotation (the name is
-    // redeclared, not just assigned); annassign sets it around its add_name
+    // the binding `add_name` is making now comes from an `x: T` annotation of its own statement
+    // (the name is redeclared, not just assigned); annassign sets it around its add_name. A
+    // plain assignment (`x = v`) leaves it false: the annotation of the name, when it has one,
+    // is not a new declaration of it
     bool binding_annotated = false;
 
     // the binding `add_name` is making now binds the target of a `for` (the elements of the
