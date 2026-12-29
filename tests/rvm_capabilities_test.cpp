@@ -241,13 +241,13 @@ TEST_CASE("RVM_capabilities_disk") {
     std::string code = "import disk_module\nprint(disk_module.value)\n";
 
     rvm::VM restricted(Capabilities::comptime());
-    restricted.path = {dir.string()};
+    restricted.path = {dir.generic_string()};
     Run r           = run(restricted, code);
     REQUIRE(!r.result.ok);
     REQUIRE(error_line(r) == "ModuleNotFoundError: No module named 'disk_module'");
 
     rvm::VM vm(Capabilities::all().without(Capability::Output));
-    vm.path = {dir.string()};
+    vm.path = {dir.generic_string()};
     r       = run(vm, code);
     INFO(r.result.error);
     REQUIRE(r.result.ok);
@@ -429,7 +429,7 @@ TEST_CASE("RVM_capabilities_io") {
     std::filesystem::path dir = std::filesystem::temp_directory_path() / "lython_capabilities_io_test";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
-    std::string file  = (dir / "data.txt").string();
+    std::string file  = (dir / "data.txt").generic_string();  // in python source: no backslash
     std::string probe =
         "import io\n"
         "FILE = " + std::string("'") + file + "'\n"

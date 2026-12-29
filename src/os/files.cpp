@@ -42,7 +42,15 @@ int listdir(std::string const& path, std::vector<std::string>& names) {
     for (fs::directory_iterator it(path_of(path), error), end; !error && it != end; it.increment(error)) {
         names.push_back(it->path().filename().u8string());  // a name: no separator
     }
-    return error ? errno_of(error) : 0;
+    if (error) {
+        // a file: ENOTDIR on every system (Windows says ERROR_DIRECTORY, an EINVAL)
+        std::error_code ignored;
+        if (fs::exists(path_of(path), ignored) && !fs::is_directory(path_of(path), ignored)) {
+            return ENOTDIR;
+        }
+        return errno_of(error);
+    }
+    return 0;
 }
 
 int getcwd(std::string& out) {
