@@ -64,6 +64,7 @@
 #include "logging/logging.h"
 #include "lowering/anf.h"
 #include "parser/parser.h"
+#include "rvm/capabilities.h"
 #include "rvm/compiler.h"
 #include "rvm/library.h"
 #include "rvm/loader.h"
@@ -656,8 +657,8 @@ val disassemble(std::string const& code) {
 
 val capability_list() {
     val out = val::array();
-    for (CapabilityName const& c: capability_names) {
-        out.call<void>("push", std::string(c.name));
+    for (rvm::CapabilityName const& c: capability_names()) {
+        out.call<void>("push", std::string(c.first));
     }
     return out;
 }

@@ -32,8 +32,10 @@ function check(name, condition, detail) {
     }
 }
 
+// the names of the single list of rvm/capabilities.cpp: `FileRead`, `Output`, ... (the case and
+// the '_' do not matter when they are granted, see below)
 const caps = ly.capabilities();
-check("api_capabilities", caps.includes("file_read") && caps.includes("output"), caps);
+check("api_capabilities", caps.includes("FileRead") && caps.includes("Output"), caps);
 
 const fmt = ly.format("x=1+2\ndef f(a,b):\n  return a*b\n");
 check("api_format", fmt.ok && fmt.output.includes("def f(a, b):"), JSON.stringify(fmt));
@@ -109,7 +111,12 @@ s.addFile("counter.py", "N = 1\n");
 r = await s.run("import counter, importlib\nprint(importlib.reload(counter).N)\n", "main.py");
 check("api_run_reload", r.ok && r.stdout === "1\n", JSON.stringify(r));
 
-check("api_session_capabilities", !s.capabilities().includes("file_read"), s.capabilities());
+check("api_session_capabilities", !s.capabilities().includes("FileRead"), s.capabilities());
+// the name of a capability does not depend on its case, its '_' or its '-'
+s.setCapabilities(["file_read"]);
+check("api_capability_name_spelling", s.capabilities().includes("FileRead"), s.capabilities());
+s.setCapabilities(["file-read"]);
+check("api_capability_name_dash", s.capabilities().includes("FileRead"), s.capabilities());
 let threw = false;
 try {
     s.setCapabilities(["no_such_capability"]);
