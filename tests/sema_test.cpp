@@ -1675,6 +1675,16 @@ TEST_CASE("SEMA_One_Name_One_Type") {
                              "        self.x = v\n",
                              lowered)
                   .empty());
+        // the attributes a method binds on `self` keep their first type too: the report of the
+        // rule is the only diagnostic of the attribute (its uses are not reported again)
+        auto self_attr = sema_errors_of("class N:\n\n    def __init__(self):\n"
+                                        "        self.x = 1\n\n    def set(self):\n"
+                                        "        self.x = \"s\"\n\n    def get(self):\n"
+                                        "        return self.x\n",
+                                        lowered);
+        INFO(join("\n", Array<String>(self_attr.begin(), self_attr.end())));
+        REQUIRE(self_attr.size() == 1);
+        CHECK(has(self_attr, "`self.x` of type `i32` is not compatible with"));
         // a value of another type is still an error
         auto errors = sema_errors_of("x: int = 0\nx = \"s\"\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
@@ -1691,6 +1701,8 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 1);
         CHECK(has(errors, "'a' is i32, it cannot be a str"));
+        // the annotation of the name opts out of the rule from then on
+        CHECK(sema_errors_of("def f(a):\n    a = 1\n    a: Any = \"s\"\n", lowered).empty());
     }
     SECTION("an annotated parameter keeps its annotation") {
         bool lowered = true;
@@ -1738,6 +1750,9 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         CHECK(std::string(diagnostic.related[0].message.data(),
                           diagnostic.related[0].message.size()) == "first declared here");
         CHECK(diagnostic.related[0].range.lineno == 1);
+        // the related location is the *name* of the first declaration, not its value
+        CHECK(diagnostic.related[0].range.col_offset == 0);
+        CHECK(diagnostic.related[0].range.end_col_offset == 1);
 
         std::string text = diagnostics_to_json(diagnostics, json::Format());
         CHECK(text.find("\"related\"") != std::string::npos);

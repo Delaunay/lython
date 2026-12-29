@@ -209,7 +209,9 @@ binding of another type is an error. This is stricter than python, which rebinds
 * a binding whose type sema does not know does not fix the name: the parameter of a function
   without an annotation (the value of the call is not known where the signature is analysed),
   the target of a ``for`` (the loop binds it again at every step) and the temporaries of the
-  lowering pass. The next binding of such a name is its first one sema knows
+  lowering pass. Such a name stays open: every binding of it is accepted until one carries a type
+  sema knows, and that binding is its first one (``def f(a): a = 1`` then ``a = "s"`` is an error,
+  ``a = 1`` is not)
 * a name declared with an annotation keeps that annotation: another annotation of a different type
   is a redeclaration of the name (``E-type-redeclared``) and reports the line of the first
   declaration. A plain assignment is not a redeclaration: it is a value of another type assigned

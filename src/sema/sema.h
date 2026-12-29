@@ -114,12 +114,6 @@ bool is_classmethod(FunctionDef* def);
 // abstractmethod, overload, functools.wraps(...), ...): its signature is checked
 bool transparent_decorators(FunctionDef* def);
 
-// does the expression mention the name `name`? An accumulator (`seed = seed * 2 % 2 ** 64`)
-// keeps the type of the name, it is not a retype of it. The walk is a plain recursion over the
-// children of the expression (the generic `exec` of a visitor is a template whose return type
-// is deduced from the call, it cannot be reached from a header: see sema.cpp)
-bool mentions_name(ExprNode* expr, StringRef name);
-
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
     Bindings bindings;  // This should be outside of sema so it can live on after sema
     bool     forwardpass = false;
@@ -293,6 +287,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool name_reported(StringRef name) const;
     void mark_reported(StringRef name);
 
+    // the names of the scope now analysed the rule did not hold for yet (their bindings are
+    // accepted, see scope_open_names)
+    Array<Array<StringRef>> scope_open_names;
+    bool                    scope_open(StringRef name) const;
+    void                    mark_scope_open(StringRef name);
+
     // the bindings the "one name, one type" rule accepted without a report: the value of a
     // binding is unknown to sema (an unannotated parameter, the target of a `for`, a name bound
     // by a statement it does not walk), so the binding does not fix the type of the name and the
@@ -310,6 +310,26 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         if (binding != nullptr) {
             open_types[name][binding] = true;
         }
+    }
+
+    // the node sema bound for the *first* binding of `name` in its scope (the target of it, the
+    // declaration of it for a `global x` or for an attribute of a class body): the related
+    // location of the report of the rule. The binding entry of a name is replaced by every
+    // binding of it, so the node of the first one is kept here
+    Dict<StringRef, Dict<Node*, bool>> first_declarations;
+
+    void mark_first_declaration(StringRef name, Node* binding) {
+        if (binding != nullptr) {
+            first_declarations[name][binding] = true;
+        }
+    }
+
+    Node* first_declaration(StringRef name, Node* binding) const {
+        auto it = first_declarations.find(name);
+        if (it == first_declarations.end() || binding == nullptr) {
+            return nullptr;
+        }
+        return it->second.find(binding) != it->second.end() ? binding : nullptr;
     }
 
     // the binding was accepted without a report: the name does not keep its type
