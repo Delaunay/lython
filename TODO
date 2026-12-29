@@ -113,7 +113,10 @@ for: only the intentional runtime errors and the annotation violations (python i
       did); audit node ownership so deleting a module does not leave dangling types. Done:
       `GCObject::shared_owner` parents the objects made from a shared node to the module being
       analysed, `ImportLib::add_module` shares a published module so its AST is never a type's
-      owner (the cache publishes but does not take the module over, `owns_mod` is gone), sema
+      owner (the cache publishes but does not take a module it did not parse over: `owns_mod` is
+      set only for the modules `importfile` parsed, `~ImportLib` frees those; a module whose
+      analysis does not finish - `RecursionDepthError` - is not published, it is dropped with its
+      analyser), sema
       never writes into a shared class (`attribute_assign`, `ctor_t`), and
       `SemanticAnalyser::audit_ownership` walks the references of an analysis and reports the
       objects owned by a tree of another module (`GCObject::shared_tree` skips the trees shared

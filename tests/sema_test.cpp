@@ -706,6 +706,9 @@ TEST_CASE("SEMA_Ownership_Deleted_Module") {
     // module is gone: a type that points into its AST is a heap-use-after-free under ASan
     delete mod;
     delete sema;
+    // the module the caller published: it owns its AST (add_module publishes it, it does not take
+    // it over, see ImportLib::add_module), it is freed here
+    delete given;
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {

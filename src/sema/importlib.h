@@ -32,6 +32,9 @@ public:
     struct ImportedLib {
         Module* mod = nullptr;
         std::unique_ptr<struct SemanticAnalyser> sema;
+        // the module was parsed by importfile (the cache owns its AST and frees it, see
+        // ~ImportLib); a module of add_module or newmodule belongs to its caller
+        bool owns_mod = false;
         // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
         // has no analyser: its names are unknown)
         bool analysed = false;
@@ -43,7 +46,8 @@ public:
     ImportLib(ImportLib&&) = delete;
     ImportLib& operator=(ImportLib&&) = delete;
 
-    // frees the analysers and the modules it parsed
+    // frees the analysers and the modules it parsed (the modules of add_module / newmodule stay
+    // owned by their caller)
     ~ImportLib();
 
     // drops a published module: the analyser of the cache is freed with it, the module is not

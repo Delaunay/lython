@@ -257,6 +257,9 @@ TEST_CASE("NativeModule_Ownership") {
 
     // the cache publishes the module the builder owns: the program that reads it does not free it
     REQUIRE(imported.add_module("ownership_native_module", mod));
+    // the builder does not free the module it made: the ImportLib that made it owns it
+    // (ImportLib::newmodule), the cache only publishes it (add_module)
+    CHECK(nativemodule.get_module() == mod);
 
     // a program that reads the native module: every node sema makes for it is owned by that
     // program, none of them is made under the AST of the module it read

@@ -13,6 +13,7 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "sema/sema.h"
+#include "utilities/recursion.h"
 #include "utilities/strings.h"
 #include "dependencies/formatter.h"
 #include "sema/importlib.h"
@@ -32,9 +33,15 @@ ImportLib::~ImportLib() {
     for (auto& item: imported) {
         item.second.sema.reset();
     }
-    // the modules are not freed here: they are the AST of an analysis (a module the cache parsed
-    // is freed with the analysis that parsed it, a module a caller published by its builder), and
-    // the `modules` array frees the ones this cache made
+    // the modules the cache parsed are freed here, with their analyser: a module a caller gave
+    // (add_module) or made (newmodule) stays owned by its caller (the `modules` array frees the
+    // ones this cache made), the cache only drops it
+    for (auto& item: imported) {
+        if (item.second.owns_mod) {
+            delete item.second.mod;
+        }
+        item.second.mod = nullptr;
+    }
 }
 
 String internal_getenv(String const& name) {
@@ -255,7 +262,16 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
 
     // Run sema on this module
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    sema->exec(mod, 0);
+    try {
+        sema->exec(mod, 0);
+    } catch (RecursionDepthError const&) {
+        // the analysis of the module did not finish: the module is not published, it is dropped
+        // with its analyser (a module a reader holds is a module whose types can dangle)
+        sema.reset();
+        delete mod;
+        kwwarn(outlog(), "Could not analyse {}", modulepath);
+        return nullptr;
+    }
 
     if (sema->has_errors()) {
         // FIXME
@@ -279,6 +295,8 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     ImportedLib& importedlib = imported[modulepath];
     importedlib.mod          = mod;
     importedlib.sema         = std::move(sema);
+    // the cache parsed this module: it owns its AST and frees it with itself (~ImportLib)
+    importedlib.owns_mod     = true;
     importedlib.analysed     = true;
     return &importedlib;
 }
@@ -317,7 +335,14 @@ bool ImportLib::add_module(String const& name, Module* module)
     // the module is analysed here (the caller gives the module): the analyser belongs to the
     // cache, it is freed with it (remove_module, ~ImportLib)
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    sema->exec(module, 0);
+    try {
+        sema->exec(module, 0);
+    } catch (RecursionDepthError const&) {
+        // the analysis of the module did not finish: the module is not published, its analyser is
+        // dropped with it (a module a reader holds is a module whose types can dangle)
+        sema.reset();
+        return false;
+    }
 
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if (imported.count(name) != 0) {
@@ -335,6 +360,8 @@ bool ImportLib::add_module(String const& name, Module* module)
     ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);
+    // the module is the AST of its caller (it is not freed here, see ~ImportLib)
+    importedlib.owns_mod     = false;
     importedlib.analysed     = true;
     return true;
 }

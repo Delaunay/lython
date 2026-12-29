@@ -53,9 +53,13 @@ another module pointing into it:
   are read by every analysis of the process, from any thread): ``share_recursively`` marks them
   and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``,
   ``ImportLib::add_module``);
-* the cache publishes a module but never takes it over: the AST stays owned by whoever made it
-  (``ImportLib::newmodule`` for a native module, the parsing analysis for a parsed one),
-  ``ImportLib::remove_module`` frees only the analyser and ``~ImportLib`` frees no module;
+* the cache publishes a module but never takes a module it did not parse over: the AST of a
+  module of ``add_module`` or ``newmodule`` stays owned by its caller (a native module: the
+  ``ImportLib`` that made it, ``ImportLib::newmodule``), ``ImportLib::remove_module`` frees only
+  the analyser and ``~ImportLib`` frees only the modules it parsed itself (``owns_mod``);
+* a module the cache parses is analysed under a guard: when its analysis does not finish
+  (``RecursionDepthError``) it is not published, it is dropped with its analyser instead - a
+  module a reader holds is a module whose types can dangle;
 * sema never writes into a shared class: an attribute of a shared class is not changed
   (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
   class is read by several modules, a cache entry would be a type of one of them pointing into the

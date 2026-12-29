@@ -166,6 +166,10 @@ struct NativeModuleBuilder {
      {}
 
 
+    // the module the builder made: the ImportLib it was made with owns it (ImportLib::newmodule)
+    // and frees it with itself; a cache a module was published in (add_module) only publishes it,
+    // it does not take it over. The builder does not free it: the analyses that import a published
+    // module read its AST, freeing it here would leave their types pointing into it
     Module* get_module() {
         return module;
     }
