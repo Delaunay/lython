@@ -36,6 +36,10 @@ struct Program {
     std::vector<int> path;
     std::string      rule;
     unsigned int     seed = 0;
+    // the generation limits the program was made with: a replay needs the same ones, the
+    // generator takes its cheapest choices once it is exhausted (`fuzzer -d` / `-b`)
+    int max_depth = 10;
+    int budget    = 250;
 };
 
 // what lython did with a program
@@ -67,8 +71,12 @@ std::vector<String> const& rules();
 // (the defaults are the ones of the `fuzzer` command line: 10 and 250)
 Program generate_program(String const& rule, unsigned seed, int max_depth = 10, int budget = 250);
 
-// the same program again, from its decision path (`fuzzer -r <path>`)
-Program replay_program(String const& rule, std::vector<int> const& path);
+// the same program again, from its decision path (`fuzzer -r <path>`). The decision path is
+// only enough when the generation limits are the ones the program was generated with: the
+// choices the generator makes depend on `exhausted()` (max_depth / budget), so a program
+// saved with `-d` / `-b` must be replayed with the same ones.
+Program replay_program(String const& rule, std::vector<int> const& path,
+                       int max_depth = 10, int budget = 250);
 
 // lexer + parser + sema: the diagnostics of the program, the parser's first (the module is
 // not analysed when the parser found an error)
@@ -78,12 +86,21 @@ Outcome analyse(Program const& program);
 // parsed and analysed again by the VM, this is the program as the user runs it)
 Outcome run(Program const& program);
 
-// <dir>/<name>.py: the program with a `# rule / seed / path` header, and <dir>/<name>.path:
-// the decision path on one line, what `fuzzer -r` takes back
+// <dir>/<name>.py: the program with a `# rule / seed / depth / budget / path` header, and
+// <dir>/<name>.path: the decision path on one line, what `fuzzer -r` takes back
 bool save_failure(String const& dir, String const& name, Program const& program, String const& note);
 
 // the decision path as one line of commas (`save_failure`, the `# path:` header)
 String path_to_string(std::vector<int> const& path);
+
+// the generation limits of a saved program, read back from the header of `<name>.py` (or of
+// the `.path` file): `fuzzer -r` needs them to give the program back. The defaults are the
+// ones of the command line (10 / 250) when the file does not say.
+struct Limits {
+    int max_depth = 10;
+    int budget    = 250;
+};
+Limits read_limits(String const& file);
 
 }  // namespace fuzz
 }  // namespace lython

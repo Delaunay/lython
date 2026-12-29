@@ -12,7 +12,10 @@
 //      -r <path>       replay a decision path (comma separated ints, a `<name>.path` file)
 //                      instead of generating: the same program comes back whatever -s is.
 //                      With several rules the paths are matched to them in order, one each
-//                      (`fuzzer -r a.path -r b.path expr constant`)
+//                      (`fuzzer -r a.path -r b.path expr constant`). The generation limits
+//                      of the saved program are read back from its file, so a failure saved
+//                      with -d / -b replays with the same ones; give -d / -b to override
+//      -p              accepted and ignored: the decision path is always printed
 //      -l              list the available rules
 //      --check         parse, analyse (sema) and run each sample instead of printing it:
 //                      print `ok` or the first diagnostic of each program and write the
@@ -63,11 +66,20 @@ static bool is_rule(Str const& name) {
     return false;
 }
 
-// a decision path: commas, or a `<name>.path` file holding them
-static std::vector<int> parse_path(Str const& arg) {
+// a decision path: commas, or a `<name>.path` file holding them (a file is recognised by its
+// `/`, its `.path` suffix or a second line holding the generation limits of the program)
+static std::vector<int> parse_path(Str const& arg, bool* is_file = nullptr) {
     std::vector<int> path;
     std::string      text(arg.data(), arg.size());
-    if (arg.find('/') != Str::npos || text.find(".path") != std::string::npos) {
+    bool file = arg.find('/') != Str::npos || text.find(".path") != std::string::npos;
+    if (!file) {
+        // a bare comma list has no newline; a saved file does (the limits of the program)
+        file = text.find('\n') != std::string::npos;
+    }
+    if (is_file != nullptr) {
+        *is_file = file;
+    }
+    if (file) {
         std::ifstream file(text);
         if (!file) {
             std::cerr << "Could not open " << text << "\n";
@@ -89,7 +101,7 @@ static std::vector<int> parse_path(Str const& arg) {
 static void usage(const char* prog) {
     std::cerr << "Usage: " << prog
               << " [rule...] [-n count] [-s seed] [-d depth] [-b budget] [-o dir] [-r path]"
-                 " [-l] [--check]\n";
+                 " [-p] [-l] [--check]\n";
 }
 
 // parse + sema + run one program, print what lython did with it, save the failures.
@@ -102,11 +114,12 @@ static int check(Str const& rule, unsigned seed, int max_depth, int budget, Str 
         execution = fuzz::run(program);
     }
 
-    if (!analysis.parsed) {
-        Diagnostic const& first = analysis.diagnostics.front();
-        std::cout << "FAIL " << rule << " #" << seed << " parse " << first.code << " line "
-                  << first.range.lineno << ": " << first.message << "\n";
+    if (!analysis.diagnostics.empty()) {
+        // the parser rejected it, or sema did: the first record, with its stable code
+        std::cout << "FAIL " << rule << " #" << seed << (analysis.parsed ? " sema " : " parse ")
+                  << analysis.code << " line " << analysis.lineno << ": " << analysis.message << "\n";
     } else if (!execution.ran) {
+        // it parsed and analysed, the register VM raised: its own error text
         std::cout << "FAIL " << rule << " #" << seed << " run: " << execution.error << "\n";
     } else {
         std::cout << "ok   " << rule << " #" << seed << "\n";
@@ -117,7 +130,9 @@ static int check(Str const& rule, unsigned seed, int max_depth, int budget, Str 
         return 1;
     }
 
-    String note = analysis.parsed ? String("run error") : String("parse error");
+    String note = analysis.diagnostics.empty()
+                          ? String("run error")
+                          : (analysis.parsed ? String("sema error") : String("parse error"));
     String name = String(rule) + String("_") + String(std::to_string(seed).c_str());
     if (!fuzz::save_failure(String(output_dir.data(), output_dir.size()), name, program, note)) {
         std::cerr << "Could not write the failure to " << output_dir << "\n";
@@ -133,12 +148,22 @@ int main(int argc, const char* argv[]) {
     unsigned             seed       = std::random_device()();
     int                  max_depth  = 10;
     int                  budget     = 250;
-    Str                  output_dir = "";
-    bool                 replay     = false;
-    bool                 do_check   = false;
-    // one decision path per `-r`, matched to the rules in order
-    std::vector<std::vector<int>> replay_paths;
-    size_t                        replay_slot = 0;
+    // were -d / -b given on the command line? They override the limits a saved program was
+    // generated with (read back from its file by `-r`)
+    bool                 depth_given  = false;
+    bool                 budget_given = false;
+    Str                  output_dir   = "";
+    bool                 replay       = false;
+    bool                 do_check     = false;
+    // one decision path per `-r`, matched to the rules in order, with the generation limits
+    // the saved program was made with (read back from its file, the command line overrides)
+    struct Replay {
+        std::vector<int> path;
+        int              max_depth;
+        int              budget;
+    };
+    std::vector<Replay> replay_paths;
+    size_t              replay_slot = 0;
 
     for (int i = 1; i < argc; i++) {
         Str  arg       = argv[i];
@@ -160,13 +185,28 @@ int main(int argc, const char* argv[]) {
             seed = unsigned(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "-d" && has_value) {
             max_depth = std::atoi(argv[++i]);
+            depth_given = true;
         } else if (arg == "-b" && has_value) {
             budget = std::atoi(argv[++i]);
+            budget_given = true;
         } else if (arg == "-o" && has_value) {
             output_dir = argv[++i];
         } else if (arg == "-r" && has_value) {
             replay       = true;
-            replay_paths.push_back(parse_path(argv[++i]));
+            Str                value   = argv[++i];
+            bool               is_file = false;
+            std::vector<int>   path    = parse_path(value, &is_file);
+            // the limits of a saved program are in its file; `-d` / `-b` on the command line
+            // override them
+            Replay entry{path, max_depth, budget};
+            if (is_file) {
+                fuzz::Limits limits = fuzz::read_limits(String(value.data(), value.size()));
+                entry.max_depth = depth_given ? max_depth : limits.max_depth;
+                entry.budget    = budget_given ? budget : limits.budget;
+            }
+            replay_paths.push_back(entry);
+        } else if (arg == "-p") {
+            // accepted and ignored: the decision path is always printed now
         } else if (is_rule(arg)) {
             selected.push_back(arg);
         } else {
@@ -218,9 +258,12 @@ int main(int argc, const char* argv[]) {
                 // seed is. The paths are matched to the rules in order, one each: `-r a -r b` with
                 // `fuzzer expr constant` replays a of expr and b of constant
                 size_t slot = replay_slot++;
-                program = slot < replay_paths.size()
-                              ? fuzz::replay_program(String(rule), replay_paths[slot])
-                              : Program{};
+                if (slot < replay_paths.size()) {
+                    Replay const& entry = replay_paths[slot];
+                    program = fuzz::replay_program(String(rule), entry.path, entry.max_depth, entry.budget);
+                } else {
+                    program = Program{};
+                }
             } else {
                 program = fuzz::generate_program(String(rule), sample_seed, max_depth, budget);
             }

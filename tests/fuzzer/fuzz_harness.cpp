@@ -19,6 +19,7 @@
 #include "utilities/recursion.h"
 
 #include <fstream>
+#include <cstdlib>
 #include <sstream>
 
 namespace lython {
@@ -229,27 +230,46 @@ Program generate_program(String const& rule, unsigned seed, int max_depth, int b
     if (code.empty() || code.back() != '\n') {
         code += "\n";
     }
-    return Program{String(code), std::vector<int>(gen.path.begin(), gen.path.end()),
-                   std::string(rule.data(), rule.size()), seed};
+    Program program;
+    program.code      = String(code);
+    program.path      = std::vector<int>(gen.path.begin(), gen.path.end());
+    program.rule      = std::string(rule.data(), rule.size());
+    program.seed      = seed;
+    program.max_depth = max_depth;
+    program.budget    = budget;
+    return program;
 }
 
-Program replay_program(String const& rule, std::vector<int> const& path) {
+Program replay_program(String const& rule, std::vector<int> const& path, int max_depth, int budget) {
     Branch* root = rule_of(rule);
     if (root == nullptr) {
         return Program{String(""), path, std::string(rule.data(), rule.size()), 0};
     }
 
-    g::Generator gen(0, 10, 250);
+    // the same limits the program was generated with: `Builder::choose` / `count` ask
+    // `gen.exhausted()`, so a path replayed with the wrong depth or budget takes other
+    // choices and gives another program back
+    g::Generator gen(0, max_depth, budget);
     gen.set_replay(path);
     Str          code = g::generate(root, gen);
     if (code.empty() || code.back() != '\n') {
         code += "\n";
     }
-    return Program{String(code), path, std::string(rule.data(), rule.size()), 0};
+    Program program;
+    program.code      = String(code);
+    program.path      = path;
+    program.rule      = std::string(rule.data(), rule.size());
+    program.max_depth = max_depth;
+    program.budget    = budget;
+    return program;
 }
 
 Outcome analyse(Program const& program) {
     Outcome outcome;
+
+    // the parser and sema log what they do (`[T] ...`): with hundreds of generated programs
+    // that is what fills a terminal, and the harness only reports the diagnostics
+    outlog().disable_all();
 
     Str          reader_code = std::string(program.code.data(), program.code.size());
     StringBuffer reader(reader_code, String("fuzz.py"));
@@ -297,18 +317,17 @@ Outcome analyse(Program const& program) {
         for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
             outcome.diagnostics.push_back(diagnostic);
         }
-        for (auto const& error: sema.errors) {
-            // the message of the errors that are not diagnostics (`RecursionError` of a
-            // module too deep for sema): what the compiler of the VM reports
-            if (error->cached_message.empty()) {
-                error->generate_message();
-            }
-        }
     }
 
     // the module owns the anchors of the records: free it after they were read (the `String`
     // fields of the records are copies)
     delete mod;
+
+    // ... and the anchors go away with it: a copy of a record outlives the module, its
+    // `anchor` would dangle
+    for (Diagnostic& diagnostic: outcome.diagnostics) {
+        diagnostic.anchor = nullptr;
+    }
 
     if (!outcome.diagnostics.empty()) {
         Diagnostic const& first = outcome.diagnostics.front();
@@ -347,7 +366,9 @@ bool save_failure(String const& dir, String const& name, Program const& program,
         return false;
     }
     file << "# rule: " << program.rule << " seed: " << program.seed << "\n";
-    file << "# path: " << path_to_string(program.path) << "\n";
+    file << "# depth: " << program.max_depth << " budget: " << program.budget << "\n";
+    String path_line = path_to_string(program.path);
+    file << "# path: " << String(path_line.data(), path_line.size()) << "\n";
     if (!note.empty()) {
         file << "# " << note << "\n";
     }
@@ -366,8 +387,35 @@ bool save_failure(String const& dir, String const& name, Program const& program,
         return false;
     }
     path << path_to_string(program.path) << "\n";
+    // the limits the program was generated with, so `fuzzer -r` can give it back: they are
+    // not part of the path (the first line is what `fuzzer -r` reads)
+    path << "# depth: " << program.max_depth << " budget: " << program.budget << "\n";
     path.close();
     return true;
+}
+
+Limits read_limits(String const& file) {
+    Limits limits;
+    std::ifstream in(std::string(file.data(), file.size()));
+    if (!in) {
+        return limits;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] != '#') {
+            continue;
+        }
+        size_t depth = line.find("depth:");
+        if (depth == std::string::npos) {
+            continue;
+        }
+        limits.max_depth = std::atoi(line.c_str() + depth + 6);
+        size_t budget = line.find("budget:");
+        if (budget != std::string::npos) {
+            limits.budget = std::atoi(line.c_str() + budget + 7);
+        }
+    }
+    return limits;
 }
 
 }  // namespace fuzz

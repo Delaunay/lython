@@ -58,6 +58,7 @@ The command line
 * ``-b <budget>`` — the number of tokens it writes before that (default 250)
 * ``-o <dir>`` — write each sample to ``<dir>/<rule>_<i>.py`` instead of stdout
 * ``-r <path>`` — replay a decision path instead of generating (see below)
+* ``-p`` — accepted and ignored: the decision path is always printed
 * ``-l`` — list the rules
 * ``--check`` — parse, analyse and run each sample instead of printing it
 
@@ -88,6 +89,8 @@ what lython did with it::
 * ``ok`` — the program parsed, was analysed and ran without raising
 * ``FAIL ... parse <code> line <n>: <message>`` — the parser rejected it; the code is the
   stable diagnostic code (``E-syntax``, ...) and the line the record points at
+* ``FAIL ... sema <code> line <n>: <message>`` — it parsed but sema rejected it, with the
+  code of the first of its records
 * ``FAIL ... run: <error>`` — it parsed and analysed but the register VM raised (a traceback,
   or the ``SyntaxError`` of the compiler which stops the program before it starts)
 
@@ -102,8 +105,10 @@ The failure directory
 ``save_failure`` (and ``--check -o``) writes two files per failure:
 
 * ``<dir>/<name>.py`` — the program, with a ``# rule / seed / path`` header and the note
-  (``parse error`` or ``run error``)
+  (``parse error``, ``sema error`` or ``run error``), and the generation limits it was made
+  with (``# depth: <max_depth> budget: <budget>``)
 * ``<dir>/<name>.path`` — the decision path on one line, what ``fuzzer -r`` takes back
+  (its second line holds the same limits, what ``-r`` reads back)
 
 Replaying
 ---------
@@ -118,6 +123,16 @@ comma separated path or a ``<name>.path`` file; with several rules the paths are
 them in order, one each (``fuzzer -r a.path -r b.path expr constant`` replays ``a`` of
 ``expr`` and ``b`` of ``constant``). ``--check`` does not replay: it generates.
 
+A file argument is recognised by its ``/``, its ``.path`` suffix or a second line; a bare
+comma list is taken as the path itself.
+
+The decision path alone is not enough to replay a program: the generator takes its cheapest
+choices once it is exhausted, and whether it is exhausted depends on ``-d`` / ``-b``. A
+``<name>.path`` file therefore carries the limits the program was generated with and ``-r``
+reads them back, so a failure saved with ``-d 25 -b 1000`` replays with the same ones. Give
+``-d`` / ``-b`` on the command line to override them (a bare comma list has no limits to read:
+it replays with the defaults, 10 and 250).
+
 The library
 -----------
 
@@ -126,15 +141,18 @@ grammar (``gr_mod.cpp``, ``gr_statement.cpp``, ``gr_expression.cpp``, ``gr_patte
 ``gr_xml.cpp``).
 
 * ``generate_program(rule, seed, max_depth, budget)`` — the program and its decision path
-* ``replay_program(rule, path)`` — the same program again, from its path
+* ``replay_program(rule, path, max_depth, budget)`` — the same program again, from its path
+  and the limits it was generated with (see `Replaying`_)
 * ``analyse(program)`` — lexer, parser and sema: the ``Diagnostic`` records, in source order
   (the parser's first; the module is not analysed on top of the parser's errors)
 * ``run(program)`` — the register VM: what the program printed and what it raised
 * ``save_failure(dir, name, program, note)`` — the two files above
+* ``read_limits(file)`` — the ``max_depth`` / ``budget`` a saved program was made with
 
 ``Outcome`` carries ``parsed``, ``ran``, ``output``, ``error``, the ``diagnostics`` and the
 ``code`` / ``lineno`` / ``message`` of the first one. The records are copied before the module
-they were made of is deleted: a diagnostic's ``anchor`` points into the module.
+they were made of is deleted, and their ``anchor`` (which points into it) is nulled: a
+``Diagnostic`` copy never outlives the module it was made of.
 
 Two rules to respect when using the library:
 
