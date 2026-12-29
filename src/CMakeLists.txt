@@ -37,6 +37,10 @@ SET(ADD_HEADERS
     ast/nodes.h
     ast/ops.h
 
+    # the diagnostics of the parser and of sema (a record, its JSON document)
+    diagnostics.h
+    diagnostics_json.h
+
     # ast/values/native.h
     # ast/values/generator.h
     utilities/magic.h
@@ -131,6 +135,9 @@ ADD_CUSTOM_COMMAND(
 
 SET(ADD_SOURCE
     ast/nodes.cpp
+
+    diagnostics.cpp
+    diagnostics_json.cpp
 
     generated.cpp
 

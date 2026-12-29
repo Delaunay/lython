@@ -55,8 +55,10 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         }
 
         // the name is bound even when the module was not found: its uses are not reported again
+        // (a module sema cannot read has an unknown content: it is not a module sema can call)
+        bool missing = mod == nullptr && !runtime_module(importsys, full);
         if (name.asname.has_value()) {
-            bindings.add(name.asname.value(), mod, lython::Module_t());
+            bindings.add(name.asname.value(), mod, missing ? nullptr : lython::Module_t());
             continue;
         }
 
@@ -65,7 +67,7 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         if (dot != String::npos) {
             bindings.add(StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
         } else {
-            bindings.add(name.name, mod, lython::Module_t());
+            bindings.add(name.name, mod, missing ? nullptr : lython::Module_t());
         }
     }
     return nullptr;
@@ -126,16 +128,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     }
 
     // the names of a module sema cannot read are bound with an unknown type
-    // (`from m import *` binds names sema does not know: the unknown names are not reported)
-    auto bind_unknown = [&]() {
-        for (auto& name: n->names) {
-            if (str(name.name) == "*") {
-                dynamic_names = true;
-                continue;
-            }
-            bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
-        }
-    };
+    bind_unknown(n);
 
     // relative import (from . import x, from .m import y): the module is read from the package
     // the module being analysed belongs to (`from .base import VALUE` in pkg.sub reads pkg.base)
@@ -153,7 +146,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
         if (package.empty() && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, RelativeImportError, n->level.value());
-            bind_unknown();
+            bind_unknown(n);
             return nullptr;
         }
 
@@ -162,14 +155,14 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
             if (!runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
                 SEMA_ERROR(n, ModuleNotFoundError, StringRef(full));
             }
-            bind_unknown();
+            bind_unknown(n);
             return nullptr;
         }
         return bind_imported(imported, n);
     }
 
     if (!n->module.has_value()) {
-        bind_unknown();
+        bind_unknown(n);
         return nullptr;
     }
 
@@ -203,7 +196,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
             }
         }
         // a directive of the compiler (the module itself may be absent)
-        bind_unknown();
+        bind_unknown(n);
         return nullptr;
     }
 
@@ -213,11 +206,23 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         if (!runtime_module(importsys, str(n->module.value())) && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
         }
-        bind_unknown();
+        bind_unknown(n);
         return nullptr;
     }
 
     return bind_imported(imported, n);
+}
+
+// the names of an import whose module sema does not read are bound with an unknown type
+// (`from m import *` binds names sema does not know: the unknown names are not reported)
+void SemanticAnalyser::bind_unknown(ImportFrom* n) {
+    for (auto& name: n->names) {
+        if (str(name.name) == "*") {
+            dynamic_names = true;
+            continue;
+        }
+        bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
+    }
 }
 
 // the names of `from m import x` of a module sema read: every alias is bound with the value it
@@ -227,6 +232,11 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
     for (auto& name: n->names) {
         StringRef nm = name.name;
         if (str(nm) == "*") {
+            // a module of the cache without an analyser: the names it binds are unknown
+            if (imported->sema == nullptr) {
+                bind_unknown(n);
+                continue;
+            }
             // from m import *: the public names of the module (the names it binds at its top
             // level, after the builtins); __all__ is not read: more names than python binds
             Bindings const& names = imported->sema->bindings;
@@ -242,9 +252,17 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
 
         StringRef bound = name.asname.has_value() ? name.asname.value() : nm;
 
-        // functions and classes are statements, variables are the targets of assignments; a name
-        // sema does not find (a submodule, a name bound in a branch or by an import, a name of a
-        // native module sema does not read) is unknown
+        // a module sema could not read (`from missing_xyz import thing`): its names are unknown,
+        // their uses are not reported again (the ModuleNotFoundError is the only error). A module
+        // sema *did* analyse keeps its own errors and its names are checked here too
+        if (imported->sema == nullptr) {
+            bindings.add(bound, nullptr, nullptr);
+            continue;
+        }
+
+        // functions and classes are statements, variables are the targets of assignments;
+        // a name sema does not find (a submodule, a name bound in a branch or by an import, a
+        // name of a native module sema does not read) is unknown
         StmtNode* value = find(imported->mod->body, nm);
         if (value == nullptr) {
             bindings.add(bound, nullptr, nullptr);
@@ -252,8 +270,12 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
         }
 
         ExprNode* type = nullptr;
-        if (BindingEntry* entry = imported->sema->bindings.find(nm)) {
-            type = entry->type;
+        // a module of the cache has no analyser when it was not parsed and analysed here
+        // (add_module gives a module the cache does not analyse): its names are unknown
+        if (imported->sema != nullptr) {
+            if (BindingEntry* entry = imported->sema->bindings.find(nm)) {
+                type = entry->type;
+            }
         }
         bindings.add(bound, value, type);
     }

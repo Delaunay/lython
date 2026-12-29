@@ -6,6 +6,7 @@
 #include "rvm/vm.h"
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -132,6 +133,71 @@ TEST_CASE("RVM_core_programs") {
 }
 
 TEST_CASE("RVM_without_library") {
+    // the native modules: rvm/library.cpp lists them (the single source of truth, what sema binds
+    // through provides_module without reading a file). Every one of them is registered by the VM
+    // and importable without the standard library.
+    std::vector<std::string> const& natives = rvm::native_module_names();
+
+    SECTION("the list is the list of the factories the VM registers") {
+        // the other direction: a `__native_module_<name>` factory added in builtins.cpp /
+        // weakref.cpp and left out of library.cpp would be invisible to sema (a false
+        // ModuleNotFoundError of `lython lint`) and would not be imported by the VM without a
+        // loader. `__native_module__js` (src/wasm/api.cpp) is the one platform specific native,
+        // registered by the wasm host only, outside of a VM built here.
+        outlog().disable_all();
+        rvm::VM vm;
+        vm.set_library("");
+        std::vector<std::string> registered;
+        for (auto const& entry: vm.builtins->table.entries) {
+            if (!entry.alive || !entry.key.is<rvm::String>()) {
+                continue;
+            }
+            std::string const key = entry.key.as<rvm::String>()->data;
+            if (key.rfind("__native_module_", 0) == 0) {
+                registered.push_back(key.substr(strlen("__native_module_")));
+            }
+        }
+        vm.shutdown();
+
+        std::sort(registered.begin(), registered.end());
+        std::vector<std::string> sorted = natives;
+        std::sort(sorted.begin(), sorted.end());
+        std::string joined;
+        for (std::string const& name: registered) {
+            joined += name + " ";
+        }
+        INFO(joined);
+        REQUIRE(registered == sorted);
+    }
+
+    SECTION("every native module is provided by the VM core") {
+        for (std::string const& name: natives) {
+            INFO(name);
+            REQUIRE(rvm::is_native_module(name));
+            REQUIRE(rvm::provides_module(name));
+        }
+        REQUIRE(!rvm::is_native_module("json"));
+        REQUIRE(!rvm::is_native_module(""));
+    }
+
+    SECTION("every native module imports without the library") {
+        for (std::string const& name: natives) {
+            INFO(name);
+            Run r = run_core("import " + name + "\n");
+            INFO(r.result.error);
+            REQUIRE(r.result.ok);
+        }
+        // the ones the program uses: their objects are made by the core, not by lib/
+        Run r = run_core("import math, sys, gc, types, errno, atexit, _weakref, builtins, comptime\n"
+                         "print(math.sqrt(16), type(sys.path).__name__, gc.isenabled())\n"
+                         "print(types.FunctionType.__name__, errno.ENOENT)\n"
+                         "print(list[int], int | None)\n"
+                         "print(comptime.Name('x').id, isinstance(comptime.Name('x'), comptime.Node))\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out == "4.0 list True\nfunction 2\nlist[int] int | None\nx True\n");
+    }
+
     SECTION("the modules of the library are not found") {
         for (const char* module: {"json", "abc", "asyncio", "typing", "io", "os", "re", "collections",
                                   "dataclasses", "enum", "functools", "warnings"}) {
@@ -151,16 +217,6 @@ TEST_CASE("RVM_without_library") {
                          "    print(type(e).__name__, e.name)\n");
         REQUIRE(r.result.ok);
         REQUIRE(r.out == "ModuleNotFoundError json\n");
-    }
-
-    SECTION("the native modules of the core") {
-        Run r = run_core("import math, sys, gc, types, errno, atexit, _weakref, builtins\n"
-                         "print(math.sqrt(16), type(sys.path).__name__, gc.isenabled())\n"
-                         "print(types.FunctionType.__name__, errno.ENOENT)\n"
-                         "print(list[int], int | None)\n");
-        INFO(r.result.error);
-        REQUIRE(r.result.ok);
-        REQUIRE(r.out == "4.0 list True\nfunction 2\nlist[int] int | None\n");
     }
 
     SECTION("the features written with the library name it") {

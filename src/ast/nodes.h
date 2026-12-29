@@ -1372,6 +1372,11 @@ struct Arrow: public ExprNode {
     Array<StringRef>      names;     // Allow the names to be there as well
     Dict<StringRef, bool> defaults;  //
     ExprNode*             returns = nullptr;
+    // Callable[..., R]: any number of arguments of any type, the arguments are not known
+    bool variadic = false;
+    // the arguments that can only be given by keyword (the same length as `names` when the
+    // arrow is built by add_arguments), the ones that take any argument (`*`, `**`) are not
+    Array<bool> kwonly;
 
     int arg_count() const { return int(args.size()); }
 
@@ -1401,6 +1406,9 @@ struct TupleType: public ExprNode {
     TupleType(): ExprNode(NodeKind::TupleType) {}
 
     Array<ExprNode*> types;
+    // tuple[T, ...]: a tuple of any length, every element is types[0] (the number of elements
+    // is not known: unpacking and indexing do not check it)
+    bool variadic = false;
 };
 
 struct BuiltinType: public ExprNode {

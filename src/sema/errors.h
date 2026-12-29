@@ -4,6 +4,7 @@
 #include <ostream>
 
 #include "ast/nodes.h"
+#include "diagnostics.h"
 #include "printer/error_printer.h"
 #include "sema/builtin.h"
 
@@ -16,6 +17,14 @@ StmtNode* get_parent_stmt(Node* node);
 struct SemaException: public LythonException {
     ExprNode* expr = nullptr;
     StmtNode* stmt = nullptr;
+
+    // the stable code of the problem ("E-name-undefined"), the class sets its own default
+    // (`NameError` names its node `code`, python does: it sets `SemaException::code`)
+    String code;
+
+    // the diagnostic of an error: the code of the class, its message, the file of the lexer
+    // ("<input>" without one), the range of the node it points at
+    Diagnostic diagnostic(String const& file = "<input>") const;
 
     SemaException(ExprNode* expr): expr(expr), stmt(get_parent_stmt(expr)), cached_message("") {}
 
@@ -76,10 +85,14 @@ struct SemaException: public LythonException {
 struct AttributeError: public SemaException {
     AttributeError(ClassDef* obj, StringRef attr):
         obj(obj), attr(attr)  //
-    {}
+    {
+        code = "E-attr-undefined";
+    }
 
     // builtin types (no ClassDef): the message is complete
-    AttributeError(std::string const& msg): SemaException(msg), obj(nullptr) {}
+    AttributeError(std::string const& msg): SemaException(msg), obj(nullptr) {
+        code = "E-attr-undefined";
+    }
 
     std::string message() const override;
 
@@ -98,7 +111,9 @@ struct AttributeError: public SemaException {
  * NameError: name 'x' is not defined
  */
 struct NameError: public SemaException {
-    NameError(Node* code, StringRef name): code(code), name(name) {}
+    NameError(Node* node, StringRef name): code(node), name(name) {
+        SemaException::code = "E-name-undefined";
+    }
 
     std::string message() const override;
 
@@ -116,14 +131,18 @@ struct NameError: public SemaException {
  * SyntaxError: 'break' outside loop
  */
 struct SemaSyntaxError: public SemaException {
-    SemaSyntaxError(std::string const& msg): SemaException("SyntaxError: " + msg) {}
+    SemaSyntaxError(std::string const& msg): SemaException("SyntaxError: " + msg) {
+        code = "E-syntax";
+    }
 
     std::string message() const override { return cached_message; }
 };
 
 // the module is nested too deeply to be analysed (python fails to compile it)
 struct RecursionError: public SemaException {
-    RecursionError(std::string const& msg): SemaException("RecursionError: " + msg) {}
+    RecursionError(std::string const& msg): SemaException("RecursionError: " + msg) {
+        code = "E-recursion";
+    }
 
     std::string message() const override { return cached_message; }
 };
@@ -137,7 +156,9 @@ struct RecursionError: public SemaException {
  * ValueError: too many values to unpack (expected 2)
  */
 struct ValueError: public SemaException {
-    ValueError(std::string const& msg): SemaException("ValueError: " + msg) {}
+    ValueError(std::string const& msg): SemaException("ValueError: " + msg) {
+        code = "E-value-unpack";
+    }
 
     std::string message() const override { return cached_message; }
 };
@@ -151,7 +172,9 @@ struct ValueError: public SemaException {
  * IndexError: tuple index out of range
  */
 struct IndexError: public SemaException {
-    IndexError(std::string const& msg): SemaException("IndexError: " + msg) {}
+    IndexError(std::string const& msg): SemaException("IndexError: " + msg) {
+        code = "E-index-out-of-range";
+    }
 
     std::string message() const override { return cached_message; }
 };
@@ -167,14 +190,27 @@ struct IndexError: public SemaException {
  *
  */
 struct TypeError: public SemaException {
-    TypeError(std::string const& msg): SemaException(msg) {}
-    TypeError(String const& msg): SemaException(std::string(msg.c_str())) {}
-    TypeError(const char* msg): SemaException(std::string(msg)) {}
+    // the message only: the code of the kind of type error it reports ("E-type-not-callable").
+    // The code is a `std::string`: the messages are built with fmt, they are not lython Strings
+    TypeError(std::string const& msg, std::string const& code = "E-type-incompatible"):
+        SemaException(msg)  //
+    {
+        this->code = code;
+    }
+    TypeError(String const& msg, std::string const& code = "E-type-incompatible"):
+        TypeError(std::string(msg.c_str()), code)  //
+    {}
+    TypeError(const char* msg, std::string const& code = "E-type-incompatible"):
+        TypeError(std::string(msg), code)  //
+    {}
 
-    TypeError(
-        ExprNode* lhs, TypeExpr* lhs_t, ExprNode* rhs, TypeExpr* rhs_t, CodeLocation const& loc):
-        lhs_v(lhs),
-        lhs_t(lhs_t), rhs_v(rhs), rhs_t(rhs_t) {}
+    TypeError(ExprNode*           lhs,
+              TypeExpr*           lhs_t,
+              ExprNode*           rhs,
+              TypeExpr*           rhs_t,
+              CodeLocation const& loc): lhs_v(lhs), lhs_t(lhs_t), rhs_v(rhs), rhs_t(rhs_t) {
+        code = "E-type-incompatible";
+    }
 
     std::string message() const override;
 
@@ -190,7 +226,10 @@ struct TypeError: public SemaException {
 
 struct UnsupportedOperand: public SemaException {
     UnsupportedOperand(String const& str, TypeExpr* lhs_t, TypeExpr* rhs_t):
-        operand(str), lhs_t(lhs_t), rhs_t(rhs_t) {}
+        operand(str), lhs_t(lhs_t), rhs_t(rhs_t)  //
+    {
+        code = "E-type-unsupported-operand";
+    }
 
     std::string message() const override;
 
@@ -203,7 +242,10 @@ struct UnsupportedOperand: public SemaException {
 
 struct RecursiveDefinition: public SemaException {
     RecursiveDefinition(String const& str, ExprNode* fun, ClassDef* cls):
-        msg(str), fun(fun), cls(cls) {}
+        msg(str), fun(fun), cls(cls)  //
+    {
+        code = "E-definition-recursive";
+    }
 
     std::string message() const override;
 
@@ -215,7 +257,7 @@ struct RecursiveDefinition: public SemaException {
 };
 
 struct ModuleNotFoundError: public SemaException {
-    ModuleNotFoundError(StringRef const& mod): module(mod) {}
+    ModuleNotFoundError(StringRef const& mod): module(mod) { code = "E-import-module-not-found"; }
 
     std::string message() const override;
 
@@ -225,7 +267,11 @@ struct ModuleNotFoundError: public SemaException {
 };
 
 struct ImportError: public SemaException {
-    ImportError(StringRef const& mod, StringRef const& name): module(mod), name(name) {}
+    ImportError(StringRef const& mod, StringRef const& name):
+        module(mod), name(name)  //
+    {
+        code = "E-import-name-not-found";
+    }
 
     std::string message() const override;
 
@@ -247,9 +293,14 @@ struct RelativeImportError: public SemaException {
 };
 
 struct SemaErrorPrinter: public BaseErrorPrinter {
-    SemaErrorPrinter(std::ostream& out, class AbstractLexer* lexer = nullptr):
+    SemaErrorPrinter(std::ostream& out, AbstractLexer* lexer = nullptr):
         BaseErrorPrinter(out, lexer)  //
     {}
+
+    // the file of the diagnostic of an error: the name of the lexer, "<input>" without one
+    static String filename(AbstractLexer* lexer);
+
+    void print(Diagnostic const& diag);
 
     void print(SemaException const& err);
 };

@@ -182,6 +182,102 @@ z = twice(name, 1)
 # >> error:: TypeError: expression `twice(name, 1)` of type `((str) -> str, i32) -> i32` is not compatible with expression `twice` of type `((i32) -> i32, i32) -> i32`
 
 
+# > sema: a call through a Callable[..., R] gives its return type, its arguments are not checked
+# >> code
+def apply(f: Callable[..., i32], x: i32) -> i32:
+    return f(x, 1, 2)
+def counter(x: i32, *, step: i32 = 1) -> i32:
+    return x + step
+def required(x: i32, *, step: i32) -> i32:
+    return x + step
+def take1(f: Callable[[i32], i32]) -> i32:
+    return f(1)
+def inc(x: i32) -> i32:
+    return x
+v = counter
+w = required
+a: i32 = apply(v, 1)
+b: i32 = apply(required, 1)
+c: str = apply(v, 1)
+d: i32 = apply(5, 1)
+f: Callable[..., i32] = inc
+g: Callable[[i32], i32] = counter
+g2: Callable[[i32], i32] = required
+h: i32 = take1(required)
+# <<
+
+# >> error:: TypeError: expression `c` of type `str` is not compatible with expression `apply(v, 1)` of type `i32`
+# >> error:: TypeError: expression `apply(5, 1)` of type `(i32, i32) -> i32` is not compatible with expression `apply` of type `((...) -> i32, i32) -> i32`
+# >> error:: TypeError: expression `g2` of type `(i32) -> i32` is not compatible with expression `required` of type `(i32, i32) -> i32`
+# >> error:: TypeError: expression `take1(required)` of type `((i32, i32) -> i32) -> i32` is not compatible with expression `take1` of type `((i32) -> i32) -> i32`
+
+
+# > sema: a call through a function value binds the keyword arguments by name
+# >> code
+def counter(x: i32, *, step: i32 = 1) -> i32:
+    return x + step
+def required(x: i32, *, step: i32) -> i32:
+    return x + step
+def kws(x: i32, **kw: i32) -> i32:
+    return x
+def kwo(x: i32, *, k: str = "a") -> i32:
+    return 1
+def kw2(x: i32, *, k: str) -> i32:
+    return 1
+v = counter
+w = required
+q = kws
+o = kwo
+a: i32 = v(1, step=2)
+b: i32 = w(1, step=2)
+c: i32 = v(1, nope=2)
+d: i32 = w(1)
+e: i32 = v(1, step="s")
+e2: i32 = w(1, 2)
+e3: i32 = o(1, k="s")
+e4: i32 = kw2(1)
+f: i32 = w(1, nope=2)
+g: i32 = q(1, z=2)
+h: i32 = q(x=1, z=2)
+i: i32 = o(1, 2, k="s")
+j: i32 = v(1, step=2, step=3)
+# <<
+
+# >> error:: TypeError: v() got an unexpected keyword argument 'nope'
+# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
+# >> error:: TypeError: expression `v(1, step="s")` of type `(i32, str) -> i32` is not compatible with expression `v` of type `(i32, i32) -> i32`
+# >> error:: TypeError: w() takes 1 positional argument but 2 were given
+# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
+# >> error:: TypeError: kw2() missing 1 required keyword-only argument: 'k'
+# >> error:: TypeError: w() got an unexpected keyword argument 'nope'
+# >> error:: TypeError: w() missing 1 required keyword-only argument: 'step'
+# >> error:: TypeError: o() takes 1 positional argument but 2 were given
+# >> error:: SyntaxError: keyword argument repeated: step
+# >> error:: TypeError: v() got multiple values for argument 'step'
+
+
+# > sema: Callable[..., R]: the arguments are not known (the call is not checked), the return type is
+# >> code
+def run(f: Callable[..., i32]) -> i32:
+    return f(1, 2, 3)
+
+def any_call(f: Callable[..., i32]) -> i32:
+    return f("a", 1.0)
+
+run(lambda a, b: a + b)
+run(lambda: 1)
+any_call(lambda: 1)
+any_call(lambda a, b: a)
+# <<
+
+
+# > sema: the classes sema does not model (type, super, property, ...) answer every attribute
+# >> code
+def fun(t: type, s: super, p: property, m: memoryview, sl: slice) -> i32:
+    return len(t.__name__) + len(s.__class__.__doc__) + len(p.fget) + len(m) + len(sl.start)
+# <<
+
+
 # > sema: the type parameters are names of the function
 # >> code
 def first[T](xs: list[T]) -> T:

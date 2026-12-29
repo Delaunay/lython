@@ -229,14 +229,14 @@ static String without_extension(String const& path) {
     return dot != String::npos && dot > 0 ? path.substr(0, dot) : path;
 }
 
+// a file read from one of the import paths is named by the importer, not by its path:
+// ImportLib::read_source names the modules the host provides
 Module* Parser::parse_module() {
     Module* module   = new Module();
     module->class_id = meta::type_id<Module>();
 
     // the module is named after the file it is read from: `a/b.py` is `a.b`, `a/__init__.py` is
-    // the package `a` (Module::name / Module::package, the relative imports and `__name__`).
-    // The names of the modules are the ones the host gives them (ImportLib::read_source): a file
-    // read from one of the import paths is named by the importer, not by its path
+    // the package `a` (Module::name / Module::package, the relative imports and `__name__`)
     String path(_lex.file_name().c_str());
     if (!path.empty() && path[0] != '<' && !ImportLib::instance()->is_import_path(path)) {
         std::size_t slash = path.find_last_of('/');
@@ -257,6 +257,19 @@ Module* Parser::parse_module() {
 
     parse_to_module(module);
     return module;
+}
+
+Array<Diagnostic> Parser::diagnostics() {
+    Array<Diagnostic> diagnostics;
+    diagnostics.reserve(errors.size());
+    for (ParsingError const& error: errors) {
+        diagnostics.push_back(diagnostic(error));
+    }
+    return diagnostics;
+}
+
+Diagnostic Parser::diagnostic(ParsingError const& error) {
+    return ParsingErrorPrinter::diagnostic_of(error, _lex.file_name());
 }
 
 void Parser::show_diagnostics(std::ostream& out) {

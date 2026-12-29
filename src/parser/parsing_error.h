@@ -2,6 +2,7 @@
 #define LYTHON_PARSER_ERROR_H
 
 #include "ast/nodes.h"
+#include "diagnostics.h"
 #include "dtypes.h"
 #include "lexer/token.h"
 #include "printer/error_printer.h"
@@ -48,6 +49,15 @@ class ParsingErrorPrinter: public BaseErrorPrinter {
 
     // the message of the error (without its kind)
     static String message(ParsingError const& error);
+
+    // the stable code of a parsing error: one per error kind ("E-syntax", "E-indentation", ...)
+    static String code(ParsingError const& error);
+
+    // the diagnostic of a parsing error: its code, its message, the range of the token it
+    // received (the one of the node it was parsing otherwise), the file of the lexer. The
+    // text of a record is not printed: the printer of the parser has the tokens of the
+    // line, it prints them (`print(ParsingError const&)`)
+    static Diagnostic diagnostic_of(ParsingError const& error, String const& file);
 
     bool with_compiler_code_loc = false;
 };

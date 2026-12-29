@@ -2,12 +2,15 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
+
+#include <algorithm>
 
 namespace lython {
 
@@ -36,6 +39,16 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    p->add_argument("--json")  //
+        .help("print the diagnostics as a JSON document (code, severity, message, range)")
+        .default_value(false)
+        .implicit_value(true);
+
+    p->add_argument("--strict")  //
+        .help("fail on the warnings too (an error already fails)")
+        .default_value(false)
+        .implicit_value(true);
+
     return p;
 }
 
@@ -48,12 +61,12 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     Module* mod = parser.parse_module();
 
-    bool quiet = args.get<bool>("--quiet");
-    bool failed = parser.has_errors();
+    bool quiet  = args.get<bool>("--quiet");
+    bool json   = args.get<bool>("--json");
+    bool strict = args.get<bool>("--strict");
 
-    if (failed) {
-        parser.show_diagnostics(std::cout);
-    }
+    // the diagnostics of the parser and of sema are one list of records
+    Array<Diagnostic> diagnostics = parser.diagnostics();
 
     std::string path = args.get<std::string>("--path");
     if (!path.empty()) {
@@ -78,15 +91,42 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     SemanticAnalyser sema;
     sema.exec(mod, 0);
+    for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
+        diagnostics.push_back(diagnostic);
+    }
 
-    if (sema.has_errors()) {
-        failed = true;
+    // an error fails the lint, a warning only with --strict (nothing emits one yet)
+    std::size_t blocking = count_blocking(diagnostics);
+    bool warned = std::any_of(diagnostics.begin(), diagnostics.end(), [](Diagnostic const& d) {
+        return d.severity == Severity::Warning;
+    });
+    bool failed = blocking > 0 || (strict && warned);
+
+    if (json) {
+        std::cout << diagnostics_to_json(diagnostics, json::Format::indented("    ")) << "\n";
+    } else if (!diagnostics.empty()) {
         if (quiet) {
-            for (auto& err: sema.errors) {
-                std::cout << err->what() << "\n";
+            // the messages of the diagnostics, the parsing errors in full (--quiet shortens the
+            // ones of sema: they have a location of their own)
+            std::size_t parsed = parser.get_errors().size();
+            if (parsed > 0) {
+                parser.show_diagnostics(std::cout);
+            }
+            for (std::size_t i = parsed; i < diagnostics.size(); i++) {
+                std::cout << diagnostics[i].message << "\n";
             }
         } else {
-            sema.show_diagnostic(std::cout, &lex);
+            // the parsing errors first, with the printer of the parser (it has the tokens of the
+            // line and the location of the compiler), then the records of sema
+            std::size_t parsed = parser.get_errors().size();
+            if (parsed > 0) {
+                parser.show_diagnostics(std::cout);
+            }
+            for (std::size_t i = parsed; i < diagnostics.size(); i++) {
+                std::cout << "  ";
+                SemaErrorPrinter(std::cout, &lex).print(diagnostics[i]);
+                std::cout << "\n";
+            }
         }
     }
 

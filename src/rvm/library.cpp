@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
+#include <vector>
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -86,15 +87,28 @@ std::string const& default_library_dir() {
     return dir;
 }
 
-// the factories registered as `__native_module_<name>` in builtins.cpp
-static const char* const native_modules[] = {
-    "math",  "types",   "_loop",     "_random", "_time",    "_os", "errno",  "_json",
-    "_typing", "_regex", "threads", "importlib", "sys",  "builtins", "_weakref", "gc", "atexit",
-    "comptime",
-};
+// the factories registered as `__native_module_<name>` in builtins.cpp (math ... builtins, and
+// comptime, the lython only module of the code builders whose factory, comptime::module_comptime,
+// is defined in comptime/builders.cpp), in weakref.cpp (_weakref, gc, atexit). This is the single
+// list of the native modules: sema binds them through provides_module without reading a file
+// (ImportLib::runtime_module), the VM imports them without a loader (VM::import); the wasm host
+// adds `__native_module__js` (src/wasm/api.cpp), a platform specific native outside of this list.
+// tests/rvm_library_test.cpp checks the list against the factories the VM registers.
+static std::vector<std::string> const& names() {
+    static std::vector<std::string> const natives = {
+        "math",     "types",    "_loop",       "_random", "_time",  "_os",
+        "errno",    "_json",    "_typing",     "_regex",  "threads", "importlib",
+        "sys",      "builtins", "_weakref",    "gc",      "atexit",  "comptime",
+    };
+    return natives;
+}
+
+std::vector<std::string> const& native_module_names() {
+    return names();
+}
 
 bool is_native_module(std::string const& name) {
-    for (const char* native: native_modules) {
+    for (std::string const& native: names()) {
         if (name == native) {
             return true;
         }

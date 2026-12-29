@@ -340,6 +340,31 @@ struct ScopeAnalysis {
         pos += 1;
     }
 
+    // a `yield` / `yield from` anywhere in an expression that is not compiled (an annotation of
+    // a function body): the function is still a generator, and an `async def` is still an async
+    // generator (python's compiler sees it, `yields` as well as `generator`)
+    void annotation_yield(ExprNode* node) {
+        if (node == nullptr) {
+            return;
+        }
+        RecursionScope recursion_scope;
+        switch (node->kind) {
+        case NodeKind::Yield:
+            generator = true;
+            yields    = true;
+            if (cast<Yield>(node)->value.has_value()) {
+                annotation_yield(cast<Yield>(node)->value.value());
+            }
+            return;
+        case NodeKind::YieldFrom:
+            generator = true;
+            yields    = true;
+            annotation_yield(cast<YieldFrom>(node)->value);
+            return;
+        default: expr(node); return;
+        }
+    }
+
     void load(std::string const& id) {
         std::string name = key(id);
         // a comprehension of a class body does not see the class variables
@@ -578,6 +603,10 @@ struct ScopeAnalysis {
                     order.push_back(id);
                 }
             }
+            // a `yield` of an annotation of a function body is not compiled (the annotation is
+            // not evaluated there) but python's compiler still sees it: the function is a
+            // generator (`def g(): x: (yield)`)
+            annotation_yield(n->annotation);
             return;
         }
         case NodeKind::Delete:
