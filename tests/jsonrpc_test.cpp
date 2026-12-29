@@ -85,6 +85,8 @@ class ChunkedStream: public std::istream
 };
 
 bool ascii_iequal(std::string_view text, std::string_view name) {
+    std::cout << "[IEQ] called sizes=" << text.size() << " " << name.size() << std::endl;
+    std::cout.flush();
     if (text.size() != name.size()) {
         return false;
     }
@@ -92,11 +94,20 @@ bool ascii_iequal(std::string_view text, std::string_view name) {
         char c = text[i];
         if (c >= 'A' && c <= 'Z') {
             c = char(c - 'A' + 'a');
+        } else if (c >= 'a' && c <= 'z') {
+            c = char(c - 'a' + 'A');
         }
+        std::cout << "[IEQ] i=" << i << " c=" << c << " n=" << name[i] << " eq=" << (c == name[i])
+                  << " low=" << (c >= 'a' && c <= 'z') << " lowc=" << char(c - 'a' + 'A')
+                  << " cast=" << (int)char(c - 'a' + 'A') << " orig=" << (int)text[i]
+                  << " diff=" << (c - name[i]) << " sizeof=" << sizeof(c) << std::endl;
+        std::cout.flush();
         if (c != name[i]) {
             return false;
         }
     }
+    std::cout << "[IEQ] true" << std::endl;
+    std::cout.flush();
     return true;
 }
 
@@ -307,6 +318,41 @@ TEST_CASE("Jsonrpc_header_framing") {
     SECTION("a request, a notification and an unknown method") {
         std::string input = lsp(request("echo", "1")) + lsp("{\"jsonrpc\":\"2.0\",\"method\":\"note\"}") +
                             lsp(request("nope", "2"));
+        std::string one = "Content-Length: 36\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+        std::cout << "[T] one size=" << one.size() << " find=" << one.find("\r\n\r\n") << std::endl;
+        std::cout << "[T] one split n=" << split_messages(one, Framing::Header).size() << std::endl;
+        std::string_view block(one.data(), 18);
+        std::size_t bl = 0;
+        while (bl < block.size()) {
+            std::size_t stop = block.find('\n', bl);
+            std::string_view header =
+                block.substr(bl, stop == std::string_view::npos ? std::string_view::npos : stop - bl);
+            if (!header.empty() && header.back() == '\r') {
+                header.remove_suffix(1);
+            }
+            std::size_t colon = header.find(':');
+            std::string_view name = header.substr(0, colon);
+            std::string_view value = header.substr(colon + 1);
+            while (!value.empty() && value.front() == ' ') {
+                value.remove_prefix(1);
+            }
+            std::cout << "[T] hdr=[" << std::string(header) << "] name=[" << std::string(name)
+                      << "] value=[" << std::string(value) << "] eq=" << ascii_iequal(name, "Content-Length")
+                      << " sizes=" << name.size() << " " << std::string_view("Content-Length").size()
+                      << " bytes=";
+            for (char c : name) {
+                std::cout << (int)c << " ";
+            }
+            std::cout << "| ";
+            std::string_view want("Content-Length");
+            for (char c : want) {
+                std::cout << (int)c << " ";
+            }
+            std::cout << " same=" << (name == want) << " ieq=" << ascii_iequal(name, want) << std::endl;
+            std::cout.flush();
+            bl = stop == std::string_view::npos ? block.size() : stop + 1;
+        }
+        std::cout.flush();
         auto messages = replies(Framing::Header, input, dispatcher);
         REQUIRE(messages.size() == 2);
         CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");

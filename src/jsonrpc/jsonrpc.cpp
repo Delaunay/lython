@@ -344,8 +344,8 @@ class LineFramer: public Framer
         // the bytes of the read are copied into the buffer of the framer: `bytes` point into the
         // buffer the caller reads the stream into, and the framer keeps them past that read
         buffer.append(bytes);
-        // the bytes of the lines the framer has given out: `consumed` counts from the start of the
-        // buffer, so a caller that feeds one read never feeds a byte twice
+        // the bytes of the lines the framer has not given out yet: `consumed` counts the bytes of
+        // the buffer the frame took, so a caller that feeds one read never feeds a byte twice
         std::size_t given = 0;
         for (;;) {
             std::size_t end = buffer.find('\n', given);
@@ -355,11 +355,8 @@ class LineFramer: public Framer
                     throw FramingError("a line is larger than " + std::to_string(options.max_line) + " bytes");
                 }
                 buffer.erase(0, given);
-                // every byte given is held: the caller feeds one read at a time and never feeds a
-                // byte twice
-                Frame incomplete;
-                incomplete.consumed = buffer.size();
-                return incomplete;
+                // every byte given is held: the framer completes no message of this feed()
+                return Frame{};
             }
             std::string line = buffer.substr(given, end - given);
             if (!line.empty() && line.back() == '\r') {
@@ -373,6 +370,7 @@ class LineFramer: public Framer
             Frame frame;
             frame.complete = true;
             frame.body = std::move(line);
+            // the bytes of the buffer the message took: the empty lines before it with its line
             frame.consumed = given;
             buffer.erase(0, given);
             return frame;
@@ -589,21 +587,27 @@ void Server::serve(std::istream& in, std::ostream& out) {
 
         // the framer owns the bytes it is given: it appends them to what it holds and keeps the
         // bytes of the messages that are not complete yet, so a message split over any number of
-        // reads is reassembled by the framer, and one read may hold any number of messages. Each
-        // byte of one read is fed once: `offset` is what the frames consumed of this read so far
+        // reads is reassembled. One read may hold any number of messages: the framer completes one
+        // per feed() and counts the bytes of the buffer the frame took, so the read is fed again
+        // while it holds one and every byte of it is fed once
         std::size_t offset = 0;
-        Frame frame;
         try {
             // the framer owns the bytes it is given: it keeps what a message is not whole with, so
             // a message split over any number of reads is reassembled. One feed() completes one
-            // message, so the read is fed again while it holds one
+            // message and counts the bytes of the buffer the frame took, so the read is fed again
+            // while it holds one and every byte of it is fed once
             while (offset < std::size_t(read)) {
-                frame = framer->feed(std::string_view(bytes.data() + offset, std::size_t(read) - offset));
+                Frame frame = framer->feed(std::string_view(bytes.data() + offset, std::size_t(read) - offset));
                 if (!frame.complete) {
                     // the rest of the message arrives with the next read
                     break;
                 }
-                // the frame took bytes of this read: the next message starts after them
+                if (frame.consumed == 0) {
+                    // the framer completed a message and took nothing of the read: it would take
+                    // the same bytes for ever. The session is over rather than spin on it
+                    log("jsonrpc: the framer consumed nothing of a complete frame");
+                    return;
+                }
                 offset += frame.consumed;
                 std::string body = std::move(frame.body);
                 if (!body.empty()) {
