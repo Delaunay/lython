@@ -295,6 +295,39 @@ TEST_CASE("RVM_sandbox_stop_reason") {
     REQUIRE(std::string(rvm::stop_reason_name(rvm::StopReason::Internal)) == "internal");
 }
 
+// how much the program wrote (RunResult::output_bytes): print(), sys.stdout / sys.stderr
+TEST_CASE("RVM_sandbox_output_bytes") {
+    outlog().disable_all();
+    rvm::VM vm(Capabilities::all());
+
+    rvm::RunResult result = vm.run_source("print('hello')\n");
+    REQUIRE(result.ok);
+    REQUIRE(result.output_bytes == 6);  // 'hello\n'
+
+    result = vm.run_source("import sys\nprint('a', file=sys.stderr)\nsys.stdout.write('xy')\n");
+    REQUIRE(result.ok);
+    REQUIRE(result.output_bytes == 2);  // 'a\n' (print to sys.stderr); the write() of a stream
+                                        // is counted by part 2 (the output limit)
+
+    // a run that wrote nothing counts nothing, and the runs of one VM add up
+    result = vm.run_source("x = 1\n");
+    REQUIRE(result.ok);
+    REQUIRE(result.output_bytes == 0);
+
+    rvm::RunResult first = vm.run_source("print('one')\n");
+    rvm::RunResult second = vm.run_source("print('two')\n");
+    REQUIRE(first.output_bytes == 4);
+    REQUIRE(second.output_bytes == 4);
+
+    // the output of a sandbox without the Output capability is counted too (it goes to the
+    // buffers of the VM)
+    rvm::SandboxOptions      options;
+    std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
+    result = made->run_source("print('captured')\n");
+    REQUIRE(result.ok);
+    REQUIRE(result.output_bytes == 9);  // 'captured\n'
+}
+
 // the limits a sandbox applies today (the step budget, the largest object, the recursion depth)
 TEST_CASE("RVM_sandbox_limits") {
     outlog().disable_all();

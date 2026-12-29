@@ -3358,6 +3358,9 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     pins.push_back(TValue::object(cl));
 
     std::size_t depth = frames.size();
+    // the output of this run is counted from here (RunResult::output_bytes): print() and the
+    // prompt of input(), the writes of the natives
+    std::size_t written = output_written;
     try {
         push_frame(frame);
         result.value = run(frames.size() - 1).value;
@@ -3404,6 +3407,7 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         pop_frame();
     }
     pins.pop_back();
+    result.output_bytes = output_written - written;
     return result;
 }
 

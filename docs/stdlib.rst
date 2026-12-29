@@ -127,8 +127,9 @@ The command line reaches it with ``lython rvm``:
 
 ``RunResult::reason`` says why a run stopped (``StopReason``: ``finished``, ``exit``, ``exception``,
 ``budget``, ``memory``, ``time``, ``output``, ``depth``, ``internal``) and ``RunResult::output_bytes``
-how much the program wrote. Without ``--sandbox`` and without ``--allow`` the VM keeps every
-capability, as before the sandbox flags existed.
+how much the program wrote (``print()`` and the prompt of ``input()``; the writes of a stream are
+added by the output limit of the next part). Without ``--sandbox`` and without ``--allow`` the VM
+keeps every capability, as before the sandbox flags existed.
 
 The standard input of the host
 ------------------------------
