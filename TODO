@@ -12,9 +12,13 @@ Lexer / Parser
       printer, sema, the folding (comptime/walk.h enter_operation) and the lowering (flat
       temporaries), long `and` / `or` / comparison chains are lowered to ifs that follow each
       other (ANF::flat_chain_length): a -O0 build runs a sum of 100000 terms (python: ~10000).
-      Still recursive: attribute / call / subscript chains (`x.a.b...`, ~6000 in a debug
-      build, python ~10000), the tree evaluator (`lython vm`: a sum of 30000 terms is a
-      RecursionError in a -O0 build), the other visitors (equality, context, circle, the clang / llvm codegen)
+      The attribute / call / subscript chains (`x.a.b...`, `f(1)(2)`, `s[0][1]`) are walked by a
+      loop too (split_chain): the printer, the equality pass, the context and the circle passes,
+      the folding, the lowering, the register VM and sema check the stack once for the chain
+      (BaseVisitor::check_chain_depth), a chain of 2000 suffixes runs in a -O0 build
+      (tests/CMakeLists.txt, lython_deep_*). Still recursive: the tree evaluator
+      (`lython vm`: a sum of 30000 terms is a RecursionError in a -O0 build), the clang / llvm
+      codegen
 * [ ] `lython vm` (tree evaluator) crashes on any call of a builtin: `print(1)` is a SIGSEGV in
       VMExec::call (cast<VMNativeFunction> of a bad pointer, vm.cpp:783)
 * [ ] Comments inside brackets: the elements of a call, a list / tuple / set / dict display, a
