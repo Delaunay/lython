@@ -152,3 +152,66 @@ def fun():
 
 # >> error:: TypeError: expression `xs[0]` of type `i32` is not compatible with expression `"a"` of type `str`
 # >> error:: TypeError: list.append() argument 'object' must be `i32`, got `str`
+
+
+# > sema: an annotation that is not a type is an unknown type, not an error (python accepts any expression)
+# >> code
+a: 1 = 1
+b: "a" + "b" = "ab"
+c: -1
+d: b"x"
+def fun(a: 1, b: -1) -> 2:
+    return a
+class K:
+    x: 1 = 1
+# <<
+
+# >> call:: fun(1, 2)
+# >> result:: 1
+# >> type:: None
+
+# > sema: an annotation that is not a type is not checked against the value either
+# >> code
+a: 1 = "s"
+def fun() -> 2:
+    return 1.0
+# <<
+
+# >> call:: fun()
+# >> result:: 1.0
+# >> type:: f64
+
+
+# > sema: a `yield` in the annotation of a function body makes it a generator (an async generator for an `async def`), python's compiler sees it
+# >> code
+async def ag():
+    x: (yield)
+    return 1
+# <<
+
+# >> error:: SyntaxError: 'return' with value in async generator
+# > sema: a tuple of any length: the elements are checked, the number of them is not
+# >> code
+def fun(t: tuple[i32, ...]) -> i32:
+    a, *b = t
+    return t[0] + len(b)
+
+fun((1, 2, 3))
+fun((1,))
+# <<
+
+# > sema: a tuple of any length rejects the elements it cannot hold
+# >> code
+def fun(t: tuple[i32, ...]) -> i32:
+    return t[0] + "a"
+
+fun((1, 2))
+# <<
+
+# >> error:: TypeError: unsupported operand type(s) for Add: 'i32' and 'str'
+
+# > sema: the object types of builtins.pyi are types (range, generator[T], dict_keys[T], ...)
+# >> code
+def fun(r: range, g: generator[i32], v: dict_keys[str], c: coroutine[i32], w: dict_values[i32], x: dict_items[tuple[str, i32]]) -> i32:
+    return len(r) + next(iter(g)) + len(v) + len(w) + len(x)
+# <<
