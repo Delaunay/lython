@@ -183,6 +183,22 @@ Name* SemanticAnalyser::make_ref(Node* parent, TypeExpr* type) {
     return bindings.make_reference(parent, StringRef(), type);
 }
 
+// the type of a name an import binds: the binding of this analysis must not point into the AST
+// of another module (the module is dropped from the import cache, its analysis is freed, the AST
+// of a module a caller published is freed by its builder). A type of the module read is re-made
+// here as a node of this analysis, under the module it analyses (GCObject::new_object parents it
+// to GCObject::shared_owner): the nodes of the module read are read, not copied. The static
+// builtin types and a type this analysis already made are as they are
+TypeExpr* SemanticAnalyser::read_type(TypeExpr* type) {
+    // the static builtin types are shared by every analysis of the process, they have no owner
+    // and no children (src/sema/builtin.cpp)
+    if (type == nullptr || type->get_gc_parent() == nullptr || own == nullptr ||
+        GCObject::owned_by(type, own)) {
+        return type;
+    }
+    return make_ref(own, type);
+}
+
 bool SemanticAnalyser::typecheck(
     ExprNode* lhs, TypeExpr* lhs_t, ExprNode* rhs, TypeExpr* rhs_t, CodeLocation const& loc) {
 

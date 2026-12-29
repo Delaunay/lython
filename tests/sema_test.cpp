@@ -580,6 +580,66 @@ TEST_CASE("SEMA_Ownership") {
     }
 }
 
+TEST_CASE("SEMA_Ownership_Star_Import") {
+    // `from m import *` binds the public names of the module the cache read with their types:
+    // the type of a name of that module is a node of its AST, the binding of the analysis that
+    // reads it must not point into it (the module is dropped from the cache, its analysis is
+    // freed). The types are read of the analysis, like the names of `from m import x`
+    static String name = fmtstr("sema_ownership_star_{}", (void*)&builtin_stub());
+    std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+    std::filesystem::create_directories(folder);
+    {
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Helper:\n"
+             << "    def __init__(self, n: int):\n"
+             << "        self.n = n\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.n\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n"
+             << "counted: int = 0\n"
+             << "_private = 'hidden'\n";
+    }
+    ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import *\n"
+                                                   "h = Helper(1)\n"
+                                                   "v = h.get()\n"
+                                                   "w = twice(2)\n"
+                                                   "c: int = counted\n"
+                                                   "xs: list[int] = [1, 2]\n"),
+                                            sema);
+    Array<String> foreign = audit(*sema, mod);
+    for (std::size_t i = 0; i < foreign.size(); i++) {
+        UNSCOPED_INFO(foreign[i]);
+    }
+    CHECK(foreign.empty());
+
+    // the types of the names the star import bound are read of this analysis: the type of a
+    // function and of a variable is a node sema made for the analysis of the module read (an
+    // arrow, the target of the assignment), it is a node of the tree of this analysis, not a node
+    // of the AST of the module (SemanticAnalyser::read_type: its AST can be freed under the
+    // binding, the module is dropped from the cache)
+    for (StringRef bound: {StringRef("twice"), StringRef("counted")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        INFO(bound << ": " << meta::type_name(entry->type->class_id));
+        CHECK(GCObject::tree_root(entry->type) == mod);
+    }
+
+    // the star import bound the names of the module (the public ones, not the private ones)
+    CHECK(sema->bindings.find(StringRef("Helper")) != nullptr);
+    CHECK(sema->bindings.find(StringRef("twice")) != nullptr);
+    CHECK(sema->bindings.find(StringRef("counted")) != nullptr);
+    CHECK(sema->bindings.find(StringRef("_private")) == nullptr);
+
+    delete sema;
+    delete mod;
+}
+
 TEST_CASE("SEMA_Ownership_Deleted_Module") {
     // a module the program imports that the cache did not parse (ImportLib::add_module: a native
     // module of the VM, the module of a test). The cache shares it when it publishes it but does

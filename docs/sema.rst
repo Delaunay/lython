@@ -59,7 +59,10 @@ another module pointing into it:
 * sema never writes into a shared class: an attribute of a shared class is not changed
   (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
   class is read by several modules, a cache entry would be a type of one of them pointing into the
-  AST of another one.
+  AST of another one;
+* the names an import binds (``from m import x``, ``from m import *``) are bound with the type the
+  module read made for them read of the analysis that reads them (``SemanticAnalyser::read_type``):
+  a type of that AST is a node of the tree of the analysis, never a node of the AST it reads.
 
 ``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
 the types and the values of its bindings, the maps of the analyser) and reports the objects made
@@ -67,8 +70,8 @@ for another analysis that are owned by a third tree. The walk follows every refe
 the annotations of a subscript (``list[int]``, ``dict[str, int]``, ``Iterable[T]``) and their
 parameter, the arguments and the defaults of an arrow, the attributes of a class and its cached
 constructor type (``ClassDef::ctor_t``). The ownership is checked by
-``SEMA_Ownership`` and ``SEMA_Ownership_Deleted_Module`` (``tests/sema_test.cpp``) and by
-``NativeModule_Ownership`` (``tests/vm_test.cpp``).
+``SEMA_Ownership``, ``SEMA_Ownership_Star_Import`` and ``SEMA_Ownership_Deleted_Module``
+(``tests/sema_test.cpp``) and by ``NativeModule_Ownership`` (``tests/vm_test.cpp``).
 
 Builtins
 --------

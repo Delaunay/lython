@@ -284,6 +284,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // read). The type of the analysis is owned by its module, not by the AST it reads
     Name* make_ref(Node* parent, TypeExpr* type);
 
+    // the type of a name an import binds: a type of the module read is re-made for this analysis
+    // (see read_type), the others (the static builtin types, a type of this analysis) are as they
+    // are
+    TypeExpr* read_type(TypeExpr* type);
+
     Arrow* get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 
     Arrow* build_constructor_type(ExprNode* fun, ClassDef* cls, int depth);

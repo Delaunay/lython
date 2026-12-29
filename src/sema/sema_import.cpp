@@ -203,7 +203,9 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
                 if (str(entry.name).rfind("_", 0) == 0) {
                     continue;
                 }
-                bindings.add(entry.name, entry.value, entry.type);
+                // the type of a name of the module read is a node of its AST: bind it of this
+                // analysis, like the names bound below (see read_type)
+                bindings.add(entry.name, entry.value, read_type(entry.type));
             }
             continue;
         }
@@ -236,16 +238,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
             }
         }
 
-        // the type of the name is a node of the AST of the module read: the binding of this
-        // analysis must not point into an AST that can be freed under it (the module is dropped
-        // from the cache, its analysis is freed). The type is re-made here, under the module this
-        // analysis analyses (GCObject::new_object parents it to the owner of the analysis), from
-        // the nodes of the module read: the nodes themselves are read, not copied
-        if (type != nullptr && own != nullptr && !GCObject::owned_by(type, own)) {
-            type = make_ref(own, type);
-        }
-
-        bindings.add(bound, value, type);
+        bindings.add(bound, value, read_type(type));
     }
 
     return nullptr;
