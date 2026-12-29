@@ -268,7 +268,7 @@ ADD_SUBDIRECTORY(jsonrpc)
 # Regular expressions (python's re engine), without the VM
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
-ADD_SUBDIRECTORY(files)
+ADD_SUBDIRECTORY(os)
 
 # the builtin declarations of sema (sema/builtins.pyi, a core file: it describes the builtins of
 # the VM, not the optional python library) compiled into the binary
@@ -286,7 +286,7 @@ ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
 # without installing, library.h)
 SET_SOURCE_FILES_PROPERTIES(rvm/library.cpp PROPERTIES
     COMPILE_DEFINITIONS "LY_LIBRARY_DIR=\"${CMAKE_SOURCE_DIR}/lib\"")
-TARGET_LINK_LIBRARIES(liblython libbuffer libjson libjsonrpc libregex libfiles ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer libjson libjsonrpc libregex libos ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()
