@@ -187,6 +187,13 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // object of builtins.pyi: every class inherits from it
     ClassDef* builtin_object = nullptr;
+
+    // the module this analyser analyses (set by SemanticAnalyser::module): the objects sema makes
+    // for the analysis belong to it, even the ones it makes from the nodes of a tree it reads -
+    // the declarations of builtins.pyi, the AST of an imported module (GCObject::new_object).
+    // nullptr until the analysis starts and after it: an analyser that was never run made no
+    // object of its own
+    Module* own = nullptr;
     // the tree the analysis is reading right now (the module of an import, the module it analyses
     // at its own level): the objects sema makes are made under it (GCObject::new_object), not
     // under the tree they refer to
@@ -271,6 +278,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     void   record_ctor_attributes(ClassDef* n, FunctionDef* ctor, int depth);
 
     String generate_function_name(FunctionDef* n);
+
+    // the type sema makes for a name of another module (an import binds it): a node of the tree
+    // of this analysis, under `parent`, that refers to `type` (the node of the AST of the module
+    // read). The type of the analysis is owned by its module, not by the AST it reads
+    Name* make_ref(Node* parent, TypeExpr* type);
 
     Arrow* get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 

@@ -177,6 +177,12 @@ Name* SemanticAnalyser::make_ref(Node* parent, String const& name, ExprNode* typ
     return make_ref(parent, StringRef(name), type);
 }
 
+// a type sema makes for a name of another module: a node of the tree of this analysis that
+// refers to the type of the module read (see SemanticAnalyser::importfrom)
+Name* SemanticAnalyser::make_ref(Node* parent, TypeExpr* type) {
+    return bindings.make_reference(parent, StringRef(), type);
+}
+
 bool SemanticAnalyser::typecheck(
     ExprNode* lhs, TypeExpr* lhs_t, ExprNode* rhs, TypeExpr* rhs_t, CodeLocation const& loc) {
 
@@ -5776,24 +5782,43 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     int old_module_start = module_start;
     module_start         = int(bindings.bindings.size());
 
-    // the types made from the builtin types and builtins.pyi belong to this module
-    struct OwnerGuard {
-        GCObject* previous;
-        OwnerGuard(GCObject* owner): previous(GCObject::shared_owner()) { GCObject::shared_owner() = owner; }
-        ~OwnerGuard() { GCObject::shared_owner() = previous; }
-    } owner_guard(stmt);
-
     // the module the analyser analyses owns the objects sema makes (GCObject::new_object), even
     // when it reads another tree: the nodes of an imported module (the declarations of the cache,
     // ImportLib::importfile / add_module). The objects made from them are made under this module,
     // not under the tree they refer to: that module is shared when the cache publishes it, so the
-    // objects made from its nodes belong to the analysis that read them, never to its AST
+    // objects made from its nodes belong to the analysis that read them, never to its AST.
+    //
+    // The analyser is the owner, not the module: an analyser that reads several modules (the
+    // nested analysis of an import) makes the objects of every one of them under the module it
+    // analyses, so a module can be freed without leaving a type of another analysis pointing
+    // into its AST. `own` is the module of the analysis, it is what the ownership audit starts
+    // from; it is reset when the analysis is over: the objects of the analyser are the objects of
+    // the module, and nothing is made under it afterwards
+    struct OwnerGuard {
+        SemanticAnalyser& self;
+        GCObject*         previous_owner;
+        Module*           previous_own;
+        OwnerGuard(SemanticAnalyser& self, Module* module): self(self), previous_owner(GCObject::shared_owner()),
+                                        previous_own(self.own) {
+            GCObject::shared_owner() = module;
+            self.own                 = module;
+        }
+        ~OwnerGuard() {
+            GCObject::shared_owner() = previous_owner;
+            self.own                 = previous_own;
+        }
+    } owner_guard(*this, stmt);
+
+    // the tree the analysis reads right now: the module of an import, the module of the analysis
+    // at its own level. The objects sema makes from its nodes are made under the module the
+    // analysis analyses (OwnerGuard), never under the tree it reads: that tree is shared when the
+    // cache publishes it, so the objects belong to the analysis that read them, not to its AST
     struct ReadGuard {
         SemanticAnalyser& self;
         GCObject*         previous;
         ReadGuard(SemanticAnalyser& self, GCObject* reader): self(self), previous(self.reading) {
-            self.reading          = reader;
-            GCObject::shared_owner() = reader;
+            self.reading             = reader;
+            GCObject::shared_owner() = self.own;
         }
         ~ReadGuard() {
             GCObject::shared_owner() = previous;
