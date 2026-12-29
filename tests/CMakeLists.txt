@@ -143,6 +143,7 @@ TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
+TEST_MACRO(complexity .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 
@@ -538,6 +539,55 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
   PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+
+# the cyclomatic complexity of the functions of a file (src/ast/complexity.h)
+ADD_TEST(
+  NAME lython_complexity
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity -h
+)
+
+# the table of the case file: one record per function, sorted by complexity
+ADD_TEST(
+  NAME lython_complexity_table
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_table PROPERTIES
+  PASS_REGULAR_EXPRESSION "everything[ ]+[^\n]*complexity\.py[ ]+B[ ]+6")
+
+# --min shows only the functions of complexity N and above
+ADD_TEST(
+  NAME lython_complexity_min
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --min 6 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_min PROPERTIES
+  PASS_REGULAR_EXPRESSION "everything" FAIL_REGULAR_EXPRESSION "plain")
+
+# --max: 0 while every function is at or below N, 1 as soon as one is above it (for CI)
+ADD_TEST(
+  NAME lython_complexity_max_ok
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 10 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_ok PROPERTIES WILL_FAIL FALSE)
+
+ADD_TEST(
+  NAME lython_complexity_max_fail
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 2 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_fail PROPERTIES WILL_FAIL TRUE)
+
+# --json: one object per function
+ADD_TEST(
+  NAME lython_complexity_json
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"name\": \"everything\"[^\n]*\n[^\n]*\"complexity\": 6[^\n]*\n[^\n]*\"rank\": \"B\"")
 
 ADD_TEST(
   NAME lython_profile

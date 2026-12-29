@@ -3,6 +3,7 @@
 
 #include "cli/commands/code.h"
 #include "cli/commands/codegen.h"
+#include "cli/commands/complexity.h"
 #include "cli/commands/debug.h"
 #include "cli/commands/doc.h"
 #include "cli/commands/format.h"
@@ -44,6 +45,7 @@ int main(int argc, const char* argv[]) {
     auto linter   = std::make_unique<LinterCmd>();
     auto install  = std::make_unique<InstallCmd>();
     auto codegen  = std::make_unique<CodegenCmd>();
+    auto complexity = std::make_unique<ComplexityCmd>();
     auto fmtcmd   = std::make_unique<FormatCmd>();
     auto debug    = std::make_unique<DebugCmd>();
     auto doc      = std::make_unique<DocCmd>();
@@ -61,6 +63,7 @@ int main(int argc, const char* argv[]) {
         linter.get(),
         install.get(),
         codegen.get(),
+        complexity.get(),
         fmtcmd.get(),
         debug.get(),
         doc.get(),

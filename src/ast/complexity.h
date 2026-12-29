@@ -10,22 +10,24 @@
 //  * The pass is independent of the CLI: `lython complexity` prints these records, a lint rule
 //    could turn them into a warning.
 //
-// The complexity is 1 + the number of decision points of the function:
+// The complexity of a function is 1 + the number of decision points of its body:
 //
 //   construct                                  counts
 //   -----------------------------------------  ------------------------------------------
-//   `if`                                       1 per If node; an `elif` is the nested If of
-//                                              the orelse, so it counts once, on its own
+//   `if`                                       1, and 1 per `elif` (`If::tests`)
 //   `while`, `for`, `async for`                1 each
-//   `with`, `async with`                       1 each (the context manager may raise)
-//   each `except` handler of a `try`           1 (`try:` itself is 0, so a bare try costs 0)
+//   `with`, `async with`                       0 (radon does not count them either)
+//   each `except` handler of a `try`           1 (`try:` itself is 0, a bare try costs 0)
 //   each `case` of a `match`                   1, except a wildcard (`case _`, `case *_`)
 //   the guard of a `case ... if ...`           1
 //   `and` / `or`                               the operands beyond the first (n - 1)
 //   conditional expression (`a if c else b`)   1
 //   a comprehension                            1 per `for` clause and per `if` clause
 //   `assert`                                   1 (radon's rule; mccabe's is 0)
-//   an `else:` of a loop or of a `try`         0
+//   the `else:` of a loop or of a `try`        0
+//
+// A nested `def`, `class` or `lambda` is measured on its own: its body is not part of the
+// complexity of the function that holds it.
 //
 // The rank follows radon's: A 1-5, B 6-10, C 11-20, D 21-30, E 31-40, F 41 and above.
 // The length is the number of statements of the body (the docstring is already removed from
@@ -38,6 +40,9 @@ namespace lython {
 
 struct Module;
 
+// Not a reflected AST node: the header generator reflects every struct of src/ast and would
+// then register `Complexity::boolop` as a member of `BoolOp` (the generated.cpp would not
+// compile). The pass is declared in its own namespace, outside of the reflected one.
 struct FunctionComplexity {
     // the qualified name: `f`, `C.f`, `mod.C.f`, `<lambda>` for a lambda
     String name;
