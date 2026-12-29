@@ -245,7 +245,12 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
             // program is such a type: `p = P(3)` then `p = "s"` reports the retype and the
             // program keeps working with the `p` of its first binding)
             if (type != nullptr && previous->type != nullptr &&
-                !compatible(previous->type, type)) {
+                !compatible(previous->type, type) &&
+                // an instance of a class of the program is a type sema knows only through the
+                // statements of its own body (`p = P(3)` then `p = Pos(-5)`): the rule does not
+                // report it (see report_retype), so the name is bound with the value of the
+                // binding and the uses of it are checked against that value
+                !(is_class_type(previous->type) && is_class_type(type))) {
                 // the name keeps the type of its first binding: the report of the rule is the
                 // only diagnostic of it, the uses of the name are not reported again
                 type = previous->type;
