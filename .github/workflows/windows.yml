@@ -1,11 +1,17 @@
 name: windows
 
-# The windows port, worked on in the ci/windows branch: runs on its pushes (and by hand). It joins
-# tests.yml on master once lython builds and its tests pass on windows.
+# The windows port: runs on the pushes to master (and by hand), not on the pull requests. A failure
+# here does not block a PR; an agent watches this workflow and fixes what breaks on windows.
 on:
   push:
-    branches: [ci/windows]
+    branches: [master]
   workflow_dispatch:
+
+# one windows run at a time: the running one finishes (the agent always gets a result), the newest
+# push waits behind it and replaces the older waiting ones
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
