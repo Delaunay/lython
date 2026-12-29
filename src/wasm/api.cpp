@@ -88,7 +88,9 @@
 #include <cstdlib>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 using emscripten::val;
 
@@ -97,24 +99,8 @@ namespace wasm {
 
 namespace {
 
-struct CapabilityName {
-    const char*     name;
-    rvm::Capability cap;
-};
-
-const CapabilityName capability_names[] = {
-    {"file_read", rvm::Capability::FileRead},
-    {"output", rvm::Capability::Output},
-    {"clock", rvm::Capability::Clock},
-    {"random", rvm::Capability::Random},
-    {"event_loop", rvm::Capability::EventLoop},
-    {"environment", rvm::Capability::Environment},
-    {"exit", rvm::Capability::Exit},
-    {"threads", rvm::Capability::Threads},
-    {"file_write", rvm::Capability::FileWrite},
-    {"input", rvm::Capability::Input},
-    {"network", rvm::Capability::Network},
-};
+// the capabilities and the names they are granted by: the single list of rvm/capabilities.cpp
+std::vector<rvm::CapabilityName> const& capability_names() { return rvm::capability_names(); }
 
 rvm::Capabilities default_capabilities() {
     return rvm::Capabilities{
@@ -328,21 +314,16 @@ class Session {
         return out;
     }
 
-    // the names of capability_names, unknown names are an error
+    // the names of rvm::capability_names(), unknown names are an error
     void set_capabilities(val names) {
         rvm::Capabilities granted;
         unsigned          n = names["length"].as<unsigned>();
         for (unsigned i = 0; i < n; ++i) {
-            std::string name  = names[i].as<std::string>();
-            bool        found = false;
-            for (CapabilityName const& c: capability_names) {
-                if (name == c.name) {
-                    granted = granted.with(c.cap);
-                    found   = true;
-                }
-            }
-            if (!found) {
-                val::global("Error").new_(std::string("unknown capability: ") + name).throw_();
+            std::string name = names[i].as<std::string>();
+            try {
+                granted = granted.with(rvm::parse_capability(name));
+            } catch (std::invalid_argument const& error) {
+                val::global("Error").new_(error.what()).throw_();
             }
         }
         caps = granted;
@@ -350,9 +331,9 @@ class Session {
 
     val capabilities() const {
         val out = val::array();
-        for (CapabilityName const& c: capability_names) {
-            if (caps.has(c.cap)) {
-                out.call<void>("push", std::string(c.name));
+        for (rvm::CapabilityName const& c: capability_names()) {
+            if (caps.has(c.second)) {
+                out.call<void>("push", std::string(c.first));
             }
         }
         return out;

@@ -8,22 +8,7 @@
 namespace lython {
 namespace rvm {
 
-const char* capability_name(Capability cap) {
-    switch (cap) {
-    case Capability::FileRead: return "file read";
-    case Capability::Output: return "output";
-    case Capability::Clock: return "clock";
-    case Capability::Random: return "random";
-    case Capability::EventLoop: return "event loop";
-    case Capability::Environment: return "environment";
-    case Capability::Exit: return "exit";
-    case Capability::Threads: return "threads";
-    case Capability::FileWrite: return "file write";
-    case Capability::Input: return "input";
-    case Capability::Network: return "network";
-    }
-    return "?";
-}
+// the names of the capabilities live in rvm/capabilities.cpp (capabilities.h)
 
 // Disk
 // ----

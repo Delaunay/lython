@@ -29,6 +29,8 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace lython {
 namespace rvm {
@@ -50,6 +52,15 @@ enum class Capability : uint32_t
 
 // the name of a capability in the error messages ("clock", "event loop", ...)
 const char* capability_name(Capability cap);
+
+// the capabilities and the names a host grants them by (`lython rvm --allow=FileRead,Output`,
+// Session.setCapabilities(["file_read", ...])): the single list, src/rvm/capabilities.cpp
+typedef std::pair<const char*, Capability> CapabilityName;
+std::vector<CapabilityName> const& capability_names();
+
+// the capability of the name (`FileRead`, `file_read`, `file-read`: the case, the '_' and the
+// '-' do not matter); std::invalid_argument when there is none
+Capability parse_capability(std::string const& name);
 
 struct Capabilities {
     uint32_t bits = 0;

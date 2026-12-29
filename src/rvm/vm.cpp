@@ -173,6 +173,60 @@ void VM::budget_exhausted() {
     raise(b.RuntimeError, "the compile time evaluation exceeded its step budget");
 }
 
+void VM::limit_hit(StopReason reason, std::string message) {
+    limits_hit += 1;
+    throw LimitError{reason, std::move(message)};
+}
+
+const char* stop_reason_name(StopReason reason) {
+    switch (reason) {
+    case StopReason::Finished: return "finished";
+    case StopReason::Exception: return "exception";
+    case StopReason::Exit: return "exit";
+    case StopReason::Budget: return "budget";
+    case StopReason::Memory: return "memory";
+    case StopReason::Time: return "time";
+    case StopReason::Output: return "output";
+    case StopReason::Depth: return "depth";
+    case StopReason::Internal: return "internal";
+    }
+    return "?";
+}
+
+// the native modules a sandbox refuses (VM::sandbox): the factory is taken out of `builtins`,
+// `import <name>` then finds no module like one that is not there
+void VM::deny_module(std::string const& name) {
+    builtins->table.erase(str("__native_module_" + name));
+}
+
+std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
+    std::unique_ptr<VM> vm = std::make_unique<VM>(options.caps);
+
+    // the limits that exist today (limits.h): the step budget, the largest object a native
+    // builds and the recursion depth. 0 keeps the default of the VM
+    if (options.limits.steps > 0) {
+        vm->step_limited    = true;
+        vm->step_budget     = options.limits.steps;
+    }
+    if (options.limits.max_object_size > 0) {
+        vm->max_object_size = options.limits.max_object_size;
+    }
+    if (options.limits.max_depth > 0) {
+        vm->max_depth = options.limits.max_depth;
+    }
+
+    // the modules refused: `_os` and `threads` by default, the only natives that touch the OS
+    // besides the capability gated ones (_time, _loop, _random)
+    std::vector<std::string> denied = options.deny_modules;
+    if (denied.empty()) {
+        denied = {"_os", "threads"};
+    }
+    for (std::string const& name: denied) {
+        vm->deny_module(name);
+    }
+    return vm;
+}
+
 String* VM::StringTable::find(std::string_view text, std::size_t hash) const {
     if (slots.empty()) {
         return nullptr;
@@ -3307,12 +3361,23 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     try {
         push_frame(frame);
         result.value = run(frames.size() - 1).value;
+    } catch (LimitError const& limit) {
+        // a limit of the host stopped the run: no traceback, the guest is not shown where it
+        // was stopped, and no python `except` clause could catch it
+        result.ok     = false;
+        result.reason = limit.reason;
+        result.error  = limit.message + "\n";
+        traceback       = TValue::none();
+        traceback_frame = nullptr;
+        last_exception  = TValue::undef();
     } catch (ScriptError& err) {
         result.ok = false;
+        result.reason = StopReason::Exception;
 
         if (isinstance(err.exception, b.SystemExit)) {
             // python's handle_system_exit: no traceback, the code is the exit status
             result.exited = true;
+            result.reason = StopReason::Exit;
             TValue code   = TValue::none();
             try {
                 NoGC guard(*this);
@@ -3844,8 +3909,9 @@ RunResult VM::run_source(std::string const& code, std::string const& filename) {
     Proto*      proto = compile_source(*this, code, filename, error);
     if (proto == nullptr) {
         RunResult result;
-        result.ok    = false;
-        result.error = error + "\n";
+        result.ok     = false;
+        result.error  = error + "\n";
+        result.reason = StopReason::Exception;
         return result;
     }
 

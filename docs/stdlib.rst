@@ -103,6 +103,33 @@ A stream nobody closed is closed by the finalizer of its ``StreamWriter`` (``lib
 ``StreamWriter.__del__``; CPython also emits a ``ResourceWarning``, ignored by default). A
 ``Server`` nobody closes stays open until its VM is destroyed (the loop closes what is left).
 
+The sandbox of a run
+--------------------
+
+``VM::sandbox(SandboxOptions const&)`` (``src/rvm/limits.h``) makes a VM for a program the host
+does not trust: the capabilities it grants (``SandboxOptions::caps``, none by default), the hard
+limits of its run (``ResourceLimits``: steps, memory, wall time, output, recursion depth, the size
+of the objects the natives build) and the native modules it refuses. A sandbox refuses ``_os`` and
+``threads`` by default (they are the only natives that touch the OS besides the capability gated
+ones): their factory is taken out of ``builtins``, so ``import <name>`` raises a
+``ModuleNotFoundError`` like a module that is not there.
+
+The command line reaches it with ``lython rvm``:
+
+* ``--sandbox``: no capability, the default denied modules
+* ``--allow=<list>`` / ``--deny=<list>``: the capabilities by name (``FileRead``, ``Output``,
+  ``Clock``, ...; ``file_read`` and ``File-Read`` name the same one), or ``all``. An unknown name
+  is an error. ``--allow`` implies ``--sandbox``
+* ``--root=<dir>``: the directory ``FileRead`` / ``FileWrite`` are scoped to
+* ``--steps``, ``--memory``, ``--time``, ``--max-output``, ``--max-depth``: the limits, ``0`` for
+  "no limit"
+* ``--stop-reason``: ``stopped: <reason>`` on stderr when the run did not finish
+
+``RunResult::reason`` says why a run stopped (``StopReason``: ``finished``, ``exit``, ``exception``,
+``budget``, ``memory``, ``time``, ``output``, ``depth``, ``internal``) and ``RunResult::output_bytes``
+how much the program wrote. Without ``--sandbox`` and without ``--allow`` the VM keeps every
+capability, as before the sandbox flags existed.
+
 The standard input of the host
 ------------------------------
 

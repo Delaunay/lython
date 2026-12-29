@@ -141,6 +141,7 @@ TEST_MACRO(rvm_threads . "~[parts]")
 TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
 TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
 TEST_MACRO(rvm_capabilities .)
+TEST_MACRO(rvm_sandbox .)
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
 TEST_MACRO(garbage .)
@@ -381,6 +382,32 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error\\(s\\) \\(--strict\\)\nstatus=1"
   FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+# the sandbox flags (rvm/limits.h): --sandbox refuses the modules that touch the OS and captures
+# the output, --allow grants exactly the capabilities it names, an unknown name is an error
+ADD_TEST(
+  NAME lython_rvm_sandbox
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --sandbox --file \"$1\" 2>/dev/null; echo status=$?; \"$0\" rvm --allow=FileRead,Output --file \"$1\"; echo status=$?; \"$0\" rvm --allow=Syscall --file \"$1\" 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sandbox PROPERTIES
+  PASS_REGULAR_EXPRESSION "^status=1\nhello\n120\nstatus=1"
+  PASS_REGULAR_EXPRESSION "unknown capability: Syscall\nstatus=1")
+# the file is read outside of the sandbox (--allow=FileRead,Output), never inside it
+SET_TESTS_PROPERTIES(lython_rvm_sandbox PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "<_io.TextIOWrapper")
+# --stop-reason: one line on stderr when the run did not finish
+ADD_TEST(
+  NAME lython_rvm_stop_reason
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --stop-reason --file \"$1\" 2>&1; echo status=$?; \"$0\" rvm --stop-reason --file \"$2\" 5 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/uncaught.ly ${CMAKE_SOURCE_DIR}/tests/cli/sys_exit.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason PROPERTIES
+  PASS_REGULAR_EXPRESSION "stopped: exception\nstatus=1"
+  PASS_REGULAR_EXPRESSION "finally\nstopped: exit\nstatus=5")
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "stopped: finished")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
