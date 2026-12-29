@@ -3,10 +3,12 @@
 #include "logging/logging.h"
 #include "revision_data.h"
 #include "rvm/vm.h"
+#include "os/env.h"
+#include "os/files.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <sstream>
 #include <filesystem>
 #include <fstream>
@@ -327,7 +329,7 @@ TEST_CASE("RVM_memory_loader") {
 // variables of the process Environment (os.environ is an empty mapping without it)
 TEST_CASE("RVM_capabilities_os") {
     outlog().disable_all();
-    ::setenv("LYTHON_CAPABILITIES_TEST", "visible", 1);
+    lython::os::setenv("LYTHON_CAPABILITIES_TEST", "visible");
     std::string probe =
         "import os, os.path\n"
         "def check(name, fn):\n"
@@ -417,8 +419,8 @@ TEST_CASE("RVM_capabilities_os") {
     REQUIRE(r.result.ok);
     REQUIRE(r.out == "visible True\n");
     REQUIRE(std::string(std::getenv("LYTHON_CAPABILITIES_SET")) == "from the VM");
-    ::unsetenv("LYTHON_CAPABILITIES_SET");
-    ::unsetenv("LYTHON_CAPABILITIES_TEST");
+    lython::os::unsetenv("LYTHON_CAPABILITIES_SET");
+    lython::os::unsetenv("LYTHON_CAPABILITIES_TEST");
 }
 
 // open() / io: StringIO and BytesIO need nothing, the files FileRead / FileWrite, input() Input
@@ -569,9 +571,11 @@ TEST_CASE("RVM_capabilities_io") {
         INFO(r.result.error);
         REQUIRE(r.result.ok);
         fd = std::stoi(r.out);
-        REQUIRE(::fcntl(fd, F_GETFD) != -1);
+        lython::files::Stat st;
+        REQUIRE(lython::files::fstat(fd, st) == 0);
     }
-    REQUIRE(::fcntl(fd, F_GETFD) == -1);
+    lython::files::Stat st;
+    REQUIRE(lython::files::fstat(fd, st) == EBADF);
 
     std::filesystem::remove_all(dir);
 }
