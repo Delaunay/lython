@@ -92,6 +92,7 @@ TEST_MACRO(equality .)
 TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
+TEST_MACRO(doctest .)
 TEST_MACRO(vm .)
 # every tests/rvm/<name>.py program is three ctests of its own (each ctest has the 60s timeout
 # of CI): rvm.<name>, rvm_gc_stress.<name> and rvm_no_fold.<name> run one section (-c) of

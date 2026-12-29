@@ -77,8 +77,9 @@ struct DoctestBlock {
     DoctestDirective module_default;
 };
 
-// The `>>>` examples of the docstrings of a python source text (a module's `>>>` at the top
-// level is not a docstring: it is not collected, as in python's doctest.testsource)
+// The `>>>` examples of the docstrings of a python source text: a triple-quoted string that
+// starts a block (a module, a function, a class, an `if`), as python's doctest.testsource
+// collects them
 Array<DoctestBlock> extract_python_doctests(String const& filename, String const& text);
 
 // The `>>>` blocks of a .rst / .md file: a `>>>` starts a block, a line at column 0 that is

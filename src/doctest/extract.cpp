@@ -1,0 +1,588 @@
+#include "doctest/extract.h"
+
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
+
+namespace lython {
+
+namespace {
+constexpr std::size_t npos = String::npos;
+}
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// small text helpers
+// ---------------------------------------------------------------------------
+
+// the lines of `text`, split on '\n' (a trailing '\n' does not add an empty line)
+Array<String> split_lines(String const& text) {
+    Array<String> lines;
+    String        current;
+    for (char c: text) {
+        if (c == '\n') {
+            lines.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    return lines;
+}
+
+String strip_left(String const& line) {
+    std::size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+        i += 1;
+    }
+    return line.substr(i);
+}
+
+String strip_right(String const& line) {
+    std::size_t end = line.size();
+    while (end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r')) {
+        end -= 1;
+    }
+    return line.substr(0, end);
+}
+
+String strip(String const& line) {
+    return strip_right(strip_left(line));
+}
+
+// the indentation of the first non-empty line (python's doctest.find_indent)
+int find_indent(String const& text) {
+    for (String const& line: split_lines(text)) {
+        if (strip(line).empty()) {
+            continue;
+        }
+        std::size_t i = 0;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+            i += 1;
+        }
+        return int(i);
+    }
+    return 0;
+}
+
+// drop `n` leading characters from every line (a character, not a display column, like python)
+String dedent(String const& text, int n) {
+    if (n <= 0) {
+        return text;
+    }
+    Array<String> lines = split_lines(text);
+    String        out;
+    for (std::size_t i = 0; i < lines.size(); i++) {
+        String      line  = lines[i];
+        std::size_t removed = 0;
+        while (removed < line.size() && int(removed) < n &&
+               (line[removed] == ' ' || line[removed] == '\t')) {
+            removed += 1;
+        }
+        out += line.substr(removed);
+        if (i + 1 < lines.size()) {
+            out += '\n';
+        }
+    }
+    return out;
+}
+
+bool starts_with(String const& line, String const& prefix) {
+    return line.size() >= prefix.size() && line.compare(0, prefix.size(), prefix) == 0;
+}
+
+// a `>>> ` / `...` prompt line (the prompt alone, or the prompt followed by a space)
+bool is_prompt(String const& line, String const& prompt) {
+    String const rest = strip_left(line);
+    if (!starts_with(rest, prompt)) {
+        return false;
+    }
+    if (rest.size() == prompt.size()) {
+        return true;
+    }
+    return rest[prompt.size()] == ' ';
+}
+
+// the text after the prompt (`>>> ` / `... `), the prompt alone gives an empty line. The rest of
+// the line is kept as written (python's doctest only strips the prompt): the indentation of a
+// `...` continuation is part of the source, and a trailing `# doctest: +SKIP` is too
+String after_prompt(String const& line, String const& prompt) {
+    String const rest = strip_left(line);
+    if (rest.size() == prompt.size()) {
+        return String();
+    }
+    String after = rest.substr(prompt.size());
+    // the prompt is followed by a space (or nothing): drop that one space
+    if (!after.empty() && after[0] == ' ') {
+        after = after.substr(1);
+    }
+    return after;
+}
+
+// ---------------------------------------------------------------------------
+// directives
+// ---------------------------------------------------------------------------
+
+// `# doctest: +ELLIPSIS, +SKIP` (the leading `+` is optional, like python's _parse_options)
+// an unknown name is ignored (python warns; there is nowhere to warn here)
+bool parse_directives(String const& text, DoctestDirective& out) {
+    std::size_t pos = text.find("# doctest:");
+    if (pos == npos) {
+        return false;
+    }
+
+    String rest = text.substr(pos + String("# doctest:").size());
+
+    // split on commas, accept an optional leading `+`
+    String name;
+    bool   found = false;
+    for (std::size_t i = 0; i <= rest.size(); i++) {
+        if (i == rest.size() || rest[i] == ',') {
+            String trimmed = strip(name);
+            if (!trimmed.empty()) {
+                if (trimmed[0] == '+') {
+                    trimmed = trimmed.substr(1);
+                }
+                if (trimmed == "ELLIPSIS") {
+                    out.ellipsis = true;
+                    found        = true;
+                } else if (trimmed == "NORMALIZE_WHITESPACE") {
+                    out.normalize_whitespace = true;
+                    found                    = true;
+                } else if (trimmed == "SKIP") {
+                    out.skip = true;
+                    found    = true;
+                } else if (trimmed == "IGNORE_EXCEPTION_DETAIL") {
+                    out.ignore_exception_detail = true;
+                    found                       = true;
+                } else if (trimmed == "REPORT_UNIFIED_DIFFS") {
+                    out.report_unified_diffs = true;
+                    found                    = true;
+                }
+            }
+            name.clear();
+        } else {
+            name.push_back(rest[i]);
+        }
+    }
+    return found;
+}
+
+// ---------------------------------------------------------------------------
+// the example state machine
+// ---------------------------------------------------------------------------
+
+// the lines are already dedented; `first_line` is the 1-based file line of `lines[0]`
+void parse_examples(Array<String> const& lines, int first_line, DoctestDirective const& block_default,
+                    Array<DoctestExample>& out) {
+    std::size_t i = 0;
+    while (i < lines.size()) {
+        String const& line = lines[i];
+
+        // a `>>>` starts an example, a `...` continues one: a `...` with no `>>>` before it is
+        // not an example (python's doctest raises an example for it, we skip it)
+        if (!is_prompt(line, ">>>")) {
+            i += 1;
+            continue;
+        }
+
+        DoctestExample example;
+        // `first_line` is the 1-based file line of `lines[0]`, so the `>>>` of `lines[i]` is
+        // on the line `first_line + i`
+        example.line      = first_line + int(i);
+        example.directive = block_default;
+
+        // the `>>>` line itself
+        String source = after_prompt(line, ">>>");
+        parse_directives(source, example.directive);
+
+        // the `...` continuation lines
+        std::size_t j = i + 1;
+        while (j < lines.size() && is_prompt(lines[j], "...")) {
+            String cont = after_prompt(lines[j], "...");
+            source += '\n';
+            source += cont;
+            j += 1;
+        }
+        // the directive comment is a comment: it is not part of the example's source
+        std::size_t const comment_at = source.find("# doctest:");
+        if (comment_at != npos) {
+            source = strip_right(source.substr(0, comment_at));
+        }
+        example.source = source;
+
+        // the expected output: every following line until a blank line, a `>>>`/`...` line,
+        // or the end of the block. `<BLANKLINE>` is kept verbatim (the runner translates it)
+        Array<String> want_lines;
+        while (j < lines.size()) {
+            String const& want_line = lines[j];
+            String const  trimmed   = strip(want_line);
+            // a blank line ends the example
+            if (trimmed.empty()) {
+                break;
+            }
+            if (is_prompt(want_line, ">>>") || is_prompt(want_line, "...")) {
+                break;
+            }
+            want_lines.push_back(want_line);
+            j += 1;
+        }
+
+        // join without a trailing newline
+        for (std::size_t k = 0; k < want_lines.size(); k++) {
+            if (k > 0) {
+                example.want += '\n';
+            }
+            example.want += want_lines[k];
+        }
+
+        // the expected exception: `Traceback (most recent call last):`
+        if (!want_lines.empty() && strip(want_lines[0]) == "Traceback (most recent call last):") {
+            example.expect_exception = true;
+
+            // the exception is the last non-blank, non-indented line of the expected output
+            String exc_line;
+            for (std::size_t k = want_lines.size(); k-- > 0;) {
+                String const& wl = want_lines[k];
+                if (strip(wl).empty()) {
+                    continue;
+                }
+                // indented lines are the traceback body
+                if (!wl.empty() && (wl[0] == ' ' || wl[0] == '\t')) {
+                    continue;
+                }
+                exc_line = wl;
+                break;
+            }
+
+            if (!exc_line.empty()) {
+                std::size_t colon = exc_line.find(": ");
+                if (colon != npos) {
+                    example.exception_type    = exc_line.substr(0, colon);
+                    example.exception_message = exc_line.substr(colon + 2);
+                } else {
+                    example.exception_type = exc_line;
+                    // no message: any message is accepted
+                }
+            }
+        }
+
+        out.push_back(example);
+        i = j;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the python token walk
+// ---------------------------------------------------------------------------
+
+struct Frame {
+    int32  col;
+    String qualname;
+    String name;  // the prefix of a string token (`<prefix>` marks such a frame)
+};
+
+// the qualname of a docstring: the names of the blocks it is inside of, "<module>" at the
+// top level. A frame deeper than the docstring is a block it is not inside of.
+String qualname_of(Array<Frame> const& frames, int32 doc_col) {
+    String qualname;
+    for (std::size_t k = 0; k < frames.size(); k++) {
+        // an indent frame carries no name, only the blocks a keyword opens do
+        if (frames[k].qualname.empty() || frames[k].qualname == "<prefix>") {
+            continue;
+        }
+        if (!qualname.empty()) {
+            qualname += '.';
+        }
+        qualname += frames[k].qualname;
+    }
+    if (qualname.empty()) {
+        qualname = "<module>";
+    }
+    return qualname;
+}
+
+// a docstring must be a plain str: reject bytes (b) and f-strings (f)
+bool is_docstring_prefix(String const& prefix) {
+    if (prefix.empty()) {
+        return true;
+    }
+    for (char c: prefix) {
+        char lower = char(::std::tolower((unsigned char)c));
+        if (lower == 'b' || lower == 'f') {
+            return false;
+        }
+    }
+    return true;
+}
+
+// the docstring of the source text: `tok.identifier()` holds the decoded value, the source
+// text (the token's `source()`) is the one as written, quotes included
+String docstring_text(Token const& tok) {
+    String const& source = tok.source();
+    if (source.size() >= 6) {
+        return source.substr(3, source.size() - 6);
+    }
+    return String();
+}
+
+// the opening line of the docstring text: the text starts on the line the token ends on, or
+// on the next one when the text starts with a newline
+int docstring_offset(Token const& tok, String const& doc) {
+    if (!doc.empty() && doc[0] == '\n') {
+        return tok.line() + 1;
+    }
+    return tok.line();
+}
+
+bool opens_block(int8 type) {
+    switch (type) {
+    case tok_def:
+    case tok_class:
+    case tok_struct:
+    case tok_if:
+    case tok_elif:
+    case tok_else:
+    case tok_for:
+    case tok_while:
+    case tok_with:
+    case tok_try:
+    case tok_except:
+    case tok_finally:
+    case tok_case:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// the name of the block a keyword opens: the identifier that follows it, the `.` of an
+// attribute (a method of a class) and the `(` of its parameters
+bool name_part(int8 type) {
+    return type == tok_identifier || type == tok_dot || type == tok_parens;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// extract_python_doctests
+// ---------------------------------------------------------------------------
+
+Array<DoctestBlock> extract_python_doctests(String const& filename, String const& text) {
+    Array<DoctestBlock> blocks;
+
+    StringBuffer reader(text, filename);
+    Lexer        lex(reader);
+
+    Array<Frame> frames;
+    bool         in_name = false;
+
+    Token tok = lex.next_token();
+    while (tok.type() != tok_eof) {
+        int8 type = tok.type();
+
+        if (in_name) {
+            if (name_part(type)) {
+                // the text as written: an identifier, a `.` or a `(`
+                String const& src = tok.source();
+                frames.back().qualname += String(src.begin(), src.end());
+            } else {
+                in_name = false;
+            }
+        }
+
+        if (type == tok_indent) {
+            frames.push_back(Frame{tok.col(), String()});
+        } else if (type == tok_desindent) {
+            if (!frames.empty()) {
+                frames.pop_back();
+            }
+        } else if (type == tok_docstring) {
+            // the prefix of a prefixed string is a tok_formatstr token before it
+            String prefix;
+            if (!frames.empty() && frames.back().qualname == "<prefix>") {
+                prefix = frames.back().name;
+                frames.pop_back();
+            }
+            if (is_docstring_prefix(prefix)) {
+                String doc      = docstring_text(tok);
+                // the qualname is computed after the docstring: a prefixed string is a
+                // tok_formatstr token before it, and that marker frame is not a block
+                String qualname = qualname_of(frames, tok.begin_col());
+
+                DoctestBlock block;
+                block.filename = filename;
+                block.offset   = docstring_offset(tok, doc);
+                block.qualname = qualname;
+
+                // the docstring text is dedented by its own indentation, so that the `>>>` of a
+                // docstring indented by four or by six comes out at column 0
+                int const indent = find_indent(doc);
+                Array<String> lines = split_lines(dedent(doc, indent));
+
+                // the block default: a `# doctest: +NAME` on its own line before the first
+                // `>>>`. It is read here (and not in parse_examples) because a docstring whose
+                // text starts with a newline has its body on the line after the token, so the
+                // 1-based line of `lines[0]` is `tok.line() + 1` and not `tok.line()`.
+                std::size_t first_prompt = 0;
+                for (std::size_t k = 0; k < lines.size(); k++) {
+                    String const& line    = lines[k];
+                    String const  trimmed = strip(line);
+                    if (trimmed.empty()) {
+                        continue;
+                    }
+                    if (is_prompt(line, ">>>")) {
+                        first_prompt = k;
+                        break;
+                    }
+                    if (starts_with(trimmed, "# doctest:")) {
+                        parse_directives(trimmed, block.module_default);
+                    }
+                    break;
+                }
+
+                parse_examples(lines, block.offset, block.module_default, block.examples);
+                for (DoctestExample& example: block.examples) {
+                    example.indent = indent;
+                }
+
+                if (!block.examples.empty()) {
+                    blocks.push_back(block);
+                }
+            }
+        } else if (opens_block(type)) {
+            frames.push_back(Frame{tok.begin_col(), String()});
+            in_name = true;
+        } else if (type == tok_formatstr) {
+            // the prefix of the string that follows it: a marker frame, dropped when the
+            // string token is read
+            frames.push_back(Frame{tok.begin_col(), "<prefix>"});
+            frames.back().name = std::string(tok.identifier().begin(), tok.identifier().end());
+        }
+
+        tok       = lex.next_token();
+    }
+
+    return blocks;
+}
+
+// ---------------------------------------------------------------------------
+// extract_text_doctests
+// ---------------------------------------------------------------------------
+
+Array<DoctestBlock> extract_text_doctests(String const& filename, String const& text,
+                                          DoctestKind kind) {
+    Array<DoctestBlock> blocks;
+    Array<String>       lines = split_lines(text);
+    bool                fence = false;  // inside a markdown fenced block
+
+    std::size_t i = 0;
+    while (i < lines.size()) {
+        String const& line = lines[i];
+
+        // a ```lython / ``` fence opens a markdown block, its closing fence ends it (the
+        // closing fence is skipped by the block collection below)
+        if (kind == DoctestKind::Markdown && !fence) {
+            String const trimmed = strip(line);
+            if (trimmed.size() >= 3 &&
+                (starts_with(trimmed, "```") || starts_with(trimmed, "~~~"))) {
+                fence = true;
+            }
+        }
+
+        // a `>>>` starts a block
+        if (!is_prompt(line, ">>>")) {
+            i += 1;
+            continue;
+        }
+
+        DoctestBlock block;
+        block.filename = filename;
+        block.offset   = int(i) + 1;  // 1-based file line
+        block.qualname = "";          // a text file has no qualname
+
+        // collect the lines of the block: `>>>`, `...`, blank, or indented lines. A fenced
+        // markdown block ends at its closing fence, otherwise a line at column 0 that is
+        // neither a prompt, nor a blank line, nor indented ends it (python's doctest.testfile)
+        Array<String> block_lines;
+        std::size_t   j = i;
+        while (j < lines.size()) {
+            String const& bl      = lines[j];
+            String const  trimmed = strip(bl);
+            bool const    prompt     = is_prompt(bl, ">>>") || is_prompt(bl, "...");
+            bool const    indented   = !bl.empty() && (bl[0] == ' ' || bl[0] == '\t');
+            bool const    fence_line = trimmed.size() >= 3 &&
+                                       (starts_with(trimmed, "```") || starts_with(trimmed, "~~~"));
+            // a line at column 0 that is neither a prompt, nor a blank line, nor indented ends
+            // the block (python's doctest.testfile), unless the block is fenced: there only
+            // the closing fence ends it
+            if (indented) {
+                block_lines.push_back(bl);
+            } else if (trimmed.empty() || prompt) {
+                block_lines.push_back(bl);
+            } else if (fence && fence_line) {
+                // the closing fence is not part of the block
+                fence = false;
+                break;
+            } else {
+                break;
+            }
+            j += 1;
+        }
+
+        // the indentation of the first `>>>`
+        int indent = 0;
+        for (String const& bl: block_lines) {
+            if (is_prompt(bl, ">>>")) {
+                std::size_t k = 0;
+                while (k < bl.size() && (bl[k] == ' ' || bl[k] == '\t')) {
+                    k += 1;
+                }
+                indent = int(k);
+                break;
+            }
+        }
+
+        // join the block lines and dedent
+        String joined;
+        for (std::size_t k = 0; k < block_lines.size(); k++) {
+            if (k > 0) {
+                joined += '\n';
+            }
+            joined += block_lines[k];
+        }
+        String dedented              = dedent(joined, indent);
+        Array<String> dedented_lines = split_lines(dedented);
+
+        // the block default: a `# doctest: +NAME` on its own line at the top
+        for (std::size_t k = 0; k < dedented_lines.size(); k++) {
+            String const& line     = dedented_lines[k];
+            String const  trimmed  = strip(line);
+            if (trimmed.empty()) {
+                continue;
+            }
+            if (is_prompt(line, ">>>")) {
+                break;
+            }
+            if (starts_with(trimmed, "# doctest:")) {
+                parse_directives(trimmed, block.module_default);
+            }
+            break;
+        }
+
+        parse_examples(dedented_lines, block.offset, block.module_default, block.examples);
+
+        if (!block.examples.empty()) {
+            blocks.push_back(block);
+        }
+
+        i = j;
+    }
+
+    return blocks;
+}
+
+}  // namespace lython
