@@ -363,10 +363,11 @@ struct Compiler {
     int compile_test_jump(ExprNode* test, bool jump_if);
 
     // the branches of the coverage (coverage.h): the compiler records one when VM::coverage is
-    // set, `taken` / `folded` are filled at the end of the block (Compiler::close_branch)
-    bool        collecting_coverage = false;
-    std::vector<PendingBranch> pending_branches;
-    int add_branch(int pc, bool loop);
+    // set, its two sides are filled at the end of the block (Compiler::close_branch). A branch of
+    // an `if` / `elif` chain is closed when the statement is over: its test is compiled where the
+    // `if` was and its jumps are patched at the end
+    bool collecting_coverage = false;
+    int  add_branch(int pc, bool loop);
     void close_branch(int test, int jump, bool loop);
 
     [[noreturn]] void fail(std::string const& message);

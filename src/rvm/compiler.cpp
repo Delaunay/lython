@@ -2326,6 +2326,15 @@ static std::set<int> intersect(std::set<int> const& a, std::set<int> const& b) {
     return out;
 }
 
+// a branch the compiler recorded but cannot describe yet: its jumps are patched at the end of the
+// statement (an `if` / `elif` chain), so its two sides are known only then
+struct PendingBranch {
+    int  test;
+    int  jump;
+    int  line;
+    bool loop;
+};
+
 void Compiler::compile_if(If* n) {
     std::vector<int> exits;
 
