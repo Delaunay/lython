@@ -3,7 +3,7 @@
 namespace lython {
 namespace mcp {
 
-bool read_message(std::istream& in, std::string& line) {
+ReadResult read_line(std::istream& in, std::string& line) {
     line.clear();
 
     char c;
@@ -17,19 +17,23 @@ bool read_message(std::istream& in, std::string& line) {
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
-            return true;
+            return ReadResult::Message;
         }
         if (line.size() >= max_message_size) {
             // the guard: drop the rest of the line so the next message is still framed, the
             // caller answers with an InvalidRequest
             std::string junk;
             std::getline(in, junk);
-            return false;
+            return ReadResult::TooLong;
         }
         line.push_back(c);
     }
     // the end of the input: the last line without a newline is a message of its own
-    return !line.empty();
+    return line.empty() ? ReadResult::Eof : ReadResult::Message;
+}
+
+bool read_message(std::istream& in, std::string& line) {
+    return read_line(in, line) == ReadResult::Message;
 }
 
 void write_message(std::ostream& out, json::Value const& message) {
@@ -104,6 +108,37 @@ json::Value dispatch(json::Value const& message, Handler const& call) {
     } catch (...) {
         return error_response(request.id, InternalError, "Internal error");
     }
+}
+
+int serve(std::istream& in, std::ostream& out, Handler const& call) {
+    std::string line;
+    for (;;) {
+        ReadResult result = read_line(in, line);
+        if (result == ReadResult::Eof) {
+            break;
+        }
+        if (result == ReadResult::TooLong) {
+            // the guard, not a policy: answer and keep serving
+            write_message(out, error_response(json::Value(), InvalidRequest, "Request too large"));
+            continue;
+        }
+
+        json::Value message;
+        try {
+            message = json::parse(line);
+        } catch (json::ParseError const&) {
+            write_message(out, error_response(json::Value(), ParseError, "Parse error"));
+            continue;
+        }
+
+        // a notification is answered with nothing, a request with a result or an error
+        json::Value response = dispatch(message, call);
+        if (response.is_null()) {
+            continue;
+        }
+        write_message(out, response);
+    }
+    return 0;
 }
 
 }  // namespace mcp

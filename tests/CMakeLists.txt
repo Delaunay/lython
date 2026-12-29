@@ -303,7 +303,9 @@ SET_TESTS_PROPERTIES(lython_repl PROPERTIES
   FAIL_REGULAR_EXPRESSION "SyntaxError")
 
 # the MCP server on stdio: the request script of tests/mcp/mcp_stdio.sh piped into the binary,
-# one framed answer per request and none for the notification
+# one framed answer per request and none for the notification. The script also sends a line over
+# the 16 MiB cap (an InvalidRequest, the server stays up), an id of null (a request, answered) and
+# a malformed document.
 ADD_TEST(
   NAME lython_mcp
   WORKING_DIRECTORY .
@@ -315,7 +317,9 @@ SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
 {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[[]]}}
 {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}
 {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}
+{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Request too large\"}}
 {\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32601,\"message\":\"Method not found: nope\"}}
+{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}
 {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}
 status=0")
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES

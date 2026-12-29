@@ -7,6 +7,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_all.hpp>
 
@@ -28,6 +29,17 @@ std::string round_trip(json::Value const& message) {
     std::stringstream out;
     write_message(out, message);
     return out.str();
+}
+
+// the lines of a framed output, one document per line
+std::vector<std::string> split_lines(std::string const& text) {
+    std::vector<std::string> lines;
+    std::stringstream        in(text);
+    std::string              line;
+    while (read_message(in, line)) {
+        lines.push_back(line);
+    }
+    return lines;
 }
 
 }  // namespace
@@ -101,6 +113,21 @@ TEST_CASE("MCP framing") {
         REQUIRE(line == "{\"id\": 2}");
     }
 
+    SECTION("read_line tells an over long line from the end of the input") {
+        std::string huge(max_message_size + 1000, 'x');
+        std::stringstream in("{\"id\": 1}\n" + huge + "\n{\"id\": 2}\n");
+
+        std::string line;
+        REQUIRE(read_line(in, line) == ReadResult::Message);
+        REQUIRE(line == "{\"id\": 1}");
+
+        // the guard is not a policy: the over long line does not end the input
+        REQUIRE(read_line(in, line) == ReadResult::TooLong);
+        REQUIRE(read_line(in, line) == ReadResult::Message);
+        REQUIRE(line == "{\"id\": 2}");
+        REQUIRE(read_line(in, line) == ReadResult::Eof);
+    }
+
     SECTION("the end of the input ends the loop") {
         std::stringstream in;
         std::string       line;
@@ -132,6 +159,23 @@ TEST_CASE("MCP dispatch") {
 
         json::Value notification = dispatch(doc("{\"jsonrpc\": \"2.0\", \"method\": \"known\"}"), handler);
         REQUIRE(notification.is_null());
+    }
+
+    SECTION("an id of null is an id: the request is answered") {
+        // {"id": null, "method": ...} is a request of JSON-RPC 2.0, not a notification: it gets
+        // a response whose id is present and null
+        json::Value response = dispatch(doc("{\"jsonrpc\": \"2.0\", \"id\": null, \"method\": \"known\"}"), handler);
+        REQUIRE_FALSE(response.is_null());
+        REQUIRE(response.find("id") != nullptr);
+        REQUIRE(response.find("id")->is_null());
+        REQUIRE(*response.find("result") == doc("{\"method\": \"known\"}"));
+
+        // an error of a request without an id keeps the null id
+        json::Value error = dispatch(doc("{\"jsonrpc\": \"2.0\", \"id\": null, \"method\": \"nope\"}"), handler);
+        REQUIRE_FALSE(error.is_null());
+        REQUIRE(error.find("id") != nullptr);
+        REQUIRE(error.find("id")->is_null());
+        REQUIRE(*error.find("error") == doc("{\"code\": -32601, \"message\": \"Method not found: nope\"}"));
     }
 
     SECTION("the notifications the protocol sends are dropped silently") {
@@ -220,5 +264,97 @@ TEST_CASE("MCP dispatch") {
                      return json::Value();
                  });
         REQUIRE(seen == "outline");
+    }
+}
+
+TEST_CASE("MCP serve") {
+    // the loop of the server: read a line, parse it, answer it. The handler answers `known` with
+    // its name and `tools/list` with an empty table, and throws a MethodNotFound for any other
+    // method (an InternalError for `boom`).
+    auto handler = [](Request const& request) -> json::Value {
+        if (request.method == "boom") {
+            throw std::runtime_error("boom");
+        }
+        if (request.method == "tools/list") {
+            json::Object result;
+            result.emplace_back("tools", json::Array());
+            return json::Value(std::move(result));
+        }
+        if (request.method != "known") {
+            throw HandlerError(MethodNotFound, "Method not found: " + request.method);
+        }
+        return doc("{\"method\": \"" + request.method + "\"}");
+    };
+
+    SECTION("a request in, one line out, no trailing junk") {
+        std::stringstream in("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"known\"}\n");
+        std::stringstream out;
+
+        REQUIRE(serve(in, out, handler) == 0);
+        REQUIRE(out.str() == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"method\":\"known\"}}\n");
+    }
+
+    SECTION("the end of the input ends the loop with status 0") {
+        std::stringstream in;
+        std::stringstream out;
+        REQUIRE(serve(in, out, handler) == 0);
+        REQUIRE(out.str().empty());
+
+        // the last line without its newline is a message of its own
+        std::stringstream last("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"known\"}");
+        std::stringstream out2;
+        REQUIRE(serve(last, out2, handler) == 0);
+        REQUIRE(out2.str() == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"method\":\"known\"}}\n");
+    }
+
+    SECTION("a malformed line is a ParseError and the loop goes on") {
+        std::stringstream in("not json\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"known\"}\n");
+        std::stringstream out;
+        REQUIRE(serve(in, out, handler) == 0);
+
+        std::vector<std::string> lines = split_lines(out.str());
+        REQUIRE(lines.size() == 2);
+        REQUIRE(doc(lines[0]) == doc("{\"jsonrpc\":\"2.0\",\"id\":null,"
+                                     "\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"));
+        REQUIRE(doc(lines[1]) == doc("{\"jsonrpc\":\"2.0\",\"id\":2,"
+                                     "\"result\":{\"method\":\"known\"}}"));
+    }
+
+    SECTION("a line over the cap is an InvalidRequest, not the end of the server") {
+        std::string huge(max_message_size + 1000, 'x');
+        std::stringstream in("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"known\"}\n"
+                             + huge + "\n"
+                             + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n");
+        std::stringstream out;
+        REQUIRE(serve(in, out, handler) == 0);
+
+        std::vector<std::string> lines = split_lines(out.str());
+        REQUIRE(lines.size() == 3);
+        REQUIRE(doc(lines[0]) == doc("{\"jsonrpc\":\"2.0\",\"id\":1,"
+                                     "\"result\":{\"method\":\"known\"}}"));
+        REQUIRE(doc(lines[1]) == doc("{\"jsonrpc\":\"2.0\",\"id\":null,"
+                                     "\"error\":{\"code\":-32600,\"message\":\"Request too large\"}}"));
+        REQUIRE(doc(lines[2]) == doc("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"));
+    }
+
+    SECTION("a notification produces no output") {
+        std::stringstream in("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+                             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"known\"}\n");
+        std::stringstream out;
+        REQUIRE(serve(in, out, handler) == 0);
+        REQUIRE(out.str() == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"method\":\"known\"}}\n");
+    }
+
+    SECTION("a handler that throws is an InternalError, not a crash") {
+        std::stringstream in("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"boom\"}\n"
+                             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n");
+        std::stringstream out;
+        REQUIRE(serve(in, out, handler) == 0);
+
+        std::vector<std::string> lines = split_lines(out.str());
+        REQUIRE(lines.size() == 2);
+        REQUIRE(doc(lines[0]) == doc("{\"jsonrpc\":\"2.0\",\"id\":1,"
+                                     "\"error\":{\"code\":-32603,\"message\":\"boom\"}}"));
+        REQUIRE(doc(lines[1]) == doc("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"));
     }
 }

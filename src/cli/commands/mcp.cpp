@@ -8,7 +8,6 @@
 #include "utilities/strings.h"
 
 #include <iostream>
-#include <stdexcept>
 #include <string>
 
 namespace lython {
@@ -20,20 +19,6 @@ namespace {
 
 // the version of the protocol this server implements, answered when the client asks for none
 constexpr char const* default_protocol_version = "2025-06-18";
-
-// {"jsonrpc": "2.0", "id": null, "error": {"code": <code>, "message": <text>}}: the answer of a
-// line that is not a JSON document at all
-json::Value bad_line(int code, std::string message) {
-    json::Object error;
-    error.emplace_back("code", json::Value(int64_t(code)));
-    error.emplace_back("message", std::move(message));
-
-    json::Object response;
-    response.emplace_back("jsonrpc", "2.0");
-    response.emplace_back("id", json::Value());
-    response.emplace_back("error", json::Value(std::move(error)));
-    return json::Value(std::move(response));
-}
 
 // the methods of the server. The tool table is empty in this part: `initialize` and `tools/list`
 // are answered here, every other request is a MethodNotFound
@@ -96,25 +81,7 @@ int McpCmd::main(argparse::ArgumentParser const& args) {
     }
 
     // one message per line until the end of the input
-    std::string line;
-    while (rpc::read_message(std::cin, line)) {
-        json::Value message;
-        try {
-            message = json::parse(line);
-        } catch (json::ParseError const&) {
-            rpc::write_message(std::cout, bad_line(rpc::ParseError, "Parse error"));
-            continue;
-        }
-
-        // a notification is answered with nothing, a request with a result or an error
-        json::Value response = rpc::dispatch(message, handle);
-        if (response.is_null()) {
-            continue;
-        }
-        rpc::write_message(std::cout, response);
-    }
-
-    return 0;
+    return rpc::serve(std::cin, std::cout, handle);
 }
 
 }  // namespace lython
