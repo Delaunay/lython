@@ -387,8 +387,15 @@ int utime(std::string const& path, int64_t atime_ns, int64_t mtime_ns, bool now,
 }
 
 // X_OK has no meaning for the CRT (it rejects the mode): existence, read and write are checked
+// X_OK is "can run" like on POSIX: the CRT sets _S_IEXEC for a directory and the extensions that
+// run (.exe .com .bat .cmd), _waccess only knows read and write
 int access(std::string const& path, int mode, bool& ok) {
-    ok = ::_waccess(wide(path).c_str(), mode & 06) == 0;
+    std::wstring name = wide(path);
+    ok                = ::_waccess(name.c_str(), mode & 06) == 0;
+    if (ok && (mode & 01)) {
+        struct _stat64 st;
+        ok = ::_wstat64(name.c_str(), &st) == 0 && (st.st_mode & _S_IEXEC) != 0;
+    }
     return 0;
 }
 

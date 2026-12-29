@@ -91,8 +91,9 @@ with open(tool, "w") as f:
 print(shutil.which("mytool", path=bindir))
 if sys.platform == "win32":
     # Windows runs a file by its extension (PATHEXT), it has no execute bit
-    os.rename(tool, tool + ".bat")
-    tool += ".bat"
+    # spelled like PATHEXT: which returns the name with the extension of PATHEXT
+    os.rename(tool, tool + ".BAT")
+    tool += ".BAT"
 else:
     os.chmod(tool, 0o755)
 print(shutil.which("mytool", path=bindir) == tool, shutil.which("nonexistent-tool", path=bindir))
