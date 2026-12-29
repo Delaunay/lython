@@ -1,3 +1,4 @@
+from typing import Any
 # version=2
 # > 
 # >> code
@@ -189,18 +190,19 @@ a = b = 1
 # >> type:: i32
 
 
-# > sema: an annotated variable can be reassigned another type (python ignores the annotation), the variable is unknown afterwards
+# > sema: one name, one type: the first binding fixes the type of the name, a later binding of
+# another type is an error (`Any` opts out)
 # >> code
 x: i32 = 1
 x = 2
 x = "s"
 x = 1.5
 len = 3
-y = 1
+y: Any = 1
 y = "s"
 z: str = y
 def fun(a: i32) -> i32:
-    x = "local"
+    x: Any = "local"
     x = 1.5
     total = 0
     for total in range(3):
@@ -212,6 +214,9 @@ def fun(a: i32) -> i32:
 class A:
     x = "attr"
 # <<
+
+# >> error:: TypeError: 'x' is i32, it cannot be a str; annotate it Any to allow both
+# >> error:: TypeError: 'x' is i32, it cannot be a f64; annotate it Any to allow both
 
 
 # > sema: cannot assign to a call

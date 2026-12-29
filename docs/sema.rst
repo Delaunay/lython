@@ -188,10 +188,44 @@ Sema never reports an error on code python runs: when it cannot know, the type i
 * an unknown operand gives an unknown result; a variable assigned values of different types
   without annotation is unknown afterwards
 
+One name, one type
+------------------
+
+A variable has exactly one type in its scope: the type of its *first* binding fixes it, a later
+binding of another type is an error. This is stricter than python, which rebinds a name freely.
+
+.. code-block:: python
+
+   x: int = 1
+   x: str = "s"   # TypeError: 'x' redeclared as str, was int at line 1
+   x = "s"        # TypeError: 'x' is i32, it cannot be a str; annotate it Any to allow both
+   y = 1
+   y = "s"        # TypeError: 'y' is i32, it cannot be a str; annotate it Any to allow both
+
+* an unannotated name takes the type of its first binding in its scope (module, function, class
+  body); the second one is checked against it like any other assignment
+* a name declared with an annotation keeps that annotation: another annotation of a different type
+  is a redeclaration of the name and reports the line of the first declaration
+* ``Any`` (``Any``, ``typing.Any``, a union holding one of them) opts out of the rule: the name
+  holds values of several types and every later binding is accepted
+
+   .. code-block:: python
+
+      from typing import Any
+      x: Any = 1
+      x = "s"        # ok
+
+* the branches do not join: ``if c: x = 1 else: x = "s"`` is the same error, there is no implicit
+  union of the two branches
+* the attributes of a class body and the attributes a method binds on ``self`` are the names of
+  the class: the first binding of the name fixes its type, a later one of another type is an
+  error. ``self.x`` of a method and the ``x`` of the class body are two names of the class,
+  checked apart; the attributes a subclass redefines are its own names
+* the report is the only diagnostic of the name: the uses of it after the second binding are not
+  reported again
+
 An annotation is checked against the value written with it (``x: f32 = 2.0`` is an error), as a type
-checker would (python ignores them). It does not restrict what comes later: an annotated variable
-that is assigned another value, or a ``+=`` whose result does not fit, is unknown afterwards (python
-ignores it too). The element type of an annotated container is still checked
+checker would (python ignores them). The element type of an annotated container is still checked
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 

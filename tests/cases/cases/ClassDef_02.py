@@ -7,3 +7,4 @@ class Name:
 a = Name()
 a.x = 2
 # <<
+

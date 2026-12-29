@@ -114,6 +114,12 @@ bool is_classmethod(FunctionDef* def);
 // abstractmethod, overload, functools.wraps(...), ...): its signature is checked
 bool transparent_decorators(FunctionDef* def);
 
+// does the expression mention the name `name`? An accumulator (`seed = seed * 2 % 2 ** 64`)
+// keeps the type of the name, it is not a retype of it. The walk is a plain recursion over the
+// children of the expression (the generic `exec` of a visitor is a template whose return type
+// is deduced from the call, it cannot be reached from a header: see sema.cpp)
+bool mentions_name(ExprNode* expr, StringRef name);
+
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
     Bindings bindings;  // This should be outside of sema so it can live on after sema
     bool     forwardpass = false;
@@ -264,6 +270,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // opts out of the "one name, one type" rule. An unknown type (nullptr) is not `Any`.
     static bool type_is_any(TypeExpr* type);
 
+    // the annotation `x: Any` written in the source (`Any`, `typing.Any`, `int | Any`): the
+    // name opts out of the rule, its type is the marker itself (`Any` is not a name of a program)
+    static bool annotation_is_any(ExprNode* annotation);
+
     // a type holding a type parameter of the enclosing class or function (`list[T]`, `dict[K, V]`)
     bool holds_type_param(TypeExpr* type);
 
@@ -282,9 +292,40 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // of an `x: T` statement (the name is redeclared), false for a plain assignment.
     void check_one_type(ExprNode* target, TypeExpr* type, bool annotated, int depth = 0);
 
+    // the same for the attributes of a class body: `x` is the attribute of `cls` the statement
+    // binds (its first binding in the body gives it its type), `annotated` is the annotation of
+    // an `x: T` statement
+    void check_one_attribute_type(ClassDef* cls, StringRef name, TypeExpr* type, bool annotated,
+                                  ExprNode* target = nullptr);
+
+    // the attributes `self.x = ...` of a method (a ctor or a `__new__`) give the class: the
+    // first binding of the name fixes its type, a later binding of another type is an error
+    // (`Any` opts out). The types are kept in `ctor_attributes`, the bindings of the method
+    // scope are dropped when it returns
+    void check_method_attribute(ClassDef* cls, StringRef name, TypeExpr* type, bool annotated,
+                                ExprNode* target);
+
+    // the report itself: `old_t` is the type the first binding of `name` gave it, `first` the
+    // statement that made it, `type` the type this binding gives it
+    void report_retype(ExprNode* target, StringRef name, TypeExpr* old_t, Node* first,
+                       bool was_annotated, TypeExpr* type, bool annotated, int depth = 0);
+
+
+
     // the binding `add_name` is making now comes from an `x: T` annotation (the name is
     // redeclared, not just assigned); annassign sets it around its add_name
     bool binding_annotated = false;
+
+    // the types the methods of a class bound on `self` (`self.x = ...`): the class keeps them
+    // but the method scope does not (its bindings are dropped on return), so the "one name, one
+    // type" check of the attributes of a method needs its own record. Keyed by the class name
+    // and the attribute name
+    struct AttributeType {
+        TypeExpr* type;
+        Node*     stmt;
+        bool      annotated;
+    };
+    Dict<StringRef, Dict<StringRef, AttributeType>> ctor_attributes;
 
     ClassDef* find_class(ExprNode* ref);
 
