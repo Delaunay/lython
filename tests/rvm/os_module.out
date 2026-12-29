@@ -1,4 +1,4 @@
-posix / '\n' . .. . None : /dev/null
+posix / '\n' . .. . None True /dev/null
 True posixpath 0 1 2
 a/b/c.txt /b a/b x a/
 ('/a/b', 'c.txt') ('', 'c.txt') ('/', '') ('a/b', '')
