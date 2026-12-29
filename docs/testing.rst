@@ -39,6 +39,17 @@ A program sema rejects on purpose (it tests the runtime errors) is listed in
 ``tests/sema/rvm_failures.txt``.
 
 
+Grammar fuzzer
+--------------
+
+``tests/fuzzer`` generates random python programs from a grammar of the language and asks
+lython what it does with them: ``liblythonfuzz`` (the grammar and the harness,
+``fuzz_harness.h``) generates a program, parses and analyses it, runs it on the register VM
+and saves the failures with their decision path so they can be replayed. The ``fuzzer``
+executable is the manual triage of the generator (``fuzzer module -n 100 -s 1 --check``);
+it is not a ctest. See `Fuzzing`_ for the rules, the options and the replay path.
+
+
 Round Trips
 -----------
 
