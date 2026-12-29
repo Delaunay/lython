@@ -1,8 +1,17 @@
-# the MCP server on stdio: a fixed request script piped into the real binary, the framed answers
-# of initialize / tools/list / ping, the errors of a malformed line, of a line over the 16 MiB cap
-# (an InvalidRequest, the server stays up and the lines after it are answered) and of an unknown
-# method, an id of null (a request, answered) and a notification (answered with nothing). The
-# script ends with a request, so the server only ends (status 0) when the input is closed.
+# the MCP server on stdio: a fixed request script piped into the real binary. The script holds one
+# line of every case the transport answers:
+#   id 1  initialize: the protocolVersion the client asked for, the serverInfo of lython and its
+#          capabilities
+#   (no id) notifications/initialized: a notification, answered with nothing
+#   id 2  tools/list: the empty table of tools
+#   id 3  ping: an empty object (the LSP ping of the base protocol answers null)
+#   'not json' a line that is not JSON: a -32700 with an id of null
+#   a line over the 16 MiB cap: one -32600 with an id of null; the server drops the line and stays
+#          up, so the lines behind it are answered as well
+#   id 4  an unknown method: a -32601
+#   id null a request with an id of null: answered, with an id of null
+#   id 5  a message whose method is not a string: not a message of the protocol, no reply
+# The script ends with a request, so the server only ends (status 0) when the input is closed.
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \

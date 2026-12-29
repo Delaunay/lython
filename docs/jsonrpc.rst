@@ -109,6 +109,11 @@ The line framing never ends the session on an over-long line: a line larger than
 an ``InvalidRequest`` (``-32600``, ``Request too large``, ``id`` null, since the id of the message
 is lost with its bytes) and keeps reading: the next message is answered as usual.
 
+One over-long line gets **one** ``InvalidRequest``, however many reads its bytes arrive in: the
+framer keeps a ``discarding`` flag from the moment the line passes the cap, drops the rest of it up
+to its newline and gives out the ``too_long`` frame then. The tail of the line is therefore never
+framed as a message of its own (no ``-32700`` for it), and the next line is read as usual.
+
 Every byte of a read is fed to the framer **once**: ``serve`` feeds the read, then asks the framer
 for the messages the bytes it holds complete (an empty ``feed()`` drains its buffer without
 appending anything). A read that holds several messages therefore answers each of them once, and a
