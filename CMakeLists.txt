@@ -111,6 +111,9 @@ ELSEIF(WIN32)
     SET(BUILD_WINDOWS 1)
     # windows.h (through libuv) defines min / max macros; <cmath> has M_PI only with _USE_MATH_DEFINES
     add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
+    # the stack of the main thread and of the threads made without a size: 8 MB like linux (the
+    # default is 1 MB; a Debug build of the recursive descent of the parser / sema / VM needs more)
+    add_link_options(/STACK:8388608)
     add_compile_options(/EHsc)
     add_compile_options(/Z7)
 
