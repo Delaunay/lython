@@ -3,7 +3,7 @@
 #include <cstring>
 #include <string>
 
-#include <unistd.h>
+#include "os/terminal.h"
 
 #include "cli/commands/repl.h"
 
@@ -282,7 +282,7 @@ int ReplCmd::main(argparse::ArgumentParser const& args) {
     } else if (!args.get<std::string>("--stdlib").empty()) {
         repl.vm.set_library(args.get<std::string>("--stdlib"));
     }
-    repl.interactive = isatty(STDIN_FILENO) != 0;
+    repl.interactive = os::isatty(0);
     return repl.main();
 }
 
