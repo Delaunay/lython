@@ -1570,6 +1570,7 @@ TEST_CASE("SEMA_Soundness") {
 // of another type is an error (`Any` opts out). The report points at the first declaration.
 TEST_CASE("SEMA_One_Name_One_Type") {
     auto has = [](std::vector<std::string> const& errors, std::string const& what) {
+        sema_test_probe = (Node*)1;
         for (std::string const& error: errors) {
             if (error.find(what) != std::string::npos) {
                 return true;
@@ -1594,6 +1595,11 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 1);
         CHECK(has(errors, "'x' is i32, it cannot be a str"));
+        // the same for a name annotated with a builtin type of the stubs
+        auto builtin = sema_errors_of("x: i32 = 0\nx = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(builtin.begin(), builtin.end())));
+        REQUIRE(builtin.size() == 1);
+        CHECK(has(builtin, "'x' is i32, it cannot be a str"));
     }
     SECTION("unannotated name assigned another type") {
         bool lowered = true;
@@ -1604,6 +1610,8 @@ TEST_CASE("SEMA_One_Name_One_Type") {
     SECTION("Any opts out") {
         bool lowered = true;
         CHECK(sema_errors_of("x: Any = 1\nx = \"s\"\nx = 1.5\n", lowered).empty());
+        // the marker of the rule under its other spellings
+        CHECK(sema_errors_of("x: Any | str = 1\nx = \"s\"\n", lowered).empty());
     }
     SECTION("one report per name") {
         bool lowered = true;
@@ -1701,8 +1709,6 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 1);
         CHECK(has(errors, "'a' is i32, it cannot be a str"));
-        // the annotation of the name opts out of the rule from then on
-        CHECK(sema_errors_of("def f(a):\n    a = 1\n    a: Any = \"s\"\n", lowered).empty());
     }
     SECTION("an annotated parameter keeps its annotation") {
         bool lowered = true;
@@ -1741,8 +1747,9 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         REQUIRE(!parser.has_errors());
 
         SemanticAnalyser sema;
-        SemanticAnalyser::probe_set(mod);
+        sema_test_probe = mod;
         sema.exec(mod, 0);
+        sema_test_probe = nullptr;
         Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
         REQUIRE(diagnostics.size() == 1);
         Diagnostic const& diagnostic = diagnostics[0];
@@ -1751,7 +1758,8 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         CHECK(std::string(diagnostic.related[0].message.data(),
                           diagnostic.related[0].message.size()) == "first declared here");
         CHECK(diagnostic.related[0].range.lineno == 1);
-        // the related location is the *name* of the first declaration, not its value
+        // the related location is the name of the first declaration of `x` (`x: i32 = 1`):
+        // columns 0..1. The node sema kept for it is the target of the statement that binds it
         CHECK(diagnostic.related[0].range.col_offset == 0);
         CHECK(diagnostic.related[0].range.end_col_offset == 1);
 

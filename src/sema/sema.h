@@ -114,6 +114,7 @@ bool is_classmethod(FunctionDef* def);
 // abstractmethod, overload, functools.wraps(...), ...): its signature is checked
 bool transparent_decorators(FunctionDef* def);
 
+// temporary probe of the "one name, one type" report (removed before committing)
 extern Node* sema_test_probe;
 
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
@@ -314,6 +315,39 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         }
     }
 
+    // the binding fixes the type of the name: a later binding of it is checked against it even
+    // when the type of the binding sema bound was not a type of its own (an annotation that did
+    // not resolve, a value sema could not type). See add_name
+    Dict<StringRef, bool> type_known;
+
+    void mark_type_known(StringRef name) {
+        if (sema_test_probe != nullptr) {
+            fprintf(stderr, "PROBE mark_type_known %d\n", int(type_known.size()));
+        }
+        type_known[name] = true;
+    }
+
+    bool type_known_name(StringRef name) const {
+        auto it = type_known.find(name);
+        return it != type_known.end() && it->second;
+    }
+
+    // the scope of the function now analysed: the parameters annotated in its signature fix
+    // their type, the names of the scope are dropped when the returned guard is destroyed
+    struct DeclaredParameters {
+        SemanticAnalyser* sema;
+        Dict<StringRef, bool> saved;
+        ~DeclaredParameters() { sema->type_known = saved; }
+    };
+
+    DeclaredParameters declared_parameters(Array<StringRef> const& names) {
+        Dict<StringRef, bool> saved = type_known;
+        for (StringRef name: names) {
+            mark_type_known(name);
+        }
+        return DeclaredParameters{this, saved};
+    }
+
     // the node sema bound for the *first* binding of `name` in its scope (the target of it, the
     // declaration of it for a `global x` or for an attribute of a class body): the related
     // location of the report of the rule. The binding entry of a name is replaced by every
@@ -325,9 +359,6 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
             first_declarations[name][binding] = true;
         }
     }
-
-    // temporary probe of the "one name, one type" report (removed before committing)
-    static void probe_set(Node* n);
 
     // the target of the statement that binds a name (the `Name` of `x = 1`, the `Attribute` of
     // `self.x = 1`, the `Target` of `for x in ...`): the related location of the report of the
@@ -342,6 +373,21 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
             return nullptr;
         }
         return it->second.find(binding) != it->second.end() ? binding : nullptr;
+    }
+
+    // the node sema bound for the statement that binds `name` in its scope (the target of it
+    // when the statement has one of its own): the related location of the report of the rule.
+    // The binding entry of a name holds the *value* of its statement, so the node of the
+    // declaration is looked up in the marks of the first declaration
+    Node* declaration_of(StringRef name, BindingEntry const* previous) const {
+        if (previous == nullptr) {
+            return nullptr;
+        }
+        if (Node* first = first_declaration(name, binding_target(previous->value))) {
+            return first;
+        }
+        Node* target = binding_target(previous->value);
+        return target != nullptr ? target : previous->value;
     }
 
     // the binding was accepted without a report: the name does not keep its type

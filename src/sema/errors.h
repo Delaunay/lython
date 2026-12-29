@@ -252,8 +252,11 @@ struct RedeclaredName: public SemaException {
                    bool         annotated):
         name(name), old_t(old_t), new_t(new_t), first(first), annotated(annotated) {
         code = annotated ? "E-type-redeclared" : "E-type-incompatible";
-        if (first != nullptr) {
-            // the first declaration of the name: the node sema bound for its first binding
+        // the first declaration of the name (`x` of `x: i32 = 1`): the node sema bound for its
+        // first binding. A node that has no location of its own (a value sema built, the target
+        // of a binding it rewrote) is not a location a reader can be pointed at
+        if (first != nullptr && DiagnosticRange::attributes(first) != nullptr &&
+            DiagnosticRange::of(first).lineno > 0) {
             related.push_back({"first declared here", DiagnosticRange::of(first)});
         }
     }

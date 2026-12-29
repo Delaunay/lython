@@ -17,10 +17,6 @@ namespace lython {
 // temporary probe of the "one name, one type" report (removed before committing)
 Node* sema_test_probe = nullptr;
 
-void sema_test_probe_set(Node* n) { sema_test_probe = n; }
-
-void SemanticAnalyser::probe_set(Node* n) { sema_test_probe = n; }
-
 static String container_name(TypeExpr* type);
 Arrow* get_arrow(
     SemanticAnalyser* self, ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
@@ -121,6 +117,11 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     // `x: i32 = 1`): the binding entry of a name holds the *value* of its statement, the target
     // of it is the declaration of the name and nothing else
     Node* target = binding_target(expr);
+    // the node of the first declaration of the name, when the name is bound here for the first
+    // time: the binding entry of a name holds the *value* of the statement that binds it, so the
+    // report of the rule cannot find the declaration of the name in it afterwards. The target of
+    // the binding (`x` of `x: i32 = 1`) is the declaration, never the value it binds
+    Node* declaration = target != nullptr ? target : expr;
 
     if (name != nullptr && !scope_declarations.empty()) {
         scope_declarations[scope_declarations.size() - 1].assigned.push_back(name->id);
@@ -149,25 +150,26 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
+            if (sema_test_probe != nullptr) {
+                fprintf(stderr, "PROBE add_name previous %p value %p\n", (void*)previous,
+                        (void*)previous->value);
+            }
             // the node sema bound for the first binding of the name: the related location of the
             // report of the rule (the binding entry is replaced by every later binding). The
             // binding entry holds the *value* of the statement, the target of it (`x` of
             // `x: i32 = 1`) is the node of the report, never that value (`1` of it)
             if (first_declaration(name->id, previous->value) == nullptr) {
                 mark_first_declaration(name->id, previous->value);
-                if (Node* previous_target = binding_target(previous->value)) {
-                    mark_first_declaration(name->id, previous_target);
-                }
-            }
-            if (sema_test_probe != nullptr) {
-                fprintf(stderr, "PROBE prev %s value %p\n", std::string(str(name->id)).c_str(),
-                        (void*)previous->value);
             }
             // the previous binding is not a binding sema knows the type of (an unannotated
             // parameter, the target of a `for`, ...): it did not fix the type of the name, this
             // binding is its first one sema knows and it is not a retype of it
-            if (contains(open_names, name->id) || previous->type == nullptr || binding_for_target ||
+            if (contains(open_names, name->id) ||
+                (previous->type == nullptr && !type_known_name(name->id)) || binding_for_target ||
                 open_type(name->id, previous->value)) {
+                if (sema_test_probe != nullptr) {
+                    fprintf(stderr, "PROBE open branch\n");
+                }
                 // the binding does not carry a type sema knows (an unannotated parameter, the
                 // target of a `for`): the name stays open, every binding of it is accepted until
                 // one carries a type sema knows
@@ -208,15 +210,10 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // (`x` of `x: i32 = 1`), never its value (`1` of it)
         add_name(name->id, value, type);
         bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
-        if (target != nullptr) {
-            // the target of the binding is the declaration of the name: the report of the rule
-            // points at it, never at the value the statement binds
-            mark_first_declaration(name->id, target);
-            if (sema_test_probe != nullptr) {
-                fprintf(stderr, "PROBE mark %s target %p\n", std::string(str(name->id)).c_str(),
-                        (void*)target);
-            }
-        }
+        // the declaration of the name is the target of the binding (`x` of `x: i32 = 1`), never
+        // the value it binds: the binding entry of a name holds the value, so the node of the
+        // declaration is kept here for the report of the rule
+        mark_first_declaration(name->id, declaration);
         return true;
     }
 
@@ -237,6 +234,10 @@ bool SemanticAnalyser::annotation_is_any(ExprNode* annotation) {
     if (Attribute* attr = cast<Attribute>(annotation)) {
         return str(attr->attr) == "Any";
     }
+    // a subscript of the marker (`Any[int]`): the container of it is the marker
+    if (Subscript* sub = cast<Subscript>(annotation)) {
+        return annotation_is_any(sub->value);
+    }
     if (BinOp* op = cast<BinOp>(annotation)) {
         if (op->op == BinaryOperator::BitOr) {
             return annotation_is_any(op->left) || annotation_is_any(op->right);
@@ -256,6 +257,10 @@ bool SemanticAnalyser::type_is_any(TypeExpr* type) {
     }
     if (Attribute* attr = cast<Attribute>(type)) {
         return str(attr->attr) == "Any";
+    }
+    // a subscript of the marker (`Any[int]`)
+    if (Subscript* sub = cast<Subscript>(type)) {
+        return type_is_any(sub->value);
     }
     // a union holding Any: every member may be it
     if (is_union(type)) {
@@ -287,24 +292,8 @@ void SemanticAnalyser::check_one_type(ExprNode*     target,
         return;
     }
     if (BindingEntry const* previous = scope_binding(name->id)) {
-        Node* first = first_binding(name->id, previous->value);
-        if (first == nullptr) {
-            first = binding_target(previous->value);
-        }
-        if (sema_test_probe != nullptr) {
-            Node* tgt = binding_target(previous->value);
-            fprintf(stderr,
-                    "PROBE cot %s prev %p col %d first %p col %d target %p col %d "
-                    "marked %d\n",
-                    std::string(str(name->id)).c_str(), (void*)previous->value,
-                    int(previous->value != nullptr ? DiagnosticRange::of(previous->value).col_offset
-                                                   : -1),
-                    (void*)first,
-                    int(first != nullptr ? DiagnosticRange::of(first).col_offset : -1), (void*)tgt,
-                    int(tgt != nullptr ? DiagnosticRange::of(tgt).col_offset : -1),
-                    int(tgt != nullptr && first_declaration(name->id, tgt) != nullptr));
-        }
-        report_retype(target, value, name->id, previous->type, first,
+        // the statement that bound the name the first time is the related location of the report
+        report_retype(target, value, name->id, previous->type, declaration_of(name->id, previous),
                       previous->annotated, type, annotated, depth);
     }
 }
@@ -467,15 +456,6 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     // (`p = P()` then `p = 1`) is a retype of the name and is reported
     if (is_class_type(old_t) && is_class_type(type)) {
         return;
-    }
-    if (sema_test_probe != nullptr) {
-        DiagnosticRange fr = DiagnosticRange::of(first);
-        fprintf(stderr,
-                "PROBE report %s first_kind %d first_col %d first_end %d old %s new %s\n",
-                std::string(str(name)).c_str(),
-                int(first != nullptr ? int(first->kind) : int(NodeKind::Name)), int(fr.col_offset),
-                int(fr.end_col_offset), std::string(str(old_t)).c_str(),
-                std::string(str(type)).c_str());
     }
     // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
     // and reports it once, at the binding that does not match it: one report per name of the
@@ -3935,6 +3915,9 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         if(iter.arg.annotation.has_value()) {
             ann_t = resolve_annotation(iter.arg.annotation.value(), depth, ann_v);
         }
+        if (sema_test_probe != nullptr) {
+            fprintf(stderr, "PROBE param has_annotation %d\n", int(iter.arg.annotation.has_value()));
+        }
 
         if (iter.value) {
             auto evaluated = class_defaults.find(iter.value);
@@ -3960,6 +3943,12 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         add_name(iter.arg.arg, nullptr, arg_t);
         if (ann_v) {
             bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+            // the annotation of the parameter fixes its type: a later binding of it in the
+            // signature of the function is checked against it
+            mark_type_known(iter.arg.arg);
+        }
+        if (sema_test_probe != nullptr) {
+            fprintf(stderr, "PROBE add_arguments ann_v %d arg_t %p\n", int(ann_v), (void*)arg_t);
         }
         // an unannotated parameter does not fix the type of the name: the value of the call is
         // not known here, the next binding of it is its first one sema knows
@@ -4435,6 +4424,8 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
             bindings.add(fun_type->names[i], nullptr, fun_type->args[i]);
             bindings.bindings[bindings.bindings.size() - 1].annotated = contains(annotated, fun_type->names[i]);
         }
+        // the parameters annotated in the signature fix their type (see add_arguments)
+        auto declared_guard = declared_parameters(annotated);
 
         functiondef_body(n, fun_type, fun_type->returns, depth);
     }
@@ -4580,6 +4571,22 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         view.cls          = class_names;
         view.type_params  = &n->type_params;
         AnnotationView* outer_view = annotation_view;
+
+        // the parameters annotated in the signature of the function fix their type: the body
+        // binds them again and the binding of the body is checked against the annotation
+        Array<StringRef> declared;
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                declared.push_back(iter.arg.arg);
+            }
+        });
+        if (sema_test_probe != nullptr) {
+            fprintf(stderr, "PROBE declared %zu\n", declared.size());
+        }
+        auto declared_guard = declared_parameters(declared);
+        if (sema_test_probe != nullptr) {
+            fprintf(stderr, "PROBE guard size %zu\n", type_known.size());
+        }
 
         // a method sees its class as `__class__` (zero argument super() uses it)
         if (lst != nullptr && lst->kind == NodeKind::ClassDef) {
@@ -5311,11 +5318,22 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
 
     if (n->target->kind == NodeKind::Name) {
         bool old_annotated = binding_annotated;
-        binding_annotated  = constraint != nullptr;
+        // the binding comes from an annotation of its own statement: the name is redeclared by
+        // it, whatever the annotation resolved to (`x: int = 0` then `x = "s"` is a value of
+        // another type assigned to the name, `x: int = 0` then `x: str = "s"` redeclares it)
+        binding_annotated = true;
         // an `Any` annotation is not a type sema knows: the name is bound with the marker itself,
         // the next bindings of it are not checked (type_is_any opts them out)
         add_name(n->target, value, any_annotation ? n->annotation : constraint);
         binding_annotated = old_annotated;
+        // the annotation of the name is a binding sema knows: the next binding of the name is
+        // checked against it (a binding whose type sema could not compute does not fix the type
+        // of the name, see add_name)
+        if (constraint != nullptr || any_annotation) {
+            if (Name* target_name = cast<Name>(n->target)) {
+                mark_type_known(target_name->id);
+            }
+        }
         if (any_annotation && !bindings.bindings.empty() &&
             bindings.bindings[bindings.bindings.size() - 1].name == cast<Name>(n->target)->id) {
             bindings.bindings[bindings.bindings.size() - 1].type = n->annotation;
