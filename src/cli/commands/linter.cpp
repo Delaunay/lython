@@ -5,8 +5,10 @@
 #include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
+#include "logging/logging.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "sema/importlib.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
 
@@ -85,12 +87,16 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         ImportLib::instance()->add_to_path(String(path.c_str()));
     }
 
+    // The imports of this analysis are its own: `lython lint` runs one analysis and ends, the hooks
+    // another embedding set on the process wide cache (the wasm API, the tests) are not its
+    // business, and the modules it reads are not kept for a later analysis of the process
+    ImportLib imports;
     // the modules of the register VM: the ones it has the source of are analysed by sema, the
     // native modules (C++ code) are bound with unknown content
-    ImportLib::instance()->runtime_module = [](String const& name) {
+    imports.runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
-    ImportLib::instance()->read_source = [](String const& name) {
+    imports.read_source = [](String const& name) {
         ImportLib::ModuleSource source;
         std::string             code;
         std::string             file;
@@ -101,7 +107,7 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         return source;
     };
 
-    SemanticAnalyser sema;
+    SemanticAnalyser sema(&imports);
     sema.exec(mod, 0);
     for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
         diagnostics.push_back(diagnostic);

@@ -97,6 +97,11 @@ imports resolve against them (``from .base import VALUE`` in ``pkg.sub`` reads `
 ``ImportError`` (``attempted relative import with no known parent package``). The errors of an
 imported module are its own: the module importing it is not blamed for them.
 
+``lython lint`` brings its own ``ImportLib``: it sets the hooks of the embedding it is (the modules
+of the register VM, ``provides_module`` / ``module_source``) for the analysis it runs and ends, so
+the hooks another embedding set on the process wide cache are not read by it, and the modules it
+analysed are not left in that cache for a later analysis.
+
 The logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
 ``lib/`` it analyses) go to stdout, where ``lython lint`` prints its diagnostics: they are not
 mixed unless ``lython lint --verbose`` (``lython rvm`` does the same: its logs are off unless
@@ -131,8 +136,8 @@ Threads
 
 The analyses of a process run on their own: each one has its ``SemanticAnalyser``, its bindings
 and its module. The register VM never shares them (``rvm::compile_code`` makes an ``ImportLib``
-per module and does not read the imports from the disk), ``lython lint``, the wasm API and the
-tree evaluator use the process wide cache of ``ImportLib::instance()``.
+per module and does not read the imports from the disk), ``lython lint`` makes one for the analysis
+it runs, the wasm API and the tree evaluator use the process wide cache of ``ImportLib::instance()``.
 
 That cache is guarded by a mutex: two threads importing the same module at the same time each
 parse and analyse it (python's import lock does the same) and use their own copy, so no module

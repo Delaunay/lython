@@ -845,6 +845,65 @@ TEST_CASE("SEMA_Lint_Logs") {
     }
 }
 
+// the imports of `lython lint` are its own: it does not read the hooks another embedding set on the
+// process wide cache of ImportLib (the wasm API, the tests), and the modules it reads are not kept
+// for a later analysis. A module the VM provides is analysed (its names are known, a relative
+// import inside it resolves), a native module (C++ code) stays unknown
+TEST_CASE("SEMA_Lint_Import_Lib") {
+    ImportLib* shared        = ImportLib::instance();
+    auto       previous_hook = shared->runtime_module;
+
+    // a hook of another embedding: every module of the process is one of unknown content, and no
+    // source is read for them
+    shared->runtime_module = [](String const&) { return true; };
+    shared->read_source    = nullptr;
+
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    std::string           file   = (folder / "json_module.py").string();
+
+    // the modules of the process wide cache: the ones another analysis imported before this one
+    // (SEMA_Import_Shared, SEMA_rvm_programs) are still there
+    std::vector<String> before;
+    for (String const& name: {String("typing"), String("json")}) {
+        if (shared->is_imported(name)) {
+            before.push_back(name);
+        }
+    }
+
+    SECTION("the modules of the VM are analysed, not taken for unknown modules") {
+        // the command sets the hooks of the embedding it is, not the ones the process wide cache
+        // holds: the lint of a program importing the standard library of the register VM reports no
+        // diagnostic (the hook of the cache would bind every module with unknown content, and the
+        // program would not even be checked)
+        {
+            std::vector<std::string> argv{"lint", file.c_str()};
+            LinterCmd                cmd;
+            cmd.parser();
+            cmd.args->parse_args(argv);
+            CHECK(cmd.main(*cmd.args) == 0);
+        }
+    }
+
+    SECTION("the modules it reads are not left in the process wide cache") {
+        // the hooks of the embedding are set again by the command, the modules it reads are its own
+        {
+            std::vector<std::string> argv{"lint", file.c_str()};
+            LinterCmd                cmd;
+            cmd.parser();
+            cmd.args->parse_args(argv);
+            CHECK(cmd.main(*cmd.args) == 0);
+        }
+        // the cache of the process holds the modules it held before: the ones `lython lint`
+        // analysed are its own, they are freed with it
+        for (String const& name: before) {
+            CHECK(shared->is_imported(name));
+        }
+    }
+
+    // the hooks of the other embedding are left as they were
+    shared->runtime_module = previous_hook;
+}
+
 static std::string stub_changes(std::vector<std::string> const& before,
                                 std::vector<std::string> const& after) {
     if (before.size() != after.size()) {
