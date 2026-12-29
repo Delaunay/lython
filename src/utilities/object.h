@@ -1,7 +1,6 @@
 #ifndef LYTHON_OBJECT_HEADER
 #define LYTHON_OBJECT_HEADER
 
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -12,56 +11,50 @@
 
 namespace lython {
 
-// The ids of the AST nodes of the module being analysed: they are handed out in the order the
+// The ids of the AST nodes of the module being parsed: they are handed out in the order the
 // nodes are created, a node keeps its id for as long as it lives (moving it to another parent,
 // copying it, a pass rewriting it do not change it) and the ids of one module are 1, 2, ... in
 // creation order: the same source always gives the same ids.
 //
 // The parser opens the sequence for the module it parses (Parser::parse_module) and closes it
-// when it is done with it. A node built by a pass (sema, lowering, ...) takes the next id of the
-// module being analysed; outside of a parse a node gets no id (0).
-// The sequence is only opened again when no module is being parsed: the module parsed by an
-// import during the analysis of another one keeps the ids of its own importer, so that the ids
-// of a module never collide with the ones of its own.
+// when it is done with it. A node built after the parse (sema, lowering, ...) gets no id (0),
+// like a node built outside of a parse.
+//
+// The sequence is per thread: two threads parsing at the same time (the VM of several modules,
+// an import during the analysis of another module) each number their own module from 1, so the
+// ids of one source never depend on what another thread does.
 class NodeIds {
     public:
-    // the next id of the module being analysed, 0 when there is none
+    // the next id of the module being parsed, 0 when there is none
     static uint32 next() {
-        if (depth_() == 0) {
+        if (depth() == 0) {
             return 0;
         }
-        return counter().fetch_add(1, std::memory_order_relaxed);
+        return counter()++;
     }
 
-    // start numbering the nodes of a new module, from 1 (a module parsed while another one is
-    // being analysed keeps the ids of the running module)
-    static void begin() { depth_().fetch_add(1, std::memory_order_relaxed); }
+    // start numbering the nodes of a new module of this thread, from 1
+    static void begin() { depth() += 1; }
 
     // the module being parsed is done with: its nodes keep their ids, the ones built from now on
-    // (by the passes) are numbered after them
+    // (by the passes) get no id. The next module of this thread is numbered from 1 again.
     static void end() {
-        int left = depth_().fetch_sub(1, std::memory_order_acq_rel) - 1;
-        if (left < 0) {
-            depth_().store(0, std::memory_order_relaxed);
-            return;
-        }
-        if (left == 0) {
-            // the next module starts at 1
-            counter().store(1, std::memory_order_relaxed);
+        if (depth() > 0) {
+            depth() -= 1;
+            if (depth() == 0) {
+                counter() = 1;
+            }
         }
     }
 
-    // the number of the ids handed out so far: the last one is `count() - 1`
-    static uint32 count() { return counter().load(std::memory_order_relaxed) - 1; }
-
     private:
-    static std::atomic<int>& depth_() {
-        static std::atomic<int> value{0};
+    static int& depth() {
+        static thread_local int value = 0;
         return value;
     }
 
-    static std::atomic<uint32>& counter() {
-        static std::atomic<uint32> value{1};
+    static uint32& counter() {
+        static thread_local uint32 value = 1;
         return value;
     }
 };
@@ -158,10 +151,6 @@ struct GCObject {
     virtual ~GCObject();
 
     int class_id;
-
-    // the stable id of an AST node (see NodeIds), 0 for every other GC object and for a node
-    // built outside of a parse
-    uint32 id = 0;
 
     // shared by the analyses of the process (and their threads): it never gets new children
     // while an owner is set, see new_object

@@ -70,6 +70,12 @@ struct Node: public GCObject {
 
     const NodeKind kind;
 
+    // the stable id of this node (see NodeIds): unique among the nodes of its module, handed out
+    // in creation order, 0 for a node that was not built while a module was being parsed. It sits
+    // here and not in GCObject: `kind` is an int8_t, so the id takes the padding that follows it
+    // and Node keeps its size.
+    uint32 id = 0;
+
     template <typename T>
     bool is_instance() const {
         return kind == nodekind<T>();

@@ -2,7 +2,11 @@
 #include "cases_sample.h"
 
 #include <catch2/catch_all.hpp>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
+#include <thread>
 
 // Kiwi
 #include "lexer/buffer.h"
@@ -1395,6 +1399,13 @@ static Array<uint32> node_ids(Array<Node*> const& nodes) {
     return ids;
 }
 
+static String read_file(std::filesystem::path const& path) {
+    std::ifstream     file(path);
+    std::stringstream ss;
+    ss << file.rdbuf();
+    return String(ss.str().c_str());
+}
+
 // Every node of a module gets a stable id: unique in its module, handed out in creation order
 // (1 .. the number of nodes) and the same for the same source parsed twice. A node keeps its id
 // when it is moved, when its location is taken from the parentheses around it and when a display
@@ -1564,6 +1575,118 @@ TEST_CASE("Parser_NodeIds_Kept") {
         }
         REQUIRE(found);
     }
+}
+
+// Every program of tests/rvm: each node of its module has an id (never 0, never twice), the ids
+// are consecutive from 1 and parsing the program again gives the same ids
+TEST_CASE("Parser_NodeIds_Programs") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    std::vector<std::filesystem::path> programs;
+    for (auto const& entry: std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+    REQUIRE(programs.size() > 100);
+
+    for (auto const& program: programs) {
+        INFO(program.string());
+        String code = read_file(program);
+
+        auto parse_ids = [&]() {
+            StringBuffer reader(code);
+            Lexer        lex(reader);
+            Parser       parser(lex);
+            auto         mod = Unique<Module>(parser.parse_module());
+            REQUIRE(!parser.has_errors());
+
+            Array<Node*> nodes;
+            collect_nodes(mod.get(), nodes);
+            Array<uint32> ids;
+            for (Node* node: nodes) {
+                // every node of the tree has an id: unique, never 0
+                REQUIRE(node->node_id() != 0);
+                REQUIRE(std::find(ids.begin(), ids.end(), node->node_id()) == ids.end());
+                ids.push_back(node->node_id());
+            }
+            std::sort(ids.begin(), ids.end());
+            return ids;
+        };
+
+        Array<uint32> first = parse_ids();
+        REQUIRE(first.size() > 1);
+        // the ids of a module start at 1 and are consecutive: the module parsed next is numbered
+        // from 1 again. The one exception is a docstring: its node is taken out of the body of
+        // the definition it documents (Parser::extract_docstring), so it is not a node of the
+        // tree and the id it took is not handed out to a node of it (the ids are then
+        // consecutive but the last one is above the number of nodes)
+        uint32 skipped = 0;
+        for (std::size_t i = 0; i < first.size(); i++) {
+            uint32 expected = uint32(i + 1) + skipped;
+            if (first[i] == expected) {
+                continue;
+            }
+            // the id is above the one of the nodes before it: a node took it and is not a node
+            // of the tree (a docstring, Parser::extract_docstring)
+            INFO(program.string());
+            INFO(i);
+            REQUIRE(first[i] > expected);
+            skipped += first[i] - expected;
+        }
+        REQUIRE(first[0] == 1);
+        REQUIRE(first.back() == uint32(first.size()) + skipped);
+        // parsing the same program again gives the same ids
+        REQUIRE(parse_ids() == first);
+    }
+}
+
+// The ids are numbered per thread: two threads parsing at the same time each number their own
+// module from 1, the ids never depend on what another thread does
+TEST_CASE("Parser_NodeIds_Threads") {
+    String code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x], {k: v}\n";
+
+    auto parse_ids = [&]() {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Array<Node*> nodes;
+        collect_nodes(mod.get(), nodes);
+        Array<uint32> ids;
+        for (Node* node: nodes) {
+            ids.push_back(node->node_id());
+        }
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+
+    // the ids of a module parsed on this thread
+    Array<uint32> single = parse_ids();
+    REQUIRE(single.size() > 10);
+    REQUIRE(single[0] == 1);
+
+    std::atomic<int> bad{0};
+    auto             worker = [&]() {
+        for (int i = 0; i < 200; i++) {
+            if (parse_ids() != single) {
+                bad++;
+            }
+        }
+    };
+
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; i++) {
+        threads.emplace_back(worker);
+    }
+    for (std::thread& thread: threads) {
+        thread.join();
+    }
+    REQUIRE(bad.load() == 0);
+    // this thread is not disturbed either
+    REQUIRE(parse_ids() == single);
 }
 
 // from imports: several names, *, relative paths, parentheses
