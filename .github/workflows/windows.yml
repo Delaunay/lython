@@ -58,6 +58,7 @@ jobs:
               -DCMAKE_MAKE_PROGRAM="$(cygpath -m "$(command -v ninja)")"                 \
               -DCMAKE_POLICY_DEFAULT_CMP0091=NEW                                          \
               -DCMAKE_OPTIMIZE_DEPENDENCIES=ON                                            \
+              -DPython_EXECUTABLE="$(cygpath -m "$(command -v python)")"                 \
               -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
               -DCMAKE_BUILD_TYPE=Debug                                                    \
               -DNO_LLVM=1                                                                 \

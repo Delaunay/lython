@@ -13,6 +13,7 @@
 #endif
 
 
+#include "utilities/atomics.h"
 #include "utilities/metadata_1.h"
 #include "logging/logging.h"
 
@@ -117,9 +118,9 @@ class Allocator {
         // registered once (a flag, not a function local static: the registration can allocate
         // a T again; the builtins are not calls in a -O0 build, std::atomic's methods are)
         static bool registered = false;
-        if (!__atomic_load_n(&registered, __ATOMIC_ACQUIRE)) {
+        if (!LY_LOAD_ACQUIRE(registered)) {
             meta::register_type<T>(typeid(T).name());
-            __atomic_store_n(&registered, true, __ATOMIC_RELEASE);
+            LY_STORE_RELEASE(registered, true);
         }
         if (alloc_stats_enabled) {
             meta::AllocationStat& stat = meta::get_stat<T>();
