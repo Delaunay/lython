@@ -68,7 +68,8 @@ int find_indent(String const& text) {
     return 0;
 }
 
-// drop `n` leading characters from every line (a character, not a display column, like python)
+// drop `n` leading characters from every line (a character, not a display column, like
+// python's doctest: a line that is not indented at all is left as it is)
 String dedent(String const& text, int n) {
     if (n <= 0) {
         return text;
@@ -76,13 +77,17 @@ String dedent(String const& text, int n) {
     Array<String> lines = split_lines(text);
     String        out;
     for (std::size_t i = 0; i < lines.size(); i++) {
-        String      line  = lines[i];
+        String      line    = lines[i];
         std::size_t removed = 0;
         while (removed < line.size() && int(removed) < n &&
                (line[removed] == ' ' || line[removed] == '\t')) {
             removed += 1;
         }
-        out += line.substr(removed);
+        // a line with less indentation than the block keeps what it has (python's doctest
+        // does not cut into a line that is shorter than the indent)
+        if (removed < line.size()) {
+            out += line.substr(removed);
+        }
         if (i + 1 < lines.size()) {
             out += '\n';
         }
@@ -194,10 +199,11 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         // on the line `first_line + i`
         example.line      = first_line + int(i);
         example.directive = block_default;
+        bool saw_directive = false;
 
         // the `>>>` line itself
         String source = after_prompt(line, ">>>");
-        parse_directives(source, example.directive);
+        saw_directive = parse_directives(source, example.directive);
 
         // the `...` continuation lines
         std::size_t j = i + 1;
@@ -211,6 +217,10 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         std::size_t const comment_at = source.find("# doctest:");
         if (comment_at != npos) {
             source = strip_right(source.substr(0, comment_at));
+        }
+        // a directive the example did not write is its block's default
+        if (!saw_directive) {
+            example.directive = block_default;
         }
         example.source = source;
 
@@ -243,19 +253,19 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         if (!want_lines.empty() && strip(want_lines[0]) == "Traceback (most recent call last):") {
             example.expect_exception = true;
 
-            // the exception is the last non-blank, non-indented line of the expected output
+            // the traceback body is the indented lines between the prefix and the exception:
+            // the exception is the last line of the expected output that is neither blank nor
+            // indented (python's doctest finds it the same way)
             String exc_line;
-            for (std::size_t k = want_lines.size(); k-- > 0;) {
+            for (std::size_t k = 1; k < want_lines.size(); k++) {
                 String const& wl = want_lines[k];
                 if (strip(wl).empty()) {
                     continue;
                 }
-                // indented lines are the traceback body
-                if (!wl.empty() && (wl[0] == ' ' || wl[0] == '\t')) {
+                if (wl[0] == ' ' || wl[0] == '\t') {
                     continue;
                 }
                 exc_line = wl;
-                break;
             }
 
             if (!exc_line.empty()) {
@@ -286,10 +296,14 @@ struct Frame {
 };
 
 // the qualname of a docstring: the names of the blocks it is inside of, "<module>" at the
-// top level. A frame deeper than the docstring is a block it is not inside of.
+// top level. A frame deeper than the docstring is a block it is not inside of, and a frame
+// deeper than the docstring's *column* is one the lexer has not closed yet.
 String qualname_of(Array<Frame> const& frames, int32 doc_col) {
     String qualname;
     for (std::size_t k = 0; k < frames.size(); k++) {
+        if (frames[k].col >= doc_col) {
+            break;
+        }
         // an indent frame carries no name, only the blocks a keyword opens do
         if (frames[k].qualname.empty() || frames[k].qualname == "<prefix>") {
             continue;
@@ -319,14 +333,11 @@ bool is_docstring_prefix(String const& prefix) {
     return true;
 }
 
-// the docstring of the source text: `tok.identifier()` holds the decoded value, the source
-// text (the token's `source()`) is the one as written, quotes included
+// the docstring of the source text: `Token::identifier()` is the decoded value of the literal,
+// exactly python's `__doc__`. The token's `source()` is the literal as written (quotes and
+// escapes included): it is not the text of the docstring.
 String docstring_text(Token const& tok) {
-    String const& source = tok.source();
-    if (source.size() >= 6) {
-        return source.substr(3, source.size() - 6);
-    }
-    return String();
+    return tok.identifier();
 }
 
 // the opening line of the docstring text: the text starts on the line the token ends on, or
@@ -359,10 +370,10 @@ bool opens_block(int8 type) {
     }
 }
 
-// the name of the block a keyword opens: the identifier that follows it, the `.` of an
-// attribute (a method of a class) and the `(` of its parameters
+// the name of the block a keyword opens: the identifier that follows it and the `.` of an
+// attribute. Anything else (the `(` of the parameters, a `:`, a `,`) ends the name.
 bool name_part(int8 type) {
-    return type == tok_identifier || type == tok_dot || type == tok_parens;
+    return type == tok_identifier || type == tok_dot;
 }
 
 }  // namespace
@@ -384,11 +395,11 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
     while (tok.type() != tok_eof) {
         int8 type = tok.type();
 
+        // the name of the block a `def` / `class` keyword opens: the identifier that follows
+        // it, and the `.` of an attribute (`class A.B:`)
         if (in_name) {
             if (name_part(type)) {
-                // the text as written: an identifier, a `.` or a `(`
-                String const& src = tok.source();
-                frames.back().qualname += String(src.begin(), src.end());
+                frames.back().qualname += tok.identifier();
             } else {
                 in_name = false;
             }
@@ -397,7 +408,10 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
         if (type == tok_indent) {
             frames.push_back(Frame{tok.col(), String()});
         } else if (type == tok_desindent) {
-            if (!frames.empty()) {
+            // one tok_desindent can close several blocks (the lexer emits the others as
+            // pending desindents), so a frame is closed by the column it opened on, not by
+            // one token per frame
+            while (!frames.empty() && frames.back().col >= tok.col()) {
                 frames.pop_back();
             }
         } else if (type == tok_docstring) {
@@ -409,9 +423,8 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
             }
             if (is_docstring_prefix(prefix)) {
                 String doc      = docstring_text(tok);
-                // the qualname is computed after the docstring: a prefixed string is a
-                // tok_formatstr token before it, and that marker frame is not a block
-                String qualname = qualname_of(frames, tok.begin_col());
+                // the qualname of the docstring: the blocks it is inside of
+                String qualname = qualname_of(frames, tok.col());
 
                 DoctestBlock block;
                 block.filename = filename;
@@ -426,8 +439,7 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                 // the block default: a `# doctest: +NAME` on its own line before the first
                 // `>>>`. It is read here (and not in parse_examples) because a docstring whose
                 // text starts with a newline has its body on the line after the token, so the
-                // 1-based line of `lines[0]` is `tok.line() + 1` and not `tok.line()`.
-                std::size_t first_prompt = 0;
+                // 1-based line of `lines[0]` is `block.offset` and not `tok.line()`.
                 for (std::size_t k = 0; k < lines.size(); k++) {
                     String const& line    = lines[k];
                     String const  trimmed = strip(line);
@@ -435,7 +447,6 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                         continue;
                     }
                     if (is_prompt(line, ">>>")) {
-                        first_prompt = k;
                         break;
                     }
                     if (starts_with(trimmed, "# doctest:")) {
@@ -454,16 +465,16 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                 }
             }
         } else if (opens_block(type)) {
-            frames.push_back(Frame{tok.begin_col(), String()});
+            frames.push_back(Frame{tok.col(), String()});
             in_name = true;
         } else if (type == tok_formatstr) {
             // the prefix of the string that follows it: a marker frame, dropped when the
             // string token is read
-            frames.push_back(Frame{tok.begin_col(), "<prefix>"});
-            frames.back().name = std::string(tok.identifier().begin(), tok.identifier().end());
+            frames.push_back(Frame{tok.col(), "<prefix>"});
+            frames.back().name = tok.identifier();
         }
 
-        tok       = lex.next_token();
+        tok = lex.next_token();
     }
 
     return blocks;

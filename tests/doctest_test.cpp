@@ -1,6 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "doctest/extract.h"
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
+#include "lexer/token.h"
 
 #include <filesystem>
 #include <fstream>
@@ -62,12 +65,75 @@ TEST_CASE("doctest_multiline_example") {
     CHECK(ex[0].want == "0\n1\n2");
 }
 
+TEST_CASE("doctest_no_examples_no_block") {
+    // a docstring without a `>>>` gives no block, an assignment is not a block: its string is
+    // not a docstring and is not read
+    std::string const text = "def f():\n    \"\"\"no example here\"\"\"\n    return 1\n\n\nx = \"\"\"\n>>> 1\n1\n\"\"\"\n";
+    auto const blocks      = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    CHECK(blocks.empty());
+}
+
+TEST_CASE("doctest_probe_blocks") {
+    std::string const text = "x = 1\n\"\"\"A docstring.\n\n>>> print(1)\n1\n\"\"\"\n";
+    lython::String const src = to_string(text);
+    {
+        lython::StringBuffer reader(src, to_string("<string>"));
+        lython::Lexer lex(reader);
+        lython::Token tok = lex.next_token();
+        while (tok.type() != lython::tok_eof) {
+            if (tok.type() == lython::tok_docstring) {
+                std::string id(tok.identifier().begin(), tok.identifier().end());
+                std::string sr(tok.source().begin(), tok.source().end());
+                printf("PROBE DOC line=%d col=%d\n id=[%s]\n src=[%s]\n", tok.line(), tok.col(),
+                       id.c_str(), sr.c_str());
+            }
+            tok = lex.next_token();
+        }
+    }
+    {
+        auto const blocks = lython::extract_python_doctests(to_string("<string>"), src);
+        printf("PROBE EXTRACT blocks=%d\n", (int)blocks.size());
+        for (auto const& b: blocks) {
+            for (auto const& e: b.examples) {
+                std::string w(e.want.begin(), e.want.end());
+                std::string s(e.source.begin(), e.source.end());
+                printf("PROBE EX line=%d src=[%s] want=[%s]\n", e.line, s.c_str(), w.c_str());
+            }
+        }
+    }
+    for (std::string const& name: std::vector<std::string>{"lines.py"}) {
+        lython::String const file_text = read_case(name);
+        auto const blocks = lython::extract_python_doctests(to_string(name), file_text);
+        printf("PROBE FILE %s blocks=%d\n", name.c_str(), (int)blocks.size());
+        for (auto const& b: blocks) {
+            std::string q(b.qualname.begin(), b.qualname.end());
+            printf("PROBE   block q=[%s] offset=%d ex=%d md_skip=%d\n", q.c_str(), b.offset,
+                   (int)b.examples.size(), (int)b.module_default.skip);
+            for (auto const& e: b.examples) {
+                std::string s(e.source.begin(), e.source.end());
+                std::string w(e.want.begin(), e.want.end());
+                printf("PROBE     line=%d indent=%d exc=%d type=[%s] msg=[%s] ell=%d skip=%d nw=%d ied=%d\n",
+                       e.line, e.indent, (int)e.expect_exception,
+                       std::string(e.exception_type.begin(), e.exception_type.end()).c_str(),
+                       std::string(e.exception_message.begin(), e.exception_message.end()).c_str(),
+                       (int)e.directive.ellipsis, (int)e.directive.skip,
+                       (int)e.directive.normalize_whitespace, (int)e.directive.ignore_exception_detail);
+                printf("PROBE       src=[%s]\n       want=[%s]\n", s.c_str(), w.c_str());
+            }
+        }
+    }
+    CHECK(true);
+}
+
 TEST_CASE("doctest_blankline") {
     auto const ex = examples_of("extract.py", "commented");
     REQUIRE(ex.size() == 2);
     CHECK(ex[1].source == "print()");
     // `<BLANKLINE>` is kept as written: the runner translates it
     CHECK(ex[1].want == "<BLANKLINE>");
+    // the block default of the same docstring reaches both examples
+    CHECK(ex[0].directive.skip);
+    CHECK(ex[1].directive.skip);
 }
 
 TEST_CASE("doctest_expected_exception") {
@@ -115,6 +181,31 @@ TEST_CASE("doctest_directive_merge") {
     block.merge(example);
     CHECK(block.skip);
     CHECK(block.ellipsis);
+}
+
+TEST_CASE("doctest_directive_forms") {
+    // the leading `+` is optional, several names are comma separated, an unknown name is
+    // ignored and the directive comment is not part of the example's source
+    std::string const text =
+        "\"\"\"Forms.\n\n"
+        ">>> print(1)  # doctest: ELLIPSIS\n"
+        "1\n\n"
+        ">>> print(2)  # doctest: +ELLIPSIS, +SKIP\n"
+        "2\n\n"
+        ">>> print(3)  # doctest: +NOSUCHDIRECTIVE\n"
+        "3\n"
+        "\"\"\"\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    REQUIRE(blocks.size() == 1);
+    REQUIRE(blocks[0].examples.size() == 3);
+    CHECK(blocks[0].examples[0].directive.ellipsis);
+    CHECK(blocks[0].examples[0].source == "print(1)");
+    CHECK(blocks[0].examples[1].directive.ellipsis);
+    CHECK(blocks[0].examples[1].directive.skip);
+    CHECK(blocks[0].examples[1].source == "print(2)");
+    CHECK_FALSE(blocks[0].examples[2].directive.ellipsis);
+    CHECK_FALSE(blocks[0].examples[2].directive.skip);
+    CHECK(blocks[0].examples[2].source == "print(3)");
 }
 
 TEST_CASE("doctest_indentation") {
@@ -214,12 +305,4 @@ TEST_CASE("doctest_text_file_has_no_qualname") {
     REQUIRE_FALSE(blocks.empty());
     CHECK(blocks[0].qualname == "");
     CHECK(blocks[0].filename == to_string(case_path("blocks.md").string()));
-}
-
-TEST_CASE("doctest_no_examples_no_block") {
-    // a docstring without a `>>>` gives no block, an assignment is not a block: its string is
-    // not a docstring and is not read
-    std::string const text = "def f():\n    \"\"\"no example here\"\"\"\n    return 1\n\n\nx = \"\"\"\n>>> 1\n1\n\"\"\"\n";
-    auto const blocks      = lython::extract_python_doctests(to_string("<string>"), to_string(text));
-    CHECK(blocks.empty());
 }
