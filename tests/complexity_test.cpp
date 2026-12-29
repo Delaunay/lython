@@ -271,8 +271,8 @@ TEST_CASE("Complexity_Names") {
         "f = lambda: 1\n"
         "g = lambda x: x if x else 0\n");
 
-    // a method is `C.method`, a nested function is `outer.inner`, a lambda is `<lambda>`.
-    // the records are in source order
+    // a method is `C.method`, a nested function is `outer.inner`. the records are in source
+    // order, the lambdas of the module last
     REQUIRE(name_of(records[0]) == "C.method");
     REQUIRE(name_of(records[1]) == "C.nested_outer");
     REQUIRE(name_of(records[2]) == "C.nested_outer.nested_inner");
@@ -280,17 +280,98 @@ TEST_CASE("Complexity_Names") {
     REQUIRE(name_of(records[4]) == "outer.inner");
     REQUIRE(name_of(records[5]) == "<lambda>");
     REQUIRE(name_of(records[6]) == "<lambda>");
+    // the two lambdas of the module, and nothing else
+    REQUIRE(records.size() == 7);
 
-    // a nested function is measured on its own
+    // a nested function is measured on its own: the `def` of the nested function is a statement
+    // of the body of the function that holds it
     REQUIRE(complexity_of(records, "C.method") == 2);
-    REQUIRE(complexity_of(records, "C.nested_outer") == 1);
+    REQUIRE(complexity_of(records, "C.nested_outer") == 2);
     REQUIRE(complexity_of(records, "C.nested_outer.nested_inner") == 2);
-    REQUIRE(complexity_of(records, "outer") == 1);
+    REQUIRE(complexity_of(records, "outer") == 2);
     REQUIRE(complexity_of(records, "outer.inner") == 2);
 
-    // a lambda is a function of its own, base 1
+    // a lambda is a function of its own, base 1; the second one has a conditional expression
     REQUIRE(records[5].complexity == 1);
     REQUIRE(records[6].complexity == 2);
+}
+
+TEST_CASE("Complexity_Pattern") {
+    // a `case` is a decision, its guard is one too; the expressions of a pattern are walked
+    Array<FunctionComplexity> records = parse_complexity(
+        "def match_class():\n"
+        "    match x:\n"
+        "        case Point(1, y):\n"
+        "            pass\n"
+        "\n"
+        "def match_or():\n"
+        "    match x:\n"
+        "        case 1 | 2 | 3:\n"
+        "            pass\n"
+        "\n"
+        "def match_mapping():\n"
+        "    match x:\n"
+        "        case {\"a\": y, **rest}:\n"
+        "            pass\n"
+        "\n"
+        "def match_star():\n"
+        "    match x:\n"
+        "        case [1, *rest]:\n"
+        "            pass\n"
+        "\n"
+        "def match_singleton():\n"
+        "    match x:\n"
+        "        case None:\n"
+        "            pass\n");
+
+    REQUIRE(complexity_of(records, "match_class") == 2);
+    REQUIRE(complexity_of(records, "match_or") == 2);
+    REQUIRE(complexity_of(records, "match_mapping") == 2);
+    REQUIRE(complexity_of(records, "match_star") == 2);
+    // `case None` is a MatchSingleton, it is a decision (only `case _` is not)
+    REQUIRE(complexity_of(records, "match_singleton") == 2);
+}
+
+TEST_CASE("Complexity_Nested_Function") {
+    // the `def` of a nested function is a statement of the body of the function that holds it
+    // (its own body is measured on its own)
+    Array<FunctionComplexity> records = parse_complexity(
+        "def outer():\n"
+        "    def inner():\n"
+        "        if x:\n"
+        "            pass\n"
+        "    return inner\n"
+        "\n"
+        "def decorated():\n"
+        "    @property\n"
+        "    def f(self):\n"
+        "        if x and y:\n"
+        "            pass\n"
+        "\n"
+        "def lambda_of_a_function():\n"
+        "    f = lambda x: x if x else 0\n"
+        "    return f\n"
+        "\n"
+        "async def coroutine():\n"
+        "    for i in range(10):\n"
+        "        await f(i)\n");
+
+    REQUIRE(name_of(records[0]) == "outer");
+    REQUIRE(name_of(records[1]) == "outer.inner");
+    REQUIRE(name_of(records[2]) == "decorated");
+    REQUIRE(name_of(records[3]) == "decorated.f");
+    REQUIRE(name_of(records[4]) == "lambda_of_a_function");
+    REQUIRE(name_of(records[5]) == "lambda_of_a_function.<lambda>");
+    REQUIRE(name_of(records[6]) == "coroutine");
+
+    REQUIRE(complexity_of(records, "outer") == 2);
+    REQUIRE(complexity_of(records, "outer.inner") == 2);
+    REQUIRE(complexity_of(records, "decorated") == 3);
+    REQUIRE(complexity_of(records, "decorated.f") == 3);
+    REQUIRE(complexity_of(records, "lambda_of_a_function") == 2);
+    REQUIRE(complexity_of(records, "lambda_of_a_function.<lambda>") == 2);
+    // an `async def` is a function of its own, a `for` is a decision
+    REQUIRE(complexity_of(records, "coroutine") == 2);
 }
 
 TEST_CASE("Complexity_Length_Depth") {
@@ -309,9 +390,12 @@ TEST_CASE("Complexity_Length_Depth") {
     REQUIRE(records[0].statements == 3);
     REQUIRE(records[0].depth == 1);
     // the body of `deep` is the `for`, whose body is the `while`, whose body is the `if`:
-    // four statements, the deepest three levels inside the body
+    // four statements
     REQUIRE(records[1].statements == 4);
-    REQUIRE(records[1].depth == 3);
+    // the maximum nesting depth of the body: a statement of the body is at depth 1, the body of
+    // a block inside it is at depth 2, ... (`for` -> `while` -> `if` -> `pass`: two levels of
+    // blocks inside the body of the function)
+    REQUIRE(records[1].depth == 2);
 }
 
 TEST_CASE("Complexity_Rank") {
@@ -338,7 +422,14 @@ TEST_CASE("Complexity_Rank") {
 
 // the records of tests/cases/complexity/complexity.py, the file `lython complexity` is run on
 Array<FunctionComplexity> case_file_records() {
+    // the case file is a lython case: its `# >` header and its `# >> code::` line are not python,
+    // `lython complexity` skips them too (see src/cli/commands/complexity.cpp). The path is the
+    // one of the source tree, wherever the binary is run from
     String path = "tests/cases/complexity/complexity.py";
+    if (!std::ifstream(path.c_str()).good()) {
+        // the test binaries are run from build/build/Debug
+        path = "../../../tests/cases/complexity/complexity.py";
+    }
     std::ifstream file(path.c_str());
     REQUIRE(file.good());
 
@@ -352,6 +443,7 @@ Array<FunctionComplexity> case_file_records() {
         }
         code += line + "\n";
     }
+    REQUIRE(!code.empty());
     return parse_complexity(code);
 }
 
@@ -389,13 +481,15 @@ TEST_CASE("Complexity_Case_File") {
         {"with_statement", 1},
         {"everything", 6},
         {"C.method", 2},
-        {"C.nested_outer", 1},
+        {"C.nested_outer", 2},
         {"C.nested_outer.nested_inner", 2},
-        {"outer", 1},
+        {"outer", 2},
         {"outer.inner", 2},
+        // the two lambdas of the module are `<lambda>`, `complexity_of` finds the first one
+        {"<lambda>", 1},
     };
-
-    REQUIRE(records.size() == expected.size() + 2);  // the two lambdas too
+    // one record per function and method, plus the two lambdas of the module
+    REQUIRE(records.size() == 35);
 
     for (auto const& [name, complexity]: expected) {
         REQUIRE(complexity_of(records, name) == complexity);

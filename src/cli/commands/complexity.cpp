@@ -3,12 +3,12 @@
 #include "ast/complexity.h"
 #include "ast/nodes.h"
 #include "json/json.h"
-#include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 
 namespace fs = std::filesystem;
 
@@ -58,6 +58,23 @@ Array<fs::path> directory_files(fs::path const& path) {
     return found;
 }
 
+// the code of one file, as one String: a lython case file starts with `# > <description>` and
+// `# >> code::`, the code of the cases follows. Those lines are not python, the rest is (the
+// other comments are python comments and the lexer skips them).
+String read_file(fs::path const& path) {
+    String        code;
+    std::ifstream file(path.generic_string().c_str());
+    std::string   line;
+    while (std::getline(file, line)) {
+        if (line.rfind("# >", 0) == 0 || line.rfind("# >>", 0) == 0) {
+            continue;
+        }
+        code += String(line.c_str());
+        code += "\n";
+    }
+    return code;
+}
+
 // the files to analyse: the paths given, the files of the directories given
 Array<fs::path> collect(std::vector<std::string> const& paths) {
     Array<fs::path> files;
@@ -80,9 +97,9 @@ Array<fs::path> collect(std::vector<std::string> const& paths) {
 Array<FunctionComplexity> file_complexity(fs::path const& path) {
     String name = path.generic_string().c_str();
 
-    Unique<AbstractBuffer> reader = std::make_unique<FileBuffer>(name);
-    Lexer                  lex(*reader.get());
-    Parser                 parser(lex);
+    StringBuffer reader(read_file(path));
+    Lexer        lex(reader);
+    Parser       parser(lex);
     std::unique_ptr<Module> mod(parser.parse_module());
 
     if (parser.has_errors()) {

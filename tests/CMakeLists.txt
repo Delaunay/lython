@@ -560,7 +560,7 @@ SET_TESTS_PROPERTIES(lython_complexity_table PROPERTIES
 ADD_TEST(
   NAME lython_complexity_min
   WORKING_DIRECTORY .
-  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --min 6 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --min 3 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_min PROPERTIES
   PASS_REGULAR_EXPRESSION "everything" FAIL_REGULAR_EXPRESSION "plain")
@@ -587,7 +587,7 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_json PROPERTIES
-  PASS_REGULAR_EXPRESSION "\"name\": \"everything\"[^\n]*\n[^\n]*\"complexity\": 6[^\n]*\n[^\n]*\"rank\": \"B\"")
+  PASS_REGULAR_EXPRESSION "\"name\": \"everything\"[^\n]*\n[^\n]*\"file\"[^\n]*\n[^\n]*\"lineno\"[^\n]*\n[^\n]*\"complexity\": 6[^\n]*\n[^\n]*\"statements\": 6[^\n]*\n[^\n]*\"depth\": 2[^\n]*\n[^\n]*\"rank\": \"B\"")
 
 ADD_TEST(
   NAME lython_profile

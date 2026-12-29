@@ -27,7 +27,8 @@
 //   the `else:` of a loop or of a `try`        0
 //
 // A nested `def`, `class` or `lambda` is measured on its own: its body is not part of the
-// complexity of the function that holds it.
+// complexity of the function that holds it. A lambda has no name of its own (python gives every
+// lambda of a scope the name of that scope), so the records are `f` and `f.<lambda>`.
 //
 // The rank follows radon's: A 1-5, B 6-10, C 11-20, D 21-30, E 31-40, F 41 and above.
 // The length is the number of statements of the body (the docstring is already removed from
@@ -44,7 +45,8 @@ struct Module;
 // then register `Complexity::boolop` as a member of `BoolOp` (the generated.cpp would not
 // compile). The pass is declared in its own namespace, outside of the reflected one.
 struct FunctionComplexity {
-    // the qualified name: `f`, `C.f`, `mod.C.f`, `<lambda>` for a lambda
+    // the qualified name: `f`, `C.f`, `mod.C.f`, `<lambda>` for a lambda of the module and
+    // `f.<lambda>` for a lambda of the function `f`
     String name;
     // the file the module was parsed from
     String file;
