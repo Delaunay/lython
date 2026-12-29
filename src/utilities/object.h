@@ -18,16 +18,10 @@ struct GCObject {
 
         T* obj = GCObject::new_root<T>(args...);
 
-        GCObject* owner = shared_owner();
-        // the analysis the object was made for, whatever tree it ends up in: the objects a
-        // parser made have no owner, the audit of the ownership of a module (sema.h) reports the
-        // ones made for an analysis that are not owned by it
-        obj->built_for = owner;
-
         // a shared object (the builtin types, the declarations of builtins.pyi) is used by every
         // analysis, from any thread: what is made from it belongs to the current owner
         if (shared) {
-            if (owner != nullptr) {
+            if (GCObject* owner = shared_owner()) {
                 owner->add_child(obj);
             } else {
                 std::lock_guard<std::mutex> lock(shared_mutex());
@@ -113,12 +107,6 @@ struct GCObject {
     // while an owner is set, see new_object
     bool shared = false;
 
-    // the analysis (GCObject::shared_owner) the object was made for, nullptr for the objects a
-    // parser made and for the ones made outside an analysis. An object made for an analysis is
-    // owned by the module of that analysis: a type of one module must not be owned by the AST of
-    // another one (see SemanticAnalyser::audit_ownership)
-    GCObject* built_for = nullptr;
-
     // the owner of the objects made from shared objects, per thread (sema: the module it
     // analyses)
     static GCObject*& shared_owner();
@@ -126,6 +114,12 @@ struct GCObject {
 
     // mark this object and everything it owns as shared
     void share_recursively();
+
+    // true when `obj` is shared and its tree is not freed under it: every analysis of the
+    // process reads it, from any thread. The types sema makes from a node of such a tree belong
+    // to the module it analyses (GCObject::new_object), so a module can be freed without leaving
+    // a type of another module pointing into its AST (see SemanticAnalyser::audit_ownership)
+    bool shared_tree() const { return shared && GCObject::tree_root(const_cast<GCObject*>(this)) == this; }
 
     GCObject* get_gc_parent() const { return parent; }
 

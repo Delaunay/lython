@@ -151,6 +151,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // object of builtins.pyi: every class inherits from it
     ClassDef* builtin_object = nullptr;
+    // the tree the analysis is reading right now (the module of an import, the module it analyses
+    // at its own level): the objects sema makes are made under it (GCObject::new_object), not
+    // under the tree they refer to
+    GCObject* reading = nullptr;
     // analysing builtins.pyi itself: Any is compatible with every type
     bool stub_mode = false;
 
@@ -632,19 +636,20 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 #undef FUNCTION_GEN
 
     public:
-    // the objects sema made for an analysis (GCObject::built_for) are owned by the module of
-    // that analysis. One of them owned by another tree is a type of this module that points into
-    // an AST it does not own: deleting that module frees the nodes of the type (the cached
-    // ClassDef::ctor_t of a class of builtins.pyi did).
-    //
-    // The modules the analysis read are not reported: the declarations of builtins.pyi and the
-    // modules of the import cache are read by every analysis of the process (they are shared,
-    // GCObject::shared), a module the cache publishes without owning it (ImportLib::add_module:
-    // a native module of the VM) lives as long as the program that reads it.
+    // The objects sema made for an analysis of `module` are owned by that module
+    // (GCObject::new_object): a type of this module owned by an AST of another one is a type that
+    // points into an AST that can be freed (the cached ClassDef::ctor_t of a class of
+    // builtins.pyi did). The objects owned by another tree are reported in `out`.
     //
     // The walk follows the references of the analysis, not its ownership: the nodes of the tree
-    // of the module, the types and the values of its bindings and the maps of the analyser. The
-    // nodes sema read belong to their own module: they are walked, they are not reported.
+    // of the module, the types and the values of its bindings and the maps of the analyser. An
+    // object is reported when its tree is neither `module`, nor a module an import bound, nor a
+    // tree shared by every analysis of the process (GCObject::shared_tree: the declarations of
+    // builtins.pyi, the modules the import cache parsed, and a module the cache published without
+    // parsing it - ImportLib::add_module: a native module of the VM, a module a test publishes -
+    // which it shares when it publishes it). The types the analyses make from such a module are
+    // owned by those analyses (GCObject::new_object), so dropping the module from the cache
+    // (ImportLib::remove_module) does not leave a type pointing into its AST
     void audit_ownership(Module* module, Array<String>& out);
 };
 

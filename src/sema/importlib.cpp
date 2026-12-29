@@ -32,12 +32,9 @@ ImportLib::~ImportLib() {
     for (auto& item: imported) {
         item.second.sema.reset();
     }
-    for (auto& item: imported) {
-        if (item.second.owns_mod) {
-            delete item.second.mod;
-        }
-        item.second.mod = nullptr;
-    }
+    // the modules are not freed here: they are the AST of an analysis (a module the cache parsed
+    // is freed with the analysis that parsed it, a module a caller published by its builder), and
+    // the `modules` array frees the ones this cache made
 }
 
 String internal_getenv(String const& name) {
@@ -282,7 +279,6 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     ImportedLib& importedlib = imported[modulepath];
     importedlib.mod          = mod;
     importedlib.sema         = std::move(sema);
-    importedlib.owns_mod     = true;
     importedlib.analysed     = true;
     return &importedlib;
 }
@@ -329,22 +325,26 @@ bool ImportLib::add_module(String const& name, Module* module)
         return false;
     }
 
-    // the module is not shared (GCObject::shared): the caller owns it (a native module of the
-    // VM, a module of a test), the cache publishes it without taking it over. Only the modules
-    // the cache parses itself are shared (importfile): they are read by every analysis of the
-    // process, see GCObject::shared
+    // from now on every analysis of the process reads the module, from any thread: the objects
+    // they make from its nodes belong to their own module (GCObject::new_object /
+    // GCObject::shared_owner), never to this AST. The module itself stays owned by whoever made
+    // it (ImportLib::newmodule for a native module, the analysis for one it parsed): the cache
+    // publishes it, it does not take it over
+    module->share_recursively();
+
     ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);
-    importedlib.owns_mod     = false;
     importedlib.analysed     = true;
     return true;
 }
 
 
-// drops a published module: the analyser of the cache is freed with it, the module is freed only
-// when the cache parsed it (owns_mod). The modules that read it keep their types: the objects
-// sema made for them are owned by them (GCObject::new_object), not by the module they read
+// drops a published module: the analyser of the cache is freed with it, the module is not (it is
+// the AST of an analysis: a module the cache parsed is freed with the analysis that parsed it, a
+// module a caller published by its builder). The modules that read it keep their types: the
+// module was shared when it was published, so the objects sema made for them from its nodes are
+// owned by them (GCObject::new_object), not by the AST that stays here
 bool ImportLib::remove_module(StringRef const& name) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
     auto                                  found = imported.find(name);
@@ -357,27 +357,15 @@ bool ImportLib::remove_module(StringRef const& name) {
 
     // the analyser first: it refers to the nodes of the module
     lib.sema.reset();
-    if (lib.owns_mod && lib.mod != nullptr) {
-        delete lib.mod;
-    }
     return true;
-}
-
-
-Array<Module*> ImportLib::modules_read() const {
-    std::lock_guard<std::recursive_mutex> lock(mutex);
-    Array<Module*>                        modules;
-    for (auto const& entry: imported) {
-        if (entry.second.mod != nullptr) {
-            modules.push_back(entry.second.mod);
-        }
-    }
-    return modules;
 }
 
 
 Module* ImportLib::newmodule(String const& name) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
+    // the ImportLib holds the module it makes (the `modules` array frees it with it): a native
+    // module is published with add_module, which shares it (the objects the analyses make from
+    // its nodes are owned by those analyses, not by this AST) and drops it with remove_module
     modules.emplace_back(std::make_unique<Module>());
     return modules.back().get();
 }

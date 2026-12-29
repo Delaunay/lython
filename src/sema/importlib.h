@@ -31,8 +31,6 @@ public:
     struct ImportedLib {
         Module* mod = nullptr;
         std::unique_ptr<struct SemanticAnalyser> sema;
-        // the module was parsed by importfile (the module of add_module belongs to its caller)
-        bool owns_mod = false;
         // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
         // has no analyser: its names are unknown)
         bool analysed = false;
@@ -47,9 +45,12 @@ public:
     // frees the analysers and the modules it parsed
     ~ImportLib();
 
-    // drops a published module: the analyser of the cache is freed, the module itself is not
-    // (a module the cache did not parse belongs to its caller, one it parsed is freed here).
-    // The modules that read it keep their types: they are owned by them, not by the module read
+    // drops a published module: the analyser of the cache is freed with it, the module is not
+    // (it is a module of the AST of an analysis: a module the cache parsed is freed with the
+    // analysis that parsed it, a module a caller published - a native module of the VM - is
+    // freed by its builder). The modules that read it keep their types: the module was shared
+    // when it was published, so the objects sema made for them from its nodes are owned by them
+    // (GCObject::new_object), not by the AST that stays here
     bool remove_module(StringRef const& name);
 
     ImportedLib* importfile(StringRef const& modulepath);
@@ -78,10 +79,6 @@ public:
 
     // true: the cache holds an analysed module for this path (importfile parses it otherwise)
     bool is_imported(StringRef const& modulepath) const;
-
-    // the modules the cache holds (the ones it parsed and the ones its caller published): an
-    // analysis reads them, the objects it makes from their nodes are its own
-    Array<Module*> modules_read() const;
 
     // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
     Array<String> paths() const;

@@ -5783,6 +5783,23 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         ~OwnerGuard() { GCObject::shared_owner() = previous; }
     } owner_guard(stmt);
 
+    // the module the analyser analyses owns the objects sema makes (GCObject::new_object), even
+    // when it reads another tree: the nodes of an imported module (the declarations of the cache,
+    // ImportLib::importfile / add_module). The objects made from them are made under this module,
+    // not under the tree they refer to: the cache frees that module under them (remove_module)
+    struct ReadGuard {
+        SemanticAnalyser& self;
+        GCObject*         previous;
+        ReadGuard(SemanticAnalyser& self, GCObject* reader): self(self), previous(self.reading) {
+            self.reading          = reader;
+            GCObject::shared_owner() = reader;
+        }
+        ~ReadGuard() {
+            GCObject::shared_owner() = previous;
+            self.reading             = previous;
+        }
+    } read_guard(*this, module_start < int(bindings.bindings.size()) ? bindings.bindings[module_start].value : stmt);
+
     // the module block, its `from __future__` imports (at the top of the module)
     CodeBlock module_block;
     module_block.kind = CodeBlock::Module;
@@ -5994,55 +6011,96 @@ static String audit_name(GCObject const* obj) {
     return String(meta::type_name(obj->class_id));
 }
 
+// a module: the tree an import binds (the module of the cache, the module of add_module, the
+// module a NativeModuleBuilder made). Every module node derives from ModNode (NodeFamily::Module)
+static bool is_module_tree(GCObject const* obj) {
+    Node const* node = dynamic_cast<Node const*>(obj);
+    return node != nullptr && node->family() == NodeFamily::Module;
+}
+
+// the object is reported: it is a type of the analysis owned by a tree that can be freed under it
+// (`module` is the module the analysis audits, `read` the modules an import bound). A module of
+// the analysis is its own, a module an import bound is the module of the analysis that read it,
+// a tree shared by every analysis of the process is read by all of them; any other tree can be
+// freed under the type
+static bool audit_foreign(GCObject* obj, GCObject* root, GCObject* module,
+                          std::unordered_set<GCObject*> const& read) {
+    return root != module && !read.count(root) && root != nullptr && !is_module_tree(root) &&
+           !root->shared_tree();
+}
+
 // The objects sema made for a module are owned by that module (GCObject::new_object parents them
-// to GCObject::shared_owner). One of them owned by another tree is a type of this module that
-// points into an AST it does not own: deleting that module frees the nodes of the type (the
-// cached ClassDef::ctor_t of a class of builtins.pyi did).
+// to GCObject::shared_owner), and a type of this module must not be owned by an AST of another
+// one: deleting that module frees the nodes of the type (the cached ClassDef::ctor_t of a class
+// of builtins.pyi did).
 //
 // The walk follows the references of the analysis, not its ownership: the nodes of the tree of
-// the module, the types and the values of its bindings and the maps of the analyser. The nodes
-// sema read (the declarations of builtins.pyi, the AST of an imported module) belong to their own
-// module: they are walked, they are not reported.
+// the module, the types and the values of its bindings and the maps of the analyser. An object is
+// reported when its tree is neither the module being audited, nor a module an import bound, nor a
+// tree shared by every analysis of the process (GCObject::shared_tree: the declarations of
+// builtins.pyi, the modules the import cache parsed and published).
 struct Audit {
     Module*                             module;
+    // the modules the analysis bound with an import: they are read, not built, and the types
+    // made from their nodes belong to the analysis (the cache frees them with the analysis that
+    // read them, never under a type of the modules that read them)
+    std::unordered_set<GCObject*> read;
     Array<String>&                      out;
     std::unordered_map<GCObject*, int>  seen;
-    std::unordered_map<GCObject*, bool> read;  // the modules the analysis read, not reported
+    // the objects the walk reached, in the order they were reached: the bindings of the analysis
+    // are checked against it (a type of a binding is a type of this module even when it was made
+    // under the module that was analysed before, the objects it made belong to it)
+    std::unordered_set<GCObject*> reached;
 
     Audit(Module* module, Array<String>& out): module(module), out(out) {}
 
-    // the modules of the import cache are read by every analysis of the process: the ones the
-    // cache parsed are shared (GCObject::shared), the ones its caller gave it (add_module) live
-    // as long as the program that reads them
-    void collect_read(ImportLib& importlib);
+    // an object of the tree of the analysis: the module itself and the objects made under it
+    // (GCObject::new_object parents them to GCObject::shared_owner)
+    bool own(GCObject* obj) const {
+        return obj != nullptr && (obj == module || GCObject::owned_by(obj, module));
+    }
 
     void object(GCObject* obj) {
         if (obj == nullptr || seen.count(obj) != 0) {
             return;
         }
         seen[obj] = 1;
+        reached.insert(obj);
 
-        // an object made for an analysis (GCObject::built_for) is owned by the module of that
-        // analysis: owned by another tree it is a type of this module that points into an AST
-        // that can be freed
-        if (obj->built_for != nullptr && obj->built_for != module && !GCObject::owned_by(obj, module)) {
-            bool foreign = true;
-            for (GCObject const* node = obj; node != nullptr; node = node->get_gc_parent()) {
-                if (read.count(const_cast<GCObject*>(node)) != 0) {
-                    foreign = false;
-                    break;
-                }
-            }
-            if (foreign) {
-                out.push_back(audit_name(obj) + " was made for " + audit_name(obj->built_for) +
-                              " and is owned by " + audit_name(GCObject::tree_root(obj)) +
-                              " at " + fmtstr("{}", (void*)GCObject::tree_root(obj)));
-                return;  // the objects it refers to belong to that tree
-            }
+        // the tree of the object: the module being audited is its own, a shared tree is read by
+        // every analysis of the process, any other tree can be freed under this type
+        GCObject* root = GCObject::tree_root(obj);
+        if (audit_foreign(obj, root, module, read)) {
+            out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
+                          fmtstr("{}", (void*)root));
+            return;  // the objects it refers to belong to that tree
         }
 
         if (Node const* node = dynamic_cast<Node const*>(obj)) {
             references(node);
+        }
+    }
+
+    // the types and the values of the bindings of the analysis: an object the walk reached is a
+    // type of this module (the analysis made it, under the module it analyses), one it did not
+    // reach is reported when its tree is not this module and not a shared one
+    void binding(Node* value, TypeExpr* type) {
+        for (GCObject* obj: {static_cast<GCObject*>(value), static_cast<GCObject*>(type)}) {
+            if (obj == nullptr || reached.count(obj) != 0) {
+                continue;
+            }
+            if (!own(obj)) {
+                GCObject* root = GCObject::tree_root(obj);
+                // a module the analysis bound (the module of an import) is the module of the
+                // analysis that read it: the cache frees it with that analysis, not under a type
+                // of this one
+                if (audit_foreign(obj, root, module, read)) {
+                    out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
+                                  fmtstr("{}", (void*)root));
+                    continue;
+                }
+            }
+            object(obj);
         }
     }
 
@@ -6444,23 +6502,29 @@ struct Audit {
     }
 };
 
-// the modules the analysis read: the ones of the import cache (the declarations of builtins.pyi
-// are one of them, the modules it parsed and the ones its caller published)
-void Audit::collect_read(ImportLib& importlib) {
-    read[builtin_stub().module] = true;
-    for (Module* module: importlib.modules_read()) {
-        read[module] = true;
-    }
-}
-
 // Every object sema made for the analysis of `module` is owned by that module (GCObject::new_object
-// parents the objects made under a shared_owner to it). The objects owned by another tree are
-// reported in `out`: they are types of this module that point into an AST that can be freed.
+// parents the objects made under a shared_owner to it). The objects owned by a tree that is
+// neither this module nor a shared one are reported in `out`: they are types of this module that
+// point into an AST that can be freed.
 void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
     Audit audit(module, out);
-    if (importsys != nullptr) {
-        audit.collect_read(*importsys);
+
+    // the modules an import bound: the value of the binding of an import is the module node
+    // itself, and the analysis that read it frees it with itself. The module of the analysis is
+    // its own, so a binding whose value is a module that is not the module of the analysis is a
+    // module an import bound
+    for (BindingEntry const& entry: bindings.bindings) {
+        if (entry.value != nullptr && is_module_tree(entry.value)) {
+            audit.read.insert(entry.value);
+        }
     }
+    // the tree the analysis reads right now (an import of a nested module, the module of the
+    // analysis itself at its own level): the same rule
+    if (reading != nullptr && reading != module) {
+        audit.read.insert(reading);
+    }
+    // the module of the analysis is its own: remove it from the read set if it was added there
+    audit.read.erase(module);
 
     // the tree of the module: the nodes the parser made and the ones sema made under it
     audit.object(module);
@@ -6468,8 +6532,7 @@ void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
     // the types and the values of the bindings (the names an import binds are the nodes of
     // another module: they are read, not built)
     for (BindingEntry const& entry: bindings.bindings) {
-        audit.object(entry.value);
-        audit.object(entry.type);
+        audit.binding(entry.value, entry.type);
     }
 
     // the maps of the analyser: the receivers of the methods of the builtin types, the default

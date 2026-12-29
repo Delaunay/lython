@@ -22,6 +22,13 @@ using namespace lython;
 
 double native_add(double a, double b) { return a + b; }
 
+static bool is_module_tree_dbg(GCObject* obj) {
+    return obj != nullptr &&
+           (obj->class_id == meta::type_id<Module>() ||
+            obj->class_id == meta::type_id<Interactive>() ||
+            obj->class_id == meta::type_id<Expression>());
+}
+
 struct Pnt {
     int x;
     int y;
@@ -233,13 +240,11 @@ static void report_foreign(Array<String> const& foreign) {
     }
     INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
 }
-
-// The module a native builder makes is owned by the ImportLib that gave it (newmodule): the
-// nodes sema builds for it are made under that module. The cache publishes it without taking it
-// over (add_module does not share it: its caller owns it), so a program that reads it reads the
-// nodes of a tree that is not freed under it. The types the program makes from them are made from
-// shared nodes (the declarations of builtins.pyi): they belong to the program
-// (GCObject::new_object / GCObject::shared_owner), not into the AST of the module read
+// The module a native builder makes is owned by the ImportLib that gave it (newmodule): the cache
+// publishes it with add_module, which shares it, and drops it with remove_module. The nodes sema
+// builds for a program that reads it are made under that program (GCObject::new_object /
+// GCObject::shared_owner), not under the AST of the module read: the module can be dropped from
+// the cache without leaving a type of the program pointing into it
 TEST_CASE("NativeModule_Ownership") {
     ImportLib& imported = *ImportLib::instance();
     imported.add_to_path(test_modules_path());
@@ -265,8 +270,10 @@ TEST_CASE("NativeModule_Ownership") {
     SemanticAnalyser* sema = nullptr;
     Module*           reader = analyse_program(String("import ownership_native_module as m\n"
                                                       "p = m.Point(1, 2)\n"
-                                                      "v = p.add(1)\n"),
+                                                      "v = p.add(1)\n"
+                                                      "xs: list[int] = [1, 2]\n"),
                                                sema);
+
     Array<String> reader_foreign;
     sema->audit_ownership(reader, reader_foreign);
     report_foreign(reader_foreign);
@@ -275,6 +282,7 @@ TEST_CASE("NativeModule_Ownership") {
     // the module the program read is gone: the types of the program are still its own
     delete reader;
     delete sema;
+    // the cache holds the module it published (add_module): it frees it here
     REQUIRE(imported.remove_module(StringRef("ownership_native_module")));
 }
 

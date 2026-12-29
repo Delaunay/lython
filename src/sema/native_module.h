@@ -159,6 +159,8 @@ FunctionDef* make_native_function(Owner* module, StringRef name, Array<String> c
 // This builds a module before sema
 // sema will go through it a build a Binding
 struct NativeModuleBuilder {
+    // the module is owned by the ImportLib that gave it: the module is a root of its own tree
+    // (GCObject::new_root), the builder only builds nodes under it
     NativeModuleBuilder(String const&name, class ImportLib& importsys):
         module(importsys.newmodule(name))
      {}
@@ -360,7 +362,7 @@ struct NativeModuleBuilder {
          return builder;
     }
 
-    struct Module* module;
+    Module* module;
 };
 #endif
 

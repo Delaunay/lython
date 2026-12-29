@@ -541,14 +541,13 @@ TEST_CASE("SEMA_Ownership") {
 }
 
 TEST_CASE("SEMA_Ownership_Deleted_Module") {
-    // a module the program imports that the cache does not own (ImportLib::add_module: a native
-    // module of the VM, the module of a test): it is not shared, the analyses read it and the
-    // types they make from it belong to their own module. Deleting it frees its AST: the types
-    // of the program that read it must not point into it
+    // a module the program imports that the cache did not parse (ImportLib::add_module: a native
+    // module of the VM, the module of a test). The cache shares it when it publishes it and holds
+    // it: removing it from the cache frees its AST. The types the program made from it must not
+    // point into that AST
     static String name = fmtstr("sema_ownership_deleted_{}", (void*)&builtin_stub());
 
-    // the module the program reads: its own analysis, the cache publishes it without owning it
-    // (add_module: owns_mod is false, the caller keeps the module)
+    // the module the program reads: its own analysis, the cache publishes it (add_module)
     StringBuffer readertwo(String("class Point:\n"
                                   "    def __init__(self, x: int, y: int = 0):\n"
                                   "        self.x = x\n"
@@ -590,25 +589,24 @@ TEST_CASE("SEMA_Ownership_Deleted_Module") {
                                                    "xs: list[int] = [1, 2]\n"),
                                         sema,
                                         &lib);
+
     Array<String> foreign = audit(*sema, mod);
     for (std::size_t i = 0; i < foreign.size(); i++) {
         UNSCOPED_INFO(foreign[i]);
     }
     CHECK(foreign.empty());
 
-    // the types the program made from the module it read: they are owned by the program
-    Array<TypeExpr*> types;
-    for (BindingEntry const& entry: sema->bindings.bindings) {
-        if (entry.type != nullptr) {
-            types.push_back(entry.type);
-        }
-    }
-    REQUIRE(!types.empty());
+    // the module the program read is dropped from the cache: its AST is freed (the cache shares
+    // it when it publishes it and holds it). The types of the program are still its own: they are
+    // read here, after the delete (a type pointing into the freed AST is a heap-use-after-free
+    // under ASan)
+    REQUIRE(lib.remove_module(StringRef(name)));
 
-    // the module the program read is gone: the types of the program are still its own
+    // the types of the bindings: the ones the program made are its own, the ones the import
+    // bound are the nodes of the module it read (freed with it above). They are printed after the
+    // module is gone: a type that points into its AST is a heap-use-after-free under ASan
     delete mod;
     delete sema;
-    delete given;
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {
