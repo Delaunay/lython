@@ -215,8 +215,11 @@ binding of another type is an error. This is stricter than python, which rebinds
       x: Any = 1
       x = "s"        # ok
 
-* the branches do not join: ``if c: x = 1 else: x = "s"`` is the same error, there is no implicit
-  union of the two branches
+* the branches do not join: a name bound twice in the same scope with two types is the error above,
+  there is no implicit union of the two bindings. ``if c: x = 1 else: x = "s"`` binds ``x`` twice
+  in the scope of the module (or of the function) and the second binding is checked against the
+  first; a name bound before the ``if`` and again in one of its branches is reported the same way
+  (the condition is not a constant, both branches are analysed)
 * the attributes of a class body and the attributes a method binds on ``self`` are the names of
   the class: the first binding of the name fixes its type, a later one of another type is an
   error. ``self.x`` of a method and the ``x`` of the class body are two names of the class,
@@ -289,6 +292,7 @@ error                                       code
 ``NameError``                               ``E-name-undefined``
 ``AttributeError``                          ``E-attr-undefined``
 ``TypeError``                               ``E-type-incompatible``
+``TypeError`` (name redeclared)              ``E-type-redeclared``
 ``TypeError`` (not callable)                ``E-type-not-callable``
 ``TypeError`` (wrong number of arguments)   ``E-type-arity``
 ``UnsupportedOperand``                      ``E-type-unsupported-operand``

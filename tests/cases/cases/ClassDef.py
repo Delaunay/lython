@@ -25,7 +25,6 @@ class Name:
         self.x = 2
 # <<
 
-# >> error:: TypeError: 'x' redeclared as i32, was i32 at line 2
 
 
 

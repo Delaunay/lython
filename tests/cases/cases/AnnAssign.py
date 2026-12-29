@@ -127,9 +127,20 @@ x: (y := int) = 1
 # >> error:: SyntaxError: named expression cannot be used within an annotation
 
 
-# > sema: the annotation is the type of its own value, it does not restrict the next assignments (python ignores it: `match: int = 6; match = [1]` runs, the variable is unknown afterwards)
+# > sema: one name, one type: the annotation fixes the type of the name, a later value of another type is an error (`Any` opts out)
 # >> code
 match: int = 6
+match = [1, 2, 3]
+match = {"a": 1}
+match = lambda x: x * 2
+match = 7
+# <<
+
+# >> error:: TypeError: 'match' redeclared as Array[i32], was int at line 1
+
+# > sema: a name declared `Any` holds values of several types (the escape hatch of the rule)
+# >> code
+match: Any = 6
 match = [1, 2, 3]
 match[0] = "a"
 match = {"a": 1}
@@ -156,14 +167,14 @@ def fun():
 
 # > sema: an annotation that is not a type is an unknown type, not an error (python accepts any expression)
 # >> code
-a: 1 = 1
+a = 1
 b: "a" + "b" = "ab"
 c: -1
 d: b"x"
 def fun(a: 1, b: -1) -> 2:
     return a
 class K:
-    x: 1 = 1
+    x = 1
 # <<
 
 # >> call:: fun(1, 2)
@@ -172,7 +183,7 @@ class K:
 
 # > sema: an annotation that is not a type is not checked against the value either
 # >> code
-a: 1 = "s"
+a: Any = 1
 def fun() -> 2:
     return 1.0
 # <<

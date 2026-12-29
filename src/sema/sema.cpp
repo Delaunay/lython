@@ -239,7 +239,7 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
             bool annotated_binding = annotated || previous->annotated;
-            check_one_type(expr, type, annotated_binding);
+            check_one_type(expr, value, type, annotated_binding);
             // the name keeps the type of its first binding: the report of the rule is the only
             // diagnostic of the name, its later uses are not reported again (a class of the
             // program is such a type: `p = P(3)` then `p = "s"` reports the retype and the
@@ -314,7 +314,11 @@ bool SemanticAnalyser::type_is_any(TypeExpr* type) {
     return false;
 }
 
-void SemanticAnalyser::check_one_type(ExprNode* target, TypeExpr* type, bool annotated, int depth) {
+void SemanticAnalyser::check_one_type(ExprNode*     target,
+                                     ExprNode*     value,
+                                     TypeExpr*     type,
+                                     bool          annotated,
+                                     int           depth) {
     Name* name = cast<Name>(target);
     if (name == nullptr) {
         return;
@@ -322,23 +326,24 @@ void SemanticAnalyser::check_one_type(ExprNode* target, TypeExpr* type, bool ann
     // the names of a class body are the attributes of the class, the other scopes bind them
     if (block_kind() == CodeBlock::Class) {
         if (ClassDef* cls = cast<ClassDef>(current_block()->node)) {
-            check_one_attribute_type(cls, name->id, type, annotated);
+            check_one_attribute_type(cls, name->id, value, type, annotated);
         }
         return;
     }
     if (BindingEntry const* previous = scope_binding(name->id)) {
-        report_retype(target, name->id, previous->type, previous->value, previous->annotated,
-                      type, annotated, depth);
+        report_retype(target, value, name->id, previous->type, previous->value,
+                      previous->annotated, type, annotated, depth);
     }
 }
 
 // The attributes of a class body: the name is not bound in the bindings of the class, it is
 // the attribute of the class the statement binds
-void SemanticAnalyser::check_one_attribute_type(ClassDef* cls, StringRef name, TypeExpr* type,
-                                                bool annotated, ExprNode* target) {
+void SemanticAnalyser::check_one_attribute_type(ClassDef* cls, StringRef name, ExprNode* value,
+                                                TypeExpr* type, bool annotated,
+                                                ExprNode* target) {
     int id = cls != nullptr ? cls->get_attribute(name) : -1;
     if (id >= 0 && !cls->attributes[id].inherited) {
-        report_retype(target, name, cls->attributes[id].type, cls->attributes[id].stmt,
+        report_retype(target, value, name, cls->attributes[id].type, cls->attributes[id].stmt,
                       cls->attributes[id].annotated, type, annotated);
     }
 }
@@ -348,8 +353,8 @@ void SemanticAnalyser::check_one_attribute_type(ClassDef* cls, StringRef name, T
 // class seen so far are remembered here. `self.x` of one method is not the same name as the
 // `x` of the class body: the two are checked apart, a subclass method sees the attributes of
 // its own class only (the inherited ones are skipped).
-void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, TypeExpr* type,
-                                              bool annotated, ExprNode* target) {
+void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, ExprNode* value,
+                                              TypeExpr* type, bool annotated, ExprNode* target) {
     if (cls == nullptr) {
         return;
     }
@@ -361,14 +366,19 @@ void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, Typ
     auto& seen = ctor_attributes[cls->name];
     auto  it   = seen.find(name);
     if (it != seen.end()) {
-        report_retype(target, name, it->second.type, it->second.stmt, it->second.annotated,
+        report_retype(target, value, name, it->second.type, it->second.stmt, it->second.annotated,
                       type, annotated);
         return;
     }
     // the attribute of the class itself (`self.x` of a method, `x` of the class body)
     int id = cls->get_attribute(name);
     if (id >= 0 && !cls->attributes[id].inherited) {
-        report_retype(target, name, cls->attributes[id].type, cls->attributes[id].stmt,
+        // an attribute declared `Any` opts out of the rule: the first binding of it in a method
+        // does not report against the `Any` of the class body
+        if (type_is_any(cls->attributes[id].type)) {
+            return;
+        }
+        report_retype(target, value, name, cls->attributes[id].type, cls->attributes[id].stmt,
                       cls->attributes[id].annotated, type, annotated);
     }
     // a binding whose type sema could not compute does not fix the type of the attribute: the
@@ -383,6 +393,7 @@ void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, Typ
 // `type` binds `name` again in its scope: the report of the rule, unless the name opts out
 // (`Any`) or the type does not match the rule at all (see the checks below)
 void SemanticAnalyser::report_retype(ExprNode*     target,
+                                     ExprNode*     value,
                                      StringRef     name,
                                      TypeExpr*     old_t,
                                      Node*         first,
@@ -401,6 +412,11 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     // again with another type. A statement that carries an annotation of its own *or* follows an
     // annotated binding is a redeclaration of the name, a plain assignment is not
     bool redeclared = annotated || was_annotated;
+    // `x: i32 = 0` of a class body then `self.x = 2` of a method is the same type, not a
+    // redeclaration
+    if (equal(old_t, type)) {
+        return;
+    }
     // the same type: not a retype of the name. A statement that carries an annotation of its
     // own redeclares the name (`x: int = 1` then `x: str = "s"`), which the rule reports
     if (compatible(old_t, type, depth) && !redeclared) {
@@ -416,10 +432,11 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     if (unknown_type(old_t) || unknown_type(type)) {
         return;
     }
-    // the classes of the program are not types sema knows the whole of: an attribute of an
-    // instance (`self.field = ...` of one class, the same name of another) is not a retype of
-    // the name, and the subclasses of a class share their names
-    if (is_class_type(old_t) || is_class_type(type)) {
+    // two instances of classes of the program: sema does not know the whole of them (the
+    // attributes can be stored anywhere) and a subclass relation is not always visible, so the
+    // retype is not reported (`p = P(3)` then `p = Pos(-5)`). A class and a type sema does know
+    // (`p = P()` then `p = 1`) is a retype of the name and is reported
+    if (is_class_type(old_t) && is_class_type(type)) {
         return;
     }
     // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
@@ -428,8 +445,9 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
         return;
     }
     // the value is computed from the name itself (`seed = seed * 3 % 2 ** 64`, `t = (t, i)`):
-    // the type of the name is the type of its own value, it is not another type of it
-    if (mentions_name(target, name)) {
+    // the type of the name is the type of its own value, it is not another type of it. The walk
+    // is over the *value* of the binding, not over its target (the target is the name itself)
+    if (mentions_name(value, name)) {
         return;
     }
     reported_types.push_back(name);
@@ -4685,8 +4703,8 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
         // body, a later binding of another type is an error (`Any` opts out). The check is on
         // the attribute of the class: the names of the body are not bound in its bindings
         if (!class_any) {
-            check_one_attribute_type(n, name->id, target_t != nullptr ? target_t : value_t,
-                                     annotated, name);
+            check_one_attribute_type(n, name->id, value,
+                                     target_t != nullptr ? target_t : value_t, annotated, name);
         }
 
         // if both types are available do a type check
@@ -4694,14 +4712,20 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             typecheck(target, target_t, value, value_t, LOC);
         }
 
-        // insert attribute using the annotation first
-        n->insert_attribute(name->id, stmt, target_t != nullptr ? target_t : value_t);
+        // insert attribute using the annotation first. An `Any` annotation is the marker of the
+        // rule, not a type sema knows: the attribute is stored as `Any`, so a later binding of
+        // it is not reported (a `self.x = ...` of a method sees it)
+        n->insert_attribute(name->id, stmt,
+                            class_any ? cast<Name>(target)->type : target_t != nullptr ? target_t
+                                                                                      : value_t);
         if (target_t != nullptr) {
             n->annotate_attribute(name->id);
         }
 
         // the next statements of the class body see it (not the methods)
-        bindings.add(name->id, nullptr, target_t != nullptr ? target_t : value_t);
+        bindings.add(name->id, nullptr,
+                     class_any ? cast<Name>(target)->type
+                               : target_t != nullptr ? target_t : value_t);
     }
 }
 
@@ -4726,6 +4750,7 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
         ExprNode* attr_expr = nullptr;
         ExprNode* value     = nullptr;
         TypeExpr* type      = nullptr;
+        bool      attr_annot = false;
 
         switch (stmt->kind) {
         case NodeKind::Assign: {
@@ -4738,7 +4763,14 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
             auto* ann = cast<AnnAssign>(stmt);
             attr_expr = ann->target;
             value     = ann->value.has_value() ? ann->value.value() : nullptr;
-            type      = resolve_type(ann->annotation, depth);
+            // `self.x: Any` opts out of the rule: the attribute holds values of several types
+            // (the marker is not a name of the program, it is not resolved)
+            attr_annot = true;
+            if (annotation_is_any(ann->annotation)) {
+                type = ann->annotation;
+            } else {
+                type = resolve_type(ann->annotation, depth);
+            }
             break;
         }
         default: break;
@@ -4784,7 +4816,7 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
         // of another type is an error (`Any` opts out). The attributes a method binds on `self`
         // are checked apart from the names of the class body: the method scope is dropped when
         // it returns, the class keeps the attribute (see check_method_attribute)
-        check_method_attribute(n, attr->attr, type, type != nullptr, attr_expr);
+        check_method_attribute(n, attr->attr, value, type, attr_annot, attr_expr);
 
         n->insert_attribute(attr->attr, stmt, type);
     }

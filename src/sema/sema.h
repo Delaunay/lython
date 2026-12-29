@@ -290,25 +290,27 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // a name is bound a second time in its scope with a type that does not match the one its
     // first binding gave it: an error, unless the name is `Any`. `annotated` is the annotation
     // of an `x: T` statement (the name is redeclared), false for a plain assignment.
-    void check_one_type(ExprNode* target, TypeExpr* type, bool annotated, int depth = 0);
+    void check_one_type(ExprNode* target, ExprNode* value, TypeExpr* type, bool annotated,
+                        int depth = 0);
 
     // the same for the attributes of a class body: `x` is the attribute of `cls` the statement
     // binds (its first binding in the body gives it its type), `annotated` is the annotation of
     // an `x: T` statement
-    void check_one_attribute_type(ClassDef* cls, StringRef name, TypeExpr* type, bool annotated,
-                                  ExprNode* target = nullptr);
+    void check_one_attribute_type(ClassDef* cls, StringRef name, ExprNode* value, TypeExpr* type,
+                                  bool annotated, ExprNode* target = nullptr);
 
     // the attributes `self.x = ...` of a method (a ctor or a `__new__`) give the class: the
     // first binding of the name fixes its type, a later binding of another type is an error
     // (`Any` opts out). The types are kept in `ctor_attributes`, the bindings of the method
     // scope are dropped when it returns
-    void check_method_attribute(ClassDef* cls, StringRef name, TypeExpr* type, bool annotated,
-                                ExprNode* target);
+    void check_method_attribute(ClassDef* cls, StringRef name, ExprNode* value, TypeExpr* type,
+                                bool annotated, ExprNode* target);
 
     // the report itself: `old_t` is the type the first binding of `name` gave it, `first` the
     // statement that made it, `type` the type this binding gives it
-    void report_retype(ExprNode* target, StringRef name, TypeExpr* old_t, Node* first,
-                       bool was_annotated, TypeExpr* type, bool annotated, int depth = 0);
+    void report_retype(ExprNode* target, ExprNode* value, StringRef name, TypeExpr* old_t,
+                       Node* first, bool was_annotated, TypeExpr* type, bool annotated,
+                       int depth = 0);
 
 
 

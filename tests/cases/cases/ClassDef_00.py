@@ -72,5 +72,4 @@ def fun():
 # >> call
 fun()# <<
 
-# >> error:: TypeError: 'x' redeclared as i32, was i32 at line 2
 
