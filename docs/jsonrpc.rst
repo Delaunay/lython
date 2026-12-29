@@ -68,6 +68,7 @@ notification. ``lython mcp`` answers ``initialize``, ``tools/list`` and ``ping``
   for none), a ``serverInfo`` of ``lython`` with the revision of the build and
   ``capabilities: {"tools": {}}``;
 * ``tools/list`` answers an empty table: the read-only code tools land in a later part;
+* ``ping`` answers an empty object (the LSP ``ping`` of the base protocol answers ``null``);
 * every other method is a ``-32601``.
 
 Nothing but protocol messages on stdout
@@ -99,7 +100,14 @@ Serving a stream
 
 ``Server::write`` sends one message of the server (framed as this server frames its replies, and
 flushed); the replies of the handlers are written by ``serve``. A framing error is logged and ends
-the loop: the bytes of the stream cannot be trusted any more.
+the loop: the bytes of the stream cannot be trusted any more. The header framing throws it (a
+``Content-Length`` the transport cannot hold, a header block without a blank line).
+
+The line framing never ends the session on an over-long line: a line larger than
+``FramingOptions::max_line`` (16 MiB) is a guard, not a policy. Its bytes are dropped as they grow
+(they are never held whole), the framer marks the frame ``too_long`` and ``serve`` answers it with
+an ``InvalidRequest`` (``-32600``, ``Request too large``, ``id`` null, since the id of the message
+is lost with its bytes) and keeps reading: the next message is answered as usual.
 
 Every byte of a read is fed to the framer **once**: ``serve`` feeds the read, then asks the framer
 for the messages the bytes it holds complete (an empty ``feed()`` drains its buffer without

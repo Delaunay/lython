@@ -358,13 +358,6 @@ Format Format::indented(std::string indent) {
     return f;
 }
 
-Format Format::compact() {
-    Format f;
-    f.item_separator = ",";
-    f.key_separator  = ":";
-    return f;
-}
-
 void Writer::newline() {
     if (format.pretty) {
         out += '\n';

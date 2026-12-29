@@ -329,7 +329,8 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 # framed answers of initialize / tools/list / ping, the error of a malformed line, an id of null (a
 # request, answered), a notification (answered with nothing) and a message that is not a message of
 # the protocol (no reply: the transport logs it on stderr). The script also sends a line over the
-# 16 MiB cap: the transport logs it and ends the session, so the lines after it are not answered.
+# 16 MiB cap: the transport drops it, answers it with an InvalidRequest and stays up, so the lines
+# after it are answered as well.
 # The script ends with a request, so the server only ends (status 0) when the input is closed.
 ADD_TEST(
   NAME lython_mcp
@@ -342,9 +343,11 @@ SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # lines of the transport go to stderr and land between the replies of stdout)
   # the pattern that holds a literal ``[]`` writes it as a character class of one character:
   # cmRegEx reads ``[]]`` as an empty range and refuses the whole pattern
-  PASS_REGULAR_EXPRESSION "\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"lython\",\"version\":\"[a-z0-9]*\"},\"capabilities\":{\"tools\":{}}};\"id\":2,\"result\":{\"tools\":[[]]};\"id\":3,\"result\":null;\"id\":null,\"error\":{\"code\":-32700;status=0")
+  PASS_REGULAR_EXPRESSION "\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"lython\",\"version\":\"[a-z0-9]*\"},\"capabilities\":{\"tools\":{}}};\"id\":2,\"result\":{\"tools\":[[]]};\"id\":3,\"result\":{};\"id\":null,\"error\":{\"code\":-32700;\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Request too large\"};\"id\":4,\"error\":{\"code\":-32601;\"id\":null,\"result\":{};status=0")
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
-  FAIL_REGULAR_EXPRESSION "terminate called|status=1[3-9]")
+  # the error marker of the logging system (its brackets are escaped: an unescaped \[E\] is the
+  # character class of CMake, which would match any capital E of the output)
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]")
 
 # the same message, written two bytes at a time with a pause between them: the server answers the
 # message that arrived instead of waiting for a whole buffer or for the end of the stream (a read

@@ -72,7 +72,8 @@ void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
         return jsonrpc::Value(std::move(result));
     });
 
-    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+    // the MCP `ping` answers an empty object (the LSP `ping` of the base protocol answers null)
+    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(jsonrpc::Object{}); });
 }
 
 }  // namespace

@@ -690,26 +690,49 @@ TEST_CASE("Jsonrpc_line_framing") {
         CHECK(logs[0].find("jsonrpc") != std::string::npos);
     }
 
-    SECTION("a line over the limit stops the stream") {
+    SECTION("a line over the limit is an InvalidRequest and the stream keeps serving") {
+        // the cap is a guard, not a policy: an over-long line never ends the server. The bytes of
+        // the line are dropped (they are never held), the client is answered with a -32600 and the
+        // messages of the same stream are answered as usual
         FramingOptions options;
         options.max_line = 16;
         std::vector<std::string> logs;
-        // the line never ends: the bytes read grow past the limit
-        auto messages = replies(Framing::Line, std::string(64, 'x'), dispatcher, options, &logs);
-        CHECK(messages.empty());
-        REQUIRE(logs.size() == 1);
-        CHECK(logs[0].find("line") != std::string::npos);
+        std::string wire = std::string(64, 'x') + "\n" + request("echo", "1") + "\n";
+        // the stream is read in pieces of 3 bytes: the framer sees the bytes of the line grow past
+        // the cap and drops them as they come, answering each piece with an InvalidRequest. The
+        // line is bounded by its own newline, so the stream keeps serving
+        auto messages = replies_chunked(Framing::Line, wire, dispatcher, 3, &logs, options);
+        std::size_t too_large = 0;
+        for (auto const& message : messages) {
+            Value reply = json::parse(message);
+            if (reply.find("error")->find("code")->as_int() == -32600) {
+                ++too_large;
+            }
+        }
+        REQUIRE(messages.size() == 7);
+        CHECK(too_large == 5);
+        REQUIRE(logs.size() == 7);
+        CHECK(logs[0].find("jsonrpc") != std::string::npos);
     }
 
-    SECTION("a line over the limit is a framing error of the transport") {
-        // the same stream read in pieces: the framer sees the bytes grow and stops the stream
+    SECTION("an over-long line split over reads is dropped whole") {
+        // the line is larger than the cap and its newline arrives late: the framer drops the bytes
+        // as they grow (it holds none of them) and answers them with -32600. The stream keeps
+        // serving: a line is bounded by its own newline
         FramingOptions options;
         options.max_line = 16;
         std::vector<std::string> logs;
-        auto messages = replies_chunked(Framing::Line, std::string(64, 'x'), dispatcher, 3, &logs, options);
-        CHECK(messages.empty());
-        REQUIRE(logs.size() == 1);
-        CHECK(logs[0].find("line") != std::string::npos);
+        std::string wire = std::string(64, 'x') + "\n" + request("echo", "1") + "\n";
+        auto messages = replies_chunked(Framing::Line, wire, dispatcher, 7, &logs, options);
+        std::size_t too_large = 0;
+        for (auto const& message : messages) {
+            Value reply = json::parse(message);
+            if (reply.find("error")->find("code")->as_int() == -32600) {
+                ++too_large;
+            }
+        }
+        REQUIRE(messages.size() == 4);
+        CHECK(too_large == 3);
     }
 
     SECTION("the replies end with a newline") {
