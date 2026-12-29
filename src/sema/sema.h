@@ -324,6 +324,31 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         return it != type_known.end() && it->second;
     }
 
+    // the name is declared (`global x`, `nonlocal x`) in the binding now analysed: the binding
+    // of the declaration is not a binding of its own, the type of the name is the one of its
+    // first binding in the scope it is declared for. See add_name
+    Dict<StringRef, bool> declared_names;
+
+    void mark_declared_name(StringRef name) { declared_names[name] = true; }
+
+    bool declared_name(StringRef name) const {
+        auto it = declared_names.find(name);
+        return it != declared_names.end() && it->second;
+    }
+
+    // the mark is kept only while the binding of the name is analysed: the name is a
+    // declaration of the scope that declared it, not of the scopes it is looked up in
+    struct DeclaredName {
+        SemanticAnalyser*    sema;
+        StringRef            name;
+        bool                 saved;
+        DeclaredName(SemanticAnalyser* sema, StringRef name)
+            : sema(sema), name(name), saved(sema->declared_name(name)) {
+            sema->mark_declared_name(name);
+        }
+        ~DeclaredName() { sema->declared_names[name] = saved; }
+    };
+
     // the scope of the function now analysed: the parameters annotated in its signature fix
     // their type, the names of the scope are dropped when the returned guard is destroyed
     struct DeclaredParameters {
@@ -352,6 +377,38 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         }
     }
 
+    // the marks of the first declaration of a name: the binding entry of a name is replaced by
+    // every binding of it, so the marks are the only record of the statement that bound the
+    // name the first time. The marks are dropped when the scope of the name is left
+    struct FirstDeclarationScope {
+        SemanticAnalyser* sema;
+        StringRef         name;
+        Dict<Node*, bool> saved;
+        bool              had;
+        FirstDeclarationScope(SemanticAnalyser* sema, StringRef name)
+            : sema(sema), name(name) {
+            auto it = sema->first_declarations.find(name);
+            had = it != sema->first_declarations.end();
+            if (had) {
+                saved = it->second;
+            }
+        }
+        ~FirstDeclarationScope() {
+            if (had) {
+                sema->first_declarations[name] = saved;
+            } else {
+                sema->first_declarations.erase(name);
+            }
+        }
+    };
+
+    // the marks of the first declaration of `name` are dropped: the binding entry of a name is
+    // replaced by every binding of it, so the marks are the only record of the statement that
+    // bound the name the first time, and the target of a later binding of the name is not the
+    // declaration of the name (`def f(a):` then `a = 1` then `a = "s"`: the report points at the
+    // `a` of `a = 1`, not at the parameter of the signature)
+    void drop_first_declarations(StringRef name) { first_declarations.erase(name); }
+
     // the target of the statement that binds a name (the `Name` of `x = 1`, the `Attribute` of
     // `self.x = 1`, the `Target` of `for x in ...`): the related location of the report of the
     // rule is the name of the first declaration, not the value it binds. nullptr when the
@@ -371,16 +428,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // when the statement has one of its own): the related location of the report of the rule.
     // The binding entry of a name holds the *value* of its statement, so the node of the
     // declaration is looked up in the marks of the first declaration
-    Node* declaration_of(StringRef name, BindingEntry const* previous) const {
-        if (previous == nullptr) {
-            return nullptr;
-        }
-        if (Node* first = first_declaration(name, binding_target(previous->value))) {
-            return first;
-        }
-        Node* target = binding_target(previous->value);
-        return target != nullptr ? target : previous->value;
-    }
+    Node* declaration_of(StringRef name, BindingEntry const* previous) const;
 
     // the binding was accepted without a report: the name does not keep its type
     bool open_type(StringRef name, Node* binding) const {

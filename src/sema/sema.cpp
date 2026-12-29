@@ -142,11 +142,26 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
+        // one name, one type: the declaration of a name (`global x`, `nonlocal x`) is not a
+        // binding of its own, the type of the name is the one of its first binding in the scope
+        // it is declared for. The declaration is the related location of the report of the rule
+        // when the name is bound again with another type, it does not retype the name. The mark
+        // is kept only while the binding of it is analysed: the name is a declaration of the
+        // scope that declared it, not of the scopes it is looked up in
+        DeclaredName declared{this, name->id};
         // one name, one type: the first binding of the name in its scope fixes its type, a
         // later binding of another type is an error (`Any` opts out, see check_one_type). The
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
+            // the declaration of a name is not a binding of its own: the type of the name is the
+            // one of its first binding in the scope it is declared for, the declaration is not a
+            // retype of it. The name keeps the type of that binding (`global x` of a function
+            // that binds `x` with a value of another type is a retype of the name, reported
+            // where the binding is)
+            if (declared_name(name->id) && scope_open(name->id)) {
+                type = previous->type;
+            }
             // the node sema bound for the first binding of the name: the related location of the
             // report of the rule (the binding entry is replaced by every later binding). The
             // binding entry holds the *value* of the statement, the target of it (`x` of
@@ -154,23 +169,29 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
             if (first_declaration(name->id, previous->value) == nullptr) {
                 mark_first_declaration(name->id, previous->value);
             }
-            String probe(name->id);
-            Node*  node = first_declaration(name->id, previous->value);
-            Name*  n    = node != nullptr ? static_cast<Name*>(node) : nullptr;
-            fprintf(stderr, "PROBE ENTER %s first %p value %p kind %d id %s\n", probe.data(),
-                    (void*)node, (void*)previous->value, node != nullptr ? int(node->kind) : -1,
-                    n != nullptr ? String(n->id).data() : "?");
-            Node*  decl = declaration_of(name->id, previous);
-            Name*  m    = decl != nullptr ? static_cast<Name*>(decl) : nullptr;
-            fprintf(stderr, "PROBE decl %p id %s\n", (void*)decl,
-                    m != nullptr ? String(m->id).data() : "?");
-            fflush(stderr);
             // the previous binding is not a binding sema knows the type of (an unannotated
             // parameter, the target of a `for`, ...): it did not fix the type of the name, this
             // binding is its first one sema knows and it is not a retype of it
-            if (contains(open_names, name->id) ||
-                (previous->type == nullptr && !type_known_name(name->id)) || binding_for_target ||
-                open_type(name->id, previous->value)) {
+            bool open = contains(open_names, name->id) ||
+                        (previous->type == nullptr && !type_known_name(name->id)) ||
+                        binding_for_target || open_type(name->id, previous->value);
+            // the target of the first binding of the name is the declaration the report points
+            // at: the binding entry holds the *value* of the statement that binds it, so the
+            // node of its target (`x` of `x: i32 = 1`) is marked here too. The marks of the
+            // first declaration are the record of the binding that gave the name its type: they
+            // are dropped when the binding of the name is analysed, so the target of a later
+            // binding of the name is not the declaration of the name (`def f(a):` then `a = 1`
+            // then `a = "s"`: the report points at the `a` of `a = 1`, not at the parameter of
+            // the signature)
+            if (!open) {
+                if (Node* first_target = binding_target(previous->value); first_target != nullptr) {
+                    mark_first_declaration(name->id, first_target);
+                }
+            }
+            if (!open) {
+                drop_first_declarations(name->id);
+            }
+            if (open) {
                 // the binding does not carry a type sema knows (an unannotated parameter, the
                 // target of a `for`): the name stays open, every binding of it is accepted until
                 // one carries a type sema knows
@@ -338,10 +359,34 @@ Node* SemanticAnalyser::first_binding(StringRef name, Node* binding) {
     if (target != nullptr && first_declaration(name, target) != nullptr) {
         return target;
     }
+    // the binding itself: the statements that have no target of their own (the value of a `for`,
+    // the name of a `global`) are marked as declarations of the name
     if (first_declaration(name, binding) != nullptr) {
         return binding;
     }
+    // the fallback is the binding itself, never the target of it: the target of a binding is
+    // the declaration the report points at only when that binding gave the name its type, a
+    // later binding of the name is not the declaration of the name
     return binding;
+}
+
+// The node the report of the "one name, one type" rule points at as the first declaration of
+// `name`: the target of the statement that bound the name the first time (`x` of `x: i32 = 1`),
+// the statement itself when it has no name of its own. The binding entry of a name holds the
+// *value* of the statement that bound it, so the target of that value is the declaration of the
+// name: the marks of the first declaration are the record of the binding that gave the name its
+// type, and the target of a later binding of the name is not the declaration of the name
+// (`def f(a):` then `a = 1` then `a = "s"`: the report points at the `a` of `a = 1`, not at the
+// parameter of the signature)
+Node* SemanticAnalyser::declaration_of(StringRef name, BindingEntry const* previous) const {
+    if (previous == nullptr) {
+        return nullptr;
+    }
+    Node* target = binding_target(previous->value);
+    if (target != nullptr && first_declaration(name, target) != nullptr) {
+        return target;
+    }
+    return previous->value;
 }
 
 // The attributes of a class body: the name is not bound in the bindings of the class, it is
@@ -4908,9 +4953,19 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
         check_method_attribute(n, attr->attr, value, type, attr_annot, attr_expr);
         // the statement that gave the attribute its type: the related location of the report
         // (the target of it, `self.x`, is the fallback when the attribute was not bound by this
-        // statement: the record of the first declaration is looked up by the attribute name)
-        mark_first_declaration(attr->attr, attr_expr);
-        mark_first_declaration(attr->attr, stmt);
+        // statement: the record of the first declaration is looked up by the attribute name).
+        // The record is kept only for the statement that gave the attribute its type: the
+        // statements that bind the attribute again (the `self.x = ...` of a method) do not move
+        // the first declaration of the name, the report keeps pointing at the class body
+        if (int first_id = n->get_attribute(attr->attr); first_id >= 0 &&
+            !n->attributes[first_id].inherited && n->attributes[first_id].stmt == stmt) {
+            mark_first_declaration(attr->attr, attr_expr);
+            mark_first_declaration(attr->attr, stmt);
+        }
+        // the marks of the first declaration of the attribute are dropped: the attribute keeps
+        // the type of its first binding in the class, the statements that bind it again (the
+        // `self.x = ...` of a method) are not the declaration of the name the report points at
+        drop_first_declarations(attr->attr);
 
         n->insert_attribute(attr->attr, stmt, type);
     }
@@ -5327,13 +5382,17 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
                 mark_type_known(target_name->id);
             }
         }
+        // the marker of the rule is written in the binding of the name: a later binding of it is
+        // not checked against it (type_is_any opts them out)
         if (any_annotation && !bindings.bindings.empty() &&
             bindings.bindings[bindings.bindings.size() - 1].name == cast<Name>(n->target)->id) {
             bindings.bindings[bindings.bindings.size() - 1].type = n->annotation;
         }
     } else if (n->target->kind == NodeKind::Attribute) {
         // if it is an attribute make sure to update its type
-        auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth, constraint);
+        // `x: Any` opts out of the rule: the attribute holds values of several types
+        auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth,
+                                        any_annotation ? n->annotation : constraint);
 
         // if attr has no type it will be added
         // if attr has a type then we need to check that the assignment type
