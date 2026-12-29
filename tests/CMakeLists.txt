@@ -50,7 +50,7 @@ TARGET_LINK_LIBRARIES(docgen liblython liblogging)
 # Add your test to CMAKE
 # to run all tests run 'make test'
 MACRO(TEST_MACRO NAME PATH)
-  ADD_EXECUTABLE(${NAME}_test main.cpp ${PATH}/${NAME}_test.cpp ${TEST_HEADERS})
+  ADD_EXECUTABLE(${NAME}_test main.cpp ${PATH}/${NAME}_test.cpp ${TEST_HEADERS} ${EXTRA})
   TARGET_LINK_LIBRARIES(${NAME}_test ${TEST_LIBRARIES})
   ADD_DEPENDENCIES(${NAME}_test liblython liblogging liblythontest)
 
@@ -83,7 +83,14 @@ ENDMACRO(TEST_PARTS)
 TEST_MACRO(logging .)
 TEST_MACRO(trie .)
 # sema over every tests/rvm program is a ctest of its own: sema.<name> (SEMA_rvm_programs)
+# `lython lint` (src/cli/commands/linter.cpp) is a command of the CLI, not of liblython: the test
+# that runs it (SEMA_Lint_Logs) compiles its source and links argparse (the `lython` executable
+# does the same, src/CMakeLists.txt)
+FIND_PACKAGE(argparse REQUIRED)
+SET(EXTRA "${CMAKE_SOURCE_DIR}/src/cli/commands/linter.cpp")
 TEST_MACRO(sema . "~SEMA_rvm_programs")
+SET(EXTRA "")
+TARGET_LINK_LIBRARIES(sema_test argparse::argparse)
 TEST_MACRO(anf .)
 TEST_MACRO(comptime .)
 TEST_MACRO(lexer .)

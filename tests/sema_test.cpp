@@ -20,6 +20,7 @@
 #include "sema/sema.h"
 #include "utilities/strings.h"
 #include "logging/logging.h"
+#include "cli/commands/linter.h"
 #include "lowering/anf.h"
 #include "comptime/fold.h"
 #include "rvm/library.h"
@@ -806,6 +807,41 @@ TEST_CASE("SEMA_RVM_Library_Modules") {
         CHECK(here("from .base import VALUE\n") ==
               std::vector<std::string>{
                   "ImportError: attempted relative import with no known parent package"});
+    }
+}
+
+// the logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
+// lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics: they are not mixed
+// unless --verbose (`lython rvm` does the same: outlog().disable_all()). `lython lint` is the only
+// place that turns them off, so the logs of an analysis stay on (the tests and the VM read them)
+TEST_CASE("SEMA_Lint_Logs") {
+    SECTION("the logs are off unless --verbose") {
+        outlog().enable_all();
+        REQUIRE(outlog().is_enabled(LogLevel::Trace));
+
+        std::string file = (std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" /
+                            "builtin_value_dunders.py").string();
+        std::vector<std::string> argv{"lint", "--verbose", file.c_str()};
+        LinterCmd lint;
+        lint.parser();
+        lint.args->parse_args(argv);
+        CHECK(lint.args->get<bool>("--verbose"));
+        lint.main(*lint.args);
+        CHECK(outlog().is_enabled(LogLevel::Trace));
+
+        // without it the logs are off
+        LinterCmd quietcmd;
+        quietcmd.parser();
+        std::vector<std::string> quiet{"lint", file.c_str()};
+        quietcmd.args->parse_args(quiet);
+        CHECK_FALSE(quietcmd.args->get<bool>("--verbose"));
+        quietcmd.main(*quietcmd.args);
+        CHECK_FALSE(outlog().is_enabled(LogLevel::Trace));
+
+        // the logs of the other analyses stay on: `lython lint` is the only place that turns them
+        // off (the tests, the VM and the wasm API read them)
+        outlog().enable_all();
+        REQUIRE(outlog().is_enabled(LogLevel::Trace));
     }
 }
 

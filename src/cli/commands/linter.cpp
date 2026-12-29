@@ -39,6 +39,11 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    p->add_argument("--verbose")  //
+        .help("show the compiler logs (the imports sema reads, the modules of lib/) on stdout")
+        .default_value(false)
+        .implicit_value(true);
+
     p->add_argument("--json")  //
         .help("print the diagnostics as a JSON document (code, severity, message, range)")
         .default_value(false)
@@ -53,6 +58,13 @@ argparse::ArgumentParser* LinterCmd::parser() {
 }
 
 int LinterCmd::main(argparse::ArgumentParser const& args) {
+    // the logs of the compiler (the tokens the parser traces, the imports sema reads, the modules
+    // of lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics: they are not
+    // mixed unless --verbose (`lython rvm` does the same: outlog().disable_all())
+    if (!args.get<bool>("--verbose")) {
+        outlog().disable_all();
+    }
+
     std::string file = args.get<std::string>("file");
 
     FileBuffer reader(String(file.c_str()));

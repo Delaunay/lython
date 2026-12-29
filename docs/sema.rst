@@ -97,6 +97,11 @@ imports resolve against them (``from .base import VALUE`` in ``pkg.sub`` reads `
 ``ImportError`` (``attempted relative import with no known parent package``). The errors of an
 imported module are its own: the module importing it is not blamed for them.
 
+The logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
+``lib/`` it analyses) go to stdout, where ``lython lint`` prints its diagnostics: they are not
+mixed unless ``lython lint --verbose`` (``lython rvm`` does the same: its logs are off unless
+``--verbose``).
+
 ``Callable[[A, B], R]`` is an arrow: a call through such a value (a parameter, a variable bound to
 a function, a lambda) is checked by name — the number of positional arguments, the keyword ones
 (a name that is not one of them goes to ``**kwargs``, ``f() got an unexpected keyword argument
