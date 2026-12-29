@@ -377,7 +377,11 @@ jobs:
 
       - name: Configure
         run: |
+          # CMP0091 (MSVC runtime from CMAKE_MSVC_RUNTIME_LIBRARY): conan's toolchain needs it,
+          # CMakeLists.txt requires cmake 3.9 which leaves it unset
           cmake -S . -B build/build/Debug -G Ninja                                        \
+              -DCMAKE_MAKE_PROGRAM="$(cygpath -m "$(command -v ninja)")"                 \
+              -DCMAKE_POLICY_DEFAULT_CMP0091=NEW                                          \
               -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
               -DCMAKE_BUILD_TYPE=Debug                                                    \
               -DNO_LLVM=1                                                                 \
