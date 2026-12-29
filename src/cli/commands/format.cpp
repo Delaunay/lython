@@ -5,6 +5,7 @@
 #include "parser/parser.h"
 #include "ast/ops.h"
 #include "utilities/recursion.h"
+#include "os/files.h"
 
 #include <filesystem>
 #include <fstream>
@@ -67,6 +68,33 @@ void find_regular_files(std::string const&              path,
                         Array<fs::path>&                out);
 bool has_extension(fs::path const& file, std::vector<std::string> const& extensions);
 int  ast_reformat_file(fs::path const& file, bool dump = false, bool inplace = false);
+
+// The code, read whole: no file stays open (--inplace replaces the file, which Windows refuses for
+// an open file). --fuzz reads the standard input (the descriptor 0: /dev/stdin is POSIX only)
+static const char* const stdin_name = "<stdin>";
+
+static Unique<AbstractBuffer> open_source(fs::path const& file) {
+    String      file_str = file.generic_string().c_str();
+    std::string code;
+    if (file == stdin_name) {
+        std::size_t size = 0;
+        do {
+            size = code.size();
+        } while (files::read(0, 65536, code) == 0 && code.size() > size);
+    } else if (files::read_file(file.u8string(), code) != 0) {
+        return std::make_unique<FileBuffer>(file_str);  // its error
+    }
+    // universal newlines, like python reads a source: \r\n is \n on every system
+    std::string text;
+    text.reserve(code.size());
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        if (!(code[i] == '\r' && i + 1 < code.size() && code[i + 1] == '\n')) {
+            text += code[i];
+        }
+    }
+    return std::make_unique<StringBuffer>(String(text.c_str(), text.size()), file_str);
+}
+
 int  tok_reformat_file(fs::path const& file, bool _ = false);
 
 int FormatCmd::main(argparse::ArgumentParser const& args) {
@@ -105,9 +133,9 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
     }
     if (args.get<bool>("--fuzz")) {
         if (ast) {
-            return ast_reformat_file("/dev/stdin", dump);
+            return ast_reformat_file(stdin_name, dump);
         } else {
-            return tok_reformat_file("/dev/stdin");
+            return tok_reformat_file(stdin_name);
         }
     }
 
@@ -159,9 +187,7 @@ bool has_extension(fs::path const& file, std::vector<std::string> const& extensi
 int tok_reformat_file(fs::path const& file, bool) {
     std::cout << "reformat: " << file << std::endl;
 
-    String file_str = file.generic_string().c_str();
-
-    Unique<AbstractBuffer> reader = std::make_unique<FileBuffer>(file_str);
+    Unique<AbstractBuffer> reader = open_source(file);
     Lexer                  lex(*reader.get());
 
     StringStream ss;
@@ -206,9 +232,7 @@ static bool write_atomically(fs::path const& file, String const& content) {
 int ast_reformat_file(fs::path const& file, bool dump, bool inplace) {
     std::cout << "reformat: " << file << std::endl;
 
-    String file_str = file.generic_string().c_str();
-
-    Unique<AbstractBuffer> reader = std::make_unique<FileBuffer>(file_str);
+    Unique<AbstractBuffer> reader = open_source(file);
     Lexer                  lex(*reader.get());
     Parser                 parser(lex);
     std::unique_ptr<Module> owner(parser.parse_module());
