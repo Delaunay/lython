@@ -14,9 +14,6 @@
 
 namespace lython {
 
-// temporary probe of the "one name, one type" report (removed before committing)
-Node* sema_test_probe = nullptr;
-
 static String container_name(TypeExpr* type);
 Arrow* get_arrow(
     SemanticAnalyser* self, ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
@@ -150,12 +147,6 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
-            if (previous->value == nullptr) {
-                fprintf(stderr, "PROBE null value binding\n");
-            }
-            if (sema_test_probe != nullptr) {
-                fprintf(stderr, "PROBE add_name name %.*s\n", int(name->id.size()), name->id.data());
-            }
             // the node sema bound for the first binding of the name: the related location of the
             // report of the rule (the binding entry is replaced by every later binding). The
             // binding entry holds the *value* of the statement, the target of it (`x` of
@@ -163,15 +154,23 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
             if (first_declaration(name->id, previous->value) == nullptr) {
                 mark_first_declaration(name->id, previous->value);
             }
+            String probe(name->id);
+            Node*  node = first_declaration(name->id, previous->value);
+            Name*  n    = node != nullptr ? static_cast<Name*>(node) : nullptr;
+            fprintf(stderr, "PROBE ENTER %s first %p value %p kind %d id %s\n", probe.data(),
+                    (void*)node, (void*)previous->value, node != nullptr ? int(node->kind) : -1,
+                    n != nullptr ? String(n->id).data() : "?");
+            Node*  decl = declaration_of(name->id, previous);
+            Name*  m    = decl != nullptr ? static_cast<Name*>(decl) : nullptr;
+            fprintf(stderr, "PROBE decl %p id %s\n", (void*)decl,
+                    m != nullptr ? String(m->id).data() : "?");
+            fflush(stderr);
             // the previous binding is not a binding sema knows the type of (an unannotated
             // parameter, the target of a `for`, ...): it did not fix the type of the name, this
             // binding is its first one sema knows and it is not a retype of it
             if (contains(open_names, name->id) ||
                 (previous->type == nullptr && !type_known_name(name->id)) || binding_for_target ||
                 open_type(name->id, previous->value)) {
-                if (sema_test_probe != nullptr) {
-                    fprintf(stderr, "PROBE open branch\n");
-                }
                 // the binding does not carry a type sema knows (an unannotated parameter, the
                 // target of a `for`): the name stays open, every binding of it is accepted until
                 // one carries a type sema knows
@@ -423,14 +422,14 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
                                      TypeExpr*     old_t,
                                      Node*         first,
                                      bool          was_annotated,
-                                     TypeExpr*     type,
+                                     TypeExpr*&    new_t,
                                      bool          annotated,
                                      int           depth) {
-    if (old_t == nullptr || type == nullptr) {
+    if (old_t == nullptr || new_t == nullptr) {
         return;
     }
     // `Any` on either side opts out: the name holds values of several types
-    if (type_is_any(old_t) || type_is_any(type)) {
+    if (type_is_any(old_t) || type_is_any(new_t)) {
         return;
     }
     // `x: int = 1` then `x: str = "s"`: a second annotation of another type redeclares the
@@ -439,24 +438,24 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     bool redeclared = annotated;
     // the same type (`x: i32 = 0` of a class body then `self.x = 2` of a method, `x: int = 0`
     // then `x = 2`): not a retype of the name, a plain assignment of it is never reported
-    if (equal(old_t, type) || compatible(old_t, type, depth)) {
+    if (equal(old_t, new_t) || compatible(old_t, new_t, depth)) {
         return;
     }
     // the type parameters of a generic class are unknown types: `d: dict[str, T]` then
     // `d[k] = [...]` binds T to the value, it is not another type of the name
-    if (holds_type_param(old_t) || holds_type_param(type)) {
+    if (holds_type_param(old_t) || holds_type_param(new_t)) {
         return;
     }
     // the same for the types sema cannot know the content of (`dict_keys[T]`, `Iterator[]`,
     // the object types of builtins.pyi): they are not types the name was declared with
-    if (unknown_type(old_t) || unknown_type(type)) {
+    if (unknown_type(old_t) || unknown_type(new_t)) {
         return;
     }
     // two instances of classes of the program: sema does not know the whole of them (the
     // attributes can be stored anywhere) and a subclass relation is not always visible, so the
     // retype is not reported (`p = P(3)` then `p = Pos(-5)`). A class and a type sema does know
     // (`p = P()` then `p = 1`) is a retype of the name and is reported
-    if (is_class_type(old_t) && is_class_type(type)) {
+    if (is_class_type(old_t) && is_class_type(new_t)) {
         return;
     }
     // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
@@ -468,9 +467,14 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     mark_reported(name);
     // the name is reported: a later binding of it in the same scope is not reported again
     mark_scope_open(name);
+    // the report is made once per name of the scope, the binding it is made for is the last one
+    // sema sees of the name: the type of the name is the one of the binding the rule was
+    // reported on, the value sema binds for the uses of the name is that type
+    TypeExpr* reported = new_t;
+    new_t              = old_t;
     // the statement that binds the name the second time (the report is anchored on it); the
     // first declaration of the name is the related location of the record
-    SEMA_ERROR(target, RedeclaredName, name, old_t, type, first, redeclared);
+    SEMA_ERROR(target, RedeclaredName, name, old_t, reported, first, redeclared);
 }
 
 // The report of the rule is made once per name of the scope now analysed: the names of two
@@ -3864,10 +3868,6 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
     }
 
     args.visit([&](ArgumentIter<false> const& iter) {
-        if (sema_test_probe != nullptr) {
-            fprintf(stderr, "PROBE add_arguments kind %d has_annotation %d\n", int(iter.kind),
-                    int(iter.arg.annotation.has_value()));
-        }
         // *args: Array[T], **kwargs: Dict[str, T]
         // they are not part of the positional signature
         if (in(iter.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
@@ -4561,7 +4561,6 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
                 declared.push_back(iter.arg.arg);
             }
         });
-        fprintf(stderr, "PROBE declared %zu\n", declared.size());
         auto declared_guard = declared_parameters(declared);
 
         // def f[T](x: T): the type parameters are names of the function scope

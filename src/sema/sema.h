@@ -114,9 +114,6 @@ bool is_classmethod(FunctionDef* def);
 // abstractmethod, overload, functools.wraps(...), ...): its signature is checked
 bool transparent_decorators(FunctionDef* def);
 
-// temporary probe of the "one name, one type" report (removed before committing)
-extern Node* sema_test_probe;
-
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
     Bindings bindings;  // This should be outside of sema so it can live on after sema
     bool     forwardpass = false;
@@ -320,12 +317,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // not resolve, a value sema could not type). See add_name
     Dict<StringRef, bool> type_known;
 
-    void mark_type_known(StringRef name) {
-        if (sema_test_probe != nullptr) {
-            fprintf(stderr, "PROBE mark_type_known %d\n", int(type_known.size()));
-        }
-        type_known[name] = true;
-    }
+    void mark_type_known(StringRef name) { type_known[name] = true; }
 
     bool type_known_name(StringRef name) const {
         auto it = type_known.find(name);
@@ -420,8 +412,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // the report itself: `old_t` is the type the first binding of `name` gave it, `first` the
     // statement that made it, `type` the type this binding gives it
+    // `new_t` the type this binding gives it: the report replaces it by `new_t`, the value sema
+    // binds for the uses of the name is the type of the binding the rule was reported on
     void report_retype(ExprNode* target, ExprNode* value, StringRef name, TypeExpr* old_t,
-                       Node* first, bool was_annotated, TypeExpr* type, bool annotated,
+                       Node* first, bool was_annotated, TypeExpr*& new_t, bool annotated,
                        int depth = 0);
 
     // the binding `add_name` is making now comes from an `x: T` annotation of its own statement

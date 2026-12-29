@@ -1746,9 +1746,7 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         REQUIRE(!parser.has_errors());
 
         SemanticAnalyser sema;
-        sema_test_probe = mod;
         sema.exec(mod, 0);
-        sema_test_probe = nullptr;
         Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
         REQUIRE(diagnostics.size() == 1);
         Diagnostic const& diagnostic = diagnostics[0];
