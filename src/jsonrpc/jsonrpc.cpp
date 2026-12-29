@@ -183,11 +183,17 @@ std::streamsize read_available(std::istream& in, char* buffer, std::streamsize l
         return std::streamsize(count);
     }
 #endif
-    // what the stream serves now: `sgetn` asks the streambuf for up to `limit` bytes, and a
-    // streambuf that serves a piece at a time (a chunked test stream) serves one piece, a string
-    // stream serves what it holds. A stream that serves nothing serves nothing, the end of it
-        std::streamsize count = in.rdbuf()->sgetn(buffer, limit);
-        return count > 0 ? count : 0;
+    // what the stream serves now: one byte is asked for first, so that a streambuf whose get area
+    // is momentarily empty (a stream that serves one piece at a time) still serves the first byte
+    // of what it holds, and the rest of the piece is taken with `sgetn` (a string stream serves
+    // everything it holds). A stream that serves nothing serves nothing: the end of it, and
+    // `serve` ends the session on a read of 0
+    std::streamsize first = in.rdbuf()->sgetn(buffer, 1);
+    if (first <= 0) {
+        return 0;
+    }
+    std::streamsize count = limit > 1 ? in.rdbuf()->sgetn(buffer + 1, limit - 1) : 0;
+    return std::streamsize(first + (count > 0 ? count : 0));
 }
 
 }  // namespace
@@ -401,6 +407,14 @@ static void default_log(std::string const& message) {
     std::cerr << message << std::endl;
 }
 
+void Dispatcher::log_failure(std::string const& message) const {
+    if (log) {
+        log(message);
+    } else {
+        default_log(message);
+    }
+}
+
 void Dispatcher::register_method(std::string name, Handler handler) {
     if (name.empty()) {
         throw std::invalid_argument("a method name is not empty");
@@ -432,7 +446,6 @@ std::optional<Response> Dispatcher::dispatch(Value const& message) noexcept {
     if (!Request::from_value(message, request)) {
         // not a message of the protocol: there is no id to answer to. The message is written on
         // the log (stderr by default), never on the protocol stream
-        std::function<void(std::string const&)> log_failure = log ? log : default_log;
         log_failure("jsonrpc: the message is not a message of the protocol");
         return std::nullopt;
     }
@@ -457,7 +470,6 @@ std::optional<Response> Dispatcher::dispatch(Value const& message) noexcept {
         try {
             (*handler)(request.params);
         } catch (...) {
-            std::function<void(std::string const&)> log_failure = log ? log : default_log;
             log_failure("jsonrpc: the handler of the notification '" + request.method + "' threw");
         }
         return std::nullopt;
@@ -487,9 +499,6 @@ std::optional<Response> Dispatcher::dispatch(Value const& message) noexcept {
 }
 
 std::string Dispatcher::handle(std::string_view body) noexcept {
-    // where the transport writes what it cannot answer to: stderr by default, never the protocol
-    // stream
-    std::function<void(std::string const&)> log_failure = log ? log : default_log;
     Value message;
     try {
         message = json::parse(body);

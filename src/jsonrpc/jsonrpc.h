@@ -236,6 +236,9 @@ class Dispatcher
     std::string handle(std::string_view body) noexcept;
 
   private:
+    // where the transport writes what it cannot answer to: `log`, stderr by default
+    void log_failure(std::string const& message) const;
+
     std::vector<std::pair<std::string, Handler>> handlers;
 };
 

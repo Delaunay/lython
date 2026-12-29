@@ -336,6 +336,32 @@ SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # CMake, which would match any capital E of the output
   FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
+# the same message, written two bytes at a time with a pause between them: the server answers the
+# message that arrived instead of waiting for a whole buffer or for the end of the stream (a read
+# of the whole buffer would deadlock a client that waits for the reply before closing its side).
+# The writer is a script of its own: a command line holds the backslashes of the framing and the
+# quotes of the message, and a script holds them as they are
+ADD_TEST(
+  NAME lython_lsp_split
+  WORKING_DIRECTORY .
+  COMMAND sh -c "python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_split_writer.py | \"$0\" lsp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli
+)
+SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
   NAME lython_rvm_syntax_error

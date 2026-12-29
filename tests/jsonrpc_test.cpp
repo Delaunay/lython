@@ -62,7 +62,9 @@ class ChunkedStream: public std::istream
         // end of the stream
         std::streamsize xsgetn(char* s, std::streamsize n) override {
             std::streamsize available = std::streamsize(egptr() - gptr());
-            std::streamsize count = std::min<std::streamsize>(n, available);
+            // never more than the piece of one read: the stream serves `chunk` bytes at a time,
+            // whatever the size of the read it is asked for
+            std::streamsize count = std::min<std::streamsize>(n, std::min<std::streamsize>(available, std::streamsize(chunk)));
             if (count <= 0) {
                 return 0;
             }
@@ -84,30 +86,20 @@ class ChunkedStream: public std::istream
     Buffer buffer;
 };
 
-bool ascii_iequal(std::string_view text, std::string_view name) {
-    std::cout << "[IEQ] called sizes=" << text.size() << " " << name.size() << std::endl;
-    std::cout.flush();
-    if (text.size() != name.size()) {
+// a header name of the framing, compared case insensitively (the header names are ASCII)
+bool header_name_is(std::string_view name, std::string_view lower) {
+    if (name.size() != lower.size()) {
         return false;
     }
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        char c = text[i];
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        char c = name[i];
         if (c >= 'A' && c <= 'Z') {
             c = char(c - 'A' + 'a');
-        } else if (c >= 'a' && c <= 'z') {
-            c = char(c - 'a' + 'A');
         }
-        std::cout << "[IEQ] i=" << i << " c=" << c << " n=" << name[i] << " eq=" << (c == name[i])
-                  << " low=" << (c >= 'a' && c <= 'z') << " lowc=" << char(c - 'a' + 'A')
-                  << " cast=" << (int)char(c - 'a' + 'A') << " orig=" << (int)text[i]
-                  << " diff=" << (c - name[i]) << " sizeof=" << sizeof(c) << std::endl;
-        std::cout.flush();
-        if (c != name[i]) {
+        if (c != lower[i]) {
             return false;
         }
     }
-    std::cout << "[IEQ] true" << std::endl;
-    std::cout.flush();
     return true;
 }
 
@@ -128,15 +120,21 @@ std::vector<std::string> split_messages(std::string const& text, Framing framing
         return messages;
     }
     while (pos < text.size()) {
+        // the header block ends with a blank line: \r\n\r\n, or \n\n for a client that speaks LF
         std::size_t end = text.find("\r\n\r\n", pos);
+        std::size_t skip = 4;
+        if (end == std::string::npos) {
+            end = text.find("\n\n", pos);
+            skip = 2;
+        }
         if (end == std::string::npos) {
             // headers without their blank line: a message the server never finished
-            REQUIRE(text.compare(pos, 16, "Content-Length: ") == 0);
             messages.push_back(text.substr(pos));
             break;
         }
         // the length is the number of the Content-Length line of the block, read as a line: the
-        // block may hold other headers (a Content-Type, a charset) before or after it
+        // block may hold other headers (a Content-Type, a charset) before or after it, and the
+        // name is compared case insensitively
         std::string_view block(text.data() + pos, end - pos);
         std::size_t length = std::string_view::npos;
         std::size_t line = 0;
@@ -154,8 +152,8 @@ std::vector<std::string> split_messages(std::string const& text, Framing framing
                 while (!value.empty() && value.front() == ' ') {
                     value.remove_prefix(1);
                 }
-                if (ascii_iequal(name, "Content-Length")) {
-                    length = std::stoul(std::string(value));
+                if (header_name_is(name, "content-length")) {
+                    length = std::size_t(std::stoul(std::string(value)));
                 }
             }
             line = stop == std::string_view::npos ? block.size() : stop + 1;
@@ -165,21 +163,28 @@ std::vector<std::string> split_messages(std::string const& text, Framing framing
             // protocol, and they are not checked here
             break;
         }
-        messages.push_back(text.substr(end + 4, length));
-        pos = end + 4 + length;
+        messages.push_back(text.substr(end + skip, length));
+        pos = end + skip + length;
     }
     return messages;
+}
+
+// the log of the tests: the failures a message cannot be answered to are collected (or dropped,
+// for the sections that do not check them), never written to stderr. It is installed on the
+// dispatcher whatever the section, so that no section reads the log of a previous one
+std::function<void(std::string const&)> test_log(std::vector<std::string>* logs) {
+    return [logs](std::string const& message) {
+        if (logs != nullptr) {
+            logs->push_back(message);
+        }
+    };
 }
 
 // the options of a server of these tests: the diagnostics of the transport are collected (or
 // dropped, for the sections that do not check them), never written to stderr
 ServerOptions server_options_of(std::vector<std::string>* logs = nullptr) {
     ServerOptions options;
-    options.log = [logs](std::string const& message) {
-        if (logs != nullptr) {
-            logs->push_back(message);
-        }
-    };
+    options.log = test_log(logs);
     return options;
 }
 
@@ -187,6 +192,10 @@ ServerOptions server_options_of(std::vector<std::string>* logs = nullptr) {
 std::vector<std::string> replies(Framing framing, std::string const& input, Dispatcher& dispatcher,
                                  FramingOptions options = FramingOptions(),
                                  std::vector<std::string>* logs = nullptr) {
+    // the failures the dispatcher cannot answer to (a message that is not a message of the
+    // protocol, a body that cannot be parsed) are written on its log, never on the protocol
+    // stream: the same log as the one of the server
+    dispatcher.log = test_log(logs);
     ServerOptions server_options = server_options_of(logs);
     server_options.framing = options;
     Server server(framing, dispatcher, server_options);
@@ -202,6 +211,7 @@ std::vector<std::string> replies_chunked(Framing framing, std::string const& inp
                                          std::size_t chunk,
                                          std::vector<std::string>* logs = nullptr,
                                          FramingOptions options = FramingOptions()) {
+    dispatcher.log = test_log(logs);
     ServerOptions options_of_server = server_options_of(logs);
     options_of_server.framing = options;
     Server server(framing, dispatcher, options_of_server);
@@ -318,41 +328,6 @@ TEST_CASE("Jsonrpc_header_framing") {
     SECTION("a request, a notification and an unknown method") {
         std::string input = lsp(request("echo", "1")) + lsp("{\"jsonrpc\":\"2.0\",\"method\":\"note\"}") +
                             lsp(request("nope", "2"));
-        std::string one = "Content-Length: 36\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
-        std::cout << "[T] one size=" << one.size() << " find=" << one.find("\r\n\r\n") << std::endl;
-        std::cout << "[T] one split n=" << split_messages(one, Framing::Header).size() << std::endl;
-        std::string_view block(one.data(), 18);
-        std::size_t bl = 0;
-        while (bl < block.size()) {
-            std::size_t stop = block.find('\n', bl);
-            std::string_view header =
-                block.substr(bl, stop == std::string_view::npos ? std::string_view::npos : stop - bl);
-            if (!header.empty() && header.back() == '\r') {
-                header.remove_suffix(1);
-            }
-            std::size_t colon = header.find(':');
-            std::string_view name = header.substr(0, colon);
-            std::string_view value = header.substr(colon + 1);
-            while (!value.empty() && value.front() == ' ') {
-                value.remove_prefix(1);
-            }
-            std::cout << "[T] hdr=[" << std::string(header) << "] name=[" << std::string(name)
-                      << "] value=[" << std::string(value) << "] eq=" << ascii_iequal(name, "Content-Length")
-                      << " sizes=" << name.size() << " " << std::string_view("Content-Length").size()
-                      << " bytes=";
-            for (char c : name) {
-                std::cout << (int)c << " ";
-            }
-            std::cout << "| ";
-            std::string_view want("Content-Length");
-            for (char c : want) {
-                std::cout << (int)c << " ";
-            }
-            std::cout << " same=" << (name == want) << " ieq=" << ascii_iequal(name, want) << std::endl;
-            std::cout.flush();
-            bl = stop == std::string_view::npos ? block.size() : stop + 1;
-        }
-        std::cout.flush();
         auto messages = replies(Framing::Header, input, dispatcher);
         REQUIRE(messages.size() == 2);
         CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
@@ -478,6 +453,38 @@ TEST_CASE("Jsonrpc_header_framing") {
         CHECK(messages.empty());
         REQUIRE(logs.size() == 1);
         CHECK(logs[0].find("Content-Length") != std::string::npos);
+    }
+
+    SECTION("a framing error writes nothing but protocol messages") {
+        // the bytes of the stream cannot be framed: the reason goes to the log, and the protocol
+        // stream carries nothing at all (not even the message that followed the bad bytes)
+        std::vector<std::string> logs;
+        Server server(Framing::Header, dispatcher, server_options_of(&logs));
+        std::ostringstream out;
+        std::istringstream in("X-Other: 1\r\n\r\n" + lsp(request("echo", "1")));
+        server.serve(in, out);
+        CHECK(out.str().empty());
+        REQUIRE(logs.size() == 1);
+        CHECK(logs[0].find("Content-Length") != std::string::npos);
+    }
+
+    SECTION("the reply of a request is written before the end of the stream") {
+        // a client that waits for the reply of its request before closing its side of the pipe
+        // must not be left waiting: the message that arrives is answered, and the read that
+        // returns nothing (the end of the stream) is what ends the session
+        std::vector<std::string> logs;
+        Server server(Framing::Header, dispatcher, server_options_of(&logs));
+        std::istringstream in(lsp(request("echo", "1")));
+        std::ostringstream out;
+        server.serve(in, out);
+        auto messages = split_messages(out.str(), Framing::Header);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+        CHECK(logs.empty());
+        // the same stream read one byte at a time: the reply is there before the end of the stream
+        auto chunked = replies_chunked(Framing::Header, lsp(request("echo", "1")), dispatcher, 1, &logs);
+        REQUIRE(chunked.size() == 1);
+        CHECK(chunked[0] == messages[0]);
     }
 
     SECTION("a message that is not a message of the protocol gets no reply") {
