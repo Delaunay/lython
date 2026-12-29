@@ -542,9 +542,8 @@ TEST_CASE("SEMA_Ownership") {
 
 TEST_CASE("SEMA_Ownership_Deleted_Module") {
     // a module the program imports that the cache did not parse (ImportLib::add_module: a native
-    // module of the VM, the module of a test). The cache shares it when it publishes it and holds
-    // it: removing it from the cache frees its AST. The types the program made from it must not
-    // point into that AST
+    // module of the VM, the module of a test). The cache shares it when it publishes it but does
+    // not take it over: the caller owns its AST, the cache frees only its analyser
     static String name = fmtstr("sema_ownership_deleted_{}", (void*)&builtin_stub());
 
     // the module the program reads: its own analysis, the cache publishes it (add_module)
@@ -596,10 +595,10 @@ TEST_CASE("SEMA_Ownership_Deleted_Module") {
     }
     CHECK(foreign.empty());
 
-    // the module the program read is dropped from the cache: its AST is freed (the cache shares
-    // it when it publishes it and holds it). The types of the program are still its own: they are
-    // read here, after the delete (a type pointing into the freed AST is a heap-use-after-free
-    // under ASan)
+    // the module the program read is dropped from the cache: the cache frees its analyser, the
+    // AST stays owned by the caller above (`given` is freed with it). The types of the program
+    // are still its own: they are read here, after the remove (a type pointing into the AST of
+    // the module that was dropped is a heap-use-after-free under ASan)
     REQUIRE(lib.remove_module(StringRef(name)));
 
     // the types of the bindings: the ones the program made are its own, the ones the import

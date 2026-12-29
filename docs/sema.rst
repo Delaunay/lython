@@ -48,15 +48,14 @@ sema builds for a module belong to that module, so a module can be freed without
 another module pointing into it:
 
 * an object made while an analysis runs (``GCObject::shared_owner`` is the module being analysed)
-  is parented to that module when it is made from a shared node (``GCObject::new_object``); the
-  object remembers the analysis it was made for (``GCObject::built_for``);
-* the declarations of ``builtins.pyi`` and the modules the import cache parses itself are shared
-  (they are read by every analysis of the process, from any thread): ``share_recursively`` marks
-  them and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``);
-* a module the cache does not parse is not shared by ``ImportLib::add_module`` (a native module of
-  the VM, a module a test gives it): its caller owns it and reads it, the cache frees neither it
-  nor its analyser before ``ImportLib::remove_module``. The types a program makes from it are made
-  under the program;
+  is parented to that module when it is made from a shared node (``GCObject::new_object``);
+* the declarations of ``builtins.pyi`` and every module ``ImportLib`` publishes are shared (they
+  are read by every analysis of the process, from any thread): ``share_recursively`` marks them
+  and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``,
+  ``ImportLib::add_module``);
+* the cache publishes a module but never takes it over: the AST stays owned by whoever made it
+  (``ImportLib::newmodule`` for a native module, the parsing analysis for a parsed one),
+  ``ImportLib::remove_module`` frees only the analyser and ``~ImportLib`` frees no module;
 * sema never writes into a shared class: an attribute of a shared class is not changed
   (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
   class is read by several modules, a cache entry would be a type of one of them pointing into the

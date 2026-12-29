@@ -282,7 +282,8 @@ TEST_CASE("NativeModule_Ownership") {
     // the module the program read is gone: the types of the program are still its own
     delete reader;
     delete sema;
-    // the cache holds the module it published (add_module): it frees it here
+    // the cache drops the module it published (add_module): its analyser is freed here, the AST
+    // stays owned by the builder above (it frees it with itself)
     REQUIRE(imported.remove_module(StringRef("ownership_native_module")));
 }
 

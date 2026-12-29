@@ -112,11 +112,13 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
       did); audit node ownership so deleting a module does not leave dangling types. Done:
       `GCObject::shared_owner` parents the objects made from a shared node to the module being
-      analysed (`GCObject::built_for` records the analysis an object was made for), sema never
-      writes into a shared class (`attribute_assign`, `ctor_t`), and
+      analysed, `ImportLib::add_module` shares a published module so its AST is never a type's
+      owner (the cache publishes but does not take the module over, `owns_mod` is gone), sema
+      never writes into a shared class (`attribute_assign`, `ctor_t`), and
       `SemanticAnalyser::audit_ownership` walks the references of an analysis and reports the
-      objects made for an analysis that are owned by a tree of another module
-      (tests `SEMA_Ownership`, `SEMA_Ownership_Deleted_Module`, `NativeModule_Ownership`). Left:
+      objects owned by a tree of another module (`GCObject::shared_tree` skips the trees shared
+      process-wide; tests `SEMA_Ownership`, `SEMA_Ownership_Deleted_Module`,
+      `NativeModule_Ownership`). Left:
       the cached `ClassDef::ctor_t` itself is dead code (its only writer,
       `SemanticAnalyser::build_constructor_type`, has no caller since the calls moved to the stub,
       a99fb13dc19b), so no test can check a cached constructor type today

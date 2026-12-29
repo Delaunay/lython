@@ -24,7 +24,8 @@ StmtNode* find(Array<StmtNode*> const& body, StringRef const& name);
 // guarded by a mutex: two threads analysing at the same time do not share a module.
 //
 // The builtin types and the declarations of builtins.pyi are shared by every analysis (they are
-// read only, see GCObject::shared): the modules of this cache are not.
+// read only, see GCObject::shared): every module this cache publishes is shared too, so the types
+// an analysis makes from its nodes belong to that analysis, never to the AST of the module read.
 class ImportLib 
 {
 public:

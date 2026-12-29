@@ -5786,7 +5786,8 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     // the module the analyser analyses owns the objects sema makes (GCObject::new_object), even
     // when it reads another tree: the nodes of an imported module (the declarations of the cache,
     // ImportLib::importfile / add_module). The objects made from them are made under this module,
-    // not under the tree they refer to: the cache frees that module under them (remove_module)
+    // not under the tree they refer to: that module is shared when the cache publishes it, so the
+    // objects made from its nodes belong to the analysis that read them, never to its AST
     struct ReadGuard {
         SemanticAnalyser& self;
         GCObject*         previous;
