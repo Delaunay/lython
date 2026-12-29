@@ -186,6 +186,14 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         std::fprintf(stderr, "  CLASSDEF %p name %s\n", (void*)self, str(self->name).data());
         std::fprintf(stderr, "  CLASSDEF body %p size %zu\n", (void*)self->body.data(),
                      self->body.size());
+        for (size_t i = 0; i < self->body.size(); i++) {
+            auto const* m = reinterpret_cast<FunctionDef const*>(self->body[i]);
+            std::fprintf(stderr, "    [%zu] %p %s body %p size %zu\n", i, (void*)self->body[i],
+                         str(m->name).data(), (void*)m->body.data(), m->body.size());
+            for (size_t j = 0; j < m->body.size(); j++)
+                std::fprintf(stderr, "       [%zu] %p kind %d\n", j, (void*)m->body[j],
+                             int(m->body[j] ? m->body[j]->kind : NodeKind::Invalid));
+        }
         Array<String> outer = scope;
         scope.push_back(str(self->name));
         walk(self->body, Ctx{});
