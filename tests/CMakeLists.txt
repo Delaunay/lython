@@ -568,13 +568,15 @@ MACRO(LYTHON_TESTS NAME)
   )
 ENDMACRO()
 
-# a module of functions and a Test* class with setup / teardown: every test passes, setup_module
-# runs once for the file (not once per test) and the class of a NotATest class is not collected.
-# The markers of the setup / teardown are captured with the output of the file: they are not
-# printed when every test passed
+# a module of functions and a Test* class with setup / teardown: every test passes and the class
+# of a NotATest class is not collected. setup_module / teardown_module and the setup / teardown
+# methods run the expected number of times: the fixture asserts on the lists they append to, so
+# running one of them too often (setup_module inside the loop of run_file, a class teardown never
+# called) fails a test and shows up here -- the output of a test that passed is dropped, a
+# printed marker can not be seen in this ctest
 LYTHON_TESTS(all_pass -v)
 SET_TESTS_PROPERTIES(lython_tests_all_pass PROPERTIES
-  PASS_REGULAR_EXPRESSION ".*::test_passes PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*all tests passed.*status=0"
+  PASS_REGULAR_EXPRESSION "::test_passes PASSED.*::test_setup_module_once PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*::TestStuff::test_class_teardown_runs PASSED.*all tests passed.*status=0"
   FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|did not pass")
 
 # a failing test: FAILED, the assertion, the exception and the exit status 1

@@ -26,17 +26,14 @@ struct Command {
 
     virtual argparse::ArgumentParser* parser() { return nullptr; }
 
-    // the command line of this subcommand, as the process sees it (argv[0] is the subcommand
-    // itself): the commands whose options argparse's `remaining` would swallow read them here
-    int exec(int argc, char const* const* argv) {
+    int exec() {
         if (!args) {
             return -1;
         }
-        return main(argc, argv);
+        return main(*args.get());
     }
 
     virtual int main(argparse::ArgumentParser const& args) { return 0; };
-    virtual int main(int argc, char const* const* argv) { return main(*args.get()); };
 };
 
 }  // namespace lython
