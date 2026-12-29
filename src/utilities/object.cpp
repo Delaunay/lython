@@ -168,25 +168,17 @@ static String object_name(GCObject const* obj) {
 }
 
 // the objects of the analysis are made under the module (GCObject::shared_owner) or under the
-// objects sema read (GCObject::new_object): `obj` is one of them when it is the module or when
-// its tree reaches it
-static bool is_owned_by(GCObject const* obj, GCObject const* module) {
-    std::unordered_map<GCObject*, int> seen;
-    Array<GCObject*>                   pending{const_cast<GCObject*>(obj)};
-    while (!pending.empty()) {
-        GCObject* node = pending.back();
-        pending.pop_back();
-        if (node == module || seen.count(node) != 0) {
-            continue;
-        }
-        seen[const_cast<GCObject*>(node)] = 1;
-        for (GCObject* child: node->children) {
-            if (child != nullptr) {
-                pending.push_back(child);
-            }
+// objects sema read (GCObject::new_object): `obj` is one of them when it is the module or one of
+// the nodes of its tree
+static bool is_module_node(GCObject const* obj, GCObject const* module) {
+    // the parent chain: an object is made under the object sema read (GCObject::new_object) or
+    // under the module (GCObject::shared_owner), the chain of its parents is the tree it belongs to
+    for (GCObject const* node = obj; node != nullptr; node = node->get_gc_parent()) {
+        if (node == module) {
+            return true;
         }
     }
-    return seen.count(module) != 0;
+    return false;
 }
 
 // The objects sema built for a module are made under the module (GCObject::shared_owner) or
@@ -216,7 +208,10 @@ void GCObject::audit_sema_types(GCObject const* module, Array<String>& out,
         }
     }
 
-    if (parent != nullptr && parent != module && !is_owned_by(parent, module)) {
+    // the parent is the module or one of its nodes: the object was made under it. Any other
+    // parent is a tree of another module (the AST of an imported module, the declarations of
+    // builtins.pyi); the children of such a node are its own, they are not walked
+    if (parent != nullptr && parent != module && !is_module_node(parent, module)) {
         out.push_back(object_name(this) + " is owned by " + object_name(parent));
         return;  // the children of a node of another module are its own
     }

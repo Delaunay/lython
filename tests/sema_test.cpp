@@ -140,45 +140,103 @@ static Module* analyse_imported_module(String const& code) {
     return mod;
 }
 
-TEST_CASE("SEMA_Ownership") {
-    ImportLib& imported = *ImportLib::instance();
-    imported.add_to_path(test_modules_path());
+// the module sema analyses: the one the audit of the ownership starts from
+static Module* analyse_module(String const& code, SemanticAnalyser*& sema) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
 
-    Module* helper = analyse_imported_module(String("class Helper:\n"
-                                                     "    def __init__(self, n: int):\n"
-                                                     "        self.n = n\n"
-                                                     "    def get(self) -> int:\n"
-                                                     "        return self.n\n"
-                                                     "def twice(x: int) -> int:\n"
-                                                     "    return x * 2\n"));
-    REQUIRE(imported.add_module("ownership_helper", helper));
+    sema = new SemanticAnalyser;
+    sema->exec(mod, 0);
+    for (auto& err: sema->errors) {
+        UNSCOPED_INFO(err->what());
+    }
+    REQUIRE(sema->errors.empty());
+    return mod;
+}
+
+static Module* analyse_module(String const& code) {
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(code, sema);
+    delete sema;
+    return mod;
+}
+
+TEST_CASE("SEMA_Ownership") {
+    // a module the program imports: sema reads its classes and functions to type the calls, the
+    // cache publishes it (its nodes are shared by every analysis of the process, like the ones of
+    // builtins.pyi). The cache is a singleton: the sections of a Catch2 test case run it again,
+    // the module is published once
+    static String name = fmtstr("ownership_helper_{}", (void*)&builtin_stub());
+    Module*      helper = analyse_imported_module(String("class Helper:\n"
+                                                         "    def __init__(self, n: int):\n"
+                                                         "        self.n = n\n"
+                                                         "    def get(self) -> int:\n"
+                                                         "        return self.n\n"
+                                                         "def twice(x: int) -> int:\n"
+                                                         "    return x * 2\n"));
+    ImportLib&   imported = *ImportLib::instance();
+    imported.add_to_path(test_modules_path());
+    if (!imported.is_imported(StringRef(str(name)))) {
+        REQUIRE(imported.add_module(str(name), helper));
+    }
+    REQUIRE(imported.is_imported(StringRef(str(name))));
 
     SECTION("the classes and functions of the program") {
-        Module* mod = analyse_imported_module(String("class Point:\n"
-                                                      "    def __init__(self, x: int, y: int = 0):\n"
-                                                      "        self.x = x\n"
-                                                      "        self.y = y\n"
-                                                      "    def get(self) -> int:\n"
-                                                      "        return self.x\n"
-                                                      "p = Point(1, 2)\n"
-                                                      "q = p.get()\n"
-                                                      "r = len([1, 2])\n"
-                                                      "s = 'a'.upper()\n"
-                                                      "t = range(3)\n"
-                                                      "def f(a: int) -> int:\n"
-                                                      "    return a\n"
-                                                      "u = f(1)\n"));
+        Module* mod = analyse_module(String("class Point:\n"
+                                            "    def __init__(self, x: int, y: int = 0):\n"
+                                            "        self.x = x\n"
+                                            "        self.y = y\n"
+                                            "    def get(self) -> int:\n"
+                                            "        return self.x\n"
+                                            "p = Point(1, 2)\n"
+                                            "q = p.get()\n"
+                                            "r = len([1, 2])\n"
+                                            "s = 'a'.upper()\n"
+                                            "t = range(3)\n"
+                                            "def f(a: int) -> int:\n"
+                                            "    return a\n"
+                                            "u = f(1)\n"));
         Array<String> foreign = foreign_nodes(mod);
         report_foreign(foreign);
         CHECK(foreign.empty());
         delete mod;
     }
 
+    SECTION("the nodes of the module sema made") {
+        // the same program, walked from the module sema analysed (the one exec was called on):
+        // every node sema made for it is owned by that module or by one of its nodes. The
+        // analyser is kept: it refers to the nodes of the module (the bindings, the attributes)
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("class Point:\n"
+                                            "    def __init__(self, x: int, y: int = 0):\n"
+                                            "        self.x = x\n"
+                                            "    def get(self) -> int:\n"
+                                            "        return self.x\n"
+                                            "p = Point(1, 2)\n"
+                                            "q = p.get()\n"
+                                            "r = len([1, 2])\n"
+                                            "def f(a: int) -> int:\n"
+                                            "    return a\n"
+                                            "u = f(1)\n"),
+                        sema);
+        Array<String> foreign = foreign_nodes(mod);
+        for (std::size_t i = 0; i < foreign.size(); i++) {
+            UNSCOPED_INFO(foreign[i]);
+        }
+        CHECK(foreign.empty());
+        delete sema;
+        delete mod;
+    }
+
     SECTION("the names an import binds") {
         // `from ownership_helper import Helper, twice` binds the class and the function of the
         // imported module: their types (the arrow of the function, the constructor of the class)
-        // are read from that AST
-        Module* mod = analyse_imported_module(String("from ownership_helper import Helper, twice\n"
+        // are read from that AST, they are made under the module that reads them
+        Module* mod = analyse_imported_module(String("from " + str(name) +
+                                                      " import Helper, twice\n"
                                                       "h = Helper(1)\n"
                                                       "v = h.get()\n"
                                                       "w = twice(2)\n"));
@@ -205,6 +263,18 @@ TEST_CASE("SEMA_Ownership") {
             CHECK(cls->shared);
             CHECK(cls->ctor_t == nullptr);
         }
+
+        // the type of a class of the program is cached on the class (its AST): the cache is the
+        // type sema built for the constructor of the class, it is made under the class
+        Module* program = analyse_module(String("class Point:\n"
+                                                "    def __init__(self, x: int):\n"
+                                                "        self.x = x\n"
+                                                "p = Point(1)\n"));
+        ClassDef* point = cast<ClassDef>(find(program->body, StringRef("Point")));
+        REQUIRE(point != nullptr);
+        REQUIRE(point->ctor_t != nullptr);
+        REQUIRE(point->ctor_t->get_gc_parent() == point);
+        delete program;
         delete mod;
     }
 }

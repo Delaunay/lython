@@ -209,6 +209,35 @@ TEST_CASE("NativeModule") {
     run_vm_testcases("NativeModule", get_test_cases("cases", "NativeModule"));
 }
 
+// The module a native builder makes is owned by the ImportLib that gave it (newmodule): the
+// nodes sema builds for it (the arrows of its functions, the types of its arguments) are made
+// under that module, not under the module sema analysed before
+TEST_CASE("NativeModule_Ownership") {
+    ImportLib& imported = *ImportLib::instance();
+
+    NativeModuleBuilder nativemodule("ownership_module", imported);
+    nativemodule
+        .def<&native_add>("add", "a", "b")
+        .klass<Pnt>("Point")
+            .constructor<int, int>({"x", "y"})
+            .def<&Pnt::add>("add", "self", "b")
+        .end();
+
+    Module* mod = nativemodule.get_module();
+    REQUIRE(mod != nullptr);
+    REQUIRE(imported.add_module("ownership_module", mod));
+
+    Array<String>                   foreign;
+    std::unordered_map<GCObject*, int> seen;
+    mod->audit_sema_types(mod, foreign, seen);
+    std::stringstream shown;
+    for (std::size_t i = 0; i < foreign.size() && i < 20; i++) {
+        shown << "  " << foreign[i] << "\n";
+    }
+    INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
+    CHECK(foreign.empty());
+}
+
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }
 
 TEST_CASE("VM_Bool") { run_vm_testcases("VM_Bool", get_test_cases("vm", "VM_Bool")); }
