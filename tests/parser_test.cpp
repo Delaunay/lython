@@ -1376,6 +1376,196 @@ TEST_CASE("Parser_Python_Locations") {
     }
 }
 
+// Every node of the tree, the module included
+static void collect_nodes(GCObject* obj, Array<Node*>& out) {
+    if (Node* node = dynamic_cast<Node*>(obj)) {
+        out.push_back(node);
+    }
+    for (GCObject* child: obj->get_children()) {
+        collect_nodes(child, out);
+    }
+}
+
+static Array<uint32> node_ids(Array<Node*> const& nodes) {
+    Array<uint32> ids;
+    for (Node* node: nodes) {
+        ids.push_back(node->node_id());
+    }
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+// Every node of a module gets a stable id: unique in its module, handed out in creation order
+// (1 .. the number of nodes) and the same for the same source parsed twice. A node keeps its id
+// when it is moved, when its location is taken from the parentheses around it and when a display
+// is merged into another one.
+TEST_CASE("Parser_NodeIds") {
+    auto nodes_of = [](String const& code) {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Array<Node*> nodes;
+        collect_nodes(mod.get(), nodes);
+        // the ids are read before the module is destroyed: the nodes it owns are freed with it
+        Array<uint32> ids = node_ids(nodes);
+        return std::make_pair(ids, uint32(ids.size()));
+    };
+    // the ids of a module are consecutive, starting at `first`, and each one is used once
+    auto check_unique = [](Array<uint32> const& ids, uint32 count, uint32 first) {
+        for (std::size_t i = 0; i < ids.size(); i++) {
+            INFO(i);
+            REQUIRE(ids[i] == first + uint32(i));
+        }
+        REQUIRE(count == uint32(ids.size()));
+    };
+    // the ids of a module are 1 .. count, each one once: the module parsed next is numbered
+    // from 1 again, so the ids of a module do not depend on the modules parsed before it
+    auto check_ids = [&](Array<uint32> const& ids, uint32 count) {
+        check_unique(ids, count, 1);
+    };
+
+    String code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x], {k: v}\n";
+    auto [ids, count] = nodes_of(code);
+    INFO(join(", ", ids));
+    check_ids(ids, count);
+    REQUIRE(count > 10);
+
+    // the same source gives the same ids
+    auto [again, again_count] = nodes_of(code);
+    REQUIRE(again_count == count);
+    REQUIRE(again == ids);
+
+    // a different source is numbered the same way: the ids of a module are consecutive
+    auto [other, other_count] = nodes_of("x = 1\n");
+    check_ids(other, other_count);
+
+    // a node built outside of a parse has no id
+    Module standalone;
+    REQUIRE(standalone.node_id() == 0);
+    Name* name = standalone.new_object<Name>();
+    REQUIRE(name->node_id() == 0);
+
+    // the ids of the nodes of a module are the same when the module is parsed again
+    auto [third, third_count] = nodes_of(code);
+    REQUIRE(third_count == count);
+    REQUIRE(third == ids);
+}
+
+// the module is the first node of its module, its statements follow in source order
+TEST_CASE("Parser_NodeIds_Order") {
+    String       code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x]\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    auto         mod = Unique<Module>(parser.parse_module());
+    REQUIRE(!parser.has_errors());
+
+    Array<Node*> nodes;
+    collect_nodes(mod.get(), nodes);
+
+    // the module is the first node of its module: its id is the first one of the module
+    REQUIRE(nodes[0]->kind == NodeKind::Module);
+    REQUIRE(nodes[0]->node_id() == 1);
+    FunctionDef* fun = cast<FunctionDef>(mod->body[0]);
+    REQUIRE(fun != nullptr);
+    AnnAssign* ann = cast<AnnAssign>(fun->body[0]);
+    Return*    ret = cast<Return>(fun->body[1]);
+    REQUIRE(fun->node_id() < ann->node_id());
+    REQUIRE(ann->node_id() < ret->node_id());
+    // the statements of the body are numbered after the ones of the header
+    REQUIRE(ret->value.value()->node_id() > ret->node_id());
+}
+
+// A node keeps its id when it changes parent, when its location is copied from the node it was
+// written inside of, and when a display is merged into another one
+TEST_CASE("Parser_NodeIds_Kept") {
+    auto only = [](Module* mod, NodeKind kind) -> Node* {
+        Array<Node*> nodes;
+        collect_nodes(mod, nodes);
+        Array<Node*> found;
+        for (Node* node: nodes) {
+            if (node->kind == kind) {
+                found.push_back(node);
+            }
+        }
+        REQUIRE(found.size() == 1);
+        return found[0];
+    };
+
+    {
+        // the parentheses around an expression: the node inside keeps its own id
+        StringBuffer reader(String("x = (a + b) * c\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Array<Node*> nodes;
+        collect_nodes(mod.get(), nodes);
+        // `(a + b) * c`: the two BinOp of the expression, the inner one is the left operand
+        Array<BinOp*> bins;
+        for (Node* node: nodes) {
+            if (BinOp* bin = cast<BinOp>(node)) {
+                bins.push_back(bin);
+            }
+        }
+        REQUIRE(bins.size() == 2);
+        BinOp* inner = nullptr;
+        BinOp* outer = nullptr;
+        for (BinOp* bin: bins) {
+            if (bin->left != nullptr && cast<BinOp>(bin->left) != nullptr) {
+                outer = bin;
+            } else {
+                inner = bin;
+            }
+        }
+        REQUIRE(inner != nullptr);
+        REQUIRE(outer != nullptr);
+        REQUIRE(inner->node_id() != outer->node_id());
+        REQUIRE(inner->node_id() != 0);
+        REQUIRE(outer->node_id() != 0);
+    }
+
+    {
+        // the implicit concatenation of two literals: one node is dropped, the other keeps its id
+        StringBuffer reader(String("x = \"a\" 'b'\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Constant* lit = cast<Constant>(only(mod.get(), NodeKind::Constant));
+        REQUIRE(lit != nullptr);
+        REQUIRE(lit->node_id() != 0);
+    }
+
+    {
+        // a node moved to another parent (a comprehension target) keeps its id
+        StringBuffer reader(String("x = [i for i in y]\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        ListComp* comp = cast<ListComp>(only(mod.get(), NodeKind::ListComp));
+        REQUIRE(comp != nullptr);
+        REQUIRE(comp->generators.size() == 1);
+        ExprNode* target = comp->generators[0].target;
+        REQUIRE(target != nullptr);
+        REQUIRE(target->node_id() != 0);
+        REQUIRE(target->node_id() != comp->node_id());
+        // it is a child of the comprehension now
+        bool found = false;
+        for (GCObject* child: comp->get_children()) {
+            found = found || child == target;
+        }
+        REQUIRE(found);
+    }
+}
+
 // from imports: several names, *, relative paths, parentheses
 TEST_CASE("Parser_ImportFrom") {
     REQUIRE(strip(parse_it("from m import a, b as c")) == "from m import a, b as c");

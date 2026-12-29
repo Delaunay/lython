@@ -56,6 +56,12 @@ void Parser::start_code_loc(CommonAttributes* target, Token const& tok) {
     target->col_offset = tok.begin_col();
     target->lineno     = tok.line();
 }
+
+// the ids of the nodes are handed out by their construction (Node, src/ast/nodes.h), every node
+// of a module is made by the parser with parent->new_object<T>() except the module itself
+// (Parser::parse_module numbers it). Nothing else is needed here: a node keeps its id when it is
+// moved to another parent (GCObject::move), when a display is merged into it (parse_strings)
+// or when its location is copied from the one it was written inside of (start_from)
 void Parser::end_code_loc(CommonAttributes* target, Token const& tok) {
     target->end_col_offset = tok.end_col();
     target->end_lineno = tok.line();

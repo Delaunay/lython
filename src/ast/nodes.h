@@ -58,7 +58,13 @@ NodeKind nodekind() {
 struct Node: public GCObject {
     // String __str__() const;
 
-    Node(NodeKind _kind): kind(_kind) {}
+    // every node gets the next stable id of the module being parsed (0 outside of one), it
+    // never changes: see NodeIds in src/utilities/object.h
+    Node(NodeKind _kind): kind(_kind) { id = NodeIds::next(); }
+
+    // a node made with `new` and not by new_object (the module of Parser::parse_module): its id
+    // is the one it is given
+    Node(NodeKind _kind, uint32 node_id): kind(_kind) { id = node_id; }
 
     virtual NodeFamily family() const = 0;
 
@@ -72,10 +78,15 @@ struct Node: public GCObject {
     virtual bool is_leaf() = 0;
 
     Node const* get_parent() const { return static_cast<Node*>(get_gc_parent()); }
+
+    // the stable id of this node: unique among the nodes of its module, 0 for a node that was
+    // not built while a module was being parsed
+    uint32 node_id() const { return id; }
 };
 
 struct ModNode: public Node {
     ModNode(NodeKind kind): Node(kind) {}
+    ModNode(NodeKind kind, uint32 node_id): Node(kind, node_id) {}
 
     NodeFamily family() const override { return NodeFamily::Module; }
 
@@ -862,6 +873,8 @@ struct Module: public ModNode {
     struct FunctionDef* __init__ = nullptr;
 
     Module(): ModNode(NodeKind::Module) {}
+    // the module of Parser::parse_module: it is made with `new`, its id is given to it
+    explicit Module(uint32 node_id): ModNode(NodeKind::Module, node_id) {}
 };
 
 struct Interactive: public ModNode {

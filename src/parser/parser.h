@@ -108,10 +108,20 @@ class Parser {
 
     Module* parse_module() {
         // lookup the module
-        Module* module   = new Module();
+        // the nodes of the module are numbered from 1 (see NodeIds), the module itself included
+        NodeIds::begin();
+        // the module is made with `new`, not with new_object: its id is given to it directly
+        Module* module   = new Module(NodeIds::next());
         module->class_id = meta::type_id<Module>();
 
-        parse_to_module(module);
+        try {
+            parse_to_module(module);
+        } catch (...) {
+            // the module is not complete, no node is built from now on for it
+            NodeIds::end();
+            throw;
+        }
+        NodeIds::end();
         return module;
     }
 
@@ -388,6 +398,10 @@ class Parser {
     bool allow_slice() const { return parsing_ctx() == ParsingContext::Slice; }
 
     Array<ParsingError> const& get_errors() const { return errors; }
+
+    // the number of the ids handed out to the nodes of the module being parsed: the last one is
+    // `node_id_count() - 1`, the ids of a module are 1 .. node_id_count()
+    uint32 node_id_count() const { return NodeIds::count(); }
 
     // the diagnostics of the parsing errors (in source order): the code of the error kind, the
     // message, the range of the token that was received
