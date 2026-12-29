@@ -77,5 +77,8 @@ jobs:
 
       - name: Test
         working-directory: build/build/Debug
+        # the bash of git rewrites TMP / TEMP to /tmp, a path the native programs do not have
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: ctest --output-on-failure --parallel 4 --timeout 120
 
