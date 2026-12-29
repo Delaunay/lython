@@ -56,8 +56,8 @@ def median_time(cmd, repeat):
     return statistics.median(times), out
 
 
-def coverage_run(cmd, repeat):
-    """the median time of `cmd`, or (None, the output of the failed run)"""
+def median_only(cmd, repeat):
+    """the median wall time of `cmd`, or (None, the output of the failed run)"""
     times = []
     for _ in range(repeat):
         elapsed, code, stdout, stderr = run(cmd)
@@ -147,7 +147,7 @@ def main():
                     line += "  OUTPUT DIFFERS"
                     status = 1
         if args.coverage:
-            cov, error = coverage_run([args.lython, "rvm", "--coverage", "--file", path], args.repeat)
+            cov, error = median_only([args.lython, "rvm", "--coverage", "--file", path], args.repeat)
             if cov is None:
                 line += f"{'FAILED':>10}\n{error}"
                 status = 1

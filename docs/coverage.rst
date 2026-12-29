@@ -3,10 +3,9 @@ Coverage
 
 .. note::
 
-   The register VM coverage described here is built in parts (ticket ``1b830eeef446``): the
-   recording and the text summary (``src/rvm/coverage.h``), the ``lcov`` / ``json`` / ``annotate``
-   reports and the CLI wiring (``lython rvm --coverage``, ``lython tests --coverage``). This page
-   describes the feature as designed; check it against the code of the branch you are reading.
+   The register VM coverage is built in parts. This page describes the feature as designed; the
+   flags and the report formats are the contract, the implementation lives in ``src/rvm/coverage.h``
+   and in the CLI wiring (``lython rvm --coverage``, ``lython tests --coverage``).
 
 The register VM can report which lines of a program ran and which of its branches were taken,
 without gcov and without a python-side tool: it knows the line of every instruction
@@ -107,9 +106,10 @@ which side is the jump one), and the VM sets the bit of the side it took. A bran
 when one of its two sides never ran.
 
 A branch is *folded* when the constant folding removed it (``if False:`` and its body, an
-``and`` whose left side is a constant): the compiled code holds no test for it, so the source scan
-before the folding (``rvm::scan_coverage_source``, run on the module before it is rewritten) finds
-it and the text report lists it as ``folded away`` instead of counting it as missed.
+``and`` whose left side is a constant): the compiled code holds no test for it, so the branches are
+read from the source before the folding rewrites the module, and the text report lists such a
+branch as ``folded away`` instead of counting it as missed. ``folded`` is also a field of the json
+report.
 
 
 Excluding code: ``# pragma: no cover``
@@ -200,3 +200,14 @@ feature, with ``--save`` and ``--compare``:
 
 Run both on an optimized build (``-DCMAKE_BUILD_TYPE=RelWithDebInfo``), several times, and quote
 the median of the ``speedup`` column.
+
+The number for the pull request is the median of that column over ``tests/bench/fib.py`` and
+``tests/bench/arith_loop.py`` (the two that run long enough to be worth timing):
+
+.. code-block:: text
+
+   python3 scripts/bench.py --lython build/bin/lython --no-python fib arith_loop \
+       --save after.json --compare before.json
+
+``scripts/bench.py --coverage`` refuses to run on a build whose ``lython rvm`` has no ``--coverage``
+(it exits with 2 and says so), so the same script works on both builds.
