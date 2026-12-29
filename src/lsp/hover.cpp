@@ -293,9 +293,6 @@ NameHit name_at(Module* mod, LythonPosition const& position, std::string const& 
     // the line of the cursor, in bytes: the columns of the AST and the columns of the walk are
     // bytes, the position of the client is converted once, before the walk
     std::string line = line_text(lines, text, std::size_t(position.line) - 1);
-    if (getenv("LSP_HOVER_DEBUG") != nullptr) {
-        fprintf(stderr, "[hover] line %d col %d: '%s'\n", position.line, position.col, line.c_str());
-    }
     // the cursor is inside a word of the line when it is not on one of its edges: the hover of a
     // name is about the word around it, not about the name that ends right before it
     bool inside_word = false;
@@ -384,10 +381,6 @@ NameHit name_at(Module* mod, LythonPosition const& position, std::string const& 
             Identifier const& name = node->kind == NodeKind::FunctionDef
                                          ? cast<FunctionDef>(node)->name
                                          : cast<ClassDef>(node)->name;
-            if (getenv("LSP_HOVER_DEBUG") != nullptr) {
-                fprintf(stderr, "[hover] def %s range %d:%d-%d:%d\n", str(name).c_str(), range.lineno,
-                        range.col_offset, end_lineno, end_col);
-            }
             if (range.lineno == position.line) {
                 DiagnosticRange const word = identifier_range(line, range, name);
                 if (word.known() && position.col >= word.col_offset && position.col < word.end_col_offset) {
@@ -455,9 +448,6 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
 
     if (type.empty() && doc == nullptr) {
         return jsonrpc::Value();
-    }
-    if (getenv("LSP_HOVER_DEBUG") != nullptr) {
-        fprintf(stderr, "[hover] hit %s type '%s'\n", std_string(str(hit.id)).c_str(), type.c_str());
     }
 
     StringStream contents;

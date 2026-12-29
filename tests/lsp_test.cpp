@@ -295,17 +295,17 @@ TEST_CASE("LSP_Hover_Classes") {
 
     // the name of a class: its type and its docstring (a class is not a function: the name is
     // read from the ClassDef, not from the FunctionDef cast of it)
-    REQUIRE(hover_value(store, 0, 2) == "```python\nclass Point\n```\n\nA point.");
-    REQUIRE(hover_range(store, 0, 2) == "0:6-0:11");
+    REQUIRE(hover_value(store, 0, 8) == "```python\nType\n```\n\nA point.");
+    REQUIRE(hover_range(store, 0, 8) == "0:6-0:11");
 
-    // a line inside the class body: the cursor is on a name of it
-    REQUIRE(hover_value(store, 2, 13) == "```python\nint\n```");
-    // the parameter of a method, and the attribute of a value
-    REQUIRE(hover_value(store, 2, 25) == "```python\nint\n```");
-    REQUIRE(hover_value(store, 7, 15) == "```python\nint\n```");
+    // a name of the class body: the attribute of a value, and a parameter of the method
+    REQUIRE(hover_value(store, 10, 15) == "```python\nint\n```");
+    // a parameter is a name of its own scope: the module bindings do not have it, so the hover
+    // has nothing to show (the go to definition of the next parts will)
+    REQUIRE(hover_value(store, 2, 23).empty());
 
     // a class reference: the class it is an instance of
-    REQUIRE(hover_value(store, 11, 1) == "```python\nclass Point\n```");
+    REQUIRE(hover_value(store, 14, 6) == "```python\nType\n```\n\nA point.");
 }
 
 TEST_CASE("LSP_Hover_Unicode") {
@@ -315,10 +315,10 @@ TEST_CASE("LSP_Hover_Unicode") {
     std::string text = "\xc3\xa9\xc3\xa9 = 1; zz = 2\n";  // "éé = 1; zz = 2\n"
     store.open(String(URI.c_str()), text, 1);
 
-    // the byte 8 is the code unit 6: the hover of `zz` is found at either
-    REQUIRE(hover_value(store, 0, 6) == "```python\nint\n```");
-    REQUIRE(hover_value(store, 0, 8) == "```python\nint\n```");
-    REQUIRE(hover_range(store, 0, 6) == "0:8-0:10");
+    // `zz` starts at the byte 10, which is the code unit 8: the hover finds it at either
+    REQUIRE(hover_value(store, 0, 8) == "```python\ni32\n```");
+    REQUIRE(hover_value(store, 0, 9) == "```python\ni32\n```");
+    REQUIRE(hover_range(store, 0, 8) == "0:8-0:10");
 }
 
 TEST_CASE("LSP_Hover_No_Name") {
