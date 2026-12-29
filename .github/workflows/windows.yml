@@ -57,6 +57,7 @@ jobs:
           cmake -S . -B build/build/Debug -G Ninja                                        \
               -DCMAKE_MAKE_PROGRAM="$(cygpath -m "$(command -v ninja)")"                 \
               -DCMAKE_POLICY_DEFAULT_CMP0091=NEW                                          \
+              -DCMAKE_OPTIMIZE_DEPENDENCIES=ON                                            \
               -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
               -DCMAKE_BUILD_TYPE=Debug                                                    \
               -DNO_LLVM=1                                                                 \
@@ -67,7 +68,10 @@ jobs:
       - name: Compile lython
         run: cmake --build build/build/Debug --parallel --target lython -- -k 0
 
+      # every error of the port at once (-k 0; CMAKE_OPTIMIZE_DEPENDENCIES: a library compiles
+      # before the ones it links to are built)
       - name: Compile tests
+        if: ${{ !cancelled() }}
         run: cmake --build build/build/Debug --parallel -- -k 0
 
       - name: Test
