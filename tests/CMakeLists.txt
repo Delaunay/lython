@@ -554,7 +554,7 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_table PROPERTIES
-  PASS_REGULAR_EXPRESSION "everything[ ]+[^\n]*complexity\.py[ ]+B[ ]+6")
+  PASS_REGULAR_EXPRESSION "complexity\.everything[ ]+[^\n]*complexity\.py[ ]+B[ ]+6[ ]+6[ ]+2")
 
 # --min shows only the functions of complexity N and above
 ADD_TEST(
@@ -563,7 +563,7 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --min 3 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_min PROPERTIES
-  PASS_REGULAR_EXPRESSION "everything" FAIL_REGULAR_EXPRESSION "plain")
+  PASS_REGULAR_EXPRESSION "complexity\.everything" FAIL_REGULAR_EXPRESSION "complexity\.plain")
 
 # --max: 0 while every function is at or below N, 1 as soon as one is above it (for CI)
 ADD_TEST(
@@ -576,9 +576,29 @@ SET_TESTS_PROPERTIES(lython_complexity_max_ok PROPERTIES WILL_FAIL FALSE)
 ADD_TEST(
   NAME lython_complexity_max_fail
   WORKING_DIRECTORY .
-  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 2 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+  # the exit code is checked, not only "the run failed": a crash would pass a bare WILL_FAIL
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 2 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py > /dev/null 2>&1; test \$? -eq 1"
 )
-SET_TESTS_PROPERTIES(lython_complexity_max_fail PROPERTIES WILL_FAIL TRUE)
+SET_TESTS_PROPERTIES(lython_complexity_max_fail PROPERTIES WILL_FAIL FALSE)
+
+# --max 1: every function of the case file is above it, the run fails
+ADD_TEST(
+  NAME lython_complexity_max_fail_all
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 1 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py > /dev/null 2>&1; test \$? -eq 1"
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_fail_all PROPERTIES WILL_FAIL FALSE)
+
+# --max 100: nothing is above it, the run passes
+ADD_TEST(
+  NAME lython_complexity_max_ok_all
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 100 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py > /dev/null 2>&1; test \$? -eq 0"
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_ok_all PROPERTIES WILL_FAIL FALSE)
 
 # --json: one object per function
 ADD_TEST(
@@ -587,7 +607,7 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_json PROPERTIES
-  PASS_REGULAR_EXPRESSION "\"name\": \"everything\"[^\n]*\n[^\n]*\"file\"[^\n]*\n[^\n]*\"lineno\"[^\n]*\n[^\n]*\"complexity\": 6[^\n]*\n[^\n]*\"statements\": 6[^\n]*\n[^\n]*\"depth\": 2[^\n]*\n[^\n]*\"rank\": \"B\"")
+  PASS_REGULAR_EXPRESSION "\"name\": \"complexity\.everything\"[^\n]*\n[^\n]*\"file\"[^\n]*\n[^\n]*\"lineno\"[^\n]*\n[^\n]*\"complexity\": 6[^\n]*\n[^\n]*\"statements\": 6[^\n]*\n[^\n]*\"depth\": 2[^\n]*\n[^\n]*\"rank\": \"B\"")
 
 ADD_TEST(
   NAME lython_profile

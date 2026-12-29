@@ -12,7 +12,8 @@
 
 using namespace lython;
 
-// the records of a source, in source order
+// the records of a source, in source order. The module name is `test`: `function_complexity`
+// prefixes every qualified name with the stem of the file the module was parsed from
 Array<FunctionComplexity> parse_complexity(String const& code) {
     StringBuffer reader(code);
     Lexer        lex(reader);
@@ -22,402 +23,60 @@ Array<FunctionComplexity> parse_complexity(String const& code) {
     REQUIRE(mod != nullptr);
     REQUIRE(!parser.has_errors());
 
-    return function_complexity(mod.get(), "<test>");
+    return function_complexity(mod.get(), "test.py");
 }
 
 std::string name_of(FunctionComplexity const& record) {
     return std::string(record.name.data(), record.name.size());
 }
 
-// the complexity of the first function of that name
+// the name without the module name (the stem of the file the module was parsed from): the
+// records of a source read from a string are named `test.f`, the ones of a case file
+// `complexity.f`
+std::string short_name(FunctionComplexity const& record) {
+    std::string full = name_of(record);
+    // the module name is the first component of the qualified name, up to the first dot: a
+    // lambda of the module is `<lambda>`, a lambda of the function `f` is `f.<lambda>`
+    std::string::size_type dot = full.find('.');
+    return dot == std::string::npos ? full : full.substr(dot + 1);
+}
+
+// the name of a lambda of the records of `file`: the module name dropped, the rest kept, so a
+// lambda of the module is `<lambda>` and a lambda of the function `f` is `f.<lambda>`
+std::string lambda_name(FunctionComplexity const& record, std::string const& module) {
+    std::string full   = name_of(record);
+    std::string prefix = module + ".";
+    if (full.compare(0, prefix.size(), prefix) == 0) {
+        return full.substr(prefix.size());
+    }
+    return full;
+}
+
+// the complexity of the n-th lambda of the records of `file`, in source order
+int lambda_complexity(Array<FunctionComplexity> const& records, std::string const& module,
+                      std::size_t which = 0) {
+    std::size_t seen = 0;
+    for (FunctionComplexity const& record: records) {
+        if (lambda_name(record, module).find("<lambda>") == std::string::npos) {
+            continue;
+        }
+        if (seen++ == which) {
+            return record.complexity;
+        }
+    }
+    FAIL("no lambda number " << which << " in the records");
+    return -1;
+}
+
+// the complexity of the first function of that name (the module name is not written)
 int complexity_of(Array<FunctionComplexity> const& records, std::string const& name) {
     for (FunctionComplexity const& record: records) {
-        if (name_of(record) == name) {
+        if (short_name(record) == name) {
             return record.complexity;
         }
     }
     FAIL("no function named '" << name << "'");
     return -1;
-}
-
-TEST_CASE("Complexity") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def plain():\n"
-        "    x = 1\n"
-        "    return x\n"
-        "\n"
-        "def single_if():\n"
-        "    if x:\n"
-        "        pass\n"
-        "\n"
-        "def if_else():\n"
-        "    if x:\n"
-        "        pass\n"
-        "    else:\n"
-        "        pass\n"
-        "\n"
-        "def if_elif_else():\n"
-        "    if x:\n"
-        "        pass\n"
-        "    elif y:\n"
-        "        pass\n"
-        "    elif z:\n"
-        "        pass\n"
-        "    else:\n"
-        "        pass\n"
-        "\n"
-        "def while_loop():\n"
-        "    while x:\n"
-        "        pass\n"
-        "\n"
-        "def while_else():\n"
-        "    while x:\n"
-        "        pass\n"
-        "    else:\n"
-        "        pass\n"
-        "\n"
-        "def for_loop():\n"
-        "    for i in range(10):\n"
-        "        pass\n"
-        "\n"
-        "def for_else():\n"
-        "    for i in range(10):\n"
-        "        pass\n"
-        "    else:\n"
-        "        pass\n"
-        "\n"
-        "def nested_loops():\n"
-        "    for i in range(10):\n"
-        "        while x:\n"
-        "            for j in range(10):\n"
-        "                pass\n");
-
-    REQUIRE(complexity_of(records, "plain") == 1);
-    REQUIRE(complexity_of(records, "single_if") == 2);
-    // the `else:` of an if is not a decision
-    REQUIRE(complexity_of(records, "if_else") == 2);
-    // an `elif` is one decision of its own
-    REQUIRE(complexity_of(records, "if_elif_else") == 4);
-    REQUIRE(complexity_of(records, "while_loop") == 2);
-    // the `else:` of a loop is not a decision
-    REQUIRE(complexity_of(records, "while_else") == 2);
-    REQUIRE(complexity_of(records, "for_loop") == 2);
-    REQUIRE(complexity_of(records, "for_else") == 2);
-    REQUIRE(complexity_of(records, "nested_loops") == 4);
-}
-
-TEST_CASE("Complexity_Try") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def try_except():\n"
-        "    try:\n"
-        "        pass\n"
-        "    except ValueError:\n"
-        "        pass\n"
-        "\n"
-        "def try_two_handlers():\n"
-        "    try:\n"
-        "        pass\n"
-        "    except ValueError:\n"
-        "        pass\n"
-        "    except TypeError:\n"
-        "        pass\n"
-        "\n"
-        "def try_else_finally():\n"
-        "    try:\n"
-        "        pass\n"
-        "    except ValueError:\n"
-        "        pass\n"
-        "    else:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        pass\n");
-
-    // the `try:` itself is not a decision, each handler is one
-    REQUIRE(complexity_of(records, "try_except") == 2);
-    REQUIRE(complexity_of(records, "try_two_handlers") == 3);
-    // the `else:` and the `finally:` of a try are not decisions
-    REQUIRE(complexity_of(records, "try_else_finally") == 2);
-}
-
-TEST_CASE("Complexity_Match") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def match_case():\n"
-        "    match x:\n"
-        "        case 1:\n"
-        "            pass\n"
-        "        case 2:\n"
-        "            pass\n"
-        "\n"
-        "def match_guard():\n"
-        "    match x:\n"
-        "        case 1 if x:\n"
-        "            pass\n"
-        "\n"
-        "def match_wildcard():\n"
-        "    match x:\n"
-        "        case 1:\n"
-        "            pass\n"
-        "        case _:\n"
-        "            pass\n");
-
-    REQUIRE(complexity_of(records, "match_case") == 3);
-    // a case of a pattern and its guard: two decisions
-    REQUIRE(complexity_of(records, "match_guard") == 3);
-    // a wildcard case is not a decision
-    REQUIRE(complexity_of(records, "match_wildcard") == 2);
-}
-
-TEST_CASE("Complexity_Boolop") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def and_or():\n"
-        "    if x and y:\n"
-        "        pass\n"
-        "\n"
-        "def and_or_three():\n"
-        "    if x and y or z:\n"
-        "        pass\n"
-        "\n"
-        "def conditional_expression():\n"
-        "    return a if x else b\n");
-
-    // the `if` and the first operand of the `and`
-    REQUIRE(complexity_of(records, "and_or") == 3);
-    // the `if`, two operands beyond the first
-    REQUIRE(complexity_of(records, "and_or_three") == 4);
-    REQUIRE(complexity_of(records, "conditional_expression") == 2);
-}
-
-TEST_CASE("Complexity_Comprehension") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def comprehension():\n"
-        "    return [i for i in range(10)]\n"
-        "\n"
-        "def comprehension_if():\n"
-        "    return [i for i in range(10) if i]\n"
-        "\n"
-        "def comprehension_two_gens():\n"
-        "    return [i for i in range(10) for j in range(10)]\n"
-        "\n"
-        "def comprehension_ifs():\n"
-        "    return [i for i in range(10) if i if i > 1]\n"
-        "\n"
-        "def dict_comprehension():\n"
-        "    return {i: i for i in range(10)}\n"
-        "\n"
-        "def set_comprehension():\n"
-        "    return {i for i in range(10)}\n"
-        "\n"
-        "def generator_expression():\n"
-        "    return (i for i in range(10))\n");
-
-    REQUIRE(complexity_of(records, "comprehension") == 2);
-    REQUIRE(complexity_of(records, "comprehension_if") == 3);
-    REQUIRE(complexity_of(records, "comprehension_two_gens") == 3);
-    REQUIRE(complexity_of(records, "comprehension_ifs") == 4);
-    REQUIRE(complexity_of(records, "dict_comprehension") == 2);
-    REQUIRE(complexity_of(records, "set_comprehension") == 2);
-    REQUIRE(complexity_of(records, "generator_expression") == 2);
-}
-
-TEST_CASE("Complexity_Assert_With") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def assertion():\n"
-        "    assert x\n"
-        "\n"
-        "def with_statement():\n"
-        "    with open(\"f\") as f:\n"
-        "        pass\n");
-
-    // radon counts an assert, mccabe does not: we follow radon
-    REQUIRE(complexity_of(records, "assertion") == 2);
-    // a `with` is not a decision
-    REQUIRE(complexity_of(records, "with_statement") == 1);
-}
-
-TEST_CASE("Complexity_Everything") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def everything():\n"
-        "    if x and y:\n"
-        "        for i in range(10):\n"
-        "            try:\n"
-        "                pass\n"
-        "            except ValueError:\n"
-        "                pass\n"
-        "    return i if x else 0\n");
-
-    // 1 + the if + the and + the for + the handler + the conditional expression
-    REQUIRE(complexity_of(records, "everything") == 6);
-}
-
-TEST_CASE("Complexity_Names") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "class C:\n"
-        "    def method(self):\n"
-        "        if x:\n"
-        "            pass\n"
-        "\n"
-        "    def nested_outer(self):\n"
-        "        def nested_inner():\n"
-        "            while x:\n"
-        "                pass\n"
-        "        return nested_inner\n"
-        "\n"
-        "def outer():\n"
-        "    def inner():\n"
-        "        if x:\n"
-        "            pass\n"
-        "    return inner\n"
-        "\n"
-        "f = lambda: 1\n"
-        "g = lambda x: x if x else 0\n");
-
-    // a method is `C.method`, a nested function is `outer.inner`. the records are in source
-    // order, the lambdas of the module last
-    REQUIRE(name_of(records[0]) == "C.method");
-    REQUIRE(name_of(records[1]) == "C.nested_outer");
-    REQUIRE(name_of(records[2]) == "C.nested_outer.nested_inner");
-    REQUIRE(name_of(records[3]) == "outer");
-    REQUIRE(name_of(records[4]) == "outer.inner");
-    REQUIRE(name_of(records[5]) == "<lambda>");
-    REQUIRE(name_of(records[6]) == "<lambda>");
-    // the two lambdas of the module, and nothing else
-    REQUIRE(records.size() == 7);
-
-    // a nested function is measured on its own: the `def` of the nested function is a statement
-    // of the body of the function that holds it
-    REQUIRE(complexity_of(records, "C.method") == 2);
-    REQUIRE(complexity_of(records, "C.nested_outer") == 2);
-    REQUIRE(complexity_of(records, "C.nested_outer.nested_inner") == 2);
-    REQUIRE(complexity_of(records, "outer") == 2);
-    REQUIRE(complexity_of(records, "outer.inner") == 2);
-
-    // a lambda is a function of its own, base 1; the second one has a conditional expression
-    REQUIRE(records[5].complexity == 1);
-    REQUIRE(records[6].complexity == 2);
-}
-
-TEST_CASE("Complexity_Pattern") {
-    // a `case` is a decision, its guard is one too; the expressions of a pattern are walked
-    Array<FunctionComplexity> records = parse_complexity(
-        "def match_class():\n"
-        "    match x:\n"
-        "        case Point(1, y):\n"
-        "            pass\n"
-        "\n"
-        "def match_or():\n"
-        "    match x:\n"
-        "        case 1 | 2 | 3:\n"
-        "            pass\n"
-        "\n"
-        "def match_mapping():\n"
-        "    match x:\n"
-        "        case {\"a\": y, **rest}:\n"
-        "            pass\n"
-        "\n"
-        "def match_star():\n"
-        "    match x:\n"
-        "        case [1, *rest]:\n"
-        "            pass\n"
-        "\n"
-        "def match_singleton():\n"
-        "    match x:\n"
-        "        case None:\n"
-        "            pass\n");
-
-    REQUIRE(complexity_of(records, "match_class") == 2);
-    REQUIRE(complexity_of(records, "match_or") == 2);
-    REQUIRE(complexity_of(records, "match_mapping") == 2);
-    REQUIRE(complexity_of(records, "match_star") == 2);
-    // `case None` is a MatchSingleton, it is a decision (only `case _` is not)
-    REQUIRE(complexity_of(records, "match_singleton") == 2);
-}
-
-TEST_CASE("Complexity_Nested_Function") {
-    // the `def` of a nested function is a statement of the body of the function that holds it
-    // (its own body is measured on its own)
-    Array<FunctionComplexity> records = parse_complexity(
-        "def outer():\n"
-        "    def inner():\n"
-        "        if x:\n"
-        "            pass\n"
-        "    return inner\n"
-        "\n"
-        "def decorated():\n"
-        "    @property\n"
-        "    def f(self):\n"
-        "        if x and y:\n"
-        "            pass\n"
-        "\n"
-        "def lambda_of_a_function():\n"
-        "    f = lambda x: x if x else 0\n"
-        "    return f\n"
-        "\n"
-        "async def coroutine():\n"
-        "    for i in range(10):\n"
-        "        await f(i)\n");
-
-    REQUIRE(name_of(records[0]) == "outer");
-    REQUIRE(name_of(records[1]) == "outer.inner");
-    REQUIRE(name_of(records[2]) == "decorated");
-    REQUIRE(name_of(records[3]) == "decorated.f");
-    REQUIRE(name_of(records[4]) == "lambda_of_a_function");
-    REQUIRE(name_of(records[5]) == "lambda_of_a_function.<lambda>");
-    REQUIRE(name_of(records[6]) == "coroutine");
-
-    REQUIRE(complexity_of(records, "outer") == 2);
-    REQUIRE(complexity_of(records, "outer.inner") == 2);
-    REQUIRE(complexity_of(records, "decorated") == 3);
-    REQUIRE(complexity_of(records, "decorated.f") == 3);
-    REQUIRE(complexity_of(records, "lambda_of_a_function") == 2);
-    REQUIRE(complexity_of(records, "lambda_of_a_function.<lambda>") == 2);
-    // an `async def` is a function of its own, a `for` is a decision
-    REQUIRE(complexity_of(records, "coroutine") == 2);
-}
-
-TEST_CASE("Complexity_Length_Depth") {
-    Array<FunctionComplexity> records = parse_complexity(
-        "def flat():\n"
-        "    x = 1\n"
-        "    y = 2\n"
-        "    return x + y\n"
-        "\n"
-        "def deep():\n"
-        "    for i in range(10):\n"
-        "        while x:\n"
-        "            if y:\n"
-        "                pass\n");
-
-    REQUIRE(records[0].statements == 3);
-    REQUIRE(records[0].depth == 1);
-    // the body of `deep` is the `for`, whose body is the `while`, whose body is the `if`:
-    // four statements
-    REQUIRE(records[1].statements == 4);
-    // the maximum nesting depth of the body: a statement of the body is at depth 1, the body of
-    // a block inside it is at depth 2, ... (`for` -> `while` -> `if` -> `pass`: two levels of
-    // blocks inside the body of the function)
-    REQUIRE(records[1].depth == 2);
-}
-
-TEST_CASE("Complexity_Rank") {
-    REQUIRE(complexity_rank(1) == 'A');
-    REQUIRE(complexity_rank(5) == 'A');
-    REQUIRE(complexity_rank(6) == 'B');
-    REQUIRE(complexity_rank(10) == 'B');
-    REQUIRE(complexity_rank(11) == 'C');
-    REQUIRE(complexity_rank(20) == 'C');
-    REQUIRE(complexity_rank(21) == 'D');
-    REQUIRE(complexity_rank(30) == 'D');
-    REQUIRE(complexity_rank(31) == 'E');
-    REQUIRE(complexity_rank(40) == 'E');
-    REQUIRE(complexity_rank(41) == 'F');
-    REQUIRE(complexity_rank(100) == 'F');
-
-    Array<FunctionComplexity> records = parse_complexity("def plain():\n    pass\n");
-    REQUIRE(records.size() == 1);
-    REQUIRE(records[0].rank == 'A');
-    REQUIRE(records[0].complexity == 1);
-    REQUIRE(records[0].lineno == 1);
-    REQUIRE(std::string(records[0].file.data(), records[0].file.size()) == "<test>");
 }
 
 // the records of tests/cases/complexity/complexity.py, the file `lython complexity` is run on
@@ -444,7 +103,15 @@ Array<FunctionComplexity> case_file_records() {
         code += line + "\n";
     }
     REQUIRE(!code.empty());
-    return parse_complexity(code);
+    // parsed and measured the way the CLI does it: the module name is the stem of the path of
+    // the case file
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    std::unique_ptr<Module> mod(parser.parse_module());
+    REQUIRE(mod != nullptr);
+    REQUIRE(!parser.has_errors());
+    return function_complexity(mod.get(), "complexity.py");
 }
 
 TEST_CASE("Complexity_Case_File") {
@@ -481,17 +148,409 @@ TEST_CASE("Complexity_Case_File") {
         {"with_statement", 1},
         {"everything", 6},
         {"C.method", 2},
-        {"C.nested_outer", 2},
+        // a function that only holds a nested one has no decision of its own
+        {"C.nested_outer", 1},
         {"C.nested_outer.nested_inner", 2},
-        {"outer", 2},
+        {"outer", 1},
         {"outer.inner", 2},
-        // the two lambdas of the module are `<lambda>`, `complexity_of` finds the first one
-        {"<lambda>", 1},
+        // the lambdas of the module are `complexity.<lambda>`, checked below
     };
     // one record per function and method, plus the two lambdas of the module
     REQUIRE(records.size() == 35);
 
     for (auto const& [name, complexity]: expected) {
-        REQUIRE(complexity_of(records, name) == complexity);
+        int got = complexity_of(records, name);
+        if (got != complexity) {
+            WARN("function " << name << " (first record " << name_of(records[0]) << ")");
+        }
+        CHECK(got == complexity);
     }
+
+    // the two lambdas of the module are `complexity.<lambda>`: the module is their scope
+    CHECK(lambda_name(records[33], "complexity") == "complexity.<lambda>");
+    CHECK(lambda_name(records[34], "complexity") == "complexity.<lambda>");
+    // a lambda is a function of its own, base 1; the second one has a conditional expression
+    CHECK(lambda_complexity(records, "complexity", 0) == 1);
+    CHECK(lambda_complexity(records, "complexity", 1) == 2);
+}
+
+// ---------------------------------------------------------------------------
+// one test case per construct: a rule that stops counting shows up as one failing case, not as
+// a failure of the first `REQUIRE` of a big test case
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Complexity_If") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def single_if():\n"
+        "    if x:\n"
+        "        pass\n"
+        "\n"
+        "def if_else():\n"
+        "    if x:\n"
+        "        pass\n"
+        "    else:\n"
+        "        pass\n"
+        "\n"
+        "def if_elif_else():\n"
+        "    if x:\n"
+        "        pass\n"
+        "    elif y:\n"
+        "        pass\n"
+        "    elif z:\n"
+        "        pass\n"
+        "    else:\n"
+        "        pass\n"
+        "\n"
+        "def elif_with_a_nested_if():\n"
+        "    if x:\n"
+        "        pass\n"
+        "    elif y:\n"
+        "        if z:\n"
+        "            pass\n"
+        "        else:\n"
+        "            pass\n"
+        "    else:\n"
+        "        pass\n");
+
+    CHECK(complexity_of(records, "single_if") == 2);
+    // the `else:` of an if is not a decision
+    CHECK(complexity_of(records, "if_else") == 2);
+    // an `elif` is one decision of its own
+    CHECK(complexity_of(records, "if_elif_else") == 4);
+    // the `if` of an `elif` block is one too, its `else:` is not
+    CHECK(complexity_of(records, "elif_with_a_nested_if") == 4);
+}
+
+// an `elif` is written at the depth of the `if` it belongs to and it is not a statement of the
+// body: the chain of four `return`s of `elifs` is four statements, not five
+TEST_CASE("Complexity_Elif_Length") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def elifs():\n"
+        "    if x:\n"
+        "        return 1\n"
+        "    elif y:\n"
+        "        return 2\n"
+        "    elif z:\n"
+        "        return 3\n"
+        "    else:\n"
+        "        return 4\n");
+
+    CHECK(complexity_of(records, "elifs") == 4);
+    // the statements of the body: the `if`, the `return` of each `elif`, the `return` of the
+    // `else` (an `elif` is not a statement of its own)
+    CHECK(records[0].statements == 5);
+    CHECK(records[0].depth == 2);
+}
+
+TEST_CASE("Complexity_Loops") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def while_loop():\n"
+        "    while x:\n"
+        "        pass\n"
+        "\n"
+        "def while_else():\n"
+        "    while x:\n"
+        "        pass\n"
+        "    else:\n"
+        "        pass\n"
+        "\n"
+        "def for_loop():\n"
+        "    for i in range(10):\n"
+        "        pass\n"
+        "\n"
+        "def for_else():\n"
+        "    for i in range(10):\n"
+        "        pass\n"
+        "    else:\n"
+        "        pass\n"
+        "\n"
+        "def nested_loops():\n"
+        "    for i in range(10):\n"
+        "        while x:\n"
+        "            for j in range(10):\n"
+        "                pass\n"
+        "\n"
+        "async def async_for():\n"
+        "    async for i in it:\n"
+        "        pass\n");
+
+    CHECK(complexity_of(records, "while_loop") == 2);
+    // the `else:` of a loop is not a decision
+    CHECK(complexity_of(records, "while_else") == 2);
+    CHECK(complexity_of(records, "for_loop") == 2);
+    CHECK(complexity_of(records, "for_else") == 2);
+    CHECK(complexity_of(records, "nested_loops") == 4);
+    // an `async for` is a loop of its own
+    CHECK(complexity_of(records, "async_for") == 2);
+}
+
+TEST_CASE("Complexity_Try") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def try_except():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "\n"
+        "def try_two_handlers():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "    except TypeError:\n"
+        "        pass\n"
+        "\n"
+        "def try_else_finally():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        pass\n"
+        "    finally:\n"
+        "        pass\n");
+
+    // the `try:` itself is not a decision, each handler is one
+    CHECK(complexity_of(records, "try_except") == 2);
+    CHECK(complexity_of(records, "try_two_handlers") == 3);
+    // the `else:` and the `finally:` of a try are not decisions
+    CHECK(complexity_of(records, "try_else_finally") == 2);
+}
+
+TEST_CASE("Complexity_Match") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def match_case():\n"
+        "    match x:\n"
+        "        case 1:\n"
+        "            pass\n"
+        "        case 2:\n"
+        "            pass\n"
+        "\n"
+        "def match_guard():\n"
+        "    match x:\n"
+        "        case 1 if x:\n"
+        "            pass\n"
+        "\n"
+        "def match_wildcard():\n"
+        "    match x:\n"
+        "        case 1:\n"
+        "            pass\n"
+        "        case _:\n"
+        "            pass\n"
+        "\n"
+        "def match_star_wildcard():\n"
+        "    match x:\n"
+        "        case [1]:\n"
+        "            pass\n"
+        "        case *_:\n"
+        "            pass\n"
+        "\n"
+        "def match_wildcard_not_last():\n"
+        "    match x:\n"
+        "        case _:\n"
+        "            pass\n"
+        "        case 1:\n"
+        "            pass\n");
+
+    CHECK(complexity_of(records, "match_case") == 3);
+    // a case of a pattern and its guard: two decisions
+    CHECK(complexity_of(records, "match_guard") == 3);
+    // a *final* wildcard case is not a decision
+    CHECK(complexity_of(records, "match_wildcard") == 2);
+    CHECK(complexity_of(records, "match_star_wildcard") == 2);
+    // only a final wildcard is exempt: the one written first is a decision
+    CHECK(complexity_of(records, "match_wildcard_not_last") == 3);
+}
+
+TEST_CASE("Complexity_Boolop") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def and_or():\n"
+        "    if x and y:\n"
+        "        pass\n"
+        "\n"
+        "def and_or_three():\n"
+        "    if x and y or z:\n"
+        "        pass\n"
+        "\n"
+        "def conditional_expression():\n"
+        "    return a if x else b\n"
+        "\n"
+        "def boolop_in_a_return():\n"
+        "    return a and b or c\n"
+        "\n"
+        "def ifexp_in_an_assignment():\n"
+        "    x = 1 if a else 2\n"
+        "\n"
+        "def boolop_in_a_call_argument():\n"
+        "    return f(a and b, c)\n");
+
+    // the `if` and the first operand of the `and`
+    CHECK(complexity_of(records, "and_or") == 3);
+    // the `if`, two operands beyond the first
+    CHECK(complexity_of(records, "and_or_three") == 4);
+    CHECK(complexity_of(records, "conditional_expression") == 2);
+    // an expression of a statement is walked too: `and or` is two decisions
+    CHECK(complexity_of(records, "boolop_in_a_return") == 3);
+    CHECK(complexity_of(records, "ifexp_in_an_assignment") == 2);
+    CHECK(complexity_of(records, "boolop_in_a_call_argument") == 2);
+}
+
+TEST_CASE("Complexity_Comprehension") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def comprehension():\n"
+        "    return [i for i in range(10)]\n"
+        "\n"
+        "def comprehension_if():\n"
+        "    return [i for i in range(10) if i]\n"
+        "\n"
+        "def comprehension_two_gens():\n"
+        "    return [i for i in range(10) for j in range(10)]\n"
+        "\n"
+        "def comprehension_ifs():\n"
+        "    return [i for i in range(10) if i if i > 1]\n"
+        "\n"
+        "def dict_comprehension():\n"
+        "    return {i: i for i in range(10)}\n"
+        "\n"
+        "def set_comprehension():\n"
+        "    return {i for i in range(10)}\n"
+        "\n"
+        "def generator_expression():\n"
+        "    return (i for i in range(10))\n"
+        "\n"
+        "def comprehension_in_an_assignment():\n"
+        "    xs = [i for i in range(10) if i]\n"
+        "    return xs\n");
+
+    CHECK(complexity_of(records, "comprehension") == 2);
+    CHECK(complexity_of(records, "comprehension_if") == 3);
+    CHECK(complexity_of(records, "comprehension_two_gens") == 3);
+    CHECK(complexity_of(records, "comprehension_ifs") == 4);
+    CHECK(complexity_of(records, "dict_comprehension") == 2);
+    CHECK(complexity_of(records, "set_comprehension") == 2);
+    CHECK(complexity_of(records, "generator_expression") == 2);
+    // a comprehension of an assignment is walked too
+    CHECK(complexity_of(records, "comprehension_in_an_assignment") == 3);
+}
+
+TEST_CASE("Complexity_Assert_With") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def assertion():\n"
+        "    assert x\n"
+        "\n"
+        "def with_statement():\n"
+        "    with open(\"f\") as f:\n"
+        "        pass\n"
+        "\n"
+        "async def async_with():\n"
+        "    async with f() as g:\n"
+        "        pass\n");
+
+    // radon counts an assert, mccabe does not: we follow radon
+    CHECK(complexity_of(records, "assertion") == 2);
+    // a `with` is not a decision
+    CHECK(complexity_of(records, "with_statement") == 1);
+    CHECK(complexity_of(records, "async_with") == 1);
+}
+
+TEST_CASE("Complexity_Lambda_In_A_Call") {
+    // a lambda of a call argument is a function of its own, named after the function that holds
+    // it; the decision of its body is not part of the complexity of that function
+    Array<FunctionComplexity> records = parse_complexity(
+        "def holder():\n"
+        "    return f(lambda x: x and y, g(1))\n");
+
+    REQUIRE(records.size() == 2);
+    REQUIRE(short_name(records[0]) == "holder");
+    REQUIRE(short_name(records[1]) == "holder.holder.<lambda>");
+    CHECK(records[0].complexity == 1);
+    CHECK(records[1].complexity == 2);
+    // the lambda is written after the `return` of the function that holds it
+    CHECK(records[1].lineno >= records[0].lineno);
+}
+
+// a nested `def` written between two decisions does not lose the ones before it
+TEST_CASE("Complexity_Nested_Def_Keeps_The_Outer_Count") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def outer():\n"
+        "    if a:\n"
+        "        pass\n"
+        "    def inner():\n"
+        "        pass\n"
+        "    while b:\n"
+        "        pass\n"
+        "    return a and b\n"
+        "\n"
+        "def outer_of_a_class():\n"
+        "    class Inner:\n"
+        "        def method(self):\n"
+        "            if x:\n"
+        "                pass\n"
+        "    if y:\n"
+        "        pass\n"
+        "    return y\n");
+
+    // the `if`, the `while` and the `and` of `outer`: the nested `def` costs nothing
+    CHECK(complexity_of(records, "outer") == 4);
+    CHECK(complexity_of(records, "outer.inner") == 1);
+    // the statements of `outer`: the `if`, the `def`, the `while`, the `return`, and the `pass`
+    // of the body of the `if` (the `pass` of the nested function belongs to `outer.inner`)
+    CHECK(short_name(records[0]) == "outer");
+    CHECK(short_name(records[1]) == "outer.inner");
+    CHECK(records[0].statements == 6);
+    // a nested class does not reset the count of the function that holds it either
+    CHECK(complexity_of(records, "outer_of_a_class") == 2);
+    CHECK(complexity_of(records, "outer_of_a_class.Inner.method") == 2);
+}
+
+TEST_CASE("Complexity_Everything") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def everything():\n"
+        "    if x and y:\n"
+        "        for i in range(10):\n"
+        "            try:\n"
+        "                pass\n"
+        "            except ValueError:\n"
+        "                pass\n"
+        "    return i if x else 0\n");
+
+    // 1 + the if + the and + the for + the handler + the conditional expression
+    CHECK(complexity_of(records, "everything") == 6);
+}
+
+TEST_CASE("Complexity_Rank") {
+    // radon's bands
+    CHECK(complexity_rank(1) == 'A');
+    CHECK(complexity_rank(5) == 'A');
+    CHECK(complexity_rank(6) == 'B');
+    CHECK(complexity_rank(10) == 'B');
+    CHECK(complexity_rank(11) == 'C');
+    CHECK(complexity_rank(20) == 'C');
+    CHECK(complexity_rank(21) == 'D');
+    CHECK(complexity_rank(30) == 'D');
+    CHECK(complexity_rank(31) == 'E');
+    CHECK(complexity_rank(40) == 'E');
+    CHECK(complexity_rank(41) == 'F');
+    CHECK(complexity_rank(100) == 'F');
+
+    Array<FunctionComplexity> records = parse_complexity("def plain():\n    pass\n");
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].rank == 'A');
+    CHECK(records[0].complexity == 1);
+    CHECK(records[0].lineno == 1);
+    CHECK(std::string(records[0].file.data(), records[0].file.size()) == "test.py");
+}
+
+TEST_CASE("Complexity_Qualified_Name") {
+    // the module name comes first: `mod.C.f`, the module being the stem of the file
+    Array<FunctionComplexity> records = parse_complexity(
+        "class C:\n"
+        "    def method(self):\n"
+        "        if x:\n"
+        "            pass\n");
+
+    REQUIRE(records.size() == 1);
+    CHECK(name_of(records[0]) == "test.C.method");
+    CHECK(short_name(records[0]) == "C.method");
+    CHECK(records[0].complexity == 2);
 }

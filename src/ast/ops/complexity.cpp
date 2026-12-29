@@ -30,13 +30,14 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // the records, in source order
     Array<FunctionComplexity> out;
 
-    // the enclosing names, outermost first: a `Class`, a `f`; a lambda is `f.<lambda>`
+    // the enclosing names, outermost first: the module, a `Class`, a `f`; a lambda is
+    // `f.<lambda>`. The module name is the stem of the file the module was parsed from
     Array<String> scope;
 
     // the function being measured
     int points     = 0;  // the decision points of the body
     int statements = 0;  // the statements of the body
-    int depth      = 0;  // the maximum nesting depth of the body
+    int max_depth  = 0;  // the maximum nesting depth of the body
 
     // the second argument of a visitor method is the *nesting of the block the node is in*
     // (the `Ctx` below), not the recursion depth of the visitor: the base visitor forwards its
@@ -56,8 +57,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
                 continue;
             }
             statements += 1;
-            if (level > depth) {
-                depth = level;
+            if (level > max_depth) {
+                max_depth = level;
             }
             exec(stmt, level);
         }
@@ -159,12 +160,13 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return 0;
     }
 
-    // `f`, `C.f`, `mod.C.f`: the enclosing names come first. `scope` holds the name of the
-    // function being measured too, so a function is not named twice.
+    // `mod`, `mod.C`, `mod.C.f`: the enclosing names come first, the module name included. The
+    // name of the function being measured is pushed on `scope` before its body is walked, so a
+    // function is named once.
     //
     // A lambda is a function of its own but it has no name of its own: python gives every lambda
     // of a scope the name of the scope (`<lambda>`), so the records of the lambdas of a function
-    // are `f` and `f.<lambda>`, `C.f` and `C.f.<lambda>`.
+    // are `f` and `f.<lambda>`, `mod.C.f` and `mod.C.f.<lambda>`.
     String qualified_name() const {
         String full;
         for (int i = 0; i < int(scope.size()); i++) {
@@ -176,14 +178,13 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return full;
     }
 
-    // the name of a lambda inside the function being measured: `f.<lambda>`, or `<lambda>`
-    // at the top level. A lambda of a lambda is named after its own scope, which python gives
-    // the name of the scope it is in
-    String lambda_name(String const& owner) const {
-        if (owner.empty()) {
+    // the name of a lambda of the function being measured: `f.<lambda>`, or `<lambda>` at the
+    // top level. The scope of a lambda of a lambda is the one of the function that holds it
+    String lambda_name() const {
+        if (scope.empty()) {
             return String("<lambda>");
         }
-        return owner + ".<lambda>";
+        return scope.back() + String(".<lambda>");
     }
 
     void emit(int lineno) {
@@ -192,7 +193,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         record.lineno     = lineno;
         record.complexity = points + 1;
         record.statements = statements;
-        record.depth      = depth;
+        record.depth      = max_depth;
         record.rank       = complexity_rank(record.complexity);
         // the records come out in source order: a nested function is written when it ends, so
         // it is put at the line of its `def`, before the function that holds it
@@ -203,19 +204,28 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         out.insert(out.begin() + at, record);
     }
 
-    // the function being measured: its own body, its own complexity
+    // the function being measured: its own body, its own complexity. What the enclosing function
+    // had counted is put back when the body is walked, so a nested `def` written between two
+    // decisions does not lose the ones before it
     ReturnType functiondef(FunctionDef const* self, int parser_depth) {
-        Array<String> outer = scope;
+        Array<String> outer_scope = scope;
         scope.push_back(str(self->name));
+
+        int outer_points     = points;
+        int outer_statements = statements;
+        int outer_depth      = max_depth;
 
         points     = 0;
         statements = 0;
-        depth      = 0;
+        max_depth  = 0;
         walk(self->body, Ctx{});
 
         emit(self->lineno);
 
-        scope = outer;
+        points         = outer_points;
+        statements     = outer_statements;
+        max_depth      = outer_depth;
+        scope          = outer_scope;
         return 0;
     }
 
@@ -230,11 +240,18 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType classdef(ClassDef const* self, int parser_depth) {
-        Array<String> outer = scope;
+        Array<String> outer_scope = scope;
         scope.push_back(str(self->name));
+
+        int outer_points     = points;
+        int outer_statements = statements;
+        int outer_depth      = max_depth;
         walk(self->body, Ctx{});
 
-        scope = outer;
+        points         = outer_points;
+        statements     = outer_statements;
+        max_depth      = outer_depth;
+        scope          = outer_scope;
         return 0;
     }
 
@@ -242,33 +259,30 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // walked at the depth of the body of the function (there is no block of its own).
     //
     // A lambda has no name of its own: python gives every lambda of a scope the name of that
-    // scope, so a lambda of the module is `<lambda>` and a lambda of the function `f` is
-    // `f.<lambda>`. `owner` is the name of the function the lambda is written in: the scope of
-    // a lambda of a lambda is the one of the function that holds it
-    ReturnType lambda(Lambda const* self, int parser_depth, String const& owner) {
-        Array<String> outer = scope;
-        scope.push_back(lambda_name(owner));
+    // scope, so the lambdas of the module are `<lambda>` and the ones of the function `f` are
+    // `f.<lambda>` (the scope of a lambda of a lambda is the one of the function that holds it)
+    ReturnType lambda(Lambda const* self, int parser_depth) {
+        Array<String> outer_scope = scope;
+        scope.push_back(lambda_name());
+
+        int outer_points     = points;
+        int outer_statements = statements;
+        int outer_depth      = max_depth;
 
         points     = 0;
         statements = 0;
-        depth      = 0;
+        max_depth  = 0;
+        // a lambda has no block of its own: its body is one expression, at the depth of the
+        // body of the function that holds it
         exec(self->body, Ctx{}.depth);
 
         emit(self->lineno);
 
-        scope = outer;
+        points         = outer_points;
+        statements     = outer_statements;
+        max_depth      = outer_depth;
+        scope          = outer_scope;
         return 0;
-    }
-
-    // a lambda of the module: its own name is `<lambda>`
-    ReturnType lambda(Lambda const* self, int parser_depth) {
-        return lambda(self, parser_depth, String());
-    }
-
-    // a lambda of a function or of another lambda: `f.<lambda>`, the scope of a lambda of a
-    // lambda being the one of the function that holds it
-    ReturnType lambda_of_a_function(Lambda const* self, int parser_depth) {
-        return lambda(self, parser_depth, scope.empty() ? String() : scope.back());
     }
 
     // the top level of the module: its statements are not part of any function
@@ -288,7 +302,9 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // the decision points
     // ---------------------------------------------------------------
 
-    // an `elif` is an entry of `tests` / `bodies`, not a nested If
+    // an `elif` is an entry of `tests` / `bodies`, not a nested If; an `orelse` holding a single
+    // `If` is one too (it is written at the depth of the `if` it belongs to and it is not a
+    // statement of the body)
     ReturnType ifstmt(If const* self, int parser_depth) {
         Ctx ctx;  // the block the `if` is in
         Ctx inner;  // the body of the `if` and of its `elif` / `else`, one level deeper
@@ -302,7 +318,12 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
             walk(self->bodies[i], inner);
         }
         // the `else:` of an if is not a decision
-        walk(self->orelse, inner);
+        if (self->orelse.size() == 1 && self->orelse[0] != nullptr &&
+            self->orelse[0]->kind == NodeKind::If) {
+            exec(reinterpret_cast<If const*>(self->orelse[0]), ctx.depth);
+        } else {
+            walk(self->orelse, inner);
+        }
         return 0;
     }
 
@@ -354,8 +375,13 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         inner.depth = ctx.depth + 1;
         exec(self->subject, ctx.depth);
 
-        for (MatchCase const& kase: self->cases) {
-            if (!wildcard(kase.pattern)) {
+        for (int i = 0; i < int(self->cases.size()); i++) {
+            MatchCase const& kase = self->cases[i];
+            // only a *final* wildcard is not a decision: a `case _:` written before another one
+            // is a case that can be taken (python warns about the unreachable one, it is still
+            // a decision)
+            bool last = i + 1 == int(self->cases.size());
+            if (!last || !wildcard(kase.pattern)) {
                 points += 1;
             }
             if (kase.guard.has_value()) {
@@ -457,7 +483,6 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return 0;
     }
 
-    ReturnType invalidstmt(InvalidStatement const* self, int parser_depth) { return 0; }
     // the async forms of the nodes above: the same decision
     ReturnType asyncfor(AsyncFor const* self, int parser_depth) {
         return forstmt(self, parser_depth);
@@ -472,73 +497,191 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     // ---------------------------------------------------------------
-    // the nodes that carry no decision: every one of them returns 0
+    // the nodes that carry no decision of their own
     //
-    // The list below declares one of these for every node of the AST that has no rule of its
-    // own above, so that a node added later still compiles (it is only measured once a rule is
-    // written for it). The nodes that do have a rule are left out; a node listed twice is a
-    // compile error, which is what tells us to remove the stale entry.
+    // A node that carries no decision still carries expressions, and an expression of a function
+    // is a decision when it holds one (`return a and b`, `x = 1 if c else 2`,
+    // `f(lambda x: x and y)`, ...): every one of them walks its children. Only the leaves that
+    // hold no expression at all (a constant, a name, an import) stop here.
+    //
+    // The list below declares one of these for every node of the AST that has no rule of its own
+    // above, so that a node added later still compiles (its children are walked by the generic
+    // body below once it is written). The nodes that do have a rule are left out; a node listed
+    // twice is a compile error, which is what tells us to remove the stale entry.
     // ---------------------------------------------------------------
 
+    // ---- the expressions that hold other expressions ----
+
+    ReturnType namedexpr(NamedExpr const* self, int depth) {
+        exec(self->target, depth);
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType binop(BinOp const* self, int depth) {
+        exec(self->left, depth);
+        exec(self->right, depth);
+        return 0;
+    }
+    ReturnType unaryop(UnaryOp const* self, int depth) {
+        exec(self->operand, depth);
+        return 0;
+    }
+    ReturnType dictexpr(DictExpr const* self, int depth) {
+        walk(self->keys, Ctx{depth});
+        walk(self->values, Ctx{depth});
+        return 0;
+    }
+    ReturnType setexpr(SetExpr const* self, int depth) { return walk(self->elts, Ctx{depth}); }
+    ReturnType await(Await const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType yield(Yield const* self, int depth) {
+        if (self->value.has_value()) { exec(self->value.value(), depth); }
+        return 0;
+    }
+    ReturnType yieldfrom(YieldFrom const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType compare(Compare const* self, int depth) {
+        exec(self->left, depth);
+        return walk(self->comparators, Ctx{depth});
+    }
+    ReturnType call(Call const* self, int depth) {
+        exec(self->func, depth);
+        walk(self->args, Ctx{depth});
+        walk(self->varargs, Ctx{depth});
+        for (Keyword const& kw: self->keywords) {
+            exec(kw.value, depth);
+        }
+        return 0;
+    }
+    ReturnType joinedstr(JoinedStr const* self, int depth) {
+        return walk(self->values, Ctx{depth});
+    }
+    ReturnType formattedvalue(FormattedValue const* self, int depth) {
+        exec(self->value, depth);
+        if (self->format_spec != nullptr) {
+            exec(self->format_spec, depth);
+        }
+        return 0;
+    }
+    ReturnType attribute(Attribute const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType subscript(Subscript const* self, int depth) {
+        exec(self->value, depth);
+        exec(self->slice, depth);
+        return 0;
+    }
+    ReturnType starred(Starred const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType listexpr(ListExpr const* self, int depth) { return walk(self->elts, Ctx{depth}); }
+    ReturnType tupleexpr(TupleExpr const* self, int depth) { return walk(self->elts, Ctx{depth}); }
+    ReturnType slice(Slice const* self, int depth) {
+        if (self->lower.has_value()) { exec(self->lower.value(), depth); }
+        if (self->upper.has_value()) { exec(self->upper.value(), depth); }
+        if (self->step.has_value()) { exec(self->step.value(), depth); }
+        return 0;
+    }
+    ReturnType xml(XML const* self, int depth) {
+        for (Keyword const& attr: self->attributes) {
+            exec(attr.value, depth);
+        }
+        return walk(self->children, Ctx{depth});
+    }
+    ReturnType placeholder(Placeholder const* self, int depth) {
+        exec(self->expr, depth);
+        return 0;
+    }
+    ReturnType arrow(Arrow const* self, int depth) {
+        walk(self->args, Ctx{depth});
+        exec(self->returns, depth);
+        return 0;
+    }
+    ReturnType dicttype(DictType const* self, int depth) {
+        exec(self->key, depth);
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType arraytype(ArrayType const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType tupletype(TupleType const* self, int depth) {
+        return walk(self->types, Ctx{depth});
+    }
+    ReturnType settype(SetType const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType functiontype(FunctionType const* self, int depth) {
+        walk(self->argtypes, Ctx{depth});
+        exec(self->returns, depth);
+        return 0;
+    }
     ReturnType exported(Exported const* self, int depth) { return 0; }
-    ReturnType namedexpr(NamedExpr const* self, int depth) { return 0; }
-    ReturnType binop(BinOp const* self, int depth) { return 0; }
-    ReturnType unaryop(UnaryOp const* self, int depth) { return 0; }
-    ReturnType dictexpr(DictExpr const* self, int depth) { return 0; }
-    ReturnType setexpr(SetExpr const* self, int depth) { return 0; }
-    ReturnType await(Await const* self, int depth) { return 0; }
-    ReturnType yield(Yield const* self, int depth) { return 0; }
-    ReturnType yieldfrom(YieldFrom const* self, int depth) { return 0; }
-    ReturnType compare(Compare const* self, int depth) { return 0; }
-    ReturnType call(Call const* self, int depth) { return 0; }
-    ReturnType joinedstr(JoinedStr const* self, int depth) { return 0; }
-    ReturnType formattedvalue(FormattedValue const* self, int depth) { return 0; }
-    ReturnType constant(Constant const* self, int depth) { return 0; }
-    ReturnType placeholder(Placeholder const* self, int depth) { return 0; }
-    ReturnType attribute(Attribute const* self, int depth) { return 0; }
-    ReturnType subscript(Subscript const* self, int depth) { return 0; }
-    ReturnType starred(Starred const* self, int depth) { return 0; }
-    ReturnType name(Name const* self, int depth) { return 0; }
-    ReturnType listexpr(ListExpr const* self, int depth) { return 0; }
-    ReturnType tupleexpr(TupleExpr const* self, int depth) { return 0; }
-    ReturnType slice(Slice const* self, int depth) { return 0; }
-    ReturnType dicttype(DictType const* self, int depth) { return 0; }
-    ReturnType arraytype(ArrayType const* self, int depth) { return 0; }
-    ReturnType tupletype(TupleType const* self, int depth) { return 0; }
-    ReturnType arrow(Arrow const* self, int depth) { return 0; }
-    ReturnType classtype(ClassType const* self, int depth) { return 0; }
-    ReturnType settype(SetType const* self, int depth) { return 0; }
-    ReturnType builtintype(BuiltinType const* self, int depth) { return 0; }
-    ReturnType comment(Comment const* self, int depth) { return 0; }
-    ReturnType xml(XML const* self, int depth) { return 0; }
-    ReturnType functiontype(FunctionType const* self, int depth) { return 0; }
+
+    // ---- the statements that hold expressions ----
+
     ReturnType returnstmt(Return const* self, int depth) {
         if (self->value.has_value()) { exec(self->value.value(), depth); }
         return 0;
     }
-    ReturnType deletestmt(Delete const* self, int depth) { return 0; }
+    ReturnType deletestmt(Delete const* self, int depth) {
+        return walk(self->targets, Ctx{depth});
+    }
     ReturnType assign(Assign const* self, int depth) {
-        for (ExprNode* target: self->targets) {
-            exec(target, depth);
-        }
+        walk(self->targets, Ctx{depth});
         exec(self->value, depth);
         return 0;
     }
-    ReturnType augassign(AugAssign const* self, int depth) { return 0; }
-    ReturnType annassign(AnnAssign const* self, int depth) { return 0; }
-    ReturnType raise(Raise const* self, int depth) { return 0; }
-    ReturnType import(Import const* self, int depth) { return 0; }
-    ReturnType importfrom(ImportFrom const* self, int depth) { return 0; }
-    ReturnType global(Global const* self, int depth) { return 0; }
-    ReturnType nonlocal(Nonlocal const* self, int depth) { return 0; }
+    ReturnType augassign(AugAssign const* self, int depth) {
+        exec(self->target, depth);
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType annassign(AnnAssign const* self, int depth) {
+        exec(self->target, depth);
+        exec(self->annotation, depth);
+        if (self->value.has_value()) { exec(self->value.value(), depth); }
+        return 0;
+    }
+    ReturnType raise(Raise const* self, int depth) {
+        if (self->exc.has_value()) { exec(self->exc.value(), depth); }
+        if (self->cause.has_value()) { exec(self->cause.value(), depth); }
+        return 0;
+    }
     ReturnType exprstmt(Expr const* self, int depth) {
         exec(self->value, depth);
         return 0;
     }
+    ReturnType typealias(TypeAlias const* self, int depth) {
+        exec(self->value, depth);
+        return 0;
+    }
+    ReturnType import(Import const* self, int depth) { return 0; }
+    ReturnType importfrom(ImportFrom const* self, int depth) { return 0; }
+    ReturnType global(Global const* self, int depth) { return 0; }
+    ReturnType nonlocal(Nonlocal const* self, int depth) { return 0; }
     ReturnType pass(Pass const* self, int depth) { return 0; }
     ReturnType breakstmt(Break const* self, int depth) { return 0; }
     ReturnType continuestmt(Continue const* self, int depth) { return 0; }
-    ReturnType typealias(TypeAlias const* self, int depth) { return 0; }
+
+    // ---- the leaves: they hold no expression ----
+
+    ReturnType constant(Constant const* self, int depth) { return 0; }
+    ReturnType name(Name const* self, int depth) { return 0; }
+    ReturnType builtintype(BuiltinType const* self, int depth) { return 0; }
+    ReturnType classtype(ClassType const* self, int depth) { return 0; }
+    ReturnType comment(Comment const* self, int depth) { return 0; }
+
+    // ---- the patterns: the expressions of a pattern are walked by `walk(Pattern const&)` ----
+
     ReturnType matchvalue(MatchValue const* self, int depth) { return 0; }
     ReturnType matchsingleton(MatchSingleton const* self, int depth) { return 0; }
     ReturnType matchsequence(MatchSequence const* self, int depth) { return 0; }
@@ -559,7 +702,23 @@ Array<FunctionComplexity> function_complexity(Module const* mod, String const& f
     if (mod == nullptr) {
         return Array<FunctionComplexity>();
     }
+    // the module is the first name of every function of the file: `mod.C.f`. The module name is
+    // the last component of the path without its extension (`lib/copy.py` -> `copy`,
+    // `tests/cases/complexity/complexity.py` -> `complexity`); a path with no extension keeps
+    // its last component
+    String stem(file);
+    auto   slash = file.find_last_of("/\\");
+    auto   start = slash == String::npos ? 0 : slash + 1;
+    auto   dot   = file.find_last_of('.');
+    if (dot != String::npos && dot > start) {
+        stem = String(file.substr(start, dot - start));
+    } else if (start > 0) {
+        stem = String(file.substr(start));
+    }
     complexity::Complexity pass;
+    if (!stem.empty()) {
+        pass.scope.push_back(stem);
+    }
     pass.exec(mod, 0);
     for (FunctionComplexity& record: pass.out) {
         record.file = file;

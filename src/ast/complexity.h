@@ -14,7 +14,7 @@
 //
 //   construct                                  counts
 //   -----------------------------------------  ------------------------------------------
-//   `if`                                       1, and 1 per `elif` (`If::tests`)
+//   `if`                                       1, and 1 per `elif`
 //   `while`, `for`, `async for`                1 each
 //   `with`, `async with`                       0 (radon does not count them either)
 //   each `except` handler of a `try`           1 (`try:` itself is 0, a bare try costs 0)
@@ -25,6 +25,10 @@
 //   a comprehension                            1 per `for` clause and per `if` clause
 //   `assert`                                   1 (radon's rule; mccabe's is 0)
 //   the `else:` of a loop or of a `try`        0
+//
+// Every expression of a function is walked, not only the ones that sit directly in the test of
+// an `if`: a `boolop` in a `return`, a conditional expression in an assignment, a comprehension
+// or a lambda in a call argument all count for the function that holds them.
 //
 // A nested `def`, `class` or `lambda` is measured on its own: its body is not part of the
 // complexity of the function that holds it. A lambda has no name of its own (python gives every
@@ -45,7 +49,8 @@ struct Module;
 // then register `Complexity::boolop` as a member of `BoolOp` (the generated.cpp would not
 // compile). The pass is declared in its own namespace, outside of the reflected one.
 struct FunctionComplexity {
-    // the qualified name: `f`, `C.f`, `mod.C.f`, `<lambda>` for a lambda of the module and
+    // the qualified name: `f`, `C.f`, `mod.C.f` (the module name is the stem of the file the
+    // module was parsed from), `<lambda>` for a lambda of the module and
     // `f.<lambda>` for a lambda of the function `f`
     String name;
     // the file the module was parsed from
