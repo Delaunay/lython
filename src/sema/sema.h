@@ -287,6 +287,35 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // cascade (an accumulator loop binds its name again at every step)
     Array<StringRef> reported_types;
 
+    // the bindings the "one name, one type" rule accepted without a report: the value of a
+    // binding is unknown to sema (an unannotated parameter, the target of a `for`, a name bound
+    // by a statement it does not walk), so the binding does not fix the type of the name and the
+    // next binding of it is its first one sema knows. Keyed by the name and the binding node
+    Dict<StringRef, Dict<Node*, bool>> open_types;
+
+    // the names the "one name, one type" rule does not hold for: the names of the lowering pass
+    // (its temporaries are bound with the values of the expressions it evaluates, the rule does
+    // not hold on the lowered tree). The lowering registers them, the analyser of the lowered
+    // tree accepts every binding of them
+    Array<StringRef> open_names;
+
+    // the binding does not fix the type of the name (see open_types)
+    void mark_open_type(StringRef name, Node* binding) {
+        if (binding != nullptr) {
+            open_types[name][binding] = true;
+        }
+    }
+
+    // the binding was accepted without a report: the name does not keep its type
+    bool open_type(StringRef name, Node* binding) const {
+        if (binding == nullptr) {
+            return false;
+        }
+        auto it = open_types.find(name);
+        return it != open_types.end() && it->second.find(binding) != it->second.end();
+    }
+
+
     // a name is bound a second time in its scope with a type that does not match the one its
     // first binding gave it: an error, unless the name is `Any`. `annotated` is the annotation
     // of an `x: T` statement (the name is redeclared), false for a plain assignment.
@@ -317,6 +346,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the binding `add_name` is making now comes from an `x: T` annotation (the name is
     // redeclared, not just assigned); annassign sets it around its add_name
     bool binding_annotated = false;
+
+    // the binding `add_name` is making now binds the target of a `for` (the elements of the
+    // iterable): the binding does not fix the type of the name, the next one is its first one
+    // sema knows. forstmt sets it around its bind_target
+    bool binding_for_target = false;
 
     // the types the methods of a class bound on `self` (`self.x = ...`): the class keeps them
     // but the method scope does not (its bindings are dropped on return), so the "one name, one

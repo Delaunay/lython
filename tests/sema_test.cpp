@@ -441,9 +441,14 @@ void write_fuzz_file(String const& name, String const& code) {
 }
 
 // The sema errors of a lowered module (SEMA -> LOWERING -> SEMA)
-static Array<String> lowered_sema_errors(Module* lowered) {
+static Array<String> lowered_sema_errors(Module* lowered, Array<StringRef> const* open_names = nullptr) {
     SemanticAnalyser sema;
     sema.rewrite_calls = false;
+    // the names of the lowering pass (its temporaries) are open: the "one name, one type" rule
+    // does not hold on the lowered tree
+    if (open_names != nullptr) {
+        sema.open_names = *open_names;
+    }
     sema.exec(lowered, 0);
     Array<String> errors;
     for (auto& err: sema.errors) {
@@ -591,7 +596,7 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
             if (errors.empty()) {
-                Array<String> lowered_errors = lowered_sema_errors(anf_mod);
+                Array<String> lowered_errors = lowered_sema_errors(anf_mod, &anf.temps);
                 INFO("the lowered code has sema errors: " << join("\n", lowered_errors));
                 CHECK(lowered_errors.empty());
             }
@@ -817,7 +822,7 @@ TEST_CASE("SEMA_rvm_programs") {
 
                 ANormalForm   folded_anf;
                 Module*       folded_lowered        = cast<Module>(folded_anf.module(mod, 0));
-                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered, &folded_anf.temps);
                 INFO(name << ": the lowered folded program has " << folded_lowered_errors.size() << " sema errors");
                 CHECK(folded_lowered_errors.empty());
                 delete folded_lowered;
@@ -828,7 +833,7 @@ TEST_CASE("SEMA_rvm_programs") {
                 ANormalForm anf;
                 Module*     lowered = cast<Module>(anf.module(mod, 0));
 
-                Array<String>     lowered_errors = lowered_sema_errors(lowered);
+                Array<String>     lowered_errors = lowered_sema_errors(lowered, &anf.temps);
                 std::stringstream shown;
                 for (std::size_t i = 0; i < lowered_errors.size() && i < 20; i++) {
                     shown << "  " << lowered_errors[i] << "\n";
@@ -858,7 +863,7 @@ TEST_CASE("SEMA_rvm_programs") {
                 // SEMA -> FOLD -> LOWERING -> SEMA
                 ANormalForm   folded_anf;
                 Module*       folded_lowered = cast<Module>(folded_anf.module(mod, 0));
-                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered, &folded_anf.temps);
                 std::stringstream folded_lowered_shown;
                 for (std::size_t i = 0; i < folded_lowered_errors.size() && i < 20; i++) {
                     folded_lowered_shown << "  " << folded_lowered_errors[i] << "\n";
@@ -909,7 +914,7 @@ static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_o
     if (errors.empty()) {
         ANormalForm   anf;
         Module*       lowered        = cast<Module>(anf.module(mod, 0));
-        Array<String> lowered_errors = lowered_sema_errors(lowered);
+        Array<String> lowered_errors = lowered_sema_errors(lowered, &anf.temps);
         for (String const& err: lowered_errors) {
             UNSCOPED_INFO("lowered: " << err);
         }

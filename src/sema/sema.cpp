@@ -238,8 +238,16 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
-            bool annotated_binding = annotated || previous->annotated;
-            check_one_type(expr, value, type, annotated_binding);
+            // the previous binding is not a binding sema knows the type of (an unannotated
+            // parameter, the target of a `for`, ...): it did not fix the type of the name, this
+            // binding is its first one sema knows and it is not a retype of it
+            if (contains(open_names, name->id) || previous->type == nullptr || binding_for_target ||
+                open_type(name->id, previous->value)) {
+                mark_open_type(name->id, expr);
+            } else {
+                bool annotated_binding = annotated || previous->annotated;
+                check_one_type(expr, value, type, annotated_binding);
+            }
             // the name keeps the type of its first binding: the report of the rule is the only
             // diagnostic of the name, its later uses are not reported again (a class of the
             // program is such a type: `p = P(3)` then `p = "s"` reports the retype and the
@@ -3854,6 +3862,11 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
             if (arrow != nullptr) {
                 arrow->defaults[StringRef(iter.kind == ArgumentKind::VarArg ? "*" : "**")] = true;
             }
+            // an unannotated `*args` / `**kwargs` does not fix the type of the name: the
+            // elements of the value are unknown
+            if (arg_t == nullptr && !iter.arg.annotation.has_value()) {
+                mark_open_type(iter.arg.arg, nullptr);
+            }
             return;
         }
 
@@ -3890,6 +3903,11 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         add_name(iter.arg.arg, nullptr, arg_t);
         if (ann_v) {
             bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+        }
+        // an unannotated parameter does not fix the type of the name: the value of the call is
+        // not known here, the next binding of it is its first one sema knows
+        if (arg_t == nullptr && !iter.arg.annotation.has_value()) {
+            mark_open_type(iter.arg.arg, nullptr);
         }
 
         if (arrow != nullptr) {
@@ -5255,8 +5273,13 @@ TypeExpr* SemanticAnalyser::forstmt(For* n, int depth) {
     // type could be an object with a __iter__ + __next__
     auto* iter_t = exec(n->iter, depth);
 
-    // The target receives the elements of the iterable
+    // The target receives the elements of the iterable. The target of a `for` is a binding of
+    // the name: it does not fix the type of the name (the loop binds it again at every step),
+    // the next binding of it is its first one sema knows
+    bool old_for_target = binding_for_target;
+    binding_for_target  = true;
     bind_target(n->target, nullptr, iterated_type(n->iter, iter_t, depth), depth);
+    binding_for_target = old_for_target;
 
     loop_depth[loop_depth.size() - 1] += 1;
     auto return_t1 = exec<TypeExpr*>(n->body, depth);
