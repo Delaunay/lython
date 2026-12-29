@@ -113,7 +113,7 @@ int main(int argc, const char* argv[]) {
     // Execute command
     for (Command* cmd: commands) {
         if (lython_args.is_subcommand_used(cmd->name)) {
-            return cmd->exec();
+            return cmd->exec(argc, argv);
         }
     }
 
