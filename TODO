@@ -117,7 +117,9 @@ for: only the intentional runtime errors and the annotation violations (python i
       never writes into a shared class (`attribute_assign`, `ctor_t`), and
       `SemanticAnalyser::audit_ownership` walks the references of an analysis and reports the
       objects owned by a tree of another module (`GCObject::shared_tree` skips the trees shared
-      process-wide; tests `SEMA_Ownership`, `SEMA_Ownership_Deleted_Module`,
+      process-wide; the walk follows every reference a node holds, the annotations of a subscript
+      - `list[int]`, `dict[str, int]`, `Iterable[T]` - and their parameter included; tests
+      `SEMA_Ownership`, `SEMA_Ownership_Deleted_Module`,
       `NativeModule_Ownership`). Left:
       the cached `ClassDef::ctor_t` itself is dead code (its only writer,
       `SemanticAnalyser::build_constructor_type`, has no caller since the calls moved to the stub,

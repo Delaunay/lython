@@ -471,6 +471,41 @@ TEST_CASE("SEMA_Ownership") {
     ImportLib& imported = *ImportLib::instance();
     imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
 
+    // the audit walks the references of the analysis, not its ownership: a type the walk does not
+    // reach is a type it does not check, so the walk of the annotations of the program is pinned
+    // here (a subscript - list[int], dict[str, int], Iterable[T] - holds its parameter, a type of
+    // the analysis)
+    SECTION("the audit walks the annotations of the program") {
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("xs: list[int] = [1, 2]\n"
+                                            "ys: dict[str, int] = {'a': 1}\n"
+                                            "zs: list[list[int]] = [[1]]\n"
+                                            "ws: tuple[int, ...] = (1,)\n"
+                                            "def f(a: list[int]) -> dict[str, int]:\n"
+                                            "    return {}\n"),
+                        sema);
+        Array<String> walked;
+        Audit         probe(mod, walked);
+        probe.object(mod);
+        // the types of the annotations were walked: the walk did not stop at the subscript
+        // (list[int], dict[str, int], tuple[int, ...]: the parameter of the container is a type
+        // of this module, the audit checks it like the others)
+        for (NodeKind kind: {NodeKind::Subscript, NodeKind::Name, NodeKind::ArrayType,
+                             NodeKind::DictType, NodeKind::TupleType}) {
+            bool seen = false;
+            for (auto const& entry: probe.seen) {
+                if (Node const* node = dynamic_cast<Node const*>(entry.first);
+                    node != nullptr && node->kind == kind) {
+                    seen = true;
+                }
+            }
+            INFO(str(kind));
+            CHECK(seen);
+        }
+        delete sema;
+        delete mod;
+    }
+
     SECTION("the classes and functions of the program") {
         SemanticAnalyser* sema = nullptr;
         Module*           mod  = analyse_module(String("class Point:\n"
@@ -504,7 +539,9 @@ TEST_CASE("SEMA_Ownership") {
         Module*           mod  = analyse_module(String("from " + str(name) + " import Helper, twice\n"
                                             "h = Helper(1)\n"
                                             "v = h.get()\n"
-                                            "w = twice(2)\n"),
+                                            "w = twice(2)\n"
+                                            "xs: list[int] = [1, 2]\n"
+                                            "ys: dict[str, int] = {'a': 1}\n"),
                         sema);
         Array<String> foreign = audit(*sema, mod);
         for (std::size_t i = 0; i < foreign.size(); i++) {
@@ -521,6 +558,9 @@ TEST_CASE("SEMA_Ownership") {
                                                        "t = range(3)\n"
                                                        "s = 'a'.upper()\n"),
                         sema);
+        // the annotations of the stub are subscripts (list[int], dict[str, int], Iterable[T]):
+        // the types sema substitutes for them are made under this module, none of them is owned
+        // by the AST of the stub
         Array<String> foreign = audit(*sema, mod);
         report_foreign(foreign);
         CHECK(foreign.empty());

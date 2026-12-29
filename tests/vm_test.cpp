@@ -22,13 +22,6 @@ using namespace lython;
 
 double native_add(double a, double b) { return a + b; }
 
-static bool is_module_tree_dbg(GCObject* obj) {
-    return obj != nullptr &&
-           (obj->class_id == meta::type_id<Module>() ||
-            obj->class_id == meta::type_id<Interactive>() ||
-            obj->class_id == meta::type_id<Expression>());
-}
-
 struct Pnt {
     int x;
     int y;

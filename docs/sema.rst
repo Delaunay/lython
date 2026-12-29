@@ -63,7 +63,10 @@ another module pointing into it:
 
 ``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
 the types and the values of its bindings, the maps of the analyser) and reports the objects made
-for another analysis that are owned by a third tree; the ownership is checked by
+for another analysis that are owned by a third tree. The walk follows every reference a node holds:
+the annotations of a subscript (``list[int]``, ``dict[str, int]``, ``Iterable[T]``) and their
+parameter, the arguments and the defaults of an arrow, the attributes of a class and its cached
+constructor type (``ClassDef::ctor_t``). The ownership is checked by
 ``SEMA_Ownership`` and ``SEMA_Ownership_Deleted_Module`` (``tests/sema_test.cpp``) and by
 ``NativeModule_Ownership`` (``tests/vm_test.cpp``).
 

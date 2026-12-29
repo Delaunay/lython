@@ -11,11 +11,47 @@
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lython {
+
+// The walk of the ownership audit of an analysis (see SemanticAnalyser::audit_ownership): it
+// follows the references of the analysis - the tree of the module, the types and the values of
+// its bindings, the maps of the analyser - and reports the objects owned by a tree of another
+// module. The tests use it to check what the walk reaches.
+struct Audit {
+    Module*                            module;
+    // the modules an import bound: their nodes are read, not built
+    std::unordered_set<GCObject*>      read;
+    Array<String>&                     out;
+    std::unordered_map<GCObject*, int> seen;
+    // the objects the walk reached, in the order it reached them
+    std::unordered_set<GCObject*>      reached;
+
+    Audit(Module* module, Array<String>& out);
+
+    bool own(GCObject* obj) const;
+    void object(GCObject* obj);
+    void object(GCObject const* obj);
+    void objects(Array<GCObject*> const& objects);
+    void exprs(Array<ExprNode*> const& exprs);
+    void statements(Array<StmtNode*> const& body);
+    void keywords(Array<Keyword> const& keywords);
+    void arguments(Arguments const& args);
+    void type_params(Array<TypeParam> const& params);
+    void decorators(Array<Decorator> const& decorators);
+    void comprehensions(Array<Comprehension> const& generators);
+    void patterns(Array<Pattern*> const& patterns);
+    void binding(Node* value, TypeExpr* type);
+    // the types and the values one node refers to
+    void references(Node const* node);
+};
+
 // #define SEMA_ERROR(exception)      \
 //     kwerror("{}", exception.what()); \
 //     errors.push_back(std::unique_ptr<SemaException>(new exception));
 
-namespace lython {
 
 struct SemaVisitorTrait {
     using StmtRet = TypeExpr*;
