@@ -11,6 +11,8 @@
 namespace lython {
 namespace os {
 
+// sys.platform: linux, darwin, emscripten, win32
+char const* platform();
 int64_t pid();
 // the path of the running executable, empty when unknown (WebAssembly)
 std::string executable_path();

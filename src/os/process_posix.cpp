@@ -10,6 +10,18 @@
 namespace lython {
 namespace os {
 
+char const* platform() {
+#if defined(__EMSCRIPTEN__)
+    return "emscripten";
+#elif defined(__APPLE__)
+    return "darwin";
+#elif defined(__FreeBSD__)
+    return "freebsd";
+#else
+    return "linux";
+#endif
+}
+
 int64_t pid() { return int64_t(::getpid()); }
 
 std::string executable_path() {

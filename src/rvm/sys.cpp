@@ -1042,7 +1042,7 @@ void VM::init_sys() {
     uint16_t probe = 1;
     g->table.set(str("byteorder"),
                  str(*reinterpret_cast<uint8_t*>(&probe) == 1 ? "little" : "big"));
-    g->table.set(str("platform"), str("linux"));
+    g->table.set(str("platform"), str(os::platform()));
     g->table.set(str("version"), str(VERSION));
     g->table.set(str("hexversion"), TValue::integer(HEXVERSION));
     Tuple* version_info    = new_tuple({TValue::integer(MAJOR),

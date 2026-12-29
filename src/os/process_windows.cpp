@@ -9,6 +9,8 @@ namespace os {
 
 int64_t pid() { return int64_t(GetCurrentProcessId()); }
 
+char const* platform() { return "win32"; }
+
 std::string executable_path() {
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {

@@ -14,6 +14,14 @@ import genericpath
 from genericpath import *
 __all__ = ['normcase', 'isabs', 'join', 'splitdrive', 'splitroot', 'split', 'splitext', 'basename', 'dirname', 'commonprefix', 'getsize', 'getmtime', 'getatime', 'getctime', 'islink', 'exists', 'lexists', 'isdir', 'isfile', 'ismount', 'expanduser', 'expandvars', 'normpath', 'abspath', 'samefile', 'sameopenfile', 'samestat', 'curdir', 'pardir', 'sep', 'pathsep', 'defpath', 'altsep', 'extsep', 'devnull', 'realpath', 'supports_unicode_filenames', 'relpath', 'commonpath', 'isjunction', 'ALLOW_MISSING']
 
+# Windows: the paths of lython are POSIX paths ('/'), that may start with a drive (D:/a/b)
+_drives = sys.platform == 'win32'
+
+def _splitdrive(p):
+    if _drives and p[1:2] == (b':' if isinstance(p, bytes) else ':') and p[:1].isalpha():
+        return (p[:2], p[2:])
+    return (p[:0], p)
+
 def _get_sep(path):
     if isinstance(path, bytes):
         return b'/'
@@ -26,7 +34,7 @@ def normcase(s):
 def isabs(s):
     s = os.fspath(s)
     sep = _get_sep(s)
-    return s.startswith(sep)
+    return _splitdrive(s)[1].startswith(sep)
 
 def join(a, *p):
     a = os.fspath(a)
@@ -36,8 +44,10 @@ def join(a, *p):
         if not p:
             path[:0] + sep
         for b in map(os.fspath, p):
-            if b.startswith(sep):
+            if _splitdrive(b)[0]:
                 path = b
+            elif b.startswith(sep):
+                path = _splitdrive(path)[0] + b
             elif not path or path.endswith(sep):
                 path += b
             else:
@@ -50,11 +60,12 @@ def join(a, *p):
 def split(p):
     p = os.fspath(p)
     sep = _get_sep(p)
+    drive, p = _splitdrive(p)
     i = p.rfind(sep) + 1
     head, tail = (p[:i], p[i:])
     if head and head != sep * len(head):
         head = head.rstrip(sep)
-    return (head, tail)
+    return (drive + head, tail)
 
 def splitext(p):
     p = os.fspath(p)
@@ -69,7 +80,7 @@ splitext.__doc__ = genericpath._splitext.__doc__
 
 def splitdrive(p):
     p = os.fspath(p)
-    return (p[:0], p)
+    return _splitdrive(p)
 
 def splitroot(p):
     p = os.fspath(p)
@@ -79,12 +90,13 @@ def splitroot(p):
     else:
         sep = '/'
         empty = ''
+    drive, p = _splitdrive(p)
     if p[:1] != sep:
-        return (empty, empty, p)
+        return (drive, empty, p)
     elif p[1:2] != sep or p[2:3] == sep:
-        return (empty, sep, p[1:])
+        return (drive, sep, p[1:])
     else:
-        return (empty, p[:2], p[2:])
+        return (drive, p[:2], p[2:])
 
 def basename(p):
     p = os.fspath(p)
@@ -95,11 +107,12 @@ def basename(p):
 def dirname(p):
     p = os.fspath(p)
     sep = _get_sep(p)
+    drive, p = _splitdrive(p)
     i = p.rfind(sep) + 1
     head = p[:i]
     if head and head != sep * len(head):
         head = head.rstrip(sep)
-    return head
+    return drive + head
 
 def isjunction(path):
     os.fspath(path)
@@ -248,7 +261,7 @@ except ImportError:
             dotdot = '..'
         if path == empty:
             return dot
-        _, initial_slashes, path = splitroot(path)
+        drive, initial_slashes, path = splitroot(path)
         comps = path.split(sep)
         new_comps = []
         for comp in comps:
@@ -259,7 +272,7 @@ except ImportError:
             elif new_comps:
                 new_comps.pop()
         comps = new_comps
-        path = initial_slashes + sep.join(comps)
+        path = drive + initial_slashes + sep.join(comps)
         return path or dot
 else:
 
@@ -302,8 +315,9 @@ def _joinrealpath(path, rest, strict, seen):
         ignored_error = OSError
     maxlinks = None
     if isabs(rest):
+        drive, rest = _splitdrive(rest)
         rest = rest[1:]
-        path = sep
+        path = drive + sep
     while rest:
         name, _, rest = rest.partition(sep)
         if not name or name == curdir:
