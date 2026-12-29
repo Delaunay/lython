@@ -15,6 +15,7 @@
 #endif
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -110,12 +111,179 @@ int resolve(uv_loop_t* loop, std::string const& host, int port, sockaddr_storage
     return 0;
 }
 
-// a libuv error (negative) as an errno for python; the resolution errors are not errnos
+// a libuv error (negative) as an errno of the system: -errno on POSIX, libuv's own numbers on
+// Windows (UV_ECONNREFUSED is -4078 there)
+int errno_of(int uv_error) {
+    switch (uv_error) {
+#if defined(E2BIG)
+    case UV_E2BIG: return E2BIG;
+#endif
+#if defined(EACCES)
+    case UV_EACCES: return EACCES;
+#endif
+#if defined(EADDRINUSE)
+    case UV_EADDRINUSE: return EADDRINUSE;
+#endif
+#if defined(EADDRNOTAVAIL)
+    case UV_EADDRNOTAVAIL: return EADDRNOTAVAIL;
+#endif
+#if defined(EAFNOSUPPORT)
+    case UV_EAFNOSUPPORT: return EAFNOSUPPORT;
+#endif
+#if defined(EAGAIN)
+    case UV_EAGAIN: return EAGAIN;
+#endif
+#if defined(EALREADY)
+    case UV_EALREADY: return EALREADY;
+#endif
+#if defined(EBADF)
+    case UV_EBADF: return EBADF;
+#endif
+#if defined(EBUSY)
+    case UV_EBUSY: return EBUSY;
+#endif
+#if defined(ECANCELED)
+    case UV_ECANCELED: return ECANCELED;
+#endif
+#if defined(ECONNABORTED)
+    case UV_ECONNABORTED: return ECONNABORTED;
+#endif
+#if defined(ECONNREFUSED)
+    case UV_ECONNREFUSED: return ECONNREFUSED;
+#endif
+#if defined(ECONNRESET)
+    case UV_ECONNRESET: return ECONNRESET;
+#endif
+#if defined(EEXIST)
+    case UV_EEXIST: return EEXIST;
+#endif
+#if defined(EFAULT)
+    case UV_EFAULT: return EFAULT;
+#endif
+#if defined(EFBIG)
+    case UV_EFBIG: return EFBIG;
+#endif
+#if defined(EHOSTUNREACH)
+    case UV_EHOSTUNREACH: return EHOSTUNREACH;
+#endif
+#if defined(EINTR)
+    case UV_EINTR: return EINTR;
+#endif
+#if defined(EINVAL)
+    case UV_EINVAL: return EINVAL;
+#endif
+#if defined(EIO)
+    case UV_EIO: return EIO;
+#endif
+#if defined(EISCONN)
+    case UV_EISCONN: return EISCONN;
+#endif
+#if defined(EISDIR)
+    case UV_EISDIR: return EISDIR;
+#endif
+#if defined(ELOOP)
+    case UV_ELOOP: return ELOOP;
+#endif
+#if defined(EMFILE)
+    case UV_EMFILE: return EMFILE;
+#endif
+#if defined(EMSGSIZE)
+    case UV_EMSGSIZE: return EMSGSIZE;
+#endif
+#if defined(ENAMETOOLONG)
+    case UV_ENAMETOOLONG: return ENAMETOOLONG;
+#endif
+#if defined(ENETDOWN)
+    case UV_ENETDOWN: return ENETDOWN;
+#endif
+#if defined(ENETUNREACH)
+    case UV_ENETUNREACH: return ENETUNREACH;
+#endif
+#if defined(ENFILE)
+    case UV_ENFILE: return ENFILE;
+#endif
+#if defined(ENOBUFS)
+    case UV_ENOBUFS: return ENOBUFS;
+#endif
+#if defined(ENODEV)
+    case UV_ENODEV: return ENODEV;
+#endif
+#if defined(ENOENT)
+    case UV_ENOENT: return ENOENT;
+#endif
+#if defined(ENOMEM)
+    case UV_ENOMEM: return ENOMEM;
+#endif
+#if defined(ENOSPC)
+    case UV_ENOSPC: return ENOSPC;
+#endif
+#if defined(ENOSYS)
+    case UV_ENOSYS: return ENOSYS;
+#endif
+#if defined(ENOTCONN)
+    case UV_ENOTCONN: return ENOTCONN;
+#endif
+#if defined(ENOTDIR)
+    case UV_ENOTDIR: return ENOTDIR;
+#endif
+#if defined(ENOTEMPTY)
+    case UV_ENOTEMPTY: return ENOTEMPTY;
+#endif
+#if defined(ENOTSOCK)
+    case UV_ENOTSOCK: return ENOTSOCK;
+#endif
+#if defined(ENOTSUP)
+    case UV_ENOTSUP: return ENOTSUP;
+#endif
+#if defined(ENXIO)
+    case UV_ENXIO: return ENXIO;
+#endif
+#if defined(EPERM)
+    case UV_EPERM: return EPERM;
+#endif
+#if defined(EPIPE)
+    case UV_EPIPE: return EPIPE;
+#endif
+#if defined(EPROTO)
+    case UV_EPROTO: return EPROTO;
+#endif
+#if defined(EPROTONOSUPPORT)
+    case UV_EPROTONOSUPPORT: return EPROTONOSUPPORT;
+#endif
+#if defined(EPROTOTYPE)
+    case UV_EPROTOTYPE: return EPROTOTYPE;
+#endif
+#if defined(ERANGE)
+    case UV_ERANGE: return ERANGE;
+#endif
+#if defined(EROFS)
+    case UV_EROFS: return EROFS;
+#endif
+#if defined(ESPIPE)
+    case UV_ESPIPE: return ESPIPE;
+#endif
+#if defined(ESRCH)
+    case UV_ESRCH: return ESRCH;
+#endif
+#if defined(ETIMEDOUT)
+    case UV_ETIMEDOUT: return ETIMEDOUT;
+#endif
+#if defined(ETXTBSY)
+    case UV_ETXTBSY: return ETXTBSY;
+#endif
+#if defined(EXDEV)
+    case UV_EXDEV: return EXDEV;
+#endif
+    default: return uv_error < 0 ? -uv_error : uv_error;
+    }
+}
+
+// a libuv error as an errno for python; the resolution errors are not errnos
 [[noreturn]] void io_fail(int uv_error) {
     if (uv_error <= UV_EAI_ADDRFAMILY && uv_error >= UV_EAI_SOCKTYPE) {
         throw LoopIOError{EINVAL};
     }
-    throw LoopIOError{-uv_error};
+    throw LoopIOError{errno_of(uv_error)};
 }
 
 struct UVLoop: LoopBackend {
@@ -315,7 +483,7 @@ struct UVLoop: LoopBackend {
             if (nread == UV_EOF) {
                 s->eof = true;
             } else {
-                s->error = int(-nread);
+                s->error = errno_of(int(nread));
             }
             uv_read_stop(stream);
             s->reading = false;
@@ -332,7 +500,7 @@ struct UVLoop: LoopBackend {
         if (!s->reading && !s->eof && s->error == 0 && !s->closed && s->buffer.size() < read_ahead) {
             int err = uv_read_start(s->stream(), on_alloc, on_read);
             if (err != 0) {
-                s->error = -err;
+                s->error = errno_of(err);
             } else {
                 s->reading = true;
             }
@@ -347,7 +515,7 @@ struct UVLoop: LoopBackend {
             return;
         }
         if (status < 0) {
-            s->error = -status;
+            s->error = errno_of(status);
         } else {
             s->connected = true;
             s->loop->start_reading(s);
@@ -377,7 +545,7 @@ struct UVLoop: LoopBackend {
         UVStream* s    = reinterpret_cast<UVStream*>(server);
         UVLoop*   self = s->loop;
         if (status < 0) {
-            s->error = -status;
+            s->error = errno_of(status);
             self->fire(s->read_watches);
             return;
         }
@@ -456,7 +624,7 @@ struct UVLoop: LoopBackend {
         s->write_pending -= w->data.size();
         delete w;
         if (status < 0 && status != UV_ECANCELED && s->error == 0) {
-            s->error = -status;
+            s->error = errno_of(status);
         }
         if (s->write_pending == 0 || s->error != 0) {
             s->loop->fire(s->write_watches);

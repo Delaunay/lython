@@ -216,6 +216,12 @@ class FileError: public Exception {
 
 String read_file(String const& name);
 
+// python reads a source with universal newlines: \r\n is \n on every system (a file checked out
+// on Windows, a string of the host)
+String universal_newlines(String code);
+
+// The file is read whole when the buffer is made (in binary: the newlines are converted the same way
+// on every system), no file stays open
 class FileBuffer: public AbstractBuffer {
     public:
     FileBuffer(String const& name);
@@ -223,13 +229,11 @@ class FileBuffer: public AbstractBuffer {
     ~FileBuffer() override;
 
     int getc() override {
-        COZ_BEGIN("T::FileBuffer::getc");
+        if (_pos >= _code.size())
+            return EOF;
 
-        int c = ::getc(_file);
-
-        COZ_PROGRESS_NAMED("FileBuffer::getc");
-        COZ_END("T::FileBuffer::getc");
-        return c;
+        _pos += 1;
+        return (unsigned char)(_code[_pos - 1]);
     }
 
     const String& file_name() override { return _file_name; }
@@ -240,18 +244,19 @@ class FileBuffer: public AbstractBuffer {
 
     private:
     String _file_name;
-    FILE*  _file{nullptr};
+    String _code;
+    uint32 _pos{0};
 };
 
 class StringBuffer: public AbstractBuffer {
     public:
     StringBuffer(String code, String const& file = "c++ string"):
-        _code(std::move(code)), _file_name(file) {
+        _code(universal_newlines(std::move(code))), _file_name(file) {
         init();
     }
 
     StringBuffer(std::string const& code, String const& file = "c++ string"):
-        _code(std::begin(code), std::end(code)), _file_name(file) {
+        _code(universal_newlines(String(std::begin(code), std::end(code)))), _file_name(file) {
         init();
     }
 

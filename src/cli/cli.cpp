@@ -17,6 +17,7 @@
 #include "cli/commands/repl.h"
 #include "cli/commands/tooling.h"
 
+#include "os/terminal.h"
 #include "utilities/metadata.h"
 #include "utilities/names.h"
 #include "utilities/strings.h"
@@ -41,6 +42,7 @@ const char* VERSION_STRING = "\n"
 
 #else
 int main(int argc, const char* argv[]) {
+    lython::os::binary_stdio();  // '\n' on every system
 
     auto linter   = std::make_unique<LinterCmd>();
     auto install  = std::make_unique<InstallCmd>();
