@@ -11,9 +11,8 @@ namespace os {
 bool isatty(int fd) { return ::_isatty(fd) != 0; }
 
 void binary_stdio() {
-    for (int fd: {1, 2}) {
-        ::_setmode(fd, _O_BINARY);
-    }
+    ::_setmode(1, _O_BINARY);
+    ::_setmode(2, _O_BINARY);
 }
 
 int terminal_size(int fd, int& columns, int& lines) {
