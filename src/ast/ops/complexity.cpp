@@ -40,25 +40,29 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     int statements = 0;  // the statements of the body
     int depth      = 0;  // the maximum nesting depth of the body
 
-    ReturnType exec(ModNode_t* mod, int depth) { return Super::exec(mod, depth); }
-    ReturnType exec(Pattern_t* pat, int depth) { return Super::exec(pat, depth); }
-    ReturnType exec(ExprNode_t* expr, int depth) { return Super::exec(expr, depth); }
-    ReturnType exec(StmtNode_t* stmt, int depth) { return Super::exec(stmt, depth); }
+    // `Module`, `Pattern`, `ExprNode` and `StmtNode` are not node kinds of the AST: the
+    // generated `exec` overloads for them would never be reached (a `Module` node dispatches
+    // on its kind, `NodeKind::Module`, to `module()`). Declaring them here would shadow the
+    // dispatch and leave the pass with nothing to walk.
 
-    // the statements of a block: one statement per element, the depth of the block
-    ReturnType walk(Array<StmtNode*> const& body, int depth, int level) {
+    // the statements of a block: one statement per element, one nesting level deeper than the
+    // block itself (a statement of the body is at depth 1)
+    ReturnType walk(Array<StmtNode*> const& body, int level) {
         for (StmtNode* stmt: body) {
             if (stmt == nullptr) {
                 continue;
             }
             statements += 1;
-            // a statement of the body is at depth 1, one inside a nested block deeper
-            exec(stmt, level > depth ? level : depth + 1);
+            if (level > depth) {
+                depth = level;
+            }
+            exec(stmt, level);
         }
         return 0;
     }
 
     // the expressions of a comprehension clause: its target, its iterable and its conditions
+    // (the target is a name, the iterable and the conditions are expressions)
     ReturnType walk(Comprehension const& gen, int depth) {
         exec(gen.target, depth);
         exec(gen.iter, depth);
@@ -91,18 +95,22 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return false;
     }
 
-    // `f`, `C.f`, `mod.C.f`: the enclosing names come first
-    String qualified_name(String const& name) const {
-        String full = name;
-        for (String const& part: scope) {
-            full = part + "." + full;
+    // `f`, `C.f`, `mod.C.f`: the enclosing names come first. `scope` holds the name of the
+    // function being measured too, so a function is not named twice.
+    String qualified_name() const {
+        String full;
+        for (int i = 0; i < int(scope.size()); i++) {
+            if (i > 0) {
+                full = full + ".";
+            }
+            full = full + scope[i];
         }
         return full;
     }
 
-    void emit(String const& name, int lineno) {
+    void emit(int lineno) {
         FunctionComplexity record;
-        record.name       = qualified_name(name);
+        record.name       = qualified_name();
         record.lineno     = lineno;
         record.complexity = points + 1;
         record.statements = statements;
@@ -119,9 +127,9 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         points     = 0;
         statements = 0;
         depth      = 0;
-        walk(self->body, depth, 1);
+        walk(self->body, 1);
 
-        emit(str(self->name), self->lineno);
+        emit(self->lineno);
 
         scope = outer;
         return 0;
@@ -131,7 +139,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         Array<String> outer = scope;
         scope.push_back(str(self->name));
 
-        walk(self->body, depth, 1);
+        walk(self->body, 1);
 
         scope = outer;
         return 0;
@@ -140,28 +148,23 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // a lambda is a function of its own: it gets a record, base 1
     ReturnType lambda(Lambda const* self, int depth) {
         Array<String> outer = scope;
-        scope.push_back(String("<MARKER>"));
+        scope.push_back(String("<lambda>"));
 
         points     = 0;
         statements = 0;
         depth      = 0;
         exec(self->body, depth);
 
-        emit(String("<MARKER>"), self->lineno);
+        emit(self->lineno);
 
         scope = outer;
         return 0;
     }
 
-    ReturnType module(Module const* self, int depth) {
-        std::cerr << "DBG module walk scope=" << scope.size() << " this=" << (void*)this << " body=" << self->body.size() << "\n";
-        ReturnType r = walk(self->body, depth, 1);
-        std::cerr << "DBG module done scope=" << scope.size() << " this=" << (void*)this << " out=" << out.size() << "\n";
-        for (FunctionComplexity& rec: out) {
-            std::cerr << "DBG after walk [" << std::string(rec.name.data(), rec.name.size()) << "]\n";
-        }
-        return r;
-    }
+    // the top level of the module: its statements are not part of any function
+    ReturnType module(Module const* self, int depth) { return walk(self->body, 1); }
+
+    ReturnType interactive(Interactive const* self, int depth) { return walk(self->body, 1); }
 
     // ---------------------------------------------------------------
     // the decision points
@@ -172,13 +175,13 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         points += 1 + int(self->tests.size());
 
         exec(self->test, depth);
-        walk(self->body, depth, depth + 1);
+        walk(self->body, depth + 1);
         for (int i = 0; i < self->tests.size(); i++) {
             exec(self->tests[i], depth);
-            walk(self->bodies[i], depth, depth + 1);
+            walk(self->bodies[i], depth + 1);
         }
         // the `else:` of an if is not a decision
-        walk(self->orelse, depth, depth + 1);
+        walk(self->orelse, depth + 1);
         return 0;
     }
 
@@ -186,16 +189,16 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         points += 1;
         exec(self->target, depth);
         exec(self->iter, depth);
-        walk(self->body, depth, depth + 1);
-        walk(self->orelse, depth, depth + 1);
+        walk(self->body, depth + 1);
+        walk(self->orelse, depth + 1);
         return 0;
     }
 
     ReturnType whilestmt(While const* self, int depth) {
         points += 1;
         exec(self->test, depth);
-        walk(self->body, depth, depth + 1);
-        walk(self->orelse, depth, depth + 1);
+        walk(self->body, depth + 1);
+        walk(self->orelse, depth + 1);
         return 0;
     }
 
@@ -203,15 +206,15 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     ReturnType trystmt(Try const* self, int depth) {
         points += int(self->handlers.size());
 
-        walk(self->body, depth, depth + 1);
+        walk(self->body, depth + 1);
         for (ExceptHandler const& handler: self->handlers) {
             if (handler.type.has_value()) {
                 exec(handler.type.value(), depth);
             }
-            walk(handler.body, depth, depth + 1);
+            walk(handler.body, depth + 1);
         }
-        walk(self->orelse, depth, depth + 1);
-        walk(self->finalbody, depth, depth + 1);
+        walk(self->orelse, depth + 1);
+        walk(self->finalbody, depth + 1);
         return 0;
     }
 
@@ -227,7 +230,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
                 exec(kase.guard.value(), depth);
             }
             exec(kase.pattern, depth);
-            walk(kase.body, depth, depth + 1);
+            walk(kase.body, depth + 1);
         }
         return 0;
     }
@@ -258,7 +261,17 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return 0;
     }
 
-    // a `with` may raise, but it is not a decision (radon does not count it either)
+    // `async def` is a function of its own, like `def`
+    ReturnType asyncfunctiondef(AsyncFunctionDef const* self, int depth) {
+        return functiondef(self, depth);
+    }
+
+    // a `with` may raise, but it is not a decision (radon does not count it either);
+    // `async with` is the same
+    ReturnType asyncwith(AsyncWith const* self, int depth) {
+        return with(self, depth);
+    }
+
     ReturnType with(With const* self, int depth) {
         for (WithItem const& item: self->items) {
             exec(item.context_expr, depth);
@@ -266,7 +279,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
                 exec(item.optional_vars.value(), depth);
             }
         }
-        return walk(self->body, depth, depth + 1);
+        return walk(self->body, depth + 1);
     }
 
     // one per `for` clause and one per `if` clause of a comprehension
@@ -302,6 +315,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType invalidstmt(InvalidStatement const* self, int depth) { return 0; }
+    // the async forms of the nodes above: the same decision
+    ReturnType asyncfor(AsyncFor const* self, int depth) { return forstmt(self, depth); }
 
     // ---------------------------------------------------------------
     // the nodes that carry no decision: every one of them returns 0
@@ -343,7 +358,6 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     ReturnType builtintype(BuiltinType const* self, int depth) { return 0; }
     ReturnType comment(Comment const* self, int depth) { return 0; }
     ReturnType xml(XML const* self, int depth) { return 0; }
-    ReturnType interactive(Interactive const* self, int depth) { return 0; }
     ReturnType expression(Expression const* self, int depth) { return 0; }
     ReturnType functiontype(FunctionType const* self, int depth) { return 0; }
     ReturnType returnstmt(Return const* self, int depth) { return 0; }

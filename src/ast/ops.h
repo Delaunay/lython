@@ -1,7 +1,6 @@
 #ifndef LYTHON_OPS_HEADER
 #define LYTHON_OPS_HEADER
 
-#include "complexity.h"
 #include "nodes.h"
 #include <iostream>
 
@@ -44,11 +43,8 @@ bool has_circle(Pattern const* obj);
 bool has_circle(StmtNode const* obj);
 bool has_circle(ModNode const* obj);
 
-// Cyclomatic (McCabe) complexity of every function of a module (src/ast/complexity.h):
-// one record per FunctionDef, per nested function, per method and per lambda, with the
-// qualified name, the location, the complexity, the length and the rank.
-// The pass knows nothing of the CLI: `lython complexity` prints the records, a lint rule
-// could turn them into a warning.
+// Cyclomatic (McCabe) complexity of every function of a module: `function_complexity` is
+// declared in src/ast/complexity.h, include it for the records.
 
 StmtNode* getattr(StmtNode* obj, String const& attr, ExprNode*& type);
 bool      hasattr(StmtNode* obj, String const& attr);

@@ -1,3 +1,4 @@
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -10,8 +11,6 @@
 #include "libtest.h"
 
 using namespace lython;
-
-namespace {
 
 // the records of a source, in source order
 Array<FunctionComplexity> parse_complexity(String const& code) {
@@ -40,8 +39,6 @@ int complexity_of(Array<FunctionComplexity> const& records, std::string const& n
     FAIL("no function named '" << name << "'");
     return -1;
 }
-
-}  // namespace
 
 TEST_CASE("Complexity") {
     Array<FunctionComplexity> records = parse_complexity(
@@ -339,10 +336,28 @@ TEST_CASE("Complexity_Rank") {
     REQUIRE(std::string(records[0].file.data(), records[0].file.size()) == "<test>");
 }
 
+// the records of tests/cases/complexity/complexity.py, the file `lython complexity` is run on
+Array<FunctionComplexity> case_file_records() {
+    String path = "tests/cases/complexity/complexity.py";
+    std::ifstream file(path.c_str());
+    REQUIRE(file.good());
+
+    Array<FunctionComplexity> records;
+    String                    code;
+    std::string               line;
+    while (std::getline(file, line)) {
+        // the case headers of the case files are not python
+        if (line.rfind("#", 0) == 0) {
+            continue;
+        }
+        code += line + "\n";
+    }
+    return parse_complexity(code);
+}
+
 TEST_CASE("Complexity_Case_File") {
     // tests/cases/complexity/complexity.py: one function per construct
-    Array<VMTestCase> const cases = get_test_cases("complexity", "complexity");
-    REQUIRE(!cases.empty());
+    Array<FunctionComplexity> records = case_file_records();
 
     std::map<std::string, int> expected = {
         {"plain", 1},
@@ -379,12 +394,6 @@ TEST_CASE("Complexity_Case_File") {
         {"outer", 1},
         {"outer.inner", 2},
     };
-
-    Array<FunctionComplexity> records;
-    for (VMTestCase const& c: cases) {
-        Array<FunctionComplexity> one = parse_complexity(c.code);
-        records.insert(records.end(), one.begin(), one.end());
-    }
 
     REQUIRE(records.size() == expected.size() + 2);  // the two lambdas too
 
