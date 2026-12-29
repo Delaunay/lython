@@ -1,6 +1,7 @@
 # The language server protocol of `lython lsp` (the JSON-RPC transport is src/jsonrpc)
 ADD_LIBRARY(liblython_lsp STATIC
     lsp.h
+    positions.h
     positions.cpp
     documents.cpp
     hover.cpp

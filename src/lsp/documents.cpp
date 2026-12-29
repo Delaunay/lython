@@ -3,6 +3,7 @@
 
 #include "lsp/lsp.h"
 
+#include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
@@ -24,12 +25,19 @@ std::string std_string(String const& text) {
 // --------------------------------------------------------------------------------------------
 // The analysis of a document
 
+DocumentStore::DocumentStore(): imports(new ImportLib()) {
+    // the modules of the register VM have no source sema can read: an import of one binds it as a
+    // module of unknown content
+    set_runtime_module([](std::string const& name) {
+        return rvm::provides_module(name);
+    });
+}
+
 void DocumentStore::analyse(Entry& entry) {
     entry.document.reset();
 
-    String uri(entry.text.data(), entry.text.size());
     // a document is read from its text, not from the disk: the client may have unsaved changes
-    StringBuffer reader(entry.text, uri);
+    StringBuffer reader(entry.text, entry.uri);
     Lexer        lex(reader);
     Parser       parser(lex);
     Module*      mod = parser.parse_module();
@@ -41,12 +49,9 @@ void DocumentStore::analyse(Entry& entry) {
     document->mod.reset(mod);
     document->text = entry.text;
 
-    // the modules of the register VM have no source sema can read
-    ImportLib::instance()->runtime_module = [](String const& name) {
-        return rvm::provides_module(std::string(name.c_str()));
-    };
-
-    std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser());
+    // the document is analysed with the importer of the store: its modules are not shared with
+    // the rest of the process (ImportLib::instance())
+    std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(imports.get()));
     sema->exec(mod, 0);
     for (Diagnostic const& diagnostic: sema->diagnostics(&lex)) {
         diagnostics.push_back(diagnostic);
@@ -83,15 +88,20 @@ void DocumentStore::open(String const& uri, std::string text, int version) {
         if (entry.first == uri) {
             entry.second.text    = std::move(text);
             entry.second.version = version;
+            entry.second.publish = on_diagnostics;
             analyse(entry.second);
+            publish_diagnostics(uri, entry.second);
             return;
         }
     }
     Entry opened;
+    opened.uri     = uri;
     opened.text    = std::move(text);
     opened.version = version;
+    opened.publish = on_diagnostics;
     documents.emplace_back(std::string(uri.data(), uri.size()), std::move(opened));
     analyse(documents.back().second);
+    publish_diagnostics(uri, documents.back().second);
 }
 
 void DocumentStore::close(String const& uri) {
@@ -123,11 +133,123 @@ Array<Diagnostic> const& DocumentStore::diagnostics(String const& uri) const {
 }
 
 void DocumentStore::add_import_path(String const& path) {
-    ImportLib::instance()->add_to_path(path);
+    imports->add_to_path(path);
 }
 
 Array<String> DocumentStore::import_paths() const {
-    return ImportLib::instance()->paths();
+    return imports->paths();
+}
+
+void DocumentStore::set_runtime_module(std::function<bool(std::string const&)> provides) {
+    runtime_module = std::move(provides);
+    imports->runtime_module = [this](String const& name) {
+        return runtime_module && runtime_module(std_string(name));
+    };
+}
+
+// --------------------------------------------------------------------------------------------
+// The notifications of the documents
+//
+// The documents are synchronised in full: `textDocument/didChange` carries the whole document in
+// its last change (the server declared `textDocumentSync: 1`). The imported modules are analysed
+// by the importer of the store and are not invalidated when a document changes: an import that
+// a change adds is read on the next analysis, the modules already read keep their analysis.
+
+namespace {
+
+// the uri of `params.textDocument.uri` ("" when there is none)
+std::string document_uri(jsonrpc::Value const& params) {
+    jsonrpc::Value const* text_document = params.find("textDocument");
+    if (text_document == nullptr || !text_document->is_object()) {
+        return std::string();
+    }
+    jsonrpc::Value const* uri = text_document->find("uri");
+    return uri != nullptr && uri->is_string() ? uri->as_string() : std::string();
+}
+
+// the version of `params.textDocument.version` (-1 when it has none)
+int document_version(jsonrpc::Value const& params) {
+    jsonrpc::Value const* text_document = params.find("textDocument");
+    if (text_document == nullptr || !text_document->is_object()) {
+        return -1;
+    }
+    jsonrpc::Value const* version = text_document->find("version");
+    return version != nullptr && version->is_int() ? int(version->as_int()) : -1;
+}
+
+// the whole document of a `textDocument/didChange`: the text of its last change (the server
+// synchronises the documents in full), "" when the change carries no text
+std::string changed_text(jsonrpc::Value const& params) {
+    jsonrpc::Value const* changes = params.find("contentChanges");
+    if (changes == nullptr || !changes->is_array() || changes->as_array().empty()) {
+        return std::string();
+    }
+    jsonrpc::Value const& last = changes->as_array().back();
+    jsonrpc::Value const* text = last.find("text");
+    return text != nullptr && text->is_string() ? text->as_string() : std::string();
+}
+
+}  // namespace
+
+jsonrpc::Value DocumentStore::publish_diagnostics_params(String const& uri,
+                                                         Array<Diagnostic> const& diagnostics) {
+    jsonrpc::Object members;
+    members.emplace_back("uri", jsonrpc::Value(std_string(uri)));
+    members.emplace_back("diagnostics", jsonrpc::Value(diagnostics_array(diagnostics)));
+    return jsonrpc::Value(std::move(members));
+}
+
+void publish_diagnostics(String const& uri, DocumentStore::Entry const& entry) {
+    // the callback is set by the server (register_document_methods): a store used in process (the
+    // tests, an embedding) simply does not publish
+    if (!entry.publish) {
+        return;
+    }
+    entry.publish(uri, entry.document != nullptr ? entry.document->diagnostics : Array<Diagnostic>());
+}
+
+void register_document_methods(jsonrpc::Dispatcher& dispatcher,
+                               DocumentStore&       store,
+                               std::function<void(String const& uri, Array<Diagnostic> const& diagnostics)>
+                                   publish) {
+    store.on_diagnostics = std::move(publish);
+
+    // textDocument/didOpen: the document the client opened, as it sent it
+    dispatcher.register_method("textDocument/didOpen", [&store](jsonrpc::Value const& params) {
+        std::string uri = document_uri(params);
+        if (uri.empty()) {
+            throw jsonrpc::InvalidParams("textDocument/didOpen: no textDocument.uri");
+        }
+        jsonrpc::Value const* text_document = params.find("textDocument");
+        jsonrpc::Value const* text = text_document != nullptr ? text_document->find("text") : nullptr;
+        store.open(String(uri.c_str()), text != nullptr && text->is_string() ? text->as_string()
+                                                                            : std::string(),
+                   document_version(params));
+        return jsonrpc::Value();
+    });
+
+    // textDocument/didChange: the whole document of its last change
+    dispatcher.register_method("textDocument/didChange", [&store](jsonrpc::Value const& params) {
+        std::string uri = document_uri(params);
+        if (uri.empty()) {
+            throw jsonrpc::InvalidParams("textDocument/didChange: no textDocument.uri");
+        }
+        if (!store.is_open(String(uri.c_str()))) {
+            // a change of a document that was never opened: the client did not send a didOpen
+            return jsonrpc::Value();
+        }
+        store.open(String(uri.c_str()), changed_text(params), document_version(params));
+        return jsonrpc::Value();
+    });
+
+    // textDocument/didClose: the document is forgotten
+    dispatcher.register_method("textDocument/didClose", [&store](jsonrpc::Value const& params) {
+        std::string uri = document_uri(params);
+        if (!uri.empty()) {
+            store.close(String(uri.c_str()));
+        }
+        return jsonrpc::Value();
+    });
 }
 
 }  // namespace lython

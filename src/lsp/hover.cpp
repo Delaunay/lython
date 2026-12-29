@@ -82,7 +82,11 @@ std::string type_name(TypeExpr* type, int depth = 0) {
     }
     case NodeKind::ClassType: {
         ClassType* cls = cast<ClassType>(type);
-        return cls != nullptr && cls->def != nullptr ? std_string(str(cls->def->name)) : std::string();
+        if (cls == nullptr || cls->def == nullptr) {
+            return std::string();
+        }
+        // a class is a type: the hover says what it is, not only its name
+        return "class " + std_string(str(cls->def->name));
     }
     case NodeKind::ArrayType: {
         ArrayType* array = cast<ArrayType>(type);
@@ -231,20 +235,76 @@ Docstring const* builtin_docstring(Node* definition) {
 // The hover
 
 struct NameHit {
-    // the node of the name (nullptr for the name of a definition, which is not a node)
-    Name const* name = nullptr;
-    // the identifier the hover is about
+    // the node the hover is about: a `Name`, or the `Attribute` whose attribute is under the
+    // cursor (nullptr for the name of a definition, which is not a node)
+    Node const* node = nullptr;
+    // the identifier the hover is about: the name of a name or of an attribute, the name of a
+    // definition (a word of the source, not a node)
     StringRef id;
     // the range of the name in the document (lython: lines from 1, columns in bytes)
     DiagnosticRange range;
 };
 
+bool is_identifier_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// the word of the source of an identifier: the name of a `def` / `class` and the attribute of an
+// `Attribute` are not nodes of the AST, their word is looked for in the line they are on, after
+// the node that carries them (`async def`, `def  h`, `pt . x`: the word is found, not counted)
+DiagnosticRange identifier_range(std::string const& line, DiagnosticRange const& range,
+                                 Identifier const& name) {
+    DiagnosticRange out = DiagnosticRange();
+    if (range.lineno < 1 || range.col_offset < 0 || str(name).size() == 0) {
+        return out;
+    }
+    // the word of the line that is the identifier, after the node it belongs to
+    std::size_t const width = str(name).size();
+    std::size_t       at    = line.find(str(name), std::size_t(range.col_offset));
+    if (at == std::string::npos) {
+        return out;
+    }
+    // the whole word: `point` is not the identifier `point` of `points = ...`
+    if (at > 0 && is_identifier_char(line[at - 1])) {
+        return out;
+    }
+    if (at + width < line.size() && is_identifier_char(line[at + width])) {
+        return out;
+    }
+    out.lineno         = range.lineno;
+    out.col_offset     = int(at);
+    out.end_lineno     = range.lineno;
+    out.end_col_offset = int(at) + int(width);
+    return out;
+}
+
 // the name under the cursor: the innermost expression node that starts on its line and ends
 // after it. A name is a leaf, the smallest one wins. The name of a definition is a word of the
-// source, not a node: it is answered by the statement that declares it
-NameHit name_at(Module* mod, LspPosition const& position) {
+// source, not a node: it is answered by the statement that declares it.
+//
+// `position` is a lython location (a line from 1, a column in bytes): the columns of the AST are
+// bytes, the LSP positions are converted once, before the walk
+NameHit name_at(Module* mod, LythonPosition const& position, std::string const& text) {
     NameHit hit;
     int     found_width = 0;
+    // the line of the cursor: the words of the source of the definitions and of the attributes are
+    // looked for in it
+    Lines const lines = split_lines(std::string_view(text));
+    // the line of the cursor, in bytes: the columns of the AST and the columns of the walk are
+    // bytes, the position of the client is converted once, before the walk
+    std::string line = line_text(lines, text, std::size_t(position.line) - 1);
+    if (getenv("LSP_HOVER_DEBUG") != nullptr) {
+        fprintf(stderr, "[hover] line %d col %d: '%s'\n", position.line, position.col, line.c_str());
+    }
+    // the cursor is inside a word of the line when it is not on one of its edges: the hover of a
+    // name is about the word around it, not about the name that ends right before it
+    bool inside_word = false;
+    for (std::size_t i = position.col; i > 0 && i < line.size(); i--) {
+        if (is_identifier_char(line[i - 1]) && is_identifier_char(line[i])) {
+            inside_word = true;
+            break;
+        }
+    }
 
     std::function<void(Node*)> walk = [&](Node* node) {
         if (node == nullptr) {
@@ -266,45 +326,79 @@ NameHit name_at(Module* mod, LspPosition const& position) {
         // the node spans the line of the cursor: it starts on it (or above) and ends on it (or
         // below), and the cursor is inside it
         if (range.known()) {
-            if (range.lineno > position.line + 1 || end_lineno < position.line + 1) {
+            if (range.lineno > position.line || end_lineno < position.line) {
                 return;
             }
-            if (range.lineno == position.line + 1 && range.col_offset > position.character) {
+            if (range.lineno == position.line && range.col_offset > position.col) {
                 return;
             }
-            if (end_lineno == position.line + 1 && end_col >= 0 && position.character > end_col) {
+            if (end_lineno == position.line && end_col >= 0 && position.col > end_col) {
                 return;
             }
         }
 
         if (node->kind == NodeKind::Name) {
             int width = end_col - range.col_offset;
-            if (hit.name == nullptr || width < found_width) {
-                Name const* name = static_cast<Name const*>(node);
-                hit.name         = name;
-                found_width      = width;
-                hit.id           = name->id;
-                hit.range        = DiagnosticRange::of((Node const*)name);
+            // the cursor is inside the word of the name (not on its right edge, where the next
+            // name of the line starts)
+            bool under = !inside_word || position.col < end_col || position.col == range.col_offset;
+            if (under && (hit.node == nullptr || width < found_width)) {
+                Name const* name = cast<Name>(node);
+                if (name == nullptr) {
+                    return;
+                }
+                hit.node        = name;
+                found_width     = width;
+                hit.id          = name->id;
+                hit.range       = DiagnosticRange::of(static_cast<Node const*>(name));
             }
             return;
+        }
+
+        // `pt.x`: the attribute of the value is a word of the source too, and the hover is about
+        // it, not about the value. The attribute is the smallest node on the line that ends after
+        // the cursor, so the cursor is inside its last word
+        if (node->kind == NodeKind::Attribute) {
+            Attribute const* attr = cast<Attribute>(node);
+            if (attr != nullptr && end_lineno == position.line && position.col <= end_col &&
+                (!inside_word || position.col < end_col) && end_col >= range.col_offset) {
+                DiagnosticRange const word = identifier_range(line, range, attr->attr);
+                if (word.known() && position.col >= word.col_offset && position.col < word.end_col_offset) {
+                    int width = word.end_col_offset - word.col_offset;
+                    if (hit.node == nullptr || width < found_width) {
+                        hit.node    = attr;
+                        found_width = width;
+                        hit.id      = attr->attr;
+                        hit.range   = word;
+                    }
+                    return;
+                }
+            }
         }
 
         // the name of a definition is an identifier, not a node of its own: the statement is the
         // only node that covers it, so the definition is a candidate for the name under the
         // cursor when the cursor is inside the word that follows its keyword
         if (node->kind == NodeKind::FunctionDef || node->kind == NodeKind::ClassDef) {
-            Identifier const& name  = cast<FunctionDef>(node)->name;
-            int               kw    = node->kind == NodeKind::FunctionDef ? 4 : 6;
-            int               begin = range.col_offset + kw;
-            int               end   = begin + int(str(name).size());
-            if (range.lineno == position.line + 1 && position.character >= begin &&
-                position.character < end) {
-                hit.name  = nullptr;
-                hit.id    = name;
-                hit.range = DiagnosticRange::of(int32(range.lineno), int32(begin), int32(end));
-                hit.range.end_lineno     = int32(range.lineno);
-                hit.range.end_col_offset = int32(end);
-                found_width              = end - begin;
+            // a `class` is not a `FunctionDef`: each of them reads its own name
+            Identifier const& name = node->kind == NodeKind::FunctionDef
+                                         ? cast<FunctionDef>(node)->name
+                                         : cast<ClassDef>(node)->name;
+            if (getenv("LSP_HOVER_DEBUG") != nullptr) {
+                fprintf(stderr, "[hover] def %s range %d:%d-%d:%d\n", str(name).c_str(), range.lineno,
+                        range.col_offset, end_lineno, end_col);
+            }
+            if (range.lineno == position.line) {
+                DiagnosticRange const word = identifier_range(line, range, name);
+                if (word.known() && position.col >= word.col_offset && position.col < word.end_col_offset) {
+                    int width = word.end_col_offset - word.col_offset;
+                    if (hit.node == nullptr || width < found_width) {
+                        hit.node    = node;
+                        found_width = width;
+                        hit.id      = name;
+                        hit.range   = word;
+                    }
+                }
             }
         }
 
@@ -328,19 +422,42 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
         return jsonrpc::Value();
     }
 
-    BindingEntry const* entry = document.sema != nullptr ? document.sema->bindings.find(hit.id) : nullptr;
-    if (entry == nullptr) {
-        return jsonrpc::Value();
+    // the type of the name, and the definition it is bound to (its docstring is the second half
+    // of the hover)
+    std::string type;
+    Docstring const* doc = nullptr;
+
+    if (hit.node != nullptr && hit.node->kind == NodeKind::Attribute) {
+        // `pt.x`: the attribute sema resolved on the class of the value (its declared type), the
+        // attribute of a value of unknown type is unknown
+        Attribute const* attr = cast<Attribute>(const_cast<Node*>(hit.node));
+        if (attr == nullptr) {
+            return jsonrpc::Value();
+        }
+        if (attr->resolved != nullptr && attr->resolved->type != nullptr) {
+            type = type_name(attr->resolved->type);
+        }
+        doc = docstring_of(definition_of(attr->resolved != nullptr ? attr->resolved->stmt : nullptr));
+    } else {
+        BindingEntry const* entry = document.sema != nullptr ? document.sema->bindings.find(hit.id) : nullptr;
+        if (entry == nullptr) {
+            return jsonrpc::Value();
+        }
+        if (entry->type != nullptr) {
+            type = type_name(entry->type);
+        }
+        Node* definition = definition_of(entry->value);
+        doc              = docstring_of(definition);
+        if (doc == nullptr) {
+            doc = builtin_docstring(entry->value);
+        }
     }
 
-    String           type       = entry->type != nullptr ? String(type_name(entry->type).c_str()) : String();
-    Node*            definition = definition_of(entry->value);
-    Docstring const* doc        = docstring_of(definition);
-    if (doc == nullptr) {
-        doc = builtin_docstring(entry->value);
-    }
     if (type.empty() && doc == nullptr) {
         return jsonrpc::Value();
+    }
+    if (getenv("LSP_HOVER_DEBUG") != nullptr) {
+        fprintf(stderr, "[hover] hit %s type '%s'\n", std_string(str(hit.id)).c_str(), type.c_str());
     }
 
     StringStream contents;
@@ -399,7 +516,7 @@ jsonrpc::Value hover(DocumentStore& store, jsonrpc::Value const& params) {
         return jsonrpc::Value();
     }
 
-    NameHit name = name_at(document->mod.get(), position);
+    NameHit name = name_at(document->mod.get(), location, text);
     return hover_of(*document, name);
 }
 

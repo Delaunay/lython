@@ -138,16 +138,49 @@ TEST_CASE("LSP_Positions_Unicode") {
     REQUIRE(location.line == 1);
     REQUIRE(location.col == 2);
 
-    // an emoji: two UTF-16 code units, four bytes
+    // an emoji: two UTF-16 code units (a surrogate pair), four bytes
     std::string emoji = "\xf0\x9f\x98\x80y\n";
     REQUIRE(lsp_position({1, 4}, emoji, position));
-    REQUIRE(position.character == 1);
-    REQUIRE(lsp_position({1, 5}, emoji, position));
     REQUIRE(position.character == 2);
+    REQUIRE(lsp_position({1, 5}, emoji, position));
+    REQUIRE(position.character == 3);
+    // the other way round: the code unit 1 is inside the pair, the code unit 2 is after it
     REQUIRE(lython_position({0, 1}, emoji, location));
     REQUIRE(location.col == 4);
     REQUIRE(lython_position({0, 2}, emoji, location));
+    REQUIRE(location.col == 4);
+    REQUIRE(lython_position({0, 3}, emoji, location));
     REQUIRE(location.col == 5);
+
+    // a character of three bytes is one code unit too (a CJK character, U+4E2D)
+    std::string cjk = "\xe4\xb8\xad\n";
+    REQUIRE(lsp_position({1, 3}, cjk, position));
+    REQUIRE(position.character == 1);
+    REQUIRE(lython_position({0, 1}, cjk, location));
+    REQUIRE(location.col == 3);
+}
+
+TEST_CASE("LSP_Positions_Line_End") {
+    // a column past the end of a line is the end of that line: it does not spill onto the next
+    // ones
+    std::string text = "ab\ncd\n";
+
+    LspPosition position;
+    REQUIRE(lsp_position({1, 50}, text, position));
+    REQUIRE(position.line == 0);
+    REQUIRE(position.character == 2);
+    // the last line, past its end: the end of the document
+    REQUIRE(lsp_position({2, 50}, text, position));
+    REQUIRE(position.line == 1);
+    REQUIRE(position.character == 2);
+
+    LythonPosition location;
+    REQUIRE(lython_position({0, 50}, text, location));
+    REQUIRE(location.line == 1);
+    REQUIRE(location.col == 2);
+    REQUIRE(lython_position({1, 50}, text, location));
+    REQUIRE(location.line == 2);
+    REQUIRE(location.col == 2);
 }
 
 TEST_CASE("LSP_Ranges") {
@@ -232,12 +265,81 @@ TEST_CASE("LSP_Hover") {
     std::string variable = hover_value(store, 4, 1);
     REQUIRE(variable == "```python\nint\n```");
 
-    // a name that is not bound: nothing
+    // a name that is bound: its type, and the range of the name is the word of the source
     REQUIRE(hover_value(store, 4, 0) == "```python\nint\n```");
+    REQUIRE(hover_range(store, 4, 1) == "4:0-4:5");
 
     // a document that was never opened: nothing
     DocumentStore other;
     REQUIRE(hover_value(other, 0, 0).empty());
+}
+
+TEST_CASE("LSP_Hover_Classes") {
+    DocumentStore store;
+    std::string text = "class Point:\n"
+                       "    \"\"\"A point.\"\"\"\n"
+                       "    def __init__(self, x: int, y: int):\n"
+                       "        self.x = x\n"
+                       "\n"
+                       "    def move(self, dx: int) -> int:\n"
+                       "        return self.x + dx\n"
+                       "\n"
+                       "\n"
+                       "def use(pt: Point) -> int:\n"
+                       "    total = pt.x + pt.y\n"
+                       "    return total\n"
+                       "\n"
+                       "\n"
+                       "p = Point(1, 2)\n";
+    store.open(String(URI.c_str()), text, 1);
+
+    // the name of a class: its type and its docstring (a class is not a function: the name is
+    // read from the ClassDef, not from the FunctionDef cast of it)
+    REQUIRE(hover_value(store, 0, 2) == "```python\nclass Point\n```\n\nA point.");
+    REQUIRE(hover_range(store, 0, 2) == "0:6-0:11");
+
+    // a line inside the class body: the cursor is on a name of it
+    REQUIRE(hover_value(store, 2, 13) == "```python\nint\n```");
+    // the parameter of a method, and the attribute of a value
+    REQUIRE(hover_value(store, 2, 25) == "```python\nint\n```");
+    REQUIRE(hover_value(store, 7, 15) == "```python\nint\n```");
+
+    // a class reference: the class it is an instance of
+    REQUIRE(hover_value(store, 11, 1) == "```python\nclass Point\n```");
+}
+
+TEST_CASE("LSP_Hover_Unicode") {
+    DocumentStore store;
+    // a name after a non ASCII character on the same line: the columns of the AST are bytes, the
+    // positions of the client are UTF-16 code units
+    std::string text = "\xc3\xa9\xc3\xa9 = 1; zz = 2\n";  // "éé = 1; zz = 2\n"
+    store.open(String(URI.c_str()), text, 1);
+
+    // the byte 8 is the code unit 6: the hover of `zz` is found at either
+    REQUIRE(hover_value(store, 0, 6) == "```python\nint\n```");
+    REQUIRE(hover_value(store, 0, 8) == "```python\nint\n```");
+    REQUIRE(hover_range(store, 0, 6) == "0:8-0:10");
+}
+
+TEST_CASE("LSP_Hover_No_Name") {
+    DocumentStore store;
+    std::string text = "x: int = 1\n"
+                       "y = x\n"
+                       "\n"
+                       "undefined_name\n";
+    store.open(String(URI.c_str()), text, 1);
+
+    // a name that is not bound: nothing to show
+    REQUIRE(hover_value(store, 3, 3).empty());
+    // a line with no name at all (a blank line): nothing
+    REQUIRE(hover_value(store, 2, 0).empty());
+    // a position past the end of the document: nothing
+    REQUIRE(hover_value(store, 9, 0).empty());
+    REQUIRE(hover_value(store, 0, 99).empty());
+    // a document with a syntax error: nothing, and no crash
+    DocumentStore broken;
+    broken.open(String(URI.c_str()), "def (\n", 1);
+    REQUIRE(hover_value(broken, 0, 2).empty());
 }
 
 TEST_CASE("LSP_Hover_Builtin") {

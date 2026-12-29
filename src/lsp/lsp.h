@@ -16,6 +16,11 @@
 // The methods are registered on the dispatcher of the transport (`register_lsp_methods`,
 // src/cli/commands/tooling.cpp): the server itself stays the JSON-RPC transport.
 //
+// The documents are read through `textDocument/didOpen`, `textDocument/didChange` (full sync:
+// the last change of `contentChanges` holds the whole document) and `textDocument/didClose`,
+// which the store answers (`register_document_methods`, src/lsp/documents.cpp); the diagnostics
+// of a document are published with `textDocument/publishDiagnostics`.
+//
 
 #include <functional>
 #include <memory>
@@ -24,6 +29,8 @@
 #include "ast/nodes.h"
 #include "diagnostics.h"
 #include "jsonrpc/jsonrpc.h"
+#include "lsp/positions.h"
+#include "sema/importlib.h"
 #include "sema/sema.h"
 
 namespace lython {
@@ -82,6 +89,10 @@ struct Document {
 class DocumentStore
 {
   public:
+    DocumentStore();
+    DocumentStore(DocumentStore const&) = delete;
+    DocumentStore& operator=(DocumentStore const&) = delete;
+
     // the text of a document ("" when it is not open), and whether it is open
     std::string text(String const& uri) const;
     bool        is_open(String const& uri) const;
@@ -104,21 +115,50 @@ class DocumentStore
     void          add_import_path(String const& path);
     Array<String> import_paths() const;
 
+    // the analysis of a document: the modules it imported are analysed by its own importer, the
+    // modules of the register VM bound without a source (rvm::provides_module)
+    void set_runtime_module(std::function<bool(std::string const&)> provides);
+
+    // where the server publishes the diagnostics of a document that was opened or changed
+    // (`textDocument/publishDiagnostics`); null: they are not published
+    std::function<void(String const& uri, Array<Diagnostic> const& diagnostics)> on_diagnostics;
+
+    // the parameters of `textDocument/publishDiagnostics` of a document ({"uri": ...,
+    // "diagnostics": [...]}): what a client that wants the notifications itself sends
+    static jsonrpc::Value publish_diagnostics_params(String const& uri,
+                                                     Array<Diagnostic> const& diagnostics);
+
   private:
     struct Entry {
+        // the uri of the document, as the client sent it (the name of its source)
+        String uri;
         // the text of the document, as the client sent it
         std::string text;
         // the version of the client (-1 when it has none)
         int version = -1;
         // the analysis of the text above (nullptr: not analysed yet)
         std::unique_ptr<Document> document;
+        // where the diagnostics of this document are published (null: nowhere)
+        std::function<void(String const& uri, Array<Diagnostic> const& diagnostics)> publish;
     };
 
     // parse, analyse and keep the diagnostics of `entry`
     void analyse(Entry& entry);
 
+    // the diagnostics of a document the store just analysed, published when the server has
+    // somewhere to publish them
+    friend void publish_diagnostics(String const& uri, Entry const& entry);
+
     // the documents, in the order they were opened
     Array<std::pair<String, Entry>> documents;
+
+    // the modules the analysis imports: one for the store, so that the documents of the server
+    // do not share a cache with the rest of the process (ImportLib::instance())
+    std::unique_ptr<ImportLib> imports;
+
+    // the modules provided by the runtime without a source sema can read (the native modules of
+    // the register VM): an import of one binds it as a module of unknown content
+    std::function<bool(std::string const&)> runtime_module;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -129,6 +169,13 @@ jsonrpc::Value lsp_capabilities();
 
 // register the language methods of the server on a dispatcher (textDocument/hover, ...)
 void register_lsp_language_methods(jsonrpc::Dispatcher& dispatcher, DocumentStore& store);
+
+// register the notifications that keep the store up to date (textDocument/didOpen, didChange,
+// didClose). They publish the diagnostics of the document they changed with `publish`
+void register_document_methods(jsonrpc::Dispatcher& dispatcher,
+                               DocumentStore&       store,
+                               std::function<void(String const& uri, Array<Diagnostic> const& diagnostics)>
+                                   publish);
 
 // --------------------------------------------------------------------------------------------
 // The requests

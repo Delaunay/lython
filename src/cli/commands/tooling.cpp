@@ -1,5 +1,6 @@
 #include "cli/commands/tooling.h"
 
+#include "diagnostics_json.h"
 #include "lsp/lsp.h"
 #include "logging/logging.h"
 
@@ -25,20 +26,58 @@ void register_initialize(jsonrpc::Dispatcher& dispatcher, jsonrpc::Value capabil
     });
 }
 
+// `shutdown`: the server keeps serving (the LSP base protocol: the client sends `exit` after it)
+void register_shutdown(jsonrpc::Dispatcher& dispatcher) {
+    dispatcher.register_method("shutdown", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+}
+
 // the documents of the language server: the open ones and the analysis of each of them
 DocumentStore& document_store() {
     static DocumentStore store;
     return store;
 }
 
-// the LSP methods of the transport itself: `initialize` and the `exit` notification of the base
-// protocol, and `ping` (every LSP client sends one). The language server methods are registered on
-// top of the same dispatcher
+// the messages the server writes on its own (a notification of the protocol): the stream of the
+// protocol, set by `serve`
+std::ostream* protocol_out = nullptr;
+
+// a dispatcher with no method: the server built to write a message only frames what it writes
+jsonrpc::Dispatcher* notification_dispatcher() {
+    static jsonrpc::Dispatcher dispatcher;
+    return &dispatcher;
+}
+
+// a notification of the protocol, written and flushed on the stream of the protocol
+void write_notification(jsonrpc::Value const& message) {
+    if (protocol_out == nullptr) {
+        return;
+    }
+    jsonrpc::Server server(jsonrpc::Framing::Header, *notification_dispatcher());
+    server.write(message, *protocol_out);
+}
+
+// the LSP methods of the transport itself: `initialize`, `shutdown` and the `exit` notification of
+// the base protocol, and `ping` (every LSP client sends one). The language server methods are
+// registered on top of the same dispatcher
 void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
     register_initialize(dispatcher, lsp_capabilities());
+    register_shutdown(dispatcher);
     dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
     dispatcher.register_method("exit", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
-    register_lsp_language_methods(dispatcher, document_store());
+    // the documents the client opens and changes, and the diagnostics of each of them: the server
+    // writes the notifications of the protocol itself
+    DocumentStore& store = document_store();
+    register_document_methods(dispatcher, store, [](String const& uri,
+                                                    Array<Diagnostic> const& diagnostics) {
+        jsonrpc::Value notification;
+        jsonrpc::Object members;
+        members.emplace_back("jsonrpc", jsonrpc::Value("2.0"));
+        members.emplace_back("method", jsonrpc::Value("textDocument/publishDiagnostics"));
+        members.emplace_back("params", DocumentStore::publish_diagnostics_params(uri, diagnostics));
+        notification = jsonrpc::Value(std::move(members));
+        write_notification(notification);
+    });
+    register_lsp_language_methods(dispatcher, store);
 }
 
 // the MCP methods of the transport itself: `initialize` and `ping`. The tools and the resources
@@ -153,7 +192,11 @@ class ProtocolStream
 int serve(jsonrpc::Framing framing, jsonrpc::Dispatcher& dispatcher) {
     ProtocolStream stream;
     jsonrpc::Server server(framing, dispatcher);
+    // the notifications the server writes on its own (the diagnostics of a document) go on the
+    // stream of the protocol, framed as the replies are
+    protocol_out = &stream.out();
     server.serve(stream.in(), stream.out());
+    protocol_out = nullptr;
     return 0;
 }
 
