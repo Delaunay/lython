@@ -23,7 +23,7 @@ for a, (b, c), d in b:
 
 # > 
 # >> code
-def fun(a: i32) -> i32:
+def fun(a: Any) -> i32:
     acc = 0
     for a in range(10):
         acc += a
