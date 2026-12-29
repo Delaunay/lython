@@ -130,8 +130,12 @@ The decision path alone is not enough to replay a program: the generator takes i
 choices once it is exhausted, and whether it is exhausted depends on ``-d`` / ``-b``. A
 ``<name>.path`` file therefore carries the limits the program was generated with and ``-r``
 reads them back, so a failure saved with ``-d 25 -b 1000`` replays with the same ones. Give
-``-d`` / ``-b`` on the command line to override them (a bare comma list has no limits to read:
-it replays with the defaults, 10 and 250).
+``-d`` / ``-b`` on the command line to override them, wherever they are relative to ``-r``
+(``fuzzer module -r out/module_3.path -d 3`` gives the same program as
+``fuzzer module -d 3 -r out/module_3.path``; a bare comma list has no limits to read, so it
+replays with the limits of the command line, the defaults 10 and 250).
+
+``--check -o <dir>`` creates ``<dir>`` when it does not exist.
 
 The library
 -----------

@@ -14,7 +14,8 @@
 //                      With several rules the paths are matched to them in order, one each
 //                      (`fuzzer -r a.path -r b.path expr constant`). The generation limits
 //                      of the saved program are read back from its file, so a failure saved
-//                      with -d / -b replays with the same ones; give -d / -b to override
+//                      with -d / -b replays with the same ones; -d / -b on the command line
+//                      override them, wherever they are (`-r a.path -d 3` == `-d 3 -r a.path`)
 //      -p              accepted and ignored: the decision path is always printed
 //      -l              list the available rules
 //      --check         parse, analyse (sema) and run each sample instead of printing it:
@@ -28,6 +29,7 @@
 //
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -130,6 +132,9 @@ static int check(Str const& rule, unsigned seed, int max_depth, int budget, Str 
         return 1;
     }
 
+    std::error_code ec;
+    std::filesystem::create_directories(std::string(output_dir.data(), output_dir.size()), ec);
+
     String note = analysis.diagnostics.empty()
                           ? String("run error")
                           : (analysis.parsed ? String("sema error") : String("parse error"));
@@ -155,12 +160,14 @@ int main(int argc, const char* argv[]) {
     Str                  output_dir   = "";
     bool                 replay       = false;
     bool                 do_check     = false;
-    // one decision path per `-r`, matched to the rules in order, with the generation limits
-    // the saved program was made with (read back from its file, the command line overrides)
+    // one decision path per `-r`, matched to the rules in order. The generation limits of each
+    // entry are resolved after the argument loop: `-d` / `-b` override the limits of a saved
+    // program wherever they are on the command line, before or after its `-r`
     struct Replay {
         std::vector<int> path;
-        int              max_depth;
-        int              budget;
+        std::string      file;  // empty for a bare comma list
+        int              max_depth = 10;
+        int              budget    = 250;
     };
     std::vector<Replay> replay_paths;
     size_t              replay_slot = 0;
@@ -196,13 +203,11 @@ int main(int argc, const char* argv[]) {
             Str                value   = argv[++i];
             bool               is_file = false;
             std::vector<int>   path    = parse_path(value, &is_file);
-            // the limits of a saved program are in its file; `-d` / `-b` on the command line
-            // override them
-            Replay entry{path, max_depth, budget};
+            Replay entry{path, ""};
             if (is_file) {
-                fuzz::Limits limits = fuzz::read_limits(String(value.data(), value.size()));
-                entry.max_depth = depth_given ? max_depth : limits.max_depth;
-                entry.budget    = budget_given ? budget : limits.budget;
+                // the limits a saved program was generated with are read back after the loop,
+                // so that a `-d` / `-b` coming after this `-r` still overrides them
+                entry.file = std::string(value.data(), value.size());
             }
             replay_paths.push_back(entry);
         } else if (arg == "-p") {
@@ -214,6 +219,16 @@ int main(int argc, const char* argv[]) {
             usage(argv[0]);
             return 1;
         }
+    }
+
+    // the limits of each replayed program: the command line first, then the ones its file
+    // saved, then the defaults
+    for (Replay& entry: replay_paths) {
+        fuzz::Limits limits = entry.file.empty()
+                                      ? fuzz::Limits{max_depth, budget}
+                                      : fuzz::read_limits(String(entry.file.data(), entry.file.size()));
+        entry.max_depth = depth_given ? max_depth : limits.max_depth;
+        entry.budget    = budget_given ? budget : limits.budget;
     }
 
     if (selected.empty()) {
@@ -260,7 +275,8 @@ int main(int argc, const char* argv[]) {
                 size_t slot = replay_slot++;
                 if (slot < replay_paths.size()) {
                     Replay const& entry = replay_paths[slot];
-                    program = fuzz::replay_program(String(rule), entry.path, entry.max_depth, entry.budget);
+                    program = fuzz::replay_program(String(rule), entry.path, entry.max_depth,
+                                                   entry.budget);
                 } else {
                     program = Program{};
                 }
