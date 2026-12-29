@@ -8,11 +8,12 @@ on:
 
 # Every push / PR, in parallel: the tests under ASan + UBSan with coverage (sanitizers, merged by
 # the coverage job), the multithreaded tests under ThreadSanitizer (tsan), the build with the LLVM
-# backend (llvm: compiled, the other jobs are NO_LLVM) and the shipped builds (release-build.yml:
-# linux Release without LLVM, the wasm bundle). On master the builds become the rolling `nightly`
-# pre-release (publish-nightly) and the coverage report + playground the GitHub Pages site (pages).
+# backend (llvm: compiled, the other jobs are NO_LLVM), the windows build (MSVC, not a gate yet)
+# and the shipped builds (release-build.yml: linux Release without LLVM, the wasm bundle). On
+# master the builds become the rolling `nightly` pre-release (publish-nightly) and the coverage
+# report + playground the GitHub Pages site (pages).
 #
-# Speed: every job compiles through ccache and links with mold (multi-threaded; linking the
+# Speed: every linux job compiles through ccache and links with mold (multi-threaded; linking the
 # debug binaries is most of a rebuild), the tests run 4 at a time (the runners have 4 cores),
 # the suite split in 4 jobs of every 4th test (ctest -I <shard>,,4).
 
@@ -332,6 +333,67 @@ jobs:
         run: |
           sudo sysctl vm.mmap_rnd_bits=28
           ctest --output-on-failure --parallel 4 --timeout 900 -L threads
+
+  # Windows (MSVC, Debug, NO_LLVM): the compiler and the tests. Not a gate yet (continue-on-error):
+  # the windows port (src/os/windows.cpp) was never built in CI, it reports while it is fixed.
+  windows:
+    runs-on: windows-2022
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Submodules
+        run: git submodule update --init --depth 1 dependencies/xxHash
+
+      # cl.exe, link.exe and the Windows SDK on PATH (ninja does not set them up)
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install python tools
+        run: |
+          pip install conan libclang==18.1.1 argklass ninja
+          conan profile detect --force
+
+      - name: Cache conan packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ runner.os }}-debug-${{ hashFiles('.github/ci/conanfile.txt', 'conan/debug') }}
+
+      # Ninja (single configuration): the same build/build/Debug layout as on linux
+      - name: Install dependencies
+        run: |
+          conan install .github/ci/conanfile.txt \
+              --output-folder=build --build=missing \
+              -pr:b ./conan/debug -pr:h ./conan/debug \
+              -c tools.cmake.cmaketoolchain:generator=Ninja
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/build/Debug -G Ninja                                        \
+              -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
+              -DCMAKE_BUILD_TYPE=Debug                                                    \
+              -DNO_LLVM=1                                                                 \
+              -DBUILD_TESTING=ON                                                          \
+              -DBUILD_BENCHMARKS=OFF                                                      \
+              -DWITH_COVERAGE=OFF
+
+      - name: Compile lython
+        run: cmake --build build/build/Debug --parallel --target lython
+
+      - name: Compile tests
+        run: cmake --build build/build/Debug --parallel -- -k 0
+
+      - name: Test
+        working-directory: build/build/Debug
+        run: ctest --output-on-failure --parallel 4 --timeout 120
 
   # linux x86_64 Release (NO_LLVM) + the wasm bundle, as `nightly`
   build:
