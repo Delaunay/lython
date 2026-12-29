@@ -33,7 +33,9 @@
 //                                            // trailing newline is removed
 //
 // Every run makes a new VM: no state is kept between runs, except the files of the session.
-// The VM gets the capabilities of the session (Session.setCapabilities(["clock", ...])); by
+// The VM gets the capabilities of the session (Session.setCapabilities(["Clock", ...]), the names
+// of ly.capabilities(): the case, the '_' and the '-' do not matter, "file_read" and "File-Read"
+// name FileRead); by
 // default everything but the disk (FileRead, FileWrite), the process' stdin / stdout / stderr
 // (Input, Output: print() is captured), sys.argv and os.environ (Environment), threads and the
 // network (no sockets: the portable loop has no I/O). With the Input capability and a handler
