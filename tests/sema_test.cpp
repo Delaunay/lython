@@ -1570,7 +1570,6 @@ TEST_CASE("SEMA_Soundness") {
 // of another type is an error (`Any` opts out). The report points at the first declaration.
 TEST_CASE("SEMA_One_Name_One_Type") {
     auto has = [](std::vector<std::string> const& errors, std::string const& what) {
-        sema_test_probe = (Node*)1;
         for (std::string const& error: errors) {
             if (error.find(what) != std::string::npos) {
                 return true;

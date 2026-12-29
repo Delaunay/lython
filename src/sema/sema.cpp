@@ -150,9 +150,11 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
+            if (previous->value == nullptr) {
+                fprintf(stderr, "PROBE null value binding\n");
+            }
             if (sema_test_probe != nullptr) {
-                fprintf(stderr, "PROBE add_name previous %p value %p\n", (void*)previous,
-                        (void*)previous->value);
+                fprintf(stderr, "PROBE add_name name %.*s\n", int(name->id.size()), name->id.data());
             }
             // the node sema bound for the first binding of the name: the related location of the
             // report of the rule (the binding entry is replaced by every later binding). The
@@ -3862,6 +3864,10 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
     }
 
     args.visit([&](ArgumentIter<false> const& iter) {
+        if (sema_test_probe != nullptr) {
+            fprintf(stderr, "PROBE add_arguments kind %d has_annotation %d\n", int(iter.kind),
+                    int(iter.arg.annotation.has_value()));
+        }
         // *args: Array[T], **kwargs: Dict[str, T]
         // they are not part of the positional signature
         if (in(iter.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
@@ -3915,9 +3921,6 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         if(iter.arg.annotation.has_value()) {
             ann_t = resolve_annotation(iter.arg.annotation.value(), depth, ann_v);
         }
-        if (sema_test_probe != nullptr) {
-            fprintf(stderr, "PROBE param has_annotation %d\n", int(iter.arg.annotation.has_value()));
-        }
 
         if (iter.value) {
             auto evaluated = class_defaults.find(iter.value);
@@ -3946,9 +3949,6 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
             // the annotation of the parameter fixes its type: a later binding of it in the
             // signature of the function is checked against it
             mark_type_known(iter.arg.arg);
-        }
-        if (sema_test_probe != nullptr) {
-            fprintf(stderr, "PROBE add_arguments ann_v %d arg_t %p\n", int(ann_v), (void*)arg_t);
         }
         // an unannotated parameter does not fix the type of the name: the value of the call is
         // not known here, the next binding of it is its first one sema knows
@@ -4553,6 +4553,16 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         PopGuard fscope_reported(scope_reported, Array<StringRef>());
         PopGuard fscope_open(scope_open_names, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
+        // the parameters annotated in the signature of the function fix their type: the body
+        // binds them again and the binding of the body is checked against the annotation
+        Array<StringRef> declared;
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                declared.push_back(iter.arg.arg);
+            }
+        });
+        fprintf(stderr, "PROBE declared %zu\n", declared.size());
+        auto declared_guard = declared_parameters(declared);
 
         // def f[T](x: T): the type parameters are names of the function scope
         // TODO: they are bound as types without being a TypeVar (no generic arrow types)
@@ -4571,22 +4581,6 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         view.cls          = class_names;
         view.type_params  = &n->type_params;
         AnnotationView* outer_view = annotation_view;
-
-        // the parameters annotated in the signature of the function fix their type: the body
-        // binds them again and the binding of the body is checked against the annotation
-        Array<StringRef> declared;
-        n->args.visit([&](ArgumentIter<false> const& iter) {
-            if (iter.arg.annotation.has_value()) {
-                declared.push_back(iter.arg.arg);
-            }
-        });
-        if (sema_test_probe != nullptr) {
-            fprintf(stderr, "PROBE declared %zu\n", declared.size());
-        }
-        auto declared_guard = declared_parameters(declared);
-        if (sema_test_probe != nullptr) {
-            fprintf(stderr, "PROBE guard size %zu\n", type_known.size());
-        }
 
         // a method sees its class as `__class__` (zero argument super() uses it)
         if (lst != nullptr && lst->kind == NodeKind::ClassDef) {
