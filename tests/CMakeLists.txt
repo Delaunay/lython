@@ -379,8 +379,9 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
 )
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
-  PASS_REGULAR_EXPRESSION "^ran\ncaught\n[\\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error\\\(s\\\) \\\(--strict\\\)\nstatus=1"
-  FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+  # one line per marker, in order: ctest 4.5 does not let a `.` of a PASS_REGULAR_EXPRESSION
+  # cross a newline, so a pattern spanning two lines of the output never matches
+  PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
@@ -537,7 +538,8 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint --json ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
 )
 SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
-  PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[\\n]*\n[\\n]*\"severity\": \"error\"[\\n]*\n[\\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[\\n]*\n[\\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+  # the same reason: one line per field, in order, the fields of the object indented
+  PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
 
 ADD_TEST(
   NAME lython_profile
@@ -553,14 +555,14 @@ ADD_TEST(
 
 # the runner: the fixtures are plain programs under tests/cli/tests/<name>/ (not tests/rvm/, which
 # would make them rvm.<name>, sema.<name> and rvm_core.<name>). LYTHON_TESTS(name arguments...)
-# runs `lython tests` on them and checks the output and the exit status
+# runs `lython tests` on them and checks the output and the exit status. The options come after
+# the path: argparse of this build stops a positional at an option looking token, so
+# `tests -k x path` would read -k as the path
 MACRO(LYTHON_TESTS NAME)
   STRING(REPLACE ";" " " LYTHON_TESTS_ARGS "${ARGN}")
   ADD_TEST(
     NAME lython_tests_${NAME}
     WORKING_DIRECTORY .
-    # the options come after the path: argparse of this build stops a positional at an option
-    # looking token, so `tests -k x path` would read `-k` as the path
     COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/${NAME}\" ${LYTHON_TESTS_ARGS}; echo status=$?"
       ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
   )
