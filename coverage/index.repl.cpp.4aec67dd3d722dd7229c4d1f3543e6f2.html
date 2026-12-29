@@ -47,7 +47,7 @@
       </div>
       <div class="d-flex">
         <div class="mr-2">Branches:</div>
-        <div class="mr-2" style="margin: auto;">190 / 328</div>
+        <div class="mr-2" style="margin: auto;">191 / 330</div>
         <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">57.9%</span></div>
       </div>
       <div class="d-flex">
@@ -139,7 +139,7 @@
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L275">lython::ReplCmd::main(argparse::ArgumentParser const&amp;) (src/cli/commands/repl.cpp:275)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="4">called 4 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">80.0%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">33.3%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">34.6%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">38.0%</div>
   </div>
 </div>  </details>
@@ -151,9 +151,9 @@
   <div class="Box-header d-flex flex-space-between sticky">
     repl.cpp
     <div class="toggle-buttons">
-      <button type="button" class="button_toggle_coveredLine show_coveredLine" value="coveredLine" title="Toggle covered lines">76 covered</button>
+      <button type="button" class="button_toggle_coveredLine show_coveredLine" value="coveredLine" title="Toggle covered lines">75 covered</button>
       <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">26 uncovered</button>
-      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">51 partial covered</button>
+      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">52 partial covered</button>
     </div>
     <div class="nav">
       <a class="nav prev" href="index.profile.h.a14f6f1ce6e9bb3f380bbbc8d810d22d.html"></a>
@@ -209,7 +209,7 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;unistd.h&gt;</span></td>
+        <td class="src"><span class="cp">#include</span><span class="w"> </span><span class="cpf">"os/terminal.h"</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L7" href="#L7">7</a></td>
@@ -2906,9 +2906,16 @@
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L285" href="#L285">285</a></td>
         <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>1/2</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-taken-branch">&check; Branch 1 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+            </div>
+          </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">4</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="n">repl</span><span class="p">.</span><span class="n">interactive</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">isatty</span><span class="p">(</span><span class="n">STDIN_FILENO</span><span class="p">)</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span></td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">4</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="n">repl</span><span class="p">.</span><span class="n">interactive</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">os</span><span class="o">::</span><span class="n">isatty</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L286" href="#L286">286</a></td>
@@ -2959,7 +2966,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-29 21:15:39+00:00
+          at 2026-12-29 23:35:38+00:00
         </footer>
       </div>
     </div>
