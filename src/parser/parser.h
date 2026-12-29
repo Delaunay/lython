@@ -398,6 +398,12 @@ class Parser {
 
     Array<ParsingError> const& get_errors() const { return errors; }
 
+    // the nodes the parser made and dropped while parsing the module it just parsed: the
+    // literals of an implicit concatenation are merged into one node and the ones it does not
+    // keep are freed (Parser::parse_strings). They took an id of the module and are not in its
+    // tree, so the ids of the nodes of a module are 1 .. <nodes> + dropped_nodes().
+    int dropped_nodes() const { return dropped_nodes_count; }
+
     // the diagnostics of the parsing errors (in source order): the code of the error kind, the
     // message, the range of the token that was received
     Array<Diagnostic> diagnostics();
@@ -456,6 +462,7 @@ class Parser {
 
     bool                is_empty_line = true;
     int                 current_error = -1;
+    int                 dropped_nodes_count = 0;
     Array<ParsingError> errors;
 };
 

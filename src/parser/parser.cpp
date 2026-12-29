@@ -4426,6 +4426,8 @@ ExprNode* Parser::parse_strings(Node* parent, int depth) {
 
         for (std::size_t i = 1; i < atoms.size(); i++) {
             parent->remove_child(atoms[i], true);
+            // the literal is freed: it is not a node of the module any more, but it took an id
+            dropped_nodes_count++;
         }
         return result;
     }
@@ -4450,6 +4452,9 @@ ExprNode* Parser::parse_strings(Node* parent, int depth) {
             }
             fstr->values.clear();
             parent->remove_child(atom, true);
+            // the f-string node is freed, its values moved into the JoinedStr: not a node of
+            // the module any more, but it took an id
+            dropped_nodes_count++;
         } else {
             atom->move(joined);
             joined->values.push_back(atom);

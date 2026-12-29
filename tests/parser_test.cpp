@@ -1594,6 +1594,8 @@ TEST_CASE("Parser_NodeIds_Programs") {
         INFO(program.string());
         String code = read_file(program);
 
+        // the ids of one parse of the program, sorted, and the number of nodes the parser made
+        // and dropped (the literals of an implicit concatenation, Parser::parse_strings)
         auto parse_ids = [&]() {
             StringBuffer reader(code);
             Lexer        lex(reader);
@@ -1611,33 +1613,22 @@ TEST_CASE("Parser_NodeIds_Programs") {
                 ids.push_back(node->node_id());
             }
             std::sort(ids.begin(), ids.end());
-            return ids;
+            return std::make_pair(ids, parser.dropped_nodes());
         };
 
-        Array<uint32> first = parse_ids();
+        auto [first, dropped] = parse_ids();
         REQUIRE(first.size() > 1);
-        // the ids of a module start at 1 and are consecutive: the module parsed next is numbered
-        // from 1 again. The one exception is a docstring: its node is taken out of the body of
-        // the definition it documents (Parser::extract_docstring), so it is not a node of the
-        // tree and the id it took is not handed out to a node of it (the ids are then
-        // consecutive but the last one is above the number of nodes)
-        uint32 skipped = 0;
-        for (std::size_t i = 0; i < first.size(); i++) {
-            uint32 expected = uint32(i + 1) + skipped;
-            if (first[i] == expected) {
-                continue;
-            }
-            // the id is above the one of the nodes before it: a node took it and is not a node
-            // of the tree (a docstring, Parser::extract_docstring)
-            INFO(program.string());
-            INFO(i);
-            REQUIRE(first[i] > expected);
-            skipped += first[i] - expected;
-        }
+        // the ids of a module start at 1 and are consecutive from 1 to the number of nodes it
+        // made: the module parsed next is numbered from 1 again. The nodes the parser dropped
+        // while it parsed (the literals merged into one by an implicit concatenation) took an id
+        // of the module too, so the last id is above the number of nodes of the tree by exactly
+        // the number of nodes dropped
         REQUIRE(first[0] == 1);
-        REQUIRE(first.back() == uint32(first.size()) + skipped);
-        // parsing the same program again gives the same ids
-        REQUIRE(parse_ids() == first);
+        REQUIRE(first.back() == uint32(first.size() + dropped));
+        // parsing the same program again gives the same ids, and drops the same nodes
+        auto [again, again_dropped] = parse_ids();
+        REQUIRE(again == first);
+        REQUIRE(again_dropped == dropped);
     }
 }
 
@@ -1646,12 +1637,16 @@ TEST_CASE("Parser_NodeIds_Programs") {
 TEST_CASE("Parser_NodeIds_Threads") {
     String code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x], {k: v}\n";
 
+    // the ids of one parse of `code`, empty when it does not parse. It captures `code` by
+    // reference: the threads only read it, and the test case outlives them
     auto parse_ids = [&]() {
         StringBuffer reader(code);
         Lexer        lex(reader);
         Parser       parser(lex);
         auto         mod = Unique<Module>(parser.parse_module());
-        REQUIRE(!parser.has_errors());
+        if (parser.has_errors()) {
+            return Array<uint32>();
+        }
 
         Array<Node*> nodes;
         collect_nodes(mod.get(), nodes);
@@ -1668,10 +1663,16 @@ TEST_CASE("Parser_NodeIds_Threads") {
     REQUIRE(single.size() > 10);
     REQUIRE(single[0] == 1);
 
+    // the workers do not use the Catch2 assertions: they are not thread safe. A worker counts
+    // the parses whose ids differ from the ones of this thread, and the ones that did not parse
     std::atomic<int> bad{0};
+    std::atomic<int> unparsed{0};
     auto             worker = [&]() {
         for (int i = 0; i < 200; i++) {
-            if (parse_ids() != single) {
+            Array<uint32> ids = parse_ids();
+            if (ids.empty()) {
+                unparsed++;
+            } else if (ids != single) {
                 bad++;
             }
         }
@@ -1684,6 +1685,7 @@ TEST_CASE("Parser_NodeIds_Threads") {
     for (std::thread& thread: threads) {
         thread.join();
     }
+    REQUIRE(unparsed.load() == 0);
     REQUIRE(bad.load() == 0);
     // this thread is not disturbed either
     REQUIRE(parse_ids() == single);

@@ -13,12 +13,13 @@ namespace lython {
 
 // The ids of the AST nodes of the module being parsed: they are handed out in the order the
 // nodes are created, a node keeps its id for as long as it lives (moving it to another parent,
-// copying it, a pass rewriting it do not change it) and the ids of one module are 1, 2, ... in
-// creation order: the same source always gives the same ids.
+// copying its location, merging a display into another one do not change it) and the ids of one
+// module are 1, 2, ... in creation order: the same source always gives the same ids.
 //
 // The parser opens the sequence for the module it parses (Parser::parse_module) and closes it
-// when it is done with it. A node built after the parse (sema, lowering, ...) gets no id (0),
-// like a node built outside of a parse.
+// when it is done with it. A node built outside of a parse gets no id (0), and so does a node
+// built after the parse: a copy of the tree (a TreeWalk pass, `new_from` -> `new_object`) is a
+// new node and is not numbered, nor are the nodes sema and lowering make.
 //
 // The sequence is per thread: two threads parsing at the same time (the VM of several modules,
 // an import during the analysis of another module) each number their own module from 1, so the
@@ -33,7 +34,9 @@ class NodeIds {
         return counter()++;
     }
 
-    // start numbering the nodes of a new module of this thread, from 1
+    // start numbering the nodes of a new module of this thread. From 1 when no module is being
+    // parsed yet; a nested begin() (a module parsed while another one is being parsed) continues
+    // the counter of the outer one, so the ids of the two modules stay distinct.
     static void begin() { depth() += 1; }
 
     // the module being parsed is done with: its nodes keep their ids, the ones built from now on
