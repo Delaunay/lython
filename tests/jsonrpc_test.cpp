@@ -86,6 +86,61 @@ class ChunkedStream: public std::istream
     Buffer buffer;
 };
 
+// a stream whose reads return one piece at a time, the pieces given by `sizes`: the sizes are the
+// boundaries of the reads of the server, so a read may hold any number of messages and may end in
+// the middle of one. The stream ends after its last piece
+//
+// `underflow` marks the end of the stream whatever the piece a read asks for, so `read` stops on
+// it and the session ends
+class PiecesStream: public std::istream
+{
+  public:
+    PiecesStream(std::string text, std::vector<std::size_t> sizes)
+        : std::istream(&buffer), buffer(std::move(text), std::move(sizes)) {}
+
+  private:
+    class Buffer: public std::streambuf
+    {
+      public:
+        Buffer(std::string text, std::vector<std::size_t> sizes)
+            : chars(text.begin(), text.end()), sizes(std::move(sizes)), piece(0) {
+            setg(chars.data(), chars.data(), chars.data() + chars.size());
+        }
+
+      protected:
+        // the bytes of the piece the read is served: never more than the piece, and never past
+        // the text
+        std::streamsize xsgetn(char* s, std::streamsize n) override {
+            std::streamsize available = std::streamsize(egptr() - gptr());
+            std::streamsize piece_size = piece < sizes.size() ? std::streamsize(sizes[piece]) : 0;
+            std::streamsize count = std::min<std::streamsize>(n, std::min<std::streamsize>(available, piece_size));
+            if (count <= 0) {
+                return 0;
+            }
+            std::memcpy(s, gptr(), size_t(count));
+            gbump(int(count));
+            // the piece is served: the next read is served the next piece of the stream
+            if (gptr() == egptr() || std::size_t(count) >= piece_size) {
+                ++piece;
+            }
+            return count;
+        }
+
+        // the end of the stream: `underflow` of the streambuf marks it, and `read` stops on it
+        int_type underflow() override {
+            return traits_type::eof();
+        }
+
+        std::vector<char> chars;
+        // the size of every read of the server, in order
+        std::vector<std::size_t> sizes;
+        // the read being served
+        std::size_t piece;
+    };
+
+    Buffer buffer;
+};
+
 // a header name of the framing, compared case insensitively (the header names are ASCII)
 bool header_name_is(std::string_view name, std::string_view lower) {
     if (name.size() != lower.size()) {
@@ -216,6 +271,19 @@ std::vector<std::string> replies_chunked(Framing framing, std::string const& inp
     options_of_server.framing = options;
     Server server(framing, dispatcher, options_of_server);
     ChunkedStream in(input, chunk);
+    std::ostringstream out;
+    server.serve(in, out);
+    return split_messages(out.str(), framing);
+}
+
+// the replies of a stream whose reads return one piece at a time, the pieces of `sizes`
+std::vector<std::string> replies_pieces(Framing framing, std::string const& input, Dispatcher& dispatcher,
+                                        std::vector<std::size_t> const& sizes,
+                                        std::vector<std::string>* logs = nullptr) {
+    dispatcher.log = test_log(logs);
+    ServerOptions options_of_server = server_options_of(logs);
+    Server server(framing, dispatcher, options_of_server);
+    PiecesStream in(input, sizes);
     std::ostringstream out;
     server.serve(in, out);
     return split_messages(out.str(), framing);
@@ -398,6 +466,44 @@ TEST_CASE("Jsonrpc_header_framing") {
         CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
     }
 
+    SECTION("two messages in one read and a third in the next") {
+        // the first read holds two whole messages: every byte of it is fed once, so the second is
+        // not answered twice and the third is not lost
+        std::string wire = lsp(request("echo", "1")) + lsp(request("echo", "2")) + lsp(request("echo", "3"));
+        std::size_t first = wire.find(lsp(request("echo", "2")));
+        auto messages = replies_pieces(Framing::Header, wire, dispatcher, {first, wire.size() - first});
+        REQUIRE(messages.size() == 3);
+        CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+        CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+        CHECK(messages[2] == "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}");
+    }
+
+    SECTION("a read that ends in the middle of a message") {
+        // the first read holds a whole message and the start of the next one, the second read holds
+        // its rest and a whole message of its own
+        std::string first_message = lsp(request("echo", "1"));
+        std::string second_message = lsp(request("echo", "2"));
+        std::string wire = first_message + second_message + lsp(request("echo", "3"));
+        std::size_t split = first_message.size() + second_message.size() / 2;
+        auto messages = replies_pieces(Framing::Header, wire, dispatcher, {split, wire.size() - split});
+        REQUIRE(messages.size() == 3);
+        CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+        CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+        CHECK(messages[2] == "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}");
+    }
+
+    SECTION("a message with a body of no byte") {
+        // Content-Length: 0 is a complete message: the message queued behind it is served by the
+        // same read, and the session does not stop on it
+        std::string wire = lsp(request("echo", "1")) + "Content-Length: 0\r\n\r\n" + lsp(request("echo", "2"));
+        std::vector<std::string> logs;
+        auto messages = replies(Framing::Header, wire, dispatcher, FramingOptions(), &logs);
+        REQUIRE(messages.size() == 2);
+        CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+        CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+        CHECK(logs.empty());
+    }
+
     SECTION("a malformed body is a parse error and the stream keeps serving") {
         std::vector<std::string> logs;
         auto messages = replies(Framing::Header, lsp("{not json") + lsp(request("echo", "3")), dispatcher,
@@ -541,6 +647,33 @@ TEST_CASE("Jsonrpc_line_framing") {
         REQUIRE(messages.size() == 2);
         CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
         CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+    }
+
+    SECTION("two messages in one read and a third in the next") {
+        // the first read holds two whole lines: every byte of it is fed once, so the second is
+        // not answered twice and the third is not lost
+        std::string wire = std::string(request("echo", "1") + "\n") + request("echo", "2") + "\n" +
+                           request("echo", "3") + "\n";
+        std::size_t first = wire.find(request("echo", "2"));
+        auto messages = replies_pieces(Framing::Line, wire, dispatcher, {first, wire.size() - first});
+        REQUIRE(messages.size() == 3);
+        CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+        CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+        CHECK(messages[2] == "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}");
+    }
+
+    SECTION("a read that ends in the middle of a message") {
+        // the first read holds a whole line and the start of the next one, the second read holds
+        // its rest and a whole line of its own
+        std::string first_message = std::string(request("echo", "1") + "\n");
+        std::string second_message = request("echo", "2") + "\n";
+        std::string wire = first_message + second_message + request("echo", "3") + "\n";
+        std::size_t split = first_message.size() + second_message.size() / 2;
+        auto messages = replies_pieces(Framing::Line, wire, dispatcher, {split, wire.size() - split});
+        REQUIRE(messages.size() == 3);
+        CHECK(messages[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+        CHECK(messages[1] == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+        CHECK(messages[2] == "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}");
     }
 
     SECTION("a malformed line is a parse error and the stream keeps serving") {

@@ -242,10 +242,10 @@ class HeaderFramer: public Framer
     explicit HeaderFramer(FramingOptions options): options(options) {}
 
     Frame feed(std::string_view bytes) override {
-        // the bytes of the read are copied into the buffer of the framer: `bytes` point into the
-        // buffer the caller reads the stream into, and the framer keeps them past that read. The
-        // framer owns the bytes it was given: the caller feeds every read once and drops what a
-        // frame consumed, so no byte is ever fed twice
+        // the framer owns the bytes it is given: it appends them to what it holds and keeps them
+        // past the read that brought them, so a message split over any number of reads is
+        // reassembled. `serve` feeds every read exactly once and then drains the buffer with empty
+        // feeds, so no byte of the stream is ever fed twice
         buffer.append(bytes);
         if (headers_pending) {
             std::size_t end = header_end(buffer);
@@ -274,8 +274,10 @@ class HeaderFramer: public Framer
         }
         Frame frame;
         // the bytes of the header block are consumed with the body: one frame, one stretch of the
-        // buffer, so the bytes of a message are counted once, whatever the reads
-        frame.complete = body_length > 0;
+        // buffer, so the bytes of a message are counted once, whatever the reads. A body of no
+        // byte is a complete message too: the messages queued behind it are served by the next
+        // feed() of the same buffer
+        frame.complete = true;
         frame.body.assign(buffer.data() + headers, body_length);
         std::size_t whole = headers + body_length;
         frame.consumed = whole;
@@ -347,8 +349,9 @@ class LineFramer: public Framer
     explicit LineFramer(FramingOptions options): options(options) {}
 
     Frame feed(std::string_view bytes) override {
-        // the bytes of the read are copied into the buffer of the framer: `bytes` point into the
-        // buffer the caller reads the stream into, and the framer keeps them past that read
+        // the bytes of the read are copied into the buffer of the framer: the framer owns them and
+        // keeps them past the read that brought them, so a message split over any number of reads
+        // is reassembled
         buffer.append(bytes);
         // the bytes of the lines the framer has not given out yet: `consumed` counts the bytes of
         // the buffer the frame took, so a caller that feeds one read never feeds a byte twice
@@ -594,30 +597,27 @@ void Server::serve(std::istream& in, std::ostream& out) {
             break;
         }
 
-        // the framer owns the bytes it is given: it appends them to what it holds and keeps the
-        // bytes of the messages that are not complete yet, so a message split over any number of
-        // reads is reassembled. One read may hold any number of messages: the framer completes one
-        // per feed() and counts the bytes of the buffer the frame took, so the read is fed again
-        // while it holds one and every byte of it is fed once
-        std::size_t offset = 0;
         try {
-            // the framer owns the bytes it is given: it keeps what a message is not whole with, so
-            // a message split over any number of reads is reassembled. One feed() completes one
-            // message and counts the bytes of the buffer the frame took, so the read is fed again
-            // while it holds one and every byte of it is fed once
-            while (offset < std::size_t(read)) {
-                Frame frame = framer->feed(std::string_view(bytes.data() + offset, std::size_t(read) - offset));
+            // the framer owns the bytes it is given: it appends them to what it holds and keeps
+            // the bytes of the messages that are not complete yet, so a message split over any
+            // number of reads is reassembled. One read may hold any number of messages, so the
+            // read is fed once and the framer is then asked for the messages the bytes it holds
+            // complete: an empty feed() drains the buffer without appending anything, so no byte
+            // of the stream is ever fed twice
+            std::string_view chunk(bytes.data(), std::size_t(read));
+            for (;;) {
+                Frame frame = framer->feed(chunk);
+                chunk = {};
                 if (!frame.complete) {
                     // the rest of the message arrives with the next read
                     break;
                 }
                 if (frame.consumed == 0) {
-                    // the framer completed a message and took nothing of the read: it would take
-                    // the same bytes for ever. The session is over rather than spin on it
+                    // the framer completed a message and took nothing of its buffer: it would
+                    // take the same bytes for ever. The session is over rather than spin on it
                     log("jsonrpc: the framer consumed nothing of a complete frame");
                     return;
                 }
-                offset += frame.consumed;
                 std::string body = std::move(frame.body);
                 if (!body.empty()) {
                     // a message of the stream: its reply, written and flushed with the replies of

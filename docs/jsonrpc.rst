@@ -86,6 +86,11 @@ Serving a stream
 flushed); the replies of the handlers are written by ``serve``. A framing error is logged and ends
 the loop: the bytes of the stream cannot be trusted any more.
 
+Every byte of a read is fed to the framer **once**: ``serve`` feeds the read, then asks the framer
+for the messages the bytes it holds complete (an empty ``feed()`` drains its buffer without
+appending anything). A read that holds several messages therefore answers each of them once, and a
+message split over two reads is reassembled from the bytes the framer keeps.
+
 What a read does, and when the session ends
 ------------------------------------------
 
@@ -112,7 +117,9 @@ Testing
 
 ``tests/jsonrpc_test.cpp`` (the ctest ``jsonrpc``, the binary ``bin/jsonrpc_test``) feeds framed
 byte streams to the server and checks the replies it writes: both framings, a message split across
-reads (a stream that reads one byte at a time), two messages in one read, CRLF line endings and
+reads (a stream that reads one byte at a time), two messages in one read and a third in the next,
+a read that ends in the middle of a message (a stream whose reads return one piece at a time, the
+pieces given by the test), a ``Content-Length: 0`` message, CRLF line endings and
 blank lines, malformed JSON (a parse error reply, the reason on the log, the stream keeps serving),
 a message that is not a message of the protocol, the limits of the framings, a framing error that
 writes nothing but protocol messages, and the replies of the dispatcher. The two commands are
