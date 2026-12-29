@@ -6,16 +6,16 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Every push / PR: the tests (Debug, coverage), the tests under the sanitizers (sanitizers: ASan
-# + UBSan; tsan: ThreadSanitizer, the multithreaded tests) and the shipped builds
-# (release-build.yml: linux Release without LLVM, the wasm bundle) in parallel. On master the
-# builds become the rolling `nightly` pre-release (publish-nightly) and the coverage report +
-# playground the GitHub Pages site (pages).
+# Every push / PR, in parallel: the tests under ASan + UBSan with coverage (sanitizers, merged by
+# the coverage job), the multithreaded tests under ThreadSanitizer (tsan), the build with the LLVM
+# backend (llvm: compiled, the other jobs are NO_LLVM), the windows build (MSVC, not a gate yet)
+# and the shipped builds (release-build.yml: linux Release without LLVM, the wasm bundle). On
+# master the builds become the rolling `nightly` pre-release (publish-nightly) and the coverage
+# report + playground the GitHub Pages site (pages).
 #
-# Speed: every job compiles through ccache and links with mold (multi-threaded; linking the
+# Speed: every linux job compiles through ccache and links with mold (multi-threaded; linking the
 # debug binaries is most of a rebuild), the tests run 4 at a time (the runners have 4 cores),
-# split in shards of every Nth test (ctest -I <shard>,,N): the tests in 2 jobs (their coverage is
-# merged by the coverage job), the sanitized suite in 4 (it keeps 4 cores busy for ~7 min).
+# the suite split in 4 jobs of every 4th test (ctest -I <shard>,,4).
 
 permissions:
   contents: read
@@ -27,12 +27,9 @@ env:
   LLVM_VERSION: 16
 
 jobs:
-  tests:
+  # The build with the LLVM backend (the other jobs build with NO_LLVM=1): compiled, not tested
+  llvm:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
 
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +54,7 @@ jobs:
       # conan for C++ deps; libclang + argklass for lython/header/header.py (generates src/generated.cpp)
       - name: Install python tools
         run: |
-          pip install conan libclang==18.1.1 argklass gcovr
+          pip install conan libclang==18.1.1 argklass
           conan profile detect --force
 
       - name: Cache conan packages
@@ -75,7 +72,7 @@ jobs:
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: linux-coverage
+          key: linux-llvm
 
       - name: Configure
         run: |
@@ -90,7 +87,7 @@ jobs:
               -DClang_DIR="/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/clang"                 \
               -DBUILD_TESTING=ON                                                          \
               -DBUILD_BENCHMARKS=OFF                                                      \
-              -DWITH_COVERAGE=ON
+              -DWITH_COVERAGE=OFF
 
       # Hard gate: the compiler itself must build
       - name: Compile lython
@@ -99,37 +96,11 @@ jobs:
       - name: Compile tests
         run: cmake --build build/build/Debug --parallel -- -k 0
 
-      - name: Test
-        working-directory: build/build/Debug
-        run: ctest --output-on-failure --parallel 4 --timeout 60 -I ${{ matrix.shard }},,2
-
-      # This shard's coverage, as a gcovr tracefile: the coverage job merges the shards.
-      # Kept when tests fail, not when the run was cancelled.
-      - name: Coverage data
-        if: ${{ !cancelled() }}
-        run: |
-          gcovr --root . --object-directory build/build/Debug -j 4 \
-              --exclude 'dependencies/.*' --exclude 'build/.*'  \
-              --exclude 'tests/.*' --exclude 'benchmarks/.*'    \
-              --exclude 'src/tide/.*'                           \
-              --gcov-ignore-errors=no_working_dir_found         \
-              --gcov-ignore-parse-errors=all                    \
-              --json coverage-${{ matrix.shard }}.json
-
-      - name: Keep the coverage data
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-data-${{ matrix.shard }}
-          path: coverage-${{ matrix.shard }}.json
-          if-no-files-found: ignore
-          retention-days: 1
-
-  # The coverage of the test shards merged: the report, Codecov, and on master the report for the
+  # The coverage of the sanitizer shards merged: the report, Codecov, and on master the report for the
   # pages job. Report history lives on the gh-pages branch: https://delaunay.github.io/lython/coverage/
   # (coverage.csv + evolution.html + badge.svg at the root); only master updates it, in the pages job.
   coverage:
-    needs: tests
+    needs: sanitizers
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     outputs:
@@ -197,6 +168,7 @@ jobs:
   # leak makes the program exit 1). The sanitized tests run 2-5x slower: the longest (rvm,
   # rvm_threads, rvm_core.gc_builtins) take a few minutes, hence the longer per-test timeout.
   # Split in four jobs (every fourth test: ctest -I <shard>,,4), all built through the same ccache.
+  # With coverage (gcov): each shard keeps a gcovr tracefile, the coverage job merges them.
   sanitizers:
     runs-on: ubuntu-24.04
     strategy:
@@ -221,7 +193,7 @@ jobs:
 
       - name: Install python tools
         run: |
-          pip install conan libclang==18.1.1 argklass
+          pip install conan libclang==18.1.1 argklass gcovr
           conan profile detect --force
 
       - name: Cache conan packages
@@ -254,7 +226,7 @@ jobs:
               -DLY_SANITIZE=address,undefined                                             \
               -DBUILD_TESTING=ON                                                          \
               -DBUILD_BENCHMARKS=OFF                                                      \
-              -DWITH_COVERAGE=OFF
+              -DWITH_COVERAGE=ON
 
       - name: Compile
         run: cmake --build build/build/Debug --parallel
@@ -265,6 +237,28 @@ jobs:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --output-on-failure --parallel 4 --timeout 600 -I ${{ matrix.shard }},,4
+
+      # This shard's coverage, as a gcovr tracefile: the coverage job merges the shards.
+      # Kept when tests fail, not when the run was cancelled.
+      - name: Coverage data
+        if: ${{ !cancelled() }}
+        run: |
+          gcovr --root . --object-directory build/build/Debug -j 4 \
+              --exclude 'dependencies/.*' --exclude 'build/.*'  \
+              --exclude 'tests/.*' --exclude 'benchmarks/.*'    \
+              --exclude 'src/tide/.*'                           \
+              --gcov-ignore-errors=no_working_dir_found         \
+              --gcov-ignore-parse-errors=all                    \
+              --json coverage-${{ matrix.shard }}.json
+
+      - name: Keep the coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-data-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 1
 
   # The tests that run code on several threads (the ctest label `threads`: the VMs of the
   # threads module, the event loops woken up from other threads, concurrent VMs, the pool)
@@ -340,6 +334,67 @@ jobs:
           sudo sysctl vm.mmap_rnd_bits=28
           ctest --output-on-failure --parallel 4 --timeout 900 -L threads
 
+  # Windows (MSVC, Debug, NO_LLVM): the compiler and the tests. Not a gate yet (continue-on-error):
+  # the windows port (src/os/windows.cpp) was never built in CI, it reports while it is fixed.
+  windows:
+    runs-on: windows-2022
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Submodules
+        run: git submodule update --init --depth 1 dependencies/xxHash
+
+      # cl.exe, link.exe and the Windows SDK on PATH (ninja does not set them up)
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install python tools
+        run: |
+          pip install conan libclang==18.1.1 argklass ninja
+          conan profile detect --force
+
+      - name: Cache conan packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ runner.os }}-debug-${{ hashFiles('.github/ci/conanfile.txt', 'conan/debug') }}
+
+      # Ninja (single configuration): the same build/build/Debug layout as on linux
+      - name: Install dependencies
+        run: |
+          conan install .github/ci/conanfile.txt \
+              --output-folder=build --build=missing \
+              -pr:b ./conan/debug -pr:h ./conan/debug \
+              -c tools.cmake.cmaketoolchain:generator=Ninja
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/build/Debug -G Ninja                                        \
+              -DCMAKE_TOOLCHAIN_FILE=build/build/Debug/generators/conan_toolchain.cmake    \
+              -DCMAKE_BUILD_TYPE=Debug                                                    \
+              -DNO_LLVM=1                                                                 \
+              -DBUILD_TESTING=ON                                                          \
+              -DBUILD_BENCHMARKS=OFF                                                      \
+              -DWITH_COVERAGE=OFF
+
+      - name: Compile lython
+        run: cmake --build build/build/Debug --parallel --target lython
+
+      - name: Compile tests
+        run: cmake --build build/build/Debug --parallel -- -k 0
+
+      - name: Test
+        working-directory: build/build/Debug
+        run: ctest --output-on-failure --parallel 4 --timeout 120
+
   # linux x86_64 Release (NO_LLVM) + the wasm bundle, as `nightly`
   build:
     uses: ./.github/workflows/release-build.yml
@@ -350,7 +405,7 @@ jobs:
   # https://github.com/Delaunay/lython/releases/tag/nightly
   # A newer master push cancels a publish in progress (only the latest nightly matters).
   publish-nightly:
-    needs: [tests, build]
+    needs: [llvm, sanitizers, build]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     permissions:
