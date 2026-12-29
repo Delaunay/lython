@@ -668,7 +668,7 @@ class PurePath(object):
         elif self._flavour is posixpath:
             # Optimization: work with raw paths on POSIX.
             for path in self._raw_paths:
-                if path.startswith('/'):
+                if posixpath.isabs(path):  # D:/a on Windows
                     return True
             return False
         else:

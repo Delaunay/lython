@@ -1,9 +1,9 @@
 #include "rvm/loader.h"
 #include "rvm/frozen.h"
 
+#include "os/files.h"
+
 #include <algorithm>
-#include <cstdio>
-#include <sys/stat.h>
 
 namespace lython {
 namespace rvm {
@@ -14,28 +14,16 @@ namespace rvm {
 // ----
 
 bool DiskFileSystem::read(std::string const& path, std::string& out) {
-    FILE* file = fopen(path.c_str(), "rb");
-    if (file == nullptr) {
+    files::Stat info;
+    if (files::stat(path, info) != 0 || files::is_directory(info.mode)) {
         return false;
     }
-    struct stat info;
-    if (fstat(fileno(file), &info) != 0 || S_ISDIR(info.st_mode)) {
-        fclose(file);
-        return false;
-    }
-    out.clear();
-    char        buffer[4096];
-    std::size_t n;
-    while ((n = fread(buffer, 1, sizeof(buffer), file)) > 0) {
-        out.append(buffer, n);
-    }
-    fclose(file);
-    return true;
+    return files::read_file(path, out) == 0;
 }
 
 bool DiskFileSystem::is_directory(std::string const& path) {
-    struct stat info;
-    return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+    files::Stat info;
+    return files::stat(path, info) == 0 && files::is_directory(info.mode);
 }
 
 // Memory

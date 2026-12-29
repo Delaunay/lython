@@ -2,13 +2,15 @@
 // Builtin types, functions and modules
 //
 
+#include "utilities/unicode.h"
+#include "os/intrinsics.h"
 #include "comptime/builders.h"
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
-#include <locale>
+#include <locale>  // std::ctype_base masks
 #include <algorithm>
 #include <cfloat>
 #include <climits>
@@ -1943,7 +1945,7 @@ static TValue fn_sum(VM& vm, TValue, CallArgs const& args) {
     while (vm.next(it, v)) {
         TValue& total = held[1];
         int64_t r;
-        if (total.is_int() && v.is_int() && !__builtin_add_overflow(total.i, v.i, &r)) {
+        if (total.is_int() && v.is_int() && !LY_ADD_OVERFLOW(total.i, v.i, &r)) {
             total.i = r;
         } else {
             TValue t = vm.binop(OpCode::ADD, total, v);
@@ -3977,125 +3979,53 @@ METHOD(str_count) {
     return TValue::integer(n);
 }
 
-// Unicode character classes and case mapping: the wide ctype facet of a UTF-8 locale
-// (simple case mapping), tables for latin-1, greek and cyrillic when none is installed
-static std::ctype<wchar_t> const* unicode_ctype() {
-    static std::ctype<wchar_t> const* facet = []() -> std::ctype<wchar_t> const* {
-        for (const char* name: {"C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"}) {
-            try {
-                static std::locale* loc = nullptr;
-                loc                     = new std::locale(name);  // lives as long as the program
-                return &std::use_facet<std::ctype<wchar_t>>(*loc);
-            } catch (std::exception const&) {
-            }
-        }
-        return nullptr;
-    }();
-    return sizeof(wchar_t) >= 4 ? facet : nullptr;
-}
-
-// Unicode White_Space outside ASCII
-static bool unicode_space(uint32_t c) {
-    return c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
-           c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
-}
-
-// decimal digits (Nd) of the common scripts outside ASCII
-static bool unicode_digit(uint32_t c) {
-    static const uint32_t zeros[] = {0x660,  0x6F0,  0x7C0,  0x966,  0x9E6,  0xA66,  0xAE6,  0xB66,
-                                     0xBE6,  0xC66,  0xCE6,  0xD66,  0xDE6,  0xE50,  0xED0,  0xF20,
-                                     0x1040, 0x1090, 0x17E0, 0x1810, 0xFF10, 0x1D7CE};
-    for (uint32_t zero: zeros) {
-        if (c >= zero && c < zero + 10) {
-            return true;
-        }
-    }
-    return false;
-}
-
+// Unicode character classes and case mapping: python's, from the tables of utilities/unicode
+// (generated from CPython's unicodedata), the same on every system
 static bool char_is(uint32_t c, std::ctype_base::mask mask, int (*ascii)(int)) {
     if (c < 0x80) {
         return ascii(int(c)) != 0;
     }
-    if (mask == std::ctype_base::space) {
-        return unicode_space(c);
+    uint8_t flags = unicode_class(c);
+    switch (mask) {
+    case std::ctype_base::alnum: return (flags & UC_Alnum) != 0;
+    case std::ctype_base::alpha: return (flags & UC_Alpha) != 0;
+    case std::ctype_base::digit: return (flags & UC_Digit) != 0;
+    case std::ctype_base::space: return (flags & UC_Space) != 0;
+    case std::ctype_base::upper: return (flags & UC_Upper) != 0;
+    case std::ctype_base::lower: return (flags & UC_Lower) != 0;
+    default: return false;
     }
-    if (mask == std::ctype_base::digit) {
-        return unicode_digit(c);
-    }
-    if (mask == std::ctype_base::alnum && unicode_digit(c)) {
-        return true;
-    }
-    if (mask == std::ctype_base::alpha && unicode_digit(c)) {
-        return false;
-    }
-    if (auto const* facet = unicode_ctype()) {
-        return facet->is(mask, wchar_t(c));
-    }
-    // latin-1, greek and cyrillic letters
-    bool letter = (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7) || (c >= 0x370 && c <= 0x3FF) ||
-                  (c >= 0x400 && c <= 0x4FF);
-    if (mask == std::ctype_base::space) {
-        return c == 0x85 || c == 0xA0 || c == 0x2028 || c == 0x2029 || c == 0x3000;
-    }
-    if (mask == std::ctype_base::digit) {
-        return false;
-    }
-    return letter;
 }
 
-static uint32_t to_upper(uint32_t c) {
-    if (c < 0x80) {
-        return uint32_t(std::toupper(int(c)));
-    }
-    if (auto const* facet = unicode_ctype()) {
-        return uint32_t(facet->toupper(wchar_t(c)));
-    }
-    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F)) {
-        return c - 0x20;
-    }
-    if (c >= 0x450 && c <= 0x45F) {
-        return c - 0x50;
-    }
-    return c;
-}
-
-static uint32_t to_lower(uint32_t c) {
-    if (c < 0x80) {
-        return uint32_t(std::tolower(int(c)));
-    }
-    if (auto const* facet = unicode_ctype()) {
-        return uint32_t(facet->tolower(wchar_t(c)));
-    }
-    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F)) {
-        return c + 0x20;
-    }
-    if (c >= 0x400 && c <= 0x40F) {
-        return c + 0x50;
-    }
-    return c;
-}
+static uint32_t to_upper(uint32_t c) { return c < 0x80 ? uint32_t(std::toupper(int(c))) : simple_upper(c); }
+static uint32_t to_lower(uint32_t c) { return c < 0x80 ? uint32_t(std::tolower(int(c))) : simple_lower(c); }
 
 // the character classes of the regular expressions (re.cpp)
 bool     unicode_isalnum(uint32_t c) { return char_is(c, std::ctype_base::alnum, ::isalnum); }
-bool     unicode_isdecimal(uint32_t c) { return c < 0x80 ? (c >= '0' && c <= '9') : unicode_digit(c); }
+bool     unicode_isdecimal(uint32_t c) { return c < 0x80 ? (c >= '0' && c <= '9') : (unicode_class(c) & UC_Decimal) != 0; }
 bool     unicode_isspace(uint32_t c) { return char_is(c, std::ctype_base::space, ::isspace); }
 uint32_t unicode_lower(uint32_t c) { return to_lower(c); }
 uint32_t unicode_upper(uint32_t c) { return to_upper(c); }
 
-static bool is_upper_char(uint32_t c) { return char_is(c, std::ctype_base::upper, ::isupper) && to_lower(c) != c; }
-static bool is_lower_char(uint32_t c) {
-    // ß has no simple upper case but is a lower case letter
-    return char_is(c, std::ctype_base::lower, ::islower) && (to_upper(c) != c || c == 0xDF);
-}
+static bool is_upper_char(uint32_t c) { return char_is(c, std::ctype_base::upper, ::isupper); }
+static bool is_lower_char(uint32_t c) { return char_is(c, std::ctype_base::lower, ::islower); }
 static bool is_alpha_char(uint32_t c) { return char_is(c, std::ctype_base::alpha, ::isalpha); }
 
-// full case mapping of the characters that change length (ß -> SS)
+// python's full case mapping (ß -> SS)
 static std::string upper_text(uint32_t c) {
-    if (c == 0xDF) {
-        return "SS";
-    }
-    return utf8_encode(to_upper(c));
+    std::string out;
+    upper_utf8(c, out);
+    return out;
+}
+static std::string lower_text(uint32_t c) {
+    std::string out;
+    lower_utf8(c, out);
+    return out;
+}
+static std::string title_text(uint32_t c) {
+    std::string out;
+    title_utf8(c, out);
+    return out;
 }
 
 static TValue map_chars(VM& vm, TValue bound, CallArgs const& args, const char* name, bool upper) {
@@ -4105,7 +4035,7 @@ static TValue map_chars(VM& vm, TValue bound, CallArgs const& args, const char* 
     out.reserve(self->data.size());
     for (auto c: utf8_chars(self->data)) {
         uint32_t cp = utf8_decode(c);
-        out += upper ? upper_text(cp) : utf8_encode(to_lower(cp));
+        out += upper ? upper_text(cp) : lower_text(cp);
     }
     return vm.str(out);
 }
@@ -4119,25 +4049,26 @@ METHOD(str_capitalize) {
     bool        first = true;
     for (auto c: utf8_chars(str_arg(vm, p.self, "capitalize")->data)) {
         uint32_t cp = utf8_decode(c);
-        out += first ? upper_text(cp) : utf8_encode(to_lower(cp));
+        out += first ? title_text(cp) : lower_text(cp);
         first = false;
     }
     return vm.str(out);
 }
 
+// the Cased characters of python (A, a, ǅ); the titlecase ones (ǅ) are neither upper nor lower
+static bool is_cased_char(uint32_t c) {
+    return c < 0x80 ? (std::isalpha(int(c)) != 0) : (unicode_class(c) & UC_Cased) != 0;
+}
+static bool is_title_char(uint32_t c) { return is_cased_char(c) && !is_upper_char(c) && !is_lower_char(c); }
+
 METHOD(str_title) {
     Params      p(vm, bound, args, "title");
     std::string out;
-    bool        start = true;
+    bool        previous = false;  // the previous character is cased
     for (auto c: utf8_chars(str_arg(vm, p.self, "title")->data)) {
         uint32_t cp = utf8_decode(c);
-        if (is_alpha_char(cp)) {
-            out += start ? upper_text(cp) : utf8_encode(to_lower(cp));
-            start = false;
-        } else {
-            out += utf8_encode(cp);
-            start = true;
-        }
+        out += previous ? lower_text(cp) : title_text(cp);
+        previous = is_cased_char(cp);
     }
     return vm.str(out);
 }
@@ -4156,6 +4087,25 @@ static TValue char_class(VM& vm, TValue bound, CallArgs const& args, const char*
     }
     return TValue::boolean(true);
 }
+
+// isdecimal / isnumeric: the digits in ASCII, the UnicodeClass flag outside
+static TValue char_flag(VM& vm, TValue bound, CallArgs const& args, const char* name, uint8_t flag) {
+    Params             p(vm, bound, args, name);
+    std::string const& s = str_arg(vm, p.self, name)->data;
+    if (s.empty()) {
+        return TValue::boolean(false);
+    }
+    for (auto c: utf8_chars(s)) {
+        uint32_t cp = utf8_decode(c);
+        if (cp < 0x80 ? !(cp >= '0' && cp <= '9') : (unicode_class(cp) & flag) == 0) {
+            return TValue::boolean(false);
+        }
+    }
+    return TValue::boolean(true);
+}
+
+METHOD(str_isdecimal) { return char_flag(vm, bound, args, "isdecimal", UC_Decimal); }
+METHOD(str_isnumeric) { return char_flag(vm, bound, args, "isnumeric", UC_Numeric | UC_Digit | UC_Decimal); }
 
 METHOD(str_isdigit) { return char_class(vm, bound, args, "isdigit", std::ctype_base::digit, ::isdigit); }
 METHOD(str_isalpha) { return char_class(vm, bound, args, "isalpha", std::ctype_base::alpha, ::isalpha); }
@@ -4254,8 +4204,7 @@ METHOD(str_isprintable) {
     Params p(vm, bound, args, "isprintable");
     for (auto c: utf8_chars(str_arg(vm, p.self, "isprintable")->data)) {
         uint32_t cp = utf8_decode(c);
-        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0xA0) || cp == 0xAD ||
-            (cp != ' ' && unicode_space(cp)) || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        if (!is_printable(cp)) {
             return TValue::boolean(false);
         }
     }
@@ -4268,7 +4217,7 @@ METHOD(str_istitle) {
     bool   previous = false;  // the previous character is cased
     for (auto c: utf8_chars(str_arg(vm, p.self, "istitle")->data)) {
         uint32_t cp = utf8_decode(c);
-        if (is_upper_char(cp)) {
+        if (is_upper_char(cp) || is_title_char(cp)) {
             if (previous) {
                 return TValue::boolean(false);
             }
@@ -4290,7 +4239,7 @@ METHOD(str_swapcase) {
     std::string out;
     for (auto c: utf8_chars(str_arg(vm, p.self, "swapcase")->data)) {
         uint32_t cp = utf8_decode(c);
-        out += is_upper_char(cp) ? utf8_encode(to_lower(cp)) : is_lower_char(cp) ? upper_text(cp) : utf8_encode(cp);
+        out += is_upper_char(cp) ? lower_text(cp) : is_lower_char(cp) ? upper_text(cp) : utf8_encode(cp);
     }
     return vm.str(out);
 }
@@ -4300,7 +4249,7 @@ METHOD(str_casefold) {
     std::string out;
     for (auto c: utf8_chars(str_arg(vm, p.self, "casefold")->data)) {
         uint32_t cp = utf8_decode(c);
-        out += cp == 0xDF ? std::string("ss") : utf8_encode(to_lower(cp));
+        out += cp == 0xDF ? std::string("ss") : lower_text(cp);
     }
     return vm.str(out);
 }
@@ -5508,7 +5457,7 @@ METHOD(int_bit_count) {
     }
     int64_t  v   = self.as_int();
     uint64_t mag = v < 0 ? uint64_t(0) - uint64_t(v) : uint64_t(v);
-    return TValue::integer(int64_t(__builtin_popcountll(mag)));
+    return TValue::integer(int64_t(LY_POPCOUNT64(mag)));
 }
 
 METHOD(int_as_integer_ratio) {
@@ -7593,7 +7542,7 @@ static TValue math_prod(VM& vm, TValue, CallArgs const& args) {
     TValue        v;
     while (vm.next(it, v)) {
         int64_t r;
-        if (total.is_int() && v.is_int() && !__builtin_mul_overflow(total.i, v.i, &r)) {
+        if (total.is_int() && v.is_int() && !LY_MUL_OVERFLOW(total.i, v.i, &r)) {
             total.i = r;
         } else {
             total = vm.binop(OpCode::MUL, total, v);
@@ -7630,7 +7579,7 @@ static TValue math_sumprod(VM& vm, TValue, CallArgs const& args) {
             if (!finished && p.is_int() && q.is_int()) {
                 int64_t prod;
                 int64_t sum;
-                if (!__builtin_mul_overflow(p.i, q.i, &prod) && !__builtin_add_overflow(int_total, prod, &sum)) {
+                if (!LY_MUL_OVERFLOW(p.i, q.i, &prod) && !LY_ADD_OVERFLOW(int_total, prod, &sum)) {
                     int_total = sum;
                     int_used  = true;
                     continue;
@@ -9451,8 +9400,8 @@ void VM::init_builtins() {
     def(b.str, "capitalize", str_capitalize);
     def(b.str, "title", str_title);
     def(b.str, "isdigit", str_isdigit);
-    def(b.str, "isnumeric", str_isdigit);
-    def(b.str, "isdecimal", str_isdigit);
+    def(b.str, "isnumeric", str_isnumeric);
+    def(b.str, "isdecimal", str_isdecimal);
     def(b.str, "isalpha", str_isalpha);
     def(b.str, "isalnum", str_isalnum);
     def(b.str, "isspace", str_isspace);
