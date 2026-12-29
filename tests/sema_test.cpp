@@ -813,7 +813,9 @@ TEST_CASE("SEMA_RVM_Library_Modules") {
 // the logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
 // lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics: they are not mixed
 // unless --verbose (`lython rvm` does the same: outlog().disable_all()). `lython lint` is the only
-// place that turns them off, so the logs of an analysis stay on (the tests and the VM read them)
+// place that turns them off, so the logs of an analysis stay on (the tests and the VM read them).
+// --no-logs keeps them off even with --verbose (a lint of a program importing the standard library
+// logs far more than it reports)
 TEST_CASE("SEMA_Lint_Logs") {
     SECTION("the logs are off unless --verbose") {
         outlog().enable_all();
@@ -836,6 +838,15 @@ TEST_CASE("SEMA_Lint_Logs") {
         quietcmd.args->parse_args(quiet);
         CHECK_FALSE(quietcmd.args->get<bool>("--verbose"));
         quietcmd.main(*quietcmd.args);
+        CHECK_FALSE(outlog().is_enabled(LogLevel::Trace));
+
+        // --no-logs keeps them off with --verbose as well
+        LinterCmd silentcmd;
+        silentcmd.parser();
+        std::vector<std::string> silent{"lint", "--verbose", "--no-logs", file.c_str()};
+        silentcmd.args->parse_args(silent);
+        CHECK(silentcmd.args->get<bool>("--no-logs"));
+        silentcmd.main(*silentcmd.args);
         CHECK_FALSE(outlog().is_enabled(LogLevel::Trace));
 
         // the logs of the other analyses stay on: `lython lint` is the only place that turns them

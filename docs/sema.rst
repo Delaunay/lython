@@ -105,7 +105,8 @@ analysed are not left in that cache for a later analysis.
 The logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
 ``lib/`` it analyses) go to stdout, where ``lython lint`` prints its diagnostics: they are not
 mixed unless ``lython lint --verbose`` (``lython rvm`` does the same: its logs are off unless
-``--verbose``).
+``--verbose``). ``lython lint --no-logs`` keeps them off even with ``--verbose``: a lint of a
+program importing the standard library logs far more than it reports.
 
 ``Callable[[A, B], R]`` is an arrow: a call through such a value (a parameter, a variable bound to
 a function, a lambda) is checked by name — the number of positional arguments, the keyword ones

@@ -46,6 +46,11 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    p->add_argument("--no-logs")  //
+        .help("never show the compiler logs (the default of `lython rvm`)")
+        .default_value(false)
+        .implicit_value(true);
+
     p->add_argument("--json")  //
         .help("print the diagnostics as a JSON document (code, severity, message, range)")
         .default_value(false)
@@ -60,10 +65,13 @@ argparse::ArgumentParser* LinterCmd::parser() {
 }
 
 int LinterCmd::main(argparse::ArgumentParser const& args) {
-    // the logs of the compiler (the tokens the parser traces, the imports sema reads, the modules
-    // of lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics: they are not
-    // mixed unless --verbose (`lython rvm` does the same: outlog().disable_all())
-    if (!args.get<bool>("--verbose")) {
+    // The logs of the compiler (the tokens the parser traces, the imports sema reads, the modules
+    // of lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics. They are off
+    // by default: a lint reads the modules of the standard library, and their logs are far more
+    // than the diagnostics (--no-logs, or the absence of --verbose: `lython rvm` does the same).
+    // --verbose puts them back on stdout, mixed with the diagnostics
+    bool verbose = args.get<bool>("--verbose");
+    if (!verbose || args.get<bool>("--no-logs")) {
         outlog().disable_all();
     }
 
