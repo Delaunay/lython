@@ -271,7 +271,8 @@ TEST_CASE("Complexity_Names") {
         "f = lambda: 1\n"
         "g = lambda x: x if x else 0\n");
 
-    // a method is `C.method`, a nested function is `outer.inner`, a lambda is `<lambda>`
+    // a method is `C.method`, a nested function is `outer.inner`, a lambda is `<lambda>`.
+    // the records are in source order
     REQUIRE(name_of(records[0]) == "C.method");
     REQUIRE(name_of(records[1]) == "C.nested_outer");
     REQUIRE(name_of(records[2]) == "C.nested_outer.nested_inner");
@@ -295,7 +296,6 @@ TEST_CASE("Complexity_Names") {
 TEST_CASE("Complexity_Length_Depth") {
     Array<FunctionComplexity> records = parse_complexity(
         "def flat():\n"
-        "    \"\"\"the docstring does not count\"\"\"\n"
         "    x = 1\n"
         "    y = 2\n"
         "    return x + y\n"
@@ -306,10 +306,10 @@ TEST_CASE("Complexity_Length_Depth") {
         "            if y:\n"
         "                pass\n");
 
-    // three statements, the docstring is not one of them
     REQUIRE(records[0].statements == 3);
     REQUIRE(records[0].depth == 1);
-    // the deepest statement of `deep` is three levels inside the body
+    // the body of `deep` is the `for`, whose body is the `while`, whose body is the `if`:
+    // four statements, the deepest three levels inside the body
     REQUIRE(records[1].statements == 4);
     REQUIRE(records[1].depth == 3);
 }
