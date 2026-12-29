@@ -49,7 +49,9 @@ void Logger::push(std::string const& msg) {
     std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& outs = LogSystem::system().outputs;
     for(int proxy: outputs) {
-        outs[proxy]->write(msg);
+        if (proxy >= 0 && std::size_t(proxy) < outs.size() && outs[proxy]) {
+            outs[proxy]->write(msg);
+        }
     }
 }
 
@@ -57,7 +59,9 @@ void Logger::push(FormatBuffer const& msg) {
     std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& outs = LogSystem::system().outputs;
     for(int proxy: outputs) {
-        outs[proxy]->write(msg);
+        if (proxy >= 0 && std::size_t(proxy) < outs.size() && outs[proxy]) {
+            outs[proxy]->write(msg);
+        }
     }
 }
 
@@ -132,6 +136,15 @@ LogSystem::LogSystem() {
     outputs.push_back(std::make_unique<Stderr>());
 }
 
+// the output is dropped for good: the loggers that still hold its proxy never write again
+void LogSystem::remove_output(int index) {
+    std::lock_guard<std::recursive_mutex> lock(mu);
+    if (index < 0 || std::size_t(index) >= outputs.size()) {
+        return;
+    }
+    outputs[index].reset();
+}
+
 Logger& new_log(std::string const& name) {
     std::lock_guard<std::recursive_mutex> lock(LogSystem::system().mu);
     auto& loggers = LogSystem::system().loggers;
@@ -165,7 +178,7 @@ Logger& outlog() {
 }
 
 Logger& errlog() {
-    static Logger& log = new_stdout_log("stderr");
+    static Logger& log = new_stderr_log("stderr");
     return log;
 }
 

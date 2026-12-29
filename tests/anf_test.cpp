@@ -17,8 +17,76 @@
 
 using namespace lython;
 
-// Plain copy of the tree, used to check TreeWalk copies every field
-struct CopyWalk: public TreeWalk<CopyWalk, false, ANFVisitorTrait> {};
+// Plain copy of the tree, used to check TreeWalk copies every field. The postfix chains are
+// walked by a loop (TreeWalk, split_chain): the copy of a chain is a chain of the same length
+// whose base is the copy of the base of the original, the suffixes are not visited one by one
+struct CopyWalk: public TreeWalk<CopyWalk, false, ANFVisitorTrait> {
+    template <typename Node>
+    ExprNode* copy_chain(Array<Node*> const& chain, ExprNode* base) {
+        ExprNode* value = exec(base, 0);
+        for (Node* node: chain) {
+            auto cpy = new_from(node, 0);
+            if constexpr (std::is_same_v<Node, Attribute>) {
+                cpy->attr  = node->attr;
+                cpy->ctx   = node->ctx;
+                cpy->value = value;
+            } else {
+                cpy->ctx   = node->ctx;
+                cpy->slice = exec(node->slice, 0);
+                cpy->value = value;
+            }
+            value      = cpy;
+        }
+        return value;
+    }
+
+    ExprRet attribute(Attribute_t* n, int depth) override {
+        Array<Attribute*> chain;
+        Attribute*        head = n;
+        ExprNode*         base = nullptr;
+        split_chain<Attribute, ExprNode*>(head, chain, base);
+        return copy_chain(chain, base);
+    }
+
+    ExprRet subscript(Subscript_t* n, int depth) override {
+        Array<Subscript*> chain;
+        Subscript*        head = n;
+        ExprNode*         base = nullptr;
+        split_chain<Subscript, ExprNode*>(head, chain, base);
+        return copy_chain(chain, base);
+    }
+
+    ExprRet call(Call_t* n, int depth) override {
+        Array<Call*> chain;
+        Call*        head = n;
+        ExprNode*    base = nullptr;
+        split_chain<Call, ExprNode*>(head, chain, base);
+        ExprNode* value = exec(base, depth);
+        for (Call* node: chain) {
+            auto cpy = new_from(node, depth);
+            cpy->func     = exec(node->func, depth);
+            cpy->args     = copy_all(node->args, depth);
+            cpy->varargs  = copy_all(node->varargs, depth);
+            for (Keyword& kw: node->keywords) {
+                Keyword key;
+                key.arg   = kw.arg;
+                key.value = exec(kw.value, depth);
+                cpy->keywords.push_back(key);
+            }
+            value = cpy;
+        }
+        return value;
+    }
+
+    template <typename T>
+    Array<T*> copy_all(Array<T*> const& elts, int depth) {
+        Array<T*> out;
+        for (T* elt: elts) {
+            out.push_back(exec(elt, depth));
+        }
+        return out;
+    }
+};
 
 // sema finds a SyntaxError of python's compiler in the module (imports are not followed)
 static bool has_syntax_errors(Module* mod) {

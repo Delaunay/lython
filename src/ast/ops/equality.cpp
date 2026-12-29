@@ -1,6 +1,7 @@
 #include "ast/ops.h"
 #include "ast/visitor.h"
 #include "logging/logging.h"
+#include "utilities/recursion.h"
 
 #include "dependencies/formatter.h"
 
@@ -189,6 +190,10 @@ struct Equality {
         if (a->kind != b->kind) {
             return false;
         }
+        // a postfix chain (`x.a.b...`, `f(1)(2)`, `s[0][1]`) is as many nodes deep as the input
+        // is long: the suffixes are compared by a loop, the C stack must not be the limit
+        // (utilities/recursion.h)
+        check_recursion(depth);
         // clang-format off
         switch (a->kind) {
             #define X(name, _)
@@ -280,11 +285,13 @@ struct Equality {
     }
     bool settype(SetType* a, SetType* b, int depth) { return exec(a->value, b->value, depth); }
     bool tupletype(TupleType* a, TupleType* b, int depth) {
-        return exec(a->types, b->types, depth);
+        // tuple[T, ...] and tuple[T] are not the same type: the first is a tuple of any length
+        return a->variadic == b->variadic && exec(a->types, b->types, depth);
     }
 
     bool arrow(Arrow* a, Arrow* b, int depth) {
-        return exec(a->args, b->args, depth) && exec(a->returns, b->returns, depth);
+        return exec(a->args, b->args, depth) && exec(a->returns, b->returns, depth) &&
+               a->variadic == b->variadic;
     }
 
     bool builtintype(BuiltinType* a, BuiltinType* b, int depth) {

@@ -141,10 +141,33 @@ struct Circle: BaseVisitor<Circle, true, CircleTrait> {
 #undef FUNCTION_GEN
 } LY_ALIGN(32);
 
-ReturnType Circle::attribute(Attribute const* self, int depth) { return exec(self->value, depth); }
+// x.a.b.c, s[i][j]: the suffixes of the chain are walked by a loop (split_chain, nodes.h), the
+// object the chain applies to once. The chain is as many nodes deep as the input is long, the C
+// stack must not be the limit (utilities/recursion.h)
+ReturnType Circle::attribute(Attribute const* self, int depth) {
+    Array<Attribute const*> chain;
+    ExprNode const*         base = nullptr;
+    split_chain<Attribute const, ExprNode const*>(self, chain, base);
+    for (Attribute const* node: chain) {
+        check_chain_depth(depth);
+        if (exec(node, depth)) {
+            return true;
+        }
+    }
+    return exec(base, depth);
+}
 
 ReturnType Circle::subscript(Subscript const* self, int depth) {
-    return exec(self->value, depth) || exec(self->slice, depth);
+    Array<Subscript const*> chain;
+    ExprNode const*         base = nullptr;
+    split_chain<Subscript const, ExprNode const*>(self, chain, base);
+    for (Subscript const* node: chain) {
+        check_chain_depth(depth);
+        if (exec(node, depth)) {
+            return true;
+        }
+    }
+    return exec(base, depth);
 }
 
 ReturnType Circle::starred(Starred const* self, int depth) { return exec(self->value, depth); }
@@ -377,20 +400,19 @@ ReturnType Circle::yield(Yield const* self, int depth) {
 
 ReturnType Circle::yieldfrom(YieldFrom const* self, int depth) { return exec(self->value, depth); }
 
+// f(1)(2)(3): the suffixes of the chain are walked by a loop (see attribute), the callee of the
+// innermost call once
 ReturnType Circle::call(Call const* self, int depth) {
-    if (exec(self->func, depth) || any_of(self->args, depth)) {
-        return true;
-    }
-
-    for (int i = 0; i < self->keywords.size(); i++) {
-        auto const& key = self->keywords[i];
-
-        if (exec(key.value, depth)) {
+    Array<Call const*> chain;
+    ExprNode const*    base = nullptr;
+    split_chain<Call const, ExprNode const*>(self, chain, base);
+    for (Call const* node: chain) {
+        check_chain_depth(depth);
+        if (exec(node, depth)) {
             return true;
         }
     }
-
-    return false;
+    return exec(base, depth);
 }
 
 ReturnType Circle::constant(Constant const* self, int depth) { return false; }

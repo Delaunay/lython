@@ -211,6 +211,11 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // lower one call of a chain (`f(1)(2)`, `f().a(1)`): `func` is the lowered callee
     ExprNode* lower_call(Call_t* n, int depth, ExprNode* func);
 
+    // Apply the suffixes of a postfix chain to `value` (see the definition in anf.cpp): the
+    // chain is walked by a loop, `fn` lowers one of its suffixes
+    template <typename Node, typename Fn>
+    ExprNode* lower_chain(Array<Node*> const& chain, ExprNode* value, int depth, Fn&& fn);
+
     // lower a list of expressions to atoms, preserving left to right evaluation order
     // (a name read before an operand that emits statements is copied into a temporary)
     Array<ExprNode*> operands(Array<ExprNode*> const& exprs, int depth);

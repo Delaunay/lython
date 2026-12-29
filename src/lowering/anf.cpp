@@ -44,7 +44,15 @@ String ANF::mangle(StringRef attr) const {
 }
 
 // Copy the tree as is, used for type level expressions (annotations, bases, ...)
-struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {};
+struct PlainCopy: public TreeWalk<PlainCopy, false, ANFVisitorTrait> {
+    // the tree is copied node by node: a postfix chain (`x.a.b...`, `f(1)(2)`, `s[0][1]`) is
+    // walked by a loop (TreeWalk) but it is as many nodes deep as the input is long, the C stack
+    // must not be the limit of the pass (utilities/recursion.h)
+    void expr(ExprNode* expr) {
+        check_recursion();
+        Super::exec(expr, 0);
+    }
+};
 
 // =============================================================================
 // Node builders
@@ -1003,8 +1011,16 @@ static void for_each_child(ExprNode* e, std::function<void(ExprNode*)> const& fn
             Call*        head = cast<Call>(e);
             ExprNode*    base = nullptr;
             split_chain<Call, ExprNode*>(head, calls, base);
+            // the operands of the chain: the callee of each of its calls and its arguments
+            // (`f(1)(2)`: f, 1, 2), the base of the chain last (it is the operand of its
+            // innermost call). The callee of a method call is an attribute of the object it is
+            // looked up on (`obj.m(1)`: obj, 1), the name of the method is not an expression
             for (Call* node: calls) {
-                fn(node->func);
+                if (Attribute* method = cast<Attribute>(node->func)) {
+                    fn(method->value);
+                } else {
+                    fn(node->func);
+                }
                 all(node->args);
                 for (Keyword& kw: node->keywords) {
                     fn(kw.value);
@@ -1018,9 +1034,8 @@ static void for_each_child(ExprNode* e, std::function<void(ExprNode*)> const& fn
             Attribute*        head = cast<Attribute>(e);
             ExprNode*         base = nullptr;
             split_chain<Attribute, ExprNode*>(head, attrs, base);
-            for (Attribute* node: attrs) {
-                fn(node->value);
-            }
+            // x.a.b: only the object the chain applies to is an operand of the chain, the names
+            // of its suffixes are not expressions
             fn(base);
             return;
         }
@@ -1029,8 +1044,8 @@ static void for_each_child(ExprNode* e, std::function<void(ExprNode*)> const& fn
             Subscript*        head = cast<Subscript>(e);
             ExprNode*         base = nullptr;
             split_chain<Subscript, ExprNode*>(head, subs, base);
+            // a[i][j]: the index of each of its subscripts and the object the chain applies to
             for (Subscript* node: subs) {
-                fn(node->value);
                 fn(node->slice);
             }
             fn(base);
@@ -1273,6 +1288,8 @@ ExprNode* ANF::lower_comprehension(
         loop->async  = gen.is_async;
         loop->target = gen.target;
         loop->iter   = i == 0 ? load(iterator) : gen.iter;
+        // the loop of a comprehension is where its `for` clause is
+        static_cast<CommonAttributes&>(*loop) = static_cast<CommonAttributes const&>(gen);
         cursor->push_back(loop);
         cursor = &loop->body;
 
@@ -1393,6 +1410,22 @@ ExprRet ANF::generateexpr(GeneratorExp_t* n, int depth) {
     return lower_comprehension(NodeKind::GeneratorExp, n->elt, nullptr, n->generators, depth);
 }
 
+// Apply the suffixes of a postfix chain (`x.a.b...`, `f(1)(2)`, `s[0][1]`) to `value`, the
+// lowered expression the chain applies to, innermost first.
+//
+// The suffixes are applied here and not by `exec` on each of them: the chain is as many nodes
+// deep as the input is long (python accepts `x.a.a.a...`, it is not a recursion of the parser)
+// and the C stack must not be the limit of the pass (utilities/recursion.h). `fn` is the rest of
+// the lowering of one suffix, it never sees the chain.
+template <typename Node, typename Fn>
+ExprNode* ANF::lower_chain(Array<Node*> const& chain, ExprNode* value, int depth, Fn&& fn) {
+    for (Node* node: chain) {
+        check_chain_depth(depth);
+        value = fn(node, value);
+    }
+    return value;
+}
+
 // fun(a + b, c)  =>  LY_0 = a + b; fun(LY_0, c)
 // a chain of calls (`f(1)(2)(3)`, `f().a(1).b`) applies its suffixes by a loop
 // (split_chain, ast/nodes.h): the callee of the innermost call is lowered by one call
@@ -1412,10 +1445,8 @@ ExprRet ANF::call(Call_t* n, int depth) {
 
     // the callee of the innermost call of the chain (`base` is it now)
     ExprNode* value = atom(base, depth);
-    for (Call_t* node: chain) {
-        value = lower_call(node, depth, value);
-    }
-    return value;
+    return lower_chain(chain, value, depth,
+                       [&](Call_t* node, ExprNode* func) { return lower_call(node, depth, func); });
 }
 
 // obj.m(a, b)  =>  __builtin_getattr(obj, "m")(a, b), `callee` is the lowered `n->func`
@@ -1495,10 +1526,9 @@ ExprRet ANF::attribute(Attribute_t* n, int depth) {
 
     // the object the chain applies to (`base` is it now)
     ExprNode* value = atom(base, depth);
-    for (Attribute* node: chain) {
-        value = builtin_call("getattr", {value, const_str(mangle(node->attr))});
-    }
-    return value;
+    return lower_chain(chain, value, depth, [&](Attribute* node, ExprNode* object) {
+        return builtin_call("getattr", {object, const_str(mangle(node->attr))});
+    });
 }
 
 // a[i][j]  =>  getitem(getitem(a, i), j)
@@ -1510,10 +1540,9 @@ ExprRet ANF::subscript(Subscript_t* n, int depth) {
 
     // the object the chain applies to (`base` is it now)
     ExprNode* value = atom(base, depth);
-    for (Subscript* node: chain) {
-        value = builtin_call("getitem", operands({value, node->slice}, depth));
-    }
-    return value;
+    return lower_chain(chain, value, depth, [&](Subscript* node, ExprNode* object) {
+        return builtin_call("getitem", operands({object, node->slice}, depth));
+    });
 }
 
 // a:b:c  =>  slice(a, b, c)
@@ -2562,6 +2591,7 @@ void ANF::lower_with(With_t* n, int i, int depth) {
 
     WithItem lowered;
     lowered.context_expr = atom(item.context_expr, depth);
+    static_cast<CommonAttributes&>(lowered) = static_cast<CommonAttributes const&>(item);
 
     ExprNode* bind = nullptr;
     StringRef var;
@@ -2617,6 +2647,7 @@ StmtRet ANF::trystmt(Try_t* n, int depth) {
         ExceptHandler lowered;
         lowered.name    = handler.name;
         lowered.comment = handler.comment;
+        static_cast<CommonAttributes&>(lowered) = static_cast<CommonAttributes const&>(handler);
 
         // The exception type is only evaluated when an exception is raised
         // it cannot be hoisted, keep it as is

@@ -151,79 +151,7 @@ def capwords(s, sep=None):
 ####################################################################
 
 
-class _TemplateMatch:
-    def __init__(self, text, start, end, groups):
-        self._text = text
-        self._start = start
-        self._end = end
-        self._groups = groups
-
-    def group(self, name=0):
-        if name == 0:
-            return self._text[self._start:self._end]
-        return self._groups.get(name)
-
-    def start(self, name=0):
-        if name == 'invalid':
-            return self._end
-        return self._start
-
-
-def _is_id_start(c):
-    return c == '_' or 'a' <= c <= 'z' or 'A' <= c <= 'Z'
-
-
-def _is_id_char(c):
-    return _is_id_start(c) or '0' <= c <= '9'
-
-
-class _TemplatePattern:
-    """the $-placeholders of Template without the re module: $$, $identifier, ${identifier}
-    (ascii identifiers, the default idpattern)"""
-
-    def __init__(self, delimiter):
-        self.delimiter = delimiter
-
-    def finditer(self, text):
-        delim = self.delimiter
-        d = len(delim)
-        i = text.find(delim)
-        while i >= 0:
-            j = i + d
-            if text.startswith(delim, j):
-                m = _TemplateMatch(text, i, j + d, {'escaped': delim})
-            elif j < len(text) and _is_id_start(text[j]):
-                k = j + 1
-                while k < len(text) and _is_id_char(text[k]):
-                    k += 1
-                m = _TemplateMatch(text, i, k, {'named': text[j:k]})
-            elif j + 1 < len(text) and text[j] == '{' and _is_id_start(text[j + 1]):
-                k = j + 2
-                while k < len(text) and _is_id_char(text[k]):
-                    k += 1
-                if k < len(text) and text[k] == '}':
-                    m = _TemplateMatch(text, i, k + 1, {'braced': text[j + 1:k]})
-                else:
-                    m = _TemplateMatch(text, i, j, {'invalid': ''})
-            else:
-                m = _TemplateMatch(text, i, j, {'invalid': ''})
-            yield m
-            i = text.find(delim, m._end)
-
-    def sub(self, convert, text):
-        out = []
-        last = 0
-        for m in self.finditer(text):
-            out.append(text[last:m._start])
-            out.append(convert(m))
-            last = m._end
-        out.append(text[last:])
-        return ''.join(out)
-
-
-class _re:
-    IGNORECASE = 2
-    VERBOSE = 64
+import re as _re
 from collections import ChainMap as _ChainMap
 
 _sentinel_dict = {}
@@ -245,8 +173,18 @@ class Template:
         if 'pattern' in cls.__dict__:
             pattern = cls.pattern
         else:
-            pattern = None
-        cls.pattern = _TemplatePattern(cls.delimiter)
+            delim = _re.escape(cls.delimiter)
+            ident = cls.idpattern
+            braced = cls.braceidpattern or cls.idpattern
+            pattern = fr"""
+            {delim}(?:
+              (?P<escaped>{delim})  |   # Escape sequence of two delimiters
+              (?P<named>{ident})    |   # delimiter and a Python identifier
+              {{(?P<braced>{braced})}} |   # delimiter and a braced identifier
+              (?P<invalid>)             # Other ill-formed delimiter exprs
+            )
+            """
+        cls.pattern = _re.compile(pattern, cls.flags | _re.VERBOSE)
 
     def __init__(self, template):
         self.template = template

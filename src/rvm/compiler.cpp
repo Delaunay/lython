@@ -340,6 +340,31 @@ struct ScopeAnalysis {
         pos += 1;
     }
 
+    // a `yield` / `yield from` anywhere in an expression that is not compiled (an annotation of
+    // a function body): the function is still a generator, and an `async def` is still an async
+    // generator (python's compiler sees it, `yields` as well as `generator`)
+    void annotation_yield(ExprNode* node) {
+        if (node == nullptr) {
+            return;
+        }
+        RecursionScope recursion_scope;
+        switch (node->kind) {
+        case NodeKind::Yield:
+            generator = true;
+            yields    = true;
+            if (cast<Yield>(node)->value.has_value()) {
+                annotation_yield(cast<Yield>(node)->value.value());
+            }
+            return;
+        case NodeKind::YieldFrom:
+            generator = true;
+            yields    = true;
+            annotation_yield(cast<YieldFrom>(node)->value);
+            return;
+        default: expr(node); return;
+        }
+    }
+
     void load(std::string const& id) {
         std::string name = key(id);
         // a comprehension of a class body does not see the class variables
@@ -376,11 +401,19 @@ struct ScopeAnalysis {
         }
         switch (node->kind) {
         case NodeKind::Name: store(name_id(cast<Name>(node)->id)); return;
-        case NodeKind::Attribute: expr(cast<Attribute>(node)->value); return;
-        case NodeKind::Subscript:
-            expr(cast<Subscript>(node)->value);
-            expr(cast<Subscript>(node)->slice);
+        // x.a.b = v, s[i][j] = v: the object of the chain is walked once (see expr)
+        case NodeKind::Attribute: expr(operand(cast<Attribute>(node))); return;
+        case NodeKind::Subscript: {
+            Array<Subscript*> chain;
+            Subscript*        head = cast<Subscript>(node);
+            ExprNode*         base = nullptr;
+            split_chain<Subscript, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Subscript* sub: chain) {
+                expr(sub->slice);
+            }
             return;
+        }
         case NodeKind::Starred: target(cast<Starred>(node)->value); return;
         case NodeKind::TupleExpr:
             for (ExprNode* elt: cast<TupleExpr>(node)->elts) {
@@ -430,7 +463,16 @@ struct ScopeAnalysis {
                     return;
                 }
             }
-            expr(call->func);
+            // f(1)(2)(3): the suffixes of the chain are walked by a loop, the callee the chain
+            // applies to is walked by a single recursive call (utilities/recursion.h)
+            Array<Call*> chain;
+            Call*        head = call;
+            ExprNode*    base = nullptr;
+            split_chain<Call, ExprNode*>(head, chain, base);
+            for (int i = int(chain.size()) - 1; i >= 0; i--) {
+                expr(chain[i]->func);
+            }
+            expr(base);
             for (ExprNode* v: call->args) {
                 expr(v);
             }
@@ -442,11 +484,26 @@ struct ScopeAnalysis {
             }
             return;
         }
-        case NodeKind::Attribute: expr(cast<Attribute>(node)->value); return;
-        case NodeKind::Subscript:
-            expr(cast<Subscript>(node)->value);
-            expr(cast<Subscript>(node)->slice);
+        // x.a.b.c, s[i][j]: as above, the object of the chain is walked once
+        case NodeKind::Attribute: {
+            Array<Attribute*> chain;
+            Attribute*        head = cast<Attribute>(node);
+            ExprNode*         base = nullptr;
+            split_chain<Attribute, ExprNode*>(head, chain, base);
+            expr(base);
             return;
+        }
+        case NodeKind::Subscript: {
+            Array<Subscript*> chain;
+            Subscript*        head = cast<Subscript>(node);
+            ExprNode*         base = nullptr;
+            split_chain<Subscript, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Subscript* sub: chain) {
+                expr(sub->slice);
+            }
+            return;
+        }
         case NodeKind::Starred: expr(cast<Starred>(node)->value); return;
         case NodeKind::ListExpr:
             for (ExprNode* v: cast<ListExpr>(node)->elts) {
@@ -578,6 +635,10 @@ struct ScopeAnalysis {
                     order.push_back(id);
                 }
             }
+            // a `yield` of an annotation of a function body is not compiled (the annotation is
+            // not evaluated there) but python's compiler still sees it: the function is a
+            // generator (`def g(): x: (yield)`)
+            annotation_yield(n->annotation);
             return;
         }
         case NodeKind::Delete:

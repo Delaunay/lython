@@ -187,6 +187,22 @@ public:
         }
     }
 
+    // The postfix chains (`x.a.b...`, `f(1)(2)`, `s[0][1]`) are split (split_chain, nodes.h) and
+    // walked by a loop: a chain of thousands of suffixes is thousands of nodes deep but the pass
+    // is one frame over them and the C stack is not its limit (utilities/recursion.h).
+    //
+    // `exec` recurses once per node, so a chain would still be as many frames: a pass that walks
+    // a chain by a loop applies its suffixes with this, it holds the depth of the node the chain
+    // is walked from and the check of one frame for the whole chain
+    void check_chain_depth(int depth) {
+        if (VisitorTrait::MaxRecursionDepth > 0 && depth >= VisitorTrait::MaxRecursionDepth) {
+            throw RecursionDepthError();
+        }
+        if (depth >= max_ast_depth || stack_exhausted()) {
+            throw RecursionDepthError();
+        }
+    }
+
 
     StmtRet exec(VMNode_t* stmt, int depth, Args... args) {
         if (!stmt) {

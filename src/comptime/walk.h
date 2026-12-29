@@ -8,12 +8,20 @@
 // `from __future__ import annotations` an annotation is its source text.
 
 #include "ast/nodes.h"
+#include "utilities/recursion.h"
 
 namespace lython {
 namespace comptime {
 
 struct Walk {
     virtual ~Walk() = default;
+
+    // The postfix chains (`x.a.b...`, `f(1)(2)`, `s[0][1]`) are walked by a loop (children,
+    // target_loads): a chain is as many nodes deep as the input is long and the C stack must not
+    // be the limit of the pass (utilities/recursion.h). A walk that overrides expr() and calls
+    // `children` on the operands of a chain then checks the stack with this: it is the check of
+    // the one frame it is called from, for the whole chain
+    void check_chain() const { check_recursion(); }
 
     // an expression slot, the default visits its children
     virtual void expr(ExprNode*& slot) { children(slot); }

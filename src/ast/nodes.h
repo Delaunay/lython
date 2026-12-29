@@ -250,13 +250,17 @@ StringRef operator_magic_name(CmpOperator const& v, bool reverse = false);
 StringRef operator_magic_name(UnaryOperator const& v, bool reverse = false);
 // test
 
-struct Comprehension {
+// python gives no location to a comprehension (`for x in y if z`): only its target, its
+// iterable and its conditions have one. Lython keeps the span of the clause for the line
+// information of the compiler and the diagnostics.
+struct Comprehension: public CommonAttributes {
     ExprNode*        target = nullptr;
     ExprNode*        iter   = nullptr;
     Array<ExprNode*> ifs;
     int              is_async; // : 1;
 };
 
+// python's `ExceptHandler`: from the `except` to the last line of its body
 struct ExceptHandler: public CommonAttributes {
     Optional<ExprNode*>  type;
     Optional<Identifier> name;
@@ -264,6 +268,8 @@ struct ExceptHandler: public CommonAttributes {
     Comment*             comment = nullptr;
 };
 
+// python's `arg` (a parameter of a def / lambda): it covers the annotation but not the
+// default value (`def f(a: int = 1)`: the arg is `a: int`)
 struct Arg: public CommonAttributes {
     Identifier          arg = Identifier();
     Optional<ExprNode*> annotation;
@@ -340,18 +346,23 @@ struct Arguments {
     void visit(std::function<void(ArgumentIter<true> const&)> fun) const;
 };
 
+// python's `keyword`: `name=value`, the value included (it can span several lines)
 struct Keyword: public CommonAttributes {
     Identifier arg;  // why is this optional ?
                      // it is marked as optional in the python AST
     ExprNode* value = nullptr;
 };
 
-struct Alias {
+// python's `alias` (`import a.b as c`): it has the four location attributes, it spans
+// `a.b as c`
+struct Alias: public CommonAttributes {
     Identifier           name;
     Optional<Identifier> asname;
 };
 
-struct WithItem {
+// python gives no location to a `with` item (`a as b`): only its context manager and its
+// target have one
+struct WithItem: public CommonAttributes {
     ExprNode*           context_expr = nullptr;
     Optional<ExprNode*> optional_vars;
 };
@@ -434,7 +445,9 @@ struct MatchOr: public Pattern {
     MatchOr(): Pattern(NodeKind::MatchOr) {}
 };
 
-struct MatchCase {
+// python gives no location to a `case` of a match statement: its pattern, its guard and its
+// body have one
+struct MatchCase: public CommonAttributes {
     Pattern*            pattern;
     Optional<ExprNode*> guard;
     Array<StmtNode*>    body;
@@ -1351,6 +1364,11 @@ struct Arrow: public ExprNode {
     Array<StringRef>      names;     // Allow the names to be there as well
     Dict<StringRef, bool> defaults;  //
     ExprNode*             returns = nullptr;
+    // Callable[..., R]: any number of arguments of any type, the arguments are not known
+    bool variadic = false;
+    // the arguments that can only be given by keyword (the same length as `names` when the
+    // arrow is built by add_arguments), the ones that take any argument (`*`, `**`) are not
+    Array<bool> kwonly;
 
     int arg_count() const { return int(args.size()); }
 
@@ -1380,6 +1398,9 @@ struct TupleType: public ExprNode {
     TupleType(): ExprNode(NodeKind::TupleType) {}
 
     Array<ExprNode*> types;
+    // tuple[T, ...]: a tuple of any length, every element is types[0] (the number of elements
+    // is not known: unpacking and indexing do not check it)
+    bool variadic = false;
 };
 
 struct BuiltinType: public ExprNode {

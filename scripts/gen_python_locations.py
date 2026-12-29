@@ -1,10 +1,18 @@
 #!/usr/bin/env python3.12
 """Regenerate the expected node locations of tests/parser_test.cpp `Parser_Python_Locations`.
 
-The test compares the locations lython gives to the expressions, statements and patterns of
-a snippet with the ones python gives them (``ast.parse``).  The snippets and their expected
-locations live in the ``python_locations`` array of tests/parser_test.cpp; this script reads
-the snippets back from that array, recomputes the locations with python and rewrites the array.
+The test compares the locations lython gives to the nodes of a snippet with the ones python
+gives them (``ast.parse``).  The snippets and their expected locations live in the
+``python_locations`` array of tests/parser_test.cpp; this script reads the snippets back from
+that array, recomputes the locations with python and rewrites the array.
+
+The compared nodes are the expressions, the statements, the patterns and, among the helper
+nodes, the ``arg``, ``keyword``, ``alias`` and ``ExceptHandler`` ones: the nodes python gives
+the four location attributes to.  The ones it does not (``comprehension``, ``withitem``,
+``match_case``, ``arguments``, ...) are skipped, the skip list is derived from
+``_attributes``.  Two more deviations stay: the f-strings (``JoinedStr``, ``FormattedValue``)
+are not compared, the ``If`` of an ``elif`` is a test of its ``If`` in lython and the name of
+a type alias is an identifier there.
 
 Usage (from anywhere, python 3.12 to match the grammar lython follows)::
 
@@ -25,7 +33,8 @@ TEST_FILE = Path(__file__).resolve().parent.parent / "tests" / "parser_test.cpp"
 BEGIN = "Array<PythonLocations> python_locations = {\n"
 END = "};\n// clang-format on"
 
-# python node name -> lython node name
+# python class name -> lython node name (the tuples are TupleExpr in lython, the async
+# statements are FunctionDef / For / With, a try* is a Try)
 NAMES = {
     "Tuple": "TupleExpr",
     "List": "ListExpr",
@@ -38,6 +47,8 @@ NAMES = {
 }
 # f-strings are not compared
 SKIP = {"JoinedStr", "FormattedValue"}
+# the helper nodes compared too: python locates them, lython does as well
+KINDS = ("arg", "keyword", "alias", "ExceptHandler")
 
 ENTRY = re.compile(r'^    \{("(?:[^"\\]|\\.)*"),', re.M)
 
@@ -48,6 +59,12 @@ def cstr(s):
 
 def uncstr(s):
     return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), s[1:-1])
+
+
+def located(node):
+    """python gives the four location attributes to the compared nodes only"""
+    attributes = getattr(node, "_attributes", ())
+    return "lineno" in attributes and "end_col_offset" in attributes
 
 
 def locations(code):
@@ -65,11 +82,16 @@ def locations(code):
     for n in ast.walk(tree):
         if id(n) in skip:
             continue
-        if isinstance(n, (ast.expr, ast.stmt, ast.pattern)):
+        if isinstance(n, (ast.expr, ast.stmt, ast.pattern)) or type(n).__name__ in KINDS:
+            if not located(n):
+                continue
             name = type(n).__name__
             if name in SKIP:
                 continue
-            name = NAMES.get(name, name)
+            # the helper nodes keep their python class name (lython names them after their
+            # struct), the other nodes are named after their lython kind
+            if name not in KINDS:
+                name = NAMES.get(name, name)
             entries.append(f"{name} {n.lineno}:{n.col_offset}-{n.end_lineno}:{n.end_col_offset}")
     return sorted(entries)
 

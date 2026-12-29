@@ -97,6 +97,13 @@ TypeExpr* make_union(Array<TypeExpr*> const& types, Node* parent);
 // Iterable[T], Iterator[T], Sized: the name of the protocol a type refers to, or of the object
 // type (range, generator[T], coroutine[T], dict_keys[T], ...); empty otherwise
 String protocol_name(TypeExpr* type);
+// the classes of the stub whose instances are values sema types by the name of the class
+// (range, generator[T], coroutine[T], dict_keys[T], dict_values[T], dict_items[T], ellipsis):
+// they are not bound as names, the programs see the values, not the classes
+bool is_object_type(String const& name);
+// the names of the classes sema does not model (type, super, property, staticmethod,
+// classmethod, bytearray, memoryview, slice): they answer every attribute (`__getattr__`)
+bool is_open_class(String const& name);
 // generator[param], coroutine[param]: a value of an object type of builtins.pyi
 TypeExpr* make_object_type(const char* name, TypeExpr* param, Node* parent);
 // the parameter of Iterable[T] / Iterator[T]

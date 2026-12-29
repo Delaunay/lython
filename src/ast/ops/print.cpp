@@ -359,6 +359,7 @@ ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& ou
     Array<Attribute const*> chain;
     ExprNode const*         base = nullptr;
     split_chain<Attribute const, ExprNode const*>(self, chain, base);
+    check_chain_depth(depth);
 
     // (5).real: `5.real` would lex as the float `5.` followed by a name. Only the base of the
     // chain can be a digit literal (the operand of an attribute is a primary otherwise)
@@ -372,6 +373,7 @@ ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& ou
         if (digits) {
             out << "(" << text << ")";
             for (Attribute const* node: chain) {
+                check_chain_depth(depth);
                 out << "." << node->attr;
             }
             return false;
@@ -380,6 +382,7 @@ ReturnType Printer::attribute(Attribute const* self, int depth, std::ostream& ou
 
     PRINT_CHAIN_BASE(base);
     for (Attribute const* node: chain) {
+        check_chain_depth(depth);
         out << "." << node->attr;
     }
     return false;
@@ -389,9 +392,11 @@ ReturnType Printer::subscript(Subscript const* self, int depth, std::ostream& ou
     Array<Subscript const*> chain;
     ExprNode const*         base = nullptr;
     split_chain<Subscript const, ExprNode const*>(self, chain, base);
+    check_chain_depth(depth);
 
     PRINT_CHAIN_BASE(base);
     for (Subscript const* node: chain) {
+        check_chain_depth(depth);
         out << "[";
         // a[1, 2]: the tuple does not need parenthesis
         exec(node->slice, depth, out, -1);
@@ -404,9 +409,11 @@ ReturnType Printer::call(Call const* self, int depth, std::ostream& out, int lev
     Array<Call const*> chain;
     ExprNode const*    base = nullptr;
     split_chain<Call const, ExprNode const*>(self, chain, base);
+    check_chain_depth(depth);
 
     PRINT_CHAIN_BASE(base);
     for (Call const* node: chain) {
+        check_chain_depth(depth);
         out << "(";
         int nargs    = int(node->args.size());
         int nvarargs = int(node->varargs.size());
@@ -1379,7 +1386,13 @@ ReturnType Printer::typealias(TypeAlias const* self, int depth, std::ostream& ou
 }
 
 ReturnType Printer::arrow(Arrow const* self, int depth, std::ostream& out, int level) {
-    out << '(' << join<ExprNode*>(", ", self->args) << ") -> ";
+    // Callable[..., R]: the arguments are not known
+    if (self->variadic) {
+        out << "(...)";
+    } else {
+        out << '(' << join<ExprNode*>(", ", self->args) << ')';
+    }
+    out << " -> ";
     out << str(self->returns);
     return false;
 }
@@ -1415,7 +1428,12 @@ ReturnType Printer::arraytype(ArrayType const* self, int depth, std::ostream& ou
 
 ReturnType Printer::tupletype(TupleType const* self, int depth, std::ostream& out, int level) {
     out << "Tuple[";
-    out << join<ExprNode*>(", ", self->types) << "]";
+    out << join<ExprNode*>(", ", self->types);
+    // tuple[T, ...]: a tuple of any length
+    if (self->variadic) {
+        out << ", ...";
+    }
+    out << "]";
     return false;
 }
 

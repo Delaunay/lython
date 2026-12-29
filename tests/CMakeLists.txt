@@ -100,7 +100,7 @@ TEST_MACRO(vm .)
 TEST_MACRO(rvm . "~RVM_programs" "~RVM_programs_gc_stress" "~RVM_programs_no_fold" "~[parts]")
 TEST_PARTS(rvm RVM_gc_in_native_callbacks part0 part1 part2)
 TEST_PARTS(rvm RVM_asyncio_loop_backends
-  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio errors)
+  asyncio_module asyncio_wait_timeout asyncio_channels threads_asyncio asyncio_streams errors)
 FILE(GLOB RVM_PROGRAMS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/rvm/*.py)
 FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
   GET_FILENAME_COMPONENT(RVM_PROGRAM_NAME ${RVM_PROGRAM} NAME_WE)
@@ -184,6 +184,14 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage json_test)
 ENDIF()
 ADD_TEST(NAME json WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/json_test)
+
+# the JSON-RPC 2.0 transport alone (src/jsonrpc), without the VM
+ADD_EXECUTABLE(jsonrpc_test standalone_main.cpp jsonrpc_test.cpp)
+TARGET_LINK_LIBRARIES(jsonrpc_test Catch2::Catch2 libjsonrpc)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage jsonrpc_test)
+ENDIF()
+ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
 
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
@@ -277,6 +285,18 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_fmt_no_dump PROPERTIES
   PASS_REGULAR_EXPRESSION "SyntaxError"
   FAIL_REGULAR_EXPRESSION "# a syntax error")
+# the text of the diagnostics of `lython lint`: a sema error that points at a statement alone
+# (`import nope`) prints the statement and no caret, a parsing error prints the source line as
+# written (not the text of the half built node) and the location of the compiler
+ADD_TEST(
+  NAME lython_lint_text
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_text.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_text PROPERTIES
+  PASS_REGULAR_EXPRESSION "Parsing error messages \\(1\\)\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 2[^\n]*\n[^\n]*    \|x = = 2\n[^\n]*    \|    \^\n[^\n]*SyntaxError: Expected an expression\n[^\n]*\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 3, in <module>\n    \|import nope\nModuleNotFoundError: No module named 'nope'\n\nstatus=1")
+
 # repl with its input from a pipe: the statements are executed until the end of the input,
 # backslashes, open brackets and blocks continue on the next lines
 ADD_TEST(
@@ -288,6 +308,59 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_repl PROPERTIES
   PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nfive\n5\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
   FAIL_REGULAR_EXPRESSION "SyntaxError")
+
+# the servers speak JSON-RPC 2.0 over stdio: the framed replies are the only thing written to
+# stdout (the logs go to stderr), for both framings. The body of the LSP message is 40 bytes
+ADD_TEST(
+  NAME lython_lsp
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf 'Content-Length: 40\\r\\n\\r\\n{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}' | \"$0\" lsp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+ADD_TEST(
+  NAME lython_mcp
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf '{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}\n' | \"$0\" mcp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
+  PASS_REGULAR_EXPRESSION "\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+
+# the same message, written two bytes at a time with a pause between them: the server answers the
+# message that arrived instead of waiting for a whole buffer or for the end of the stream (a read
+# of the whole buffer would deadlock a client that waits for the reply before closing its side).
+# The writer is a script of its own: a command line holds the backslashes of the framing and the
+# quotes of the message, and a script holds them as they are
+ADD_TEST(
+  NAME lython_lsp_split
+  WORKING_DIRECTORY .
+  COMMAND sh -c "python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_split_writer.py | \"$0\" lsp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli
+)
+SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
@@ -408,6 +481,20 @@ SET_TESTS_PROPERTIES(lython_deep_fmt_cmp PROPERTIES TIMEOUT 30)
 DEEP_INPUT_TEST(lint_cmp cmp 100000 "status=0" lint FILE)
 SET_TESTS_PROPERTIES(lython_deep_lint_cmp PROPERTIES TIMEOUT 30)
 DEEP_INPUT_TEST(rvm_attr_too_deep attr 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
+# `x.a.b.c...` is as many nested Attribute nodes as the input is long (python accepts it, it is
+# not a recursion of its parser): the printer, sema, the folding, the lowering, the compiler and
+# the context / circle passes walk the chain by a loop too, the C stack is not the limit of them
+# either. 100000 suffixes is beyond the stack of a debug build (the printer prints the chain, the
+# lowering copies it): the limit is `max_ast_depth`, and `rvm_attr_too_deep` above is its error
+DEEP_INPUT_TEST(rvm_attr attr 2000 "^1\nstatus=0" rvm --file FILE)
+SET_TESTS_PROPERTIES(lython_deep_rvm_attr PROPERTIES TIMEOUT 60)
+# `fmt` prints the chain: the expected output is the chain itself, it is matched by the test name
+DEEP_INPUT_TEST(fmt_attr attr 2000 "print.x.\nstatus=0" fmt FILE)
+DEEP_INPUT_TEST(lint_attr attr 2000 "status=0" lint FILE)
+# the same for a subscript chain: `1[0][0]...` is a type error at the first suffix, but the chain
+# is walked by a loop (sema, the lowering, the printer) and the C stack is not the limit
+DEEP_INPUT_TEST(rvm_sub sub 2000 "TypeError: 'int' object is not subscriptable\nstatus=1" rvm --file FILE)
+DEEP_INPUT_TEST(fmt_sub sub 2000 "print.x.\nstatus=0" fmt FILE)
 DEEP_INPUT_TEST(fmt_sum sum 100000 "1 . 1\nprint.x.\nstatus=0" fmt FILE)
 DEEP_INPUT_TEST(lint_sum sum 30000 "status=0" lint FILE)
 # the tree evaluator still recurses on the binary operations: beyond max_ast_depth (100000) it
@@ -456,6 +543,16 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
 
+# the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
+# severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
+ADD_TEST(
+  NAME lython_lint_json
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint --json ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+
 ADD_TEST(
   NAME lython_profile
   WORKING_DIRECTORY .
@@ -477,11 +574,12 @@ ENDIF()
 
 # the label `threads`: the tests that run code on several threads, what the tsan job of CI runs
 # (ThreadSanitizer finds nothing in the single threaded ones and the whole suite takes ~40 min
-# under it)
-SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads
+# under it). `sema` runs SEMA_Import_Shared (several analyses importing the same modules) and
+# excludes SEMA_rvm_programs
+SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm.RVM_asyncio_loop_backends.asyncio_module rvm.RVM_asyncio_loop_backends.asyncio_wait_timeout
   rvm.RVM_asyncio_loop_backends.asyncio_channels rvm.RVM_asyncio_loop_backends.threads_asyncio
-  rvm.RVM_asyncio_loop_backends.errors
+  rvm.RVM_asyncio_loop_backends.asyncio_streams rvm.RVM_asyncio_loop_backends.errors
   rvm_threads.RVM_concurrent_vms.part0 rvm_threads.RVM_concurrent_vms.part1
   rvm_threads.RVM_concurrent_vms.part2 rvm_threads.RVM_concurrent_vms.part3
   rvm_threads.RVM_concurrent_vms.part4

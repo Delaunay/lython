@@ -23,6 +23,7 @@ awk -v n="$n" -v kind="$kind" 'BEGIN {
         if (kind == "and")    { printf "1"; for (i = 1; i < n; i++) printf " and 1" }
         if (kind == "cmp")    { printf "0"; for (i = 1; i < n; i++) printf " < %d", i }
         if (kind == "attr")   { printf "(1)"; for (i = 0; i < n; i++) printf ".real" }
+        if (kind == "sub")    { printf "1"; for (i = 0; i < n; i++) printf "[0]" }
         if (kind == "neg")    { for (i = 0; i < n; i++) printf "-"; printf "1" }
         if (kind == "not")    { for (i = 0; i < n; i++) printf "not "; printf "1" }
         if (kind == "parens") { for (i = 0; i < n; i++) printf "("; printf "1"; for (i = 0; i < n; i++) printf ")" }

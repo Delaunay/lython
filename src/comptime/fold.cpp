@@ -845,6 +845,9 @@ struct Folder: public Walk {
             return;
         }
         RecursionScope recursion;
+        // a chain of thousands of suffixes is walked by a loop (children): the scope above is
+        // the only one of them
+        check_chain();
 
         if (e->kind == NodeKind::Call && options.splices && !comptime_bindings.empty() && is_splice(e)) {
             expand_splice_expr(slot);

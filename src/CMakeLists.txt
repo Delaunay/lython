@@ -37,6 +37,10 @@ SET(ADD_HEADERS
     ast/nodes.h
     ast/ops.h
 
+    # the diagnostics of the parser and of sema (a record, its JSON document)
+    diagnostics.h
+    diagnostics_json.h
+
     # ast/values/native.h
     # ast/values/generator.h
     utilities/magic.h
@@ -131,6 +135,9 @@ ADD_CUSTOM_COMMAND(
 
 SET(ADD_SOURCE
     ast/nodes.cpp
+
+    diagnostics.cpp
+    diagnostics_json.cpp
 
     generated.cpp
 
@@ -256,6 +263,8 @@ TARGET_LINK_LIBRARIES(liblogging ${LIBRARIES})
 ADD_SUBDIRECTORY(buffer)
 # JSON (python's encoder / scanner, a C++ document), without the VM
 ADD_SUBDIRECTORY(json)
+# JSON-RPC 2.0 over stdio (the transport of `lython lsp` and `lython mcp`), without the VM
+ADD_SUBDIRECTORY(jsonrpc)
 # Regular expressions (python's re engine), without the VM
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
@@ -277,7 +286,7 @@ ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
 # without installing, library.h)
 SET_SOURCE_FILES_PROPERTIES(rvm/library.cpp PROPERTIES
     COMPILE_DEFINITIONS "LY_LIBRARY_DIR=\"${CMAKE_SOURCE_DIR}/lib\"")
-TARGET_LINK_LIBRARIES(liblython libbuffer libjson libregex libfiles ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer libjson libjsonrpc libregex libfiles ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()
@@ -310,6 +319,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/tests.cpp
     cli/commands/vm.cpp
     cli/commands/rvm.cpp
+    cli/commands/tooling.cpp
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
 TARGET_LINK_LIBRARIES(lython liblython liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})

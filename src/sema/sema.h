@@ -34,6 +34,15 @@ struct SemaContext {
     bool arrow = false;
 };
 
+// a name the module binds with a `def` or a `class` (its definition node): the binding is added
+// before the module body is analysed, the type of a class is known right away, the type of a
+// function is its arrow once the signature was analysed
+struct ForwardName {
+    StringRef name;
+    Node*     value;
+    bool      is_class;
+};
+
 /* The semantic analysis (SEM-A) happens after the parsing, the AST can be assumed to be
  * syntactically correct its job is to detect issues that could prevent a succesful compilation.
  *
@@ -171,9 +180,15 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         return r;
     }
 
-    void show_diagnostic(std::ostream& out, class AbstractLexer* lexer = nullptr);
+    // the diagnostics of the errors of the module (in source order, as the analyser sorted them)
+    Array<Diagnostic> diagnostics(AbstractLexer* lexer = nullptr);
 
-    bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc);
+    void show_diagnostic(std::ostream& out, AbstractLexer* lexer = nullptr);
+
+    // is this expression a type? A value (`x: 1`, `x: f()`) is not one; an annotation that is
+    // not a type is an unknown type, not an error (python accepts any expression), so `report`
+    // is false for the annotations and true for the values used as types
+    bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc, bool report = true);
 
     bool reorder_arguments(Call* call, FunctionDef* def);
 
@@ -242,7 +257,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
                            int                     depth);
 
     // a value of type `actual` can be used where `expected` is: same type, subclass,
-    // or a function whose arguments are compatible
+    // or a function whose arguments and return type are compatible
     bool compatible(TypeExpr* expected, TypeExpr* actual, int depth = 0);
 
     ClassDef* find_class(ExprNode* ref);
@@ -281,6 +296,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         Node*  node = nullptr;
         String message;
         bool   arity = false;  // the number or names of the arguments
+        // the stable code of the diagnostic of the message ("E-type-arity")
+        String code = "E-type-incompatible";
     };
     bool match_signature(Signature const&     sig,
                          CallArgs const&      args,
@@ -344,6 +361,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // not a type: true. `evaluated`: python evaluates it there (its := bind names of the scope).
     // With `from __future__ import annotations` the :=, yield and await are errors
     bool value_annotation(ExprNode* annotation, bool evaluated, int depth);
+    // a `yield` / `yield from` of an annotation of a function body (not evaluated) makes the
+    // enclosing function a generator, like python's compiler does
+    bool annotation_makes_generator(ExprNode* annotation);
 
     // the value of a type alias, the bound of a type parameter: evaluated lazily, a name
     // unknown when the statement runs is not an error
@@ -445,6 +465,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // functions whose body is analysed at the end of the module
     bool                defer_bodies = false;
     Array<FunctionDef*> deferred_bodies;
+    // the names bound by the module level functions and classes (in source order), bound before
+    // the module body is analysed so a body can use the definitions of the module after it
+    Array<ForwardName>  forward_names;
+    void                bind_forward_names(Array<StmtNode*> const& body);
+    void                unbind_forward_names();
 
     // the names the current module binds somewhere (assignments, definitions, imports, the
     // `global` declarations of its functions): a function body can use them before they are
@@ -485,6 +510,23 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<StringRef> lazy_functions;
     // a NameError for the name `n` (not reported when the names are dynamic)
     bool             unknown_name_is_error(ExprNode* n);
+
+    // The errors do not cascade: the uses of a value of unknown type are not reported again.
+    // A name sema could not resolve (a NameError, a ModuleNotFoundError) gives an unknown type;
+    // the module bound by an import of a module sema cannot read does too. A value of a wrong
+    // type is reported where it is used (x: i32 = "a" keeps i32, `x + 1` is checked).
+    // `unresolved_names`: the nodes of the names that were reported (they are shared with the
+    // stub, only the nodes of the module being analysed are written)
+    Dict<Name_t*, bool> unresolved_names;
+    // the marks of the module being analysed, dropped by the module() of the analyser
+    Array<Name_t*> unresolved_marks;
+    // `n` was reported as an unresolved name (or as the name of a module sema cannot read)
+    void mark_unresolved(Name_t* n);
+    // the type `type` (an annotation, the type of a value) comes from a name sema could not
+    // resolve: the uses of the value are not checked again
+    bool is_unresolved_type(ExprNode* type);
+    // the same, walking the members of a union and the parameters of a subscript (shallow)
+    bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
     bool             attribute_may_exist(StringRef name) const;
@@ -494,6 +536,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool             is_module_name(StringRef name) const;
     void                deferred_functiondefs(int depth);
     void functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExpr* return_t, int depth);
+    // the body calls a function that never returns (`exit(1)`, `quit()`): the code after the
+    // call is not reached, the end of the body is not reachable
+    bool calls_no_return(Array<StmtNode*> const& body) const;
 
     // the binding an assignment to `name` updates when it was declared global/nonlocal
     BindingEntry* declared_binding(StringRef name);
