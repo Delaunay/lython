@@ -10,10 +10,19 @@ Each program runs --repeat times, the median wall time is reported. The output o
 the output of CPython (a mismatch is reported). --save writes the lython times to a json file,
 --compare <file> adds a column with the times of an earlier --save (before / after a change).
 
---coverage times every program twice, once without and once with `lython rvm --coverage` (the line
-and branch coverage of the VM, docs/coverage.rst) and prints the ratio of the two medians: the
-overhead of the coverage, both with the feature off (one predicted branch per instruction) and
-with the reports on. The ratio is written to the --save file too, under "<name>.cov".
+--coverage times every program twice, once with `lython rvm` and once with
+`lython rvm --coverage` (the line and branch coverage of the VM, docs/coverage.rst), and prints
+the ratio of the two medians: what the recording costs while it runs. That is *not* the cost of
+the feature when it is off -- off means one predicted branch per instruction, and it can only be
+measured against a build without the feature:
+
+    git checkout master && cmake ... && ninja lython
+    python3 scripts/bench.py --lython build/bin/lython --no-python --save before.json
+    git checkout <the branch> && cmake ... && ninja lython
+    python3 scripts/bench.py --lython build/bin/lython --no-python --save after.json --compare before.json
+
+The time with --coverage is saved under "<name>.cov" (the time, not the ratio: --compare reads it
+back as the time of an earlier run).
 """
 
 import argparse
@@ -26,10 +35,6 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH_DIR = os.path.join(os.path.dirname(HERE), "tests", "bench")
-
-# `lython rvm --coverage` (docs/coverage.rst). Set to False to time the flag against a build that
-# does not have it yet: every program is then timed twice without coverage and the ratio is 1.00x.
-COVERAGE_FLAG = True
 
 
 def run(cmd):
@@ -52,16 +57,20 @@ def median_time(cmd, repeat):
 
 
 def coverage_run(cmd, repeat):
-    """the median time of `cmd` with `--coverage`, and the report it prints (stderr)"""
+    """the median time of `cmd`, or (None, the output of the failed run)"""
     times = []
-    report = ""
     for _ in range(repeat):
         elapsed, code, stdout, stderr = run(cmd)
         if code != 0:
             return None, stdout + stderr
         times.append(elapsed)
-        report = stderr
-    return statistics.median(times), report
+    return statistics.median(times), None
+
+
+def has_coverage_support(lython):
+    """the build has `lython rvm --coverage` (docs/coverage.rst)"""
+    proc = subprocess.run([lython, "rvm", "--help"], capture_output=True, text=True)
+    return "--coverage" in (proc.stdout + proc.stderr)
 
 
 def main():
@@ -76,10 +85,21 @@ def main():
         "--coverage",
         action="store_true",
         help="time every program with and without `lython rvm --coverage` and print the ratio "
-        "(the overhead of the coverage of the VM)",
+        "(what the recording costs while it runs; the cost of the feature when it is off needs "
+        "--save / --compare against a build without it)",
     )
     parser.add_argument("names", nargs="*", help="run only these benchmarks (file names without .py)")
     args = parser.parse_args()
+
+    if args.coverage and not has_coverage_support(args.lython):
+        print(
+            "error: '{}' rvm has no --coverage: this build is without the coverage feature "
+            "(docs/coverage.rst).\n"
+            "       Time it against a build that has it, and against a build that does not with "
+            "--save / --compare.".format(args.lython),
+            file=sys.stderr,
+        )
+        return 2
 
     programs = sorted(f[:-3] for f in os.listdir(BENCH_DIR) if f.endswith(".py"))
     if args.names:
@@ -97,6 +117,7 @@ def main():
         header += f"{'cpython':>10}{'ratio':>8}"
     if args.coverage:
         header += f"{'coverage':>10}{'cov':>8}"  # the time with --coverage and its ratio
+
     print(header)
 
     saved = {}
@@ -126,12 +147,9 @@ def main():
                     line += "  OUTPUT DIFFERS"
                     status = 1
         if args.coverage:
-            cmd = [args.lython, "rvm", "--file", path]
-            if COVERAGE_FLAG:
-                cmd.insert(1, "--coverage")
-            cov, report = coverage_run(cmd, args.repeat)
+            cov, error = coverage_run([args.lython, "rvm", "--coverage", "--file", path], args.repeat)
             if cov is None:
-                line += f"{'FAILED':>10}\n{report}"
+                line += f"{'FAILED':>10}\n{error}"
                 status = 1
             else:
                 saved[name + ".cov"] = cov
@@ -141,9 +159,9 @@ def main():
     if args.coverage:
         ratios = [saved[n + ".cov"] / saved[n] for n in programs if n in saved and n + ".cov" in saved]
         if ratios:
-            print("coverage overhead: median {:.2f}x, worst {:.2f}x".format(statistics.median(ratios), max(ratios)))
-        if not COVERAGE_FLAG:
-            print("note: COVERAGE_FLAG is False, both columns are timed without --coverage")
+            print("cost of the recording (with --coverage over without): median {:.2f}x, worst {:.2f}x".format(
+                statistics.median(ratios), max(ratios)))
+            print("the cost of the feature when it is off: --save / --compare against a build without it")
 
     if args.save:
         with open(args.save, "w") as f:

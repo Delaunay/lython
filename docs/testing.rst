@@ -44,25 +44,25 @@ Coverage
 
 Two different things are called coverage here.
 
-The tests of the C++ code (which line of ``src/`` the test suite runs) is gcovr: CI builds with
-``-fprofile-instr-generate`` and publishes the report of the tests job
-(``.github/workflows/tests.yml``, the gh-pages branch holds the history). Locally the ``coverage``
-target needs gcovr, which is not installed in the sandboxes; keep ``-DWITH_COVERAGE=OFF`` (the
-default of ``tools/lython-build.sh``) and do not build it.
+The coverage of the C++ code (which line of ``src/`` the test suite runs) is gcov instrumentation
+(``cmake/CodeCoverage.cmake``, ``-fprofile-arcs -ftest-coverage``) read by gcovr: the tests job of
+CI configures with ``-DWITH_COVERAGE=ON``, runs gcovr over the build directory and publishes the
+report (``.github/workflows/tests.yml``, the history lives on the gh-pages branch). ``WITH_COVERAGE``
+defaults to ``ON``; pass ``-DWITH_COVERAGE=OFF`` when gcov or gcovr are not installed, and do not
+build the ``coverage`` target then.
 
 The coverage of a python program (which line of the program ran) is built into the register VM:
-``lython rvm --coverage`` and its reports (``text``, ``lcov``, ``json``, ``annotate``), the
-``# pragma: no cover`` rules, ``--cov-include`` / ``--cov-omit`` and the default exclusion of the
-standard library are documented in ``docs/coverage.rst``.
+``lython rvm --coverage`` and ``lython tests --coverage``, the reports (``text``, ``lcov``, ``json``,
+``annotate``), the ``# pragma: no cover`` rules, ``--cov-include`` / ``--cov-omit`` and the default
+exclusion of the standard library are documented in :doc:`coverage`.
 
 The tests of that feature pin the reports with expected files, the same way ``tests/rvm/*.out``
 pins the output of a program:
 
 * the programs are ``tests/coverage/*.py``, kept out of ``tests/rvm/`` because their report, not
   their output, is the expected result;
-* ``tests/coverage/<name>.text`` is the text report, ``<name>.lcov`` the LCOV trace file,
-  ``<name>.json`` the json report and ``<name>.annotate`` the annotated source, written by
-  ``lython rvm --coverage[=<report>] --file tests/coverage/<name>.py``;
+* ``tests/coverage/<name>.txt`` is the text report, ``<name>.lcov`` the LCOV trace file,
+  ``<name>.json`` the json report and ``<name>.annotated`` the annotated source;
 * to regenerate them after a change of the format (and only then: a regenerated file that is not
   a change of the *coverage* is a regression), run
 
@@ -71,16 +71,14 @@ pins the output of a program:
    LYTHON=build/build/Debug/bin/lython
    for f in tests/coverage/*.py; do
        n=$(basename "$f" .py)
-       "$LYTHON" rvm --coverage          --file "$f" > tests/coverage/$n.text
-       "$LYTHON" rvm --coverage=lcov     --file "$f" > tests/coverage/$n.lcov
-       "$LYTHON" rvm --coverage=json     --file "$f" > tests/coverage/$n.json
-       "$LYTHON" rvm --coverage=annotate --file "$f" > tests/coverage/$n.annotate
+       "$LYTHON" rvm --coverage                                 --file "$f" > tests/coverage/$n.txt
+       "$LYTHON" rvm --coverage --coverage-report lcov          --file "$f" > tests/coverage/$n.lcov
+       "$LYTHON" rvm --coverage --coverage-report json          --file "$f" > tests/coverage/$n.json
+       "$LYTHON" rvm --coverage --coverage-report annotate      --file "$f" > tests/coverage/$n.annotated
    done
 
-and read the diff before committing it.
-
-The tests of the CLI are the ``tests/cli/*.ly`` programs of the ``lython_*`` ctests: they pin the
-exact output of the command with ``PASS_REGULAR_EXPRESSION`` (``tests/CMakeLists.txt``).
+and read the diff before committing it. The programs that need several VMs sharing one coverage
+(``threads_merge.py``, ``branches_merge.py``) are run with ``lython tests --coverage`` instead.
 
 
 Round Trips

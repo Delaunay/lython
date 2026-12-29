@@ -1,48 +1,80 @@
 Coverage
 ========
 
-The register VM can report which lines of the program ran and which branches were taken, without
-gcov and without a python-side tool: it knows the line of every instruction (``Proto::lines``,
-filled by the compiler from the locations of the statements) and every conditional construct of
-the VM is a ``TEST`` + ``JMP`` pair, so the branches are known too.
+.. note::
+
+   The register VM coverage described here is built in parts (ticket ``1b830eeef446``): the
+   recording and the text summary (``src/rvm/coverage.h``), the ``lcov`` / ``json`` / ``annotate``
+   reports and the CLI wiring (``lython rvm --coverage``, ``lython tests --coverage``). This page
+   describes the feature as designed; check it against the code of the branch you are reading.
+
+The register VM can report which lines of a program ran and which of its branches were taken,
+without gcov and without a python-side tool: it knows the line of every instruction
+(``Proto::lines``, filled by the compiler from the locations of the statements), and every
+conditional construct of the VM is a ``TEST`` + ``JMP`` pair, so the branches are known too.
 
 .. code-block:: text
 
-   lython rvm --coverage --file tests/rvm/fib.py
-   lython rvm --coverage=lcov   --file tests/rvm/fib.py > coverage.info
-   lython rvm --coverage=json   --file tests/rvm/fib.py > coverage.json
-   lython rvm --coverage=annotate --file tests/rvm/fib.py > fib.py.cov
+   lython rvm --coverage                 --file prog.py
+   lython rvm --coverage --coverage-report lcov     --file prog.py > coverage.info
+   lython rvm --coverage --coverage-report json     --file prog.py > coverage.json
+   lython rvm --coverage --coverage-report annotate --file prog.py > prog.py.annotated
+
+``lython tests`` runs several files with the register VM, one VM per file, and reports the merged
+coverage of all of them:
+
+.. code-block:: text
+
+   lython tests --coverage tests/rvm/
+   lython tests --coverage --coverage-report lcov --cov-include 'src/*' tests/
 
 The coverage is off by default: without ``--coverage`` no bitmap is allocated and the dispatch
-loop keeps its cost (``scripts/bench.py --coverage`` measures the difference).
+loop keeps its cost, which is one predicted branch per instruction (``scripts/bench.py
+--coverage``, see `Measuring the overhead`_).
 
 Sources: ``src/rvm/coverage.h`` / ``coverage.cpp`` (``Coverage``, ``FileCoverage``, the writers),
-``src/rvm/vm.cpp`` (the marking of the instructions and of the branches), ``src/cli/commands/rvm.cpp``
-(the flags).
+``src/rvm/compiler.cpp`` (the branch table of the prototypes), ``src/rvm/vm.cpp`` (the marking of
+the instructions and of the branches), ``src/rvm/threads.cpp`` (the coverage shared by the
+threads), ``src/cli/commands/rvm.cpp`` and ``src/cli/commands/tests.cpp`` (the flags).
 
 
 The reports
 -----------
 
 ``text`` (the default)
-   one line per file: the executable lines, the covered ones, the missed ones and the percentage,
-   then the same for the branches. A missed line is listed with its number, so a report can be
-   read without the source.
+   the summary of the ticket: one line per file with ``Stmts``, ``Miss``, ``Branch``, ``Partial``
+   and ``Cover``, then a ``TOTAL`` line, then the branches that never ran per file:
+
+   .. code-block:: text
+
+      Name                 Stmts   Miss  Branch  Partial  Cover
+      prog.py                 24      3      10        2    87%
+      TOTAL                   24      3      10        2    87%
+      prog.py:
+        line 12: never jumped to the body
+        line 19: never jumped past the test
 
 ``lcov``
-   the LCOV trace file (``SF:``, ``DA:<line>,<hits>``, ``BRDA:<line>,<block>,<branch>,<taken>``,
-   ``end_of_record``), the format ``genhtml``, ``codecov`` and the editors read. The hits are the
-   number of times the line ran (``0``: never), the branches are ``taken`` / ``-`` for the two
-   sides of the ``TEST``.
+   an LCOV trace file (``SF:``, ``DA:<line>,<taken>``, ``BRDA:<line>,<block>,<branch>,<taken>``,
+   ``LF`` / ``LH`` / ``BRF`` / ``BRH``, ``end_of_record``), the format ``genhtml``, ``codecov``
+   and the editors read. One record per side of a branch: the jump side first, the fallthrough one
+   after it; ``-`` when the two sides are unknown.
 
 ``json``
-   the machine readable form (``src/json``), one object per file with the executable lines, the
-   covered lines and the branches; what a tool of the host (an editor, a CI job) should consume.
+   the machine readable form (``src/json``): one object per file with ``file``, ``statements``,
+   ``missed``, ``branches``, ``partial``, ``percent``, ``lines`` and ``branches`` (each branch with
+   its ``line``, ``jump``, ``fallthrough`` and ``folded``); what a tool of the host (an editor, a
+   CI job) should consume.
 
 ``annotate``
-   the source of the file with a marker in front of every line: ``>`` executed, ``!`` executable
-   and missed, a space for the lines that are not code (comments, blank lines) and for the lines
-   a ``# pragma: no cover`` excludes. The branches are written after the line they belong to.
+   the source of the file with the prefixes of coverage.py: ``>>>>>> `` a line that ran,
+   ``!!!!! `` an executable line that never ran, ``????? `` a line whose branch never ran on one
+   of its sides. The lines that are not code and the lines a ``# pragma: no cover`` excludes are
+   not written at all.
+
+Hits are **not** counted: the recording of a line is a bit that says whether one of its
+instructions ran, so every record is ``DA:<line>,1``. Counting would need a counter per
+instruction instead of the bitmap; the reports answer covered and missed only.
 
 
 Line coverage
@@ -50,7 +82,9 @@ Line coverage
 
 A line is *executable* when at least one instruction of the compiled code carries its line
 (``Proto::lines``); the lines of the functions and of the classes that never ran are executable
-too, which is what a report is for: they show up as missed.
+too, which is what a report is for: they show up as missed. A line is covered when one of the
+instructions on it ran; the instruction is marked before it runs, so a line whose instruction
+raised is covered.
 
 The lines of a multi-line statement carry the line the statement starts at, so a statement spanning
 several lines is one executable line. A comprehension is inlined into the enclosing prototype
@@ -68,11 +102,14 @@ Every conditional of the program funnels through ``Compiler::compile_test_jump``
 (``src/rvm/compiler.cpp``): ``if`` / ``else``, ``while``, ``and`` / ``or``, a conditional
 expression and a ``match`` are lowered to ``If`` nodes (``src/lowering/anf.cpp``) and compiled as
 a test and a jump; a ``for`` adds the ``FORITER`` of its iterator and the ``SEND`` of an
-asynchronous one. The VM records which side of each of them was taken at those instructions.
+asynchronous one. The compiler records one entry per branch (the pc of its ``TEST``, its line, and
+which side is the jump one), and the VM sets the bit of the side it took. A branch is *partial*
+when one of its two sides never ran.
 
 A branch is *folded* when the constant folding removed it (``if False:`` and its body, an
-``and`` whose left side is a constant): the compiled code holds no test for it, so it is reported
-as folded and never as missed.
+``and`` whose left side is a constant): the compiled code holds no test for it, so the source scan
+before the folding (``rvm::scan_coverage_source``, run on the module before it is rewritten) finds
+it and the text report lists it as ``folded away`` instead of counting it as missed.
 
 
 Excluding code: ``# pragma: no cover``
@@ -81,13 +118,12 @@ Excluding code: ``# pragma: no cover``
 The pragma is read from the comments the parser attaches to the statements
 (``StmtNode::comment``, ``src/ast/nodes.h``), before the lowering and the folding:
 
-* on a line (at the end of a statement, or on a line of its own in front of a statement): that
-  statement is excluded;
-* on a ``def``, a ``class``, an ``if``, a ``for``, a ``while``, a ``try`` or a ``match``: the
-  whole block is excluded, from the line of the statement to the end of its body.
+* at the end of a statement (``def ignored():  # pragma: no cover``): that statement is excluded;
+* on a ``def``, a ``class``, an ``if``, a ``for``, a ``while``, a ``try`` or a ``with``: the whole
+  block is excluded, from the line of the statement to the end of its body.
 
 An excluded line is not executable: it is neither counted as covered nor as missed, and the
-annotate output marks it with a space. ``# pragma: no cover`` alone is enough, the text after it
+annotate output does not write it. The text ``no cover`` inside the comment is enough, what follows
 is free (``# pragma: no cover - a helper of the tests``).
 
 
@@ -98,40 +134,69 @@ By default a report holds the files of the program only:
 
 * the standard library is left out: the modules of the library directory of the VM
   (``rvm::default_library_dir()``, ``src/rvm/library.h``, the ``lib/`` of the source tree in a
-  build tree) and the frozen modules (``<frozen name>``);
-* the code compiled at runtime (``<string>``, ``<stdin>``) and the code of the compile time VM.
+  build tree) and the frozen modules;
+* the pseudo files, the code compiled at runtime (``<string>``, ``<stdin>``) and the code of the
+  compile time VM.
 
 ``--cov-include <glob>`` and ``--cov-omit <glob>`` (repeatable) narrow or widen that: a file is
-reported when it matches an ``--cov-include`` (when there is one) and matches no
-``--cov-omit``. The patterns are matched against the file name the VM knows (``co_filename``).
+reported when it matches an ``--cov-include`` (when there is one) and matches no ``--cov-omit``.
+The patterns are matched against the file name the VM knows (``co_filename``), ``*`` and ``?``
+against a whole name.
 
 .. code-block:: text
 
-   lython rvm --coverage --cov-omit 'lib/*' --file prog.py
-   lython rvm --coverage=lcov --cov-include 'src/*' --file prog.py
+   lython rvm --coverage --cov-omit 'tests/*' --file prog.py
+   lython rvm --coverage --coverage-report lcov --cov-include 'src/*' --file prog.py
 
 
 Threads
 -------
 
-``threads`` runs the functions of ``__main__`` in a new VM per OS thread
-(``src/rvm/threads.cpp``). Every VM records into the same ``Coverage`` object (shared through a
-``std::shared_ptr``, ``VM::coverage``), so the report is the union of what the threads ran.
+``threads`` runs a function in a new VM per OS thread (``src/rvm/threads.cpp``). Each VM records
+its own bitmaps in the prototypes it compiled, and every VM of a run records into the same
+``Coverage`` object (shared through a ``std::shared_ptr``, ``VM::coverage`` and
+``ThreadJob::coverage``, guarded by ``Coverage::mutex``), so the report is the union of what the
+threads ran.
 
 The merge is keyed on the source lines, never on the instruction counters: each thread compiles
-its own copy of the module (``__mp_main__``), so the same line is at another ``pc`` in each VM.
+its own copy of the module, so the same line is at another ``pc`` in each VM.
+
+
+``lython tests``
+----------------
+
+``lython tests`` runs python files with the register VM and reports their coverage: one VM per
+file, all of them sharing one ``Coverage``, the report is the merged one. The arguments are the
+files given, or every ``.py`` of the directories given (not recursive). It is a runner, not a
+unittest framework: a file is a program and its output is the program's output.
+
+.. code-block:: text
+
+   lython tests --coverage tests/rvm/
+   lython tests --coverage --coverage-report json --cov-omit 'lib/*' prog.py helper.py
 
 
 Measuring the overhead
 ----------------------
 
-``scripts/bench.py --coverage`` times every program of ``tests/bench`` twice, once without and
-once with ``--coverage``, and prints the ratio of the two medians:
+``scripts/bench.py --coverage`` times every program of ``tests/bench`` twice, once with
+``lython rvm`` and once with ``lython rvm --coverage``, and prints the ratio of the two medians:
+what the recording costs while it runs.
 
 .. code-block:: text
 
-   python3 scripts/bench.py --lython build/build/Debug/bin/lython --no-python --coverage
+   python3 scripts/bench.py --lython build/bin/lython --no-python --coverage
 
-The number to quote is the ``cov`` column: the cost of the coverage when it is off is one
-predicted branch per instruction, the cost when it is on is the marking of the instructions and
-of the branches taken.
+The cost of the feature when it is *off* -- one predicted branch per instruction -- cannot be
+measured that way: both columns are the same binary. It is measured against a build without the
+feature, with ``--save`` and ``--compare``:
+
+.. code-block:: text
+
+   # the build without the feature
+   python3 scripts/bench.py --lython build/bin/lython --no-python --save before.json
+   # the build with it
+   python3 scripts/bench.py --lython build/bin/lython --no-python --save after.json --compare before.json
+
+Run both on an optimized build (``-DCMAKE_BUILD_TYPE=RelWithDebInfo``), several times, and quote
+the median of the ``speedup`` column.
