@@ -178,22 +178,7 @@ void VM::limit_hit(StopReason reason, std::string message) {
     throw LimitError{reason, std::move(message)};
 }
 
-const char* stop_reason_name(StopReason reason) {
-    switch (reason) {
-    case StopReason::Finished: return "finished";
-    case StopReason::Exception: return "exception";
-    case StopReason::Exit: return "exit";
-    case StopReason::Budget: return "budget";
-    case StopReason::Memory: return "memory";
-    case StopReason::Time: return "time";
-    case StopReason::Output: return "output";
-    case StopReason::Depth: return "depth";
-    case StopReason::Internal: return "internal";
-    }
-    return "?";
-}
-
-// the native modules a sandbox refuses (VM::sandbox): the factory is taken out of `builtins`,
+// the native modules a sandbox refuses (VM::sandbox): their factory is taken out of `builtins`,
 // `import <name>` then finds no module like one that is not there
 void VM::deny_module(std::string const& name) {
     builtins->table.erase(str("__native_module_" + name));
@@ -225,6 +210,21 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
         vm->deny_module(name);
     }
     return vm;
+}
+
+const char* stop_reason_name(StopReason reason) {
+    switch (reason) {
+    case StopReason::Finished: return "finished";
+    case StopReason::Exception: return "exception";
+    case StopReason::Exit: return "exit";
+    case StopReason::Budget: return "budget";
+    case StopReason::Memory: return "memory";
+    case StopReason::Time: return "time";
+    case StopReason::Output: return "output";
+    case StopReason::Depth: return "depth";
+    case StopReason::Internal: return "internal";
+    }
+    return "?";
 }
 
 String* VM::StringTable::find(std::string_view text, std::size_t hash) const {

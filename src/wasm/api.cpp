@@ -326,7 +326,8 @@ class Session {
             try {
                 granted = granted.with(rvm::parse_capability(name));
             } catch (std::invalid_argument const& error) {
-                val::global("Error").new_(error.what()).throw_();
+                // the same Error the unknown names raised before: embind takes a std::string
+                val::global("Error").new_(std::string(error.what())).throw_();
             }
         }
         caps = granted;
