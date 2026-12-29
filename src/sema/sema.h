@@ -324,6 +324,13 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         }
     }
 
+    // the target of the statement that binds a name (the `Name` of `x = 1`, the `Attribute` of
+    // `self.x = 1`, the `Target` of `for x in ...`): the related location of the report of the
+    // rule is the name of the first declaration, not the value it binds. nullptr when the
+    // statement has no target of its own
+    static Node* binding_target(Node* binding);
+    Node*        first_binding(StringRef name, Node* binding);
+
     Node* first_declaration(StringRef name, Node* binding) const {
         auto it = first_declarations.find(name);
         if (it == first_declarations.end() || binding == nullptr) {

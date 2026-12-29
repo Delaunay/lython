@@ -14,6 +14,15 @@
 
 namespace lython {
 
+// temporary probe of the "one name, one type" report (removed before committing)
+Node* sema_test_probe = nullptr;
+
+void sema_test_probe_set(Node* n) { sema_test_probe = n; }
+
+}  // namespace lython
+
+namespace lython {
+
 static String container_name(TypeExpr* type);
 Arrow* get_arrow(
     SemanticAnalyser* self, ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
@@ -139,9 +148,19 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // name, the uses of it are not reported again)
         if (BindingEntry const* previous = scope_binding(name->id)) {
             // the node sema bound for the first binding of the name: the related location of the
-            // report of the rule (the binding entry is replaced by every later binding)
+            // report of the rule (the binding entry is replaced by every later binding). The
+            // binding entry holds the *value* of the statement, the target of it (`x` of
+            // `x: i32 = 1`) is the node of the report, never that value (`1` of it)
             if (first_declaration(name->id, previous->value) == nullptr) {
                 mark_first_declaration(name->id, previous->value);
+                mark_first_declaration(name->id, binding_target(previous->value));
+            }
+            if (sema_test_probe != nullptr) {
+                Node* probe_first = first_binding(name->id, previous->value);
+                DiagnosticRange pr = DiagnosticRange::of(probe_first);
+                semalog.info(LOC, "PROBE first_kind {} first_col {}",
+                             int(probe_first != nullptr ? int(probe_first->kind) : int(NodeKind::Name)),
+                             int(pr.col_offset));
             }
             // the previous binding is not a binding sema knows the type of (an unannotated
             // parameter, the target of a `for`, ...): it did not fix the type of the name, this
@@ -183,6 +202,9 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
 
         name->ctx      = ExprContext::Store;
         name->type     = type;
+        // the binding entry keeps the node of the first declaration of the name, not the value
+        // it binds: the related location of the report of the rule is the name of the declaration
+        // (`x` of `x: i32 = 1`), never its value (`1` of it)
         add_name(name->id, value, type);
         bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
         return true;
@@ -255,13 +277,70 @@ void SemanticAnalyser::check_one_type(ExprNode*     target,
         return;
     }
     if (BindingEntry const* previous = scope_binding(name->id)) {
-        Node* first = first_declaration(name->id, previous->value);
+        Node* first = first_binding(name->id, previous->value);
         if (first == nullptr) {
-            first = previous->value;
+            first = binding_target(previous->value);
         }
         report_retype(target, value, name->id, previous->type, first,
                       previous->annotated, type, annotated, depth);
     }
+}
+
+// The target of the statement that binds a name: the related location of the report of the
+// "one name, one type" rule is the name of the declaration (`x` of `x: i32 = 1`), never the
+// value it binds (`1` of it). The statement of a binding is a `Name`, an `Attribute`
+// (`self.x`), a `TupleExpr` (`x, y = ...`) or the name of a `for` target; anything else (a
+// subscript, a call, ...) has no name of its own and is the fallback
+Node* SemanticAnalyser::binding_target(Node* binding) {
+    if (binding == nullptr) {
+        return nullptr;
+    }
+    switch (binding->kind) {
+    case NodeKind::Name:
+    case NodeKind::Attribute:
+        return binding;
+    case NodeKind::TupleExpr: {
+        TupleExpr* tup = cast<TupleExpr>(binding);
+        if (tup != nullptr && !tup->elts.empty()) {
+            return binding_target(tup->elts[0]);
+        }
+        return binding;
+    }
+    default:
+        return nullptr;
+    }
+}
+
+// The node the report of the "one name, one type" rule points at as the first declaration of
+// `name`: the target of the statement that bound it the first time (`x` of `x: i32 = 1`,
+// `self.x` of `self.x = 1`), the statement itself when it has no name of its own, and `nullptr`
+// when the first binding is not known here. The binding entry of a name holds the *value* of
+// the statement that bound it, so the target of that value is looked up in the marks of
+// mark_first_declaration (the target of the binding of a name is marked there too)
+Node* SemanticAnalyser::first_binding(StringRef name, Node* binding) {
+    if (first_declaration(name, binding) != nullptr) {
+        if (sema_test_probe != nullptr) {
+            DiagnosticRange r = DiagnosticRange::of(binding);
+            semalog.info(LOC, "PROBE fb direct {} kind {} col {}", std::string(str(name)),
+                         int(binding != nullptr ? int(binding->kind) : int(NodeKind::Name)), int(r.col_offset));
+        }
+        return binding;
+    }
+    Node* target = binding_target(binding);
+    if (target != nullptr && first_declaration(name, target) != nullptr) {
+        if (sema_test_probe != nullptr) {
+            DiagnosticRange r = DiagnosticRange::of(target);
+            semalog.info(LOC, "PROBE fb target {} kind {} col {}", std::string(str(name)),
+                         int(target->kind), int(r.col_offset));
+        }
+        return target;
+    }
+    if (sema_test_probe != nullptr) {
+        DiagnosticRange r = DiagnosticRange::of(binding);
+        semalog.info(LOC, "PROBE fb fallback {} kind {} col {}", std::string(str(name)),
+                     int(binding != nullptr ? int(binding->kind) : int(NodeKind::Name)), int(r.col_offset));
+    }
+    return binding;
 }
 
 // The attributes of a class body: the name is not bound in the bindings of the class, it is
@@ -273,9 +352,9 @@ void SemanticAnalyser::check_one_attribute_type(ClassDef* cls, StringRef name, E
     if (id >= 0 && !cls->attributes[id].inherited) {
         // the statement that gave the attribute its type is the related location of the report
         // (see mark_first_declaration); the target of the binding is the fallback
-        Node* first = first_declaration(name, cls->attributes[id].stmt);
+        Node* first = first_binding(name, cls->attributes[id].stmt);
         if (first == nullptr) {
-            first = target;
+            first = binding_target(cls->attributes[id].stmt);
         }
         report_retype(target, value, name, cls->attributes[id].type, first,
                       cls->attributes[id].annotated, type, annotated);
@@ -302,9 +381,9 @@ void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, Exp
     if (it != seen.end()) {
         // the statement that gave the attribute its type is the related location of the report;
         // the target of that statement (`self.x`) is the fallback
-        Node* first = first_declaration(name, it->second.stmt);
+        Node* first = first_binding(name, it->second.stmt);
         if (first == nullptr) {
-            first = it->second.stmt;
+            first = binding_target(it->second.stmt);
         }
         report_retype(target, value, name, it->second.type, first, it->second.annotated, type,
                       annotated);
@@ -318,9 +397,9 @@ void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, Exp
         if (type_is_any(cls->attributes[id].type)) {
             return;
         }
-        Node* first = first_declaration(name, cls->attributes[id].stmt);
+        Node* first = first_binding(name, cls->attributes[id].stmt);
         if (first == nullptr) {
-            first = target;
+            first = binding_target(cls->attributes[id].stmt);
         }
         report_retype(target, value, name, cls->attributes[id].type, first,
                       cls->attributes[id].annotated, type, annotated);
@@ -390,6 +469,11 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     // the statement that binds the name the second time (the report is anchored on it); the
     // first declaration of the name is the related location of the record
     SEMA_ERROR(target, RedeclaredName, name, old_t, type, first, redeclared);
+    if (sema_test_probe != nullptr) {
+        DiagnosticRange r = DiagnosticRange::of(first);
+        semalog.info(LOC, "PROBE report {} first_kind {} first_col {}", std::string(str(name)),
+                     int(first != nullptr ? int(first->kind) : int(NodeKind::Name)), int(r.col_offset));
+    }
 }
 
 // The report of the rule is made once per name of the scope now analysed: the names of two

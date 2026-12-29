@@ -1741,6 +1741,7 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         REQUIRE(!parser.has_errors());
 
         SemanticAnalyser sema;
+        lython::sema_test_probe_set(mod);
         sema.exec(mod, 0);
         Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
         REQUIRE(diagnostics.size() == 1);
