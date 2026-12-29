@@ -49,6 +49,8 @@ int main(int argc, const char* argv[]) {
     auto doc      = std::make_unique<DocCmd>();
     auto profile  = std::make_unique<ProfileCmd>();
     auto tests    = std::make_unique<TestsCmd>();
+    // `lython test` is the same command under a second name
+    auto test     = std::make_unique<TestsCmd>("test");
     auto internal = std::make_unique<InternalCmd>();
     auto vm       = std::make_unique<VMCmd>();
     auto rvm      = std::make_unique<RegisterVMCmd>();
@@ -66,6 +68,7 @@ int main(int argc, const char* argv[]) {
         doc.get(),
         profile.get(),
         tests.get(),
+        test.get(),
         internal.get(),
         vm.get(),
         rvm.get(),

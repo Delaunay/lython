@@ -9,8 +9,10 @@
 #include "rvm/compiler.h"
 #include "rvm/library.h"
 #include "rvm/vm.h"
+#include "sema/errors.h"
 #include "sema/importlib.h"
 #include "sema/sema.h"
+#include "utilities/object.h"
 #include "utilities/strings.h"
 
 #include <algorithm>
@@ -159,6 +161,10 @@ std::string body_text(Array<StmtNode*> const& body) {
             text += "\n";
         }
         text += "assert " + expression_text(assertion->test);
+        // `assert a == b, "why"`: the message of the assertion is part of what it tests
+        if (assertion->msg.has_value()) {
+            text += ", " + expression_text(assertion->msg.value());
+        }
     }
     return text;
 }
@@ -186,7 +192,7 @@ void collect_tests(Array<StmtNode*> const& body, std::vector<FoundTest>& out, st
         }
         if (FunctionDef* def = cast<FunctionDef>(stmt)) {
             std::string name = node_name(def->name);
-            if (klass.empty() && starts_with(name, "test_")) {
+            if (starts_with(name, "test_")) {
                 FoundTest test;
                 test.name = name;
                 test.text = body_text(def->body);
@@ -259,43 +265,46 @@ void analyse_file(TestFile& file, TestOptions const& options) {
         file.error  = ss.str();
         return;
     }
-
     // the tests are found on the AST after sema: the expressions are then complete (the
     // annotations, the reordered arguments) and print back as python writes them
-    ImportLib imports;
-    imports.read_files     = false;
-    imports.runtime_module = [](String const& name) { return rvm::provides_module(std::string(name.c_str())); };
+    // the modules of the register VM have no source sema can read (as `lython lint` does)
+    ImportLib* lib = ImportLib::instance();
+    lib->runtime_module = [](String const& name) { return rvm::provides_module(std::string(name.c_str())); };
 
-    SemanticAnalyser sema(&imports);
+    // what sema makes from the shared builtin types belongs to this module (as analyse_code does)
+    GCObject* previous_owner = GCObject::shared_owner();
+    GCObject::shared_owner() = mod.get();
+
+    SemanticAnalyser sema(lib);
     sema.rewrite_calls = false;
     try {
         sema.exec(mod.get(), 0);
     } catch (RecursionDepthError const&) {
+        GCObject::shared_owner() = previous_owner;
         file.broken = true;
         file.error  = "RecursionError: maximum recursion depth exceeded during compilation";
+        mod.reset();
         return;
     }
 
-    if (options.strict) {
-        Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
-        std::size_t       blocking    = count_blocking(diagnostics);
-        if (blocking > 0) {
-            std::stringstream ss;
-            for (Diagnostic const& diagnostic: diagnostics) {
-                if (!is_blocking(diagnostic.severity)) {
-                    continue;
-                }
-                ss << file.path;
-                if (diagnostic.range.lineno > 0) {
-                    ss << ":" << diagnostic.range.lineno;
-                }
-                ss << ": " << diagnostic.message << "\n";
+    // the diagnostics of the errors of the module, printed like `lython lint` prints them
+    Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+    std::size_t       blocking    = count_blocking(diagnostics);
+    if (options.strict && blocking > 0) {
+        std::stringstream ss;
+        for (Diagnostic const& diagnostic: diagnostics) {
+            if (!is_blocking(diagnostic.severity)) {
+                continue;
             }
-            ss << blocking << " error(s) (--strict)";
-            file.broken = true;
-            file.error  = ss.str();
-            return;
+            SemaErrorPrinter(ss, &lex).print(diagnostic);
+            ss << "\n";
         }
+        ss << blocking << " error(s) (--strict)";
+        GCObject::shared_owner() = previous_owner;
+        file.broken = true;
+        file.error  = ss.str();
+        mod.reset();
+        return;
     }
 
     // the tests of the module and the methods of its Test* classes, in the order of the file
@@ -354,6 +363,9 @@ void analyse_file(TestFile& file, TestOptions const& options) {
             file.teardown_classes.push_back(node_name(cls->name));
         }
     }
+
+    GCObject::shared_owner() = previous_owner;
+    mod.reset();
 }
 
 
@@ -383,10 +395,11 @@ struct TestResult {
     Outcome     outcome = Outcome::Passed;
     // the message of the failure (the assertion, the exception of an error)
     std::string message;
-    // what the test tested: the text of its asserts
-    std::string text;
-    // the traceback of the exception, the outermost entry first
-    std::vector<std::string> traceback;
+    // the text of the report: made when the test did not pass, the VM of the file is gone by
+    // the time the reports are printed
+    std::string report;
+    // what the test printed (stdout and stderr), the report of a test that did not pass
+    std::string output;
     double seconds = 0;
 };
 
@@ -449,38 +462,18 @@ void compile_file(FileRun& run, TestFile const& file, TestOptions const& options
     run.vm->prepare_sys();
 }
 
-// the text reported for a test that did not pass: its id, the assertion or the exception, the
-// traceback and what the program printed
-std::string reported_text(TestResult const& result, std::stringstream const& out,
-                          std::stringstream const& err) {
+// the report of a test that did not pass, made while its VM is still there
+std::string report_text(TestResult& result) {
     std::string text = result.outcome == Outcome::Failed ? "F   " : "E   ";
     text += result.id + "\n";
-    if (!result.text.empty()) {
-        text += "      " + result.text + "\n";
-    }
     if (!result.message.empty()) {
         text += "      " + result.message + "\n";
     }
-    for (std::string const& line: result.traceback) {
-        text += "      " + line + "\n";
+    if (!result.output.empty()) {
+        text += "      --- stdout ---\n" + result.output;
     }
-    if (!out.str().empty()) {
-        text += "      --- stdout ---\n" + out.str();
-    }
-    if (!err.str().empty()) {
-        text += "      --- stderr ---\n" + err.str();
-    }
+    result.report = text;
     return text;
-}
-
-// the text of an assertion that failed, as python's unittest writes it: the assertion, then the
-// message of the exception
-std::string assertion_text(rvm::VM& vm, rvm::TValue const& exception, std::string const& text) {
-    std::string message = vm.exception_str(exception);
-    if (message.empty()) {
-        return text;
-    }
-    return text + "\n      " + message;
 }
 
 // the names the runner looks up in the globals of a module: the tests and their classes, and
@@ -528,6 +521,31 @@ rvm::TValue call_name(rvm::VM& vm, rvm::Module* module, std::string const& name)
     return vm.call(module_function(vm, module, name), {});
 }
 
+// the result of a test that did not pass: the exception, the traceback and what the program
+// printed. The exception is pinned: the report is printed after the run, the collector must not
+// have freed it.
+rvm::TValue record_failure(rvm::VM& vm, TestResult& result, rvm::ScriptError& err,
+                           std::stringstream& out, std::stringstream& errout) {
+    result.outcome   = vm.isinstance(err.exception, vm.b.AssertionError) ? Outcome::Failed
+                                                                        : Outcome::Errored;
+    // the text of the report: the assertion (or the exception) and its traceback, made here,
+    // the VM of the file is gone by the time the reports are printed
+    std::string message = vm.format_exception(err.exception);
+    result.message      = message;
+    std::string text    = message;
+    for (std::string const& line: vm.format_traceback(vm.traceback)) {
+        text += "\n" + line;
+    }
+    result.report = text;
+    vm.traceback       = rvm::TValue::none();
+    vm.traceback_frame = nullptr;
+    vm.last_exception  = rvm::TValue::undef();
+    result.output      = out.str() + errout.str();
+    out.str("");
+    errout.str("");
+    return err.exception;
+}
+
 // the tests of one file, run in order; `reports` holds the text of the tests that did not pass
 void run_file(TestFile const& file, TestOptions const& options, std::vector<TestResult>& results,
               std::vector<std::string>& reports, bool& stop) {
@@ -539,10 +557,9 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
             TestResult result;
             result.id      = test.id;
             result.outcome = Outcome::Errored;
-            result.text    = test.text;
             result.message = "the file could not be compiled";
             results.push_back(result);
-            reports.push_back(reported_text(result, run.out, run.err));
+            reports.push_back(report_text(result));
         }
         return;
     }
@@ -554,25 +571,60 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
         TestResult result;
         result.id      = file.path;
         result.outcome = Outcome::Errored;
-        result.message = body.error;
+        // the exception the module body raised (SystemExit: `sys.exit` of the module)
+        result.message = body.exited ? vm.format_exception(body.exception) : body.error;
+        result.output  = run.out.str() + run.err.str();
         results.push_back(result);
-        reports.push_back(reported_text(result, run.out, run.err));
+        reports.push_back(report_text(result));
         return;
     }
     CurrentVM current(vm);
     PinnedNames names(vm, file);
+    // the values the runner holds across the calls (a class, an instance): pinned for the whole
+    // run of the file, the collector must not free them
+    rvm::Pin held(vm, {});
+
+    // a setup / teardown that raised: reported once, against the file
+    auto teardown_error = [&](std::string const& what, rvm::ScriptError& err) {
+        TestResult result;
+        result.id      = file.path + "::" + what;
+        result.outcome = Outcome::Errored;
+        result.message = vm.format_exception(err.exception);
+        std::string text = result.message;
+        for (std::string const& line: vm.format_traceback(vm.traceback)) {
+            text += "\n" + line;
+        }
+        result.report = text;
+        vm.traceback       = rvm::TValue::none();
+        vm.traceback_frame = nullptr;
+        vm.last_exception  = rvm::TValue::undef();
+        results.push_back(result);
+        reports.push_back(report_text(result));
+    };
+
+    // the report of a test that did not pass: its text was made while its VM was still there
+    auto finish = [&](TestResult& result) {
+        report_text(result);
+        results.push_back(result);
+        reports.push_back(result.report);
+    };
+
+    // setup_module runs once for the file, before its tests
+    if (file.has_setup_module) {
+        try {
+            call_name(vm, run.module, "setup_module");
+        } catch (rvm::ScriptError& err) {
+            teardown_error("setup_module", err);
+            return;
+        }
+    }
+
     for (FoundTest const& test: file.tests) {
         TestResult result;
-        result.id   = test.id;
-        result.text = test.text;
+        result.id = test.id;
 
         auto started = std::chrono::steady_clock::now();
         try {
-            bool module_setup = false;
-            if (file.has_setup_module) {
-                call_name(vm, run.module, "setup_module");
-                module_setup = true;
-            }
             if (!test.klass.empty()) {
                 bool has_setup = std::find(file.setup_classes.begin(), file.setup_classes.end(), test.klass) !=
                                  file.setup_classes.end();
@@ -581,18 +633,41 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
                     file.teardown_classes.end();
                 rvm::TValue cls  = module_function(vm, run.module, test.klass);
                 rvm::TValue self = vm.call(cls, {});
+                held.add(cls);
+                held.add(self);
                 if (has_setup) {
                     vm.call(vm.getattr(self, vm.intern("setup")), {});
                 }
-                vm.call(vm.getattr(self, vm.intern(test.name.c_str())), {});
+                try {
+                    vm.call(vm.getattr(self, vm.intern(test.name.c_str())), {});
+                } catch (rvm::ScriptError& err) {
+                    record_failure(vm, result, err, run.out, run.err);
+                    // the teardown runs even when the test did not pass
+                    if (has_teardown) {
+                        try {
+                            vm.call(vm.getattr(self, vm.intern("teardown")), {});
+                        } catch (rvm::ScriptError& teardown_err) {
+                            teardown_error(test.klass + "::teardown", teardown_err);
+                        }
+                    }
+                    finish(result);
+                    result.seconds = std::chrono::duration<double>(
+                                            std::chrono::steady_clock::now() - started)
+                                            .count();
+                    if (options.verbose) {
+                        std::cout << test.id << " " << outcome_name(result.outcome) << "\n";
+                    }
+                    if (options.failfast) {
+                        stop = true;
+                        return;
+                    }
+                    continue;
+                }
                 if (has_teardown) {
                     vm.call(vm.getattr(self, vm.intern("teardown")), {});
                 }
             } else {
                 call_name(vm, run.module, test.name);
-            }
-            if (module_setup && file.has_teardown_module) {
-                call_name(vm, run.module, "teardown_module");
             }
             // the output of the test goes with the report of the tests that did not pass: it
             // is dropped once the test passed
@@ -600,34 +675,36 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
             run.err.str("");
             result.outcome = Outcome::Passed;
         } catch (rvm::ScriptError& err) {
-            result.outcome = vm.isinstance(err.exception, vm.b.AssertionError) ? Outcome::Failed
-                                                                              : Outcome::Errored;
-            result.message = vm.exception_str(err.exception);
-            if (result.outcome == Outcome::Failed) {
-                result.text = assertion_text(vm, err.exception, test.text);
-            }
-            for (std::string const& line: vm.format_traceback(vm.traceback)) {
-                result.traceback.push_back(line);
-            }
-            vm.traceback       = rvm::TValue::none();
-            vm.traceback_frame = nullptr;
-            vm.last_exception  = rvm::TValue::undef();
+            record_failure(vm, result, err, run.out, run.err);
         }
         result.seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        results.push_back(result);
+        if (result.outcome != Outcome::Passed) {
+            finish(result);
+        } else {
+            results.push_back(result);
+        }
 
         if (options.verbose) {
             std::cout << test.id << " " << outcome_name(result.outcome) << "\n";
         }
         if (result.outcome != Outcome::Passed) {
-            reports.push_back(reported_text(result, run.out, run.err));
             if (options.failfast) {
                 stop = true;
                 return;
             }
         }
     }
+
+    // teardown_module runs once for the file, after its tests
+    if (file.has_teardown_module) {
+        try {
+            call_name(vm, run.module, "teardown_module");
+        } catch (rvm::ScriptError& err) {
+            teardown_error("teardown_module", err);
+        }
+    }
+    vm.shutdown();
 }
 
 // =============================================================================
@@ -638,10 +715,13 @@ argparse::ArgumentParser* TestsCmd::parser() {
     argparse::ArgumentParser* p = new_parser();
     p->add_description("Run the tests of lython programs (test_*.py, *_test.py) on the register VM");
 
-    p->add_argument("paths").help("the files and directories to look for tests in (default: .)").remaining();
+    p->add_argument("paths")
+        .help("the files and directories to look for tests in (default: .)")
+        .nargs(argparse::nargs_pattern::any);
     p->add_argument("-k")
-        .help("only run the tests whose id contains this substring")
-        .default_value(std::vector<std::string>{});
+        .help("only run the tests whose id contains this substring (repeatable)")
+        .default_value(std::vector<std::string>{})
+        .append();
     p->add_argument("-x", "--failfast")
         .help("stop at the first failure")
         .default_value(false)
@@ -674,43 +754,16 @@ bool selected(FoundTest const& test, TestOptions const& options) {
     return false;
 }
 
-int TestsCmd::main(int argc, char const* const* argv) {
+int TestsCmd::main(argparse::ArgumentParser const& args) {
     TestOptions options;
-    // the options are read from the command line: argparse's `remaining` takes the options
-    // that follow the positional as its values (`lython tests x.py -v` gives ["x.py", "-v"]),
-    // so the parser of this command does not see them
-    std::vector<std::string> given;
-    // argv[0] is this subcommand's own name (`tests`), the options and paths follow it
-    for (int i = 2; i < argc; ++i) {
-        std::string arg(argv[i]);
-        if (arg == "-k") {
-            if (i + 1 < argc) {
-                options.keywords.push_back(argv[++i]);
-            }
-            continue;
-        }
-        if (arg == "-v" || arg == "--verbose") {
-            options.verbose = true;
-            continue;
-        }
-        if (arg == "-x" || arg == "--failfast") {
-            options.failfast = true;
-            continue;
-        }
-        if (arg == "--strict") {
-            options.strict = true;
-            continue;
-        }
-        if (arg == "--no-stdlib") {
-            options.no_stdlib = true;
-            continue;
-        }
-        if (!arg.empty() && arg[0] == '-') {
-            continue;
-        }
-        given.push_back(arg);
-    }
-    options.paths = given;
+    // `nargs(any)`: argparse stops the positional at an option looking token, so the options
+    // that follow a path are read as options (`lython tests a -v`)
+    options.paths    = args.get<std::vector<std::string>>("paths");
+    options.keywords = args.get<std::vector<std::string>>("-k");
+    options.verbose  = args.get<bool>("-v");
+    options.failfast = args.get<bool>("-x");
+    options.strict   = args.get<bool>("--strict");
+    options.no_stdlib = args.get<bool>("--no-stdlib");
 
     // the parser and sema log what they do (the traces of the C++ tests turn them on): the
     // runner is quiet, its output is the report of the tests
@@ -719,7 +772,7 @@ int TestsCmd::main(int argc, char const* const* argv) {
     bool bad_path = false;
     std::vector<std::string> files = discover(options, bad_path);
     if (bad_path) {
-        std::cerr << "lython tests: no such file or directory\n";
+        std::cerr << "lython " << name << ": no such file or directory\n";
         return ExitStatus::Usage;
     }
 
@@ -736,7 +789,7 @@ int TestsCmd::main(int argc, char const* const* argv) {
     for (TestFile const& file: collected) {
         if (file.broken) {
             broken += 1;
-            std::cerr << "lython tests: " << file.path << "\n" << file.error << "\n";
+            std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
         }
     }
 

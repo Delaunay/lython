@@ -21,14 +21,14 @@ namespace lython {
 //
 // Exit status: 0 every test passed, 1 a test failed or errored, 2 a path could not be read or
 // a file could not be collected, 5 no test was found (like pytest).
+//
+// `lython test` is the same command under a second name (cli.cpp registers two instances).
 struct TestsCmd: public Command {
-    TestsCmd(): Command("tests") {}
+    TestsCmd(String name = "tests"): Command(name) {}
 
     virtual argparse::ArgumentParser* parser();
 
-    // the options are read from the command line: argparse's `remaining` takes the options
-    // that follow the positional as its values
-    virtual int main(int argc, char const* const* argv);
+    virtual int main(argparse::ArgumentParser const& args);
 };
 
 }  // namespace lython
