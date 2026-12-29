@@ -22,6 +22,10 @@ struct SemaException: public LythonException {
     // (`NameError` names its node `code`, python does: it sets `SemaException::code`)
     String code;
 
+    // the locations that explain the diagnostic ("first declared here"): the record carries
+    // them, the text printer prints the message alone
+    Array<RelatedLocation> related;
+
     // the diagnostic of an error: the code of the class, its message, the file of the lexer
     // ("<input>" without one), the range of the node it points at
     Diagnostic diagnostic(String const& file = "<input>") const;
@@ -222,6 +226,48 @@ struct TypeError: public SemaException {
     TypeExpr* lhs_t = nullptr;
     ExprNode* rhs_v = nullptr;
     TypeExpr* rhs_t = nullptr;
+};
+
+/*
+ * A name has one type in its scope: the first binding fixes it, a later binding of another
+ * type is an error (`Any` opts out).
+ *
+ * Examples
+ * --------
+ * >>> x: int = 1
+ * >>> x: str = "s"
+ * TypeError: 'x' redeclared as str, was int at line 1
+ *
+ * >>> x = 1
+ * >>> x = "s"
+ * TypeError: 'x' is int, it cannot be a str; annotate it Any to allow both
+ */
+struct RedeclaredName: public SemaException {
+    // `annotated`: the new binding is an annotation of its own (`x: str`), the name is
+    // *redeclared*; otherwise a value of another type is assigned to it
+    RedeclaredName(StringRef    name,
+                   TypeExpr*    old_t,
+                   TypeExpr*    new_t,
+                   Node*        first,
+                   bool         annotated):
+        name(name), old_t(old_t), new_t(new_t), first(first), annotated(annotated) {
+        code = annotated ? "E-type-redeclared" : "E-type-incompatible";
+        if (first != nullptr) {
+            related.push_back({"first declared here", DiagnosticRange::of(first)});
+        }
+    }
+
+    std::string message() const override;
+
+    static std::string
+    message(String const& name, String const& old_t, String const& new_t, int lineno, bool annotated);
+
+    StringRef name;
+    TypeExpr* old_t     = nullptr;
+    TypeExpr* new_t     = nullptr;
+    // the first binding of the name in its scope: the declaration the message points at
+    Node*     first     = nullptr;
+    bool      annotated = false;
 };
 
 struct UnsupportedOperand: public SemaException {

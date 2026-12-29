@@ -108,6 +108,8 @@ BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
 
 bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type) {
     auto* name = cast<Name>(expr);
+    // the binding comes from an `x: T` annotation: the name is redeclared, not just assigned
+    bool annotated = binding_annotated;
 
     if (name != nullptr && !scope_declarations.empty()) {
         scope_declarations[scope_declarations.size() - 1].assigned.push_back(name->id);
@@ -128,16 +130,19 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
-        // x: i32 = 1; x = "s" is python: the annotation documents the first assignment, it does
-        // not restrict the next ones (a type checker would report it, python does not). The
-        // variable has no single type afterwards, it is unknown (not in class bodies, whose names
-        // are attributes, nor for comprehension variables)
+        // one name, one type: the first binding of the name in its scope fixes its type, a
+        // later binding of another type is an error (`Any` opts out, see check_one_type). The
+        // name keeps the type of its first binding (the report is the only diagnostic of the
+        // name, the uses of it are not reported again)
         bool annotated = false;
         if (BindingEntry const* previous = scope_binding(name->id)) {
             annotated = previous->annotated;
-            if (type != nullptr &&
-                (previous->type == nullptr || !compatible(previous->type, type))) {
-                type = nullptr;
+            check_one_type(expr, type, annotated);
+            if (type != nullptr && previous->type != nullptr &&
+                !compatible(previous->type, type)) {
+                // the name keeps the type of its first binding: the report is the only
+                // diagnostic of it, its later uses are not reported again
+                type = previous->type;
             }
         }
 
@@ -149,6 +154,73 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     return false;
+}
+
+// `Any` is a marker of builtins.pyi: it is not bound as a name of a program, so the annotation
+// `x: Any` is the `Name` node itself (an unknown type, `Any`), not the class of the stub
+bool SemanticAnalyser::type_is_any(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (Name* name = cast<Name>(type)) {
+        return str(name->id) == "Any";
+    }
+    // a union holding Any: every member may be it
+    if (is_union(type)) {
+        Array<TypeExpr*> members;
+        union_members(type, members);
+        for (TypeExpr* member: members) {
+            if (type_is_any(member)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void SemanticAnalyser::check_one_type(ExprNode* target, TypeExpr* type, bool annotated, int depth) {
+    Name* name = cast<Name>(target);
+    if (name == nullptr) {
+        return;
+    }
+    BindingEntry const* previous = scope_binding(name->id);
+    if (previous == nullptr || previous->type == nullptr || type == nullptr) {
+        return;
+    }
+    // `Any` on either side opts out: the name holds values of several types
+    if (type_is_any(previous->type) || type_is_any(type)) {
+        return;
+    }
+    // `x: int = 1` then `x: str = "s"` (a second annotation) or `x = "s"`: the name is bound
+    // again with another type. A statement that carries an annotation of its own *or* follows an
+    // annotated binding is a redeclaration of the name, a plain assignment is not
+    bool redeclared = annotated || previous->annotated;
+    if (!redeclared && compatible(previous->type, type, depth)) {
+        return;
+    }
+    // the type parameters of a generic class are unknown types: `d: dict[str, T]` then
+    // `d[k] = [...]` binds T to the value, it is not another type of the name
+    if (holds_type_param(previous->type) || holds_type_param(type)) {
+        return;
+    }
+    // the same for the types sema cannot know the content of (`dict_keys[T]`, `Iterator[]`,
+    // the object types of builtins.pyi): they are not types the name was declared with
+    if (unknown_type(previous->type) || unknown_type(type)) {
+        return;
+    }
+    // the classes of the program are not types sema knows the whole of: an attribute of an
+    // instance (`self.field = ...` of one class, the same name of another) is not a retype of
+    // the name, and the subclasses of a class share their names
+    if (is_class_type(previous->type) || is_class_type(type)) {
+        return;
+    }
+    // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
+    // and reports it once, at the binding that does not match it
+    if (contains(reported_types, name->id)) {
+        return;
+    }
+    reported_types.push_back(name->id);
+    SEMA_ERROR(target, RedeclaredName, name->id, previous->type, type, previous->value, redeclared);
 }
 
 // The binding of `name` in the current function or module scope (nullptr in class bodies,
@@ -236,6 +308,84 @@ static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
         return GenericKind::Callable;
     }
     return GenericKind::None;
+}
+
+// the type parameters of the class or the function a type was written in: the generics are
+// erased, a parameter is an unknown type, not a type of a value (`d: dict[str, T]` then
+// `d[k] = [...]` binds T, it does not retype `d`). The parameters are the names bound with a
+// `type_param` binding in the current scope (the ones of the enclosing def / class).
+bool SemanticAnalyser::holds_type_param(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    auto is_param = [&](ExprNode* node) {
+        Name* name = cast<Name>(node);
+        return name != nullptr && bindings.find(name->id) != nullptr &&
+               bindings.find(name->id)->type_param;
+    };
+    switch (type->kind) {
+    case NodeKind::Name: return is_param(type);
+    case NodeKind::Subscript: {
+        Subscript* sub = cast<Subscript>(type);
+        return is_param(sub->value) || holds_type_param(sub->slice);
+    }
+    case NodeKind::ArrayType: return holds_type_param(cast<ArrayType>(type)->value);
+    case NodeKind::SetType: return holds_type_param(cast<SetType>(type)->value);
+    case NodeKind::DictType: {
+        DictType* dict = cast<DictType>(type);
+        return holds_type_param(dict->key) || holds_type_param(dict->value);
+    }
+    case NodeKind::TupleType: {
+        TupleType* tuple = cast<TupleType>(type);
+        for (TypeExpr* elt: tuple->types) {
+            if (holds_type_param(elt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default: return false;
+    }
+}
+
+// a type sema does not know the content of: an object type of builtins.pyi whose parameter is
+// unknown (`Iterator[]`, `dict_keys[T]`, `generator[]`), a subscript of a generic alias whose
+// parameters were not resolved, a container of an unknown element
+bool SemanticAnalyser::unknown_type(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (Subscript* sub = cast<Subscript>(type)) {
+        Name* name = cast<Name>(sub->value);
+        if (name != nullptr && !protocol_name(name).empty()) {
+            return unknown_type(sub->slice);
+        }
+        return generic_kind(bindings, sub->value) != GenericKind::None;
+    }
+    if (ArrayType* array = cast<ArrayType>(type)) {
+        return array->value == nullptr;
+    }
+    if (SetType* set = cast<SetType>(type)) {
+        return set->value == nullptr;
+    }
+    if (DictType* dict = cast<DictType>(type)) {
+        return dict->key == nullptr || dict->value == nullptr;
+    }
+    if (TupleType* tuple = cast<TupleType>(type)) {
+        for (TypeExpr* elt: tuple->types) {
+            if (unknown_type(elt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// an instance of a class of the program: sema does not know its whole content (an attribute can
+// be stored anywhere), its names are not types the "one name, one type" rule can hold to
+bool SemanticAnalyser::is_class_type(TypeExpr* type) {
+    return type != nullptr && find_class(type) != nullptr;
 }
 
 TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
@@ -4768,7 +4918,10 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
     }
 
     if (n->target->kind == NodeKind::Name) {
+        bool old_annotated = binding_annotated;
+        binding_annotated  = constraint != nullptr;
         add_name(n->target, value, constraint);
+        binding_annotated = old_annotated;
         if (constraint != nullptr && !bindings.bindings.empty() &&
             bindings.bindings[bindings.bindings.size() - 1].name == cast<Name>(n->target)->id) {
             bindings.bindings[bindings.bindings.size() - 1].annotated = true;

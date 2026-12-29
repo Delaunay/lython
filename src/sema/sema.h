@@ -260,6 +260,32 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // or a function whose arguments and return type are compatible
     bool compatible(TypeExpr* expected, TypeExpr* actual, int depth = 0);
 
+    // `Any` (or a union holding it): the name is not checked against its type any more, it
+    // opts out of the "one name, one type" rule. An unknown type (nullptr) is not `Any`.
+    static bool type_is_any(TypeExpr* type);
+
+    // a type holding a type parameter of the enclosing class or function (`list[T]`, `dict[K, V]`)
+    bool holds_type_param(TypeExpr* type);
+
+    // a type sema does not know the content of (`Iterator[]`, `dict_keys[T]`, `list[]`)
+    bool unknown_type(TypeExpr* type);
+
+    // an instance of a class of the program (sema does not know its whole content)
+    bool is_class_type(TypeExpr* type);
+
+    // the names the "one name, one type" rule reported: one report per name, the errors do not
+    // cascade (an accumulator loop binds its name again at every step)
+    Array<StringRef> reported_types;
+
+    // a name is bound a second time in its scope with a type that does not match the one its
+    // first binding gave it: an error, unless the name is `Any`. `annotated` is the annotation
+    // of an `x: T` statement (the name is redeclared), false for a plain assignment.
+    void check_one_type(ExprNode* target, TypeExpr* type, bool annotated, int depth = 0);
+
+    // the binding `add_name` is making now comes from an `x: T` annotation (the name is
+    // redeclared, not just assigned); annassign sets it around its add_name
+    bool binding_annotated = false;
+
     ClassDef* find_class(ExprNode* ref);
 
     TypeExpr* builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t);

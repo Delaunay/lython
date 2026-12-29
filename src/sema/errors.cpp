@@ -52,6 +52,34 @@ std::string TypeError::message() const {
     return message(_str(lhs_v), _str(lhs_t), _str(rhs_v), _str(rhs_t));
 }
 
+std::string RedeclaredName::message() const {
+    int lineno = -1;
+    if (first != nullptr) {
+        if (CommonAttributes const* attrs = DiagnosticRange::attributes(first)) {
+            lineno = attrs->lineno;
+        }
+    }
+    return message(str(name), str(old_t), str(new_t), lineno, annotated);
+}
+
+std::string RedeclaredName::message(String const& name,
+                                    String const& old_t,
+                                    String const& new_t,
+                                    int           lineno,
+                                    bool          annotated) {
+    String where;
+    if (lineno > 0) {
+        where = fmt::format(" at line {}", lineno);
+    }
+    if (annotated) {
+        return fmt::format("TypeError: '{}' redeclared as {}, was {}{}", name, new_t, old_t, where);
+    }
+    return fmt::format("TypeError: '{}' is {}, it cannot be a {}; annotate it Any to allow both",
+                       name,
+                       old_t,
+                       new_t);
+}
+
 std::string NameError::message() const {
     return fmt::format("NameError: name '{}' is not defined", str(name));
 }
@@ -107,8 +135,9 @@ Diagnostic SemaException::diagnostic(String const& file) const {
     if (anchor == nullptr) {
         anchor = stmt;
     }
-    diag.anchor = anchor;
-    diag.range  = DiagnosticRange::of(anchor);
+    diag.anchor  = anchor;
+    diag.range   = DiagnosticRange::of(anchor);
+    diag.related = related;
 
     // the line of the printer: the line of the expression, the one of its statement otherwise
     // (an expression statement has no line of its own)
