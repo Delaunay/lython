@@ -1,4 +1,5 @@
 #include "garbage.h"
+#include "os/stack.h"
 
 #include <csetjmp>
 
@@ -39,29 +40,14 @@ void BoehmGarbageCollector::mark_registers(GCGen gen) {
     // webassembly (the values live on the stack), or a target without setjmp: nothing to scan
 }
 void BoehmGarbageCollector::mark_stack(GCGen gen) {
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
+    // from the frame of this function to the top of the thread's stack (it grows down)
+    os::StackBounds bounds        = os::thread_stack();
+    void**          stack_pointer = (void**)__builtin_frame_address(0);
+    void**          stack_end     = (void**)bounds.high;
 
-    // Get the thread attributes for the current thread
-    pthread_getattr_np(pthread_self(), &attr);
-
-    void *stack_base;
-    size_t stack_size;
-
-    // Get the stack base and stack size
-    pthread_attr_getstack(&attr, &stack_base, &stack_size);
-
-    // Calculate the stack bounds
-    void **stack_pointer = (void**)__builtin_frame_address(0);
-    void **stack_end = (void**)((char*)stack_base + stack_size);
-
-    // Iterate over the stack
-    for (void **current = stack_pointer; current < stack_end; ++current) {
+    for (void** current = stack_pointer; current < stack_end; ++current) {
         possible_pointer(gen, current, Mark::Stack);
     }
-
-    // Clean up
-    pthread_attr_destroy(&attr);
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)

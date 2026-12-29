@@ -1,0 +1,3 @@
+# the expected outputs of the tests are compared byte for byte (io_module.out holds a \r\n):
+# no newline conversion on checkout (core.autocrlf of Windows)
+*.out -text
