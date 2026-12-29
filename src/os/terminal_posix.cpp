@@ -7,6 +7,8 @@
 namespace lython {
 namespace os {
 
+void binary_stdio() {}  // POSIX has no text mode
+
 bool isatty(int fd) { return ::isatty(fd) != 0; }
 
 int terminal_size(int fd, int& columns, int& lines) {

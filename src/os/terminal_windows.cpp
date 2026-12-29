@@ -1,6 +1,7 @@
 #include "os/terminal.h"
 
 #include <cerrno>
+#include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 
@@ -8,6 +9,12 @@ namespace lython {
 namespace os {
 
 bool isatty(int fd) { return ::_isatty(fd) != 0; }
+
+void binary_stdio() {
+    for (int fd: {1, 2}) {
+        ::_setmode(fd, _O_BINARY);
+    }
+}
 
 int terminal_size(int fd, int& columns, int& lines) {
     HANDLE handle = HANDLE(::_get_osfhandle(fd));

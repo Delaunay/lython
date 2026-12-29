@@ -182,6 +182,9 @@ int open(std::string const& path, int flags, int mode, int& fd) {
     if (flags & _O_SHORT_LIVED) {
         attributes |= FILE_ATTRIBUTE_TEMPORARY;
     }
+    if (creation == OPEN_EXISTING && access == GENERIC_READ) {
+        attributes |= FILE_FLAG_BACKUP_SEMANTICS;  // a directory opens to read, like open(2)
+    }
     if (flags & _O_SEQUENTIAL) {
         attributes |= FILE_FLAG_SEQUENTIAL_SCAN;
     } else if (flags & _O_RANDOM) {

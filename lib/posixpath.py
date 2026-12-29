@@ -14,8 +14,12 @@ import genericpath
 from genericpath import *
 __all__ = ['normcase', 'isabs', 'join', 'splitdrive', 'splitroot', 'split', 'splitext', 'basename', 'dirname', 'commonprefix', 'getsize', 'getmtime', 'getatime', 'getctime', 'islink', 'exists', 'lexists', 'isdir', 'isfile', 'ismount', 'expanduser', 'expandvars', 'normpath', 'abspath', 'samefile', 'sameopenfile', 'samestat', 'curdir', 'pardir', 'sep', 'pathsep', 'defpath', 'altsep', 'extsep', 'devnull', 'realpath', 'supports_unicode_filenames', 'relpath', 'commonpath', 'isjunction', 'ALLOW_MISSING']
 
-# Windows: the paths of lython are POSIX paths ('/'), that may start with a drive (D:/a/b)
+# Windows: the paths of lython are POSIX paths ('/'), that may start with a drive (D:/a/b); the lists
+# of paths (PATH) are separated by ';' there, ':' is the drive's
 _drives = sys.platform == 'win32'
+if _drives:
+    pathsep = ';'
+    defpath = '.'
 
 def _splitdrive(p):
     if _drives and p[1:2] == (b':' if isinstance(p, bytes) else ':') and p[:1].isalpha():

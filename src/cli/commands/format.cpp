@@ -84,15 +84,7 @@ static Unique<AbstractBuffer> open_source(fs::path const& file) {
     } else if (files::read_file(file.u8string(), code) != 0) {
         return std::make_unique<FileBuffer>(file_str);  // its error
     }
-    // universal newlines, like python reads a source: \r\n is \n on every system
-    std::string text;
-    text.reserve(code.size());
-    for (std::size_t i = 0; i < code.size(); ++i) {
-        if (!(code[i] == '\r' && i + 1 < code.size() && code[i + 1] == '\n')) {
-            text += code[i];
-        }
-    }
-    return std::make_unique<StringBuffer>(String(text.c_str(), text.size()), file_str);
+    return std::make_unique<StringBuffer>(String(code.c_str(), code.size()), file_str);  // \r\n read as \n
 }
 
 int  tok_reformat_file(fs::path const& file, bool _ = false);
