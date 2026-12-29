@@ -13,7 +13,7 @@
 #endif
 
 
-#include "utilities/atomics.h"
+#include "os/intrinsics.h"
 #include "utilities/metadata_1.h"
 #include "logging/logging.h"
 

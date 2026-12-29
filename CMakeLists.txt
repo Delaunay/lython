@@ -109,6 +109,8 @@ ELSEIF(UNIX)
 ELSEIF(WIN32)
     MESSAGE(" * Platform: Windows")
     SET(BUILD_WINDOWS 1)
+    # windows.h (through libuv) defines min / max macros; <cmath> has M_PI only with _USE_MATH_DEFINES
+    add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
     add_compile_options(/EHsc)
     add_compile_options(/Z7)
 

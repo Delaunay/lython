@@ -1210,9 +1210,8 @@ enum class AtomicOp
     Xor,
 };
 
-#if defined(_MSC_VER) && !defined(__clang__)
-// MSVC has no __atomic builtins: std::atomic<T> over the same memory (a lock-free atomic of an
-// integer has its size and alignment)
+// std::atomic<T> over the item's memory (a lock-free atomic of an integer has its size and
+// alignment): the same code with every compiler
 template <typename T>
 uint64_t apply(T* p, AtomicOp op, uint64_t value) {
     T             v = T(value);
@@ -1230,31 +1229,6 @@ uint64_t apply(T* p, AtomicOp op, uint64_t value) {
     return 0;
 }
 
-template <typename T>
-uint64_t compare_exchange(T* p, uint64_t expected, uint64_t desired) {
-    T e = T(expected);
-    reinterpret_cast<std::atomic<T>*>(p)->compare_exchange_strong(e, T(desired));
-    return uint64_t(e);
-}
-#else
-template <typename T>
-uint64_t apply(T* p, AtomicOp op, uint64_t value) {
-    T v = T(value);
-    switch (op) {
-    case AtomicOp::Load: return uint64_t(__atomic_load_n(p, __ATOMIC_SEQ_CST));
-    case AtomicOp::Store: __atomic_store_n(p, v, __ATOMIC_SEQ_CST); return uint64_t(v);
-    case AtomicOp::Exchange: return uint64_t(__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Add: return uint64_t(__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Sub: return uint64_t(__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::And: return uint64_t(__atomic_fetch_and(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Or: return uint64_t(__atomic_fetch_or(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Xor: return uint64_t(__atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST));
-    }
-    return 0;
-}
-
-#endif
-
 uint64_t apply(AtomicItem const& item, AtomicOp op, uint64_t value) {
     switch (item.size) {
     case 1: return apply(reinterpret_cast<uint8_t*>(item.p), op, value);
@@ -1264,14 +1238,12 @@ uint64_t apply(AtomicItem const& item, AtomicOp op, uint64_t value) {
     }
 }
 
-#if !defined(_MSC_VER) || defined(__clang__)
 template <typename T>
 uint64_t compare_exchange(T* p, uint64_t expected, uint64_t desired) {
     T e = T(expected);
-    __atomic_compare_exchange_n(p, &e, T(desired), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    reinterpret_cast<std::atomic<T>*>(p)->compare_exchange_strong(e, T(desired));
     return uint64_t(e);
 }
-#endif
 
 uint64_t compare_exchange(AtomicItem const& item, uint64_t expected, uint64_t desired) {
     switch (item.size) {

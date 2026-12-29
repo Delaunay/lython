@@ -2,6 +2,7 @@
 // Builtin types, functions and modules
 //
 
+#include "os/intrinsics.h"
 #include "comptime/builders.h"
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
@@ -1940,7 +1941,7 @@ static TValue fn_sum(VM& vm, TValue, CallArgs const& args) {
     while (vm.next(it, v)) {
         TValue& total = held[1];
         int64_t r;
-        if (total.is_int() && v.is_int() && !__builtin_add_overflow(total.i, v.i, &r)) {
+        if (total.is_int() && v.is_int() && !LY_ADD_OVERFLOW(total.i, v.i, &r)) {
             total.i = r;
         } else {
             TValue t = vm.binop(OpCode::ADD, total, v);
@@ -5505,7 +5506,7 @@ METHOD(int_bit_count) {
     }
     int64_t  v   = self.as_int();
     uint64_t mag = v < 0 ? uint64_t(0) - uint64_t(v) : uint64_t(v);
-    return TValue::integer(int64_t(__builtin_popcountll(mag)));
+    return TValue::integer(int64_t(LY_POPCOUNT64(mag)));
 }
 
 METHOD(int_as_integer_ratio) {
@@ -7590,7 +7591,7 @@ static TValue math_prod(VM& vm, TValue, CallArgs const& args) {
     TValue        v;
     while (vm.next(it, v)) {
         int64_t r;
-        if (total.is_int() && v.is_int() && !__builtin_mul_overflow(total.i, v.i, &r)) {
+        if (total.is_int() && v.is_int() && !LY_MUL_OVERFLOW(total.i, v.i, &r)) {
             total.i = r;
         } else {
             total = vm.binop(OpCode::MUL, total, v);
@@ -7627,7 +7628,7 @@ static TValue math_sumprod(VM& vm, TValue, CallArgs const& args) {
             if (!finished && p.is_int() && q.is_int()) {
                 int64_t prod;
                 int64_t sum;
-                if (!__builtin_mul_overflow(p.i, q.i, &prod) && !__builtin_add_overflow(int_total, prod, &sum)) {
+                if (!LY_MUL_OVERFLOW(p.i, q.i, &prod) && !LY_ADD_OVERFLOW(int_total, prod, &sum)) {
                     int_total = sum;
                     int_used  = true;
                     continue;
