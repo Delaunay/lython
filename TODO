@@ -112,9 +112,10 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
       did); audit node ownership so deleting a module does not leave dangling types. Done:
       `GCObject::shared` / `shared_owner` (the objects made from a shared node belong to the module
-      being analysed), the modules of the import cache are shared when they are published
-      (`importfile`, `add_module`), sema never writes into a shared class (`attribute_assign`,
-      `ctor_t`), `GCObject::audit_sema_types` reports the nodes of a module owned by another tree
+      being analysed), the modules the import cache parses itself are shared when they are
+      published (`importfile`; `add_module` does not share a module its caller owns), sema never
+      writes into a shared class (`attribute_assign`, `ctor_t`), `GCObject::audit_sema_types`
+      reports the nodes of a module owned by another tree
       (tests `SEMA_Ownership`, `NativeModule_Ownership`). Left: the types the analyser keeps in its
       own maps (`container_receivers`, `class_defaults`, `method_classes`) and the declarations of
       `BuiltinStub` are not walked by the audit; the cached `ClassDef::ctor_t` itself is dead code

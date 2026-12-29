@@ -22,6 +22,10 @@ Types
 
 The native types are ``i8 .. i64``, ``u8 .. u64``, ``f32``, ``f64``, ``bool``, ``str``, ``bytes``,
 ``complex`` and the containers ``list[T]``, ``dict[K, V]``, ``set[T]``, ``tuple[A, B, ...]``.
+``tuple[T, ...]`` is a tuple of any length: its elements are all ``T`` (the number of them is not
+known, unpacking and indexing do not check it); it is a different type from ``tuple[T]``, which
+holds one element. ``Callable[..., R]`` is a callable whose arguments are not known: a call of it is
+not checked, its result is ``R``.
 
 ``int`` and ``float`` follow python:
 
@@ -46,10 +50,12 @@ another module pointing into it:
 * the nodes sema makes from a shared node (``GCObject::new_object``) and the ones made while a
   shared object is the owner (``GCObject::shared_owner``) are parented to the module being
   analysed, not to the shared node;
-* the declarations of ``builtins.pyi`` and the modules of the import cache are shared (they are
-  read by every analysis of the process, from any thread): ``share_recursively`` marks them and
-  their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile`` /
-  ``add_module``);
+* the declarations of ``builtins.pyi`` and the modules the import cache parses itself are shared
+  (they are read by every analysis of the process, from any thread): ``share_recursively`` marks
+  them and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``);
+* a module the cache does not parse is not shared by ``ImportLib::add_module`` (a native module of
+  the VM, a module a test gives it): its caller owns it, the cache does not free it and does not
+  publish it for reading either — only ``importfile`` publishes a module the analyses read
 * sema never writes into a shared class: an attribute of a shared class is not changed
   (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
   class is read by several modules, a cache entry would be a type of one of them pointing into the
@@ -96,6 +102,66 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+``Callable[[A, B], R]`` is an arrow: a call through such a value (a parameter, a variable bound to
+a function, a lambda) is checked by name — the number of positional arguments, the keyword ones
+(a name that is not one of them goes to ``**kwargs``, ``f() got an unexpected keyword argument
+'k'``), the keyword only arguments without a default (``f() missing 1 required keyword-only
+argument: 'step'``) and the types of the arguments. ``Callable[..., R]`` takes any arguments and
+gives the return type. A value used where such an arrow is expected is compared with it: the
+arguments and the return type; the defaulted arguments of the value are optional for the call the
+type describes, and a value with a required keyword only argument is not one of them (the call
+the type describes gives its arguments by position).
+
+Decorators
+----------
+
+``@a @b def f`` is ``f = a(b(f))``: each decorator must be callable with one argument. A decorator
+sema does not know (a name it cannot resolve, a class, a callable object) makes the decorated
+value unknown: its calls are not checked. The decorators that keep the function as it is
+(``staticmethod``, ``classmethod``, ``property``, ``cached_property``, ``abstractmethod``,
+``overload``, ``override``, ``final``, ``setter`` / ``getter`` / ``deleter``, ``wraps``) are a
+fixed list of names (``transparent_decorators`` in ``src/sema/sema.cpp``), not declarations of
+``builtins.pyi``: the name keeps the arrow of the function it decorates. A decorator that is a
+function of the program is checked against the decorated value: its argument is a
+``Callable[[A], R]``, so its arguments and its return type are compared
+(``TypeError: decorator deco expects (i32) -> i32, got (str) -> str``).
+
+Threads
+-------
+
+The analyses of a process run on their own: each one has its ``SemanticAnalyser``, its bindings
+and its module. The register VM never shares them (``rvm::compile_code`` makes an ``ImportLib``
+per module and does not read the imports from the disk), ``lython lint``, the wasm API and the
+tree evaluator use the process wide cache of ``ImportLib::instance()``.
+
+That cache is guarded by a mutex: two threads importing the same module at the same time each
+parse and analyse it (python's import lock does the same) and use their own copy, so no module
+is ever shared between two analyses. The module that is published (the first one) is marked
+shared: the types the other analyses make from its nodes belong to their own module. The types
+and the declarations of ``builtins.pyi`` are
+shared by every analysis and are read only: sema never writes into them (the type it caches on
+a class, ``ctor_t``, belongs to the module being analysed). A class of an imported module is
+shared too, so a store on it (``c.x = 1``, on the class or on one of its instances) is accepted
+but its type is not recorded on the class: ``c.x`` keeps the type the class declares, unknown
+when the class does not declare it.
+
+The functions
+-------------
+
+The type of a function is its arrow. An annotated function is checked against it: a path of the
+body that reaches the end without returning is ``TypeError: missing return statement in f
+(declared to return `i32`)``. A path ends when it returns, raises, loops forever, or calls a
+function that never returns (``exit(1)``, ``quit()``: the calls of the builtins, ``sys.exit`` is
+not known because the modules of the register VM are bound with unknown content).
+
+An unannotated function deduces its return type from the values it returns: the first type
+returned, or a base class of the types returned when they are not the same. ``None`` added by a
+path that reaches the end of the body is one of the values returned. When the returns do not agree
+(``return 1`` and ``return None``) the type is unknown rather than a union: sema does not narrow
+(``if x is not None``), the members of an inferred ``int | None`` would be reported at every use.
+A function whose returns do not agree has no type: ``f(1)`` is an unknown value, an annotation it
+is assigned to is not checked against it.
+
 Forward references
 ------------------
 
@@ -117,9 +183,15 @@ cell is filled before the call), lython reports a ``NameError``.
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
 declared as classes of the stub too, but are not bound as names: they type the values
-(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack. The
-classes of the stub inherit the methods of ``object`` (unless the class declares the attribute,
-``__hash__: None``).
+(``len(range(3))``, ``iter(d.keys())``, ``await coro``) and report the attributes they lack.
+Their names are types in the annotations (``def f() -> range``, ``g: generator[int]``,
+``d: dict[str, dict_keys[int]]``) even when the name is bound to something else (``range`` is the
+function of the stub). The classes of the stub inherit the methods of ``object`` (unless the
+class declares the attribute, ``__hash__: None``).
+
+The classes sema does not model (``type``, ``super``, ``property``, ``staticmethod``,
+``classmethod``, ``bytearray``, ``memoryview``, ``slice``) answer every attribute: their
+attributes are of unknown type, not an ``AttributeError``.
 
 Soundness
 ---------
@@ -148,6 +220,25 @@ ignores it too). The element type of an annotated container is still checked
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
+could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
+not reported and is unknown too) gives an unknown type: ``undefined_name.foo``,
+``undefined_name[0]``, ``undefined_name(1)``, ``undefined_name.f(1)`` and ``f(undefined_name)``
+report their ``NameError`` only, and a union of an unknown type and a known one is unknown too
+(``r: undefined_name | None`` then ``f(r, 1)`` or ``len(r)``: only the ``NameError``). The name of a
+module sema cannot read is unknown too: ``import missing_xyz`` then ``missing_xyz(1)``,
+``x: int = missing_xyz``, ``import missing_abc as ma`` then ``f(ma)``, ``from missing_xyz import
+thing`` then ``thing.a`` report their ``ModuleNotFoundError`` only. The modules of the standard
+library sema does not read are unknown too, nothing is reported for them and their attributes and
+calls are not checked (``os.path.nope`` is silent). The names of a module sema *read* keep their
+type even when its own analysis reported errors: ``from m import f`` then ``f("wrong")`` is
+reported in the importer.
+
+A value of a **wrong** type is reported where it is used: the annotation is checked against the
+value written with it and the variable keeps the annotated type, so ``x: i32 = "a"`` reports a
+``TypeError`` and ``y: str = x + 1`` reports another one; ``p: i32 = P()`` then ``p.x`` reports the
+``AttributeError`` of the ``int``.
+
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
 its files (not in the standard library, nor in the code given to exec / eval / compile).
 
@@ -161,3 +252,49 @@ error and a listed program sema accepts fails its test (remove it from the list)
 the list is the metric of the progress of sema. It only lists the programs that raise the
 errors on purpose (they catch them) and those that violate their annotations; every other program
 runs under ``--strict``.
+
+Diagnostics
+-----------
+
+The parser and sema emit the same record (``src/diagnostics.h``): a stable ``code``, a
+``severity`` (``error``, ``warning``, ``info``, ``hint``), the ``message``, the ``file``, the
+``range`` of the node it points at (python's four location attributes: ``lineno``,
+``col_offset``, ``end_lineno``, ``end_col_offset``, ``-1`` when the node has none) and the
+related locations that explain it.
+
+``SemanticAnalyser::diagnostics(lexer)`` and ``Parser::diagnostics()`` return the records of a
+module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
+through ``src/json`` for the language server, the MCP server and the wasm bundle
+(``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
+document of the module). ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
+``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /
+``has_blocking``): a warning is reported and does not stop the program (``lython lint --strict``
+fails on the warnings too, nothing emits one yet).
+
+The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
+ones of what it reports):
+
+=========================================== ===============================
+error                                       code
+=========================================== ===============================
+``NameError``                               ``E-name-undefined``
+``AttributeError``                          ``E-attr-undefined``
+``TypeError``                               ``E-type-incompatible``
+``TypeError`` (not callable)                ``E-type-not-callable``
+``TypeError`` (wrong number of arguments)   ``E-type-arity``
+``UnsupportedOperand``                      ``E-type-unsupported-operand``
+``ModuleNotFoundError``                     ``E-import-module-not-found``
+``ImportError``                             ``E-import-name-not-found``
+``ValueError``                              ``E-value-unpack``
+``IndexError``                              ``E-index-out-of-range``
+``SemaSyntaxError``                         ``E-syntax``
+``RecursionError``                          ``E-recursion``
+``RecursiveDefinition``                     ``E-definition-recursive``
+=========================================== ===============================
+
+The codes of the parser are the ones of its error kinds: ``E-syntax`` (``SyntaxError``),
+``E-indentation`` (``IndentationError``), ``E-tab`` (``TabError``), ``E-recursion``.
+
+The codes are stable: a consumer (an LSP quickfix, an MCP tool, TIDE) keys its behaviour on them,
+never on the message. One code per message is left to do (``TODO``): the ~40 messages of
+``SemaSyntaxError`` share ``E-syntax``.

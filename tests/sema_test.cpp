@@ -1,11 +1,18 @@
 // 
 #include <catch2/catch_all.hpp>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 #include <set>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 // Kiwi
+#include "diagnostics.h"
+#include "diagnostics_json.h"
+#include "json/parser.h"
 #include "utilities/printing.h"
 #include "lexer/buffer.h"
 #include "parser/parser.h"
@@ -60,6 +67,26 @@ TEST_CASE("SEMA_Builtin_Stub") {
     REQUIRE(cast<ClassDef>(sema.bindings.find(StringRef("ValueError"))->value) != nullptr);
     REQUIRE(sema.bindings.find(StringRef("Iterable")) == nullptr);
     REQUIRE(sema.bindings.find(StringRef("list")) == nullptr);
+
+    // the object types of the stub (range, generator[T], dict_keys[T], ...) are not bound as
+    // names: they type the values, their name is a type in the annotations (range is the
+    // function of the stub, its values are typed `range`)
+    for (const char* name: {"generator", "coroutine", "dict_keys", "dict_values", "dict_items"}) {
+        REQUIRE(is_object_type(name));
+        REQUIRE(sema.bindings.find(StringRef(name)) == nullptr);
+    }
+    REQUIRE(is_object_type("range"));
+    REQUIRE(cast<FunctionDef>(sema.bindings.find(StringRef("range"))->value) != nullptr);
+
+    // the classes sema does not model are regular classes of the stub, their attributes are
+    // unknown (sema answers every attribute of them, builtins.pyi declares __getattr__ -> Any)
+    for (const char* name: {"type", "super", "property", "staticmethod", "classmethod", "bytearray",
+                            "memoryview", "slice"}) {
+        REQUIRE(is_open_class(name));
+        StubClass const* cls = stub.find_class(name);
+        REQUIRE(cls != nullptr);
+        REQUIRE(stub.regular_class(cls->def) != nullptr);
+    }
 }
 
 // from __future__ import annotations: python never evaluates the annotations, sema does not
@@ -106,13 +133,283 @@ TEST_CASE("SEMA_Show_Diagnostic") {
     delete mod;
 }
 
+//
+// The diagnostics: one record (a code, a severity, a message, a range, a file) the parser and
+// sema both emit, the text printers print them, `src/json` serializes them
+//
+
+// an undefined name and a type error: the code, the severity and the exact range of each
+TEST_CASE("SEMA_Diagnostic_Records") {
+    String  code(String("x = 1\nprint(undefined_name)\ny: int = \"text\"\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+
+    Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+    for (Diagnostic const& diagnostic: diagnostics) {
+        INFO(diagnostic.code << ": " << diagnostic.message);
+    }
+    REQUIRE(diagnostics.size() == 2);
+
+    // the undefined name: the range of the name itself (python's 0 based columns)
+    Diagnostic const& name = diagnostics[0];
+    REQUIRE(name.code == "E-name-undefined");
+    REQUIRE(name.severity == Severity::Error);
+    REQUIRE(is_blocking(name.severity));
+    REQUIRE(name.message == "NameError: name 'undefined_name' is not defined");
+    REQUIRE(name.file == "snippet.ly");
+    REQUIRE(name.range.lineno == 2);
+    REQUIRE(name.range.col_offset == 6);
+    REQUIRE(name.range.end_lineno == 2);
+    REQUIRE(name.range.end_col_offset == 20);
+    REQUIRE(name.anchor != nullptr);
+    REQUIRE(DiagnosticRange::of(name.anchor).lineno == 2);
+
+    // the type error: the range of the annotated target
+    Diagnostic const& type = diagnostics[1];
+    REQUIRE(type.severity == Severity::Error);
+    REQUIRE(type.code == "E-type-incompatible");
+    REQUIRE(type.message.rfind("TypeError: ", 0) == 0);
+    REQUIRE(type.file == "snippet.ly");
+    REQUIRE(type.range.lineno == 3);
+    REQUIRE(type.range.col_offset == 0);
+    REQUIRE(type.range.end_lineno == 3);
+    REQUIRE(type.range.end_col_offset == 1);
+
+    REQUIRE(has_blocking(diagnostics));
+    REQUIRE(count_blocking(diagnostics) == 2);
+    delete mod;
+}
+
+// the records of a module are the JSON document the language server, the MCP server and the wasm
+// bundle ship: every member is written, an unknown location is null
+TEST_CASE("SEMA_Diagnostic_Json") {
+    String  code(String("print(undefined_name)\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+
+    std::string text = diagnostics_to_json(sema.diagnostics(&lex), json::Format::indented("  "));
+    INFO(text);
+
+    json::Value document = json::parse(text);
+    REQUIRE(document.is_array());
+    REQUIRE(document.as_array().size() == 1);
+
+    json::Value const& diagnostic = document.as_array()[0];
+    REQUIRE(diagnostic.is_object());
+    REQUIRE(diagnostic.find("code")->as_string() == "E-name-undefined");
+    REQUIRE(diagnostic.find("severity")->as_string() == "error");
+    REQUIRE(diagnostic.find("message")->as_string() == "NameError: name 'undefined_name' is not defined");
+    REQUIRE(diagnostic.find("file")->as_string() == "snippet.ly");
+    REQUIRE(diagnostic.find("related")->is_array());
+
+    json::Value const& range = *diagnostic.find("range");
+    REQUIRE(range.find("lineno")->as_int() == 1);
+    REQUIRE(range.find("col_offset")->as_int() == 6);
+    REQUIRE(range.find("end_lineno")->as_int() == 1);
+    REQUIRE(range.find("end_col_offset")->as_int() == 20);
+    delete mod;
+}
+
+// the severities: only an error is blocking (`lython lint`, `lython rvm --strict` decide what
+// fails), a diagnostic without a node has no range and its members are written as null
+TEST_CASE("SEMA_Diagnostic_Severity") {
+    REQUIRE(severity_name(Severity::Error) == StringView("error"));
+    REQUIRE(severity_name(Severity::Warning) == StringView("warning"));
+    REQUIRE(severity_name(Severity::Info) == StringView("info"));
+    REQUIRE(severity_name(Severity::Hint) == StringView("hint"));
+
+    REQUIRE(is_blocking(Severity::Error));
+    REQUIRE_FALSE(is_blocking(Severity::Warning));
+    REQUIRE_FALSE(is_blocking(Severity::Info));
+    REQUIRE_FALSE(is_blocking(Severity::Hint));
+
+    Diagnostic warning;
+    warning.code     = "E-example";
+    warning.severity = Severity::Warning;
+    warning.message  = "an example";
+
+    Array<Diagnostic> diagnostics{warning};
+    REQUIRE_FALSE(has_blocking(diagnostics));
+    REQUIRE(count_blocking(diagnostics) == 0);
+
+    std::string text = diagnostics_to_json(diagnostics);
+    INFO(text);
+    json::Value document = json::parse(text);
+    REQUIRE(document.as_array().size() == 1);
+    REQUIRE(document.as_array()[0].find("severity")->as_string() == "warning");
+
+    json::Value const& range = *document.as_array()[0].find("range");
+    REQUIRE(range.find("lineno")->is_null());
+    REQUIRE(range.find("col_offset")->is_null());
+    REQUIRE(range.find("end_lineno")->is_null());
+    REQUIRE(range.find("end_col_offset")->is_null());
+
+    // the codes of the type errors of the calls: what is wrong, not the class of the error
+    // (the arity of the call, the value that cannot be called)
+    String  call(String("def f(a: int, b: int) -> int:\n    return a + b\nf(1)\nf(1, 2, 3)\nx = 1\nx(2)\n"));
+    StringBuffer calls(call, String("snippet.ly"));
+    Lexer        call_lex(calls);
+    Parser       call_parser(call_lex);
+    Module*      call_mod = call_parser.parse_module();
+    REQUIRE(!call_parser.has_errors());
+
+    SemanticAnalyser call_sema;
+    call_sema.exec(call_mod, 0);
+    Array<String> codes;
+    for (Diagnostic const& diagnostic: call_sema.diagnostics(&call_lex)) {
+        INFO(diagnostic.message);
+        codes.push_back(diagnostic.code);
+    }
+    REQUIRE(std::find(codes.begin(), codes.end(), String("E-type-arity")) != codes.end());
+    REQUIRE(std::find(codes.begin(), codes.end(), String("E-type-not-callable")) != codes.end());
+    delete call_mod;
+}
+
+// the parser emits the same records: the code of its error kind, the range of the token it
+// received, the text of the record is the one the printer prints
+TEST_CASE("SEMA_Diagnostic_Parser") {
+    String  code(String("x = = 2\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+
+    REQUIRE(parser.has_errors());
+    Array<Diagnostic> diagnostics = parser.diagnostics();
+    REQUIRE(diagnostics.size() == 1);
+
+    Diagnostic const& diagnostic = diagnostics[0];
+    REQUIRE(diagnostic.code == "E-syntax");
+    REQUIRE(diagnostic.severity == Severity::Error);
+    REQUIRE(diagnostic.message == "SyntaxError: Expected an expression");
+    REQUIRE(diagnostic.file == "snippet.ly");
+    // the `=` that was received, on line 1 (the columns are byte offsets)
+    REQUIRE(diagnostic.range.lineno == 1);
+    REQUIRE(diagnostic.range.col_offset == 4);
+    REQUIRE(diagnostic.range.end_col_offset == 5);
+    REQUIRE(has_blocking(diagnostics));
+
+    // the text of the record: the printer of the parser has the tokens of the line, it prints
+    // them (the source line and the location of the compiler, not the text of the half built node)
+    std::stringstream out;
+    ParsingErrorPrinter printer(out, &lex);
+    printer.with_compiler_code_loc = true;
+    printer.indent                 = 1;
+    printer.print(parser.get_errors()[0]);
+    String report = String(out.str().c_str());
+    INFO(report);
+    REQUIRE(report.find("File \"snippet.ly\", line 1, in <module>") != String::npos);
+    REQUIRE(report.find("|x = = 2") != String::npos);
+    REQUIRE(report.find("SyntaxError: Expected an expression") != String::npos);
+
+    // the records are the JSON document too
+    std::string text = diagnostics_to_json(diagnostics);
+    json::Value document = json::parse(text);
+    REQUIRE(document.as_array().size() == 1);
+    REQUIRE(document.as_array()[0].find("code")->as_string() == "E-syntax");
+
+    delete mod;
+}
+
+// the one parsing error of `code`: its line, its column and its message (the module is deleted,
+// so only the values of the record are returned)
+struct ParserRecordLine {
+    int    lineno;
+    int    col;
+    String message;
+};
+
+ParserRecordLine parse_record_line(String const& code) {
+    String  text(code);
+    StringBuffer reader(text, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    Array<Diagnostic> diagnostics = parser.diagnostics();
+    REQUIRE(diagnostics.size() == 1);
+    Diagnostic const& diagnostic = diagnostics[0];
+    ParserRecordLine record{diagnostic.range.lineno, diagnostic.range.col_offset, diagnostic.message};
+    delete mod;
+    return record;
+}
+
+// the line of a parsing error: the token that was received is counted on the line after the
+// statement it ends (one line up), except an end of file that is not at the beginning of its line
+// (print_tok's rule) -- the record and the caret of the printer must be on the same line
+TEST_CASE("SEMA_Diagnostic_Parser_Line") {
+    // the statement ends on line 2 with an end of file in the middle of it: the error is on line 2
+    ParserRecordLine record = parse_record_line(String("x = 1\ny = (1 +"));
+    INFO(record.message);
+    REQUIRE(record.lineno == 2);
+    REQUIRE(record.col == 8);
+
+    // the same with a trailing newline: the end of file is at the beginning of line 3, the error
+    // is the statement it ends, on line 2
+    ParserRecordLine with_newline = parse_record_line(String("x = 1\ny = (1 +\n"));
+    INFO(with_newline.message);
+    REQUIRE(with_newline.lineno == 2);
+    REQUIRE(with_newline.col == 8);
+
+    // on line 1 the line never goes below 1 (no fallback to the anchor)
+    ParserRecordLine first = parse_record_line(String("x = (1 +"));
+    INFO(first.message);
+    REQUIRE(first.lineno == 1);
+    REQUIRE(first.col == 8);
+}
+
+// the text printer of the records: an error that points at a statement alone (`import nope`) has
+// no `^`, an error about an expression is underlined under its range
+TEST_CASE("SEMA_Diagnostic_Printer") {
+    String  code(String("import nope\nprint(undefined_name)\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module* mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+    REQUIRE(diagnostics.size() == 2);
+    REQUIRE(diagnostics[0].code == "E-import-module-not-found");
+    REQUIRE(diagnostics[1].code == "E-name-undefined");
+
+    StringStream ss;
+    {
+        SemaErrorPrinter printer(ss, &lex);
+        printer.print(diagnostics[0]);
+        printer.print(diagnostics[1]);
+    }
+    std::string report(ss.str());
+    INFO(report);
+    // the statement alone: its text, no caret
+    REQUIRE(report.find("|import nope\nModuleNotFoundError") != std::string::npos);
+    // the expression: the source line, the caret under its range
+    REQUIRE(report.find("|print(undefined_name)") != std::string::npos);
+    REQUIRE(report.find("      ^^^^^^^^^^^^^^") != std::string::npos);
+    REQUIRE(report.find("NameError: name 'undefined_name' is not defined") != std::string::npos);
+    delete mod;
+}
+
 // The types sema builds for a module belong to that module: every node sema made is owned by
 // the module (GCObject::shared_owner) or by a node of its own AST (GCObject::new_object). A
 // node owned by another tree (the AST of an imported module, the declarations of builtins.pyi)
 // is a type that points into an AST that can be freed: deleting that module would leave the
 // types of this module dangling.
 static Array<String> foreign_nodes(GCObject const* root) {
-    Array<String>              foreign;
+    Array<String>                     foreign;
     std::unordered_map<GCObject*, int> seen;
     const_cast<GCObject*>(root)->audit_sema_types(root, foreign, seen);
     return foreign;
@@ -150,8 +447,9 @@ static Module* analyse_module(String const& code) {
     return mod;
 }
 
-// a module the program imports: the cache parses it, analyses it and publishes it, its nodes are
-// shared by every analysis of the process (GCObject::shared), like the ones of builtins.pyi
+// a module the program imports: the cache parses it from the file, analyses it and publishes it,
+// its nodes are shared by every analysis of the process (GCObject::shared), like the ones of
+// builtins.pyi
 static Module* analyse_imported_module(String const& code) {
     StringBuffer reader(code);
     Lexer        lex(reader);
@@ -166,24 +464,26 @@ static Module* analyse_imported_module(String const& code) {
 }
 
 TEST_CASE("SEMA_Ownership") {
-    // a module the program imports: sema reads its classes and functions to type the calls, the
-    // cache publishes it (its nodes are shared by every analysis of the process, like the ones of
-    // builtins.pyi). The cache is a singleton: the sections of a Catch2 test case run it again,
-    // the module is published once
-    static String name = fmtstr("ownership_helper_{}", (void*)&builtin_stub());
-    Module*      helper = analyse_imported_module(String("class Helper:\n"
-                                                         "    def __init__(self, n: int):\n"
-                                                         "        self.n = n\n"
-                                                         "    def get(self) -> int:\n"
-                                                         "        return self.n\n"
-                                                         "def twice(x: int) -> int:\n"
-                                                         "    return x * 2\n"));
-    ImportLib& imported = *ImportLib::instance();
-    imported.add_to_path(test_modules_path());
-    if (!imported.is_imported(StringRef(str(name)))) {
-        REQUIRE(imported.add_module(str(name), helper));
+    // a module the program imports: sema reads its classes and functions to type the calls. The
+    // cache is a singleton, its modules are published once: the file is written under a name of
+    // this process (the sections of a Catch2 test case run the test case again)
+    static String name = fmtstr("sema_ownership_helper_{}", (void*)&builtin_stub());
+    {
+        // the modules of the cache are read from the file: the module of this test is written
+        // under the build directory (the tests run there), under a name of this process
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Helper:\n"
+             << "    def __init__(self, n: int):\n"
+             << "        self.n = n\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.n\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n";
     }
-    REQUIRE(imported.is_imported(StringRef(str(name))));
+    ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
 
     SECTION("the classes and functions of the program") {
         Module* mod = analyse_module(String("class Point:\n"
@@ -233,7 +533,7 @@ TEST_CASE("SEMA_Ownership") {
     }
 
     SECTION("the names an import binds") {
-        // `from ownership_helper import Helper, twice` binds the class and the function of the
+        // `from <the module> import Helper, twice` binds the class and the function of the
         // imported module: their types (the arrow of the function, the constructor of the class)
         // are read from that AST, they are made under the module that reads them
         Module* mod = analyse_module(String("from " + str(name) + " import Helper, twice\n"
@@ -752,6 +1052,9 @@ struct SoundnessCase {
 };
 
 static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_ok) {
+    // ImportLib reads the modules of this directory (it searches the source directory first):
+    // `from cascade_bad import f` of the cases below
+    ImportLib::instance()->add_to_path(String(_SOURCE_DIRECTORY) + "/tests/sema/modules");
     StringBuffer reader{String(code)};
     Lexer        lex(reader);
     Parser       parser(lex);
@@ -780,6 +1083,203 @@ static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_o
     }
     delete mod;
     return errors;
+}
+
+// several threads analyse modules that import the same modules: the cache of the process wide
+// ImportLib and the nodes it shares are read only
+TEST_CASE("SEMA_Import_Shared") {
+    // the modules of the process wide cache (ImportLib::instance()) are shared by every analysis
+    // that imports them, and the threads of the VM analyse at the same time: an analysis must
+    // never write into a module (or into the declarations of builtins.pyi) it did not parse
+    static char const* const programs[] = {
+        "import importpkg\nimportpkg.PKG = 'other'\n",
+        "import importpkg.helpers as h\nh.double(4)\nh.triple(2)\n",
+        "from importpkg.sub.deep import Deep\nDeep.nope = 2\n",
+        "from importpkg.sub.deep import Deep\nDeep.Nested.value = 1\nDeep.Nested.value + 1\n",
+    };
+
+    std::size_t nthreads = 4;
+    std::size_t rounds   = 20;
+
+    // the modules are looked up in the directory of the tests (the working directory of a ctest
+    // is the build directory)
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    ImportLib::instance()->add_to_path(String(folder.string().c_str()));
+    for (String const& name: {String("importpkg"), String("importpkg.helpers"), String("importpkg.sub.deep")}) {
+        INFO("module " << name << " not found in " << join(": ", ImportLib::instance()->paths()));
+        REQUIRE(ImportLib::instance()->importfile(name) != nullptr);
+    }
+
+    std::vector<std::string> before = stub_snapshot();
+    REQUIRE(before.size() > 1000);
+
+    // the parse errors are collected per thread and checked on the main thread: the assertions
+    // of Catch2 are not thread safe
+    std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<std::string>> parse_errors(nthreads);
+    std::vector<std::vector<Module*>>     modules(nthreads);
+    std::vector<std::thread>              threads;
+    std::atomic<int>                      ready{0};
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        threads.emplace_back([&, t]() {
+            // start together: the threads import the same modules at the same time
+            ready += 1;
+            while (ready.load() < int(nthreads)) {
+                std::this_thread::yield();
+            }
+            for (std::size_t i = 0; i < rounds; i++) {
+                String       code(programs[(i + t) % (sizeof(programs) / sizeof(programs[0]))]);
+                StringBuffer reader(code);
+                Lexer        lex(reader);
+                Parser       parser(lex);
+                Module*      mod = parser.parse_module();
+                for (auto const& err: parser.get_errors()) {
+                    parse_errors[t].push_back(std::string(err.error_kind.c_str()) + ": " +
+                                              std::string(err.message.c_str()));
+                }
+
+                SemanticAnalyser sema;
+                sema.exec(mod, 0);
+                for (auto& err: sema.errors) {
+                    errors[t].push_back(err->what());
+                }
+                // the modules are freed once every thread is done: the modules of the cache
+                // (the ones two threads share) are still alive
+                modules[t].push_back(mod);
+            }
+        });
+    }
+    for (std::thread& th: threads) {
+        th.join();
+    }
+
+    // every thread sees the same modules and reports the same (empty) diagnostics
+    for (std::size_t t = 0; t < nthreads; t++) {
+        INFO("thread " << t << ": " << modules[t].size() << " analyses, " << errors[t].size()
+                       << " diagnostics");
+        INFO("thread " << t << ": " << parse_errors[t].size() << " parse errors");
+        CHECK(parse_errors[t].empty());
+        REQUIRE(modules[t].size() == rounds);
+        CHECK(errors[t].empty());
+        for (Module* mod: modules[t]) {
+            delete mod;
+        }
+    }
+
+    std::string changes = stub_changes(before, stub_snapshot());
+    INFO("sema wrote into the nodes of builtins.pyi: " << changes);
+    REQUIRE(changes.empty());
+
+    // the classes of an imported module keep the attributes they were declared with: the type of
+    // a store made from another analysis is not recorded on them (the module is shared). The
+    // module is looked up in the directory of the tests (code/import_test.py)
+    ImportLib::instance()->add_to_path(test_modules_path());
+    auto store_and_read = [](String const& code) {
+        String       source(code);
+        StringBuffer reader(source);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<String> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        delete mod;
+        return errors;
+    };
+
+    // the attribute the class declares keeps its type, the type of a store is not recorded on it
+    CHECK(store_and_read("from import_test import holder\nholder.declared = 1\nholder.declared + 1\n") ==
+          Array<String>{});
+    // an attribute the class does not declare: the store is accepted (python creates it) but the
+    // class keeps the attributes it was declared with, the type of the store is not recorded
+    // (the module is shared: another analysis reads the same class)
+    CHECK(store_and_read("from import_test import holder\nholder.other = 1\nholder.other + 1\n") ==
+          Array<String>{});
+    // an instance of an imported class: the store goes through the same class, the module is
+    // shared (SEMA_Import_Race checks it on the cached class)
+    CHECK(store_and_read("from import_test import holder\nh = holder()\nh.fresh = 1\nh.fresh + 1\n") ==
+          Array<String>{});
+}
+
+// several threads import the same modules through one empty cache: the modules are published
+// once, the ones that lose the race are freed, and the classes of the published module keep the
+// attributes they were declared with (an instance store from another analysis does not write into
+// them)
+TEST_CASE("SEMA_Import_Race") {
+    static char const* const programs[] = {
+        "from importpkg.sub.deep import Deep\nd = Deep()\nd.nope = 2\nd.nope + 1\n",
+        "import importpkg.helpers as h\nh.double(4)\n",
+    };
+
+    std::size_t nthreads = 4;
+    std::size_t rounds   = 20;
+
+    // a cache of its own, empty: the threads race to import and publish the same modules
+    ImportLib lib;
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    lib.add_to_path(String(folder.string().c_str()));
+
+    // the parse errors are collected per thread and checked on the main thread: the assertions
+    // of Catch2 are not thread safe
+    std::vector<std::vector<std::string>> errors(nthreads);
+    std::vector<std::vector<std::string>> parse_errors(nthreads);
+    std::vector<std::vector<Module*>>     modules(nthreads);
+    std::vector<std::thread>              threads;
+    std::atomic<int>                      ready{0};
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        threads.emplace_back([&, t]() {
+            ready += 1;
+            while (ready.load() < int(nthreads)) {
+                std::this_thread::yield();
+            }
+            for (std::size_t i = 0; i < rounds; i++) {
+                String       code(programs[(i + t) % (sizeof(programs) / sizeof(programs[0]))]);
+                StringBuffer reader(code);
+                Lexer        lex(reader);
+                Parser       parser(lex);
+                Module*      mod = parser.parse_module();
+                for (auto const& err: parser.get_errors()) {
+                    parse_errors[t].push_back(std::string(err.error_kind.c_str()) + ": " +
+                                              std::string(err.message.c_str()));
+                }
+
+                SemanticAnalyser sema(&lib);
+                sema.exec(mod, 0);
+                for (auto& err: sema.errors) {
+                    errors[t].push_back(err->what());
+                }
+                modules[t].push_back(mod);
+            }
+        });
+    }
+    for (std::thread& th: threads) {
+        th.join();
+    }
+
+    for (std::size_t t = 0; t < nthreads; t++) {
+        INFO("thread " << t << ": " << parse_errors[t].size() << " parse errors");
+        CHECK(parse_errors[t].empty());
+        INFO("thread " << t << ": " << errors[t].size() << " diagnostics");
+        CHECK(errors[t].empty());
+        for (Module* mod: modules[t]) {
+            delete mod;
+        }
+    }
+
+    // the class of the cached module is shared and the instance stores did not change it
+    ImportLib::ImportedLib* deep = lib.importfile(StringRef("importpkg.sub.deep"));
+    REQUIRE(deep != nullptr);
+    ClassDef* cls = cast<ClassDef>(lython::find(deep->mod->body, StringRef("Deep")));
+    REQUIRE(cls != nullptr);
+    CHECK(cls->shared);
+    CHECK(cls->get_attribute(StringRef("nope")) == -1);
 }
 
 TEST_CASE("SEMA_Soundness") {
@@ -1092,6 +1592,123 @@ TEST_CASE("SEMA_Soundness") {
          "    return meth()\n",
          {"NameError: name 'helper' is not defined",
           "NameError: name 'meth' is not defined"}},
+        // a call through a Callable[..., R] gives its return type; a call through a function
+        // value binds the keyword arguments by name (**kwargs takes any name, the keyword
+        // only arguments without a default are required)
+        {"callable_values",
+         "def apply(f: Callable[..., int], x: int) -> int:\n"
+         "    return f(x, 1, 2)\n"
+         "def three(a: int, b: int, c: int) -> int:\n"
+         "    return a\n"
+         "def counter(x: int, *, step: int = 1) -> int:\n"
+         "    return x + step\n"
+         "def kws(x: int, **kw: int) -> int:\n"
+         "    return x\n"
+         "def both(x: int, *a: int, **kw: int) -> int:\n"
+         "    return x\n"
+         "def kwo(x: int, *, k: str = 'a') -> int:\n"
+         "    return 1\n"
+         "def required(x: int, *, step: int) -> int:\n"
+         "    return x + step\n"
+         "v = counter\n"
+         "q = kws\n"
+         "b = both\n"
+         "o = kwo\n"
+         "lst = [1]\n"
+         "w = required\n"
+         "print(apply(three, 1), apply(lambda a, b, c: 5, 1))\n"
+         "print(w(1, step=2))\n"
+         "print(v(1, step=2), v(1), q(1, z=2), q(x=1, z=2), b(1, 2, 3, z=4), b(*lst, z=1))\n"
+         "print(o(1), o(1, k='s'), o(x=1, k='s'))\n"
+         "kw = {'step': 3}\n"
+         "print(v(1, **kw))\n",
+         {}},
+        // the errors do not cascade: the uses of a value of unknown type are not reported again
+        // (an unresolved name, a module sema cannot read); a wrong type is reported where it is
+        // used
+        {"unresolved_name_does_not_cascade",
+         "undefined_name.foo\n"
+         "undefined_name[0]\n"
+         "undefined_name(1)\n"
+         "undefined_name.f(1)\n",
+         {"NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined",
+          "NameError: name 'undefined_name' is not defined"}},
+        {"unresolved_name_argument",
+         "def f(a: i32) -> None:\n"
+         "    pass\n"
+         "f(undefined_name)\n",
+         {"NameError: name 'undefined_name' is not defined"}},
+        // the annotation of an unresolved name is not used: the variable is unknown afterwards
+        {"unresolved_annotation_does_not_cascade",
+         "x: undefined_name = 1\n"
+         "y = x[0]\n",
+         {"NameError: name 'undefined_name' is not defined"}},
+        // a module sema cannot read binds its name as unknown: `missing_xyz(1)` is not reported
+        // again ('module' object is not callable), `x: int = missing_xyz` is not reported again
+        // (a wrong type) and `f(ma)` is not reported again (an argument of a wrong type)
+        {"unresolved_module_does_not_cascade",
+         "import missing_xyz\n"
+         "missing_xyz(1)\n"
+         "x: int = missing_xyz\n"
+         "def f(a: int) -> int:\n"
+         "    return a\n"
+         "import missing_abc as ma\n"
+         "f(ma)\n"
+         "from missing_xyz import thing\n"
+         "thing.a\n",
+         {"ModuleNotFoundError: No module named 'missing_xyz'",
+          "ModuleNotFoundError: No module named 'missing_abc'",
+          "ModuleNotFoundError: No module named 'missing_xyz'"}},
+        // a module the runtime provides is still a module: calling it is an error
+        {"runtime_module_is_not_callable", "import os\nos()\n", {"TypeError: 'module' object is not callable"}},
+        // a union of an unresolved name and a known type is unknown: it is not reported again
+        // where it is used, but a call whose arguments are of a wrong type still is: `f(r, "x")`
+        // (one argument of a wrong type) is reported, `f3(r, r, 1)` (only unresolved arguments) is
+        // not
+        {"unresolved_union_does_not_cascade",
+         "def f(a: int, b: int) -> int:\n"
+         "    return a + b\n"
+         "def f3(a: int, b: int, c: int) -> int:\n"
+         "    return a + b + c\n"
+         "def g(r: undefined_name | None) -> None:\n"
+         "    f(r, 1)\n"
+         "    len(r)\n"
+         "    f(r, \"x\")\n"
+         "    f3(r, r, 1)\n"
+         "f(1, \"x\")\n"
+         "f(undefined_name, \"x\")\n",
+         {"NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(r, \"x\")` of type `(undefined_name | None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
+          "TypeError: expression `f(1, \"x\")` of type `(i32, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`",
+          "NameError: name 'undefined_name' is not defined",
+          "TypeError: expression `f(undefined_name, \"x\")` of type `(None, str) -> int` is not compatible with expression `f` of type `(int, int) -> int`"}},
+        // a module sema read but whose analysis reported errors keeps its names: the importer is
+        // checked with them (only a module sema could not read binds unknown names)
+        {"imported_module_errors_are_checked",
+         "from cascade_bad import f, K\n"
+         "f(\"wrong\")\n"
+         "K().nope\n"
+         "y: str = f(1)\n",
+         {"TypeError: expression `f(\"wrong\")` of type `(str) -> int` is not compatible with expression `f` of type `(int) -> int`",
+          "AttributeError: 'K' has no attribute 'nope'",
+          "TypeError: expression `y` of type `str` is not compatible with expression `f(1)` of type `int`"}},
+        // a wrong type is reported where it is used: x: i32 = "a" keeps i32
+        {"wrong_type_cascades",
+         "x: i32 = \"a\"\n"
+         "y: str = x + 1\n"
+         "class P:\n"
+         "    pass\n"
+         "p: i32 = P()\n"
+         "p.x\n"
+         "xs: list[i32] = [1, 2]\n"
+         "xs[0] = \"a\"\n",
+         {"TypeError: expression `x` of type `i32` is not compatible with expression `\"a\"` of type `str`",
+          "TypeError: expression `y` of type `str` is not compatible with expression `x + 1` of type `i32`",
+          "TypeError: expression `p` of type `i32` is not compatible with expression `P()` of type `P`",
+          "AttributeError: 'int' object has no attribute 'x'",
+          "TypeError: expression `xs[0]` of type `i32` is not compatible with expression `\"a\"` of type `str`"}},
     };
 
     for (SoundnessCase const& c: cases) {

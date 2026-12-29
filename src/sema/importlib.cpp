@@ -329,12 +329,10 @@ bool ImportLib::add_module(String const& name, Module* module)
         return false;
     }
 
-    // from now on the other analyses read this module (importfile shares the modules it parses
-    // the same way): the objects they make from its nodes belong to their own module
-    // (GCObject::new_object / GCObject::shared_owner) and sema never writes into them
-    // (attribute_assign, ctor_t), see GCObject::shared
-    module->share_recursively();
-
+    // the module is not shared (GCObject::shared): the caller owns it (a native module of the
+    // VM, a module of a test), the cache publishes it without taking it over. Only the modules
+    // the cache parses itself are shared (importfile): they are read by every analysis of the
+    // process, see GCObject::shared
     ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);

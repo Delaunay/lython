@@ -228,9 +228,10 @@ static Module* analyse_program(String const& code) {
 
 // The module a native builder makes is owned by the ImportLib that gave it (newmodule): the
 // nodes sema builds for it (the arrows of its functions, the types of its arguments) are made
-// under that module, not under the module sema analysed before. Once the cache publishes it every
-// analysis reads it (GCObject::shared, add_module shares it): the type sema reads from one of its
-// classes is made under the module that reads it and is not cached on the class (ClassDef::ctor_t).
+// under that module, not under the module sema analysed before. The cache publishes it without
+// taking it over (add_module does not share it: its caller owns it), so a program that reads it
+// reads the nodes of a tree that is not freed under it: the types the program makes from them
+// belong to the program (GCObject::new_object / GCObject::shared_owner).
 TEST_CASE("NativeModule_Ownership") {
     ImportLib& imported = *ImportLib::instance();
     imported.add_to_path(test_modules_path());
@@ -258,18 +259,14 @@ TEST_CASE("NativeModule_Ownership") {
     INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
     CHECK(foreign.empty());
 
-    // the cache publishes the module: from now on every analysis reads it (GCObject::shared),
-    // the objects they make from its nodes belong to their own module
+    // the cache publishes the module the builder owns: the program that reads it does not free it
     REQUIRE(imported.add_module("ownership_native_module", mod));
-    CHECK(point->shared);
 
-    // a program that reads the native module: the type of `Point(...)` is built under the module
-    // that reads it (GCObject::shared_owner) and is not cached on the class (the cache would be a
-    // type of the program pointing into the AST of the module)
+    // a program that reads the native module: every node sema makes for it is owned by that
+    // program, none of them is made under the AST of the module it read
     Module* reader = analyse_program(String("import ownership_native_module as m\n"
-                                            "p = m.Point(1, 2)\n"));
-    CHECK(point->ctor_t == nullptr);
-
+                                            "p = m.Point(1, 2)\n"
+                                            "v = p.add(1)\n"));
     Array<String> reader_foreign;
     std::unordered_map<GCObject*, int> reader_seen;
     reader->audit_sema_types(reader, reader_foreign, reader_seen);
