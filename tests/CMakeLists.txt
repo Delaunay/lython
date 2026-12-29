@@ -146,6 +146,16 @@ TEST_MACRO(value .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 
+# the language server protocol of `lython lsp` (the positions, the documents, the hover), on top
+# of the VM-free libraries and of sema
+ADD_EXECUTABLE(lsp_test lsp_main.cpp lsp_test.cpp ${TEST_HEADERS})
+TARGET_LINK_LIBRARIES(lsp_test Catch2::Catch2 liblython_lsp liblython liblogging)
+ADD_DEPENDENCIES(lsp_test liblython liblogging liblython_lsp)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage lsp_test)
+ENDIF()
+ADD_TEST(NAME lsp WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lsp_test)
+
 if (WITH_LLVM)
   TEST_MACRO(llvm .)
   ADD_DEFINITIONS(-DWITH_LLVM=${WITH_LLVM})

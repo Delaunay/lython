@@ -421,6 +421,8 @@ static Signature make_signature(SemanticAnalyser&       sema,
         sig.params.push_back(param);
     });
 
+    sig.decl = def;
+
     if (def->returns.has_value()) {
         sig.returns = resolve(def->returns.value());
     }

@@ -1,5 +1,6 @@
 #include "cli/commands/tooling.h"
 
+#include "lsp/lsp.h"
 #include "logging/logging.h"
 
 #include <cstdio>
@@ -24,13 +25,20 @@ void register_initialize(jsonrpc::Dispatcher& dispatcher, jsonrpc::Value capabil
     });
 }
 
+// the documents of the language server: the open ones and the analysis of each of them
+DocumentStore& document_store() {
+    static DocumentStore store;
+    return store;
+}
+
 // the LSP methods of the transport itself: `initialize` and the `exit` notification of the base
 // protocol, and `ping` (every LSP client sends one). The language server methods are registered on
 // top of the same dispatcher
 void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
-    register_initialize(dispatcher, jsonrpc::Value(jsonrpc::Object{{"textDocumentSync", jsonrpc::Value(1)}}));
+    register_initialize(dispatcher, lsp_capabilities());
     dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
     dispatcher.register_method("exit", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+    register_lsp_language_methods(dispatcher, document_store());
 }
 
 // the MCP methods of the transport itself: `initialize` and `ping`. The tools and the resources
@@ -156,6 +164,7 @@ int LspCmd::main(argparse::ArgumentParser const& /*args*/) {
     register_transport_methods(dispatcher, jsonrpc::Framing::Header);
     return serve(jsonrpc::Framing::Header, dispatcher);
 }
+
 
 int McpCmd::main(argparse::ArgumentParser const& /*args*/) {
     jsonrpc::Dispatcher dispatcher;
