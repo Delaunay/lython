@@ -432,6 +432,19 @@ Value const* Value::find(std::string_view key) const {
     return nullptr;
 }
 
+Array Value::members(std::string_view key) const {
+    Array found;
+    if (!is_object()) {
+        return found;
+    }
+    for (auto const& member: as_object()) {
+        if (member.first == key) {
+            found.emplace_back(member.second);
+        }
+    }
+    return found;
+}
+
 namespace {
 
 struct DocumentBuilder {

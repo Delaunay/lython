@@ -1,0 +1,223 @@
+#include "cli/commands/tooling.h"
+
+#include "logging/logging.h"
+#include "revision_data.h"
+#include "sema/importlib.h"
+#include "utilities/strings.h"
+
+#include <cstdio>
+#include <iostream>
+#include <memory>
+
+#if BUILD_POSIX
+#include <unistd.h>
+#endif
+
+namespace lython {
+
+namespace {
+
+// `initialize`: the capabilities of the server and its name
+void register_initialize(jsonrpc::Dispatcher& dispatcher, jsonrpc::Value capabilities) {
+    dispatcher.register_method("initialize", [capabilities](jsonrpc::Value const&) {
+        jsonrpc::Object result;
+        result.emplace_back("capabilities", capabilities);
+        result.emplace_back("serverInfo", jsonrpc::Value(jsonrpc::Object{{"name", jsonrpc::Value("lython")}}));
+        return jsonrpc::Value(std::move(result));
+    });
+}
+
+// the LSP methods of the transport itself: `initialize` and the `exit` notification of the base
+// protocol, and `ping` (every LSP client sends one). The language server methods are registered on
+// top of the same dispatcher
+void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
+    register_initialize(dispatcher, jsonrpc::Value(jsonrpc::Object{{"textDocumentSync", jsonrpc::Value(1)}}));
+    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+    dispatcher.register_method("exit", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+}
+
+// the version of the protocol the MCP server implements, answered when the client asks for none
+constexpr char const* mcp_protocol_version = "2025-06-18";
+
+// the MCP methods of the transport itself: `initialize` (the version the client asked for, ours
+// when it asked for none), `tools/list` and `ping`. The tools are registered on top of the same
+// dispatcher (the tool table is empty until the code tools land)
+void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
+    dispatcher.register_method("initialize", [](jsonrpc::Value const& params) {
+        jsonrpc::Value version(mcp_protocol_version);
+        if (jsonrpc::Value const* asked = params.find("protocolVersion")) {
+            if (asked->is_string() && !asked->as_string().empty()) {
+                version = jsonrpc::Value(asked->as_string());
+            }
+        }
+
+        jsonrpc::Object server_info;
+        server_info.emplace_back("name", jsonrpc::Value("lython"));
+        server_info.emplace_back("version", jsonrpc::Value(std::string(_HASH)));
+
+        jsonrpc::Object capabilities;
+        capabilities.emplace_back("tools", jsonrpc::Value(jsonrpc::Object{}));
+
+        jsonrpc::Object result;
+        result.emplace_back("protocolVersion", version);
+        result.emplace_back("serverInfo", jsonrpc::Value(std::move(server_info)));
+        result.emplace_back("capabilities", jsonrpc::Value(std::move(capabilities)));
+        return jsonrpc::Value(std::move(result));
+    });
+
+    // the tools of the server: an empty table until the code tools land
+    dispatcher.register_method("tools/list", [](jsonrpc::Value const&) {
+        jsonrpc::Object result;
+        result.emplace_back("tools", jsonrpc::Array());
+        return jsonrpc::Value(std::move(result));
+    });
+
+    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+}
+
+}  // namespace
+
+void register_transport_methods(jsonrpc::Dispatcher& dispatcher, jsonrpc::Framing framing) {
+    if (framing == jsonrpc::Framing::Line) {
+        register_mcp_methods(dispatcher);
+    } else {
+        register_lsp_methods(dispatcher);
+    }
+}
+
+namespace {
+
+// the stream a `FILE*` is written through
+namespace {
+
+class FileBuf: public std::streambuf
+{
+  public:
+    explicit FileBuf(FILE* file): file(file) {}
+
+    ~FileBuf() override { std::fflush(file); }
+
+  private:
+    int_type overflow(int_type c) override {
+        if (c == traits_type::eof()) {
+            return traits_type::eof();
+        }
+        char ch = traits_type::to_char_type(c);
+        return std::fputc(ch, file) == EOF ? traits_type::eof() : c;
+    }
+
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        std::size_t written = std::fwrite(s, 1, std::size_t(n), file);
+        return written == std::size_t(n) ? n : std::streamsize(written);
+    }
+
+    int sync() override { return std::fflush(file) == 0 ? 0 : -1; }
+
+    FILE* file;
+};
+
+}  // namespace
+
+// The protocol stream is fd 1. The stdout sink of the logging system is dropped (no logger, not
+// even the ones of KW_NEWLOG, writes to stdout any more) and stdout itself is handed over to
+// /dev/null, so that a stray write of any part of lython cannot corrupt the protocol.
+class ProtocolStream
+{
+  public:
+    ProtocolStream() {
+        std::cout.flush();
+        // the protocol is written on a stream of its own, on a duplicate of fd 1: the original
+        // stdout is then handed over to /dev/null, so that nothing but the protocol messages
+        // reaches the client
+        FILE* fd = nullptr;
+#if BUILD_POSIX
+        fd = fdopen(dup(STDOUT_FILENO), "wb");
+#endif
+        if (fd != nullptr) {
+            protocol = fd;
+            // the streambuf is owned by `buffer`, declared before `out_stream`: an ostream does
+            // not own the streambuf it is built on, and the buffer outlives it
+            buffer = std::make_unique<FileBuf>(fd);
+            out_stream = std::make_unique<std::ostream>(buffer.get());
+            std::freopen("/dev/null", "wb", stdout);
+        }
+        // the input is read from the descriptor itself, byte by byte: `std::cin` is not
+        // synchronized with C stdio, so the bytes it holds are the bytes of the pipe
+        std::ios::sync_with_stdio(false);
+        // no logger writes to stdout any more (the logs go to stderr)
+        outlog().disable_all();
+        LogSystem::system().remove_output(0);
+    }
+
+    ~ProtocolStream() {
+        // the stream of the protocol is flushed and destroyed before the duplicate of fd 1 is
+        // closed: the messages have reached the client before the process ends, and the streambuf
+        // of the stream is gone before the FILE* it writes to
+        out_stream.reset();
+        buffer.reset();
+        if (protocol != nullptr) {
+            std::fflush(protocol);
+            std::fclose(protocol);
+            protocol = nullptr;
+        }
+        std::cout.flush();
+    }
+
+    ProtocolStream(ProtocolStream const&) = delete;
+    void operator=(ProtocolStream const&) = delete;
+
+    // the streams the server reads and writes
+    std::istream& in() { return std::cin; }
+    std::ostream& out() { return out_stream != nullptr ? *out_stream : std::cout; }
+
+  private:
+    FILE* protocol = nullptr;
+    // the streambuf of the protocol stream: it owns the FILE* of the duplicate of fd 1
+    std::unique_ptr<FileBuf> buffer;
+    std::unique_ptr<std::ostream> out_stream;
+};
+
+int serve(jsonrpc::Framing framing, jsonrpc::Dispatcher& dispatcher) {
+    ProtocolStream stream;
+    jsonrpc::Server server(framing, dispatcher);
+    server.serve(stream.in(), stream.out());
+    return 0;
+}
+
+}  // namespace
+
+int LspCmd::main(argparse::ArgumentParser const& /*args*/) {
+    jsonrpc::Dispatcher dispatcher;
+    register_transport_methods(dispatcher, jsonrpc::Framing::Header);
+    return serve(jsonrpc::Framing::Header, dispatcher);
+}
+
+argparse::ArgumentParser* McpCmd::parser() {
+    argparse::ArgumentParser* p = new_parser();
+
+    p->add_argument("--root")  //
+        .help("the directory the server works in")
+        .default_value(std::string("."));
+
+    p->add_argument("--path")  //
+        .help("additional import path")
+        .default_value(std::string(""));
+
+    return p;
+}
+
+int McpCmd::main(argparse::ArgumentParser const& args) {
+    // the extra import path of the tools, as `lython lint --path`
+    std::string path = args.get<std::string>("--path");
+    if (!path.empty()) {
+        ImportLib::instance()->add_to_path(String(path.c_str()));
+    }
+    // the directory the tools read: the code tools of the next part, the table is empty here
+    (void)args.get<std::string>("--root");
+
+    jsonrpc::Dispatcher dispatcher;
+    register_transport_methods(dispatcher, jsonrpc::Framing::Line);
+    return serve(jsonrpc::Framing::Line, dispatcher);
+}
+
+}  // namespace lython

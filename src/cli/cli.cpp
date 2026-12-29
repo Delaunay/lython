@@ -9,12 +9,12 @@
 #include "cli/commands/install.h"
 #include "cli/commands/internal.h"
 #include "cli/commands/linter.h"
-#include "cli/commands/mcp.h"
 #include "cli/commands/profile.h"
 #include "cli/commands/tests.h"
 #include "cli/commands/vm.h"
 #include "cli/commands/rvm.h"
 #include "cli/commands/repl.h"
+#include "cli/commands/tooling.h"
 
 #include "utilities/metadata.h"
 #include "utilities/names.h"
@@ -53,6 +53,7 @@ int main(int argc, const char* argv[]) {
     auto vm       = std::make_unique<VMCmd>();
     auto rvm      = std::make_unique<RegisterVMCmd>();
     auto repl       = std::make_unique<ReplCmd>();
+    auto lsp        = std::make_unique<LspCmd>();
     auto mcp        = std::make_unique<McpCmd>();
 
     // There is a problem when putting unique ptr inside the array :/
@@ -69,6 +70,7 @@ int main(int argc, const char* argv[]) {
         vm.get(),
         rvm.get(),
         repl.get(),
+        lsp.get(),
         mcp.get(),
     };
 

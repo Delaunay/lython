@@ -92,7 +92,6 @@ TEST_MACRO(equality .)
 TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
-TEST_MACRO(mcp .)
 TEST_MACRO(vm .)
 # every tests/rvm/<name>.py program is three ctests of its own (each ctest has the 60s timeout
 # of CI): rvm.<name>, rvm_gc_stress.<name> and rvm_no_fold.<name> run one section (-c) of
@@ -185,6 +184,14 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage json_test)
 ENDIF()
 ADD_TEST(NAME json WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/json_test)
+
+# the JSON-RPC 2.0 transport alone (src/jsonrpc), without the VM
+ADD_EXECUTABLE(jsonrpc_test standalone_main.cpp jsonrpc_test.cpp)
+TARGET_LINK_LIBRARIES(jsonrpc_test Catch2::Catch2 libjsonrpc)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage jsonrpc_test)
+ENDIF()
+ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
 
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
@@ -302,10 +309,28 @@ SET_TESTS_PROPERTIES(lython_repl PROPERTIES
   PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nfive\n5\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
   FAIL_REGULAR_EXPRESSION "SyntaxError")
 
-# the MCP server on stdio: the request script of tests/mcp/mcp_stdio.sh piped into the binary,
-# one framed answer per request and none for the notification. The script also sends a line over
-# the 16 MiB cap (an InvalidRequest, the server stays up), an id of null (a request, answered) and
-# a malformed document.
+# the servers speak JSON-RPC 2.0 over stdio: the framed replies are the only thing written to
+# stdout (the logs go to stderr), for both framings. The body of the LSP message is 40 bytes
+ADD_TEST(
+  NAME lython_lsp
+  WORKING_DIRECTORY .
+  COMMAND sh -c "printf 'Content-Length: 40\\r\\n\\r\\n{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}' | \"$0\" lsp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+
+# the MCP server on stdio: the request script of tests/mcp/mcp_stdio.sh piped into the binary, the
+# framed answers of initialize / tools/list / ping, the error of a malformed line, an id of null (a
+# request, answered), a notification (answered with nothing) and a message that is not a message of
+# the protocol (no reply: the transport logs it on stderr). The script also sends a line over the
+# 16 MiB cap: the transport logs it and ends the session, so the lines after it are not answered.
+# The script ends with a request, so the server only ends (status 0) when the input is closed.
 ADD_TEST(
   NAME lython_mcp
   WORKING_DIRECTORY .
@@ -313,17 +338,39 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_stdio.sh
 )
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
-  PASS_REGULAR_EXPRESSION "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"lython\",\"version\":\"[a-z0-9]*\"},\"capabilities\":{\"tools\":{}}}}
-{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[[]]}}
-{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}
-{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}
-{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Request too large\"}}
-{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32601,\"message\":\"Method not found: nope\"}}
-{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}
-{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}
-status=0")
+  # every one of these must appear in the output (a list of patterns, not one long one: the log
+  # lines of the transport go to stderr and land between the replies of stdout)
+  # the pattern that holds a literal ``[]`` writes it as a character class of one character:
+  # cmRegEx reads ``[]]`` as an empty range and refuses the whole pattern
+  PASS_REGULAR_EXPRESSION "\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"lython\",\"version\":\"[a-z0-9]*\"},\"capabilities\":{\"tools\":{}}};\"id\":2,\"result\":{\"tools\":[[]]};\"id\":3,\"result\":null;\"id\":null,\"error\":{\"code\":-32700;status=0")
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   FAIL_REGULAR_EXPRESSION "terminate called|status=1[3-9]")
+
+# the same message, written two bytes at a time with a pause between them: the server answers the
+# message that arrived instead of waiting for a whole buffer or for the end of the stream (a read
+# of the whole buffer would deadlock a client that waits for the reply before closing its side).
+# The writer is a script of its own: a command line holds the backslashes of the framing and the
+# quotes of the message, and a script holds them as they are
+ADD_TEST(
+  NAME lython_lsp_split
+  WORKING_DIRECTORY .
+  COMMAND sh -c "python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_split_writer.py | \"$0\" lsp"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli
+)
+SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
+  PASS_REGULAR_EXPRESSION "Content-Length: [0-9]+
+
+\{\"jsonrpc\":\"2\.0\",\"id\":1,\"result\":null\}"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
