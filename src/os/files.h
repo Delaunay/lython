@@ -3,14 +3,21 @@
 //
 // Files: what the os and io modules of python do with the host, without an interpreter
 //
-//  * the file descriptors: open / read / write / lseek / close / ftruncate / fstat / isatty
-//  * the file system: stat, listdir, getcwd, mkdir, rmdir, unlink, rename
-//  * the environment variables of the process
+//  * the file descriptors: open / read / write / lseek / close / ftruncate / fstat
+//  * the file system: stat, listdir, getcwd, mkdir, rmdir, unlink, rename, links
 //  * the errno values: their names (python's errno module) and messages (os.strerror)
 //
+// The paths lython gives out separate their parts with '/' on every system (Windows takes '/' as
+// well as '\\'): generic_path
+//
 // Every operation returns 0 or the errno of its failure (EINTR is retried), the callers decide
-// what an error is (the VM raises python's OSError subclasses, rvm/os.cpp). POSIX only: the
-// WebAssembly build uses the file system of emscripten (NODERAWFS: the disk of node).
+// what an error is (the VM raises python's OSError subclasses, rvm/os.cpp).
+//
+//   files.cpp          the same everywhere: std::filesystem (listdir, getcwd, rename, links),
+//                      read_file / write_all, the errno names
+//   files_posix.cpp    the descriptors, stat, mkdir / rmdir / unlink, chmod / utime / access,
+//                      the O_* flags (also WebAssembly: the file system of emscripten)
+//   files_windows.cpp  the same with the CRT of MSVC (_wopen, _wstat64, ...)
 //
 
 #include <cstddef>
@@ -52,10 +59,13 @@ int  lseek(int fd, int64_t offset, int whence, int64_t& position);
 int  close(int fd);
 int  ftruncate(int fd, int64_t size);
 int  fstat(int fd, Stat& out);
-bool isatty(int fd);
 
 // File system
 // -----------
+
+// `path` with '/' between its parts: '\\' becomes '/' on Windows, the same path elsewhere ('\\' is a
+// character of a name on POSIX)
+std::string generic_path(std::string const& path);
 
 // lstat when !follow_symlinks
 int stat(std::string const& path, Stat& out, bool follow_symlinks = true);
@@ -88,14 +98,6 @@ bool is_directory(uint32_t mode);
 bool is_regular(uint32_t mode);
 bool is_symlink(uint32_t mode);
 
-// Environment
-// -----------
-
-// the variables of the process, in the order of environ
-std::vector<std::pair<std::string, std::string>> environment();
-int setenv(std::string const& name, std::string const& value);
-int unsetenv(std::string const& name);
-
 // Constants
 // ---------
 
@@ -106,6 +108,8 @@ struct Constant {
 
 // the O_* flags of open() the host defines (O_RDONLY, O_CREAT, ...)
 std::vector<Constant> const& open_flags();
+// O_RDONLY, O_WRONLY or O_RDWR: the access part of open() flags (flags & O_ACCMODE)
+int access_mode(int flags);
 // the errno names of the host (ENOENT, EACCES, ...): python's errno module
 std::vector<Constant> const& errno_names();
 // the message of an errno value (os.strerror)

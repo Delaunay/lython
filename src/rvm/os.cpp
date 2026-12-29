@@ -19,17 +19,18 @@
 // of their errno (VM::raise_os_error) with python's messages.
 //
 
-#include "files/files.h"
+#include "os/env.h"
+#include "os/files.h"
+#include "os/process.h"
+#include "os/terminal.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
-#include <cmath>
 #include <cerrno>
+#include <cmath>
 #include <fcntl.h>
-#include <sys/ioctl.h>
 #include <set>
 #include <thread>
-#include <unistd.h>
 
 namespace lython {
 namespace rvm {
@@ -373,7 +374,7 @@ TValue os_open(VM& vm, TValue, CallArgs const& args) {
     std::string path  = path_arg(vm, args[0], "open");
     int         flags = int(int_arg(vm, args[1], "flags"));
     int         mode  = args.npos > 2 ? int(int_arg(vm, args[2], "mode")) : 0777;
-    int         access = flags & O_ACCMODE;
+    int         access = files::access_mode(flags);
     if (access == O_RDONLY || access == O_RDWR) {
         vm.require(Capability::FileRead, "opening a file for reading");
     }
@@ -469,7 +470,7 @@ TValue os_isatty(VM& vm, TValue, CallArgs const& args) {
     bool allowed = fd == 0 ? vm.allowed(Capability::Input)
                    : (fd == 1 || fd == 2) ? vm.allowed(Capability::Output)
                                           : vm.allowed(Capability::FileRead);
-    return TValue::boolean(allowed && files::isatty(fd));
+    return TValue::boolean(allowed && os::isatty(fd));
 }
 
 TValue os_strerror(VM& vm, TValue, CallArgs const& args) {
@@ -516,7 +517,7 @@ TValue os_putenv(VM& vm, TValue, CallArgs const& args) {
         vm.raise(vm.b.ValueError, "embedded null byte");
     }
     vm.require(Capability::Environment, "os.putenv()");
-    if (int err = files::setenv(name, value)) {
+    if (int err = os::setenv(name, value)) {
         fail(vm, err);
     }
     return TValue::none();
@@ -529,7 +530,7 @@ TValue os_unsetenv(VM& vm, TValue, CallArgs const& args) {
         vm.raise(vm.b.ValueError, "illegal environment variable name");
     }
     vm.require(Capability::Environment, "os.unsetenv()");
-    if (int err = files::unsetenv(name)) {
+    if (int err = os::unsetenv(name)) {
         fail(vm, err);
     }
     return TValue::none();
@@ -538,23 +539,18 @@ TValue os_unsetenv(VM& vm, TValue, CallArgs const& args) {
 TValue os_getpid(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "getpid", 0, 0);
     vm.require(Capability::Environment, "os.getpid()");
-    return TValue::integer(int64_t(::getpid()));
+    return TValue::integer(os::pid());
 }
 
 // _get_terminal_size(fd): (columns, lines) of the terminal of fd
 TValue os_get_terminal_size(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "get_terminal_size", 1, 1);
     int fd = int(int_arg(vm, args[0], "fd"));
-#if defined(TIOCGWINSZ) && !defined(__EMSCRIPTEN__)
-    struct winsize size;
-    if (::ioctl(fd, TIOCGWINSZ, &size) != 0) {
-        fail(vm, errno);
+    int columns = 0, lines = 0;
+    if (int err = os::terminal_size(fd, columns, lines)) {
+        fail(vm, err);
     }
-    return obj(vm.new_tuple({TValue::integer(size.ws_col), TValue::integer(size.ws_row)}));
-#else
-    (void)fd;
-    fail(vm, ENOTTY);
-#endif
+    return obj(vm.new_tuple({TValue::integer(columns), TValue::integer(lines)}));
 }
 
 TValue os_cpu_count(VM& vm, TValue, CallArgs const& args) {
@@ -611,15 +607,15 @@ TValue module_os_native(VM& vm, TValue, CallArgs const&) {
     }
 
     // the variables of the process with Environment, an empty dict without
-    Dict* environ = vm.new_dict();
-    g->table.set(vm.str("environ"), obj(environ));
+    Dict* env = vm.new_dict();
+    g->table.set(vm.str("environ"), obj(env));
     bool granted = vm.allowed(Capability::Environment);
     g->table.set(vm.str("environ_access"), TValue::boolean(granted));
     if (granted) {
-        for (auto const& [name, value]: files::environment()) {
+        for (auto const& [name, value]: os::environment()) {
             TValue key = vm.str(name);
             Pin    keep(vm, {key});
-            environ->table.set(key, vm.str(value));
+            env->table.set(key, vm.str(value));
         }
     }
     return TValue::object(mod);
