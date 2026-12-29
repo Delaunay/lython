@@ -300,12 +300,41 @@ TEST_CASE("LSP_Hover_Classes") {
 
     // a name of the class body: the attribute of a value, and a parameter of the method
     REQUIRE(hover_value(store, 10, 15) == "```python\nint\n```");
-    // a parameter is a name of its own scope: the module bindings do not have it, so the hover
-    // has nothing to show (the go to definition of the next parts will)
-    REQUIRE(hover_value(store, 2, 23).empty());
+    // a parameter is a name of the scope of its function: the hover is the type sema stored on
+    // the node, not the binding of the module
+    REQUIRE(hover_value(store, 2, 27) == "```python\nType\n```");
+    REQUIRE(hover_value(store, 6, 20) == "```python\nint\n```");
 
     // a class reference: the class it is an instance of
     REQUIRE(hover_value(store, 14, 6) == "```python\nType\n```\n\nA point.");
+}
+
+TEST_CASE("LSP_Hover_Scope") {
+    // the hover is about the definition under the cursor, not about the name of the module: a
+    // local, a method and a parameter of the same word as a module function are other definitions
+    DocumentStore store;
+    std::string text = "def greet(name: str) -> str:\n"
+                       "    \"\"\"Say hello.\"\"\"\n"
+                       "    return \"hello \" + name\n"
+                       "\n"
+                       "class Point:\n"
+                       "    def greet(self, who: str) -> str:\n"
+                       "        return who\n"
+                       "\n"
+                       "def use() -> str:\n"
+                       "    greet = 3\n"
+                       "    return greet\n";
+    store.open(String(URI.c_str()), text, 1);
+
+    // the module function: its signature and its docstring
+    REQUIRE(hover_value(store, 0, 4) == "```python\nCallable[[str], str]\n```\n\nSay hello.");
+    // the method of the class: the module function of the same name is another definition, so the
+    // hover is the method, whose type sema bound to it (its first argument is the class)
+    REQUIRE(hover_value(store, 5, 9) == "```python\nCallable[[Point, str], str]\n```");
+    REQUIRE(hover_range(store, 5, 9) == "5:8-5:13");
+    // a local of a function that shadows the module function: its own type, not the function
+    REQUIRE(hover_value(store, 9, 5) == "```python\ni32\n```");
+    REQUIRE(hover_value(store, 10, 12) == "```python\ni32\n```");
 }
 
 TEST_CASE("LSP_Hover_Unicode") {

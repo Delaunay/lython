@@ -11,7 +11,10 @@
 //    modules sema analysed (`Document`) and the diagnostics of each of them, so that a request
 //    can be answered without re-reading the file on the disk
 //  * the language methods: `textDocument/hover` (the type of the name under the cursor and the
-//    docstring of its definition, as markdown)
+//    docstring of its definition, as markdown). The type of a name is the one sema stored on the
+//    node, so the hover is about the scope the name was resolved in (a local, a parameter or a
+//    method of the same name as a module function shows its own type); the type of a `def` / `class`
+//    is the one sema bound to that definition
 //
 // The methods are registered on the dispatcher of the transport (`register_lsp_methods`,
 // src/cli/commands/tooling.cpp): the server itself stays the JSON-RPC transport.

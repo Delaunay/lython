@@ -372,6 +372,21 @@ SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
   # CMake, which would match any capital E of the output
   FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
+# the whole document flow of the language server over stdio: initialize, didOpen (and the
+# diagnostics it publishes), hover, didChange (and the diagnostics of the new text), hover, didClose,
+# hover, shutdown, exit. The client is a script of its own: it writes one message and reads its
+# reply before sending the next one, which the two tests above do not do
+ADD_TEST(
+  NAME lython_lsp_document_flow
+  WORKING_DIRECTORY .
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_document_flow.py ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp_document_flow PROPERTIES
+  PASS_REGULAR_EXPRESSION "lsp document flow: ok"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
+
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
   NAME lython_rvm_syntax_error

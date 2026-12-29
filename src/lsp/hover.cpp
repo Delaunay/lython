@@ -204,6 +204,23 @@ Docstring const* docstring_of(Node* definition) {
     }
 }
 
+// the binding a definition is bound to: the last one whose value is `definition` (a name bound
+// twice, `f = 1` then `def f()`, is the function). The lookup is by the definition itself, not by
+// name: a method and a module function of the same name are two definitions, and only one of them
+// holds this one
+BindingEntry const* binding_of_definition(Bindings const& bindings, Node* definition) {
+    if (definition == nullptr) {
+        return nullptr;
+    }
+    BindingEntry const* found = nullptr;
+    for (BindingEntry const& entry: bindings.bindings) {
+        if (entry.value == definition) {
+            found = &entry;
+        }
+    }
+    return found;
+}
+
 // the docstring of a builtin declaration (a function of builtins.pyi, a class of the stub)
 Docstring const* builtin_docstring(Node* definition) {
     if (definition == nullptr) {
@@ -431,19 +448,48 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
             type = type_name(attr->resolved->type);
         }
         doc = docstring_of(definition_of(attr->resolved != nullptr ? attr->resolved->stmt : nullptr));
-    } else {
-        BindingEntry const* entry = document.sema != nullptr ? document.sema->bindings.find(hit.id) : nullptr;
-        if (entry == nullptr) {
-            return jsonrpc::Value();
-        }
-        if (entry->type != nullptr) {
+    } else if (hit.node != nullptr &&
+               (hit.node->kind == NodeKind::FunctionDef || hit.node->kind == NodeKind::ClassDef)) {
+        // the name of a definition: the node under the cursor is the definition itself, so the
+        // hover is about it. Its type is the type sema bound to it (the arrow of a function, the
+        // type of a class), and its docstring is the one it carries
+        Node* const definition = const_cast<Node*>(hit.node);
+        // the binding of the definition, when the name is bound to it: a method `f` under a
+        // module function `f` is bound only inside the class body, and the module binding of the
+        // name is the other definition. The binding is looked up by the definition, not by name
+        BindingEntry const* entry =
+            document.sema != nullptr ? binding_of_definition(document.sema->bindings, definition)
+                                     : nullptr;
+        if (entry != nullptr && entry->type != nullptr) {
             type = type_name(entry->type);
         }
-        Node* definition = definition_of(entry->value);
-        doc              = docstring_of(definition);
-        if (doc == nullptr) {
+        doc = docstring_of(definition);
+        if (doc == nullptr && entry != nullptr) {
             doc = builtin_docstring(entry->value);
         }
+    } else if (hit.node != nullptr) {
+        // a name: the type sema stored on the node when it resolved it (SemanticAnalyser::name).
+        // Looking the name up in the module bindings would answer with the binding of the module
+        // for a name of a function or of a class, and with nothing for a parameter
+        TypeExpr* name_type = const_cast<Name*>(static_cast<Name const*>(hit.node))->type;
+        if (name_type != nullptr) {
+            type = type_name(name_type);
+        }
+        // the docstring is the one of the definition the name is bound to: the binding is looked
+        // up by name (the type above already comes from the scope the name was resolved in), and
+        // only when it is the binding of the same type, so that a local that shadows a module
+        // function does not show the docstring of the function
+        if (name_type != nullptr && document.sema != nullptr) {
+            BindingEntry const* entry = document.sema->bindings.find(hit.id);
+            if (entry != nullptr && entry->type == name_type) {
+                doc = docstring_of(definition_of(entry->value));
+                if (doc == nullptr) {
+                    doc = builtin_docstring(entry->value);
+                }
+            }
+        }
+    } else {
+        return jsonrpc::Value();
     }
 
     if (type.empty() && doc == nullptr) {

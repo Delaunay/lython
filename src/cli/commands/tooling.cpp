@@ -1,6 +1,7 @@
 #include "cli/commands/tooling.h"
 
 #include "diagnostics_json.h"
+#include "json/json.h"
 #include "lsp/lsp.h"
 #include "logging/logging.h"
 
@@ -41,19 +42,16 @@ DocumentStore& document_store() {
 // protocol, set by `serve`
 std::ostream* protocol_out = nullptr;
 
-// a dispatcher with no method: the server built to write a message only frames what it writes
-jsonrpc::Dispatcher* notification_dispatcher() {
-    static jsonrpc::Dispatcher dispatcher;
-    return &dispatcher;
-}
-
-// a notification of the protocol, written and flushed on the stream of the protocol
+// a notification of the protocol, written and flushed on the stream of the protocol. A
+// notification gets no reply, so it is framed and written here: `jsonrpc::Server::write` answers
+// the messages of a dispatcher and writes nothing for one that has no reply
 void write_notification(jsonrpc::Value const& message) {
     if (protocol_out == nullptr) {
         return;
     }
-    jsonrpc::Server server(jsonrpc::Framing::Header, *notification_dispatcher());
-    server.write(message, *protocol_out);
+    std::string const body = json::dump(message, jsonrpc::reply_format());
+    *protocol_out << "Content-Length: " << body.size() << "\r\n\r\n" << body;
+    protocol_out->flush();
 }
 
 // the LSP methods of the transport itself: `initialize`, `shutdown` and the `exit` notification of
