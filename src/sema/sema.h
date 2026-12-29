@@ -312,6 +312,38 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         }
     }
 
+    // the binding that did not fix the type of the name (an unannotated parameter of the
+    // signature): the marks are dropped when the scope of the function that binds them is left
+    Dict<StringRef, Node*> open_bindings;
+
+    void mark_open_binding(StringRef name, Node* binding) {
+        if (binding != nullptr) {
+            open_bindings[name] = binding;
+        }
+    }
+
+    // the binding that did not fix the type of the name (the parameter of the signature): the
+    // first binding of the body is its first one sema knows, the mark of the first declaration
+    // does not point at the parameter any more. See add_name
+    bool open_binding(StringRef name) const {
+        auto it = open_bindings.find(name);
+        return it != open_bindings.end() && it->second != nullptr;
+    }
+
+    // the marks of the open bindings of the scope now analysed are dropped when it is left
+    struct OpenBindingScope {
+        SemanticAnalyser*    sema;
+        Dict<StringRef, Node*> saved;
+        OpenBindingScope(SemanticAnalyser* sema, Dict<StringRef, Node*> saved)
+            : sema(sema), saved(saved) {}
+        ~OpenBindingScope() { sema->open_bindings = saved; }
+    };
+
+    // the marks of the bindings that did not fix the type of a name of the scope now analysed
+    // (the parameters of its signature): they are dropped when the scope is left, the name of
+    // another function is another name
+    OpenBindingScope open_bindings_scope() { return OpenBindingScope{this, open_bindings}; }
+
     // the binding fixes the type of the name: a later binding of it is checked against it even
     // when the type of the binding sema bound was not a type of its own (an annotation that did
     // not resolve, a value sema could not type). See add_name
@@ -369,11 +401,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // declaration of it for a `global x` or for an attribute of a class body): the related
     // location of the report of the rule. The binding entry of a name is replaced by every
     // binding of it, so the node of the first one is kept here
-    Dict<StringRef, Dict<Node*, bool>> first_declarations;
+    Dict<StringRef, Node*> first_declarations;
 
     void mark_first_declaration(StringRef name, Node* binding) {
-        if (binding != nullptr) {
-            first_declarations[name][binding] = true;
+        if (binding != nullptr && first_declarations.find(name) == first_declarations.end()) {
+            first_declarations[name] = binding;
         }
     }
 
@@ -383,7 +415,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     struct FirstDeclarationScope {
         SemanticAnalyser* sema;
         StringRef         name;
-        Dict<Node*, bool> saved;
+        Node*             saved;
         bool              had;
         FirstDeclarationScope(SemanticAnalyser* sema, StringRef name)
             : sema(sema), name(name) {
@@ -418,10 +450,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     Node* first_declaration(StringRef name, Node* binding) const {
         auto it = first_declarations.find(name);
-        if (it == first_declarations.end() || binding == nullptr) {
+        if (it == first_declarations.end() || it->second == nullptr) {
             return nullptr;
         }
-        return it->second.find(binding) != it->second.end() ? binding : nullptr;
+        return it->second == binding ? binding : nullptr;
     }
 
     // the node sema bound for the statement that binds `name` in its scope (the target of it

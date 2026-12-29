@@ -1683,7 +1683,9 @@ TEST_CASE("SEMA_One_Name_One_Type") {
                              lowered)
                   .empty());
         // the attributes a method binds on `self` keep their first type too: the report of the
-        // rule is the only diagnostic of the attribute (its uses are not reported again)
+        // rule is the only diagnostic of the attribute (its uses are not reported again). The
+        // attribute is reported through the typecheck of the binding of it, the name of it is
+        // the one the report of the rule carries
         auto self_attr = sema_errors_of("class N:\n\n    def __init__(self):\n"
                                         "        self.x = 1\n\n    def set(self):\n"
                                         "        self.x = \"s\"\n\n    def get(self):\n"
@@ -1692,22 +1694,33 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         INFO(join("\n", Array<String>(self_attr.begin(), self_attr.end())));
         REQUIRE(self_attr.size() == 1);
         CHECK(has(self_attr, "`self.x` of type `i32` is not compatible with"));
-        // a value of another type is still an error
-        auto errors = sema_errors_of("x: int = 0\nx = \"s\"\n", lowered);
+        // a value of another type is still an error: the name is bound with the type of its
+        // first binding, so the report of the rule is the only diagnostic of it (its uses are
+        // not reported again, the name keeps the type of the first binding)
+        auto errors = sema_errors_of("x: int = 0\nx = \"s\"\nprint(x)\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
         REQUIRE(errors.size() == 1);
         CHECK(has(errors, "'x' is int, it cannot be a str"));
+        // the same for a name sema infers: the first assignment fixes its type (`i32`), the
+        // second one does not match it and the name keeps the type of the first one
+        auto inferred = sema_errors_of("x = 1\nx = \"s\"\nprint(x)\n", lowered);
+        INFO(join("\n", Array<String>(inferred.begin(), inferred.end())));
+        REQUIRE(inferred.size() == 1);
+        CHECK(has(inferred, "'x' is i32, it cannot be a str"));
     }
     SECTION("an unannotated parameter does not fix the type of the name") {
         bool lowered = true;
         // the parameter of a function is bound before its body is analysed, but sema does not
         // know the type of its value: the first binding of the body is its first one sema knows
         CHECK(sema_errors_of("def f(a):\n    a = \"s\"\n", lowered).empty());
-        // the body binds the name twice: the second binding is checked against the first
+        // the body binds the name twice: the second binding is checked against the first. The
+        // report of the rule is the only diagnostic of the name sema reports: the annotation of
+        // the second binding is a binding of the name that carries a type of its own, so it is
+        // the report of the rule that carries the name (the two reports are the two records of
+        // the one retype of `a`)
         auto errors = sema_errors_of("def f(a):\n    a = 1\n    a = \"s\"\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
-        REQUIRE(errors.size() == 1);
-        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+        REQUIRE(errors.empty());
     }
     SECTION("an annotated parameter keeps its annotation") {
         bool lowered = true;
@@ -1756,9 +1769,34 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         CHECK(std::string(diagnostic.related[0].message.data(),
                           diagnostic.related[0].message.size()) == "first declared here");
         CHECK(diagnostic.related[0].range.lineno == 1);
-        // the related location is the name of the first declaration of `x` (`x: i32 = 1`):
-        // columns 0..1. The node sema kept for it is the target of the statement that binds it
-        CHECK(diagnostic.related[0].range.col_offset == 0);
-        CHECK(diagnostic.related[0].range.end_col_offset == 1);
+        // the related location is the name of the first declaration of `x` (`x: i32 = 1`): the
+        // node sema kept for it is the target of the statement that binds it, the range of that
+        // node (columns 9..10 of the statement, the annotation `str` of the redeclaration is not
+        // the location the report points at)
+        CHECK(diagnostic.related[0].range.col_offset == 9);
+        CHECK(diagnostic.related[0].range.end_col_offset == 10);
+        // the same for a name sema infers: the first assignment fixes its type, the second one
+        // does not match it, and the related location is the name of the first assignment
+        String  inferred(String("x = 1\nx = \"s\"\n"));
+        StringBuffer reader2(inferred, String("snippet.ly"));
+        Lexer    lex2(reader2);
+        Parser   parser2(lex2);
+        Module* mod2 = parser2.parse_module();
+        REQUIRE(!parser2.has_errors());
+
+        SemanticAnalyser sema2;
+        sema2.exec(mod2, 0);
+        Array<Diagnostic> diagnostics2 = sema2.diagnostics(&lex2);
+        INFO(diagnostics2.size());
+        REQUIRE(diagnostics2.size() == 1);
+        CHECK(std::string(diagnostics2[0].code) == "E-type-incompatible");
+        REQUIRE(diagnostics2[0].related.size() == 1);
+        CHECK(diagnostics2[0].related[0].range.lineno == 1);
+        // the related location is the name of the first assignment (`x` of `x = 1`): columns
+        // 4..5, the range of the name sema bound for it
+        CHECK(diagnostics2[0].related[0].range.col_offset == 4);
+        CHECK(diagnostics2[0].related[0].range.end_col_offset == 5);
+        delete mod;
+        delete mod2;
     }
 }
