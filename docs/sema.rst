@@ -204,6 +204,10 @@ binding of another type is an error. This is stricter than python, which rebinds
 
 * an unannotated name takes the type of its first binding in its scope (module, function, class
   body); the second one is checked against it like any other assignment
+* a binding whose type sema does not know does not fix the name: the parameter of a function
+  without an annotation (the value of the call is not known where the signature is analysed),
+  the target of a ``for`` (the loop binds it again at every step) and the temporaries of the
+  lowering pass. The next binding of such a name is its first one sema knows
 * a name declared with an annotation keeps that annotation: another annotation of a different type
   is a redeclaration of the name and reports the line of the first declaration
 * ``Any`` (``Any``, ``typing.Any``, a union holding one of them) opts out of the rule: the name

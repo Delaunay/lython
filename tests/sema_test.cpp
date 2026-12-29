@@ -1649,6 +1649,35 @@ TEST_CASE("SEMA_One_Name_One_Type") {
                              lowered)
                   .empty());
     }
+    SECTION("an unannotated parameter does not fix the type of the name") {
+        bool lowered = true;
+        // the parameter of a function is bound before its body is analysed, but sema does not
+        // know the type of its value: the first binding of the body is its first one sema knows
+        CHECK(sema_errors_of("def f(a):\n    a = \"s\"\n", lowered).empty());
+        // the body binds the name twice: the second binding is checked against the first
+        auto errors = sema_errors_of("def f(a):\n    a = 1\n    a = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+    }
+    SECTION("an annotated parameter keeps its annotation") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("def f(a: i32):\n    a = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' redeclared as str, was i32"));
+    }
+    SECTION("the target of a for does not fix the type of the name") {
+        bool lowered = true;
+        // the loop binds its target again at every step: the binding of the target is not the
+        // first binding sema knows of the name
+        CHECK(sema_errors_of("def f(xs):\n    for x in xs:\n        pass\n    x = \"s\"\n",
+                             lowered)
+                  .empty());
+        // a name bound before the loop keeps its type: the loop is not a retype of it
+        CHECK(sema_errors_of("def f(xs):\n    x = 1\n    for x in xs:\n        pass\n", lowered)
+                  .empty());
+    }
     SECTION("the code and the related location") {
         String  code(String("x: i32 = 1\nx: str = \"s\"\n"));
         StringBuffer reader(code, String("snippet.ly"));
