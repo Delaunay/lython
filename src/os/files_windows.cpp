@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <crtdbg.h>
 #include <cstring>
 #include <direct.h>
 #include <fcntl.h>
@@ -44,17 +45,60 @@ int permission(int mode) { return (mode & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IR
 // thread that check a descriptor return -1 with errno = EBADF instead
 void ignore_invalid_parameter(wchar_t const*, wchar_t const*, wchar_t const*, unsigned, uintptr_t) {}
 
+thread_local int checking_descriptor = 0;
+
+#ifdef _DEBUG
+// the debug CRT reports the bad descriptor first (an assertion dialog, nobody clicks it on a CI
+// runner): the reports of a checked call are dropped
+int drop_report(int, char*, int* result) {
+    if (checking_descriptor == 0) {
+        return 0;  // not ours: the next hook, the default report
+    }
+    *result = 0;  // do not break into the debugger
+    return 1;  // handled
+}
+int drop_report_w(int, wchar_t*, int* result) {
+    if (checking_descriptor == 0) {
+        return 0;  // not ours: the next hook, the default report
+    }
+    *result = 0;
+    return 1;  // handled
+}
+struct ReportHooks {
+    ReportHooks() {
+        _CrtSetReportHook2(_CRT_RPTHOOK_INSTALL, drop_report);
+        _CrtSetReportHookW2(_CRT_RPTHOOK_INSTALL, drop_report_w);
+    }
+};
+ReportHooks const report_hooks;
+#endif
+
 struct CheckedDescriptor {
     _invalid_parameter_handler previous;
 
-    CheckedDescriptor(): previous(_set_thread_local_invalid_parameter_handler(ignore_invalid_parameter)) {}
-    ~CheckedDescriptor() { _set_thread_local_invalid_parameter_handler(previous); }
+    CheckedDescriptor(): previous(_set_thread_local_invalid_parameter_handler(ignore_invalid_parameter)) {
+        checking_descriptor += 1;
+    }
+    ~CheckedDescriptor() {
+        checking_descriptor -= 1;
+        _set_thread_local_invalid_parameter_handler(previous);
+    }
 };
 
 // one call of the CRT reads / writes at most INT_MAX bytes
 unsigned chunk(std::size_t size) { return unsigned(size < std::size_t(INT_MAX) ? size : std::size_t(INT_MAX)); }
 
 }  // namespace
+
+std::string generic_path(std::string const& path) {
+    std::string out = path;
+    for (char& c: out) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+    return out;
+}
 
 int open(std::string const& path, int flags, int mode, int& fd) {
     if (path.find('\0') != std::string::npos) {

@@ -1,4 +1,5 @@
 #include "os/process.h"
+#include "os/files.h"
 
 #include <filesystem>
 #include <windows.h>
@@ -17,7 +18,7 @@ std::string executable_path() {
         }
         if (n < buffer.size()) {
             buffer.resize(n);
-            return std::filesystem::path(buffer).u8string();
+            return files::generic_path(std::filesystem::path(buffer).u8string());
         }
         buffer.resize(buffer.size() * 2);
     }

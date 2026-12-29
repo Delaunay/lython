@@ -7,6 +7,9 @@
 //  * the file system: stat, listdir, getcwd, mkdir, rmdir, unlink, rename, links
 //  * the errno values: their names (python's errno module) and messages (os.strerror)
 //
+// The paths lython gives out separate their parts with '/' on every system (Windows takes '/' as
+// well as '\\'): generic_path
+//
 // Every operation returns 0 or the errno of its failure (EINTR is retried), the callers decide
 // what an error is (the VM raises python's OSError subclasses, rvm/os.cpp).
 //
@@ -59,6 +62,10 @@ int  fstat(int fd, Stat& out);
 
 // File system
 // -----------
+
+// `path` with '/' between its parts: '\\' becomes '/' on Windows, the same path elsewhere ('\\' is a
+// character of a name on POSIX)
+std::string generic_path(std::string const& path);
 
 // lstat when !follow_symlinks
 int stat(std::string const& path, Stat& out, bool follow_symlinks = true);

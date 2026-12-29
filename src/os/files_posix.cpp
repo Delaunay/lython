@@ -36,6 +36,8 @@ void convert(struct stat const& st, Stat& out) {
 
 }  // namespace
 
+std::string generic_path(std::string const& path) { return path; }
+
 int open(std::string const& path, int flags, int mode, int& fd) {
     if (path.find('\0') != std::string::npos) {
         return EINVAL;

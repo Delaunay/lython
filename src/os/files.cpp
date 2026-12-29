@@ -40,7 +40,7 @@ int write_all(int fd, std::string_view data) {
 int listdir(std::string const& path, std::vector<std::string>& names) {
     std::error_code error;
     for (fs::directory_iterator it(path_of(path), error), end; !error && it != end; it.increment(error)) {
-        names.push_back(it->path().filename().u8string());
+        names.push_back(it->path().filename().u8string());  // a name: no separator
     }
     return error ? errno_of(error) : 0;
 }
@@ -51,7 +51,7 @@ int getcwd(std::string& out) {
     if (error) {
         return errno_of(error);
     }
-    out = cwd.u8string();
+    out = generic_path(cwd.u8string());
     return 0;
 }
 
@@ -68,7 +68,7 @@ int readlink(std::string const& path, std::string& out) {
     if (error) {
         return errno_of(error);
     }
-    out = target.u8string();
+    out = generic_path(target.u8string());
     return 0;
 }
 

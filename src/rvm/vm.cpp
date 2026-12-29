@@ -1,3 +1,4 @@
+#include "os/files.h"
 #include "os/intrinsics.h"
 #include "rvm/vm.h"
 #include "comptime/fold.h"
@@ -3834,8 +3835,11 @@ Proto* compile_source(VM& vm, std::string const& code, std::string const& filena
     return proto;
 }
 
-RunResult VM::run_source(std::string const& code, std::string const& filename) {
+RunResult VM::run_source(std::string const& code, std::string const& given_filename) {
     ActiveVM active(this);
+
+    // lython writes every path with '/' (a path given with '\\' on Windows)
+    std::string const filename = given_filename == "<string>" ? given_filename : files::generic_path(given_filename);
 
     if (filename != "<string>" && path.empty()) {
         path.push_back(dirname(filename));
