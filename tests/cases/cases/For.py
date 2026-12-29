@@ -104,3 +104,16 @@ def fun(xs, f):
 # <<
 
 # >> error:: SyntaxError: cannot assign to function call
+
+
+# > sema: one name, one type: the target of a `for` is a binding of the name, the name keeps the
+# type of its first binding and a value of another type is an error (`Any` opts out)
+# >> code
+def fun(xs):
+    x: Any = 1
+    for x in xs:
+        pass
+    x = "s"
+# <<
+
+# >> error:: TypeError: 'x' redeclared as str, was Any at line 2
