@@ -319,7 +319,7 @@ void ImportLib::add_to_path(String const& path) {
 bool ImportLib::add_module(String const& name, Module* module) 
 {
     // the module is analysed here (the caller gives the module): the analyser belongs to the
-    // cache, it is freed with it
+    // cache, it is freed with it (remove_module, ~ImportLib)
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
     sema->exec(module, 0);
 
@@ -339,6 +339,40 @@ bool ImportLib::add_module(String const& name, Module* module)
     importedlib.owns_mod     = false;
     importedlib.analysed     = true;
     return true;
+}
+
+
+// drops a published module: the analyser of the cache is freed with it, the module is freed only
+// when the cache parsed it (owns_mod). The modules that read it keep their types: the objects
+// sema made for them are owned by them (GCObject::new_object), not by the module they read
+bool ImportLib::remove_module(StringRef const& name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    auto                                  found = imported.find(name);
+    if (found == imported.end() || !found->second.analysed) {
+        return false;
+    }
+
+    ImportedLib lib = std::move(found->second);
+    imported.erase(found);
+
+    // the analyser first: it refers to the nodes of the module
+    lib.sema.reset();
+    if (lib.owns_mod && lib.mod != nullptr) {
+        delete lib.mod;
+    }
+    return true;
+}
+
+
+Array<Module*> ImportLib::modules_read() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    Array<Module*>                        modules;
+    for (auto const& entry: imported) {
+        if (entry.second.mod != nullptr) {
+            modules.push_back(entry.second.mod);
+        }
+    }
+    return modules;
 }
 
 

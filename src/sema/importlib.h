@@ -47,6 +47,11 @@ public:
     // frees the analysers and the modules it parsed
     ~ImportLib();
 
+    // drops a published module: the analyser of the cache is freed, the module itself is not
+    // (a module the cache did not parse belongs to its caller, one it parsed is freed here).
+    // The modules that read it keep their types: they are owned by them, not by the module read
+    bool remove_module(StringRef const& name);
+
     ImportedLib* importfile(StringRef const& modulepath);
 
     static ImportLib* instance();
@@ -73,6 +78,10 @@ public:
 
     // true: the cache holds an analysed module for this path (importfile parses it otherwise)
     bool is_imported(StringRef const& modulepath) const;
+
+    // the modules the cache holds (the ones it parsed and the ones its caller published): an
+    // analysis reads them, the objects it makes from their nodes are its own
+    Array<Module*> modules_read() const;
 
     // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
     Array<String> paths() const;

@@ -47,23 +47,26 @@ Every AST node is a ``GCObject`` owned by its parent: deleting a module frees it
 sema builds for a module belong to that module, so a module can be freed without leaving a type of
 another module pointing into it:
 
-* the nodes sema makes from a shared node (``GCObject::new_object``) and the ones made while a
-  shared object is the owner (``GCObject::shared_owner``) are parented to the module being
-  analysed, not to the shared node;
+* an object made while an analysis runs (``GCObject::shared_owner`` is the module being analysed)
+  is parented to that module when it is made from a shared node (``GCObject::new_object``); the
+  object remembers the analysis it was made for (``GCObject::built_for``);
 * the declarations of ``builtins.pyi`` and the modules the import cache parses itself are shared
   (they are read by every analysis of the process, from any thread): ``share_recursively`` marks
   them and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``);
 * a module the cache does not parse is not shared by ``ImportLib::add_module`` (a native module of
-  the VM, a module a test gives it): its caller owns it, the cache does not free it and does not
-  publish it for reading either — only ``importfile`` publishes a module the analyses read
+  the VM, a module a test gives it): its caller owns it and reads it, the cache frees neither it
+  nor its analyser before ``ImportLib::remove_module``. The types a program makes from it are made
+  under the program;
 * sema never writes into a shared class: an attribute of a shared class is not changed
   (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
   class is read by several modules, a cache entry would be a type of one of them pointing into the
   AST of another one.
 
-``GCObject::audit_sema_types`` walks a module and reports the nodes owned by another tree; the
-ownership is checked by ``SEMA_Ownership`` (``tests/sema_test.cpp``) and ``NativeModule_Ownership``
-(``tests/vm_test.cpp``).
+``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
+the types and the values of its bindings, the maps of the analyser) and reports the objects made
+for another analysis that are owned by a third tree; the ownership is checked by
+``SEMA_Ownership`` and ``SEMA_Ownership_Deleted_Module`` (``tests/sema_test.cpp``) and by
+``NativeModule_Ownership`` (``tests/vm_test.cpp``).
 
 Builtins
 --------

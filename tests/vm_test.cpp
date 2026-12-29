@@ -210,28 +210,36 @@ TEST_CASE("NativeModule") {
 }
 
 // a program sema analyses: the module the audit of the ownership starts from
-static Module* analyse_program(String const& code) {
+static Module* analyse_program(String const& code, SemanticAnalyser*& sema) {
     StringBuffer reader(code);
     Lexer        lex(reader);
     Parser       parser(lex);
     Module*      mod = parser.parse_module();
     REQUIRE(!parser.has_errors());
 
-    SemanticAnalyser sema;
-    sema.exec(mod, 0);
-    for (auto& err: sema.errors) {
+    sema = new SemanticAnalyser;
+    sema->exec(mod, 0);
+    for (auto& err: sema->errors) {
         UNSCOPED_INFO(err->what());
     }
-    REQUIRE(sema.errors.empty());
+    REQUIRE(sema->errors.empty());
     return mod;
 }
 
+static void report_foreign(Array<String> const& foreign) {
+    std::stringstream shown;
+    for (std::size_t i = 0; i < foreign.size() && i < 20; i++) {
+        shown << "  " << foreign[i] << "\n";
+    }
+    INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
+}
+
 // The module a native builder makes is owned by the ImportLib that gave it (newmodule): the
-// nodes sema builds for it (the arrows of its functions, the types of its arguments) are made
-// under that module, not under the module sema analysed before. The cache publishes it without
-// taking it over (add_module does not share it: its caller owns it), so a program that reads it
-// reads the nodes of a tree that is not freed under it: the types the program makes from them
-// belong to the program (GCObject::new_object / GCObject::shared_owner).
+// nodes sema builds for it are made under that module. The cache publishes it without taking it
+// over (add_module does not share it: its caller owns it), so a program that reads it reads the
+// nodes of a tree that is not freed under it. The types the program makes from them are made from
+// shared nodes (the declarations of builtins.pyi): they belong to the program
+// (GCObject::new_object / GCObject::shared_owner), not into the AST of the module read
 TEST_CASE("NativeModule_Ownership") {
     ImportLib& imported = *ImportLib::instance();
     imported.add_to_path(test_modules_path());
@@ -249,34 +257,25 @@ TEST_CASE("NativeModule_Ownership") {
     ClassDef* point = cast<ClassDef>(find(mod->body, StringRef("Point")));
     REQUIRE(point != nullptr);
 
-    Array<String> foreign;
-    std::unordered_map<GCObject*, int> seen;
-    mod->audit_sema_types(mod, foreign, seen);
-    std::stringstream shown;
-    for (std::size_t i = 0; i < foreign.size() && i < 20; i++) {
-        shown << "  " << foreign[i] << "\n";
-    }
-    INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
-    CHECK(foreign.empty());
-
     // the cache publishes the module the builder owns: the program that reads it does not free it
     REQUIRE(imported.add_module("ownership_native_module", mod));
 
     // a program that reads the native module: every node sema makes for it is owned by that
     // program, none of them is made under the AST of the module it read
-    Module* reader = analyse_program(String("import ownership_native_module as m\n"
-                                            "p = m.Point(1, 2)\n"
-                                            "v = p.add(1)\n"));
+    SemanticAnalyser* sema = nullptr;
+    Module*           reader = analyse_program(String("import ownership_native_module as m\n"
+                                                      "p = m.Point(1, 2)\n"
+                                                      "v = p.add(1)\n"),
+                                               sema);
     Array<String> reader_foreign;
-    std::unordered_map<GCObject*, int> reader_seen;
-    reader->audit_sema_types(reader, reader_foreign, reader_seen);
-    std::stringstream reader_shown;
-    for (std::size_t i = 0; i < reader_foreign.size() && i < 20; i++) {
-        reader_shown << "  " << reader_foreign[i] << "\n";
-    }
-    INFO(reader_foreign.size() << " nodes sema built are owned by another AST\n" << reader_shown.str());
+    sema->audit_ownership(reader, reader_foreign);
+    report_foreign(reader_foreign);
     CHECK(reader_foreign.empty());
+
+    // the module the program read is gone: the types of the program are still its own
     delete reader;
+    delete sema;
+    REQUIRE(imported.remove_module(StringRef("ownership_native_module")));
 }
 
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }

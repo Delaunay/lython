@@ -5979,4 +5979,512 @@ void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) 
         out << "\n";
     }
 }
+
+// ---------------------------------------------------------------------------
+// The audit of the ownership of the types sema built for a module
+// ---------------------------------------------------------------------------
+
+struct Audit;
+
+// what the object is, for the messages of the audit
+static String audit_name(GCObject const* obj) {
+    if (Node const* node = dynamic_cast<Node const*>(obj)) {
+        return String("node ") + str(node->kind);
+    }
+    return String(meta::type_name(obj->class_id));
+}
+
+// The objects sema made for a module are owned by that module (GCObject::new_object parents them
+// to GCObject::shared_owner). One of them owned by another tree is a type of this module that
+// points into an AST it does not own: deleting that module frees the nodes of the type (the
+// cached ClassDef::ctor_t of a class of builtins.pyi did).
+//
+// The walk follows the references of the analysis, not its ownership: the nodes of the tree of
+// the module, the types and the values of its bindings and the maps of the analyser. The nodes
+// sema read (the declarations of builtins.pyi, the AST of an imported module) belong to their own
+// module: they are walked, they are not reported.
+struct Audit {
+    Module*                             module;
+    Array<String>&                      out;
+    std::unordered_map<GCObject*, int>  seen;
+    std::unordered_map<GCObject*, bool> read;  // the modules the analysis read, not reported
+
+    Audit(Module* module, Array<String>& out): module(module), out(out) {}
+
+    // the modules of the import cache are read by every analysis of the process: the ones the
+    // cache parsed are shared (GCObject::shared), the ones its caller gave it (add_module) live
+    // as long as the program that reads them
+    void collect_read(ImportLib& importlib);
+
+    void object(GCObject* obj) {
+        if (obj == nullptr || seen.count(obj) != 0) {
+            return;
+        }
+        seen[obj] = 1;
+
+        // an object made for an analysis (GCObject::built_for) is owned by the module of that
+        // analysis: owned by another tree it is a type of this module that points into an AST
+        // that can be freed
+        if (obj->built_for != nullptr && obj->built_for != module && !GCObject::owned_by(obj, module)) {
+            bool foreign = true;
+            for (GCObject const* node = obj; node != nullptr; node = node->get_gc_parent()) {
+                if (read.count(const_cast<GCObject*>(node)) != 0) {
+                    foreign = false;
+                    break;
+                }
+            }
+            if (foreign) {
+                out.push_back(audit_name(obj) + " was made for " + audit_name(obj->built_for) +
+                              " and is owned by " + audit_name(GCObject::tree_root(obj)) +
+                              " at " + fmtstr("{}", (void*)GCObject::tree_root(obj)));
+                return;  // the objects it refers to belong to that tree
+            }
+        }
+
+        if (Node const* node = dynamic_cast<Node const*>(obj)) {
+            references(node);
+        }
+    }
+
+    // the nodes of the tree are read, the audit does not change them
+    void object(GCObject const* obj) { object(const_cast<GCObject*>(obj)); }
+
+    void objects(Array<GCObject*> const& objects) {
+        for (GCObject* obj: objects) {
+            object(obj);
+        }
+    }
+
+    void exprs(Array<ExprNode*> const& exprs) {
+        for (ExprNode* expr: exprs) {
+            object(expr);
+        }
+    }
+
+    void statements(Array<StmtNode*> const& body) {
+        for (StmtNode* stmt: body) {
+            object(stmt);
+        }
+    }
+
+    void keywords(Array<Keyword> const& keywords) {
+        for (Keyword const& keyword: keywords) {
+            object(keyword.value);
+        }
+    }
+
+    void arguments(Arguments const& args) {
+        auto annotation = [this](Optional<ExprNode*> const& annotation) {
+            if (annotation.has_value()) {
+                object(annotation.value());
+            }
+        };
+        for (Arg const& a: args.posonlyargs)
+            annotation(a.annotation);
+        for (Arg const& a: args.args)
+            annotation(a.annotation);
+        for (Arg const& a: args.kwonlyargs)
+            annotation(a.annotation);
+        if (args.vararg.has_value())
+            annotation(args.vararg.value().annotation);
+        if (args.kwarg.has_value())
+            annotation(args.kwarg.value().annotation);
+        exprs(args.defaults);
+        exprs(args.kw_defaults);
+        objects(Array<GCObject*>(args.comments.begin(), args.comments.end()));
+    }
+
+    void type_params(Array<TypeParam> const& params) {
+        for (TypeParam const& param: params) {
+            object(param.bound);
+        }
+    }
+
+    void decorators(Array<Decorator> const& decorators) {
+        for (Decorator const& deco: decorators) {
+            object(deco.expr);
+            object(deco.comment);
+        }
+    }
+
+    void comprehensions(Array<Comprehension> const& generators) {
+        for (Comprehension const& gen: generators) {
+            object(gen.target);
+            object(gen.iter);
+            exprs(gen.ifs);
+        }
+    }
+
+    void patterns(Array<Pattern*> const& patterns) {
+        for (Pattern* pattern: patterns) {
+            object(pattern);
+        }
+    }
+
+    // the operands, the annotations and the types one expression node holds
+    void references(Node const* node) {
+        switch (node->kind) {
+        case NodeKind::Name: {
+            object(static_cast<Name const*>(node)->type);
+            break;
+        }
+        case NodeKind::TupleExpr: {
+            TupleExpr const* tuple = static_cast<TupleExpr const*>(node);
+            exprs(tuple->elts);
+            object(tuple->type);
+            break;
+        }
+        case NodeKind::ListExpr:
+        case NodeKind::SetExpr: {
+            exprs(static_cast<ListExpr const*>(node)->elts);
+            break;
+        }
+        case NodeKind::DictExpr: {
+            DictExpr const* dict = static_cast<DictExpr const*>(node);
+            exprs(dict->keys);
+            exprs(dict->values);
+            break;
+        }
+        case NodeKind::Arrow: {
+            Arrow const* arrow = static_cast<Arrow const*>(node);
+            exprs(arrow->args);
+            object(arrow->returns);
+            break;
+        }
+        case NodeKind::DictType: {
+            DictType const* dict = static_cast<DictType const*>(node);
+            object(dict->key);
+            object(dict->value);
+            break;
+        }
+        case NodeKind::SetType: {
+            object(static_cast<SetType const*>(node)->value);
+            break;
+        }
+        case NodeKind::ArrayType: {
+            object(static_cast<ArrayType const*>(node)->value);
+            break;
+        }
+        case NodeKind::TupleType: {
+            exprs(static_cast<TupleType const*>(node)->types);
+            break;
+        }
+        case NodeKind::ClassType: {
+            object(static_cast<ClassType const*>(node)->def);
+            break;
+        }
+        case NodeKind::Subscript:
+        case NodeKind::Starred:
+        case NodeKind::Await:
+        case NodeKind::YieldFrom:
+        case NodeKind::FormattedValue: {
+            object(static_cast<ExprNode const*>(node));
+            break;
+        }
+        case NodeKind::Placeholder: {
+            object(static_cast<Placeholder const*>(node)->expr);
+            break;
+        }
+        case NodeKind::ListComp:
+        case NodeKind::GeneratorExp:
+        case NodeKind::SetComp: {
+            auto const* comp = static_cast<ListComp const*>(node);
+            object(comp->elt);
+            comprehensions(comp->generators);
+            break;
+        }
+        case NodeKind::DictComp: {
+            DictComp const* comp = static_cast<DictComp const*>(node);
+            object(comp->key);
+            object(comp->value);
+            comprehensions(comp->generators);
+            break;
+        }
+        case NodeKind::BinOp:
+        case NodeKind::UnaryOp:
+        case NodeKind::NamedExpr:
+        case NodeKind::IfExp:
+        case NodeKind::Yield: {
+            auto const* expr = static_cast<ExprNode const*>(node);
+            object(expr);
+            break;
+        }
+        case NodeKind::Compare: {
+            Compare const* cmp = static_cast<Compare const*>(node);
+            object(cmp->left);
+            exprs(cmp->comparators);
+            objects(Array<GCObject*>(cmp->resolved_operator.begin(),
+                                        cmp->resolved_operator.end()));
+            break;
+        }
+        case NodeKind::Call: {
+            Call const* call = static_cast<Call const*>(node);
+            object(call->func);
+            exprs(call->args);
+            exprs(call->varargs);
+            keywords(call->keywords);
+            break;
+        }
+        case NodeKind::Attribute: {
+            object(static_cast<Attribute const*>(node)->value);
+            break;
+        }
+        case NodeKind::JoinedStr: {
+            exprs(static_cast<JoinedStr const*>(node)->values);
+            break;
+        }
+        case NodeKind::Slice: {
+            Slice const* slice = static_cast<Slice const*>(node);
+            if (slice->lower.has_value())
+                object(slice->lower.value());
+            if (slice->upper.has_value())
+                object(slice->upper.value());
+            if (slice->step.has_value())
+                object(slice->step.value());
+            break;
+        }
+        case NodeKind::XML: {
+            XML const* xml = static_cast<XML const*>(node);
+            keywords(xml->attributes);
+            exprs(xml->children);
+            break;
+        }
+        case NodeKind::FunctionDef: {
+            FunctionDef const* def = static_cast<FunctionDef const*>(node);
+            arguments(def->args);
+            type_params(def->type_params);
+            decorators(def->decorator_list);
+            if (def->returns.has_value())
+                object(def->returns.value());
+            object(def->type);
+            statements(def->body);
+            break;
+        }
+        case NodeKind::ClassDef: {
+            ClassDef const* cls = static_cast<ClassDef const*>(node);
+            exprs(cls->bases);
+            keywords(cls->keywords);
+            objects(Array<GCObject*>(cls->comments.begin(), cls->comments.end()));
+            type_params(cls->type_params);
+            decorators(cls->decorator_list);
+            statements(cls->body);
+            for (ClassDef::Attr const& attr: cls->attributes) {
+                object(attr.stmt);
+                object(attr.type);
+            }
+            object(cls->ctor_t);
+            break;
+        }
+        case NodeKind::Assign: {
+            Assign const* assign = static_cast<Assign const*>(node);
+            exprs(assign->targets);
+            object(assign->value);
+            break;
+        }
+        case NodeKind::AugAssign: {
+            AugAssign const* aug = static_cast<AugAssign const*>(node);
+            object(aug->target);
+            object(aug->value);
+            object(aug->resolved_operator);
+            break;
+        }
+        case NodeKind::AnnAssign: {
+            AnnAssign const* ann = static_cast<AnnAssign const*>(node);
+            object(ann->target);
+            object(ann->annotation);
+            if (ann->value.has_value())
+                object(ann->value.value());
+            break;
+        }
+        case NodeKind::Return: {
+            Return const* ret = static_cast<Return const*>(node);
+            if (ret->value.has_value())
+                object(ret->value.value());
+            break;
+        }
+        case NodeKind::Delete: {
+            exprs(static_cast<Delete const*>(node)->targets);
+            break;
+        }
+        case NodeKind::For: {
+            auto const* loop = static_cast<For const*>(node);
+            object(loop->target);
+            object(loop->iter);
+            statements(loop->body);
+            statements(loop->orelse);
+            break;
+        }
+        case NodeKind::While: {
+            While const* loop = static_cast<While const*>(node);
+            object(loop->test);
+            statements(loop->body);
+            statements(loop->orelse);
+            break;
+        }
+        case NodeKind::If: {
+            If const* stmt = static_cast<If const*>(node);
+            object(stmt->test);
+            statements(stmt->body);
+            statements(stmt->orelse);
+            exprs(stmt->tests);
+            break;
+        }
+        case NodeKind::With: {
+            With const* stmt = static_cast<With const*>(node);
+            for (WithItem const& item: stmt->items) {
+                object(item.context_expr);
+                if (item.optional_vars.has_value())
+                    object(item.optional_vars.value());
+            }
+            statements(stmt->body);
+            break;
+        }
+        case NodeKind::Raise: {
+            Raise const* stmt = static_cast<Raise const*>(node);
+            if (stmt->exc.has_value())
+                object(stmt->exc.value());
+            if (stmt->cause.has_value())
+                object(stmt->cause.value());
+            break;
+        }
+        case NodeKind::Try: {
+            Try const* stmt = static_cast<Try const*>(node);
+            statements(stmt->body);
+            statements(stmt->orelse);
+            statements(stmt->finalbody);
+            for (ExceptHandler const& handler: stmt->handlers) {
+                if (handler.type.has_value())
+                    object(handler.type.value());
+                statements(handler.body);
+                object(handler.comment);
+            }
+            break;
+        }
+        case NodeKind::Assert: {
+            Assert const* stmt = static_cast<Assert const*>(node);
+            object(stmt->test);
+            if (stmt->msg.has_value())
+                object(stmt->msg.value());
+            break;
+        }
+        case NodeKind::Expr: {
+            object(static_cast<Expr const*>(node)->value);
+            break;
+        }
+        case NodeKind::TypeAlias: {
+            TypeAlias const* alias = static_cast<TypeAlias const*>(node);
+            object(alias->value);
+            type_params(alias->type_params);
+            break;
+        }
+        case NodeKind::Inline: {
+            statements(static_cast<Inline const*>(node)->body);
+            break;
+        }
+        case NodeKind::Match: {
+            Match const* stmt = static_cast<Match const*>(node);
+            object(stmt->subject);
+            for (MatchCase const& case_: stmt->cases) {
+                if (case_.guard.has_value())
+                    object(case_.guard.value());
+                object(case_.comment);
+                statements(case_.body);
+            }
+            break;
+        }
+        case NodeKind::MatchValue: {
+            object(static_cast<MatchValue const*>(node)->value);
+            break;
+        }
+        case NodeKind::MatchSequence:
+        case NodeKind::MatchOr: {
+            patterns(static_cast<MatchSequence const*>(node)->patterns);
+            break;
+        }
+        case NodeKind::MatchMapping: {
+            auto const* match = static_cast<MatchMapping const*>(node);
+            exprs(match->keys);
+            patterns(match->patterns);
+            break;
+        }
+        case NodeKind::MatchClass: {
+            MatchClass const* match = static_cast<MatchClass const*>(node);
+            object(match->cls);
+            patterns(match->patterns);
+            patterns(match->kwd_patterns);
+            break;
+        }
+        case NodeKind::MatchAs: {
+            auto const* match = static_cast<MatchAs const*>(node);
+            if (match->pattern.has_value())
+                object(match->pattern.value());
+            break;
+        }
+        case NodeKind::Module: {
+            statements(static_cast<Module const*>(node)->body);
+            break;
+        }
+        case NodeKind::Interactive: {
+            statements(static_cast<Interactive const*>(node)->body);
+            break;
+        }
+        case NodeKind::Expression: {
+            object(static_cast<Expression const*>(node)->body);
+            break;
+        }
+        case NodeKind::FunctionType: {
+            FunctionType const* type = static_cast<FunctionType const*>(node);
+            exprs(type->argtypes);
+            object(type->returns);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+};
+
+// the modules the analysis read: the ones of the import cache (the declarations of builtins.pyi
+// are one of them, the modules it parsed and the ones its caller published)
+void Audit::collect_read(ImportLib& importlib) {
+    read[builtin_stub().module] = true;
+    for (Module* module: importlib.modules_read()) {
+        read[module] = true;
+    }
+}
+
+// Every object sema made for the analysis of `module` is owned by that module (GCObject::new_object
+// parents the objects made under a shared_owner to it). The objects owned by another tree are
+// reported in `out`: they are types of this module that point into an AST that can be freed.
+void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
+    Audit audit(module, out);
+    if (importsys != nullptr) {
+        audit.collect_read(*importsys);
+    }
+
+    // the tree of the module: the nodes the parser made and the ones sema made under it
+    audit.object(module);
+
+    // the types and the values of the bindings (the names an import binds are the nodes of
+    // another module: they are read, not built)
+    for (BindingEntry const& entry: bindings.bindings) {
+        audit.object(entry.value);
+        audit.object(entry.type);
+    }
+
+    // the maps of the analyser: the receivers of the methods of the builtin types, the default
+    // values of the methods, the names sema could not resolve
+    for (auto const& entry: container_receivers) {
+        audit.object(entry.first);
+        audit.object(entry.second);
+    }
+    for (auto const& entry: class_defaults) {
+        audit.object(entry.first);
+        audit.object(entry.second);
+    }
+    for (auto const& entry: unresolved_names) {
+        audit.object(entry.first);
+    }
+}
+
 }  // namespace lython
