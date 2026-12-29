@@ -552,6 +552,61 @@ TEST_CASE("SEMA_Ownership") {
         delete mod;
     }
 
+    SECTION("the module of the cache is dropped from it, the types of the program stay") {
+        // the module the program read is dropped from the cache (ImportLib::remove_module) and
+        // its analysis is freed: the types of the program are nodes of its own tree, none of
+        // them points into the AST of the module that is gone (under ASan a type that does would
+        // be a heap-use-after-free when the program reads it)
+        static String gone = fmtstr("sema_ownership_gone_{}", (void*)&builtin_stub());
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        {
+            std::ofstream file(folder / (str(gone) + ".py"));
+            file << "class Point:\n"
+                 << "    def __init__(self, x: int, y: int = 0):\n"
+                 << "        self.x = x\n"
+                 << "        self.y = y\n"
+                 << "    def get(self) -> int:\n"
+                 << "        return self.x\n"
+                 << "def twice(x: int) -> int:\n"
+                 << "    return x * 2\n"
+                 << "counted: int = 0\n";
+        }
+        ImportLib& imported = *ImportLib::instance();
+        imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("from " + str(gone) + " import Point, twice, counted\n"
+                                              "p = Point(1, 2)\n"
+                                              "v = p.get()\n"
+                                              "w = twice(2)\n"
+                                              "c: int = counted\n"
+                                              "xs: list[int] = [1, 2]\n"),
+                                       sema);
+        Array<String> foreign = audit(*sema, mod);
+        for (std::size_t i = 0; i < foreign.size(); i++) {
+            UNSCOPED_INFO(foreign[i]);
+        }
+        CHECK(foreign.empty());
+
+        // the module is gone: the cache frees its analysis and its tree
+        REQUIRE(imported.remove_module(String(gone)));
+
+        // the types of the program are read here, after the module they were made from is gone
+        for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("w"), StringRef("c"),
+                               StringRef("xs")}) {
+            BindingEntry const* entry = sema->bindings.find(bound);
+            REQUIRE(entry != nullptr);
+            REQUIRE(entry->type != nullptr);
+            INFO(bound << ": " << meta::type_name(entry->type->class_id));
+            String shown = str(entry->type);
+            UNSCOPED_INFO(bound << ": " << shown);
+            CHECK(GCObject::tree_root(entry->type) == mod);
+        }
+        delete sema;
+        delete mod;
+    }
+
     SECTION("the type of a class of builtins.pyi is not cached on it") {
         SemanticAnalyser* sema = nullptr;
         Module*           mod  = analyse_module(String("r = len([1, 2])\n"
@@ -695,20 +750,29 @@ TEST_CASE("SEMA_Ownership_Deleted_Module") {
     }
     CHECK(foreign.empty());
 
-    // the module the program read is dropped from the cache: the cache frees its analyser, the
-    // AST stays owned by the caller above (`given` is freed with it). The types of the program
-    // are still its own: they are read here, after the remove (a type pointing into the AST of
-    // the module that was dropped is a heap-use-after-free under ASan)
-    REQUIRE(lib.remove_module(StringRef(name)));
+    // the types of the bindings are read here, while the module the program read is still there:
+    // the ones the import bound are the types sema made for this analysis (a copy of the type of
+    // the module it read, SemanticAnalyser::own_type), none of them is a node of the AST of the
+    // module (a type that points into it is a heap-use-after-free under ASan once it is gone)
+    for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("w"), StringRef("xs"),
+                           StringRef("twice"), StringRef("Point")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        String shown = entry->type != nullptr ? str(entry->type) : String("<none>");
+        UNSCOPED_INFO(bound << ": " << shown);
+        if (entry->type != nullptr) {
+            CHECK(!GCObject::owned_by(entry->type, given));
+        }
+    }
 
-    // the types of the bindings: the ones the program made are its own, the ones the import
-    // bound are the nodes of the module it read (freed with it above). They are printed after the
-    // module is gone: a type that points into its AST is a heap-use-after-free under ASan
+    // the module the program read is dropped from the cache: the cache frees its analyser, the
+    // AST stays owned by the caller above (`given` is freed with it)
+    REQUIRE(lib.remove_module(StringRef(name)));
+    delete given;
+    given = nullptr;
+
     delete mod;
     delete sema;
-    // the module the caller published: it owns its AST (add_module publishes it, it does not take
-    // it over, see ImportLib::add_module), it is freed here
-    delete given;
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {

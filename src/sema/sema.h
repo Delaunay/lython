@@ -18,12 +18,11 @@ namespace lython {
 
 // The walk of the ownership audit of an analysis (see SemanticAnalyser::audit_ownership): it
 // follows the references of the analysis - the tree of the module, the types and the values of
-// its bindings, the maps of the analyser - and reports the objects owned by a tree of another
-// module. The tests use it to check what the walk reaches.
+// its bindings, the maps of the analyser - and reports the objects whose tree is neither the
+// module being audited nor a tree shared by every analysis of the process. The tests use it to
+// check what the walk reaches.
 struct Audit {
     Module*                            module;
-    // the modules an import bound: their nodes are read, not built
-    std::unordered_set<GCObject*>      read;
     Array<String>&                     out;
     std::unordered_map<GCObject*, int> seen;
     // the objects the walk reached, in the order it reached them
@@ -280,14 +279,26 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     String generate_function_name(FunctionDef* n);
 
     // the type sema makes for a name of another module (an import binds it): a node of the tree
-    // of this analysis, under `parent`, that refers to `type` (the node of the AST of the module
-    // read). The type of the analysis is owned by its module, not by the AST it reads
+    // of this analysis that refers to `type` (the node of the AST of the module read). The type
+    // of the analysis is owned by its module, not by the AST it reads
     Name* make_ref(Node* parent, TypeExpr* type);
 
-    // the type of a name an import binds: a type of the module read is re-made for this analysis
-    // (see read_type), the others (the static builtin types, a type of this analysis) are as they
-    // are
+    // the type sema takes from the AST of a module it does not own: a *copy* of it, made under
+    // the module of this analysis, so that no type of the analysis points into the AST of another
+    // module (see read_type, read_result). The nodes sema made for the analysis of a module are
+    // its own (GCObject::new_object), the static types of builtins.pyi have no owner and no
+    // children, and a type of this analysis is as it is
+    TypeExpr* own_type(TypeExpr* type);
+
+    // the type of a name an import binds: the binding of this analysis must not point into the
+    // AST of the module read (the cache frees its modules, a module a caller published is freed
+    // by its builder): the type is copied of this analysis (own_type)
     TypeExpr* read_type(TypeExpr* type);
+
+    // the type sema returns from the AST of a module it does not own (the arrow of one of its
+    // functions, the type of one of its attributes, the return type of one of its methods):
+    // copied of this analysis too, so that no type of the analysis points into that AST
+    TypeExpr* read_result(TypeExpr* type);
 
     Arrow* get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 

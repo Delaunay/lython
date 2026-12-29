@@ -177,26 +177,218 @@ Name* SemanticAnalyser::make_ref(Node* parent, String const& name, ExprNode* typ
     return make_ref(parent, StringRef(name), type);
 }
 
-// a type sema makes for a name of another module: a node of the tree of this analysis that
-// refers to the type of the module read (see SemanticAnalyser::importfrom)
-Name* SemanticAnalyser::make_ref(Node* parent, TypeExpr* type) {
-    return bindings.make_reference(parent, StringRef(), type);
+// The types sema takes from the AST of a module it does not own
+// -------------------------------------------------------------
+//
+// A module the analysis does not own is a module it reads: the declarations of builtins.pyi (a
+// shared tree, read by every analysis of the process), the module of an import (the cache frees
+// it with the analysis that read it, a module a caller published through ImportLib::add_module is
+// freed by its builder). A type sema returns from such a tree - the arrow of one of its functions,
+// the type of one of its attributes, the return type of one of its methods - would be a pointer
+// into that AST: the type of the analysis would dangle when the module is dropped. Every type
+// sema takes out of a tree it does not own is therefore *copied* here, as a node of the tree of
+// the module it analyses (GCObject::new_object parents it to GCObject::shared_owner).
+//
+// The copy is structural: the nodes of the type are made again under `own` and their references
+// are copied, so `equal()` (structural) still holds between a type of the analysis and the type of
+// the module read. The locations are those of the source, the type prints as written.
+namespace {
+
+// the copy is made under the module of the analysis: GCObject::new_object parents it to
+// GCObject::shared_owner, so it belongs to this analysis, not to the tree it was read of. The
+// kind of a node is set by its constructor, so the node is made through GCObject::new_root and
+// parented with GCObject::add_child (the kind of the type it copies)
+#define LY_COPY_TYPE(KIND)                                                              \
+    ({                                                                                  \
+        KIND* node = GCObject::new_root<KIND>();                                       \
+        parent->add_child(node);                                                       \
+        node;                                                                           \
+    })
+
+// the location of the type is the one of the source: the copy prints as written
+static void copy_location(TypeExpr* dst, TypeExpr const* src) {
+    dst->lineno         = src->lineno;
+    dst->col_offset     = src->col_offset;
+    dst->end_lineno     = src->end_lineno;
+    dst->end_col_offset = src->end_col_offset;
 }
 
-// the type of a name an import binds: the binding of this analysis must not point into the AST
-// of another module (the module is dropped from the import cache, its analysis is freed, the AST
-// of a module a caller published is freed by its builder). A type of the module read is re-made
-// here as a node of this analysis, under the module it analyses (GCObject::new_object parents it
-// to GCObject::shared_owner): the nodes of the module read are read, not copied. The static
-// builtin types and a type this analysis already made are as they are
-TypeExpr* SemanticAnalyser::read_type(TypeExpr* type) {
-    // the static builtin types are shared by every analysis of the process, they have no owner
-    // and no children (src/sema/builtin.cpp)
-    if (type == nullptr || type->get_gc_parent() == nullptr || own == nullptr ||
+// the copy of `type` under `parent`: every node of the type is made again under `parent` and its
+// references are copied too (a reference left as it is would point into the tree the type was
+// read of), `made` holds the copies so that a type that refers to itself is copied once
+static TypeExpr* copy_type(TypeExpr* type, Node* parent,
+                           std::unordered_map<ExprNode*, ExprNode*>& made, int depth) {
+    if (type == nullptr || depth > 32) {
+        return type;
+    }
+    if (std::unordered_map<ExprNode*, ExprNode*>::const_iterator found = made.find(type);
+        found != made.end()) {
+        return found->second;
+    }
+
+    // the reference of a node that holds a type: copied of this analysis too. A node that is not
+    // a type sema knows (a Constant, an expression) is not copied: it is a node of the tree the
+    // type was read of, and copying it would leave the analysis with a node it does not own
+    auto member = [&](ExprNode* value) -> ExprNode* {
+        if (value == nullptr) {
+            return nullptr;
+        }
+        switch (value->kind) {
+        case NodeKind::Name:
+        case NodeKind::Subscript:
+        case NodeKind::Arrow:
+        case NodeKind::DictType:
+        case NodeKind::SetType:
+        case NodeKind::ArrayType:
+        case NodeKind::TupleType:
+        case NodeKind::BinOp:
+        case NodeKind::BuiltinType:
+            return copy_type(value, parent, made, depth + 1);
+        default:
+            return value;
+        }
+    };
+
+    TypeExpr* result = nullptr;
+    switch (type->kind) {
+    case NodeKind::Name: {
+        Name const* name = static_cast<Name const*>(type);
+        Name*       clone = LY_COPY_TYPE(Name);
+        clone->id         = name->id;  // a StringRef is the id of the string database
+        clone->ctx        = name->ctx;
+        clone->type       = member(name->type);
+        result           = clone;
+        break;
+    }
+    case NodeKind::Subscript: {
+        Subscript const* sub = static_cast<Subscript const*>(type);
+        Subscript*       clone = LY_COPY_TYPE(Subscript);
+        clone->value = member(sub->value);
+        clone->slice = member(sub->slice);
+        clone->ctx   = sub->ctx;
+        result      = clone;
+        break;
+    }
+    case NodeKind::Arrow: {
+        Arrow const* arrow = static_cast<Arrow const*>(type);
+        Arrow*       clone  = LY_COPY_TYPE(Arrow);
+        for (ExprNode* arg: arrow->args) {
+            clone->args.push_back(member(arg));
+        }
+        // the names of the parameters, their defaults and their keyword only flag are read by a
+        // call (Arrow::names, Arrow::defaults, Arrow::kwonly): the copy has them, it does not
+        // read them from the arrow of the module it was copied of
+        for (int i = 0; i < int(arrow->names.size()); i++) {
+            clone->names.push_back(arrow->names[i]);
+        }
+        for (auto const& entry: arrow->defaults) {
+            clone->defaults[entry.first] = entry.second;
+        }
+        for (int i = 0; i < int(arrow->kwonly.size()); i++) {
+            clone->kwonly.push_back(arrow->kwonly[i]);
+        }
+        clone->variadic = arrow->variadic;
+        clone->returns  = member(arrow->returns);
+        result         = clone;
+        break;
+    }
+    case NodeKind::DictType: {
+        DictType const* dict = static_cast<DictType const*>(type);
+        DictType*       clone = LY_COPY_TYPE(DictType);
+        clone->key   = member(dict->key);
+        clone->value = member(dict->value);
+        result      = clone;
+        break;
+    }
+    case NodeKind::SetType: {
+        SetType const* set = static_cast<SetType const*>(type);
+        SetType*       clone = LY_COPY_TYPE(SetType);
+        clone->value = member(set->value);
+        result      = clone;
+        break;
+    }
+    case NodeKind::ArrayType: {
+        ArrayType const* array = static_cast<ArrayType const*>(type);
+        ArrayType*       clone  = LY_COPY_TYPE(ArrayType);
+        clone->value = member(array->value);
+        result      = clone;
+        break;
+    }
+    case NodeKind::TupleType: {
+        TupleType const* tuple = static_cast<TupleType const*>(type);
+        TupleType*       clone  = LY_COPY_TYPE(TupleType);
+        for (ExprNode* elt: tuple->types) {
+            clone->types.push_back(member(elt));
+        }
+        clone->variadic = tuple->variadic;
+        result         = clone;
+        break;
+    }
+    case NodeKind::BinOp: {
+        // `int | None`: a union of types, its members are copied and the union is made again
+        if (is_union(type)) {
+            Array<TypeExpr*> members;
+            union_members(type, members);
+            Array<TypeExpr*> copied;
+            for (TypeExpr* elt: members) {
+                copied.push_back(member(elt));
+            }
+            result = make_union(copied, parent);
+            break;
+        }
+        // an expression of the AST that is not a type sema knows: the reference is kept
+        result = type;
+        break;
+    }
+    case NodeKind::BuiltinType: {
+        // a builtin type sema made for an analysis (make_ref): its name is the type
+        BuiltinType const* builtin = static_cast<BuiltinType const*>(type);
+        BuiltinType*       clone = LY_COPY_TYPE(BuiltinType);
+        clone->name          = builtin->name;
+        clone->native_macro  = builtin->native_macro;
+        result              = clone;
+        break;
+    }
+    default:
+        // a node sema does not use as a type (a call, a constant, a class): the reference is kept
+        result = type;
+        break;
+    }
+
+    if (result == nullptr || result == type) {
+        return result;
+    }
+    copy_location(result, type);
+    made[type] = result;
+    return result;
+}
+
+}  // namespace
+
+// the type sema takes from the AST of a module it does not own: a copy of it, made under the
+// module of this analysis (see the comment above). The static types of builtins.pyi have no owner
+// and no children (src/sema/builtin.cpp), a type of this analysis is its own
+TypeExpr* SemanticAnalyser::own_type(TypeExpr* type) {
+    if (type == nullptr || own == nullptr || type->get_gc_parent() == nullptr ||
         GCObject::owned_by(type, own)) {
         return type;
     }
-    return make_ref(own, type);
+    std::unordered_map<ExprNode*, ExprNode*> made;
+    return copy_type(type, own, made, 0);
+}
+
+// the type of a name an import binds: the binding of this analysis must not point into the AST of
+// the module read (the cache frees its modules, the AST of a module a caller published is freed by
+// its builder): the type is copied of this analysis (own_type)
+TypeExpr* SemanticAnalyser::read_type(TypeExpr* type) {
+    return own_type(type);
+}
+
+// the type sema returns from the AST of a module it does not own: the arrow of one of its
+// functions, the type of one of its attributes, the return type of one of its methods. It is
+// copied of this analysis (own_type) so that no type of the analysis points into that AST
+TypeExpr* SemanticAnalyser::read_result(TypeExpr* type) {
+    return own_type(type);
 }
 
 bool SemanticAnalyser::typecheck(
@@ -2757,7 +2949,7 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         int getattr_id = class_t->get_attribute(StringRef("__getattr__"));
         if (getattr_id != -1) {
             FunctionDef* fun = cast<FunctionDef>(class_t->attributes[getattr_id].stmt);
-            return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
+            return fun != nullptr && fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
         // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
@@ -2774,18 +2966,18 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
     if (FunctionDef* fun = cast<FunctionDef>(attr.stmt)) {
         if (is_property(fun)) {
             n->resolved = nullptr;
-            return fun->type != nullptr ? fun->type->returns : nullptr;
+            return fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
     }
 
     // a descriptor (its class defines __get__): the value __get__ returns
     if (FunctionDef* get = descriptor_method(attr.type, "__get__")) {
         n->resolved = nullptr;
-        return get->type != nullptr ? get->type->returns : nullptr;
+        return get->type != nullptr ? read_result(get->type->returns) : nullptr;
     }
 
     if (attr.type != nullptr && is_type(attr.type, depth, LOC)) {
-        return attr.type;
+        return read_result(attr.type);
     }
     return nullptr;
 }
@@ -3263,7 +3455,10 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
         if (!n->shared) {
             n->type = entry->type;
         }
-        return entry->type;
+        // the type of a name of a module this analysis does not own is a node of its AST: the
+        // type of the use is copied of this analysis (own_type), the binding keeps the node it
+        // read (the module it belongs to outlives the analysis of the module that read it)
+        return own_type(entry->type);
     }
 
     if (expr_context == ExprContext::Store) {
@@ -6061,14 +6256,12 @@ static bool is_module_tree(GCObject const* obj) {
 }
 
 // the object is reported: it is a type of the analysis owned by a tree that can be freed under it
-// (`module` is the module the analysis audits, `read` the modules an import bound). A module of
-// the analysis is its own, a module an import bound is the module of the analysis that read it,
-// a tree shared by every analysis of the process is read by all of them; any other tree can be
-// freed under the type
-static bool audit_foreign(GCObject* obj, GCObject* root, GCObject* module,
-                          std::unordered_set<GCObject*> const& read) {
-    return root != module && !read.count(root) && root != nullptr && !is_module_tree(root) &&
-           !root->shared_tree();
+// (`module` is the module the analysis audits). The tree of the analysis is its own, a tree shared
+// by every analysis of the process (the declarations of builtins.pyi, the modules the import cache
+// parsed and published) is read by all of them; any other tree - a module the analysis read and
+// the cache or its caller can free - can be freed under the type
+static bool audit_foreign(GCObject* obj, GCObject* root, GCObject* module) {
+    return root != module && root != nullptr && !root->shared_tree();
 }
 
 // The walk of the ownership audit (declared in sema.h, used by the tests to check what it
@@ -6079,9 +6272,10 @@ static bool audit_foreign(GCObject* obj, GCObject* root, GCObject* module,
 //
 // The walk follows the references of the analysis, not its ownership: the nodes of the tree of
 // the module, the types and the values of its bindings and the maps of the analyser. An object is
-// reported when its tree is neither the module being audited, nor a module an import bound, nor a
-// tree shared by every analysis of the process (GCObject::shared_tree: the declarations of
-// builtins.pyi, the modules the import cache parsed and published).
+// reported when its tree is neither the module being audited nor a tree shared by every analysis
+// of the process (GCObject::shared_tree: the declarations of builtins.pyi, the modules the import
+// cache parsed and published). A module the analysis read is safe only while it is shared and
+// outlives the reader, which is what shared_tree() says.
 Audit::Audit(Module* module, Array<String>& out): module(module), out(out) {}
 
 // an object of the tree of the analysis: the module itself and the objects made under it
@@ -6100,7 +6294,7 @@ void Audit::object(GCObject* obj) {
     // the tree of the object: the module being audited is its own, a shared tree is read by
     // every analysis of the process, any other tree can be freed under this type
     GCObject* root = GCObject::tree_root(obj);
-    if (audit_foreign(obj, root, module, read)) {
+    if (audit_foreign(obj, root, module)) {
         out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
                       fmtstr("{}", (void*)root));
         return;  // the objects it refers to belong to that tree
@@ -6121,10 +6315,10 @@ void Audit::binding(Node* value, TypeExpr* type) {
         }
         if (!own(obj)) {
             GCObject* root = GCObject::tree_root(obj);
-            // a module the analysis bound (the module of an import) is the module of the
-            // analysis that read it: the cache frees it with that analysis, not under a type
-            // of this one
-            if (audit_foreign(obj, root, module, read)) {
+            // a module the analysis bound (the module of an import) is shared when the cache
+            // published it: it is read by every analysis of the process, a type of this one is
+            // safe only while the module is shared and outlives the reader
+            if (audit_foreign(obj, root, module)) {
                 out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
                               fmtstr("{}", (void*)root));
                 continue;
@@ -6550,23 +6744,6 @@ void Audit::references(Node const* node) {
 // point into an AST that can be freed.
 void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
     Audit audit(module, out);
-
-    // the modules an import bound: the value of the binding of an import is the module node
-    // itself, and the analysis that read it frees it with itself. The module of the analysis is
-    // its own, so a binding whose value is a module that is not the module of the analysis is a
-    // module an import bound
-    for (BindingEntry const& entry: bindings.bindings) {
-        if (entry.value != nullptr && is_module_tree(entry.value)) {
-            audit.read.insert(entry.value);
-        }
-    }
-    // the tree the analysis reads right now (an import of a nested module, the module of the
-    // analysis itself at its own level): the same rule
-    if (reading != nullptr && reading != module) {
-        audit.read.insert(reading);
-    }
-    // the module of the analysis is its own: remove it from the read set if it was added there
-    audit.read.erase(module);
 
     // the tree of the module: the nodes the parser made and the ones sema made under it
     audit.object(module);

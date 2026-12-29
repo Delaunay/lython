@@ -116,16 +116,17 @@ for: only the intentional runtime errors and the annotation violations (python i
       owner (the cache publishes but does not take a module it did not parse over: `owns_mod` is
       set only for the modules `importfile` parsed, `~ImportLib` frees those; a module whose
       analysis does not finish - `RecursionDepthError` - is not published, it is dropped with its
-      analyser), sema
-      never writes into a shared class (`attribute_assign`, `ctor_t`), and
+      analyser), sema never writes into a shared class (`attribute_assign`, `ctor_t`), and
       `SemanticAnalyser::audit_ownership` walks the references of an analysis and reports the
-      objects owned by a tree of another module (`GCObject::shared_tree` skips the trees shared
-      process-wide; the walk follows every reference a node holds, the annotations of a subscript
-      - `list[int]`, `dict[str, int]`, `Iterable[T]` - and their parameter included; the names an
-      import binds - `from m import x`, `from m import *` - are bound with a type read of the
-      analysis, `SemanticAnalyser::read_type`; tests
-      `SEMA_Ownership`, `SEMA_Ownership_Star_Import`, `SEMA_Ownership_Deleted_Module`,
-      `NativeModule_Ownership`). Left:
+      objects whose tree is neither the module being audited nor a tree shared process-wide
+      (`GCObject::shared_tree`; the walk follows every reference a node holds, the annotations of a
+      subscript - `list[int]`, `dict[str, int]`, `Iterable[T]` - and their parameter included).
+      Every type sema takes from the AST of a module it does not own is copied of the analysis that
+      reads it (`SemanticAnalyser::own_type`): the names an import binds (`from m import x`,
+      `from m import *`, `read_type`), the type of a name of the program (`name`) and the type
+      returned from a call, an attribute or a property (`read_result`); the copy is structural, so
+      `equal()` still holds. Tests `SEMA_Ownership`, `SEMA_Ownership_Star_Import`,
+      `SEMA_Ownership_Deleted_Module`, `NativeModule_Ownership`. Left:
       the cached `ClassDef::ctor_t` itself is dead code (its only writer,
       `SemanticAnalyser::build_constructor_type`, has no caller since the calls moved to the stub,
       a99fb13dc19b), so no test can check a cached constructor type today

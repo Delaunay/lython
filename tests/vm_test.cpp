@@ -275,12 +275,25 @@ TEST_CASE("NativeModule_Ownership") {
     report_foreign(reader_foreign);
     CHECK(reader_foreign.empty());
 
-    // the module the program read is gone: the types of the program are still its own
+    // the types of the program are read here, while the module the program read is still there:
+    // every one of them is a node sema made for the program, none of them is a node of the AST of
+    // the native module (a type that points into it is a heap-use-after-free under ASan once the
+    // module is dropped)
+    for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("xs")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        String shown = entry->type != nullptr ? str(entry->type) : String("<none>");
+        UNSCOPED_INFO(bound << ": " << shown);
+        if (entry->type != nullptr) {
+            CHECK(!GCObject::owned_by(entry->type, mod));
+        }
+    }
+
+    // the module the program read is dropped from the cache (its analyser is freed here, the AST
+    // stays owned by the builder above), and the module of the program is gone
+    REQUIRE(imported.remove_module(StringRef("ownership_native_module")));
     delete reader;
     delete sema;
-    // the cache drops the module it published (add_module): its analyser is freed here, the AST
-    // stays owned by the builder above (it frees it with itself)
-    REQUIRE(imported.remove_module(StringRef("ownership_native_module")));
 }
 
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }
