@@ -47,8 +47,8 @@
       </div>
       <div class="d-flex">
         <div class="mr-2">Branches:</div>
-        <div class="mr-2" style="margin: auto;">146 / 241</div>
-        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">60.6%</span></div>
+        <div class="mr-2" style="margin: auto;">157 / 273</div>
+        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">57.5%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Functions:</div>
@@ -76,8 +76,8 @@
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L66">lython::Unlex::format(std::ostream&amp;, lython::Token const&amp;, int) (src/lexer/unlex.cpp:66)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="389959">called 389959 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">90.7%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">71.3%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">85.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">65.5%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">79.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L214">lython::Unlex::format(std::ostream&amp;, lython::Token const&amp;, int)::{lambda(char)#1}::operator()(char) const (src/lexer/unlex.cpp:214)</a>    </div>
@@ -90,8 +90,8 @@
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L6">lython::Unlex::format(std::ostream&amp;, std::vector&lt;lython::Token, lython::Allocator&lt;lython::Token, lython::device::CPU&gt; &gt; const&amp;) (src/lexer/unlex.cpp:6)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="2">called 2 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">71.4%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">66.7%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">92.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">62.5%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">79.0%</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L225">lython::Unlex::reset() (src/lexer/unlex.cpp:225)</a>    </div>
@@ -130,9 +130,9 @@
   <div class="Box-header d-flex flex-space-between sticky">
     unlex.cpp
     <div class="toggle-buttons">
-      <button type="button" class="button_toggle_coveredLine show_coveredLine" value="coveredLine" title="Toggle covered lines">87 covered</button>
+      <button type="button" class="button_toggle_coveredLine show_coveredLine" value="coveredLine" title="Toggle covered lines">82 covered</button>
       <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">29 uncovered</button>
-      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">31 partial covered</button>
+      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">36 partial covered</button>
     </div>
     <div class="nav">
       <a class="nav prev" href="index.token.h.4435c05a244081ec54a8115d6d8af9de.html"></a>
@@ -196,8 +196,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 5 taken 100007 times.</div>
-              <div class="color-taken-branch">&check; Branch 6 taken 2 times.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 100007 times.</div>
+              <div class="color-taken-branch">&check; Branch 12 taken 2 times.</div>
             </div>
           </details>
         </td>
@@ -210,8 +210,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 100007 times.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 100007 times.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
             </div>
           </details>
         </td>
@@ -229,10 +229,12 @@
         <td class="text-right src linenos"><a class="normal" id="L10" href="#L10">10</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>1/2</summary>
+            <summary>2/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 0 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 100007 times.</div>
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 100007 times.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 100007 times.</div>
             </div>
           </details>
         </td>
@@ -301,8 +303,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 131991 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 221422 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 131991 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 221422 times.</div>
             </div>
           </details>
         </td>
@@ -399,18 +401,18 @@
           <details class="normal details-overlay">
             <summary>11/12</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 113431 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 10429 times.</div>
-              <div class="color-taken-branch">&check; Branch 4 taken 9728 times.</div>
-              <div class="color-taken-branch">&check; Branch 5 taken 103703 times.</div>
-              <div class="color-taken-branch">&check; Branch 7 taken 9721 times.</div>
-              <div class="color-taken-branch">&check; Branch 8 taken 7 times.</div>
-              <div class="color-taken-branch">&check; Branch 10 taken 6752 times.</div>
-              <div class="color-taken-branch">&check; Branch 11 taken 2969 times.</div>
-              <div class="color-taken-branch">&check; Branch 13 taken 6303 times.</div>
-              <div class="color-taken-branch">&check; Branch 14 taken 449 times.</div>
-              <div class="color-fg-danger">&cross; Branch 16 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 17 taken 6303 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 113431 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 10429 times.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 9728 times.</div>
+              <div class="color-taken-branch">&check; Branch 7 taken 103703 times.</div>
+              <div class="color-taken-branch">&check; Branch 10 taken 9721 times.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 7 times.</div>
+              <div class="color-taken-branch">&check; Branch 14 taken 6752 times.</div>
+              <div class="color-taken-branch">&check; Branch 15 taken 2969 times.</div>
+              <div class="color-taken-branch">&check; Branch 18 taken 6303 times.</div>
+              <div class="color-taken-branch">&check; Branch 19 taken 449 times.</div>
+              <div class="color-fg-danger">&cross; Branch 22 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 23 taken 6303 times.</div>
             </div>
           </details>
         </td>
@@ -465,8 +467,8 @@
           <details class="normal details-overlay">
             <summary>0/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
             </div>
           </details>
         </td>
@@ -493,10 +495,10 @@
           <details class="normal details-overlay">
             <summary>0/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 9 not taken.</div>
             </div>
           </details>
         </td>
@@ -530,8 +532,8 @@
           <details class="normal details-overlay">
             <summary>0/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 11 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
             </div>
           </details>
         </td>
@@ -602,10 +604,10 @@
           <details class="normal details-overlay">
             <summary>0/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
             </div>
           </details>
         </td>
@@ -646,8 +648,8 @@
           <details class="normal details-overlay">
             <summary>0/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
             </div>
           </details>
         </td>
@@ -660,14 +662,14 @@
           <details class="normal details-overlay">
             <summary>0/8</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 9 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 10 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 13 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 14 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 17 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 18 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 22 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 23 not taken.</div>
             </div>
           </details>
         </td>
@@ -715,12 +717,12 @@
           <details class="normal details-overlay">
             <summary>0/6</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 13 not taken.</div>
             </div>
           </details>
         </td>
@@ -803,8 +805,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 663 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 389296 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 663 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 389296 times.</div>
             </div>
           </details>
         </td>
@@ -852,8 +854,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 4884 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 384412 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 4884 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 384412 times.</div>
             </div>
           </details>
         </td>
@@ -894,8 +896,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 4507 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 379905 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 4507 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 379905 times.</div>
             </div>
           </details>
         </td>
@@ -936,8 +938,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 25479 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 354426 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 25479 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 354426 times.</div>
             </div>
           </details>
         </td>
@@ -976,10 +978,12 @@
         <td class="text-right src linenos"><a class="normal" id="L92" href="#L92">92</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>1/2</summary>
+            <summary>2/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 0 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 25479 times.</div>
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 25479 times.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 25479 times.</div>
             </div>
           </details>
         </td>
@@ -989,6 +993,13 @@
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L93" href="#L93">93</a></td>
         <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>0/2</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+            </div>
+          </details>
         </td>
         <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
         <td class="src uncoveredLine show_uncoveredLine"><span class="w">            </span><span class="n">should_stop</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">stop_on_newline</span><span class="p">;</span></td>
@@ -1020,8 +1031,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 25479 times.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 25479 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
             </div>
           </details>
         </td>
@@ -1158,15 +1169,17 @@
         <td class="text-right src linenos"><a class="normal" id="L115" href="#L115">115</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>2/2</summary>
+            <summary>3/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 989 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 24 times.</div>
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 1013 times.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 989 times.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 24 times.</div>
             </div>
           </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">1013</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">emptyline</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">1013</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">emptyline</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L116" href="#L116">116</a></td>
@@ -1181,12 +1194,12 @@
           <details class="normal details-overlay">
             <summary>3/6</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 989 times.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 989 times.</div>
               <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 4 taken 989 times.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 6 taken 989 times.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 989 times.</div>
+              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 7 taken 989 times.</div>
             </div>
           </details>
         </td>
@@ -1213,10 +1226,10 @@
           <details class="normal details-overlay">
             <summary>2/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 989 times.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
               <div class="color-taken-branch">&check; Branch 5 taken 989 times.</div>
               <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 9 taken 989 times.</div>
+              <div class="color-fg-danger">&cross; Branch 10 not taken.</div>
             </div>
           </details>
         </td>
@@ -1234,16 +1247,18 @@
         <td class="text-right src linenos"><a class="normal" id="L122" href="#L122">122</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>5/8</summary>
+            <summary>6/10</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 989 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 24 times.</div>
+              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
               <div class="color-taken-branch">&check; Branch 3 taken 1013 times.</div>
-              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 6 taken 1013 times.</div>
-              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 10 taken 1013 times.</div>
-              <div class="color-fg-danger">&cross; Branch 11 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 989 times.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 24 times.</div>
+              <div class="color-taken-branch">&check; Branch 8 taken 1013 times.</div>
+              <div class="color-fg-danger">&cross; Branch 9 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 1013 times.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 17 taken 1013 times.</div>
+              <div class="color-fg-danger">&cross; Branch 18 not taken.</div>
             </div>
           </details>
         </td>
@@ -1317,16 +1332,20 @@
         <td class="text-right src linenos"><a class="normal" id="L131" href="#L131">131</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>2/8</summary>
+            <summary>3/12</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 131991 times.</div>
-              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 131991 times.</div>
               <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 10 taken 131991 times.</div>
+              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 11 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 16 taken 131991 times.</div>
+              <div class="color-fg-danger">&cross; Branch 17 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 18 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 19 taken 131991 times.</div>
+              <div class="color-fg-danger">&cross; Branch 21 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 22 not taken.</div>
             </div>
           </details>
         </td>
@@ -1344,7 +1363,7 @@
         <td class="text-right src linenos"><a class="normal" id="L133" href="#L133">133</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>9/10</summary>
+            <summary>10/12</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="color-taken-branch">&check; Branch 0 taken 123860 times.</div>
               <div class="color-taken-branch">&check; Branch 1 taken 8131 times.</div>
@@ -1352,10 +1371,12 @@
               <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
               <div class="color-taken-branch">&check; Branch 5 taken 117557 times.</div>
               <div class="color-taken-branch">&check; Branch 6 taken 6303 times.</div>
-              <div class="color-taken-branch">&check; Branch 7 taken 101889 times.</div>
-              <div class="color-taken-branch">&check; Branch 8 taken 15668 times.</div>
-              <div class="color-taken-branch">&check; Branch 9 taken 101889 times.</div>
-              <div class="color-taken-branch">&check; Branch 10 taken 30102 times.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 9 taken 117557 times.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 101889 times.</div>
+              <div class="color-taken-branch">&check; Branch 12 taken 15668 times.</div>
+              <div class="color-taken-branch">&check; Branch 13 taken 101889 times.</div>
+              <div class="color-taken-branch">&check; Branch 14 taken 30102 times.</div>
             </div>
           </details>
         </td>
@@ -1394,16 +1415,18 @@
         <td class="text-right src linenos"><a class="normal" id="L138" href="#L138">138</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>7/8</summary>
+            <summary>8/10</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 131991 times.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 3 taken 175 times.</div>
-              <div class="color-taken-branch">&check; Branch 4 taken 131816 times.</div>
-              <div class="color-taken-branch">&check; Branch 5 taken 173 times.</div>
-              <div class="color-taken-branch">&check; Branch 6 taken 2 times.</div>
-              <div class="color-taken-branch">&check; Branch 7 taken 173 times.</div>
-              <div class="color-taken-branch">&check; Branch 8 taken 131818 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 131991 times.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 175 times.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 131816 times.</div>
+              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 8 taken 175 times.</div>
+              <div class="color-taken-branch">&check; Branch 10 taken 173 times.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 2 times.</div>
+              <div class="color-taken-branch">&check; Branch 12 taken 173 times.</div>
+              <div class="color-taken-branch">&check; Branch 13 taken 131818 times.</div>
             </div>
           </details>
         </td>
@@ -1462,9 +1485,16 @@
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L144" href="#L144">144</a></td>
         <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>1/2</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 9623 times.</div>
+            </div>
+          </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">9623</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">        </span><span class="n">nospace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">!</span><span class="n">prev_int</span><span class="p">;</span></td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">9623</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">        </span><span class="n">nospace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">!</span><span class="n">prev_int</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L145" href="#L145">145</a></td>
@@ -1521,8 +1551,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 938 times.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 938 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
             </div>
           </details>
         </td>
@@ -1542,8 +1572,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 4 taken 951 times.</div>
-              <div class="color-taken-branch">&check; Branch 5 taken 938 times.</div>
+              <div class="color-taken-branch">&check; Branch 9 taken 951 times.</div>
+              <div class="color-taken-branch">&check; Branch 10 taken 938 times.</div>
             </div>
           </details>
         </td>
@@ -1620,16 +1650,20 @@
         <td class="text-right src linenos"><a class="normal" id="L157" href="#L157">157</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>3/8</summary>
+            <summary>3/12</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 3 taken 15053 times.</div>
               <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 9 taken 15053 times.</div>
-              <div class="color-fg-danger">&cross; Branch 10 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 12 taken 15053 times.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 15053 times.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 9 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
               <div class="color-fg-danger">&cross; Branch 13 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 16 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 17 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 22 taken 15053 times.</div>
+              <div class="color-fg-danger">&cross; Branch 23 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 26 taken 15053 times.</div>
+              <div class="color-fg-danger">&cross; Branch 27 not taken.</div>
             </div>
           </details>
         </td>
@@ -1651,10 +1685,10 @@
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="color-taken-branch">&check; Branch 0 taken 2 times.</div>
               <div class="color-taken-branch">&check; Branch 1 taken 195750 times.</div>
-              <div class="color-taken-branch">&check; Branch 4 taken 2 times.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
               <div class="color-taken-branch">&check; Branch 6 taken 2 times.</div>
-              <div class="color-taken-branch">&check; Branch 7 taken 195750 times.</div>
+              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 8 taken 2 times.</div>
+              <div class="color-taken-branch">&check; Branch 9 taken 195750 times.</div>
             </div>
           </details>
         </td>
@@ -1674,8 +1708,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 2 times.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 2 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
             </div>
           </details>
         </td>
@@ -1729,8 +1763,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 92161 times.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 92161 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
             </div>
           </details>
         </td>
@@ -1752,10 +1786,10 @@
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="color-taken-branch">&check; Branch 1 taken 103589 times.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 4 taken 103589 times.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 7 taken 11667 times.</div>
-              <div class="color-taken-branch">&check; Branch 8 taken 91922 times.</div>
+              <div class="color-taken-branch">&check; Branch 7 taken 103589 times.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 12 taken 11667 times.</div>
+              <div class="color-taken-branch">&check; Branch 13 taken 91922 times.</div>
             </div>
           </details>
         </td>
@@ -1770,10 +1804,10 @@
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
               <div class="color-taken-branch">&check; Branch 1 taken 11667 times.</div>
               <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 4 taken 11667 times.</div>
-              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
               <div class="color-taken-branch">&check; Branch 7 taken 11667 times.</div>
               <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 11667 times.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
             </div>
           </details>
         </td>
@@ -1832,8 +1866,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 91922 times.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 91922 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
             </div>
           </details>
         </td>
@@ -1902,9 +1936,16 @@
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L181" href="#L181">181</a></td>
         <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>1/2</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 28120 times.</div>
+            </div>
+          </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">28120</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">            </span><span class="n">nospace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">prev_atom</span><span class="p">;</span></td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">28120</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">            </span><span class="n">nospace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">prev_atom</span><span class="p">;</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L182" href="#L182">182</a></td>
@@ -1993,6 +2034,13 @@
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L194" href="#L194">194</a></td>
         <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>0/2</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+            </div>
+          </details>
         </td>
         <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
         <td class="src uncoveredLine show_uncoveredLine"><span class="w">            </span><span class="n">glue</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">emptyline</span><span class="p">;</span></td>
@@ -2031,8 +2079,8 @@
           <details class="normal details-overlay">
             <summary>0/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
             </div>
           </details>
         </td>
@@ -2071,15 +2119,17 @@
         <td class="text-right src linenos"><a class="normal" id="L204" href="#L204">204</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>2/2</summary>
+            <summary>3/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 19813 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 333600 times.</div>
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 353413 times.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 19813 times.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 333600 times.</div>
             </div>
           </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">353413</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">emptyline</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">353413</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">emptyline</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L205" href="#L205">205</a></td>
@@ -2087,8 +2137,8 @@
           <details class="normal details-overlay">
             <summary>2/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 9963 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 9850 times.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 9963 times.</div>
+              <div class="color-taken-branch">&check; Branch 3 taken 9850 times.</div>
             </div>
           </details>
         </td>
@@ -2101,10 +2151,10 @@
           <details class="normal details-overlay">
             <summary>2/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 2 taken 9963 times.</div>
-              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 5 taken 9963 times.</div>
-              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 7 taken 9963 times.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 11 taken 9963 times.</div>
+              <div class="color-fg-danger">&cross; Branch 12 not taken.</div>
             </div>
           </details>
         </td>
@@ -2122,17 +2172,19 @@
         <td class="text-right src linenos"><a class="normal" id="L208" href="#L208">208</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
-            <summary>4/4</summary>
+            <summary>5/6</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 0 taken 192862 times.</div>
-              <div class="color-taken-branch">&check; Branch 1 taken 140738 times.</div>
-              <div class="color-taken-branch">&check; Branch 2 taken 99261 times.</div>
-              <div class="color-taken-branch">&check; Branch 3 taken 93601 times.</div>
+              <div class="color-fg-danger">&cross; Branch 1 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 333600 times.</div>
+              <div class="color-taken-branch">&check; Branch 4 taken 192862 times.</div>
+              <div class="color-taken-branch">&check; Branch 5 taken 140738 times.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 99261 times.</div>
+              <div class="color-taken-branch">&check; Branch 7 taken 93601 times.</div>
             </div>
           </details>
         </td>
-        <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">333600</td>
-        <td class="src coveredLine show_coveredLine"><span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">prev_glue</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">!</span><span class="n">nospace</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">333600</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">prev_glue</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">!</span><span class="n">nospace</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L209" href="#L209">209</a></td>
@@ -2140,8 +2192,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 99261 times.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 99261 times.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
             </div>
           </details>
         </td>
@@ -2168,8 +2220,8 @@
           <details class="normal details-overlay">
             <summary>1/2</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 1 taken 353413 times.</div>
-              <div class="color-fg-danger">&cross; Branch 2 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 2 taken 353413 times.</div>
+              <div class="color-fg-danger">&cross; Branch 3 not taken.</div>
             </div>
           </details>
         </td>
@@ -2366,7 +2418,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2026-12-29 19:53:34+00:00
+          at 2026-12-29 20:29:43+00:00
         </footer>
       </div>
     </div>
