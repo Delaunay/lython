@@ -42,18 +42,42 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // the second argument of a visitor method is the *nesting of the block the node is in*
     // (the `Ctx` below), not the recursion depth of the visitor: the base visitor forwards its
     // arguments to the method it dispatches to, so the same int reaches every nested method.
-    // The statements of the body of a block are at depth 1, a block inside a block is one deeper.
+    // The statements of the body of a block are at the depth of that block, a block inside a
+    // block is one deeper.
+    //
+    // The `Ctx` of a block is made by `Ctx::block(depth)`, where `depth` is the depth of the
+    // enclosing block: the statements of this block are then at that depth and the blocks of its
+    // statements (`Ctx::inner()`) one deeper. Passing the depth of the enclosing block and not a
+    // fixed 1 is what makes the depth of a nested block grow.
     struct Ctx {
         int depth = 1;
+        static Ctx block(int depth) { return Ctx{depth}; }
+        // the block one deeper than this one: the body of a block statement
+        Ctx inner() const { return Ctx{depth + 1}; }
     };
 
-    // a statement of the block: one, at the depth of the block's body. The parser puts the
-    // comments of a block in its body as statements (`Parser::parse_body`), they are not counted
-    // and not walked (they carry no expression)
+    // a statement of the block: one, at the depth of the block's body. A comment line of the
+    // source is not a statement: the parser writes it in the body of the block it is indented
+    // like as an `Expr` whose value is a `Comment` (`Parser::parse_body`), it is neither counted
+    // nor walked (it carries no expression)
+    static bool is_comment(StmtNode* stmt) {
+        if (stmt == nullptr) {
+            return true;
+        }
+        if (stmt->kind == NodeKind::Comment) {
+            return true;
+        }
+        if (stmt->kind == NodeKind::Expr) {
+            auto const* expr = reinterpret_cast<Expr const*>(stmt);
+            return expr->value != nullptr && expr->value->kind == NodeKind::Comment;
+        }
+        return false;
+    }
+
     ReturnType walk(Array<StmtNode*> const& body, Ctx const& ctx) {
         int level = ctx.depth;
         for (StmtNode* stmt: body) {
-            if (stmt == nullptr || stmt->kind == NodeKind::Comment) {
+            if (is_comment(stmt)) {
                 continue;
             }
             statements += 1;
@@ -66,14 +90,9 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     // the expressions of a comprehension clause: its target, its iterable and its conditions
-    // (the target is a name, the iterable and the conditions are expressions). `elt` is the
-    // element of the comprehension: the parser parsed it as the expression the clause starts
-    // with and kept it only there (`[i for i in xs]`: the element is `i`, the iterable is `xs`),
-    // so it is walked with the first clause
-    ReturnType walk(Comprehension const& gen, Ctx const& ctx, ExprNode* elt) {
-        if (elt != nullptr) {
-            exec(elt, ctx.depth);
-        }
+    // (the target is a name, the iterable and the conditions are expressions). The element of
+    // the comprehension is not part of a clause, it is walked by `comprehension`
+    ReturnType walk(Comprehension const& gen, Ctx const& ctx) {
         exec(gen.target, ctx.depth);
         exec(gen.iter, ctx.depth);
         for (ExprNode* condition: gen.ifs) {
@@ -178,14 +197,10 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return full;
     }
 
-    // the name of a lambda of the function being measured: `f.<lambda>`, or `<lambda>` at the
-    // top level. The scope of a lambda of a lambda is the one of the function that holds it
-    String lambda_name() const {
-        if (scope.empty()) {
-            return String("<lambda>");
-        }
-        return scope.back() + String(".<lambda>");
-    }
+    // the name pushed on the scope of a lambda: `<lambda>`. The qualified name is the scope joined
+    // with dots, so a lambda of the module is `mod.<lambda>` and a lambda of the function `f` is
+    // `mod.f.<lambda>`; a lambda of a lambda is `mod.f.<lambda>.<lambda>`
+    String lambda_name() const { return String("<lambda>"); }
 
     void emit(int lineno) {
         FunctionComplexity record;
@@ -206,7 +221,11 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
 
     // the function being measured: its own body, its own complexity. What the enclosing function
     // had counted is put back when the body is walked, so a nested `def` written between two
-    // decisions does not lose the ones before it
+    // decisions does not lose the ones before it.
+    //
+    // The body of the function is walked at the depth of the block that holds it: a function of
+    // the module is at depth 1, a method of a class of the module is at depth 2 (the body of the
+    // class is a block), a nested function one deeper again
     ReturnType functiondef(FunctionDef const* self, int parser_depth) {
         Array<String> outer_scope = scope;
         scope.push_back(str(self->name));
@@ -218,7 +237,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         points     = 0;
         statements = 0;
         max_depth  = 0;
-        walk(self->body, Ctx{});
+        walk(self->body, Ctx::block(parser_depth));
 
         emit(self->lineno);
 
@@ -232,7 +251,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // a decorated `def`: the decorators are expressions of the enclosing block, walked before
     // the body of the function is measured
     ReturnType functiondef_with_decorators(FunctionDef const* self, int parser_depth) {
-        Ctx ctx;
+        Ctx ctx = Ctx::block(parser_depth);
         for (Decorator const& deco: self->decorator_list) {
             exec(deco.expr, ctx.depth);
         }
@@ -246,7 +265,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         int outer_points     = points;
         int outer_statements = statements;
         int outer_depth      = max_depth;
-        walk(self->body, Ctx{});
+        walk(self->body, Ctx::block(parser_depth));
 
         points         = outer_points;
         statements     = outer_statements;
@@ -274,7 +293,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         max_depth  = 0;
         // a lambda has no block of its own: its body is one expression, at the depth of the
         // body of the function that holds it
-        exec(self->body, Ctx{}.depth);
+        exec(self->body, Ctx::block(parser_depth).depth);
 
         emit(self->lineno);
 
@@ -286,10 +305,10 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     // the top level of the module: its statements are not part of any function
-    ReturnType module(Module const* self, int parser_depth) { return walk(self->body, Ctx{}); }
+    ReturnType module(Module const* self, int parser_depth) { return walk(self->body, Ctx::block(parser_depth)); }
 
     ReturnType interactive(Interactive const* self, int parser_depth) {
-        return walk(self->body, Ctx{});
+        return walk(self->body, Ctx::block(parser_depth));
     }
 
     // `lython -c "x if y else z"`: an expression on its own, no function to measure
@@ -306,9 +325,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // `If` is one too (it is written at the depth of the `if` it belongs to and it is not a
     // statement of the body)
     ReturnType ifstmt(If const* self, int parser_depth) {
-        Ctx ctx;  // the block the `if` is in
-        Ctx inner;  // the body of the `if` and of its `elif` / `else`, one level deeper
-        inner.depth = ctx.depth + 1;
+        Ctx   ctx   = Ctx::block(parser_depth);  // the block the `if` is in
+        Ctx   inner = ctx.inner();  // the body of the `if` and of its `elif` / `else`
         points += 1 + int(self->tests.size());
 
         exec(self->test, ctx.depth);
@@ -328,9 +346,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType forstmt(For const* self, int parser_depth) {
-        Ctx ctx;
-        Ctx inner;
-        inner.depth = ctx.depth + 1;
+        Ctx ctx   = Ctx::block(parser_depth);
+        Ctx inner = ctx.inner();
         points += 1;
         exec(self->target, ctx.depth);
         exec(self->iter, ctx.depth);
@@ -340,9 +357,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType whilestmt(While const* self, int parser_depth) {
-        Ctx ctx;
-        Ctx inner;
-        inner.depth = ctx.depth + 1;
+        Ctx ctx   = Ctx::block(parser_depth);
+        Ctx inner = ctx.inner();
         points += 1;
         exec(self->test, ctx.depth);
         walk(self->body, inner);
@@ -352,9 +368,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
 
     // `try:` itself is not a decision, each handler is one
     ReturnType trystmt(Try const* self, int parser_depth) {
-        Ctx ctx;
-        Ctx inner;
-        inner.depth = ctx.depth + 1;
+        Ctx ctx   = Ctx::block(parser_depth);
+        Ctx inner = ctx.inner();
         points += int(self->handlers.size());
 
         walk(self->body, inner);
@@ -370,9 +385,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType match(Match const* self, int parser_depth) {
-        Ctx ctx;
-        Ctx inner;
-        inner.depth = ctx.depth + 1;
+        Ctx ctx   = Ctx::block(parser_depth);
+        Ctx inner = ctx.inner();
         exec(self->subject, ctx.depth);
 
         for (int i = 0; i < int(self->cases.size()); i++) {
@@ -388,7 +402,6 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
                 points += 1;
                 exec(kase.guard.value(), ctx.depth);
             }
-            exec(kase.pattern, ctx.depth);
             walk(kase.pattern, ctx);
             walk(kase.body, inner);
         }
@@ -400,23 +413,23 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         if (self->values.size() > 1) {
             points += int(self->values.size()) - 1;
         }
-        return walk(self->values, Ctx{});
+        return walk(self->values, Ctx{parser_depth});
     }
 
     ReturnType ifexp(IfExp const* self, int parser_depth) {
         points += 1;
-        exec(self->test, 0);
-        exec(self->body, 0);
-        exec(self->orelse, 0);
+        exec(self->test, parser_depth);
+        exec(self->body, parser_depth);
+        exec(self->orelse, parser_depth);
         return 0;
     }
 
     // radon counts an assert, mccabe does not; we follow radon
     ReturnType assertstmt(Assert const* self, int parser_depth) {
         points += 1;
-        exec(self->test, 0);
+        exec(self->test, parser_depth);
         if (self->msg.has_value()) {
-            exec(self->msg.value(), 0);
+            exec(self->msg.value(), parser_depth);
         }
         return 0;
     }
@@ -437,9 +450,8 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType with(With const* self, int parser_depth) {
-        Ctx ctx;
-        Ctx inner;
-        inner.depth = ctx.depth + 1;
+        Ctx ctx   = Ctx::block(parser_depth);
+        Ctx inner = ctx.inner();
         for (WithItem const& item: self->items) {
             exec(item.context_expr, ctx.depth);
             if (item.optional_vars.has_value()) {
@@ -449,15 +461,18 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
         return walk(self->body, inner);
     }
 
-    // one per `for` clause and one per `if` clause of a comprehension. The element is walked
-    // once: for a comprehension the parser parsed it as the iterable of the first clause and
-    // kept it only there, so the first clause holds it twice (`[x if y else z for x in xs]`)
+    // one per `for` clause and one per `if` clause of a comprehension. The element of the
+    // comprehension is walked once, at the depth of the comprehension: it is not part of any
+    // clause (`[x if y else z for x in xs]`: the element is `x if y else z`, the clause is
+    // `for x in xs`)
     ReturnType comprehension(Array<Comprehension> const& gens, ExprNode* elt, int parser_depth) {
         for (int i = 0; i < int(gens.size()); i++) {
             points += 1 + int(gens[i].ifs.size());
-            walk(gens[i], Ctx{}, i == 0 ? elt : nullptr);
+            walk(gens[i], Ctx{parser_depth});
         }
-        exec(elt, 0);
+        if (elt != nullptr) {
+            exec(elt, parser_depth);
+        }
         return 0;
     }
 
@@ -476,10 +491,10 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     ReturnType dictcomp(DictComp const* self, int parser_depth) {
         for (int i = 0; i < int(self->generators.size()); i++) {
             points += 1 + int(self->generators[i].ifs.size());
-            walk(self->generators[i], Ctx{}, i == 0 ? self->key : nullptr);
+            walk(self->generators[i], Ctx{parser_depth});
         }
-        exec(self->key, 0);
-        exec(self->value, 0);
+        exec(self->key, parser_depth);
+        exec(self->value, parser_depth);
         return 0;
     }
 
@@ -492,7 +507,7 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // block it is in (`Parser::parse_body`), so the pass never sees an `Inline`; if one ever
     // reaches it, its statements are the statements of the block the line is in
     ReturnType inlinestmt(Inline const* self, int parser_depth) {
-        Ctx ctx;
+        Ctx ctx = Ctx::block(parser_depth);
         return walk(self->body, ctx);
     }
 

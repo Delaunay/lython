@@ -61,7 +61,9 @@ struct FunctionComplexity {
     int  complexity = 1;
     // the statements of the body (the docstring does not count)
     int  statements = 0;
-    // the maximum nesting depth of the body (a statement of the body is at depth 1)
+    // the maximum nesting depth of the body: a statement of the body of a function of the module
+    // is at depth 2 (the body of the function is one block deep, the blocks of the parser are
+    // counted), a statement of a block inside it is one deeper
     int  depth = 0;
     // `complexity_rank(complexity)`
     char rank = 'A';

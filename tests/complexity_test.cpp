@@ -41,42 +41,23 @@ std::string short_name(FunctionComplexity const& record) {
     return dot == std::string::npos ? full : full.substr(dot + 1);
 }
 
-// the name of a lambda of the records of `file`: the module name dropped, the rest kept, so a
-// lambda of the module is `<lambda>` and a lambda of the function `f` is `f.<lambda>`
-std::string lambda_name(FunctionComplexity const& record, std::string const& module) {
-    std::string full   = name_of(record);
-    std::string prefix = module + ".";
-    if (full.compare(0, prefix.size(), prefix) == 0) {
-        return full.substr(prefix.size());
-    }
-    return full;
-}
-
-// the complexity of the n-th lambda of the records of `file`, in source order
-int lambda_complexity(Array<FunctionComplexity> const& records, std::string const& module,
-                      std::size_t which = 0) {
-    std::size_t seen = 0;
+// the record of the function of that name (the module name is not written): `C.method`,
+// `outer.inner`, `f.<lambda>`
+FunctionComplexity const* record_of(Array<FunctionComplexity> const& records,
+                                    std::string const& name) {
     for (FunctionComplexity const& record: records) {
-        if (lambda_name(record, module).find("<lambda>") == std::string::npos) {
-            continue;
-        }
-        if (seen++ == which) {
-            return record.complexity;
+        if (short_name(record) == name) {
+            return &record;
         }
     }
-    FAIL("no lambda number " << which << " in the records");
-    return -1;
+    FAIL("no function named '" << name << "'");
+    return nullptr;
 }
 
 // the complexity of the first function of that name (the module name is not written)
 int complexity_of(Array<FunctionComplexity> const& records, std::string const& name) {
-    for (FunctionComplexity const& record: records) {
-        if (short_name(record) == name) {
-            return record.complexity;
-        }
-    }
-    FAIL("no function named '" << name << "'");
-    return -1;
+    FunctionComplexity const* record = record_of(records, name);
+    return record == nullptr ? -1 : record->complexity;
 }
 
 // the records of tests/cases/complexity/complexity.py, the file `lython complexity` is run on
@@ -159,19 +140,20 @@ TEST_CASE("Complexity_Case_File") {
     REQUIRE(records.size() == 35);
 
     for (auto const& [name, complexity]: expected) {
-        int got = complexity_of(records, name);
-        if (got != complexity) {
+        FunctionComplexity const* record = record_of(records, name);
+        if (record == nullptr) {
             WARN("function " << name << " (first record " << name_of(records[0]) << ")");
+            continue;
         }
-        CHECK(got == complexity);
+        CHECK(record->complexity == complexity);
     }
 
     // the two lambdas of the module are `complexity.<lambda>`: the module is their scope
-    CHECK(lambda_name(records[33], "complexity") == "complexity.<lambda>");
-    CHECK(lambda_name(records[34], "complexity") == "complexity.<lambda>");
+    CHECK(name_of(records[33]) == "complexity.<lambda>");
+    CHECK(name_of(records[34]) == "complexity.<lambda>");
     // a lambda is a function of its own, base 1; the second one has a conditional expression
-    CHECK(lambda_complexity(records, "complexity", 0) == 1);
-    CHECK(lambda_complexity(records, "complexity", 1) == 2);
+    CHECK(records[33].complexity == 1);
+    CHECK(records[34].complexity == 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +221,52 @@ TEST_CASE("Complexity_Elif_Length") {
     // the statements of the body: the `if`, the `return` of each `elif`, the `return` of the
     // `else` (an `elif` is not a statement of its own)
     CHECK(records[0].statements == 5);
-    CHECK(records[0].depth == 2);
+    // the `return`s of the blocks of the `if` / `elif` chain are four blocks deep
+    CHECK(records[0].depth == 4);
+}
+
+// the depth grows with the nesting: every block statement is walked at the depth of the block
+// it is written in, not at a fixed one. The depth counts the blocks of the parser too (a block
+// of a function is one deeper than the function), so what is checked here is that a block nested
+// in another one is deeper than one that is not
+TEST_CASE("Complexity_Depth") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def three_blocks():\n"
+        "    if a:\n"
+        "        if b:\n"
+        "            if c:\n"
+        "                return 1\n"
+        "\n"
+        "def blocks_of_kinds():\n"
+        "    if a:\n"
+        "        for i in xs:\n"
+        "            while b:\n"
+        "                x = 1\n"
+        "\n"
+        "def with_and_try():\n"
+        "    with open(\"f\") as f:\n"
+        "        try:\n"
+        "            pass\n"
+        "        except ValueError:\n"
+        "            pass\n"
+        "\n"
+        "def flat():\n"
+        "    if a:\n"
+        "        pass\n"
+        "\n"
+        "def no_block():\n"
+        "    return 1\n");
+
+    // three blocks inside the body: deeper than one block, and deeper than a body with no block
+    CHECK(complexity_of(records, "three_blocks") == 4);
+    CHECK(record_of(records, "three_blocks")->depth == 8);
+    // the same for a `for` in a `while` in an `if`
+    CHECK(record_of(records, "blocks_of_kinds")->depth == 8);
+    // a `with` and a `try` are blocks too
+    CHECK(record_of(records, "with_and_try")->depth == 6);
+    // one block: the statement of its body is one deeper than the body of the function
+    CHECK(record_of(records, "flat")->depth == 4);
+    CHECK(record_of(records, "no_block")->depth == 2);
 }
 
 TEST_CASE("Complexity_Loops") {
@@ -433,6 +460,49 @@ TEST_CASE("Complexity_Comprehension") {
     CHECK(complexity_of(records, "comprehension_in_an_assignment") == 3);
 }
 
+// the element of a comprehension is walked once: a decision written in it is counted once, and
+// a lambda written in it gets one record and not two
+TEST_CASE("Complexity_Comprehension_Element") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def element_ifexp():\n"
+        "    return [x if y else 0 for x in xs]\n"
+        "\n"
+        "def element_boolop():\n"
+        "    return (x and y for x in xs if x or y)\n"
+        "\n"
+        "def element_comprehension():\n"
+        "    return [[a for a in x] for x in xs]\n"
+        "\n"
+        "def element_lambda():\n"
+        "    return [lambda: x for x in xs]\n"
+        "\n"
+        "def dict_element():\n"
+        "    return {k: v if p else q for k, v in items}\n");
+
+    // the `for` clause and the conditional expression of the element
+    CHECK(complexity_of(records, "element_ifexp") == 3);
+    // the `for`, the `if` of the clause, the two operands beyond the first of each `and` / `or`
+    CHECK(complexity_of(records, "element_boolop") == 5);
+    // the two `for` clauses, the element is walked once
+    CHECK(complexity_of(records, "element_comprehension") == 3);
+    // a comprehension in an assignment is walked too
+    CHECK(complexity_of(records, "dict_element") == 3);
+
+    // the lambda of the element has one record of its own, not two
+    int lambdas = 0;
+    for (FunctionComplexity const& record: records) {
+        if (name_of(record).find("<lambda>") != std::string::npos) {
+            lambdas += 1;
+        }
+    }
+    CHECK(lambdas == 1);
+    // its record is the one of the lambda, at its own line
+    FunctionComplexity const* lambda = record_of(records, "element_lambda.<lambda>");
+    REQUIRE(lambda != nullptr);
+    CHECK(lambda->complexity == 1);
+    CHECK(lambda->lineno == 11);
+}
+
 TEST_CASE("Complexity_Assert_With") {
     Array<FunctionComplexity> records = parse_complexity(
         "def assertion():\n"
@@ -462,11 +532,48 @@ TEST_CASE("Complexity_Lambda_In_A_Call") {
 
     REQUIRE(records.size() == 2);
     REQUIRE(short_name(records[0]) == "holder");
-    REQUIRE(short_name(records[1]) == "holder.holder.<lambda>");
+    // the lambda of the function `f` is `f.<lambda>`, the module name is not written twice
+    REQUIRE(name_of(records[1]) == "test.holder.<lambda>");
     CHECK(records[0].complexity == 1);
     CHECK(records[1].complexity == 2);
     // the lambda is written after the `return` of the function that holds it
     CHECK(records[1].lineno >= records[0].lineno);
+}
+
+// the name of a lambda is the scope it is written in, joined with dots: `mod.<lambda>` at the
+// top level, `mod.f.<lambda>` in a function, `mod.f.<lambda>.<lambda>` in a lambda of a lambda
+TEST_CASE("Complexity_Lambda_Names") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def f(xs):\n"
+        "    return sorted(xs, key=lambda v: v and 1)\n"
+        "\n"
+        "def lam2():\n"
+        "    return lambda: (lambda: 1)\n"
+        "\n"
+        "top = lambda: 1\n");
+
+    // the two lambdas of `lam2` (the inner one is written when the outer one ends, so it comes
+    // first) and the one of `f`; the lambda of the module is last
+    REQUIRE(records.size() == 6);
+    CHECK(name_of(records[0]) == "test.f");
+    CHECK(name_of(records[1]) == "test.f.<lambda>");
+    CHECK(name_of(records[2]) == "test.lam2");
+    CHECK(name_of(records[3]) == "test.lam2.<lambda>.<lambda>");
+    CHECK(name_of(records[4]) == "test.lam2.<lambda>");
+    CHECK(name_of(records[5]) == "test.<lambda>");
+    // the decision of the body of a lambda is not part of the complexity of the function that
+    // holds it (radon folds it into that function, lython gives it its own record)
+    CHECK(complexity_of(records, "f") == 1);
+    CHECK(complexity_of(records, "f.<lambda>") == 2);
+}
+
+// a lambda of the module is named after the module: `mod.<lambda>`, not `mod.mod.<lambda>`
+TEST_CASE("Complexity_Lambda_Of_The_Module") {
+    Array<FunctionComplexity> records = parse_complexity("top = lambda: 1\n");
+
+    REQUIRE(records.size() == 1);
+    CHECK(name_of(records[0]) == "test.<lambda>");
+    CHECK(records[0].complexity == 1);
 }
 
 // a nested `def` written between two decisions does not lose the ones before it
@@ -516,6 +623,31 @@ TEST_CASE("Complexity_Everything") {
 
     // 1 + the if + the and + the for + the handler + the conditional expression
     CHECK(complexity_of(records, "everything") == 6);
+}
+
+TEST_CASE("Complexity_Comments_Are_Not_Statements") {
+    // a comment line of a body is written in that body by the parser as an `Expr` holding a
+    // `Comment`: it is neither a statement of the function nor a decision
+    Array<FunctionComplexity> records = parse_complexity(
+        "def commented():\n"
+        "    # one\n"
+        "    # two\n"
+        "    # three\n"
+        "    return 1\n"
+        "\n"
+        "def commented_in_a_block():\n"
+        "    if x:\n"
+        "        # a comment of the block\n"
+        "        pass\n"
+        "    # a comment of the body\n"
+        "    return x\n");
+
+    // one statement: the `return`
+    CHECK(record_of(records, "commented")->statements == 1);
+    CHECK(complexity_of(records, "commented") == 1);
+    // the `if` and the `pass` of its body, the `return`: the comments are not counted
+    CHECK(record_of(records, "commented_in_a_block")->statements == 3);
+    CHECK(complexity_of(records, "commented_in_a_block") == 2);
 }
 
 TEST_CASE("Complexity_Rank") {

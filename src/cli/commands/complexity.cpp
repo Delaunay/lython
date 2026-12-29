@@ -33,7 +33,7 @@ argparse::ArgumentParser* ComplexityCmd::parser() {
         .scan<'i', int>();
 
     p->add_argument("--json")  //
-        .help("one JSON object per function instead of the table")
+        .help("one JSON array of objects, one per function, instead of the table")
         .default_value(false)
         .implicit_value(true);
 
@@ -92,9 +92,10 @@ Array<fs::path> collect(std::vector<std::string> const& paths) {
     return files;
 }
 
-// the records of one file, in source order (a file with a syntax error is reported and skipped:
-// its AST is half built)
-Array<FunctionComplexity> file_complexity(fs::path const& path) {
+// the records of one file, in source order. A file with a syntax error is reported and skipped
+// (its AST is half built): `analysed` says whether the file could be read at all, so that the
+// caller can fail the run instead of reporting the complexity of nothing
+Array<FunctionComplexity> file_complexity(fs::path const& path, bool& analysed) {
     String name = path.generic_string().c_str();
 
     StringBuffer reader(read_file(path));
@@ -104,6 +105,7 @@ Array<FunctionComplexity> file_complexity(fs::path const& path) {
 
     if (parser.has_errors()) {
         std::cerr << "complexity: " << path << " has syntax errors\n";
+        analysed = false;
         return Array<FunctionComplexity>();
     }
 
@@ -144,9 +146,19 @@ int ComplexityCmd::main(argparse::ArgumentParser const& args) {
     }
 
     Array<FunctionComplexity> records;
+    // a file that could not be parsed is reported on stderr; the run fails with 2 so that a CI
+    // gate does not pass on a file it did not look at
+    bool analysed = true;
     for (fs::path const& file: files) {
-        Array<FunctionComplexity> one = file_complexity(file);
+        bool one_ok = true;
+        Array<FunctionComplexity> one = file_complexity(file, one_ok);
+        analysed                      = analysed && one_ok;
         records.insert(records.end(), one.begin(), one.end());
+    }
+
+    // a file that could not be analysed: the run fails, whatever `--max` says
+    if (!analysed) {
+        return 2;
     }
 
     // the most complex first, the source order breaking a tie (a stable sort)
@@ -156,26 +168,29 @@ int ComplexityCmd::main(argparse::ArgumentParser const& args) {
                      });
 
     if (json) {
+        // one JSON array of the records, the most complex first: the records are written one
+        // after the other, not as one document per function
         json::Array out;
         for (FunctionComplexity const& record: records) {
             if (record.complexity >= min) {
                 out.push_back(record_json(record));
             }
         }
-        std::cout << json::dump(json::Value(std::move(out)), json::Format::indented("    "))
-                  << "\n";
+        std::cout << json::dump(json::Value(std::move(out))) << "\n";
     } else {
-        std::cout << fmt::format("{:<40} {:<24} {:>4} {:>5} {:>6} {:>5}\n", "Function", "File",
+        std::cout << fmt::format("{:<40} {:<40} {:>4} {:>5} {:>6} {:>5}\n", "Function", "File",
                                  "Rank", "Cplx", "Stmts", "Depth");
         for (FunctionComplexity const& record: records) {
             if (record.complexity < min) {
                 continue;
             }
-            std::cout << fmt::format("{:<40} {:<24} {:>4} {:>5} {:>6} {:>5}\n",
+            // the file and the line of the function: `path/to/file.py:12`
+            std::string where = std::string(record.file.data(), record.file.size()) + ":" +
+                                std::to_string(record.lineno);
+            std::cout << fmt::format("{:<40} {:<40} {:>4} {:>5} {:>6} {:>5}\n",
                                      std::string(record.name.data(), record.name.size()).c_str(),
-                                     std::string(record.file.data(), record.file.size()).c_str(),
-                                     std::string(1, record.rank).c_str(), record.complexity,
-                                     record.statements, record.depth);
+                                     where.c_str(), std::string(1, record.rank).c_str(),
+                                     record.complexity, record.statements, record.depth);
         }
     }
 

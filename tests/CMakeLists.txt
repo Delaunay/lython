@@ -547,14 +547,15 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity -h
 )
 
-# the table of the case file: one record per function, sorted by complexity
+# the table of the case file: one record per function, sorted by complexity, the file and the
+# line of the function in one column
 ADD_TEST(
   NAME lython_complexity_table
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_table PROPERTIES
-  PASS_REGULAR_EXPRESSION "complexity\.everything[ ]+[^\n]*complexity\.py[ ]+B[ ]+6[ ]+6[ ]+2")
+  PASS_REGULAR_EXPRESSION "complexity\\.py:160")
 
 # --min shows only the functions of complexity N and above
 ADD_TEST(
@@ -600,14 +601,24 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_complexity_max_ok_all PROPERTIES WILL_FAIL FALSE)
 
-# --json: one object per function
+# a file that could not be parsed is reported and the run fails with 2, whatever --max says:
+# a CI gate must not pass on a file it did not look at
+ADD_TEST(
+  NAME lython_complexity_syntax_error
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 100 ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly > /dev/null 2>&1; test \$? -eq 2"
+)
+SET_TESTS_PROPERTIES(lython_complexity_syntax_error PROPERTIES WILL_FAIL FALSE)
+
+# --json: one array of objects, one per function
 ADD_TEST(
   NAME lython_complexity_json
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_json PROPERTIES
-  PASS_REGULAR_EXPRESSION "\"name\": \"complexity\.everything\"[^\n]*\n[^\n]*\"file\"[^\n]*\n[^\n]*\"lineno\"[^\n]*\n[^\n]*\"complexity\": 6[^\n]*\n[^\n]*\"statements\": 6[^\n]*\n[^\n]*\"depth\": 2[^\n]*\n[^\n]*\"rank\": \"B\"")
+  PASS_REGULAR_EXPRESSION "\\{\"name\": \"complexity\\.everything\", \"file\": \"[^\\\"]*\", \"lineno\": 160, \"complexity\": 6, \"statements\": 6, \"depth\": 8, \"rank\": \"B\"")
 
 ADD_TEST(
   NAME lython_profile

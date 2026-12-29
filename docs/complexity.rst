@@ -13,20 +13,25 @@ of a lython program, from its AST. The pass is ``function_complexity`` (``src/as
   file is read as its code: the ``# >`` header and the ``# >> code::`` line are not python.
 * ``--min N``: show only the functions of complexity N and above.
 * ``--max N``: exit 1 as soon as a function is above N (for CI), 0 otherwise.
-* ``--json``: one JSON object per function instead of the table.
+* ``--json``: one JSON array of objects, one per function, instead of the table.
+
+A file that could not be parsed is reported on stderr and the run exits 2, whatever ``--max``
+says: a CI gate must not pass on a file it did not look at.
 
 The table is sorted by complexity, the most complex first. The name is qualified by the module:
 the last component of the path without its extension (``lib/copy.py`` gives ``copy``, so a method
-of a class of that file is ``copy.Class.method``)::
+of a class of that file is ``copy.Class.method``). The second column is the file and the line of
+the function, ``path/to/file.py:160``::
 
-    Function                                 File                     Rank  Cplx  Stmts Depth
-    complexity.everything                    tests/cases/complexity/complexity.py    B     6     6     2
-    complexity.if_elif_else                  tests/cases/complexity/complexity.py    A     4     5     2
-    complexity.C.method                      tests/cases/complexity/complexity.py    A     2     2     2
+    Function                    File                                   Rank  Cplx  Stmts Depth
+    complexity.everything       tests/cases/complexity/complexity.py:160  B     6      6      8
+    complexity.if_elif_else     tests/cases/complexity/complexity.py:18   A     4      5      4
+    complexity.C.method         tests/cases/complexity/complexity.py:171  A     2      2      5
 
-``Stmts`` is the length of the function (the number of statements of its body, the docstring does
-not count) and ``Depth`` its maximum nesting depth (a statement of the body is at depth 1, the
-body of a block inside it is at depth 2).
+``Stmts`` is the length of the function (the number of statements of its body, the docstring and
+the comment lines of the body do not count) and ``Depth`` its maximum nesting depth: a statement
+of the body of a function of the module is at depth 2 (the body of the function is one block
+deep), a statement of a block inside it is one deeper.
 
 The rank follows radon's:
 
@@ -55,6 +60,7 @@ each ``except`` handler of a ``try`` 1 (``try:`` itself is 0, a bare ``try:``
                                      costs 0)
 each ``case`` of a ``match``         1, except a wildcard (``case _``,
                                      ``case *_``)
+                                     written as the *last* case of the ``match``
 the guard of a ``case ... if ...``   1
 ``and`` / ``or``                     the operands beyond the first (n - 1)
 conditional expression               1 (``a if c else b``)
@@ -83,7 +89,7 @@ the ``else:`` of a loop or of a try  0
 
 ``match``
 
-    A ``case`` is a decision, its ``if`` guard is one too (radon does not know ``match`` at all).
+    A ``case`` is a decision, its ``if`` guard is one too.
     A *final* ``case _`` or ``case *_`` binds nothing, it is not a decision; a wildcard written
     before another case is (python warns about the unreachable one, it is still a decision).
     ``case None`` is a ``MatchSingleton``, it is a decision.
@@ -91,7 +97,9 @@ the ``else:`` of a loop or of a try  0
 Comprehensions
 
     ``[x for x in xs if p]`` costs 2 (one ``for`` clause, one ``if`` clause); two ``for`` clauses
-    cost 2. The element of the comprehension is part of the expression of its first clause.
+    cost 2. The element of the comprehension is walked once, at the depth of the comprehension:
+    ``[x if y else z for x in xs]`` costs 3 (the ``for`` clause and the conditional expression of
+    the element), and a ``lambda`` written in the element gets one record of its own.
 
 Expressions of a statement
 
@@ -115,32 +123,49 @@ Nested functions, methods and lambdas
 Where the numbers differ from radon's and mccabe's
 
     * ``assert``: radon counts it, mccabe does not, lython counts it (see above).
-    * ``match``: radon does not know ``match`` statements, lython counts a ``case`` and its guard.
+    * ``match``: radon counts ``len(cases) - 1`` and knows nothing about a guard or about a
+      wildcard that binds nothing; lython counts a ``case`` and its guard, and exempts only a
+      *final* wildcard. ``match x: case 1 if x: ...`` gives radon 2 and lython 3 (measured);
+      ``case _:`` written first and then ``case 2:`` gives radon 2 and lython 3 (counted from
+      radon's rule).
     * ``elif``: radon sees the ``elif`` of python's AST as a nested ``If`` and counts one for it;
       lython's AST is flat and counts one per ``elif``. The number is the same.
     * ``boolop`` / ``ifexp``: mccabe's number does not count them, radon's does, lython's does.
+    * the ``else:`` of a loop and the ``else:`` of a ``try``: radon counts them (+1 each),
+      lython does not (the ticket's rule: an ``else`` is not a decision). ``while x: ... else: ...``
+      gives radon 3 and lython 2; a ``try`` with an ``except`` and an ``else`` gives radon 4 and
+      lython 3.
+    * a ``lambda``: radon folds the decisions of its body into the function that holds it, lython
+      gives the lambda a record of its own. ``sorted(xs, key=lambda v: v and 1)`` gives radon 2
+      for ``f`` and lython 1 for ``f`` plus 2 for ``f.<lambda>``.
     * The length (``Stmts``) counts the statements of the body, the docstring removed; radon's
       ``lxml`` length counts the lines of the function instead.
 
 Checked against radon
 ---------------------
 
-radon is not installed here, so the numbers below were counted by hand from the same rules and
-compared with ``lython complexity`` (the names are qualified by the module, ``copy.copy`` is the
-``copy`` function of ``lib/copy.py``):
+The numbers below are radon's (radon 6.0.1, ``radon cc -a -n A --json``) and the ones
+``lython complexity --json`` gives for the same file. Every function and method of
+``lib/copy.py``, ``lib/functools.py`` and ``lib/contextlib.py`` was compared: 142 functions and
+methods, 141 with the same number, the one difference being ``copy._deepcopy_tuple``::
 
-========================================  ========  ========  =============================
-function                                  radon     lython    why
-========================================  ========  ========  =============================
-``lib/copy.py::copy._deepcopy_tuple``     5         5         the comprehension, the handler
-                                          (A)       (A)       and the ``for``
-``lib/functools.py::functools.total_ordering`` 6     6         the comprehension, the ``if``,
-                                          (B)       (B)       the ``for`` and its ``if``
-``lib/copy.py::copy.copy``                7         7         four ``isinstance``, one ``if``
-                                          (B)       (B)       and one ``for``
-``lib/contextlib.py::contextlib.suppress.__exit__`` 5  5      four ``if``s, one ``and``
-                                          (A)       (A)
-========================================  ========  ========  =============================
+    lib/copy.py::_deepcopy_tuple   radon 6 (B)   lython 5 (A)
 
-A function with an ``assert`` is the one place where the two tools differ by design: radon gives
-it one more than mccabe's number, lython gives the one radon gives.
+    def _deepcopy_tuple(x, memo):
+        y = [deepcopy(a, memo) for a in x]      # 1: the comprehension
+        try:
+            return memo[id(x)]
+        except KeyError:                        # 1: the handler
+            pass
+        for k, j in zip(x, y):                  # 1: the loop
+            if k is not j:                      # 1: the if
+                y = tuple(y)
+                break
+        else:                                   # radon counts this, lython does not
+            y = x
+        return y
+
+The same rule (the ``else:`` of a loop and of a ``try`` is not a decision) is the only one that
+makes the two tools differ on these three files; the other differences are the ones listed above
+(``assert``, ``match``, a ``lambda`` folded into its function) and none of the functions of these
+files uses them.
