@@ -51,22 +51,6 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     // the statements of a block: one statement per element, at the depth of the block's body
     ReturnType walk(Array<StmtNode*> const& body, Ctx const& ctx) {
         int level = ctx.depth;
-        std::fprintf(stderr, "  WALK IN %p size %zu [%p %p %p]\n", (void*)body.data(), body.size(),
-                     body.size() > 0 ? (void*)body[0] : nullptr,
-                     body.size() > 1 ? (void*)body[1] : nullptr,
-                     body.size() > 2 ? (void*)body[2] : nullptr);
-        for (size_t i = 0; i < body.size(); i++) {
-            std::fprintf(stderr, "    walk[%zu] %p kind %d\n", i, (void*)body[i],
-                         int(body[i] ? body[i]->kind : NodeKind::Invalid));
-            if (body[i]->kind == NodeKind::FunctionDef) {
-                auto const* f = reinterpret_cast<FunctionDef const*>(body[i]);
-                std::fprintf(stderr, "      fn %s body %p size %zu\n", str(f->name).data(),
-                             (void*)f->body.data(), f->body.size());
-                for (size_t j = 0; j < f->body.size(); j++)
-                    std::fprintf(stderr, "        [%zu] %p kind %d\n", j, (void*)f->body[j],
-                                 int(f->body[j] ? f->body[j]->kind : NodeKind::Invalid));
-            }
-        }
         for (StmtNode* stmt: body) {
             if (stmt == nullptr) {
                 continue;
@@ -78,25 +62,17 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
             exec(stmt, level);
             std::fprintf(stderr, "WALK %d level %d depth %d | %s\n", int(stmt->kind), level, depth,
                          scope.empty() ? "" : scope.back().data());
-            if (stmt->kind == NodeKind::ClassDef) {
-                auto const* c = reinterpret_cast<ClassDef const*>(stmt);
-                std::fprintf(stderr, "  CLASS %p\n", (void*)c);
-                for (size_t i = 0; i < c->body.size(); i++) {
-                    auto const* m = reinterpret_cast<FunctionDef const*>(c->body[i]);
-                    std::fprintf(stderr, "    [%zu] %p %s\n", i, (void*)c->body[i],
-                                 str(m->name).data());
-                    for (size_t j = 0; j < m->body.size(); j++)
-                        std::fprintf(stderr, "       [%zu] %p\n", j, (void*)m->body[j]);
-                }
-            }
             if (stmt->kind == NodeKind::FunctionDef) {
                 auto const* f = reinterpret_cast<FunctionDef const*>(stmt);
-                std::fprintf(stderr, "  DEF %p %s\n", (void*)f, str(f->name).data());
+                std::fprintf(stderr, "  DEF %s\n", str(f->name).data());
                 for (size_t i = 0; i < f->body.size(); i++)
                     std::fprintf(stderr, "    [%zu] %p\n", i, (void*)f->body[i]);
             }
             if (stmt->kind == NodeKind::ClassDef) {
-                std::fprintf(stderr, "  CLASS WALK %p\n", (void*)stmt);
+                auto const* c = reinterpret_cast<ClassDef const*>(stmt);
+                std::fprintf(stderr, "  CLASS %s\n", str(c->name).data());
+                for (size_t i = 0; i < c->body.size(); i++)
+                    std::fprintf(stderr, "    [%zu] %p\n", i, (void*)c->body[i]);
             }
         }
         return 0;
@@ -183,17 +159,6 @@ struct Complexity: BaseVisitor<Complexity, true, ComplexityTrait> {
     }
 
     ReturnType classdef(ClassDef const* self, int parser_depth) {
-        std::fprintf(stderr, "  CLASSDEF %p name %s\n", (void*)self, str(self->name).data());
-        std::fprintf(stderr, "  CLASSDEF body %p size %zu\n", (void*)self->body.data(),
-                     self->body.size());
-        for (size_t i = 0; i < self->body.size(); i++) {
-            auto const* m = reinterpret_cast<FunctionDef const*>(self->body[i]);
-            std::fprintf(stderr, "    [%zu] %p %s body %p size %zu\n", i, (void*)self->body[i],
-                         str(m->name).data(), (void*)m->body.data(), m->body.size());
-            for (size_t j = 0; j < m->body.size(); j++)
-                std::fprintf(stderr, "       [%zu] %p kind %d\n", j, (void*)m->body[j],
-                             int(m->body[j] ? m->body[j]->kind : NodeKind::Invalid));
-        }
         Array<String> outer = scope;
         scope.push_back(str(self->name));
         walk(self->body, Ctx{});
