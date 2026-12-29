@@ -13,8 +13,9 @@ on:
 # playground the GitHub Pages site (pages).
 #
 # Speed: every job compiles through ccache and links with mold (multi-threaded; linking the
-# debug binaries is most of a rebuild), the tests run 4 at a time (the runners have 4 cores)
-# and the sanitized suite is split in two jobs (it keeps 4 cores busy for ~7 min).
+# debug binaries is most of a rebuild), the tests run 4 at a time (the runners have 4 cores),
+# split in shards of every Nth test (ctest -I <shard>,,N): the tests in 2 jobs (their coverage is
+# merged by the coverage job), the sanitized suite in 4 (it keeps 4 cores busy for ~7 min).
 
 permissions:
   contents: read
@@ -28,8 +29,10 @@ env:
 jobs:
   tests:
     runs-on: ubuntu-24.04
-    outputs:
-      coverage: ${{ steps.coverage.outputs.valid }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - uses: actions/checkout@v4
@@ -98,32 +101,71 @@ jobs:
 
       - name: Test
         working-directory: build/build/Debug
-        run: ctest --output-on-failure --parallel 4 --timeout 60
+        run: ctest --output-on-failure --parallel 4 --timeout 60 -I ${{ matrix.shard }},,2
 
-      # Coverage
-      # Not published when the run was cancelled (`!cancelled()`), still published when tests fail.
-      # Report history lives on the gh-pages branch: https://delaunay.github.io/lython/coverage/
-      # (coverage.csv + evolution.html + badge.svg at the root); only master updates it, in the
-      # pages job below.
-      - name: Coverage report
+      # This shard's coverage, as a gcovr tracefile: the coverage job merges the shards.
+      # Kept when tests fail, not when the run was cancelled.
+      - name: Coverage data
         if: ${{ !cancelled() }}
         run: |
-          mkdir -p coverage
-          gcovr --root . --object-directory build/build/Debug  \
+          gcovr --root . --object-directory build/build/Debug -j 4 \
               --exclude 'dependencies/.*' --exclude 'build/.*'  \
               --exclude 'tests/.*' --exclude 'benchmarks/.*'    \
               --exclude 'src/tide/.*'                           \
               --gcov-ignore-errors=no_working_dir_found         \
               --gcov-ignore-parse-errors=all                    \
-              --xml coverage/coverage.xml                       \
-              --html-details coverage/index.html                \
-              --json-summary coverage/summary.json              \
+              --json coverage-${{ matrix.shard }}.json
+
+      - name: Keep the coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-data-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # The coverage of the test shards merged: the report, Codecov, and on master the report for the
+  # pages job. Report history lives on the gh-pages branch: https://delaunay.github.io/lython/coverage/
+  # (coverage.csv + evolution.html + badge.svg at the root); only master updates it, in the pages job.
+  coverage:
+    needs: tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      coverage: ${{ steps.coverage.outputs.valid }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install gcovr
+        run: pip install gcovr
+
+      - name: Coverage data
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-data-*
+          path: data
+          merge-multiple: true
+
+      - name: Coverage report
+        continue-on-error: true
+        run: |
+          mkdir -p coverage
+          gcovr --root . --add-tracefile 'data/coverage-*.json'  \
+              --xml coverage/coverage.xml                        \
+              --html-details coverage/index.html                 \
+              --json-summary coverage/summary.json               \
               --print-summary
 
       # A run that covered no line failed before producing coverage: nothing is published
       - name: Check coverage
         id: coverage
-        if: ${{ !cancelled() }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import xml.etree.ElementTree as ET
@@ -135,7 +177,7 @@ jobs:
           PY
 
       - name: Upload coverage to Codecov
-        if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' }}
+        if: ${{ steps.coverage.outputs.valid == 'true' }}
         uses: codecov/codecov-action@v5
         with:
           files: coverage/coverage.xml
@@ -143,7 +185,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: Keep the coverage report
-        if: ${{ !cancelled() && steps.coverage.outputs.valid == 'true' && github.ref == 'refs/heads/master' }}
+        if: ${{ steps.coverage.outputs.valid == 'true' && github.ref == 'refs/heads/master' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage
@@ -154,13 +196,13 @@ jobs:
   # Debug, no LLVM. A report fails its test (UBSan does not recover: -fno-sanitize-recover, a
   # leak makes the program exit 1). The sanitized tests run 2-5x slower: the longest (rvm,
   # rvm_threads, rvm_core.gc_builtins) take a few minutes, hence the longer per-test timeout.
-  # Split in two jobs (every other test: ctest -I <shard>,,2); both build through the same ccache.
+  # Split in four jobs (every fourth test: ctest -I <shard>,,4), all built through the same ccache.
   sanitizers:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
 
     steps:
       - uses: actions/checkout@v4
@@ -222,7 +264,7 @@ jobs:
         env:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: ctest --output-on-failure --parallel 4 --timeout 600 -I ${{ matrix.shard }},,2
+        run: ctest --output-on-failure --parallel 4 --timeout 600 -I ${{ matrix.shard }},,4
 
   # The tests that run code on several threads (the ctest label `threads`: the VMs of the
   # threads module, the event loops woken up from other threads, concurrent VMs, the pool)
@@ -370,7 +412,7 @@ jobs:
   # because another run published first assembles again on the new head (scripts/ci/publish_pages.sh),
   # so every run of master adds its point to the coverage history.
   pages:
-    needs: [tests, build]
+    needs: [coverage, build]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -381,7 +423,7 @@ jobs:
 
       - name: Coverage report
         id: coverage
-        if: ${{ needs.tests.outputs.coverage == 'true' }}
+        if: ${{ needs.coverage.outputs.coverage == 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
