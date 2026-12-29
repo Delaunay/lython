@@ -1898,9 +1898,12 @@ Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, in
         }
     }
 
-    // a class of builtins.pyi is shared by the whole process: the type is allocated under the
-    // module being analysed (GCObject::shared_owner), caching it on the class would leave it
-    // pointing into the AST of a module that can be freed (see ClassDef::ctor_t)
+    // A class of builtins.pyi or of an imported module is shared by every analysis of the process
+    // (GCObject::shared): its constructor type is made under the module being analysed
+    // (GCObject::shared_owner), caching it on the class would leave that type pointing into the
+    // AST of the module that read the class last (see ClassDef::ctor_t). Only the classes of the
+    // module sema analyses cache their type: it is made under the class, the cache points into the
+    // AST that owns it
     if (!cls->shared) {
         cls->ctor_t = ctor_t;
     }

@@ -209,13 +209,33 @@ TEST_CASE("NativeModule") {
     run_vm_testcases("NativeModule", get_test_cases("cases", "NativeModule"));
 }
 
+// a program sema analyses: the module the audit of the ownership starts from
+static Module* analyse_program(String const& code) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    for (auto& err: sema.errors) {
+        UNSCOPED_INFO(err->what());
+    }
+    REQUIRE(sema.errors.empty());
+    return mod;
+}
+
 // The module a native builder makes is owned by the ImportLib that gave it (newmodule): the
 // nodes sema builds for it (the arrows of its functions, the types of its arguments) are made
-// under that module, not under the module sema analysed before
+// under that module, not under the module sema analysed before. Once the cache publishes it every
+// analysis reads it (GCObject::shared, add_module shares it): the type sema reads from one of its
+// classes is made under the module that reads it and is not cached on the class (ClassDef::ctor_t).
 TEST_CASE("NativeModule_Ownership") {
     ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(test_modules_path());
 
-    NativeModuleBuilder nativemodule("ownership_module", imported);
+    NativeModuleBuilder nativemodule("ownership_native_module", imported);
     nativemodule
         .def<&native_add>("add", "a", "b")
         .klass<Pnt>("Point")
@@ -225,9 +245,10 @@ TEST_CASE("NativeModule_Ownership") {
 
     Module* mod = nativemodule.get_module();
     REQUIRE(mod != nullptr);
-    REQUIRE(imported.add_module("ownership_module", mod));
+    ClassDef* point = cast<ClassDef>(find(mod->body, StringRef("Point")));
+    REQUIRE(point != nullptr);
 
-    Array<String>                   foreign;
+    Array<String> foreign;
     std::unordered_map<GCObject*, int> seen;
     mod->audit_sema_types(mod, foreign, seen);
     std::stringstream shown;
@@ -236,6 +257,29 @@ TEST_CASE("NativeModule_Ownership") {
     }
     INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
     CHECK(foreign.empty());
+
+    // the cache publishes the module: from now on every analysis reads it (GCObject::shared),
+    // the objects they make from its nodes belong to their own module
+    REQUIRE(imported.add_module("ownership_native_module", mod));
+    CHECK(point->shared);
+
+    // a program that reads the native module: the type of `Point(...)` is built under the module
+    // that reads it (GCObject::shared_owner) and is not cached on the class (the cache would be a
+    // type of the program pointing into the AST of the module)
+    Module* reader = analyse_program(String("import ownership_native_module as m\n"
+                                            "p = m.Point(1, 2)\n"));
+    CHECK(point->ctor_t == nullptr);
+
+    Array<String> reader_foreign;
+    std::unordered_map<GCObject*, int> reader_seen;
+    reader->audit_sema_types(reader, reader_foreign, reader_seen);
+    std::stringstream reader_shown;
+    for (std::size_t i = 0; i < reader_foreign.size() && i < 20; i++) {
+        reader_shown << "  " << reader_foreign[i] << "\n";
+    }
+    INFO(reader_foreign.size() << " nodes sema built are owned by another AST\n" << reader_shown.str());
+    CHECK(reader_foreign.empty());
+    delete reader;
 }
 
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }

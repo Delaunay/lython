@@ -110,7 +110,16 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
-      did); audit node ownership so deleting a module does not leave dangling types
+      did); audit node ownership so deleting a module does not leave dangling types. Done:
+      `GCObject::shared` / `shared_owner` (the objects made from a shared node belong to the module
+      being analysed), the modules of the import cache are shared when they are published
+      (`importfile`, `add_module`), sema never writes into a shared class (`attribute_assign`,
+      `ctor_t`), `GCObject::audit_sema_types` reports the nodes of a module owned by another tree
+      (tests `SEMA_Ownership`, `NativeModule_Ownership`). Left: the types the analyser keeps in its
+      own maps (`container_receivers`, `class_defaults`, `method_classes`) and the declarations of
+      `BuiltinStub` are not walked by the audit; the cached `ClassDef::ctor_t` itself is dead code
+      (its only writer, `SemanticAnalyser::build_constructor_type`, has no caller since the calls
+      moved to the stub, a99fb13dc19b), so no test can check a cached constructor type today
 * [ ] Mixed numeric operations (`i32 + f64`) and `/` on integers have no native operator for the
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again

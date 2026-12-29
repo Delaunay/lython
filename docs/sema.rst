@@ -36,6 +36,29 @@ The native types are ``i8 .. i64``, ``u8 .. u64``, ``f32``, ``f64``, ``bool``, `
 The fixed width types keep their meaning: they are what the code generators use, ``int`` is what
 python code uses.
 
+Ownership of the nodes
+----------------------
+
+Every AST node is a ``GCObject`` owned by its parent: deleting a module frees its tree. The types
+sema builds for a module belong to that module, so a module can be freed without leaving a type of
+another module pointing into it:
+
+* the nodes sema makes from a shared node (``GCObject::new_object``) and the ones made while a
+  shared object is the owner (``GCObject::shared_owner``) are parented to the module being
+  analysed, not to the shared node;
+* the declarations of ``builtins.pyi`` and the modules of the import cache are shared (they are
+  read by every analysis of the process, from any thread): ``share_recursively`` marks them and
+  their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile`` /
+  ``add_module``);
+* sema never writes into a shared class: an attribute of a shared class is not changed
+  (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
+  class is read by several modules, a cache entry would be a type of one of them pointing into the
+  AST of another one.
+
+``GCObject::audit_sema_types`` walks a module and reports the nodes owned by another tree; the
+ownership is checked by ``SEMA_Ownership`` (``tests/sema_test.cpp``) and ``NativeModule_Ownership``
+(``tests/vm_test.cpp``).
+
 Builtins
 --------
 

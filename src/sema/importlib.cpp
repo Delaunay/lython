@@ -329,6 +329,12 @@ bool ImportLib::add_module(String const& name, Module* module)
         return false;
     }
 
+    // from now on the other analyses read this module (importfile shares the modules it parses
+    // the same way): the objects they make from its nodes belong to their own module
+    // (GCObject::new_object / GCObject::shared_owner) and sema never writes into them
+    // (attribute_assign, ctor_t), see GCObject::shared
+    module->share_recursively();
+
     ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);

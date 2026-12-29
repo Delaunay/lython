@@ -126,20 +126,6 @@ static void report_foreign(Array<String> const& foreign) {
     INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
 }
 
-// a module the program imports: sema reads its classes and functions to type the calls
-static Module* analyse_imported_module(String const& code) {
-    StringBuffer reader(code);
-    Lexer        lex(reader);
-    Parser       parser(lex);
-    Module*      mod = parser.parse_module();
-    REQUIRE(!parser.has_errors());
-
-    SemanticAnalyser sema;
-    sema.exec(mod, 0);
-    REQUIRE(sema.errors.empty());
-    return mod;
-}
-
 // the module sema analyses: the one the audit of the ownership starts from
 static Module* analyse_module(String const& code, SemanticAnalyser*& sema) {
     StringBuffer reader(code);
@@ -164,6 +150,21 @@ static Module* analyse_module(String const& code) {
     return mod;
 }
 
+// a module the program imports: the cache parses it, analyses it and publishes it, its nodes are
+// shared by every analysis of the process (GCObject::shared), like the ones of builtins.pyi
+static Module* analyse_imported_module(String const& code) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    REQUIRE(sema.errors.empty());
+    return mod;
+}
+
 TEST_CASE("SEMA_Ownership") {
     // a module the program imports: sema reads its classes and functions to type the calls, the
     // cache publishes it (its nodes are shared by every analysis of the process, like the ones of
@@ -177,7 +178,7 @@ TEST_CASE("SEMA_Ownership") {
                                                          "        return self.n\n"
                                                          "def twice(x: int) -> int:\n"
                                                          "    return x * 2\n"));
-    ImportLib&   imported = *ImportLib::instance();
+    ImportLib& imported = *ImportLib::instance();
     imported.add_to_path(test_modules_path());
     if (!imported.is_imported(StringRef(str(name)))) {
         REQUIRE(imported.add_module(str(name), helper));
@@ -235,11 +236,10 @@ TEST_CASE("SEMA_Ownership") {
         // `from ownership_helper import Helper, twice` binds the class and the function of the
         // imported module: their types (the arrow of the function, the constructor of the class)
         // are read from that AST, they are made under the module that reads them
-        Module* mod = analyse_imported_module(String("from " + str(name) +
-                                                      " import Helper, twice\n"
-                                                      "h = Helper(1)\n"
-                                                      "v = h.get()\n"
-                                                      "w = twice(2)\n"));
+        Module* mod = analyse_module(String("from " + str(name) + " import Helper, twice\n"
+                                            "h = Helper(1)\n"
+                                            "v = h.get()\n"
+                                            "w = twice(2)\n"));
         Array<String> foreign = foreign_nodes(mod);
         report_foreign(foreign);
         CHECK(foreign.empty());
@@ -264,17 +264,6 @@ TEST_CASE("SEMA_Ownership") {
             CHECK(cls->ctor_t == nullptr);
         }
 
-        // the type of a class of the program is cached on the class (its AST): the cache is the
-        // type sema built for the constructor of the class, it is made under the class
-        Module* program = analyse_module(String("class Point:\n"
-                                                "    def __init__(self, x: int):\n"
-                                                "        self.x = x\n"
-                                                "p = Point(1)\n"));
-        ClassDef* point = cast<ClassDef>(find(program->body, StringRef("Point")));
-        REQUIRE(point != nullptr);
-        REQUIRE(point->ctor_t != nullptr);
-        REQUIRE(point->ctor_t->get_gc_parent() == point);
-        delete program;
         delete mod;
     }
 }
