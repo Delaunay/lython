@@ -92,6 +92,9 @@ struct Format {
 
     // python's defaults with an indent: separators (',', ': ')
     static Format indented(std::string indent);
+
+    // the compact layout: no spaces around the separators (one line, the framing of a message)
+    static Format compact();
 };
 
 // Writes the text of python's encoder: begin / end of the non empty containers (the empty ones

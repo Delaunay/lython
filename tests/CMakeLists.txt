@@ -92,6 +92,7 @@ TEST_MACRO(equality .)
 TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
+TEST_MACRO(mcp .)
 TEST_MACRO(vm .)
 # every tests/rvm/<name>.py program is three ctests of its own (each ctest has the 60s timeout
 # of CI): rvm.<name>, rvm_gc_stress.<name> and rvm_no_fold.<name> run one section (-c) of
@@ -300,6 +301,25 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_repl PROPERTIES
   PASS_REGULAR_EXPRESSION "1\n3\n\\[3, 3\\]\nyes no\nthree\n\\['a', 'b'\\]\nfive\n5\nTraceback[^\n]*\n[^\n]*\nNameError: name 'undefined' is not defined\nafter the error"
   FAIL_REGULAR_EXPRESSION "SyntaxError")
+
+# the MCP server on stdio: the request script of tests/mcp/mcp_stdio.sh piped into the binary,
+# one framed answer per request and none for the notification
+ADD_TEST(
+  NAME lython_mcp
+  WORKING_DIRECTORY .
+  COMMAND sh -c "sh \"$1\" | \"$0\" mcp; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_stdio.sh
+)
+SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
+  PASS_REGULAR_EXPRESSION "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"lython\",\"version\":\"[a-z0-9]*\"},\"capabilities\":{\"tools\":{}}}}
+{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[[]]}}
+{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}
+{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}
+{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32601,\"message\":\"Method not found: nope\"}}
+{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}
+status=0")
+SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
+  FAIL_REGULAR_EXPRESSION "terminate called|status=1[3-9]")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(

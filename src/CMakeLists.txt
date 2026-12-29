@@ -41,6 +41,9 @@ SET(ADD_HEADERS
     diagnostics.h
     diagnostics_json.h
 
+    # the MCP transport (newline delimited JSON-RPC, no lython type)
+    mcp/jsonrpc.h
+
     # ast/values/native.h
     # ast/values/generator.h
     utilities/magic.h
@@ -138,6 +141,8 @@ SET(ADD_SOURCE
 
     diagnostics.cpp
     diagnostics_json.cpp
+
+    mcp/jsonrpc.cpp
 
     generated.cpp
 
@@ -313,6 +318,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/internal.cpp
     cli/commands/repl.cpp
     cli/commands/linter.cpp
+    cli/commands/mcp.cpp
     cli/commands/profile.cpp
     cli/commands/tests.cpp
     cli/commands/vm.cpp
