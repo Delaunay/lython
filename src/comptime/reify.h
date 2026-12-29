@@ -27,6 +27,7 @@
 #include "ast/nodes.h"
 #include "comptime/constant.h"
 #include "comptime/purity.h"
+#include "rvm/coverage.h"
 #include "rvm/value.h"
 
 #include <functional>

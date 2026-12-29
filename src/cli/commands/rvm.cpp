@@ -7,6 +7,7 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 #include "rvm/compiler.h"
+#include "rvm/coverage.h"
 #include "rvm/vm.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
@@ -39,6 +40,22 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .default_value(false)
         .implicit_value(true);
     p->add_argument("--stats").help("print execution statistics").default_value(false).implicit_value(true);
+    p->add_argument("--coverage")
+        .help("measure the line and branch coverage of the program (and of the modules it "
+              "imports, except the standard library)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("--coverage-report")
+        .help("the coverage report: text (default), lcov, json or annotate")
+        .default_value(std::string("text"));
+    p->add_argument("--cov-include")
+        .help("only the files matching this glob (repeatable)")
+        .nargs(1)
+        .default_value(std::vector<std::string>{});
+    p->add_argument("--cov-omit")
+        .help("skip the files matching this glob (repeatable)")
+        .nargs(1)
+        .default_value(std::vector<std::string>{});
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
     p->add_argument("--loop")
@@ -124,8 +141,34 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         return 0;
     }
 
+    // the coverage (coverage.h): the VM records the lines and the branches of the program and of
+    // the modules it imports (the standard library is left out of the reports by default)
+    if (args.get<bool>("--coverage")) {
+        vm.coverage = std::make_shared<rvm::Coverage>();
+    }
+
     rvm::RunResult result = vm.run_source(code, file);
     std::cout.flush();
+
+    if (vm.coverage != nullptr) {
+        std::vector<std::string> include = args.get<std::vector<std::string>>("--cov-include");
+        std::vector<std::string> omit    = args.get<std::vector<std::string>>("--cov-omit");
+        switch (rvm::coverage_report_kind(args.get<std::string>("--coverage-report"))) {
+        case rvm::CoverageReport::Lcov:
+            rvm::coverage_lcov(*vm.coverage, vm, std::cout, include, omit);
+            break;
+        case rvm::CoverageReport::Json:
+            rvm::coverage_json(*vm.coverage, vm, std::cout, include, omit);
+            break;
+        case rvm::CoverageReport::Annotate:
+            rvm::coverage_annotate(*vm.coverage, vm, std::cout, include, omit);
+            break;
+        case rvm::CoverageReport::Text:
+            rvm::coverage_text(*vm.coverage, vm, std::cout, include, omit);
+            break;
+        }
+        std::cout.flush();
+    }
 
     if (args.get<bool>("--stats")) {
         std::cerr << "instructions: " << vm.stats.instructions << "\n"

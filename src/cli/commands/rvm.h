@@ -6,7 +6,7 @@ namespace lython {
 
 // Execute a file with the register VM
 //
-//   lython rvm --file script.py [--dis] [--lowered] [--stats]
+//   lython rvm --file script.py [--dis] [--lowered] [--stats] [--coverage[=REPORT]]
 //
 struct RegisterVMCmd: public Command {
     RegisterVMCmd();

@@ -23,6 +23,7 @@
 //
 
 #include "rvm/capabilities.h"
+#include "rvm/coverage.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
 #include "rvm/opcodes.h"
@@ -416,6 +417,17 @@ struct VM {
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;
     bool                     trace     = false;  // print executed instructions
+    // the line and branch coverage of the run (coverage.h): set before the first run_source, the
+    // compiler then records the branches of the prototypes it makes and the dispatch loop marks
+    // the instructions they run. The threads of the VM share it (threads.cpp ThreadJob::coverage)
+    std::shared_ptr<Coverage> coverage;
+    // the prototypes of the file `file` this VM holds are added to its coverage record: call it
+    // before a report of a run several VMs shared (a thread recompiles the main module)
+    void collect_coverage(std::string const& file) {
+        if (coverage != nullptr) {
+            rvm::collect_file_coverage(*this, file);
+        }
+    }
     // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as
     // possible), to find the objects that are not rooted. Set from the LYTHON_GC_STRESS
     // environment variable when it holds a number
@@ -661,6 +673,10 @@ struct VM {
     // with FileRead, the memory file systems...
     bool read_source(std::string const& file, std::string& out);
     std::unordered_map<std::string, std::string> sources;
+    // the coverage of the source of each file read before the constant folding (coverage.h):
+    // its branches and the ranges of its `# pragma: no cover` comments, recorded once the code is
+    // compiled (the branches the folding removed are then known)
+    std::unordered_map<std::string, rvm::CoverageSource> coverage_sources;
     // the attributes of an exception that are not in its __dict__ (made when first used)
     ExcState&           exc_state(Instance* exc);
     // exc.args (a tuple) of an exception instance

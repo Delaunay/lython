@@ -76,6 +76,7 @@ SET(ADD_HEADERS
     rvm/loader.h
     rvm/loop.h
     rvm/capabilities.h
+    rvm/coverage.h
     rvm/portable.h
 
     # vm/garbage_collector.h
@@ -187,6 +188,7 @@ SET(ADD_SOURCE
     rvm/vm.cpp
     rvm/object.cpp
     rvm/builtins.cpp
+    rvm/coverage.cpp
     rvm/exception_group.cpp
     rvm/sys.cpp
     rvm/exec.cpp

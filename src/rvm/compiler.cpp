@@ -1020,6 +1020,8 @@ void Compiler::fail(std::string const& message) {
 Proto* Compiler::compile_module(lython::Module* mod) {
     PrivateScope private_scope("");
     NoGC guard(vm);
+    // the coverage: the branches are recorded while the VM measures them (coverage.h)
+    collecting_coverage = vm.coverage != nullptr;
 
     try {
         future_annotations = future_annotations || has_future_annotations(mod);
@@ -1411,12 +1413,81 @@ static void compute_temp_liveness(Proto* proto) {
     proto->temp_live = std::move(live);
 }
 
+// -----------------------------------------------------------------------------
+// Coverage (coverage.h): the branches of the prototypes made while VM::coverage is set
+// -----------------------------------------------------------------------------
+
+// the branch of the instruction `pc`: the index of its record in Proto::cov::branches
+int Compiler::add_branch(int pc, bool loop) {
+    Proto* proto = fs->proto;
+    ProtoCoverage& cov = proto->cov;
+    if (int(cov.branch_of.size()) < proto->code.size()) {
+        cov.branch_of.resize(proto->code.size(), -1);
+    }
+    int index = int(cov.branches.size());
+    cov.branch_of[std::size_t(pc)] = index;
+    ProtoBranch branch;
+    branch.pc   = pc;
+    branch.line = fs->line;
+    branch.loop = loop;
+    cov.branches.push_back(branch);
+    return index;
+}
+
+// the two sides of the branch `test` / `jump` are known when the block it guards is over:
+// the jump side ran when the instruction after the jump ran, the fallthrough side when the
+// instruction the test falls through to ran
+void Compiler::close_branch(int test, int jump, bool loop) {
+    if (!collecting_coverage) {
+        return;
+    }
+    Proto* proto = fs->proto;
+    ProtoCoverage& cov = proto->cov;
+    if (int(cov.branch_of.size()) < proto->code.size()) {
+        cov.branch_of.resize(proto->code.size(), -1);
+    }
+    int index = cov.branch_of[std::size_t(test)];
+    if (index < 0) {
+        return;
+    }
+    ProtoBranch& branch = cov.branches[std::size_t(index)];
+    // the line of the test: the one the TEST is on (the block it guards may have moved fs->line)
+    branch.line = proto->lines[std::size_t(test)];
+    branch.loop = loop;
+
+    // the jump side: the instruction after the JMP (FORITER / SEND: the one after the test)
+    int after = jump >= 0 ? jump + 1 : test + 2;
+    if (after < int(proto->code.size())) {
+        branch.taken_jump = proto->lines[std::size_t(after)] > 0;
+    }
+    // the fallthrough side: the instruction the test falls through to (the block it guards). The
+    // lowering may have moved it after the jump of an enclosing statement (the `and` of a test:
+    // the block is compiled where the test was), so the side is the first instruction of the
+    // block, not the one right after the test
+    int fallthrough = test + (get_C(proto->code[std::size_t(test)]) != 0 ? 2 : 1);
+    while (fallthrough < int(proto->code.size()) && get_op(proto->code[std::size_t(fallthrough)]) == OpCode::JMP) {
+        fallthrough += 1 + get_sBx(proto->code[std::size_t(fallthrough)]);
+    }
+    if (fallthrough < int(proto->code.size())) {
+        branch.folded = proto->lines[std::size_t(fallthrough)] <= 0;
+    }
+}
+
 void Compiler::close_function(FuncState& state) {
     Proto* proto = state.proto;
     proto->lines.resize(proto->code.size(), -1);
     proto->positions.resize(proto->code.size(), Position::no_position);
     proto->live.resize(proto->code.size(), uint16_t(std::min(proto->maxstack, 65535)));
     compute_temp_liveness(proto);
+    // the coverage: one bit per instruction and per branch, the pc -> branch table
+    if (vm.coverage != nullptr) {
+        ProtoCoverage& cov = proto->cov;
+        cov.executed.resize((proto->code.size() + 63) / 64, 0);
+        cov.taken.resize((cov.branches.size() + 63) / 64, 0);
+        if (int(cov.branch_of.size()) < proto->code.size()) {
+            cov.branch_of.resize(proto->code.size(), -1);
+        }
+    }
     if (proto->maxstack > MAX_REGISTERS) {
         fail("function '" + proto->name + "' needs too many registers (" + std::to_string(proto->maxstack) + ")");
     }
@@ -2225,8 +2296,14 @@ int Compiler::compile_test_jump(ExprNode* test, bool jump_if) {
     }
 
     int reg = operand(test);
-    emit_ABC(OpCode::TEST, reg, 0, jump_if ? 1 : 0);
+    int pc  = emit_ABC(OpCode::TEST, reg, 0, jump_if ? 1 : 0);
     int jump = emit_jump();
+    if (collecting_coverage) {
+        // the two sides of a TEST are known here: the jump side is the one after the jump, the
+        // fallthrough one the instruction the test falls through to
+        add_branch(pc, false);
+        close_branch(pc, jump, false);
+    }
     free_to(save);
     return jump;
 }
@@ -2252,7 +2329,22 @@ static std::set<int> intersect(std::set<int> const& a, std::set<int> const& b) {
 void Compiler::compile_if(If* n) {
     std::vector<int> exits;
 
+    // the branches of the coverage: the test of an `elif` is compiled where the `if` was (the
+    // jumps of the branches are patched at the end), so every branch is closed when the statement
+    // is over (coverage.h)
+    std::vector<PendingBranch> pending;
+    auto                       close = [&]() {
+        for (std::size_t k = pending.size(); k > 0; k--) {
+            PendingBranch const& branch = pending[k - 1];
+            close_branch(branch.test, branch.jump, branch.loop);
+        }
+        pending.clear();
+    };
+
     int next = compile_test_jump(n->test, false);
+    if (collecting_coverage) {
+        pending.push_back({next - 1, next, fs->line, false});
+    }
 
     std::set<int> fallthrough = fs->bound;  // state when the test is false
     compile_body(n->body);
@@ -2263,6 +2355,9 @@ void Compiler::compile_if(If* n) {
         patch_here(next);
         fs->bound = fallthrough;
         next      = compile_test_jump(n->tests[k], false);
+        if (collecting_coverage) {
+            pending.push_back({next - 1, next, fs->line, false});
+        }
 
         fallthrough = fs->bound;
         compile_body(n->bodies[k]);
@@ -2282,6 +2377,7 @@ void Compiler::compile_if(If* n) {
     for (int jump: exits) {
         patch_here(jump);
     }
+    close();
 }
 
 static bool is_true_constant(ExprNode* expr) {
@@ -2307,8 +2403,10 @@ void Compiler::compile_while(While* n) {
 
     int start = here();
     int exit  = -1;
+    int test  = -1;
     if (!is_true_constant(n->test)) {
         exit = compile_test_jump(n->test, false);
+        test = exit - 1;
     }
     // state when the loop exits (the body may run zero times)
     std::set<int> exit_state = fs->bound;
@@ -2320,6 +2418,10 @@ void Compiler::compile_while(While* n) {
 
     compile_body(n->body);
     patch(emit_jump(), start);
+    // the test of a loop runs again on every iteration: its two sides are known here
+    if (test >= 0) {
+        close_branch(test, exit, true);
+    }
 
     std::vector<int>           breaks       = fs->blocks.back().breaks;
     std::vector<std::set<int>> break_states = fs->blocks.back().break_states;
@@ -2370,8 +2472,11 @@ void Compiler::compile_for(For* n) {
     }
 
     int start = here();
-    emit_ABC(OpCode::FORITER, it, value, 0);
-    int exit = emit_jump();
+    int test  = emit_ABC(OpCode::FORITER, it, value, 0);
+    int exit  = emit_jump();
+    if (collecting_coverage) {
+        add_branch(test, true);
+    }
 
     if (!direct) {
         store_target(n->target, value);
@@ -2386,6 +2491,7 @@ void Compiler::compile_for(For* n) {
 
     compile_body(n->body);
     patch(emit_jump(), start);
+    close_branch(test, exit, true);
 
     std::vector<int>           breaks       = fs->blocks.back().breaks;
     std::vector<std::set<int>> break_states = fs->blocks.back().break_states;
@@ -2827,11 +2933,15 @@ void Compiler::compile_await_loop(int it, int target) {
     int value = alloc_reg();
     emit_ABC(OpCode::LOADNONE, sent, 0, 0);
     int loop = here();
-    emit_ABC(OpCode::SEND, value, it, sent);
+    int test = emit_ABC(OpCode::SEND, value, it, sent);
     int exit = emit_jump();
+    if (collecting_coverage) {
+        add_branch(test, true);
+    }
     emit_ABC(OpCode::YIELD, sent, value, 0);
     patch(emit_jump(), loop);
     patch_here(exit);
+    close_branch(test, exit, true);
     emit_ABC(OpCode::MOVE, target, value, 0);
     free_to(std::max(save, target + 1));
 }

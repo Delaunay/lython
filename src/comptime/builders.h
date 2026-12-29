@@ -19,6 +19,7 @@
 // is called).
 
 #include "ast/nodes.h"
+#include "rvm/coverage.h"
 #include "rvm/value.h"
 
 #include <string>

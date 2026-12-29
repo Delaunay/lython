@@ -2054,6 +2054,11 @@ VM::Status VM::run(std::size_t base) {
             for (;;) {
                 Instruction i = code[frame->pc++];
                 int         a = get_A(i);
+                // the coverage: the line of the instruction ran (before it runs: an instruction
+                // that raises ran its line too), see coverage.h
+                if (coverage != nullptr) {
+                    p->cov.mark(frame->pc - 1);
+                }
 
                 if (trace) {
                     std::cerr << p->name << ":" << (frame->pc - 1) << " " << opcode_name(get_op(i)) << " " << a
@@ -2429,7 +2434,14 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::TEST: {
                     TValue v      = R[a];
                     bool   truth  = v.type == VType::Bool ? v.b : truthy(v);
-                    if (truth != (get_C(i) != 0)) {
+                    if (coverage != nullptr) {
+                        // the side that ran: the jump (frame->pc) or the fallthrough (pc + 2)
+                        p->cov.mark_branch(frame->pc - 1);
+                        if (truth != (get_C(i) != 0)) {
+                            frame->pc += 1;
+                        }
+                        p->cov.mark(frame->pc);
+                    } else if (truth != (get_C(i) != 0)) {
                         frame->pc += 1;
                     }
                     break;
@@ -2744,6 +2756,14 @@ VM::Status VM::run(std::size_t base) {
                     if (has) {
                         R[get_B(i)] = value;
                         frame->pc += 1;  // skip the exit jump
+                        if (coverage != nullptr) {
+                            p->cov.mark_branch(frame->pc - 2);
+                            p->cov.mark(frame->pc);
+                        }
+                    } else if (coverage != nullptr) {
+                        // the loop is over: the instruction after the exit jump ran
+                        p->cov.mark_branch(frame->pc - 2);
+                        p->cov.mark(frame->pc);
                     }
                     break;
                 }
@@ -2759,6 +2779,10 @@ VM::Status VM::run(std::size_t base) {
                     R[a]           = value;
                     if (yielded) {
                         frame->pc += 1;  // skip the exit jump
+                    }
+                    if (coverage != nullptr) {
+                        p->cov.mark_branch(frame->pc - (yielded ? 2 : 1));
+                        p->cov.mark(frame->pc);
                     }
                     break;
                 }
@@ -3547,6 +3571,16 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         error.formatted = "RecursionError: " + error.msg;
     };
 
+    // the branches of the source and the `# pragma: no cover` ranges are read before the constant
+    // folding: the branches the folding removes are then known (they are reported as folded, never
+    // as missed). The scan itself runs at the end of the compilation (compile_code), when the
+    // compiled branches are known
+    if (vm.coverage != nullptr) {
+        rvm::CoverageSource source;
+        rvm::scan_coverage_source(vm, filename, mod.get(), source);
+        vm.coverage_sources[filename] = std::move(source);
+    }
+
     // `lython rvm --strict`: the diagnostics of sema stop the compilation of the program
     // files (not the standard library, whose modules are dynamic on purpose, nor the code
     // given to exec / eval / compile, whose namespace sema does not know). A module importing
@@ -3817,6 +3851,19 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
                 error.end_lineno = error.lineno;
                 error.end_offset = error.offset;
             }
+        }
+    }
+    // the coverage (coverage.h): the lines and the branches of the prototypes of the file, and
+    // the branches of its source the folding removed
+    if (vm.coverage != nullptr) {
+        std::vector<Proto*> protos;
+        if (proto != nullptr) {
+            protos.push_back(proto);
+        }
+        rvm::collect_coverage(vm, filename, protos);
+        auto found = vm.coverage_sources.find(filename);
+        if (found != vm.coverage_sources.end()) {
+            rvm::record_coverage_source(vm, filename, found->second);
         }
     }
     return proto;

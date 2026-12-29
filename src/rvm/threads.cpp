@@ -609,6 +609,10 @@ struct ThreadJob {
     std::string                          loop_backend;
     std::size_t                          gc_stress = 0;
     int                                  max_depth = 1000;
+    // the coverage of the parent (coverage.h): the thread records into it, the merge is by source
+    // line (the child recompiles the main module, its pcs are not the ones of the parent). The
+    // coverage has its own mutex (Coverage::mutex): the child records into it from its own thread
+    std::shared_ptr<Coverage> coverage;
 };
 
 struct ThreadState: NativeState {
@@ -654,7 +658,12 @@ struct ThreadState: NativeState {
 // held by the VM that started a thread: joins it when the VM is destroyed
 struct ThreadJoiner {
     explicit ThreadJoiner(std::shared_ptr<ThreadState> state): state(std::move(state)) {}
-    ~ThreadJoiner() { state->join_native(); }
+    ~ThreadJoiner() {
+        // the thread may still be recording into the shared coverage: it is joined first
+        std::unique_lock<std::mutex> lock(state->job.coverage != nullptr ? state->job.coverage->mutex
+                                                                        : state->mutex);
+        state->join_native();
+    }
 
     ThreadJoiner(ThreadJoiner const&)            = delete;
     ThreadJoiner& operator=(ThreadJoiner const&) = delete;
@@ -682,6 +691,12 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module
         vm.main_file    = job.main_file.empty() ? "<none>" : job.main_file;
+        // the coverage of the parent: recorded by this thread, read by the parent once joined
+        // (ThreadJoiner takes the mutex below, join takes it too)
+        if (job.coverage != nullptr) {
+            std::lock_guard<std::mutex> lock(job.coverage->mutex);
+            vm.coverage                 = job.coverage;
+        }
         if (job.gc_stress > 0) {
             vm.set_gc_stress(job.gc_stress);
         }
@@ -833,6 +848,7 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.loop_backend = vm.loop_backend;
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
+    job.coverage     = vm.coverage;
 
     if (!name.is_undef() && !name.is_none()) {
         state->name = vm.to_str(name);
