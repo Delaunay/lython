@@ -114,6 +114,8 @@ bool is_classmethod(FunctionDef* def);
 // abstractmethod, overload, functools.wraps(...), ...): its signature is checked
 bool transparent_decorators(FunctionDef* def);
 
+extern Node* sema_test_probe;
+
 struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitorTrait> {
     Bindings bindings;  // This should be outside of sema so it can live on after sema
     bool     forwardpass = false;
@@ -323,6 +325,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
             first_declarations[name][binding] = true;
         }
     }
+
+    // temporary probe of the "one name, one type" report (removed before committing)
+    static void probe_set(Node* n);
 
     // the target of the statement that binds a name (the `Name` of `x = 1`, the `Attribute` of
     // `self.x = 1`, the `Target` of `for x in ...`): the related location of the report of the

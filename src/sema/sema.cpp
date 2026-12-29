@@ -19,9 +19,7 @@ Node* sema_test_probe = nullptr;
 
 void sema_test_probe_set(Node* n) { sema_test_probe = n; }
 
-}  // namespace lython
-
-namespace lython {
+void SemanticAnalyser::probe_set(Node* n) { sema_test_probe = n; }
 
 static String container_name(TypeExpr* type);
 Arrow* get_arrow(
@@ -119,6 +117,10 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     auto* name = cast<Name>(expr);
     // the binding comes from an `x: T` annotation: the name is redeclared, not just assigned
     bool annotated = binding_annotated;
+    // the node the report of the rule points at as the target of this binding (`x` of
+    // `x: i32 = 1`): the binding entry of a name holds the *value* of its statement, the target
+    // of it is the declaration of the name and nothing else
+    Node* target = binding_target(expr);
 
     if (name != nullptr && !scope_declarations.empty()) {
         scope_declarations[scope_declarations.size() - 1].assigned.push_back(name->id);
@@ -153,14 +155,13 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
             // `x: i32 = 1`) is the node of the report, never that value (`1` of it)
             if (first_declaration(name->id, previous->value) == nullptr) {
                 mark_first_declaration(name->id, previous->value);
-                mark_first_declaration(name->id, binding_target(previous->value));
+                if (Node* previous_target = binding_target(previous->value)) {
+                    mark_first_declaration(name->id, previous_target);
+                }
             }
             if (sema_test_probe != nullptr) {
-                Node* probe_first = first_binding(name->id, previous->value);
-                DiagnosticRange pr = DiagnosticRange::of(probe_first);
-                semalog.info(LOC, "PROBE first_kind {} first_col {}",
-                             int(probe_first != nullptr ? int(probe_first->kind) : int(NodeKind::Name)),
-                             int(pr.col_offset));
+                fprintf(stderr, "PROBE prev %s value %p\n", std::string(str(name->id)).c_str(),
+                        (void*)previous->value);
             }
             // the previous binding is not a binding sema knows the type of (an unannotated
             // parameter, the target of a `for`, ...): it did not fix the type of the name, this
@@ -207,6 +208,15 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // (`x` of `x: i32 = 1`), never its value (`1` of it)
         add_name(name->id, value, type);
         bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
+        if (target != nullptr) {
+            // the target of the binding is the declaration of the name: the report of the rule
+            // points at it, never at the value the statement binds
+            mark_first_declaration(name->id, target);
+            if (sema_test_probe != nullptr) {
+                fprintf(stderr, "PROBE mark %s target %p\n", std::string(str(name->id)).c_str(),
+                        (void*)target);
+            }
+        }
         return true;
     }
 
@@ -281,6 +291,19 @@ void SemanticAnalyser::check_one_type(ExprNode*     target,
         if (first == nullptr) {
             first = binding_target(previous->value);
         }
+        if (sema_test_probe != nullptr) {
+            Node* tgt = binding_target(previous->value);
+            fprintf(stderr,
+                    "PROBE cot %s prev %p col %d first %p col %d target %p col %d "
+                    "marked %d\n",
+                    std::string(str(name->id)).c_str(), (void*)previous->value,
+                    int(previous->value != nullptr ? DiagnosticRange::of(previous->value).col_offset
+                                                   : -1),
+                    (void*)first,
+                    int(first != nullptr ? DiagnosticRange::of(first).col_offset : -1), (void*)tgt,
+                    int(tgt != nullptr ? DiagnosticRange::of(tgt).col_offset : -1),
+                    int(tgt != nullptr && first_declaration(name->id, tgt) != nullptr));
+        }
         report_retype(target, value, name->id, previous->type, first,
                       previous->annotated, type, annotated, depth);
     }
@@ -318,27 +341,15 @@ Node* SemanticAnalyser::binding_target(Node* binding) {
 // the statement that bound it, so the target of that value is looked up in the marks of
 // mark_first_declaration (the target of the binding of a name is marked there too)
 Node* SemanticAnalyser::first_binding(StringRef name, Node* binding) {
-    if (first_declaration(name, binding) != nullptr) {
-        if (sema_test_probe != nullptr) {
-            DiagnosticRange r = DiagnosticRange::of(binding);
-            semalog.info(LOC, "PROBE fb direct {} kind {} col {}", std::string(str(name)),
-                         int(binding != nullptr ? int(binding->kind) : int(NodeKind::Name)), int(r.col_offset));
-        }
-        return binding;
-    }
+    // the target of the binding wins over the binding itself: the binding entry of a name holds
+    // the *value* of its statement, and the value is marked as a declaration too (the statements
+    // that have no target of their own), but the report points at the name of the declaration
     Node* target = binding_target(binding);
     if (target != nullptr && first_declaration(name, target) != nullptr) {
-        if (sema_test_probe != nullptr) {
-            DiagnosticRange r = DiagnosticRange::of(target);
-            semalog.info(LOC, "PROBE fb target {} kind {} col {}", std::string(str(name)),
-                         int(target->kind), int(r.col_offset));
-        }
         return target;
     }
-    if (sema_test_probe != nullptr) {
-        DiagnosticRange r = DiagnosticRange::of(binding);
-        semalog.info(LOC, "PROBE fb fallback {} kind {} col {}", std::string(str(name)),
-                     int(binding != nullptr ? int(binding->kind) : int(NodeKind::Name)), int(r.col_offset));
+    if (first_declaration(name, binding) != nullptr) {
+        return binding;
     }
     return binding;
 }
@@ -457,6 +468,15 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     if (is_class_type(old_t) && is_class_type(type)) {
         return;
     }
+    if (sema_test_probe != nullptr) {
+        DiagnosticRange fr = DiagnosticRange::of(first);
+        fprintf(stderr,
+                "PROBE report %s first_kind %d first_col %d first_end %d old %s new %s\n",
+                std::string(str(name)).c_str(),
+                int(first != nullptr ? int(first->kind) : int(NodeKind::Name)), int(fr.col_offset),
+                int(fr.end_col_offset), std::string(str(old_t)).c_str(),
+                std::string(str(type)).c_str());
+    }
     // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
     // and reports it once, at the binding that does not match it: one report per name of the
     // scope now analysed (the names of two functions are two names)
@@ -469,11 +489,6 @@ void SemanticAnalyser::report_retype(ExprNode*     target,
     // the statement that binds the name the second time (the report is anchored on it); the
     // first declaration of the name is the related location of the record
     SEMA_ERROR(target, RedeclaredName, name, old_t, type, first, redeclared);
-    if (sema_test_probe != nullptr) {
-        DiagnosticRange r = DiagnosticRange::of(first);
-        semalog.info(LOC, "PROBE report {} first_kind {} first_col {}", std::string(str(name)),
-                     int(first != nullptr ? int(first->kind) : int(NodeKind::Name)), int(r.col_offset));
-    }
 }
 
 // The report of the rule is made once per name of the scope now analysed: the names of two
