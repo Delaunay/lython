@@ -31,6 +31,27 @@ struct Composition {
     uint32_t composite;
 };
 
+struct ClassRange {
+    uint32_t lo;
+    uint32_t hi;
+    uint8_t  flags;
+};
+
+struct CaseMap {
+    uint32_t cp;
+    uint32_t upper;
+    uint32_t lower;
+    uint32_t title;
+};
+
+// a case mapping to several characters: kind 0 upper, 1 lower, 2 title
+struct CaseSpecial {
+    uint32_t cp;
+    uint8_t  kind;
+    uint8_t  size;
+    uint32_t chars[3];
+};
+
 #include "utilities/unicode_tables.inc"
 
 template <typename T, std::size_t N>
@@ -129,6 +150,89 @@ bool is_printable(uint32_t cp) {
     }
     return find_range(nonprintable_ranges, cp) == nullptr;
 }
+
+uint8_t unicode_class(uint32_t cp) {
+    if (cp < 0x80) {
+        return 0;
+    }
+    ClassRange const* range = find_range(class_ranges, cp);
+    return range != nullptr ? range->flags : 0;
+}
+
+namespace {
+
+CaseMap const* find_case(uint32_t cp) {
+    CaseMap const* end = case_maps + sizeof(case_maps) / sizeof(case_maps[0]);
+    CaseMap const* it  = std::lower_bound(
+        case_maps, end, cp, [](CaseMap const& map, uint32_t value) { return map.cp < value; });
+    return it != end && it->cp == cp ? it : nullptr;
+}
+
+void append_utf8(uint32_t cp, std::string& out) {
+    if (cp < 0x80) {
+        out += char(cp);
+    } else if (cp < 0x800) {
+        out += char(0xC0 | (cp >> 6));
+        out += char(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += char(0xE0 | (cp >> 12));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    } else {
+        out += char(0xF0 | (cp >> 18));
+        out += char(0x80 | ((cp >> 12) & 0x3F));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    }
+}
+
+void full_case(uint32_t cp, uint8_t kind, uint32_t simple, std::string& out) {
+    // a character that maps to several has no simple mapping (the table maps it to itself)
+    if (simple != cp || cp < 0x80) {
+        append_utf8(simple, out);
+        return;
+    }
+    CaseSpecial const* end = case_specials + sizeof(case_specials) / sizeof(case_specials[0]);
+    for (CaseSpecial const* it = case_specials; it != end; ++it) {
+        if (it->cp == cp && it->kind == kind) {
+            for (uint8_t i = 0; i < it->size; ++i) {
+                append_utf8(it->chars[i], out);
+            }
+            return;
+        }
+    }
+    append_utf8(simple, out);
+}
+
+}  // namespace
+
+uint32_t simple_upper(uint32_t cp) {
+    if (cp < 0x80) {
+        return (cp >= 'a' && cp <= 'z') ? cp - 32 : cp;
+    }
+    CaseMap const* map = find_case(cp);
+    return map != nullptr ? map->upper : cp;
+}
+
+uint32_t simple_lower(uint32_t cp) {
+    if (cp < 0x80) {
+        return (cp >= 'A' && cp <= 'Z') ? cp + 32 : cp;
+    }
+    CaseMap const* map = find_case(cp);
+    return map != nullptr ? map->lower : cp;
+}
+
+uint32_t simple_title(uint32_t cp) {
+    if (cp < 0x80) {
+        return simple_upper(cp);
+    }
+    CaseMap const* map = find_case(cp);
+    return map != nullptr ? map->title : cp;
+}
+
+void upper_utf8(uint32_t cp, std::string& out) { full_case(cp, 0, simple_upper(cp), out); }
+void lower_utf8(uint32_t cp, std::string& out) { full_case(cp, 1, simple_lower(cp), out); }
+void title_utf8(uint32_t cp, std::string& out) { full_case(cp, 2, simple_title(cp), out); }
 
 bool utf8_next(String const& text, std::size_t& i, uint32_t& cp) {
     unsigned char c = (unsigned char)text[i];

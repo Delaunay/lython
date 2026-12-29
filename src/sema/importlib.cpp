@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include <filesystem>
+#include "os/files.h"
 #include "utilities/printing.h"
 
 #include "lexer/buffer.h"
@@ -162,13 +163,9 @@ String ImportLib::lookup_module(StringRef const& module_path, Array<String> cons
 
      bool is_mod = false;
 
-#if BUILD_WINDOWS
-    // Windows use wchar, so we convert to a unicode string first
-    const char* cpath = fs::current_path().u8string().c_str();
-    String path = String(cpath);
-#else
-    String path = String(fs::current_path().c_str());
-#endif
+    std::string cwd;
+    files::getcwd(cwd);
+    String path = String(cwd.c_str());
 
     auto path_mod = is_module(
         module_frags,                           //
@@ -199,7 +196,11 @@ bool ImportLib::is_namespace_package(StringRef const& modulepath) const {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         paths = syspaths;
     }
-    paths.push_back(String(fs::current_path().string().c_str()));
+    {
+        std::string cwd;
+        files::getcwd(cwd);
+        paths.push_back(String(cwd.c_str()));
+    }
     for (String const& path: paths) {
         if (path.empty()) {
             continue;

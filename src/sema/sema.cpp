@@ -4694,7 +4694,7 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     block.binding_start = int(bindings.bindings.size());
     PopGuard blocks(code_blocks, block);
     // global / nonlocal declarations of the class body
-    PopGuard cdecl(scope_declarations, ScopeDeclarations());
+    PopGuard class_decls(scope_declarations, ScopeDeclarations());
     // a loop around the class cannot be left from its body
     PopGuard loops(loop_depth, 0);
     PopGuard stars(except_star_depth, 0);
