@@ -34,7 +34,10 @@ def normcase(s):
 def isabs(s):
     s = os.fspath(s)
     sep = _get_sep(s)
-    return _splitdrive(s)[1].startswith(sep)
+    rest = _splitdrive(s)[1]
+    if _drives and rest[:1] == (b'\\' if isinstance(s, bytes) else '\\'):
+        return True  # D:\\x (a path of the environment)
+    return rest.startswith(sep)
 
 def join(a, *p):
     a = os.fspath(a)
@@ -261,6 +264,9 @@ except ImportError:
             dotdot = '..'
         if path == empty:
             return dot
+        if _drives:
+            # a path of Windows (the environment: TMPDIR, USERPROFILE) as a path of lython
+            path = path.replace(b'\\' if isinstance(path, bytes) else '\\', sep)
         drive, initial_slashes, path = splitroot(path)
         comps = path.split(sep)
         new_comps = []

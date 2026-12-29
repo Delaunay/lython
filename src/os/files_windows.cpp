@@ -83,6 +83,17 @@ int64_t unix_ns(FILETIME const& time) {
     return (ticks - 116444736000000000LL) * 100;
 }
 
+// st_ino / st_dev / st_nlink: the CRT gives 0, 0 and 1 (os.path.samefile, shutil, hard links need
+// them), the handle knows the file index, the volume and the links
+void identity(HANDLE handle, Stat& out) {
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (handle != INVALID_HANDLE_VALUE && GetFileInformationByHandle(handle, &info)) {
+        out.ino   = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+        out.dev   = info.dwVolumeSerialNumber;
+        out.nlink = info.nNumberOfLinks;
+    }
+}
+
 // the permission bits of POSIX as the CRT knows them: readable always, writable or not
 int permission(int mode) { return (mode & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD; }
 
@@ -251,6 +262,7 @@ int fstat(int fd, Stat& out) {
         return errno;
     }
     convert(st, out);
+    identity(reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), out);
     return 0;
 }
 
@@ -291,10 +303,17 @@ int stat(std::string const& path, Stat& out, bool follow_symlinks) {
         }
     }
     struct _stat64 st;
-    if (::_wstat64(wide(path).c_str(), &st) != 0) {
+    std::wstring name = wide(path);
+    if (::_wstat64(name.c_str(), &st) != 0) {
         return errno;
     }
     convert(st, out);
+    HANDLE handle = CreateFileW(name.c_str(), FILE_READ_ATTRIBUTES, share_all, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    identity(handle, out);
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+    }
     return 0;
 }
 
