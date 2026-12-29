@@ -179,6 +179,11 @@ struct LogSystem {
         static LogSystem sys;
         return sys;
     }
+
+    // the process wide outputs are dropped by index (the proxy of a logger keeps its index):
+    // the server modes (lsp, mcp) drop the stdout output so that no log ever reaches the stream
+    // that carries the protocol messages
+    void remove_output(int index);
 };
 
 

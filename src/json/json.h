@@ -132,7 +132,9 @@ class Writer {
 
 class Value;
 using Array  = std::vector<Value>;
-using Object = std::vector<std::pair<std::string, Value>>;  // in document order
+// the members of an object, in document order. `find` is the lookup of the last member of a
+// name: a document may repeat a key, the last one is the value of the protocol
+using Object = std::vector<std::pair<std::string, Value>>;
 
 class Value {
   public:
@@ -168,6 +170,9 @@ class Value {
 
     // the value of the last member named key of an object, null when there is none
     Value const* find(std::string_view key) const;
+
+    // the members of an object named key, in document order (an array or a scalar has none)
+    Array members(std::string_view key) const;
 
     bool operator==(Value const& other) const { return data == other.data; }
     bool operator!=(Value const& other) const { return !(*this == other); }
