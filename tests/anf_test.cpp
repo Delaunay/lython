@@ -92,6 +92,7 @@ struct CopyWalk: public TreeWalk<CopyWalk, false, ANFVisitorTrait> {
 static bool has_syntax_errors(Module* mod) {
     ImportLib imports;
     imports.read_files     = false;
+    imports.read_host_source = false;
     imports.runtime_module = [](String const&) { return true; };
 
     SemanticAnalyser sema(&imports);

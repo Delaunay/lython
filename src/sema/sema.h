@@ -176,6 +176,15 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool                                  rewrite_calls = true;
     ExprContext                           expr_context = ExprContext::Load;
 
+    // the package of the module being analysed (Module::package, the file it was read from),
+    // empty for the code given to exec / eval / compile: the relative imports (`from .m import x`)
+    // are resolved against it
+    String module_package;
+    // the names of `from m import x` of a module sema read
+    TypeExpr* bind_imported(ImportLib::ImportedLib* imported, class ImportFrom* n);
+    // the names of an import whose module sema does not read are unknown
+    void bind_unknown(class ImportFrom* n);
+
     Logger& semalog = lython::outlog();
 
     // Should I remove the types for the runtime info
@@ -663,6 +672,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // a class sema cannot know all the attributes of: a base that is not a class sema knows,
     // a decorator, a metaclass, __getattr__
     bool open_class(ClassDef* cls, int depth = 0);
+    // the class or one of its bases has a metaclass (`class E(Enum)`)
+    bool has_metaclass(ClassDef* cls, int depth = 0);
 
     void check_yielded(ExprNode* value, TypeExpr* value_t);
 

@@ -1010,8 +1010,12 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         if (Name* name = cast<Name>(sub->value)) {
             BindingEntry* entry = bindings.find(name->id);
             // Box[i32]: the instances of a generic class are typed by the class
-            if (entry != nullptr && cast<ClassDef>(entry->value) != nullptr &&
-                protocol_name(annotation).empty()) {
+            ClassDef* cls = entry != nullptr ? cast<ClassDef>(entry->value) : nullptr;
+            // InitVar[int] (lib/dataclasses.py): the class says what its subscript is
+            if (cls != nullptr && find(cls->body, StringRef("__class_getitem__")) != nullptr) {
+                return nullptr;
+            }
+            if (cls != nullptr && protocol_name(annotation).empty()) {
                 return make_ref(annotation, str(name->id), Type_t());
             }
             // Iterable[T] (builtins.pyi): the parameter is a type
@@ -4947,21 +4951,29 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
     }
 
     for (int i = int(decorators.size()) - 1; i >= 0; i--) {
+        ExprNode* expr = decorators[i].expr;
         Arrow* deco_t = cast<Arrow>(types[i]);
         if (deco_t == nullptr) {
             value_t = nullptr;  // unknown or not a function (class, callable object)
             continue;
         }
 
-        ExprNode* expr = decorators[i].expr;
-        if (deco_t->arg_count() != 1) {
+        // @deco: the decorator takes the decorated value. @deco(args...): the factory is
+        // applied to its arguments and returns the decorator applied here; its arguments are
+        // checked where the factory's name is bound, what it returns is unknown here (sema does
+        // not run the module), so the factory is not applied again
+        //
+        // `def deco(cls=None)` is a factory too: python applies it with the decorated value or
+        // without it (`@deco` and `@deco(...)`), and what it returns is unknown here
+        bool factory = cast<Call>(expr) != nullptr || !deco_t->defaults.empty();
+        if (deco_t->arg_count() != 1 && !factory) {
             SEMA_ERROR(expr,
                        TypeError,
                        fmt::format("TypeError: {}() takes {} positional arguments but 1 was given",
                                    str(expr),
                                    deco_t->arg_count()),
                        "E-type-arity");
-        } else if (value_t != nullptr && deco_t->args[0] != nullptr &&
+        } else if (!factory && value_t != nullptr && deco_t->args[0] != nullptr &&
                    !accepts(deco_t->args[0], value_t, depth)) {
             SEMA_ERROR(expr,
                        TypeError,
@@ -4970,7 +4982,7 @@ TypeExpr* SemanticAnalyser::check_decorators(Array<Decorator>& decorators, TypeE
                                    str(deco_t->args[0]),
                                    str(value_t)));
         }
-        value_t = deco_t->returns;
+        value_t = factory ? nullptr : deco_t->returns;
     }
     return value_t;
 }
@@ -5085,6 +5097,11 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             value_t = exec(value, depth);
 
             if (!is_type(value_t, depth, LOC)) {
+                value_t = nullptr;
+            }
+            // the body of a class with a metaclass (an Enum): the metaclass makes the values the
+            // body binds (`R = auto()` is a member of the enum, not an `auto`), they are unknown
+            if (has_metaclass(n)) {
                 value_t = nullptr;
             }
         }
@@ -5447,6 +5464,29 @@ TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
     }
 
     return type;
+}
+
+bool SemanticAnalyser::has_metaclass(ClassDef* cls, int depth) {
+    if (cls == nullptr || depth > 32) {
+        return false;
+    }
+    for (Keyword const& kw: cls->keywords) {
+        if (str(kw.arg) == "metaclass") {
+            return true;
+        }
+    }
+    for (ExprNode* base: cls->bases) {
+        ClassDef* base_cls = find_class(base);
+        // the base of a class of an imported module (its nodes are shared) is a name of that
+        // module, this analysis may not see it (`Flag(Enum)` of lib/enum.py): it may have one
+        if (base_cls == nullptr && cls->shared) {
+            return true;
+        }
+        if (base_cls != cls && has_metaclass(base_cls, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
 }
 TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
     if (!check_target(n->target, TargetUse::AugAssign)) {
@@ -6767,6 +6807,17 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     module_names.clear();
     global_names.clear();
     collect_bound_names(stmt->body, module_names, true, global_names);
+
+    // the module knows its own name and its package: the relative imports resolve against them
+    // (`from .base import x` in pkg.sub reads pkg.base)
+    String old_package = module_package;
+    module_package     = stmt->package;
+    struct RestoreModuleName {
+        SemanticAnalyser& self;
+        String            package;
+        ~RestoreModuleName() { self.module_package = package; }
+    } restore_name{*this, old_package};
+
     // the module level definitions are bound right away (forward references)
     bind_forward_names(stmt->body);
     struct RestoreForward {

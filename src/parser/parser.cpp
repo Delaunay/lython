@@ -228,6 +228,52 @@ void Parser::ensure_valid() {
     }
 }
 
+// the file name without its extension (`a/b.py` gives `b`)
+static String without_extension(String const& path) {
+    std::size_t dot = path.find_last_of('.');
+    return dot != String::npos && dot > 0 ? path.substr(0, dot) : path;
+}
+
+// the module is named after the file it is read from; the importer names the modules it reads
+// itself (ImportLib names them after the name it imported), the embedding names the ones it gives
+Module* Parser::parse_module() {
+    // the nodes of the module are numbered from 1 (see NodeIds), the module itself included
+    NodeIds::begin();
+    // the module is made with `new`, not with new_object: its id is given to it directly
+    Module* module   = new Module(NodeIds::next());
+    module->class_id = meta::type_id<Module>();
+
+    // the sequence is closed whatever happens: the nodes of a module that failed to parse
+    // keep their ids, the ones built after the parse (by the passes) get none
+    struct CloseIds {
+        ~CloseIds() { NodeIds::end(); }
+    } close_ids;
+
+    // the module is named after the file it is read from: `a/b.py` is `a.b`, `a/__init__.py` is
+    // the package `a` (Module::name / Module::package, the relative imports and `__name__`). A
+    // file given to the compiler by hand (`<stdin>`, `<test>`) is not named: it is no package
+    String path(_lex.file_name().c_str());
+    if (!path.empty() && path[0] != '<') {
+        std::size_t slash = path.find_last_of('/');
+        if (slash == String::npos) {
+            module->name = without_extension(path);
+        } else {
+            String directory = path.substr(0, slash);
+            String file      = without_extension(path.substr(slash + 1));
+            module->name     = file == "__init__" ? directory : directory + "." + file;
+            std::replace(std::begin(module->name), std::end(module->name), '/', '.');
+            std::replace(std::begin(module->name), std::end(module->name), '\\', '.');
+        }
+        // the package of a relative import: the module of the directory holding the file
+        module->package = module->name;
+        std::size_t dot = module->package.find_last_of('.');
+        module->package = dot != String::npos ? module->package.substr(0, dot) : String();
+    }
+
+    parse_to_module(module);
+    return module;
+}
+
 Array<Diagnostic> Parser::diagnostics() {
     Array<Diagnostic> diagnostics;
     diagnostics.reserve(errors.size());
