@@ -17,6 +17,7 @@ Contents:
    testing
    coverage
    jsonrpc
+   complexity
 
 
 Indices and tables

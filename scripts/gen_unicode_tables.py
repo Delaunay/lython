@@ -8,6 +8,12 @@ Tables used by the lexer for the non ASCII identifiers:
   the identifier characters, the canonical combining classes and the canonical
   composition pairs (Hangul syllables are handled algorithmically)
 
+and by the str methods (isalpha, isupper, upper, title, ...), so they give what
+python gives on every system, without the locale of the host:
+
+* the character classes of python, outside ASCII
+* the case mappings: one character (simple) and several characters (ß -> SS)
+
 Usage: python3 scripts/gen_unicode_tables.py > src/utilities/unicode_tables.inc
 """
 
@@ -119,6 +125,64 @@ def main(out):
     w("static const Composition compositions[] = {\n")
     for a, b, c in pairs:
         w("    {0x%X, 0x%X, 0x%X},\n" % (a, b, c))
+    w("};\n\n")
+    # the character classes of str.isalpha / isupper / ..., runs of characters with the same flags
+    flags = (
+        (1, str.isalpha),
+        (2, str.isupper),
+        (4, str.islower),
+        (8, str.isspace),
+        (16, str.isdecimal),
+        (32, str.isdigit),
+        (64, str.isnumeric),
+        # the Cased property: upper, lower or title case (Lt: ǅ)
+        (128, lambda ch: ch.isupper() or ch.islower() or ch.istitle()),
+    )
+    w("static const ClassRange class_ranges[] = {\n")
+    first = None
+    prev = 0
+    for c in range(0x80, MAX + 1):
+        f = 0
+        if c < MAX:
+            ch = chr(c)
+            for bit, pred in flags:
+                if pred(ch):
+                    f |= bit
+        if first is not None and f != prev:
+            w("    {0x%X, 0x%X, %d},\n" % (first, c - 1, prev))
+            first = None
+        if f != 0 and first is None:
+            first = c
+        prev = f
+    w("};\n\n")
+
+    # the case mappings of the characters a mapping changes; a mapping to several characters
+    # (python's full case mapping) is in case_specials, its simple mapping is the character itself
+    def single(m, c):
+        return ord(m) if len(m) == 1 else c
+
+    maps = []
+    specials = []
+    for c in range(0x80, MAX):
+        ch = chr(c)
+        up, lo, ti = ch.upper(), ch.lower(), ch.title()
+        if up == ch and lo == ch and ti == ch:
+            continue
+        maps.append((c, single(up, c), single(lo, c), single(ti, c)))
+        for kind, m in ((0, up), (1, lo), (2, ti)):
+            if len(m) > 1:
+                assert len(m) <= 3
+                cps = [ord(x) for x in m] + [0] * (3 - len(m))
+                specials.append((c, kind, len(m), cps))
+
+    w("static const CaseMap case_maps[] = {\n")
+    for c, up, lo, ti in maps:
+        w("    {0x%X, 0x%X, 0x%X, 0x%X},\n" % (c, up, lo, ti))
+    w("};\n\n")
+
+    w("static const CaseSpecial case_specials[] = {\n")
+    for c, kind, n, cps in specials:
+        w("    {0x%X, %d, %d, {0x%X, 0x%X, 0x%X}},\n" % (c, kind, n, cps[0], cps[1], cps[2]))
     w("};\n\n")
     w("// clang-format on\n")
 
