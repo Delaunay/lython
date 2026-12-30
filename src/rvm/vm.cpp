@@ -3595,6 +3595,15 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     // the deadline of the waits is the one of this run: a VM run twice does not wait until the
     // deadline of the run before it (VM::wait_deadline, loop_sleep)
     waits_deadline = run_deadline;
+    // the output of this run goes to a buffer of its own: a VM run twice does not append the
+    // output of the second run to the output of the first (VM::captured_stdout)
+    std::unique_ptr<std::stringstream> run_out, run_err;
+    if (capture_out != nullptr) {
+        run_out = std::make_unique<std::stringstream>();
+        run_err = std::make_unique<std::stringstream>();
+        out     = run_out.get();
+        err     = run_err.get();
+    }
     // the heap of the run starts from what it holds now: a VM run twice does not count the heap
     // of the first run twice (VM::memory_used, VM::check_limits)
     std::size_t heap_at_start = memory_cap != 0 ? memory_used() : 0;
@@ -3656,6 +3665,13 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         pop_frame();
     }
     pins.pop_back();
+    // the output of this run is kept in its own buffer: the output of the run before it stays
+    if (run_out != nullptr) {
+        *capture_out = std::move(*run_out);
+        *capture_err = std::move(*run_err);
+        out          = capture_out.get();
+        err          = capture_err.get();
+    }
     result.output_bytes = output_written - written;
     return result;
 }

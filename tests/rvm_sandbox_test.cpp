@@ -262,7 +262,7 @@ TEST_CASE("RVM_sandbox_default_deny") {
             "        print(e)\n");
     INFO(r.result.error);
     REQUIRE(r.result.ok);
-    REQUIRE(r.out == "hello\n120\nNo module named '_os'\nNo module named 'threads'\n");
+    REQUIRE(r.out == "120\nNo module named '_os'\nNo module named 'threads'\n");
 
     // a sandbox may refuse another module: `import gc` is then a ModuleNotFoundError
     rvm::SandboxOptions gc_denied;
@@ -487,17 +487,46 @@ TEST_CASE("RVM_sandbox_time") {
     REQUIRE(result.reason == rvm::StopReason::Time);
     REQUIRE(elapsed < 5);  // the sleep did not run to its end
 
-    // a program inside its time runs (a fresh VM: the deadline of the run is measured from its
-    // start, the one of the run above is spent)
+    // a program inside its time runs: the deadline of a run is measured from the start of that
+    // run, never from the start of an earlier run of the same VM (VM::run_deadline). The output
+    // of the run is its own too: a VM run twice does not append the output of the second run to
+    // the output of the first (VM::captured_stdout)
     rvm::SandboxOptions       quick;
-    quick.caps                = Capabilities::all();
+    quick.caps                = Capabilities::all().without(Capability::Output);
     quick.limits.seconds      = 30;
     quick.deny_modules        = {"threads"};
     std::unique_ptr<rvm::VM>  fast = rvm::VM::sandbox(quick);
     rvm::RunResult            done = fast->run_source("import time\ntime.sleep(0.01)\nprint('done')\n");
     INFO(done.error);
+    INFO(fast->captured_stdout());
+    INFO(stop_reason_name(done.reason));
     REQUIRE(done.ok);
     REQUIRE(fast->captured_stdout() == "done\n");
+
+    // the same VM runs a second program that waits: the deadline of the waits is the one of the
+    // run that is running now, not the one of the run above (VM::waits_deadline), and the output
+    // of that run is its own (VM::captured_stdout)
+    rvm::RunResult            twice = fast->run_source("import time\ntime.sleep(0.01)\nprint('again')\n");
+    INFO(twice.error);
+    INFO(fast->captured_stdout());
+    REQUIRE(twice.ok);
+    REQUIRE(fast->captured_stdout() == "again\n");
+
+    // a sandbox without the Output capability writes to its own buffer: the output of the run
+    // above does not leak into it (RVM_sandbox_default_deny reads the buffer of the VM)
+    rvm::SandboxOptions       quiet_options;
+    quiet_options.caps        = Capabilities::none();
+    quiet_options.deny_modules = {"threads"};
+    std::unique_ptr<rvm::VM>  quiet = rvm::VM::sandbox(quiet_options);
+    rvm::RunResult            first = quiet->run_source("print('one')\n");
+    INFO(first.error);
+    REQUIRE(first.ok);
+    REQUIRE(quiet->captured_stdout() == "one\n");
+    rvm::RunResult            second = quiet->run_source("print('two')\n");
+    INFO(second.error);
+    REQUIRE(second.ok);
+    REQUIRE(second.output_bytes == 4);
+    REQUIRE(quiet->captured_stdout() == "two\n");
 }
 
 // the output: a program that prints too much stops with StopReason::Output
