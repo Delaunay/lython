@@ -1052,6 +1052,8 @@ void Compiler::fail(std::string const& message) {
 Proto* Compiler::compile_module(lython::Module* mod) {
     PrivateScope private_scope("");
     NoGC guard(vm);
+    // the coverage: the branches are recorded while the VM measures them (coverage.h)
+    collecting_coverage = vm.coverage != nullptr;
 
     try {
         future_annotations = future_annotations || has_future_annotations(mod);
@@ -1443,12 +1445,43 @@ static void compute_temp_liveness(Proto* proto) {
     proto->temp_live = std::move(live);
 }
 
+// -----------------------------------------------------------------------------
+// Coverage (coverage.h): the branches of the prototypes made while VM::coverage is set
+// -----------------------------------------------------------------------------
+
+// the branch of the instruction `pc` (a TEST, FORITER or SEND followed by its JMP): the report
+// reads its two sides off the code (coverage.cpp, record_branches)
+void Compiler::add_branch(int pc, int kind) {
+    if (!collecting_coverage) {
+        return;
+    }
+    ProtoCoverage& cov = fs->proto->cov;
+    if (cov.branch_of.size() <= std::size_t(pc)) {
+        cov.branch_of.resize(std::size_t(pc) + 1, -1);
+    }
+    cov.branch_of[std::size_t(pc)] = int(cov.branches.size());
+    ProtoBranch branch;
+    branch.pc   = pc;
+    branch.kind = kind;
+    cov.branches.push_back(branch);
+}
+
 void Compiler::close_function(FuncState& state) {
     Proto* proto = state.proto;
     proto->lines.resize(proto->code.size(), -1);
     proto->positions.resize(proto->code.size(), Position::no_position);
     proto->live.resize(proto->code.size(), uint16_t(std::min(proto->maxstack, 65535)));
     compute_temp_liveness(proto);
+    // the coverage: one bit per instruction, two bits per branch (the side that ran), the
+    // pc -> branch table
+    if (vm.coverage != nullptr) {
+        ProtoCoverage& cov = proto->cov;
+        cov.executed.resize((proto->code.size() + 63) / 64, 0);
+        cov.taken.resize((2 * cov.branches.size() + 63) / 64, 0);
+        if (int(cov.branch_of.size()) < proto->code.size()) {
+            cov.branch_of.resize(proto->code.size(), -1);
+        }
+    }
     if (proto->maxstack > MAX_REGISTERS) {
         fail("function '" + proto->name + "' needs too many registers (" + std::to_string(proto->maxstack) + ")");
     }
@@ -2311,9 +2344,10 @@ int Compiler::compile_test_jump(ExprNode* test, bool jump_if) {
         }
     }
 
-    int reg = operand(test);
-    emit_ABC(OpCode::TEST, reg, 0, jump_if ? 1 : 0);
+    int reg  = operand(test);
+    int pc   = emit_ABC(OpCode::TEST, reg, 0, jump_if ? 1 : 0);
     int jump = emit_jump();
+    add_branch(pc, IfKind);
     free_to(save);
     return jump;
 }
@@ -2336,35 +2370,82 @@ static std::set<int> intersect(std::set<int> const& a, std::set<int> const& b) {
     return out;
 }
 
+// the truth of a test the folding made a constant: 1 true, 0 false, -1 not a constant
+static int constant_truth(ExprNode* expr) {
+    Constant* cst = cast<Constant>(expr);
+    if (cst == nullptr) {
+        return -1;
+    }
+    if (cst->value.is_type<bool>()) {
+        return cst->value.as<bool>() ? 1 : 0;
+    }
+    if (cst->value.is_type<_None>()) {
+        return 0;
+    }
+    if (cst->value.is_type<int32>()) {
+        return cst->value.as<int32>() != 0 ? 1 : 0;
+    }
+    if (cst->value.is_type<int64>()) {
+        return cst->value.as<int64>() != 0 ? 1 : 0;
+    }
+    return -1;
+}
+
+// A test that is a constant is not compiled, as CPython does: a false one drops its body, a true
+// one is the last clause (`if False:`, `if 0:`, `if DEBUG:` once folded leave no code, so the
+// coverage reports their bodies as folded, not missed)
 void Compiler::compile_if(If* n) {
     std::vector<int> exits;
+    int              next   = -1;     // the jump of the last test, to the next clause
+    bool             any    = false;  // a body was compiled (`joined` holds its state)
+    bool             always = false;  // a clause whose test is true: the rest is dead
+    std::set<int>    fallthrough = fs->bound;  // state when the tests so far were false
+    std::set<int>    joined;
 
-    int next = compile_test_jump(n->test, false);
-
-    std::set<int> fallthrough = fs->bound;  // state when the test is false
-    compile_body(n->body);
-    std::set<int> joined = fs->bound;
-
-    for (std::size_t k = 0; k < n->tests.size(); k++) {
-        exits.push_back(emit_jump());
-        patch_here(next);
+    for (std::size_t k = 0; k <= n->tests.size() && !always; k++) {
+        ExprNode*         test  = k == 0 ? n->test : n->tests[k - 1];
+        Array<StmtNode*>& body  = k == 0 ? n->body : n->bodies[k - 1];
+        int const         truth = constant_truth(test);
+        if (truth == 0) {
+            continue;
+        }
+        if (any) {
+            exits.push_back(emit_jump());
+        }
+        if (next >= 0) {
+            patch_here(next);
+            next = -1;
+        }
         fs->bound = fallthrough;
-        next      = compile_test_jump(n->tests[k], false);
-
-        fallthrough = fs->bound;
-        compile_body(n->bodies[k]);
-        joined = intersect(joined, fs->bound);
+        if (truth < 0) {
+            // an elif test is on its own line, not on the last line of the previous body
+            LocationScope location(fs, *test);
+            next        = compile_test_jump(test, false);
+            fallthrough = fs->bound;
+        }
+        compile_body(body);
+        joined = any ? intersect(joined, fs->bound) : fs->bound;
+        any    = true;
+        always = truth > 0;
     }
 
-    fs->bound = fallthrough;
-    if (!n->orelse.empty()) {
-        exits.push_back(emit_jump());
-        patch_here(next);
-        compile_body(n->orelse);
+    if (always) {
+        fs->bound = joined;
     } else {
-        patch_here(next);
+        fs->bound = fallthrough;
+        if (!n->orelse.empty()) {
+            if (any) {
+                exits.push_back(emit_jump());
+            }
+            if (next >= 0) {
+                patch_here(next);
+            }
+            compile_body(n->orelse);
+        } else if (next >= 0) {
+            patch_here(next);
+        }
+        fs->bound = any ? intersect(joined, fs->bound) : fs->bound;
     }
-    fs->bound = intersect(joined, fs->bound);
 
     for (int jump: exits) {
         patch_here(jump);
@@ -2457,8 +2538,9 @@ void Compiler::compile_for(For* n) {
     }
 
     int start = here();
-    emit_ABC(OpCode::FORITER, it, value, 0);
-    int exit = emit_jump();
+    int test  = emit_ABC(OpCode::FORITER, it, value, 0);
+    int exit  = emit_jump();
+    add_branch(test, ForKind);
 
     if (!direct) {
         store_target(n->target, value);
@@ -2914,8 +2996,9 @@ void Compiler::compile_await_loop(int it, int target) {
     int value = alloc_reg();
     emit_ABC(OpCode::LOADNONE, sent, 0, 0);
     int loop = here();
-    emit_ABC(OpCode::SEND, value, it, sent);
+    int test = emit_ABC(OpCode::SEND, value, it, sent);
     int exit = emit_jump();
+    add_branch(test, ForKind);
     emit_ABC(OpCode::YIELD, sent, value, 0);
     patch(emit_jump(), loop);
     patch_here(exit);

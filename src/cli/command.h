@@ -13,6 +13,10 @@ using ArgumentParser = Unique<argparse::ArgumentParser>;
 struct Command {
     const String   name;
     ArgumentParser args;
+    // the command line of the process (cli.cpp sets it before the commands run): a command reads
+    // the tokens argparse has no option for -- `lython rvm --coverage=lcov` is one of them
+    // (cli/commands/rvm.cpp)
+    std::vector<std::string> argv;
 
     Command(String name_): name(name_) {}
 

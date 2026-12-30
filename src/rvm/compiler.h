@@ -33,6 +33,7 @@
 //
 
 #include "ast/nodes.h"
+#include "rvm/coverage.h"
 #include "rvm/opcodes.h"
 #include "rvm/value.h"
 
@@ -363,6 +364,10 @@ struct Compiler {
 
     // emit TEST + JMP, the jump is taken when truthy(test) == jump_if
     int compile_test_jump(ExprNode* test, bool jump_if);
+
+    // the branches of the coverage (coverage.h): recorded while VM::coverage is set
+    bool collecting_coverage = false;
+    void add_branch(int pc, int kind);
 
     [[noreturn]] void fail(std::string const& message);
 };

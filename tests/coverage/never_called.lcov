@@ -1,0 +1,17 @@
+SF:tests/coverage/never_called.py
+DA:3,1
+DA:6,1
+DA:7,1
+DA:10,1
+DA:11,0
+DA:12,0
+DA:13,0
+DA:14,0
+DA:17,1
+BRDA:12,12,0,0
+BRDA:12,12,1,0
+LF:9
+LH:5
+BRF:2
+BRH:0
+end_of_record

@@ -8,6 +8,8 @@
 // to a garbage collected object.
 //
 
+#include "rvm/coverage.h"  // Proto::cov, before this file: coverage.h does not include value.h
+
 #include "buffer/bytearray.h"
 #include "buffer/memoryview.h"
 #include "utilities/bigint.h"
@@ -473,6 +475,10 @@ struct Proto: public GCObject {
     // the inline caches of the instructions numbered by the compiler (get_cache)
     std::vector<AttrCache> caches;
     std::vector<GlobalCache> global_caches;
+    // the coverage of the prototype: the branch table and the bitmap of the instructions, made
+    // by the compiler only while VM::coverage is set (empty otherwise). The type is defined in
+    // rvm/coverage.h, which includes this file: the code that reads it includes coverage.h too
+    ProtoCoverage cov;
 };
 
 struct UpVal: public GCObject {
