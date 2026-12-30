@@ -115,8 +115,11 @@ tb.tb_next.tb_next = None
 print(tb.tb_next.tb_next)
 tb.tb_next.tb_next = last
 
-# with_traceback returns the exception
-e = KeyError("w")
+# with_traceback returns the exception. `e` holds exceptions of several types here: the program
+# declares it `Any` (the rule of the one name, one type would otherwise reject it)
+from typing import Any
+
+e: Any = KeyError("w")
 print(e.with_traceback(tb) is e, e.__traceback__ is tb)
 print(e.with_traceback(None) is e, e.__traceback__)
 attempt(lambda: e.with_traceback(1))
