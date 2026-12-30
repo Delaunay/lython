@@ -509,13 +509,11 @@ std::string plain_assert_message(rvm::VM& vm) {
     }
     // the line of an assertion is already `assert <what was asserted>`: prefixing it again would
     // read `assert assert f(1)`. Only a line that is not an assertion gets the prefix.
-    if (line.compare(0, 7, "assert ") == 0 &&
-        (line.size() == 7 || line[7] == '\t' || line[7] == ' ')) {
-        return line;
+    if (starts_with(line, "assert ") && (line.size() == 7 || line[7] == '\t' || line[7] == ' ')) {
+        return "BAF1" + line;
     }
     return "assert " + line;
 }
-
 
 // the report of a test that did not pass, made while its VM is still there
 std::string report_text(TestResult& result) {
