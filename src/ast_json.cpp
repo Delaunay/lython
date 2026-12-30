@@ -338,6 +338,13 @@ ExprNode const* sema_type(Node const* node) {
     if (FunctionDef const* def = cast<FunctionDef>(node)) {
         return def->type;
     }
+    if (ClassDef const* cls = cast<ClassDef>(node)) {
+        // sema caches the type of the constructor of a class of the module it analysed
+        return cls->ctor_t;
+    }
+    if (TupleExpr const* tuple = cast<TupleExpr>(node)) {
+        return tuple->type;
+    }
     return nullptr;
 }
 

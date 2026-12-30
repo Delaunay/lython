@@ -24,8 +24,10 @@ member     what it is
            ``src/diagnostics_json.h``): ``null`` when unknown. The module, the comments and the
            literal pieces of an f-string have none.
 ``type``   the type sema gave it, as the printer writes it: the ``Arrow`` of a ``FunctionDef``
-           (``(int) -> int``), the type of a ``Name``. Only written when the node has one: a
-           module that was only parsed has no ``type`` anywhere.
+           (``(int) -> int``), the ``Arrow`` of the constructor of a ``ClassDef`` (the type of
+           its ``__init__``, cached only for a class of the module sema analysed), the
+           ``TupleType`` of a ``TupleExpr``, the type of a ``Name``. Only written when the node
+           has one: a module that was only parsed has no ``type`` anywhere.
 ``fields`` its members by their C++ name (python's ``ast`` names where there is one), in the
            order of the struct: a node, an array, ``null``, a scalar, or an object for the
            members that are not nodes

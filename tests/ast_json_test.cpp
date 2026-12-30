@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -49,17 +50,43 @@ void tree_nodes(GCObject* obj, std::map<uint32, Node*>& nodes) {
 }
 
 // the nodes the parser keeps in the GC tree but not in the AST: an `a; b` statement once its
-// statements are in the block (Inline), a docstring once it is text (its Expr and its Constant)
+// statements are in the block (Inline), a docstring once it is text (its Expr and its Constant).
+// Only a literal statement that is the first statement of the body of a def, of a class or of a
+// module became a docstring (Parser::extract_docstring): a bare string elsewhere (`...`, `"text"`
+// at the top level) stays an Expr
 bool parser_leftover(Node* node, std::map<uint32, Node*> const& nodes) {
-    auto docstring = [](Node* stmt) {
+    auto literal = [](Node* stmt) {
         Expr* expr = cast<Expr>(stmt);
         return expr != nullptr && cast<Constant>(expr->value) != nullptr;
     };
-    if (node->kind == NodeKind::Inline || docstring(node)) {
+    // the statement of a docstring: the parser erased it from the body, so its parent is the
+    // module, the def or the class it documents
+    auto docstring_of = [literal](Node* stmt) {
+        if (!literal(stmt)) {
+            return false;
+        }
+        Node* parent = dynamic_cast<Node*>(stmt->get_gc_parent());
+        if (Module const* mod = cast<Module>(parent)) {
+            return mod->docstring.has_value();
+        }
+        if (FunctionDef const* def = cast<FunctionDef>(parent)) {
+            return def->docstring.has_value();
+        }
+        if (ClassDef const* cls = cast<ClassDef>(parent)) {
+            return cls->docstring.has_value();
+        }
+        return false;
+    };
+    if (node->kind == NodeKind::Inline) {
+        return true;
+    }
+    // a docstring is its text: the Expr of the statement the parser took out of the body stays in
+    // the GC tree but is not in the AST, and so does its Constant
+    if (docstring_of(node)) {
         return true;
     }
     for (auto const& [id, other]: nodes) {
-        if (docstring(other) && cast<Expr>(other)->value == node) {
+        if (literal(other) && cast<Expr>(other)->value == node) {
             return true;
         }
     }
@@ -91,6 +118,12 @@ void document_ids(json::Value const&  value,
                        (kind == "Constant" && parent == "JoinedStr");
         if (!located && !value.find("range")->find("lineno")->is_int()) {
             no_range.push_back(kind);
+        }
+    } else if (value.find("range") != nullptr) {
+        // a helper with a location (an Arg, a Keyword, an Alias, ...): a null lineno means the
+        // parser never gave it one
+        if (!value.find("range")->find("lineno")->is_int()) {
+            no_range.push_back(parent);
         }
     }
     for (auto const& member: value.as_object()) {
@@ -141,6 +174,277 @@ TEST_CASE("AstJson_Document") {
     CHECK(json::parse(text) == ast_json(mod.get()));
 }
 
+// The fields of every kind of node a program can hold, with their scalars: a call with keywords
+// and a bracket comment, an attribute, a compare chain, an f-string with a conversion, a match
+// with a sequence pattern, a decorator, an async def, an import alias, an XML element
+TEST_CASE("AstJson_Fields") {
+    char const* code =
+        "import a.b as c\n"
+        "@deco\n"
+        "async def f(x, *, k: int = 1, **kw):\n"
+        "    a.b = 1\n"
+        "    return a.b(1, 2, key=3)  # end\n"
+        "y = 1 < 2 <= 3\n"
+        "s = f'{x!r:>{w}}'\n"
+        "match y:\n"
+        "    case [first, *rest]:\n"
+        "        pass\n"
+        "<tag attr='1'/>\n";
+    auto mod = parse(code, false);
+
+    json::Value document = ast_json(mod.get());
+
+    // every node of the document, by id
+    std::map<std::string, json::Value const*> nodes;
+    std::function<void(json::Value const&)>   collect = [&](json::Value const& value) {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                collect(item);
+            }
+            return;
+        }
+        if (!value.is_object()) {
+            return;
+        }
+        if (value.find("fields") != nullptr) {
+            nodes.emplace(value.find("kind")->as_string(), &value);
+        }
+        for (auto const& member: value.as_object()) {
+            collect(member.second);
+        }
+    };
+    collect(document);
+
+    // one node of each kind, and the members of each: the exact names and the scalars
+    struct Check {
+        char const*              kind;
+        json::Value const*       node;
+        std::vector<std::string> fields;
+        std::vector<std::string> scalars;  // "name" or "name=json text"
+    };
+    auto str = [](std::string const& value) -> std::string { return "\"" + value + "\""; };
+    std::vector<Check> checks = {
+        // the kinds the program holds: their members, in order, and the scalars of each
+        {"Module", nodes["Module"], {"body", "docstring"}, {}},
+        {"Import", nodes["Import"], {"names", "comment"}, {}},
+        {"FunctionDef", nodes["FunctionDef"],
+         {"name", "type_params", "args", "body", "decorator_list", "returns", "type_comment",
+          "docstring", "async", "comment"},
+         {"name=" + str("f"), "async=true"}},
+        {"Return", nodes["Return"], {"value", "comment"}, {}},
+        {"Assign", nodes["Assign"], {"targets", "value", "type_comment", "comment"}, {}},
+        {"Compare", nodes["Compare"], {"left", "ops", "comparators"}, {}},
+        {"Call", nodes["Call"],
+         {"func", "args", "varargs", "keywords", "comments"}, {}},
+        {"Attribute", nodes["Attribute"], {"value", "attr", "ctx"},
+         {"attr=" + str("b"), "ctx=" + str("Store")}},
+        {"JoinedStr", nodes["JoinedStr"],
+         {"values", "prefix", "quote", "parts"},
+         {"prefix=" + str("f"), "quote=" + str("'")}},
+        {"FormattedValue", nodes["FormattedValue"],
+         {"value", "conversion", "format_spec", "debug_text", "implicit_conversion"},
+         {"conversion=" + str("r")}},
+        {"Match", nodes["Match"], {"subject", "cases", "comment"}, {}},
+        {"MatchSequence", nodes["MatchSequence"], {"patterns", "open"}, {"open=" + str("[")}},
+        {"MatchStar", nodes["MatchStar"], {"name"}, {"name=" + str("rest")}},
+        {"Pass", nodes["Pass"], {"comment"}, {"comment=null"}},
+        {"XML", nodes["XML"], {"tag", "attributes", "children", "self_closing"},
+         {"tag=" + str("tag"), "self_closing=true"}},
+    };
+    for (auto const& check: checks) {
+        INFO(check.kind);
+        REQUIRE(check.node != nullptr);
+        Array<std::string> names;
+        for (auto const& member: check.node->find("fields")->as_object()) {
+            names.push_back(member.first);
+        }
+        CHECK(names == Array<std::string>(check.fields.begin(), check.fields.end()));
+        for (std::string const& scalar: check.scalars) {
+            std::string::size_type at = scalar.find('=');
+            json::Value const*     value =
+                check.node->find("fields")->find(scalar.substr(0, at));
+            REQUIRE(value != nullptr);
+            CHECK(json::dump(*value) == scalar.substr(at + 1));
+        }
+    }
+
+    // the helpers: an object of their fields, a range first when they have one, no "fields"
+    // the helper of a keyword: the object of the fields of a keyword of a call. The two calls of
+    // the program share one kind, so the map holds one of them: take the one with the keywords
+    json::Value const* call = nullptr;
+    for (auto const& [kind, node]: nodes) {
+        if (kind == "Call" && node->find("fields")->find("keywords")->as_array().size() > 0) {
+            call = node;
+        }
+    }
+    REQUIRE(call != nullptr);
+    json::Value const& keyword =
+        call->find("fields")->find("keywords")->as_array()[0];
+    REQUIRE(keyword.is_object());
+    Array<std::string> keyword_fields;
+    for (auto const& member: keyword.as_object()) {
+        keyword_fields.push_back(member.first);
+    }
+    CHECK(keyword_fields == Array<std::string>({"range", "arg", "value"}));
+    CHECK(keyword.find("range")->find("lineno")->is_int());
+    CHECK(keyword.find("fields") == nullptr);
+
+    json::Value const* arguments = nodes["FunctionDef"]->find("fields")->find("args");
+    REQUIRE(arguments != nullptr);
+    Array<std::string> argument_fields;
+    for (auto const& member: arguments->as_object()) {
+        argument_fields.push_back(member.first);
+    }
+    CHECK(argument_fields ==
+          Array<std::string>({"posonlyargs", "args", "vararg", "kwonlyargs", "kw_defaults",
+                              "kwarg", "defaults", "comments"}));
+    CHECK(arguments->find("range") == nullptr);
+
+    // the scalars of the helpers: an Alias is not a node, its fields are at the top of its
+    // object next to its range, and there is no "fields"
+    json::Value const& alias = nodes["Import"]->find("fields")->find("names")->as_array()[0];
+    REQUIRE(alias.is_object());
+    CHECK(json::dump(*alias.find("name")) == str("a.b"));
+    CHECK(json::dump(*alias.find("asname")) == str("c"));
+    CHECK(alias.find("fields") == nullptr);
+
+    // a decorator is a node: the parser leaves the name of the decorator in the list and puts it
+    // in the "expr" of the object it writes for it, with its comment
+    json::Value const& decorator =
+        nodes["FunctionDef"]->find("fields")->find("decorator_list")->as_array()[0];
+    REQUIRE(decorator.is_object());
+    Array<std::string> decorator_fields;
+    for (auto const& member: decorator.as_object()) {
+        decorator_fields.push_back(member.first);
+    }
+    CHECK(decorator_fields == Array<std::string>({"expr", "comment"}));
+    REQUIRE(decorator.find("expr") != nullptr);
+    CHECK(decorator.find("expr")->find("kind")->as_string() == "Name");
+    CHECK(json::dump(*decorator.find("expr")->find("fields")->find("id")) == str("deco"));
+
+    // the parts of an f-string: the literals as written, none for `f'{x!r:>{w}}'`
+    CHECK(nodes["JoinedStr"]->find("fields")->find("parts")->as_array().empty());
+
+    // the arguments: `x` without an annotation, the keyword only `k` with one
+    json::Value const& arg =
+        nodes["FunctionDef"]->find("fields")->find("args")->find("args")->as_array()[0];
+    REQUIRE(arg.is_object());
+    CHECK(arg.find("annotation")->is_null());
+    json::Value const* type_comment = arg.find("type_comment");
+    CHECK(type_comment != nullptr);
+    CHECK(type_comment->is_null());
+    json::Value const& kwonly =
+        nodes["FunctionDef"]->find("fields")->find("args")->find("kwonlyargs")->as_array()[0];
+    REQUIRE(kwonly.is_object());
+    CHECK(json::dump(*kwonly.find("arg")) == str("k"));
+    // the annotation is a node: its own object, with the type when sema ran
+    REQUIRE(kwonly.find("annotation") != nullptr);
+    CHECK(kwonly.find("annotation")->find("kind")->as_string() == "Name");
+    CHECK(json::dump(*kwonly.find("annotation")->find("fields")->find("id")) == str("int"));
+
+    // the comment at the end of the line of the return: a node, its text under "fields". A kind
+    // appears once in the map, so look for the comment in the document
+    std::vector<std::string> comment_texts;
+    std::function<void(json::Value const&)> comments = [&](json::Value const& value) {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                comments(item);
+            }
+            return;
+        }
+        if (!value.is_object()) {
+            return;
+        }
+        if (value.find("kind") != nullptr && value.find("kind")->is_string()
+            && value.find("kind")->as_string() == "Comment") {
+            json::Value const* text = value.find("fields")->find("comment");
+            REQUIRE(text != nullptr);
+            REQUIRE(text->is_string());
+            comment_texts.push_back(json::dump(*text));
+        }
+        for (auto const& member: value.as_object()) {
+            comments(member.second);
+        }
+    };
+    comments(document);
+    REQUIRE(comment_texts.size() == 1);
+    CHECK(comment_texts[0] == str(" end"));
+
+    // a document of the whole program reads back as itself
+    CHECK(json::parse(json::dump(document)) == document);
+}
+
+// The types sema gives: the Arrow of a function, the type of the names, the type of the
+// constructor of a class. A module that was only parsed has no type anywhere
+TEST_CASE("AstJson_Types") {
+    char const* code =
+        "x = 1\n"
+        "class C:\n"
+        "    def m(self) -> str:\n"
+        "        return str(x)\n"
+        "C()\n";
+
+    // before sema: no type at all
+    auto plain = parse(code, false);
+    json::Value before = ast_json(plain.get());
+    std::function<void(json::Value const&)> no_type = [&](json::Value const& value) {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                no_type(item);
+            }
+            return;
+        }
+        if (!value.is_object()) {
+            return;
+        }
+        if (value.find("fields") != nullptr) {
+            CHECK(value.find("type") == nullptr);
+        }
+        for (auto const& member: value.as_object()) {
+            no_type(member.second);
+        }
+    };
+    no_type(before);
+
+    auto mod = parse(code, true);
+    json::Value document = ast_json(mod.get());
+
+    std::map<std::string, json::Value const*> nodes;
+    std::function<void(json::Value const&)>   collect = [&](json::Value const& value) {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                collect(item);
+            }
+            return;
+        }
+        if (!value.is_object()) {
+            return;
+        }
+        if (value.find("fields") != nullptr) {
+            nodes.emplace(value.find("kind")->as_string(), &value);
+        }
+        for (auto const& member: value.as_object()) {
+            collect(member.second);
+        }
+    };
+    collect(document);
+
+    // the same quoted-string helper as in AstJson_Fields
+    auto str = [](std::string const& value) -> std::string { return "\"" + value + "\""; };
+
+    REQUIRE(nodes["FunctionDef"] != nullptr);
+    CHECK(json::dump(*nodes["FunctionDef"]->find("type")) == str("(C) -> str"));
+    // the first Name of the document is the target of `x = 1`, an int
+    REQUIRE(nodes["Name"] != nullptr);
+    CHECK(json::dump(*nodes["Name"]->find("type")) == str("i32"));
+
+    // the class: no type of its own here. sema builds the type of the constructor of a class
+    // only when it needs it (SemanticAnalyser::build_constructor_type, from a call or an
+    // attribute) and caches it on ClassDef::ctor_t; the class of this program is only defined
+    REQUIRE(nodes["ClassDef"] != nullptr);
+    CHECK(nodes["ClassDef"]->find("type") == nullptr);
+}
+
 // Every program of tests/rvm: the document reads back as itself, every node of the module is in
 // it exactly once (but the parser's leftovers, see parser_leftover) and every node but the module
 // and the comments has a location
@@ -174,6 +478,35 @@ TEST_CASE("AstJson_Programs") {
         document_ids(document, ids, no_range);
         CHECK(no_range == Array<std::string>());
 
+        // a module that was only parsed has no type anywhere
+        std::function<bool(json::Value const&)> typed = [&](json::Value const& value) {
+            if (value.is_array()) {
+                for (json::Value const& item: value.as_array()) {
+                    if (typed(item)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (!value.is_object()) {
+                return false;
+            }
+            // "type" is a field of its own on some nodes (Name, Attribute, ...), so only the
+            // field list of a node counts as its sema type
+            if (value.find("kind") != nullptr && value.find("fields") != nullptr
+                && value.find("type") != nullptr) {
+                return true;
+            }
+            for (auto const& member: value.as_object()) {
+                if (typed(member.second)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        INFO("a parsed module has no type");
+        CHECK(!typed(document));
+
         // every node of the document once, and every node of the tree in the document
         std::map<uint32, Node*> nodes;
         tree_nodes(mod.get(), nodes);
@@ -183,8 +516,11 @@ TEST_CASE("AstJson_Programs") {
             REQUIRE(nodes.count(id) == 1);
         }
         for (auto const& [id, node]: nodes) {
-            INFO(id << " " << str(node->kind));
-            CHECK((std::binary_search(ids.begin(), ids.end(), id) || parser_leftover(node, nodes)));
+            bool found = std::binary_search(ids.begin(), ids.end(), id);
+            std::ostringstream missing;
+            missing << "node " << id << " is not in the document";
+            INFO(missing.str());
+            CHECK((found || parser_leftover(node, nodes)));
         }
     }
 }
