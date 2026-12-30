@@ -1,17 +1,25 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "doctest/extract.h"
+#include "doctest/runner.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "lexer/token.h"
+#include "logging/logging.h"
+#include "rvm/compiler.h"
+#include "rvm/library.h"
+#include "rvm/vm.h"
 
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
+using namespace lython;
 
 // the fixtures live in tests/cases/doctest, read like the other case folders
 static fs::path case_path(std::string const& name) {
@@ -40,6 +48,96 @@ static lython::String qualname_of(std::string const& text) {
     REQUIRE(blocks.size() == 1);
     return blocks[0].qualname;
 }
+
+// ---------------------------------------------------------------------------
+// the runner: the examples of tests/cases/doctest/run.py, run by a real VM
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using rvm::VM;
+
+// the blocks of tests/cases/doctest/run.py
+lython::DoctestList<lython::DoctestBlock> run_blocks() {
+    return lython::doctests_in_file(case_path("run.py").string());
+}
+
+// the block of one qualname of tests/cases/doctest/run.py
+lython::DoctestBlock run_block(std::string const& qualname) {
+    for (lython::DoctestBlock const& block: run_blocks()) {
+        if (std::string(block.qualname.data(), block.qualname.size()) == qualname) {
+            return block;
+        }
+    }
+    throw std::runtime_error("no doctest block for " + qualname);
+}
+
+// the globals of the module under test: the examples see them, they never write into them
+rvm::Module* test_module(rvm::VM& vm) {
+    rvm::Module* module = vm.new_module("run");
+    // the module is a GC object the host holds: it is pinned like the repl does
+    vm.pins.push_back(rvm::TValue::object(module));
+    return module;
+}
+
+// a VM that writes nowhere: the output of the examples is compared, not printed
+struct QuietVM {
+    rvm::VM vm;
+    QuietVM(): vm() {
+        outlog().disable_all();
+        vm.out = &err;
+        vm.err = &err;
+    }
+    ~QuietVM() { vm.shutdown(); }
+    std::stringstream err;
+};
+
+// runs `code` as the module `module` and returns its globals: how a module under test gets the
+// names its examples use
+rvm::Dict* run_module(rvm::VM& vm, rvm::Module* module, std::string const& code) {
+    std::string error;
+    rvm::Proto* proto = rvm::compile_source(vm, code, "<test>", error);
+    REQUIRE(proto != nullptr);
+    REQUIRE(vm.run_module(proto, module).ok);
+    return module->globals;
+}
+
+// the failures of a result, one per line, for the INFO of a failing check
+std::string describe(lython::DoctestResult const& result) {
+    std::string out;
+    for (lython::DoctestFailure const& failure: result.failures) {
+        out += failure.id + ": " + failure.exception + "\n";
+    }
+    return out;
+}
+
+// the lines of `text`, without its trailing newline
+std::vector<std::string> lines_of(std::string const& text) {
+    std::vector<std::string> out;
+    std::string              current;
+    for (char c: text) {
+        if (c == '\n') {
+            out.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(c);
+        }
+    }
+    out.push_back(current);
+    return out;
+}
+
+// the text of the blocks of `paths`, in the order they are collected
+std::string block_ids(lython::DoctestList<lython::DoctestBlock> const& blocks) {
+    std::string out;
+    for (lython::DoctestBlock const& block: blocks) {
+        out += std::string(block.filename.data(), block.filename.size()) + "::" +
+               std::string(block.qualname.data(), block.qualname.size()) + "\n";
+    }
+    return out;
+}
+
+}  // namespace
 
 // the examples of one qualname, in the order of the file
 static std::vector<lython::DoctestExample> examples_of(std::string const& name, std::string const& qualname) {
@@ -474,4 +572,257 @@ TEST_CASE("doctest_non_docstring_string_is_not_collected") {
         "    6\n"
         "    \"\"\"\n";
     CHECK(lython::extract_python_doctests(to_string("<string>"), to_string(in_if)).empty());
+}
+
+// ---------------------------------------------------------------------------
+// running the examples
+// ---------------------------------------------------------------------------
+
+TEST_CASE("doctest_run_passing_example") {
+    // `>>> add(2, 3)` / `5`: the example runs in the namespace copied from the module, the value
+    // of the expression statement is shown by sys.displayhook (compile mode 'single')
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    rvm::Module* module = test_module(vm);
+    run_module(vm, module, "def add(a, b):\n    return a + b\n");
+
+    lython::DoctestResult result = lython::run_doctest_block(vm, run_block("add"), module->globals);
+    INFO(describe(result));
+    CHECK(result.attempted == 1);
+    CHECK(result.failed() == 0);
+}
+
+TEST_CASE("doctest_run_wrong_output") {
+    // the failure carries the example, the expected output, the actual one and a diff of the two
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    auto const blocks = lython::doctests_in_text("<wrong>", "\"\"\"Wrong.\n\n"
+                                                 ">>> 2 + 3\n"
+                                                 "6\n"
+                                                 "\"\"\"\n");
+    REQUIRE(blocks.size() == 1);
+    lython::DoctestResult result = lython::run_doctest_block(vm, blocks[0], nullptr);
+    REQUIRE(result.failed() == 1);
+
+    lython::DoctestFailure const& failure = result.failures[0];
+    CHECK(failure.kind == lython::DoctestFailure::Kind::Output);
+    CHECK(failure.id == "<wrong>[doctest]");
+    CHECK(failure.example_line == 3);
+    CHECK(failure.source == "2 + 3");
+    CHECK(failure.want == "6");
+    CHECK(failure.got == "5\n");
+    // the diff shows the expected line removed and the actual one added
+    std::vector<std::string> const diff = lines_of(failure.diff);
+    bool                       minus = false;
+    bool                       plus = false;
+    for (std::string const& line: diff) {
+        minus = minus || line == "-6";
+        plus = plus || line == "+5";
+    }
+    INFO(failure.diff);
+    CHECK(minus);
+    CHECK(plus);
+}
+
+TEST_CASE("doctest_run_multiline_example") {
+    // `>>> for i in range(3):` and its `...     print(i)` continuation: the example is one
+    // compound statement, its three lines of output are compared together
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    lython::DoctestBlock block = run_block("loop");
+    REQUIRE(block.examples.size() == 1);
+    CHECK(block.examples[0].source == "for i in range(3):\n    print(i)");
+
+    lython::DoctestResult result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.attempted == 1);
+    CHECK(result.failed() == 0);
+}
+
+TEST_CASE("doctest_run_expected_exception") {
+    // the traceback of the example matches the one it expects
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    lython::DoctestResult const result =
+        lython::run_doctest_block(vm, run_block("raises"), nullptr);
+    INFO(describe(result));
+    CHECK(result.attempted == 1);
+    CHECK(result.failed() == 0);
+
+    // a ZeroDivisionError where a ValueError was expected does not match: the failure names the
+    // exception that was raised
+    QuietVM      wrong;
+    rvm::VM&     wvm = wrong.vm;
+    lython::DoctestResult const other =
+        lython::run_doctest_block(wvm, run_block("wrong_exception"), nullptr);
+    REQUIRE(other.failed() == 1);
+    CHECK(other.failures[0].kind == lython::DoctestFailure::Kind::Exception);
+    CHECK(other.failures[0].exception == "ZeroDivisionError: division by zero");
+}
+
+TEST_CASE("doctest_run_skip_is_not_attempted") {
+    // `# doctest: +SKIP`: the example is counted as skipped, it is not compiled and not run (its
+    // source calls a name that does not exist)
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    lython::DoctestResult const result =
+        lython::run_doctest_block(vm, run_block("skipped"), nullptr);
+    CHECK(result.attempted == 0);
+    CHECK(result.skipped == 1);
+    CHECK(result.failed() == 0);
+}
+
+TEST_CASE("doctest_run_ellipsis") {
+    // `+ELLIPSIS`: `a...` matches the ten `a` the example prints
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    lython::DoctestBlock block = run_block("ellipsis");
+    REQUIRE(block.examples.size() == 1);
+    CHECK(block.examples[0].directive.ellipsis);
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.failed() == 0);
+
+    // without the directive the same example fails
+    lython::DoctestExample plain = block.examples[0];
+    plain.directive.ellipsis = false;
+    lython::DoctestBlock   unrelaxed;
+    unrelaxed = block;
+    unrelaxed.examples.clear();
+    unrelaxed.examples.push_back(plain);
+    lython::DoctestResult const strict = lython::run_doctest_block(vm, unrelaxed, nullptr);
+    CHECK(strict.failed() == 1);
+}
+
+TEST_CASE("doctest_run_normalize_whitespace") {
+    // `+NORMALIZE_WHITESPACE`: `a b` matches the `a  b` the example prints
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    lython::DoctestBlock block = run_block("spaced");
+    REQUIRE(block.examples.size() == 1);
+    CHECK(block.examples[0].directive.normalize_whitespace);
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.failed() == 0);
+
+    lython::DoctestExample plain = block.examples[0];
+    plain.directive.normalize_whitespace = false;
+    lython::DoctestBlock   unrelaxed = block;
+    unrelaxed.examples.clear();
+    unrelaxed.examples.push_back(plain);
+    CHECK(lython::run_doctest_block(vm, unrelaxed, nullptr).failed() == 1);
+}
+
+TEST_CASE("doctest_run_blankline") {
+    // `<BLANKLINE>` is an empty line: `>>> print()` writes one
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    QuietVM      module_vm;
+    rvm::VM&     mv = module_vm.vm;
+    rvm::Module* module = test_module(mv);
+    run_module(mv, module, "def add(a, b):\n    return a + b\n");
+
+    lython::DoctestBlock block = run_block("<module>");
+    lython::DoctestResult const result =
+        lython::run_doctest_block(mv, block, module->globals);
+    INFO(describe(result));
+    // the four examples of the module docstring, the last one is the `<BLANKLINE>` one
+    CHECK(result.attempted == 4);
+    CHECK(result.failed() == 0);
+}
+
+TEST_CASE("doctest_run_examples_share_the_namespace") {
+    // the examples of one docstring are one session: the second sees the assignment of the first
+    QuietVM      module_vm;
+    rvm::VM&     vm = module_vm.vm;
+    rvm::Module* module = test_module(vm);
+    run_module(vm, module, "def add(a, b):\n    return a + b\n");
+
+    lython::DoctestBlock block = run_block("<module>");
+    REQUIRE(block.examples.size() == 4);
+    CHECK(block.examples[1].source == "total = add(20, 22)");
+    CHECK(block.examples[2].source == "total");
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, module->globals);
+    INFO(describe(result));
+    CHECK(result.failed() == 0);
+}
+
+TEST_CASE("doctest_run_globals_are_copied") {
+    // the globals of the module are visible to the examples and are not modified by them: the
+    // namespace they run in is a copy (python's doctest copies the globals of the module)
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    rvm::Module* module = test_module(vm);
+    run_module(vm, module, "def add(a, b):\n    return a + b\n");
+    rvm::Dict* globals = module->globals;
+
+    lython::DoctestResult const result =
+        lython::run_doctest_block(vm, run_block("<module>"), globals);
+    INFO(describe(result));
+    CHECK(result.failed() == 0);
+
+    // the assignment of the second example (`total = add(20, 22)`) went into the copy
+    CHECK(globals->table.find(vm.str("total")) == nullptr);
+    // and the function the examples called is still the one of the module
+    CHECK(globals->table.find(vm.str("add")) != nullptr);
+}
+
+TEST_CASE("doctest_run_syntax_error") {
+    // an example that does not compile is a failure of its own, the message of the compiler is
+    // kept (nothing ran)
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, run_block("broken"), nullptr);
+    REQUIRE(result.failed() == 1);
+    CHECK(result.failures[0].kind == lython::DoctestFailure::Kind::SyntaxError);
+    CHECK(result.failures[0].source == "1 +");
+    INFO(result.failures[0].exception);
+    CHECK(result.failures[0].exception.find("SyntaxError") != std::string::npos);
+}
+
+TEST_CASE("doctest_run_file") {
+    // run_doctest_file collects the blocks of a file and runs them all: the fixture is written
+    // to pass, except the two examples that are meant to fail
+    QuietVM      quiet;
+    rvm::VM&     vm = quiet.vm;
+    rvm::Module* module = test_module(vm);
+    run_module(vm, module, "def add(a, b):\n    return a + b\n");
+
+    lython::DoctestResult const result =
+        lython::run_doctest_file(vm, module->globals, case_path("run.py").string());
+    std::string failed = describe(result);
+    for (lython::DoctestFailure const& failure: result.failures) {
+        failed += "want [" + failure.want + "] got [" + failure.got + "] diff [" +
+                  failure.diff + "]\n";
+    }
+    INFO(failed);
+    // the module docstring (4), add (1), loop (1), ellipsis (1), spaced (1), raises (1),
+    // wrong_exception (1), broken (1) and skipped (1, not attempted)
+    CHECK(result.attempted == 11);
+    // the `+SKIP` one is not attempted
+    CHECK(result.skipped == 1);
+    // wrong_exception (the ZeroDivisionError) and broken (the syntax error)
+    CHECK(result.failed() == 2);
+}
+
+TEST_CASE("doctest_collect_a_directory") {
+    // collect_doctests walks a directory: the fixture is found, and so is the standard library
+    // skip (a module the VM provides is not doctested)
+    lython::DoctestList<lython::DoctestBlock> const blocks =
+        lython::collect_doctests({case_path("run.py").string()});
+    std::string const ids = block_ids(blocks);
+    INFO(ids);
+    CHECK(ids.find("run.py::<module>") != std::string::npos);
+    CHECK(ids.find("run.py::add") != std::string::npos);
+
+    // a module of the standard library: its examples are CPython's, they are not collected
+    fs::path const enum_py = fs::path(rvm::default_library_dir()) / "enum.py";
+    if (fs::exists(enum_py)) {
+        CHECK(lython::doctests_in_file(enum_py.string()).empty());
+    }
 }

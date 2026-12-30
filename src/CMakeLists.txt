@@ -54,8 +54,9 @@ SET(ADD_HEADERS
     codegen/clang/clang_gen.h
     codegen/llvm/llvm_gen.h
     codegen/llvm/llvm_jit.h
-    # the doctest extraction (the `>>>` examples of docstrings and docs)
+    # the doctest extraction (the `>>>` examples of docstrings and docs) and its runner
     doctest/extract.h
+    doctest/runner.h
 
     lexer/lexer.h
     lexer/buffer.h
@@ -167,6 +168,7 @@ SET(ADD_SOURCE
     codegen/llvm/llvm_emit.cpp
     dependencies/xx_hash.cpp
     doctest/extract.cpp
+    doctest/runner.cpp
     lexer/lexer.cpp
     lexer/buffer.cpp
     lexer/token.cpp
