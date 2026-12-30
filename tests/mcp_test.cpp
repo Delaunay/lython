@@ -720,6 +720,104 @@ TEST_CASE("MCP_tool_type_of") {
         fs::remove_all(root);
     }
 
+    SECTION("the walk reaches every shape of statement") {
+        // the names are collected by walking the children the parser linked into the module: a
+        // statement the walk does not reach would answer "no name at that position" for its names
+        std::string root = scratch_root("lython_mcp_type_of_shapes");
+        write_file(root + "/shapes.py",
+                   "import os\n"
+                   "from typing import Any as A\n"
+                   "type Alias = int\n"
+                   "del os\n"
+                   "assert Alias, 'a'\n"
+                   "with open('f') as fh:\n"
+                   "    pass\n"
+                   "try:\n"
+                   "    pass\n"
+                   "except ValueError as exc:\n"
+                   "    raise RuntimeError('r') from exc\n"
+                   "else:\n"
+                   "    pass\n"
+                   "finally:\n"
+                   "    pass\n"
+                   "while False:\n"
+                   "    break\n"
+                   "for i in range(3):\n"
+                   "    pass\n"
+                   "if False:\n"
+                   "    pass\n"
+                   "elif True:\n"
+                   "    pass\n"
+                   "else:\n"
+                   "    pass\n"
+                   "match 1:\n"
+                   "    case 2 | 3 as guard:\n"
+                   "        pass\n"
+                   "    case [first, *rest]:\n"
+                   "        pass\n"
+                   "    case Point(x=0, y=1):\n"
+                   "        pass\n"
+                   "    case {'k': val}:\n"
+                   "        pass\n"
+                   "    case _:\n"
+                   "        pass\n"
+                   "lambda q: q\n"
+                   "(a := 4)\n"
+                   "yield 1\n"
+                   "[n for n in range(3)]\n"
+                   "{k: v for k, v in []}\n"
+                   "f'{a}'\n"
+                   "await g\n"
+                   "global Alias\n"
+                   "del fh\n");
+
+        Workspace shapes(root);
+        auto type_at = [&](int line, int col) {
+            std::string params = "{\"file\": \"shapes.py\", \"line\": " + std::to_string(line) +
+                                 ", \"col\": " + std::to_string(col) + "}";
+            ToolResult result = tool_type_of(shapes, json::parse(params));
+            REQUIRE_FALSE(result.is_error);
+            return std::string(result.summary);
+        };
+
+        // the target of a `with ... as` (6, 18), the type of an `except ValueError as exc`
+        // (10, 7), the target of a `for` (18, 4), the element of a comprehension (40, 7)
+        REQUIRE(type_at(6, 18) == "unknown");
+        REQUIRE(type_at(10, 7) == "Type");
+        REQUIRE(type_at(18, 4) == "int");
+        REQUIRE(type_at(40, 7) == "int");
+
+        // a position of a pattern answers no name: the value of a mapping pattern is a Constant,
+        // and the capture of a `case ... as` and the elements of a sequence pattern are not
+        // `Name` nodes of this AST (the parser keeps them as patterns)
+        ToolResult pattern = tool_type_of(
+                shapes, json::parse(R"({"file": "shapes.py", "line": 33, "col": 12})"));
+        REQUIRE(pattern.is_error);
+        REQUIRE(pattern.summary == "no name at that position");
+
+        // the target of an augmented assign and the name of a subscript, in a function of their
+        // own (a `yield` and an `await` are not statements of a module)
+        std::string second = scratch_root("lython_mcp_type_of_shapes2");
+        write_file(second + "/more.py",
+                   "def g():\n"
+                   "    n = 1\n"
+                   "    n += 2\n"
+                   "    return n[0].attr\n");
+        Workspace more(second);
+        auto type_more = [&](int line, int col) {
+            std::string params = "{\"file\": \"more.py\", \"line\": " + std::to_string(line) +
+                                 ", \"col\": " + std::to_string(col) + "}";
+            ToolResult result = tool_type_of(more, json::parse(params));
+            REQUIRE_FALSE(result.is_error);
+            return std::string(result.summary);
+        };
+        REQUIRE(type_more(3, 4) == "i32");
+        REQUIRE(type_more(4, 11) == "i32");
+
+        fs::remove_all(root);
+        fs::remove_all(second);
+    }
+
     SECTION("the innermost name of a position is the one answered for") {
         // two names whose ranges hold the same position: the smallest one wins
         Name outer;

@@ -7,7 +7,6 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
-#include "ast/ops/treewalk.h"
 #include "diagnostics_json.h"
 #include "jsonrpc/jsonrpc.h"
 #include "lexer/buffer.h"
@@ -404,29 +403,50 @@ std::string signature_of(SymbolEntry const& entry) {
 
 // the names of one module, in the order the parser wrote them
 //
-// The walk is the AST visitor of the project (`TreeWalk`, src/ast/ops/treewalk.h): it descends
-// into every child of every node, so no statement shape is left out, and it guards the depth
-// (`check_depth` in every entry, src/ast/visitor.h) so an input nested too deeply throws a
-// RecursionDepthError instead of overflowing the stack. The caller catches it and answers an
-// isError result.
+// The walk descends into every child the parser linked into a node (`Node::get_children`,
+// src/utilities/object.h), so no statement shape is left out, and it guards the depth
+// (`check_recursion`, src/utilities/recursion.h -- the guard the AST visitors take at every node)
+// so an input nested too deeply throws a RecursionDepthError instead of overflowing the stack. The
+// caller catches it and answers an isError result.
 //
-// A `Name` is a leaf (`Name::is_leaf`): the visitor reports it and does not descend into it
-struct NameCollector: public TreeWalk<NameCollector, false, DefaultVisitorTrait> {
-    using Super = TreeWalk<NameCollector, false, DefaultVisitorTrait>;
-    friend Super;
-
+// Read-only on purpose. `TreeWalk` (src/ast/ops/treewalk.h) is a *copying* walker: every node it
+// descends into is rebuilt with `new_from` into an arena of the copy it returns, so collecting the
+// names through it allocated a whole copy of the module per `type_of` and threw it away -- one
+// leak per request in the long lived server. `BaseVisitor` (src/ast/visitor.h) does not descend by
+// itself either: its `module`/`assign`/... visit the node and stop, the descent being the job of a
+// walker built on it. Here the descent is the children of the node, which the parser linked with
+// `add_child` while it built the tree; a leaf (`Name`, `Constant`) has none.
+//
+// Only the nodes of the module are walked: a `Name` of an annotation is linked to the statement
+// that carries it and is reached through it, while the types sema builds over the AST are not
+// children of any node of the module.
+struct NameCollector {
     explicit NameCollector(std::vector<lython::Name*>& out): collected(out) {}
 
-    // the visitor calls `name` (the lowercase of the node kind, src/ast/nodekind.h)
-    ExprRet name(Name_t* node, int depth) {
-        if (node != nullptr) {
-            collected.push_back(node);
-        }
-        return node;
-    }
+    void collect(Node const* node, int depth = 0);
 
     std::vector<lython::Name*>& collected;
 };
+
+void NameCollector::collect(Node const* node, int depth) {
+    if (node == nullptr) {
+        return;
+    }
+    // the same guard the AST visitors take at every node (src/ast/visitor.h)
+    check_recursion(depth);
+
+    if (node->kind == NodeKind::Name) {
+        collected.push_back(const_cast<lython::Name*>(static_cast<Name const*>(node)));
+        // a name is a leaf: its type is not a child of it
+        return;
+    }
+
+    for (GCObject* child: node->get_children()) {
+        if (Node* next = dynamic_cast<Node*>(child)) {
+            collect(next, depth + 1);
+        }
+    }
+}
 
 // whether a name is written where the index writes a definition: the target of the binding sema
 // kept is not always the very node of the AST (the target of an annotated assign is a copy of the
@@ -1128,7 +1148,7 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
         if (has_position) {
             std::vector<Name*> names;
             NameCollector collector(names);
-            collector.exec(analysis.mod, 0);
+            collector.collect(analysis.mod, 0);
             Name* name = name_at(names, line, col);
             if (name == nullptr) {
                 throw ToolError("no name at that position");
