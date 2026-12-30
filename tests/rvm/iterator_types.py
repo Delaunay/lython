@@ -1,4 +1,5 @@
 # every builtin iterator has its own class, like CPython
+from typing import Any
 d = {"a": 1, "b": 2, "c": 3}
 
 
@@ -65,7 +66,7 @@ print(isinstance(reversed([1]), reversed), isinstance(reversed(range(3)), revers
 print(list(enumerate("ab", start=1)), list(enumerate("ab", 5)))
 
 # __next__ and __length_hint__ follow the iteration
-it = iter([1, 2, 3])
+it: Any = iter([1, 2, 3])
 print(it.__length_hint__(), it.__next__(), next(it), it.__length_hint__())
 print(type(it).__next__(it), it.__length_hint__())
 try:
@@ -73,34 +74,34 @@ try:
 except StopIteration as e:
     print("StopIteration", e.args)
 
-it = iter("h\xe9llo")
+it: Any = iter("h\xe9llo")
 next(it)
 print(it.__length_hint__(), next(it), it.__length_hint__())
 
-it = iter(range(10, 0, -3))
+it: Any = iter(range(10, 0, -3))
 print(it.__length_hint__(), next(it), it.__length_hint__(), list(it), it.__length_hint__())
-it = iter(range(10**20, 10**20 + 3))
+it: Any = iter(range(10**20, 10**20 + 3))
 print(it.__length_hint__(), next(it), it.__length_hint__())
 
-it = iter(d.items())
+it: Any = iter(d.items())
 print(it.__length_hint__(), next(it), it.__length_hint__())
-it = reversed(d)
+it: Any = reversed(d)
 print(it.__length_hint__(), next(it), it.__length_hint__())
-it = reversed([1, 2, 3])
+it: Any = reversed([1, 2, 3])
 print(it.__length_hint__(), next(it), it.__length_hint__())
-it = iter(SizedSeq())
+it: Any = iter(SizedSeq())
 print(it.__length_hint__(), next(it), it.__length_hint__())
 print(iter(Seq()).__length_hint__() is NotImplemented)
 
 # a dict that changed size has no hint
 d2 = {1: 1}
-it = iter(d2)
+it: Any = iter(d2)
 d2[2] = 2
 print(it.__length_hint__())
 
 # an exhausted list iterator stays exhausted
 items = [1]
-it = iter(items)
+it: Any = iter(items)
 print(list(it), it.__length_hint__())
 items.append(2)
 print(list(it), it.__length_hint__())

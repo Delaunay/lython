@@ -1028,6 +1028,10 @@ struct ClassDef: public StmtNode {
         // copied from a base class, a definition in the class replaces it
         bool inherited = false;
 
+        // the attribute was written with an annotation (`x: int = 1`): a later binding of
+        // another type redeclares the attribute
+        bool annotated = false;
+
         operator bool() { return name != StringRef(); }
 
         KIGNORE()
@@ -1126,6 +1130,15 @@ struct ClassDef: public StmtNode {
         }
 
         return false;
+    }
+
+    // the attribute was written with an annotation (`x: int = 1`): sema reports a later binding
+    // of another type as a redeclaration of the attribute
+    void annotate_attribute(StringRef name) {
+        int attrid = get_attribute(name);
+        if (attrid >= 0 && !attributes[attrid].inherited) {
+            attributes[attrid].annotated = true;
+        }
     }
 };
 
