@@ -128,7 +128,9 @@ CommonAttributes const* pointed_node(ParsingError const& error) {
                                                                     ? (CommonAttributes const*)error.stmt
                                                                     : (error.expr != nullptr
                                                                            ? (CommonAttributes const*)error.expr
-                                                                           : (CommonAttributes const*)error.pat));
+                                                                           : (error.pat != nullptr
+                                                                                      ? (CommonAttributes const*)error.pat
+                                                                                      : nullptr)));
     if (attr == nullptr || attr->lineno <= 0) {
         return nullptr;
     }
@@ -170,7 +172,12 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
         line = pointed->lineno;
     }
 
-    if (!at_end && lexer != nullptr && lexer->source_line(line, source, complete) && complete) {
+    // an error that points at a node of its own (the annotation scope errors) is printed on the
+    // line of that node: the source line of it, not the one of the token that was received. The
+    // other errors keep the printing they had: the line of the token that was received, and its
+    // source line only when the statement did not end too early
+    if ((error.offender != nullptr || !at_end) && lexer != nullptr &&
+        lexer->source_line(line, source, complete) && complete) {
         current_line = source;
     } else if (at_end && lexer != nullptr) {
         // the statement ended too early: the line it ends on, `^` after its last character

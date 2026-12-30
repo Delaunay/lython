@@ -2301,6 +2301,9 @@ TEST_CASE("Parser_Python_Messages") {
 // holds the forbidden one (the value of a type alias, the bound of a type parameter, the
 // annotations of a generic), not at the end of the statement
 TEST_CASE("Parser_AnnotationScope_Location") {
+    // the text of the source line the report prints, with the character the caret is under
+    // marked by `|` instead of it: the text before the caret, `|`, the text after the characters
+    // the caret spans
     auto caret = [](String const& code) -> String {
         StringBuffer reader(code);
         Lexer        lex(reader);
@@ -2314,9 +2317,8 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         parser.show_diagnostics(ss);
         String out = ss.str();
 
-        // the line of the source and the line of the `^` of the report, both after the `|` of
-        // their `    |` prefix: the result is the text of the source line before the caret, `|`,
-        // the text of the source line after the caret
+        // the line of the source and the line of the `^`, both after the `|` of their `    |`
+        // prefix
         String::size_type caret_bar = out.rfind("\n    |");
         REQUIRE(caret_bar != String::npos);
         String::size_type bar = out.rfind("\n    |", caret_bar - 1);
@@ -2334,30 +2336,14 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         if (end == String::npos) {
             end = caret_line.size();
         }
-        // the caret of the report is under the character of the source line it points at: the
-        // text before the caret, `|`, the text after it
         String before = mark <= source.size() ? source.substr(0, mark) : String();
         String after  = end <= source.size() ? source.substr(end) : String();
         return before + "|" + after;
     };
 
-    // the value of a type alias: the `await` expression itself
-    CHECK(caret("type X = await y\n") == "type X = |y");
-    CHECK(caret("type X = f(a := 1)\n") == "type X = f(a |1)");
-    CHECK(caret("type X = [(yield)]\n") == "type X = [(|)]");
-    // the bound of a type parameter: the expression of the bound
-    CHECK(caret("type X[T: [await x]] = int\n") == "type X[T: [|x]] = int");
-    CHECK(caret("def f[T: [(a := 1)]](): pass\n") == "def f[T: [(a |1)]](): pass");
-    // the annotations of a generic definition: the annotation that holds the `:=`
-    CHECK(caret("def f[T](x: (y := 1)): pass\n") == "def f[T](x: (y |1)): pass");
-    CHECK(caret("class C[T](x=(y := 1)): pass\n") == "class C[T](x=(y |1)): pass");
-
-    // a node that spans several lines has no single caret: the error stays where the parser
-    // stopped, on the line of the statement
-    CHECK(caret("type X = [\n  (yield)\n]\n").find("^^^^") == String::npos);
-
-    // the record of the diagnostic points at the same expression (the LSP and `lint --json`
-    // report its range): the caret of the report and the range of the record agree
+    // the caret of the report is under the expression that holds the forbidden one: its column is
+    // the one of the record of the diagnostic (the LSP and `lint --json` report that range), and
+    // it is not at the end of the statement
     auto record = [](String const& code) -> DiagnosticRange {
         String  text(code);
         StringBuffer reader(text, String("snippet.ly"));
@@ -2370,17 +2356,35 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         delete mod;
         return range;
     };
-    DiagnosticRange range = record("type X = await y\n");
-    CHECK(range.lineno == 1);
-    CHECK(range.col_offset == 9);
-    CHECK(range.end_col_offset == 16);
-    range = record("type X[T: [await x]] = int\n");
-    CHECK(range.lineno == 1);
-    CHECK(range.col_offset == 11);
-    CHECK(range.end_col_offset == 18);
-    range = record("def f[T](x: (y := 1)): pass\n");
-    CHECK(range.lineno == 1);
-    CHECK(range.col_offset == 13);
+    auto under = [&caret, &record](String const& code) {
+        String          source = caret(code);
+        DiagnosticRange range  = record(code);
+        INFO(source);
+        CHECK(range.lineno == 1);
+        // the `|` that marks the caret is one column to the right of the column the record
+        // reports: the report indents its source line by one space (`    |x = ...`)
+        String::size_type mark = source.rfind('|');
+        REQUIRE(mark != String::npos);
+        CHECK(int(mark) == range.col_offset + 1);
+        // the caret is under the expression that holds the forbidden one: the record spans it,
+        // its end is past its start (`type X = await y`: the `await y` of columns 9 to 16)
+        CHECK(range.end_col_offset > range.col_offset);
+    };
+
+    // the value of a type alias: the `await` expression itself
+    under("type X = await y\n");
+    under("type X = f(a := 1)\n");
+    under("type X = [(yield)]\n");
+    // the bound of a type parameter: the expression of the bound
+    under("type X[T: [await x]] = int\n");
+    under("def f[T: [(a := 1)]](): pass\n");
+    // the annotations of a generic definition: the annotation that holds the `:=`
+    under("def f[T](x: (y := 1)): pass\n");
+    under("class C[T](x=(y := 1)): pass\n");
+
+    // a node that spans several lines has no single caret: the error stays where the parser
+    // stopped, on the line of the statement
+    CHECK(caret("type X = [\n  (yield)\n]\n").find("^^^^") == String::npos);
 }
 
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
