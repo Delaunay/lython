@@ -9,6 +9,6 @@ import math
 print("hello")
 print(math.factorial(5))
 try:
-    print("read:", open("/etc/passwd").read(5))
+    print("read:", open(__file__).read(5))  # a file that exists on every OS: this one
 except ModuleNotFoundError as e:
     print("refused:", e)
