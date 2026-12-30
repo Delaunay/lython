@@ -39,6 +39,21 @@ A program sema rejects on purpose (it tests the runtime errors) is listed in
 ``tests/sema/rvm_failures.txt``.
 
 
+Coverage
+--------
+
+The coverage of the C++ code (which lines of ``src/`` the test suite runs) is measured with gcov:
+``cmake/CodeCoverage.cmake`` adds ``-fprofile-arcs -ftest-coverage`` for GCC, the compiler CI
+uses. A clang build (``-DBUILD_USING_CLANG=ON``) uses clang's source-based coverage instead
+(``-fprofile-instr-generate -fcoverage-mapping``, ``CMakeLists.txt``). The tests job of CI
+configures with ``-DWITH_COVERAGE=ON``, runs gcovr over the build directory and publishes the
+report (``.github/workflows/tests.yml``; the history lives on the gh-pages branch).
+``WITH_COVERAGE`` defaults to ``ON``; pass ``-DWITH_COVERAGE=OFF`` when gcov or gcovr are not
+installed.
+
+The coverage of a python program run by the register VM (``lython rvm --coverage``) is planned,
+not implemented yet: see the note at the top of :doc:`coverage`. Its tests (programs under
+``tests/coverage/`` with expected report files) will be documented here when it lands.
 The test runner
 ---------------
 
