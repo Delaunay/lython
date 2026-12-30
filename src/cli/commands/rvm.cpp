@@ -188,17 +188,32 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     // the process (cli.cpp already took them out of it for the parser), the ones argparse can
     // parse are merged into them
     CoverageOptions coverage;
+    // the tokens of the coverage options argparse parsed: the command line of the process is the
+    // one the parser was given (cli.cpp), so an option it parsed is an option the command was
+    // given. They are collected here because `read_coverage_options` takes the `=` spellings out
+    // of the command line before the parser sees them
+    std::vector<std::string> given;
     try {
         // a copy: the options are erased from the copy the parser was not given, the command's own
         // argv keeps them for the next call (the tests runner runs a file per VM)
         std::vector<std::string> options_argv(argv.begin(), argv.end());
         coverage = read_coverage_options(options_argv);
+        for (std::size_t at = 0; at < argv.size(); at++) {
+            std::string const& token = argv[at];
+            if (token == "--coverage" || token == "--coverage-report" || token == "--cov-include" ||
+                token == "--cov-omit") {
+                given.push_back(token);
+            }
+        }
         merge_coverage_args(args, coverage);
         coverage.format = coverage_format(coverage.format);
     } catch (std::invalid_argument const& error) {
         // the same shape as the message the parser gives an option it cannot parse (cli.cpp)
         std::cerr << error.what() << std::endl;
         return 1;
+    }
+    if (!given.empty()) {
+        coverage.measure = true;
     }
 
     std::string file = args.get<std::string>("--file");

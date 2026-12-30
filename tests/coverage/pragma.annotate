@@ -5,7 +5,7 @@
 
 
 >>>>>> def kept():
-!!!!!     return 1
+>>>>>>     return 1
 
 
 ????? def ignored():  # pragma: no cover

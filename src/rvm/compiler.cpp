@@ -1473,15 +1473,20 @@ void Compiler::close_branch(int test, int jump, int kind, bool loop, bool exit_j
 
     // the jump side: the instruction the JMP of the test lands on (FORITER / SEND: the one after
     // the test). Its line is what the report prints when the side never ran. A jump that leaves
-    // the block (`exit_jump`: the exit of a loop, the exit of an `if`) lands on the statement
-    // after the block, which is not compiled here: its line is not known and the report prints
-    // nothing for it
+    // the block (`exit_jump`: the exit of a loop, the end of an `if`) lands on the statement after
+    // the block, which is not compiled here: its line is read when the jumps of the statement are
+    // patched (Compiler::set_exit_lines), and the report prints `never jumped to exit` while it is
+    // not known
     int after = jump >= 0 ? jump + 1 : test + 2;
     if (after < int(proto->code.size())) {
         branch.taken_jump  = proto->lines[std::size_t(after)] > 0;
         branch.folded_jump = proto->lines[std::size_t(after)] <= 0;
         if (!exit_jump) {
             branch.target_jump = proto->lines[std::size_t(after)];
+            // the line of the instruction the side starts with: the report prints it when the side
+            // never ran (`line 12: never jumped to 15`), and the line of the jump itself is the
+            // line of the test, which is the line of the branch
+            branch.jump_line = proto->lines[std::size_t(after)];
         }
     }
     // the fallthrough side: the instruction the test falls through to (the block it guards). The
@@ -1495,6 +1500,37 @@ void Compiler::close_branch(int test, int jump, int kind, bool loop, bool exit_j
     if (fallthrough < int(proto->code.size())) {
         branch.folded_fallthrough  = proto->lines[std::size_t(fallthrough)] <= 0;
         branch.target_fallthrough  = proto->lines[std::size_t(fallthrough)];
+        // the line of the instruction the side starts with (the report prints it, coverage.h)
+        branch.fallthrough_line = proto->lines[std::size_t(fallthrough)];
+    }
+}
+
+// the line of the instruction the jumps of a statement land on: the one after the statement, the
+// target of the jumps that leave its blocks (the exit of a loop, the end of an `if`). The report
+// prints it when one of those sides never ran (`line 3: never jumped to 5`), so the two sides of
+// a branch are never reported without a target
+void Compiler::set_exit_lines(std::vector<int> const& jumps) {
+    if (!collecting_coverage || jumps.empty()) {
+        return;
+    }
+    Proto* proto = fs->proto;
+    int    line  = -1;
+    for (int pc = here(); pc < int(proto->code.size()) && line <= 0; pc++) {
+        line = proto->lines[std::size_t(pc)];
+    }
+    if (line <= 0) {
+        return;
+    }
+    ProtoCoverage& cov = proto->cov;
+    for (int jump: jumps) {
+        if (jump < 0 || jump >= int(proto->code.size())) {
+            continue;
+        }
+        int index = cov.branch_of[std::size_t(jump)];
+        if (index < 0 || index >= int(cov.branches.size())) {
+            continue;
+        }
+        cov.branches[std::size_t(index)].exit_line = line;
     }
 }
 
@@ -2416,6 +2452,11 @@ void Compiler::compile_if(If* n) {
     for (int jump: exits) {
         patch_here(jump);
     }
+    // the coverage: the jumps that leave the statement land on the instruction after it, the
+    // target of the side that never ran (coverage.h). The jumps are patched here, so the target of
+    // the jump of the test of every branch of the statement is known now: the report reads the
+    // line of the instruction each side starts with from the jump itself
+    set_exit_lines(exits);
     close();
 }
 
@@ -2473,6 +2514,10 @@ void Compiler::compile_while(While* n) {
 
     if (exit >= 0) {
         patch_here(exit);
+    }
+    // the coverage: the test leaves the loop here (coverage.h)
+    if (test >= 0) {
+        set_exit_lines({exit});
     }
     // `while True:` only exits by its breaks
     fs->bound = exit >= 0 ? exit_state : unreachable_state();
@@ -2543,6 +2588,8 @@ void Compiler::compile_for(For* n) {
     fs->blocks.pop_back();
 
     patch_here(exit);
+    // the coverage: the test leaves the loop here (coverage.h)
+    set_exit_lines({exit});
     fs->bound = exit_state;
     compile_body(n->orelse);
     // breaks skip the else clause

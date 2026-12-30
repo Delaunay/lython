@@ -369,6 +369,10 @@ struct Compiler {
     bool collecting_coverage = false;
     int  add_branch(int pc, int kind, bool loop, bool exit_jump = false);
     void close_branch(int test, int jump, int kind, bool loop, bool exit_jump = false);
+    // the line of the instruction the jumps of a statement land on, the target of the side that
+    // leaves the statement (the exit of a loop, the end of an `if`): the report prints it when
+    // that side never ran (`line 3: never jumped to 5`), never an empty target
+    void set_exit_lines(std::vector<int> const& jumps);
     // the kind of the TEST the compiler is making now (coverage.h): the test of an `if` / `elif`
     // / `while`, an operand of an `and` / `or` chain or the test of a conditional expression. The
     // lowering compiles the operands of a chain one after another, so the kind of each one is set

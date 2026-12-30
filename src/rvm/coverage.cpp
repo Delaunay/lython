@@ -117,11 +117,11 @@ bool branch_before(ProtoBranch const& a, ProtoBranch const& b) {
     return a.ordinal < b.ordinal;
 }
 
+// the order of the branches of the source: by line, and on one line in the order the source
+// writes them (the walk of scan_branches is in source order, the stable sort keeps it). The
+// ordinals of the source branches of a line are the ones the compiled branches of that line get
 bool source_before(SourceBranch const& a, SourceBranch const& b) {
-    if (a.line != b.line) {
-        return a.line < b.line;
-    }
-    return a.kind < b.kind;
+    return a.line < b.line;
 }
 
 // the bit of the instruction `pc` of `proto`
@@ -198,21 +198,58 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
     // each prototype (the same code compiled twice gives the same ordinals), and the ordinals of
     // the folded branches of each line
     std::set<int> compiled;
+    // the lines one of the instructions of the file ran on: a line of the block of a branch that
+    // never ran is not a statement of the code that ran (coverage.h)
+    std::set<int> ran;
     // the kinds of the branches the compiled code has on each line: a source branch of a kind the
     // line already has is that compiled branch (see below)
     std::map<int, std::set<int>> compiled_kinds;
     std::map<int, int>           folded_per_line;
+    // the line of the instruction after the block of each statement of each prototype, read from
+    // the jump of the test of the statement (Compiler::set_exit_lines patches it): the target of
+    // the jump of an `if` whose test is a constant and of the exit of a loop
+    std::map<std::pair<Proto*, int>, int> exits;
+    // the ordinals of the branches of each line of each prototype: the same code compiled twice
+    // gives the same ones, so the recordings of two VMs of the same file merge
+    std::map<Proto*, std::map<int, int>> ordinals;
     for (Proto* proto: protos) {
         if (proto == nullptr) {
             continue;
         }
-        std::map<int, int> per_line;
+        // the line of the instruction after the block of each statement of this prototype: the
+        // jump of the test of the statement lands on it, and the compiler read that line when it
+        // patched the jumps of the statement (Compiler::set_exit_lines)
+        for (std::size_t pc = 0; pc + 1 < proto->code.size(); pc++) {
+            if (get_op(proto->code[pc]) != OpCode::JMP) {
+                continue;
+            }
+            int target = int(pc) + 1 + get_sBx(proto->code[pc]);
+            if (target <= int(pc) || target >= int(proto->lines.size())) {
+                continue;
+            }
+            int line = proto->lines[pc];
+            if (line <= 0) {
+                continue;
+            }
+            int const after = proto->lines[std::size_t(target)];
+            if (after <= 0) {
+                continue;
+            }
+            auto& at = exits[std::make_pair(proto, line)];
+            if (at < 0 || after < at) {
+                at = after;
+            }
+        }
+        std::map<int, int>& per_line = ordinals[proto];
         for (std::size_t pc = 0; pc < proto->lines.size(); pc++) {
             int line = proto->lines[pc];
             if (line <= 0) {
                 continue;
             }
             compiled.insert(line);
+            if (instruction_ran(proto, int(pc))) {
+                ran.insert(line);
+            }
             if (pc >= proto->cov.branch_of.size()) {
                 continue;
             }
@@ -220,51 +257,136 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
             if (index < 0) {
                 continue;
             }
-            compiled_kinds[line].insert(proto->cov.branches[std::size_t(index)].kind);
+            int kind = proto->cov.branches[std::size_t(index)].kind;
+            compiled_kinds[line].insert(kind);
+
+            // the two sides of the branch: the pc the test jumps to when the test is true and the
+            // one it falls through to. The VM does not know which of the two is which (it only
+            // sets the bit of the side it took), the compiler does: this is the reading of the
+            // instruction of the branch, and the recording of the same branch of another prototype
+            // of the same code has the same ones
             RecordedBranch recorded;
-            recorded.branch.pc      = int(pc);
-            recorded.branch.line    = line;
-            recorded.branch.ordinal = per_line[line]++;
-            ProtoBranch const& made = proto->cov.branches[std::size_t(index)];
-            recorded.branch.kind    = made.kind;
-            recorded.branch.loop    = made.loop;
-            recorded.branch.exit_jump = made.exit_jump;
-            // the target lines the compiler read: the report prints them, and the recording of
-            // another prototype of the same branch has the same ones
-            recorded.branch.target_jump        = made.target_jump;
-            recorded.branch.target_fallthrough = made.target_fallthrough;
-            recorded.sides.jump     = branch_ran(proto, index, true);
+            ProtoBranch&   made = recorded.branch;
+            made.pc        = int(pc);
+            made.line      = line;
+            made.ordinal   = per_line[line]++;
+            made.kind      = kind;
+            made.loop      = kind != IfKind;
+            made.exit_jump = kind == IfKind || kind == ForKind;
+            Instruction const instruction = proto->code[pc];
+            int jump_target = int(pc) + 1 + get_sBx(instruction);
+            made.target_jump        = jump_target;
+            made.target_fallthrough = int(pc) + 1;
+            // the line of the instruction each side starts with: the report prints it, the line of
+            // the jump itself is the line of the test, which is the line of the branch. The
+            // compiler read them when it closed the branch (Compiler::close_branch), and the
+            // recording of the same branch of another prototype of the same code has the same ones
+            ProtoBranch const& made_branch = proto->cov.branches[std::size_t(index)];
+            made.jump_line        = made_branch.jump_line;
+            made.fallthrough_line = made_branch.fallthrough_line;
+            // the sides the compiler could not describe when it closed the branch: the jump of an
+            // `if` is patched at the end of the statement (compile_if), so the instruction after
+            // it is the join of the blocks and not the side the test jumps to
+            if (made_branch.folded_jump) {
+                made.folded_jump = true;
+            }
+            if (made_branch.folded_fallthrough) {
+                made.folded_fallthrough = true;
+            }
+            // the jump of a branch that leaves its block (the exit of a loop, the end of an `if`)
+            // lands on the statement after it: the compiler read that line when it patched the
+            // jumps of the statement (Compiler::set_exit_lines). The jump itself is patched at the
+            // end of the statement too, so the instruction right after it is the join of the
+            // blocks and not the side the test jumps to
+            if (made.exit_jump) {
+                int const recorded_exit = proto->cov.branches[std::size_t(index)].exit_line;
+                if (recorded_exit > 0) {
+                    made.exit_line = recorded_exit;
+                } else {
+                    auto exit_at = exits.find(std::make_pair(proto, line));
+                    if (exit_at != exits.end()) {
+                        made.exit_line = exit_at->second;
+                    }
+                }
+                // the target of the side is the exit: the line the report prints when the side
+                // never ran
+                made.target_jump = -1;
+                made.jump_line   = made.exit_line > 0 ? made.exit_line : -1;
+                // the fallthrough of a loop is its body: a loop whose test is false on its first
+                // run never runs it, and the report says the line of the body
+                if (made.loop) {
+                    made.fallthrough_line =
+                        made.target_fallthrough < int(proto->lines.size())
+                            ? proto->lines[std::size_t(made.target_fallthrough)]
+                            : -1;
+                }
+            }
+
+            recorded.sides.jump        = branch_ran(proto, index, true);
             recorded.sides.fallthrough = branch_ran(proto, index, false);
+            // a side the compiler emitted no instruction for (the folding dropped it) is never
+            // "missed": the code that runs has no such side (coverage.h)
+            if (made.folded_jump) {
+                recorded.sides.jump = true;
+            }
+            if (made.folded_fallthrough) {
+                recorded.sides.fallthrough = true;
+            }
             out.push_back(std::move(recorded));
         }
     }
 
-    // the branches of the source of the file the folding removed: a source branch on a line the
-    // compiled code has no *branch* on is a branch the folding removed: the statement is gone
-    // before it compiles, so the compiler never emitted its TEST (the scan of analyse_code, which
-    // ran before the folding, does -- coverage.h, VM::coverage_sources).
+    // the branches of the source of the file the folding removed. Two of them are removed:
     //
-    // A source branch on a line the compiled code still has a branch on is that compiled branch,
-    // except when the operand is on a line of its own: `flag and flag > 0` compiles one TEST on
-    // the line of the `if` for the first operand and one on the line of the second operand, so
-    // the second operand of a longer chain (`a and b and c`, all on one line) is a branch the
-    // compiled code has none of. A source branch of a line that has a compiled branch is dropped
-    // only when its kind is the one the compiled branch is: an `if` and the TEST of its test are
-    // the same branch, an operand of an `and` is not
+    //   * the block of the branch is gone from the compiled code: every line of the block of the
+    //     branch (SourceBranch::block, the `if` and its bodies and its `else`) is a line no
+    //     prototype of the file is on. The folding rewrote the test to a constant and dropped the
+    //     block (`if False:`, `if 0:`), so the compiler emitted no TEST for it and no instruction
+    //     of it: the branch is folded, never missed, and the lines of its block are out of the
+    //     report (they are not statements of the code that runs)
+    //
+    //   * the operand of a chain is on a line of its own: the lowering compiles the operands of
+    //     `a and b` one after another, so the TEST of `b` is on the line of `b` and the TEST of
+    //     `a` on the line of `a`
+    //
+    // A source branch of a line the compiled code has a branch on **is** that branch: the `if` and
+    // the TEST of its test are the same branch. A source branch of a line the compiled code has no
+    // branch on and whose block is gone is one of the two cases above
     for (SourceBranch const& source: source_branches) {
         if (source.line <= 0) {
             continue;
         }
-        auto kinds = compiled_kinds.find(source.line);
-        if (kinds != compiled_kinds.end() && kinds->second.count(source.kind) != 0) {
+        // the block of the branch is gone from the compiled code: the folding removed it
+        bool block_gone = !source.block.empty();
+        if (block_gone) {
+            for (int line: source.block) {
+                if (ran.count(line) != 0) {
+                    block_gone = false;
+                    break;
+                }
+            }
+        }
+        // the compiled code has a branch on this line: the source branch is that branch and the
+        // compiled one reports it, whatever the folding did to the block (a constant test that is
+        // still compiled keeps its TEST: `while 0:`). Only a line the compiled code has no branch
+        // on is a branch the folding removed
+        if (compiled_kinds.find(source.line) != compiled_kinds.end()) {
+            continue;
+        }
+        if (!block_gone) {
             continue;
         }
         RecordedBranch recorded;
         recorded.branch.pc                 = -1;
         recorded.branch.line               = source.line;
         recorded.branch.ordinal            = folded_per_line[source.line]++;
+        recorded.branch.kind               = source.kind;
         recorded.branch.folded_jump        = true;
         recorded.branch.folded_fallthrough = true;
+        // the folding dropped the block, so neither side has an instruction to name: the report
+        // says the line of the block the source had
+        recorded.branch.jump_line        = source.block.empty() ? 0 : source.block.front();
+        recorded.branch.fallthrough_line = recorded.branch.jump_line;
         out.push_back(std::move(recorded));
     }
 
@@ -276,15 +398,10 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
 }
 
 void FileCoverage::snapshot(std::vector<Proto*> const& protos) {
-    // the branches of the source of the file the folding removed are read here, once: the scan of
-    // analyse_code ran before the folding (VM::coverage_sources), the compiled code is over
-    if (!source_scanned) {
-        auto found = source_of.find(file);
-        if (found != source_of.end()) {
-            source_branches = found->second;
-            source_scanned  = true;
-        }
-    }
+    // the record is written by one VM at a time (coverage.h): the caller holds Coverage::mutex
+    // (`Coverage::for_file`), the threads of a run snapshot into the shared coverage
+    // the branches of the source of the file the folding removed were read before the folding
+    // (record_coverage_source, VM::compile_code): they are in source_branches already
     // the lines the prototypes of the file are on, and the ones that ran
     std::set<int> seen(begin(lines), end(lines));
     std::set<int> ran(begin(lines_ran), end(lines_ran));
@@ -333,6 +450,15 @@ void FileCoverage::snapshot(std::vector<Proto*> const& protos) {
             }
             if (kept.target_fallthrough < 0) {
                 kept.target_fallthrough = recorded.branch.target_fallthrough;
+            }
+            if (kept.exit_line < 0) {
+                kept.exit_line = recorded.branch.exit_line;
+            }
+            if (kept.jump_line <= 0) {
+                kept.jump_line = recorded.branch.jump_line;
+            }
+            if (kept.fallthrough_line <= 0) {
+                kept.fallthrough_line = recorded.branch.fallthrough_line;
             }
             sides[at_index].jump    = sides[at_index].jump || recorded.sides.jump;
             sides[at_index].fallthrough = sides[at_index].fallthrough || recorded.sides.fallthrough;
@@ -383,22 +509,33 @@ static std::vector<bool> missing_sides(ProtoBranch const& branch, BranchSides co
     if (branch.folded_jump && branch.folded_fallthrough) {
         return out;
     }
-    if (!sides.jump) {
+    // a side the compiler emitted no instruction for (the folding dropped it) is never "missed":
+    // the code that runs has no such side (coverage.h)
+    if (!sides.jump && !branch.folded_jump) {
         out.push_back(true);
     }
-    if (!sides.fallthrough) {
+    if (!sides.fallthrough && !branch.folded_fallthrough) {
         out.push_back(false);
     }
     return out;
 }
 
 // the target of a side of a branch that never ran, as the report prints it: the line of the first
-// instruction of that side (the compiler read it in close_branch). A side whose target line is not
-// known -- the compiler emitted no instruction for it, or the jump leaves the block and lands on
-// the statement after it -- prints nothing (`line 12: never jumped to`)
+// instruction of that side, the one the VM runs when it takes that side. The line of the jump
+// itself is the line of the test, which is the line of the branch: printing it would say
+// `line 7: never jumped to 7`. A side that leaves the block (the exit of a loop, the end of an
+// `if`) lands on the statement after it, whose line the compiler reads when it patches the jumps
+// of the statement (exit_line); when neither is known the report says `exit`, the word coverage.py
+// uses for leaving the function. A target is never printed empty
 static std::string target_text(ProtoBranch const& branch, bool jump_side) {
-    int line = jump_side ? branch.target_jump : branch.target_fallthrough;
-    return line > 0 ? std::to_string(line) : std::string();
+    int line = jump_side ? branch.jump_line : branch.fallthrough_line;
+    if (line <= 0) {
+        line = branch.exit_line;
+    }
+    if (line <= 0) {
+        line = jump_side ? branch.target_jump : branch.target_fallthrough;
+    }
+    return line > 0 ? std::to_string(line) : std::string("exit");
 }
 
 std::vector<std::string> FileCoverage::missing_branches() const {
@@ -406,8 +543,8 @@ std::vector<std::string> FileCoverage::missing_branches() const {
     std::vector<ProtoBranch> all = all_branches();
     for (std::size_t i = 0; i < all.size(); i++) {
         for (bool side: missing_sides(all[i], sides_of(int(i)))) {
-            out.push_back("line " + std::to_string(all[i].line) + ": never jumped " +
-                          (side ? "to " : "past ") + target_text(all[i], side));
+            out.push_back("line " + std::to_string(all[i].line) + ": never jumped to " +
+                          target_text(all[i], side));
         }
     }
     return out;
@@ -447,6 +584,9 @@ int FileCoverage::percent() const {
 }
 
 FileCoverage& Coverage::for_file(std::string const& file) {
+    // the threads of a run share the coverage (threads.cpp): the record of a file is written by
+    // one VM at a time, the lock is the one of Coverage (coverage.h)
+    std::lock_guard<std::mutex> guard(mutex);
     if (FileCoverage const* found = find_file(file)) {
         return const_cast<FileCoverage&>(*found);
     }
@@ -551,18 +691,12 @@ void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
         if (!missing) {
             continue;
         }
-        std::vector<std::string> lines;
-        for (std::size_t i = 0; i < branches.size(); i++) {
-            for (std::size_t side = 0; side < 2; side++) {
-                bool const jumped = side == 0;
-                if (jumped ? file->sides_of(int(i)).jump : file->sides_of(int(i)).fallthrough) {
-                    continue;
-                }
-                lines.push_back("  line " + std::to_string(branches[i].line) + ": never jumped " +
-                                (jumped ? "to " : "past ") + target_text(branches[i], jumped));
-            }
-        }
+        // the same list FileCoverage::missing_branches reads (the folded branches are out of it)
+        std::vector<std::string> lines = file->missing_branches();
         if (!lines.empty()) {
+            for (std::string& line: lines) {
+                line = "  " + line;
+            }
             gaps.emplace_back(file->file, std::move(lines));
         }
     }
@@ -636,11 +770,11 @@ void coverage_lcov(Coverage const& coverage, std::ostream& out, std::vector<File
                 branches_hit += (jumped ? sides.jump : sides.fallthrough) ? 1 : 0;
             }
         }
-        out << "LF:" << found << "\n"
-            << "LH:" << hit << "\n"
-            << "BRF:" << branches_found << "\n"
-            << "BRH:" << branches_hit << "\n"
-            << "end_of_record\n";
+        out << "LF:" << found << "\n";
+        out << "LH:" << hit << "\n";
+        out << "BRF:" << branches_found << "\n";
+        out << "BRH:" << branches_hit << "\n";
+        out << "end_of_record\n";
     }
 }
 
@@ -769,8 +903,17 @@ void VM::snapshot_coverage(std::string const& file, std::vector<Proto*> const& m
             roots.push_back(module);
         }
     }
-    std::vector<Proto*> all;
+    // the same prototype twice (the run made it and the VM holds it) would record its branches
+    // twice, once per recording: the same code compiled twice gives the same ordinals, so the two
+    // recordings merge, but the report would count the branch twice
+    std::vector<Proto*> unique;
     for (Proto* module: roots) {
+        if (std::find(unique.begin(), unique.end(), module) == unique.end()) {
+            unique.push_back(module);
+        }
+    }
+    std::vector<Proto*> all;
+    for (Proto* module: unique) {
         collect_protos(module, all);
     }
     if (all.empty()) {
@@ -781,27 +924,108 @@ void VM::snapshot_coverage(std::string const& file, std::vector<Proto*> const& m
 
 namespace {
 
-// the kinds of the branches of the source (SourceBranch::kind)
-enum SourceKind
-{
-    IfKind,   // the test of an `if`, of an `elif` or of a `while`
-    ForKind,  // the iteration of a `for`
-    AndKind,  // an operand of an `and` / `or` chain
-    TestKind, // the test of a conditional expression
-    CaseKind, // a case of a `match`
-};
+// the lines of the block of a statement, the nested blocks included: the block of a branch of the
+// coverage (SourceBranch::block), the `if` and its bodies and its `else`, a `for` and its `else`
+static std::vector<int> block_of(StmtNode* stmt) {
+    std::vector<int> lines;
+    std::function<void(Array<StmtNode*> const&)> walk = [&](Array<StmtNode*> const& body) {
+        for (StmtNode* inner: body) {
+            if (inner == nullptr) {
+                continue;
+            }
+            switch (inner->kind) {
+            case NodeKind::If: {
+                If* n = cast<If>(inner);
+                walk(n->body);
+                for (Array<StmtNode*> const& block: n->bodies) {
+                    walk(block);
+                }
+                walk(n->orelse);
+                break;
+            }
+            case NodeKind::While:
+                walk(cast<While>(inner)->body);
+                walk(cast<While>(inner)->orelse);
+                break;
+            case NodeKind::For:
+                walk(cast<For>(inner)->body);
+                walk(cast<For>(inner)->orelse);
+                break;
+            case NodeKind::Try: {
+                Try* n = cast<Try>(inner);
+                walk(n->body);
+                for (ExceptHandler const& handler: n->handlers) {
+                    walk(handler.body);
+                }
+                walk(n->orelse);
+                walk(n->finalbody);
+                break;
+            }
+            case NodeKind::With:
+                walk(cast<With>(inner)->body);
+                break;
+            case NodeKind::FunctionDef:
+                walk(cast<FunctionDef>(inner)->body);
+                break;
+            case NodeKind::ClassDef:
+                walk(cast<ClassDef>(inner)->body);
+                break;
+            default: break;
+            }
+        }
+    };
+    // the bodies of the statement, not its own line: the block of a branch is what the folding may
+    // drop, the test and the statement itself are not (scan_branches reads the same block)
+    switch (stmt->kind) {
+    case NodeKind::If: {
+        If* n = cast<If>(stmt);
+        walk(n->body);
+        for (Array<StmtNode*> const& block: n->bodies) {
+            walk(block);
+        }
+        walk(n->orelse);
+        break;
+    }
+    case NodeKind::While: {
+        While* n = cast<While>(stmt);
+        walk(n->body);
+        walk(n->orelse);
+        break;
+    }
+    case NodeKind::For: {
+        For* n = cast<For>(stmt);
+        walk(n->body);
+        walk(n->orelse);
+        break;
+    }
+    default:
+        walk(Array<StmtNode*>{stmt});
+        break;
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    return lines;
+}
 
 // the branches of the source of a block: one recursive walk, no statement is visited twice.
 // Every statement whose value is an expression is walked, so an `and` of a `return`, of an
-// augmented assignment or of an argument of a call is found too
+// augmented assignment or of an argument of a call is found too. A branch carries the lines of the
+// block it guards (SourceBranch::block): the record reads them to tell a branch the folding
+// removed from one it kept
 void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out) {
-    auto add = [&](int line, int kind) {
+    // the block of a branch is read from the statement that opens it (block_of), so a branch
+    // scanned inside the block of another one (an `and` of the test of an `if`, an `if` of the
+    // body of a `for`) carries the block of the statement that opens it: the lines of the block of
+    // the branch are the ones the folding may drop, and the record reads them to tell a branch it
+    // removed from one it kept
+    auto add = [&](int line, int kind, std::vector<int> const& block) {
         if (line <= 0) {
             return;
         }
         SourceBranch branch;
-        branch.line = line;
-        branch.kind = kind;
+        branch.line  = line;
+        branch.kind  = kind;
+        branch.block = block;
         out.push_back(branch);
     };
 
@@ -818,7 +1042,9 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
                 if (value == expr) {
                     continue;
                 }
-                add(value == nullptr ? expr->lineno : value->lineno, AndKind);
+                // an operand of a chain has no block of its own: the block of the statement the
+                // chain is in is the one the record reads
+                add(value == nullptr ? expr->lineno : value->lineno, AndKind, {});
                 scan_expr(value);
             }
             scan_expr(op->values.empty() ? nullptr : op->values[0]);
@@ -827,7 +1053,7 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
         case NodeKind::IfExp:
             add(cast<IfExp>(expr)->test == nullptr ? expr->lineno
                                                   : cast<IfExp>(expr)->test->lineno,
-                TestKind);
+                TestKind, {});
             scan_expr(cast<IfExp>(expr)->body);
             scan_expr(cast<IfExp>(expr)->orelse);
             break;
@@ -849,18 +1075,21 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
         }
     };
 
-    std::function<void(Array<StmtNode*> const&)> scan = [&](Array<StmtNode*> const& block) {
-        for (StmtNode* stmt: block) {
+    std::function<void(Array<StmtNode*> const&)> scan = [&](Array<StmtNode*> const& block_body) {
+        for (StmtNode* stmt: block_body) {
             if (stmt == nullptr) {
                 continue;
             }
             switch (stmt->kind) {
             case NodeKind::If: {
                 If* n = cast<If>(stmt);
-                add(n->lineno, IfKind);
+                // the branch is the test of the `if` and of every `elif`, and its block is the
+                // whole statement: the `if` and its bodies, the `elif` bodies and the `else`
+                add(n->lineno, IfKind, block_of(stmt));
                 scan_expr(n->test);
                 for (std::size_t k = 0; k < n->tests.size(); k++) {
-                    add(n->tests[k] == nullptr ? n->lineno : n->tests[k]->lineno, IfKind);
+                    add(n->tests[k] == nullptr ? n->lineno : n->tests[k]->lineno, IfKind,
+                        block_of(stmt));
                     scan_expr(n->tests[k]);
                 }
                 scan(n->body);
@@ -872,7 +1101,7 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
             }
             case NodeKind::While: {
                 While* n = cast<While>(stmt);
-                add(n->lineno, IfKind);
+                add(n->lineno, IfKind, block_of(stmt));
                 scan_expr(n->test);
                 scan(n->body);
                 scan(n->orelse);
@@ -880,7 +1109,7 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
             }
             case NodeKind::For: {
                 For* n = cast<For>(stmt);
-                add(n->lineno, ForKind);
+                add(n->lineno, ForKind, block_of(stmt));
                 scan_expr(n->iter);
                 scan(n->body);
                 scan(n->orelse);
@@ -889,7 +1118,8 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
             case NodeKind::Match: {
                 Match* n = cast<Match>(stmt);
                 for (MatchCase const& case_: n->cases) {
-                    add(case_.pattern == nullptr ? stmt->lineno : case_.pattern->lineno, CaseKind);
+                    add(case_.pattern == nullptr ? stmt->lineno : case_.pattern->lineno, CaseKind,
+                        block_of(stmt));
                     scan_expr(case_.guard.has_value() ? case_.guard.value() : nullptr);
                     scan(case_.body);
                 }
@@ -990,9 +1220,8 @@ void scan_pragmas(Array<StmtNode*> const& body, std::vector<LineRange>& out) {
                 if (range.begin > 0) {
                     out.push_back(range);
                 }
-                if (!compound) {
-                    continue;
-                }
+                // the block of the statement is out of the report too: the pragma is on the `def`
+                // or on the `class`, and the body of it is the block the ticket means
             }
             switch (stmt->kind) {
             case NodeKind::If: {
@@ -1045,6 +1274,7 @@ void scan_pragmas(Array<StmtNode*> const& body, std::vector<LineRange>& out) {
 
 }  // namespace
 
+
 void scan_coverage_source(VM& vm, std::string const& file, lython::Module* mod, CoverageSource& out) {
     (void)vm;
     (void)file;
@@ -1053,6 +1283,9 @@ void scan_coverage_source(VM& vm, std::string const& file, lython::Module* mod, 
     }
     out.branches.clear();
     scan_branches(mod->body, out.branches);
+    // the branches of a line in the order the compiler emits them (pc order): the ordinals of the
+    // source branches of a line are the ones the compiled branches of that line get, and the two
+    // lists must agree on the order of the branches of the same line
     std::stable_sort(out.branches.begin(), out.branches.end(), source_before);
 
     out.excluded.clear();
@@ -1064,8 +1297,14 @@ void scan_coverage_source(VM& vm, std::string const& file, lython::Module* mod, 
 void record_coverage_source(VM& vm, std::string const& file, CoverageSource const& source) {
     FileCoverage& record = vm.coverage->for_file(file);
     // the source is read once per compilation: a recompile of the same file (an import, a second
-    // run) does not add the same branches and ranges twice
+    // run) does not add the same branches and ranges twice. The branches of a snapshot are kept
+    // too: the compiled code of the run that made them is over, and a second compilation of the
+    // same file must not read the source again
+    if (record.source_scanned || !record.source_branches.empty()) {
+        return;
+    }
     record.source_branches = source.branches;
+    record.source_scanned  = true;
     record.excluded        = source.excluded;
     std::stable_sort(record.excluded.begin(), record.excluded.end(),
                      [](LineRange const& a, LineRange const& b) { return a.begin < b.begin; });

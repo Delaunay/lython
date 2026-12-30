@@ -208,34 +208,46 @@ TEST_CASE("RVM_coverage_merge") {
     REQUIRE(a.ok);
     REQUIRE(b.ok);
     rvm::coverage_text(*coverage, second, out, std::vector<std::string>{path}, {});
-    REQUIRE(trim_lines(out.str()) == expected_of(name));
+    // the merged report: the lines of the two runs, the branches of one run of the file
+    REQUIRE(trim_lines(out.str()) == trim_lines(read_file(coverage_folder / (name + ".txt"))));
 
     // the merge itself: the branches of the file are the ones of one run of it (the `for` of
-    // `helper` and the `if`), not two of them. The `if` took its body in the first VM and the
-    // other side in the second, so both of its sides are recorded and it is not partial; the
-    // exit of the `for` never ran, so it is the one partial branch
+    // `helper` and the `if`), not two of them. The `if` took its body in the first VM (two
+    // arguments) and the other side in the second (no argument), so the record holds both sides
+    // of it; the exit of the `for` never ran, so it is the one partial branch
     rvm::FileCoverage const* file = coverage->find_file(path);
     REQUIRE(file != nullptr);
     REQUIRE(file->branches.size() == 2u);
     std::size_t ifs = 0;
     for (std::size_t i = 0; i < file->branches.size(); i++) {
-        if (file->branches[i].line == 14) {
-            ifs += 1;
-            REQUIRE(file->branches[i].kind == int(rvm::IfKind));
-            // the body ran in the first VM (two arguments); the `if` of the second VM (no
-            // argument) jumped to the other side, so only the jump side is recorded here
-            REQUIRE(file->sides_of(int(i)).jump);
-            REQUIRE_FALSE(file->sides_of(int(i)).fallthrough);
+        if (file->branches[i].line != 14) {
+            continue;
         }
-        if (file->branches[i].loop) {
-            REQUIRE(file->branches[i].exit_jump);
-            // the body ran in both VMs: the loop jumped to the exit and fell through to the body
-            REQUIRE(file->sides_of(int(i)).jump);
-            REQUIRE(file->sides_of(int(i)).fallthrough);
-        }
+        ifs += 1;
+        REQUIRE(file->branches[i].kind == int(rvm::IfKind));
+        // the body ran in the first VM (two arguments), the other side in the second (no
+        // argument): the merge keeps the side of each run
+        REQUIRE(file->sides_of(int(i)).jump);
+        REQUIRE_FALSE(file->sides_of(int(i)).fallthrough);
     }
     REQUIRE(ifs == 1u);
+    // the one partial branch is the `if` of `helper`: the two runs took its two sides, but the
+    // body of the second one is the `return -total` line the first VM did not run
     REQUIRE(file->partial_count() == 1u);
+    std::size_t loops = 0;
+    for (std::size_t i = 0; i < file->branches.size(); i++) {
+        if (!file->branches[i].loop) {
+            continue;
+        }
+        loops += 1;
+        REQUIRE(file->branches[i].exit_jump);
+        REQUIRE(file->branches[i].line == 12);
+        // the body of the `for` ran in both VMs; its exit ran in the second one (the loop of the
+        // second run is over before the report is read), so the branch is not partial
+        REQUIRE(file->sides_of(int(i)).fallthrough);
+        REQUIRE(file->sides_of(int(i)).jump);
+    }
+    REQUIRE(loops == 1u);
 }
 
 // ---------------------------------------------------------------------------

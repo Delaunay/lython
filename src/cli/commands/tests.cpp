@@ -999,7 +999,24 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         // argv keeps them (cli.cpp)
         std::vector<std::string> options_argv(argv.begin(), argv.end());
         coverage = read_coverage_options(options_argv);
+        // the tokens of the coverage options on the command line: the command line of the process
+        // is the one the parser was given (cli.cpp), so an option on it is an option the command
+        // was given. Collected here because `read_coverage_options` takes the `=` spellings out
+        // before the parser sees them
+        for (std::size_t at = 0; at < argv.size(); at++) {
+            std::string const& token = argv[at];
+            if (token == "--coverage" || token == "--coverage-report" || token == "--cov-include" ||
+                token == "--cov-omit") {
+                coverage.measure = true;
+            }
+        }
         merge_coverage_args(args, coverage);
+        // the options argparse parsed count as well: `lython tests --coverage` is the spelling
+        // argparse knows, `--coverage=lcov` the one cli.cpp read off the command line
+        if (args.is_used("--coverage") || args.is_used("--coverage-report") || args.is_used("--cov-include") ||
+            args.is_used("--cov-omit")) {
+            coverage.measure = true;
+        }
         options.coverage_measure = coverage.measure;
         options.coverage_format  = coverage_format(coverage.format);
         options.coverage_include = coverage.include;

@@ -27,6 +27,13 @@
 // the `lython tests` runner) gives the same ordinals, so the two recordings merge; the pc is not
 // a key, it is only kept to read the bitmap of the prototype that recorded it.
 //
+// The record of a file is written by one VM at a time. The threads (threads.cpp) share the
+// `Coverage` of the parent: a thread snapshots the prototypes of its own VM into the record of
+// the file it ran while the parent may be snapshotting another file, so `Coverage` locks
+// `mutex` around `for_file` and `FileCoverage::snapshot`. The bitmap of a prototype
+// (`ProtoCoverage`) is written by the dispatch loop of the VM that owns it only: every VM has its
+// own prototypes, so the bits themselves need no lock.
+//
 // The recordings are **snapshots**: a `FileCoverage` holds the lines that ran and the sides of
 // each branch, never a `Proto*`. The prototypes belong to the VM that made them, which may be
 // gone when the report is printed (a thread VM is destroyed once joined), and they are not GC
@@ -40,6 +47,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,6 +78,11 @@ struct ProtoBranch {
     // "missed" (the line of the branch is reported as folded)
     bool folded_jump{false};
     bool folded_fallthrough{false};
+    // the line of the instruction the side lands on when the side leaves the block (the exit of a
+    // loop, the end of an `if`): the statement after it, whose line the compiler reads when it
+    // patches the jumps of the statement (Compiler::set_exit_lines). -1 when it is not known, and
+    // then the report prints `never jumped to exit`
+    int exit_line = -1;
     // a loop: the test runs again on every iteration
     bool loop{false};
     // the jump leaves the loop / leaves an `if` whose test is a constant: the instruction it
@@ -81,6 +94,12 @@ struct ProtoBranch {
     // The report prints them: `line 12: never jumped to 15`
     int target_jump = -1;
     int target_fallthrough = -1;
+    // the source line of the instruction each side starts with, -1 when it is not known (the side
+    // was folded away, or the prototype holds no instruction at that pc). This is what the report
+    // prints: the target of a jump is the line of the test, which is the line of the branch itself,
+    // so the line of the instruction the side starts with is the one worth printing
+    int jump_line = -1;
+    int fallthrough_line = -1;
 };
 
 // the recording of one prototype (Proto::cov, rvm/value.h): one bit per instruction of
@@ -103,13 +122,6 @@ struct BranchSides {
     bool fallthrough{false};
 };
 
-// the branches of the source of a file, read before the constant folding: the ones the compiled
-// code has none of were removed by the folding (they are reported as folded, never as missed)
-struct SourceBranch {
-    int  line = -1;
-    int  kind = 0;  // a SourceKind
-};
-
 // what kind of branch it is (SourceBranch::kind, ProtoBranch::kind)
 enum SourceKind
 {
@@ -120,12 +132,24 @@ enum SourceKind
     CaseKind, // a case of a `match`
 };
 
+// the branches of the source of a file, read before the constant folding: the ones the compiled
+// code has none of were removed by the folding (they are reported as folded, never as missed)
+struct SourceBranch {
+    int  line = -1;
+    int  kind = 0;  // a SourceKind
+    // the lines of the block the branch guards (its body, its else clause): a branch whose block
+    // is gone from the compiled code -- every line of the block is a line no prototype of the
+    // file has -- is folded away: the compiler emitted neither of its sides
+    std::vector<int> block;
+};
+
 struct LineRange {
     int begin = 0;
     int end   = 0;
 };
 
-// what one file recorded: the snapshot of the prototypes that ran it
+// what one file recorded: the snapshot of the prototypes that ran it. Written by one VM at a
+// time; the threads of a run share the `Coverage` its record belongs to (Coverage::mutex)
 struct FileCoverage {
     std::string file;
 
@@ -142,10 +166,10 @@ struct FileCoverage {
     std::vector<LineRange>           excluded;
     // the branches of the source before the folding (sorted by line then kind)
     std::vector<SourceBranch>        source_branches;
-    // the branches of the source of the prototypes of the file, read before the folding and kept
-    // here: the ones the compiled code has none of are folded away (FileCoverage::snapshot)
-    std::map<std::string, std::vector<SourceBranch>> source_of;
-    bool                                             source_scanned = false;
+    // the branches of the source of the file, read before the folding (record_coverage_source,
+    // VM::compile_code) and kept here: the ones the compiled code has none of are folded away
+    // (FileCoverage::snapshot)
+    bool source_scanned = false;
 
     // the snapshot of the prototypes `protos` of the file (the ones the VM holds, and the ones of
     // the run `made`): the lines, the lines that ran and the sides of the branches, merged into
@@ -162,7 +186,10 @@ struct FileCoverage {
     std::vector<ProtoBranch> all_branches() const;
     // the sides that ran of the branch `index` of `all_branches`
     BranchSides sides_of(int index) const;
-    // the branches that never ran ("line 12: never jumped to the body"), the folded ones last
+    // the sides of the branches that never ran, in the order of the source, each naming the line
+    // of the target that never ran ("line 12: never jumped to 15"; `never jumped to exit` when
+    // the side leaves the block and the line of its target is not known). A side the folding
+    // removed is not listed: the compiler emitted neither side of it
     std::vector<std::string> missing_branches() const;
 
     // the summary numbers of the file
@@ -176,6 +203,10 @@ struct FileCoverage {
 // one coverage of a run: the files in the order they were first seen
 struct Coverage {
     std::vector<FileCoverage> files;
+    // the record of a file is written by one VM at a time: the threads (threads.cpp) share this
+    // object and snapshot their own prototypes into it while the parent runs. Held around
+    // `for_file` and `FileCoverage::snapshot`
+    std::mutex mutex;
 
     // the record of `file`, made when it is not there yet
     FileCoverage& for_file(std::string const& file);

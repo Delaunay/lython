@@ -3,10 +3,10 @@
     {
       "file": "tests/coverage/never_called.py",
       "statements": 9,
-      "missed": 5,
+      "missed": 4,
       "branches": 1,
       "partial": 1,
-      "percent": 44,
+      "percent": 55,
       "lines": [
         {
           "lineno": 3,
@@ -18,7 +18,7 @@
         },
         {
           "lineno": 7,
-          "executed": false
+          "executed": true
         },
         {
           "lineno": 10,

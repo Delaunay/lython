@@ -3820,6 +3820,13 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         fold_options.names          = options.fold_names;
         fold_options.constants      = vm.fold_constants;
         fold_options.factories      = vm.fold_constants;
+        // the coverage (coverage.h): the calls of the pure user functions are **not** evaluated at
+        // compile time while the VM measures the coverage. The evaluation replaces the call by a
+        // constant and its body is never compiled: the lines and the branches of that body would
+        // be reported as missed although the program runs them. The other foldings stay on: a
+        // branch whose test is a constant is gone from the code and is reported as folded, not as
+        // missed
+        fold_options.user_functions = vm.coverage == nullptr;
         comptime::FoldStats folding = comptime::fold_module(mod.get(), fold_options, &vm);
         vm.stats.folded += std::size_t(folding.folded);
         vm.stats.fold_evaluations += std::size_t(folding.evaluations);

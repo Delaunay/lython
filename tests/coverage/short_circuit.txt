@@ -2,5 +2,5 @@ Name                             Stmts   Miss Branch Partial   Cover
 tests/coverage/short_circuit.py      6      1      2       2      83%
 TOTAL                                6      1      2       2      83%
 tests/coverage/short_circuit.py:
-  line 7: never jumped to 7
-  line 7: never jumped to 8
+  line 7: never jumped to exit
+  line 7: never jumped to exit

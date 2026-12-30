@@ -3,10 +3,10 @@
     {
       "file": "tests/coverage/pragma.py",
       "statements": 4,
-      "missed": 1,
+      "missed": 0,
       "branches": 0,
       "partial": 0,
-      "percent": 75,
+      "percent": 100,
       "lines": [
         {
           "lineno": 3,
@@ -18,7 +18,7 @@
         },
         {
           "lineno": 7,
-          "executed": false
+          "executed": true
         },
         {
           "lineno": 19,

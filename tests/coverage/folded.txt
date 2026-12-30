@@ -2,6 +2,6 @@ Name                      Stmts   Miss Branch Partial   Cover
 tests/coverage/folded.py     11      3      3       3      72%
 TOTAL                        11      3      3       3      72%
 tests/coverage/folded.py:
-  line 11: never jumped to 12
-  line 13: never jumped to 14
-  line 15: never jumped to 16
+  line 11: never jumped to exit
+  line 13: never jumped to exit
+  line 15: never jumped to exit
