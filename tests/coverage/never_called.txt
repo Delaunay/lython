@@ -1,0 +1,6 @@
+Name                             Stmts   Miss   Branch   Partial   Cover
+tests/coverage/never_called.py       8      5        1         1      37%
+TOTAL                                8      5        1         1      37%
+tests/coverage/never_called.py:
+  line 8: never jumped to the body
+  line 8: never jumped past the test

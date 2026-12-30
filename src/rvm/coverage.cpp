@@ -171,33 +171,40 @@ void FileCoverage::merge(FileCoverage const& other) {
     }
     this->lines = std::move(merged);
 
-    // the branches: the ones of the same line and pc are the same branch (the threads recompile
-    // the main module, their pcs differ but their lines and their order do not)
+    // the branches: the ones of the same line are the same branch. The pc is not a key here: the
+    // thread of a file recompiles the main module in its own VM, so its pcs are other ones while
+    // its lines and its order are the same. A line holds one branch of the source, and a line the
+    // compiled code has two branches on (an `and` of one line) keeps both
     std::vector<ProtoBranch> merged_branches;
-    auto                     same = [&](ProtoBranch const& a, ProtoBranch const& b) {
-        return a.line == b.line && a.pc == b.pc;
-    };
     for (ProtoBranch const& branch: branches) {
         merged_branches.push_back(branch);
     }
     for (ProtoBranch const& branch: other.branches) {
-        auto found = std::find_if(merged_branches.begin(), merged_branches.end(),
-                                  [&](ProtoBranch const& kept) { return same(kept, branch); });
-        if (found == merged_branches.end()) {
-            merged_branches.push_back(branch);
+        // the branch of `other` that has the same line and the same side of the test: the pcs of
+        // the two VMs differ, the line and the order do not
+        ProtoBranch* kept = nullptr;
+        for (ProtoBranch& candidate: merged_branches) {
+            if (candidate.line == branch.line &&
+                (candidate.taken_jump == branch.taken_jump ||
+                 candidate.taken_fallthrough == branch.taken_fallthrough)) {
+                kept = &candidate;
+                break;
+            }
+        }
+        if (kept != nullptr) {
+            // the loop back edges are recorded per VM: a branch is partial only when it never ran
+            // on either side, so a side that ran stays taken
+            kept->taken_jump         = kept->taken_jump || branch.taken_jump;
+            kept->taken_fallthrough  = kept->taken_fallthrough || branch.taken_fallthrough;
+            kept->folded_jump        = kept->folded_jump || branch.folded_jump;
+            kept->folded_fallthrough = kept->folded_fallthrough || branch.folded_fallthrough;
+            kept->loop               = kept->loop || branch.loop;
             continue;
         }
-        // the loop back edges are recorded per VM: a branch is partial only when it never ran on
-        // either side, so a side that ran stays taken
-        found->taken_jump        = found->taken_jump || branch.taken_jump;
-        found->taken_fallthrough = found->taken_fallthrough || branch.taken_fallthrough;
-        found->folded_jump       = found->folded_jump || branch.folded_jump;
-        found->folded_fallthrough = found->folded_fallthrough || branch.folded_fallthrough;
-        found->loop              = found->loop || branch.loop;
+        merged_branches.push_back(branch);
     }
     std::stable_sort(merged_branches.begin(), merged_branches.end(), branch_before);
     branches = std::move(merged_branches);
-
     // the pragmas and the branches of the source: the union of the ranges / the set of the lines
     for (LineRange const& range: other.excluded) {
         excluded.push_back(range);
@@ -241,21 +248,56 @@ static bool side_ran(FileCoverage const& file, int pc, bool jump_side);
 
 std::vector<ProtoBranch> FileCoverage::all_branches() const {
     std::vector<ProtoBranch> out;
-    std::size_t              index = 0;
+    // the record of the branches of this file: the branches of the prototypes of the VMs that ran
+    // it, one per line and per side of the test (the pcs of two VMs differ, their lines and their
+    // order do not: a line the compiled code has two branches on keeps both)
+    std::vector<ProtoBranch> merged;
     for (Proto* proto: protos) {
         ProtoCoverage const* cov = coverage_of(proto);
         if (cov == nullptr) {
             continue;
         }
-        for (ProtoBranch const& branch: cov->branches) {
-            ProtoBranch copy = branch;
+        for (std::size_t pc = 0; pc < proto->lines.size(); pc++) {
+            int line = proto->lines[pc];
+            if (line <= 0) {
+                continue;
+            }
+            int index = cov->branch_of[pc];
+            if (index < 0) {
+                continue;
+            }
             // the test of a loop runs again on every iteration, so its bit says whether that side
             // ever ran: an empty `for` ran its test once and never its body
-            copy.taken_jump        = branch_ran(proto, int(index), true);
-            copy.taken_fallthrough = branch_ran(proto, int(index), false);
-            out.push_back(copy);
-            index += 1;
+            bool jump  = branch_ran(proto, index, true);
+            bool fallthrough = branch_ran(proto, index, false);
+            // a line the compiled code has two branches on (an `and` of one line) keeps both: the
+            // two branches of a line are told apart by the side that ran, so a branch is merged
+            // into the one of the line that has the same side
+            ProtoBranch* kept = nullptr;
+            for (ProtoBranch& candidate: merged) {
+                if (candidate.line != line) {
+                    continue;
+                }
+                if (candidate.taken_jump == jump || candidate.taken_fallthrough == fallthrough) {
+                    kept = &candidate;
+                    break;
+                }
+            }            if (kept != nullptr) {
+                kept->taken_jump = kept->taken_jump || jump;
+                kept->taken_fallthrough = kept->taken_fallthrough || fallthrough;
+                continue;
+            }
+            ProtoBranch branch;
+            branch.pc                = int(pc);
+            branch.line              = line;
+            branch.taken_jump        = jump;
+            branch.taken_fallthrough = fallthrough;
+            merged.push_back(branch);
         }
+    }
+    std::stable_sort(merged.begin(), merged.end(), branch_before);
+    for (ProtoBranch const& branch: merged) {
+        out.push_back(branch);
     }
 
     // the branches of the source that the compiled code has none of: the folding removed them.
@@ -286,7 +328,12 @@ std::vector<ProtoBranch> FileCoverage::all_branches() const {
         folded.push_back(copy);
     }
     std::stable_sort(folded.begin(), folded.end(), source_before);
+    // one branch per line: the report shows the branches of the source, and a line holds one test
+    std::set<int> folded_lines;
     for (SourceBranch const& source: folded) {
+        if (!folded_lines.insert(source.line).second) {
+            continue;
+        }
         ProtoBranch branch;
         branch.line              = source.line;
         branch.pc                = source.line;  // sorted with the compiled ones by line
@@ -550,9 +597,39 @@ void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
         }
         std::vector<std::string> lines;
         for (ProtoBranch const& branch: branches) {
-            for (bool side: missing_sides(branch)) {
-                lines.push_back("  line " + std::to_string(branch.line) + ": never jumped " +
-                                (side ? "to the body" : "past the test"));
+            std::vector<bool> missing = missing_sides(branch);
+            if (missing.empty()) {
+                continue;
+            }
+            // a branch the folding removed is not looked up: no prototype holds it
+            if (!branch.folded_jump && !branch.folded_fallthrough) {
+                // the prototype that holds the branch is found by its pc: two prototypes of the
+                // same file can hold the same branch (a thread recompiles the main module), and a
+                // prototype whose pc is not this branch answers nothing
+                int pc = branch.pc;
+                for (Proto* proto: file->protos) {
+                    ProtoCoverage const* cov = coverage_of(proto);
+                    if (cov == nullptr || pc < 0 || pc >= int(cov->branch_of.size())) {
+                        continue;
+                    }
+                    int index = cov->branch_of[std::size_t(pc)];
+                    if (index < 0) {
+                        continue;
+                    }
+                    // a side that ran in any prototype is not missing
+                    if (branch_ran(proto, index, true)) {
+                        missing[0] = false;
+                    }
+                    if (branch_ran(proto, index, false)) {
+                        missing[1] = false;
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < missing.size(); i++) {
+                if (missing[i]) {
+                    lines.push_back("  line " + std::to_string(branch.line) + ": never jumped " +
+                                    (i == 0 ? "to the body" : "past the test"));
+                }
             }
         }
         if (!lines.empty()) {
@@ -752,6 +829,47 @@ void collect_file_coverage(VM& vm, std::string const& file, std::vector<Proto*> 
                 if (line > 0) {
                     record.lines.push_back(line);
                 }
+            }
+            // the branches of this prototype, read with the pc of their instruction: the merge of
+            // two VMs of the same file is by source line, and the pc of a prototype is not the pc
+            // of another one (the thread recompiles the main module)
+            ProtoCoverage const* cov = coverage_of(proto);
+            if (cov == nullptr) {
+                continue;
+            }
+            for (std::size_t pc = 0; pc < proto->lines.size(); pc++) {
+                int line = proto->lines[pc];
+                if (line <= 0) {
+                    continue;
+                }
+                int index = cov->branch_of[pc];
+                if (index < 0) {
+                    continue;
+                }
+                bool jump  = branch_ran(proto, index, true);
+                bool fallthrough = branch_ran(proto, index, false);
+                // a line the compiled code has two branches on (an `and` of one line) keeps both:
+                // the two branches of a line are told apart by the side that ran, so a branch is
+                // merged into the one of the line that has the same side
+                bool already = false;
+                for (ProtoBranch& kept: record.branches) {
+                    if (kept.line == line && (kept.taken_jump == jump ||
+                                              kept.taken_fallthrough == fallthrough)) {
+                        already = true;
+                        kept.taken_jump = kept.taken_jump || jump;
+                        kept.taken_fallthrough = kept.taken_fallthrough || fallthrough;
+                        break;
+                    }
+                }
+                if (already) {
+                    continue;
+                }
+                ProtoBranch copy;
+                copy.pc                = int(pc);
+                copy.line              = line;
+                copy.taken_jump        = jump;
+                copy.taken_fallthrough = fallthrough;
+                record.branches.push_back(copy);
             }
         }
     }

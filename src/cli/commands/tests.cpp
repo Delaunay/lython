@@ -13,8 +13,6 @@
 
 namespace lython {
 
-TestsCmd::TestsCmd(): Command("tests") {}
-
 argparse::ArgumentParser* TestsCmd::parser() {
     argparse::ArgumentParser* p = new_parser();
     p->add_description("Run python files with the register VM and report their coverage");

@@ -159,11 +159,17 @@ FunctionDef* make_native_function(Owner* module, StringRef name, Array<String> c
 // This builds a module before sema
 // sema will go through it a build a Binding
 struct NativeModuleBuilder {
+    // the module is owned by the ImportLib that gave it: the module is a root of its own tree
+    // (GCObject::new_root), the builder only builds nodes under it
     NativeModuleBuilder(String const&name, class ImportLib& importsys):
         module(importsys.newmodule(name))
      {}
 
 
+    // the module the builder made: the ImportLib it was made with owns it (ImportLib::newmodule)
+    // and frees it with itself; a cache a module was published in (add_module) only publishes it,
+    // it does not take it over. The builder does not free it: the analyses that import a published
+    // module read its AST, freeing it here would leave their types pointing into it
     Module* get_module() {
         return module;
     }
@@ -360,7 +366,7 @@ struct NativeModuleBuilder {
          return builder;
     }
 
-    struct Module* module;
+    Module* module;
 };
 #endif
 

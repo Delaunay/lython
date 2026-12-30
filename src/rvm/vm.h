@@ -353,6 +353,15 @@ struct VM {
     std::string captured_stdout() const;
     std::string captured_stderr() const;
 
+    // the bytes written to the output of the VM since the last run (run_source / run_module):
+    // the output of a run is counted from here, a VM whose host writes to VM::out is counted too
+    std::size_t output_written = 0;
+    // counts `bytes` written to the output of the VM (print(), the prompt of input()); the
+    // writes of a stream (sys.stdout.write, os.write) are counted by the output limit
+    void count_output(std::size_t bytes) {
+        output_written += bytes;
+    }
+
     // Capabilities (capabilities.h): granted when the VM is made
     Capabilities const capabilities;
     bool allowed(Capability cap) const { return capabilities.has(cap); }

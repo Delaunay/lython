@@ -695,6 +695,9 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         }
 
         running_job      = state.get();
+        // the bootstrap is not the main module of this VM: the target of a nested thread is found
+        // in __mp_main__ (the MainLoader above), which this run imports, not in the bootstrap
+        // itself (vm.cpp, run_source: a `<thread>` file never becomes VM::main_file)
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
 
@@ -832,8 +835,18 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
         job.main_source = source.as<String>()->data;
         job.main_file   = "<thread source>";
     } else {
-        job.main_source = vm.main_source;
-        job.main_file   = vm.main_file;
+        // the main module of the parent: the code the parent runs is the one a nested thread
+        // imports as __mp_main__ (vm.cpp, run_source: the bootstrap of a thread is not the main
+        // module of its VM). A VM that did not run the main module (an embedder, a test) has no
+        // main_source: the target of a thread is then found by name in the library only
+        if (!vm.main_source.empty()) {
+            job.main_source = vm.main_source;
+            job.main_file   = vm.main_file;
+        } else if (!vm.main_file.empty()) {
+            // the main module is on the disk: the new VM reads it through the loaders of the
+            // parent (its path, its frozen modules)
+            job.main_file = vm.main_file;
+        }
     }
     if (job.module == "__mp_main__" && job.main_source.empty()) {
         vm.raise(vm.b.ValueError, "cannot run '" + job.qualname +

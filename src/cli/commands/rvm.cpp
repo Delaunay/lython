@@ -12,9 +12,12 @@
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <string>
+#include <vector>
 
 namespace lython {
 
@@ -71,6 +74,54 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .implicit_value(true);
     p->add_argument("args").help("the arguments of the program (sys.argv[1:])").remaining();
     return p;
+}
+
+namespace {
+
+// argparse has no option with its value after an `=`, and the ticket spells the report that way
+// (`lython rvm --coverage=lcov`). The `=` forms are taken out of argv before the parser sees it:
+//   --coverage[=<report>]   --coverage-report[=<report>]
+//   --cov-include=<glob>    --cov-omit=<glob>     (each repeatable)
+// A `--coverage` with no `=` keeps its implicit true. An unknown `--coverage=<name>` is left to
+// argparse, which rejects it.
+std::vector<std::string> coverage_argv(std::vector<std::string> argv) {
+    std::vector<std::string> out;
+    for (std::string const& arg: argv) {
+        if (arg.rfind("--coverage=", 0) == 0) {
+            std::string value = arg.substr(std::string("--coverage=").size());
+            out.push_back("--coverage");
+            if (rvm::coverage_report_kind(value) == rvm::CoverageReport::Text && value != "text") {
+                continue;  // an unknown name is the text report, the default: say nothing
+            }
+            out.push_back("--coverage-report");
+            out.push_back(value);
+            continue;
+        }
+        if (arg.rfind("--coverage-report=", 0) == 0) {
+            out.push_back("--coverage-report");
+            out.push_back(arg.substr(std::string("--coverage-report=").size()));
+            continue;
+        }
+        if (arg.rfind("--cov-include=", 0) == 0) {
+            out.push_back("--cov-include");
+            out.push_back(arg.substr(std::string("--cov-include=").size()));
+            continue;
+        }
+        if (arg.rfind("--cov-omit=", 0) == 0) {
+            out.push_back("--cov-omit");
+            out.push_back(arg.substr(std::string("--cov-omit=").size()));
+            continue;
+        }
+        out.push_back(arg);
+    }
+    return out;
+}
+
+}  // namespace
+
+// the arguments of the command line, the `--coverage=<report>` spelling of the ticket included
+int RegisterVMCmd::main(std::vector<std::string> const& argv) {
+    return main(coverage_argv(argv));
 }
 
 int RegisterVMCmd::main(argparse::ArgumentParser const& args) {

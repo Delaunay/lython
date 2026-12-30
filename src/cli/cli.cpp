@@ -3,6 +3,7 @@
 
 #include "cli/commands/code.h"
 #include "cli/commands/codegen.h"
+#include "cli/commands/complexity.h"
 #include "cli/commands/debug.h"
 #include "cli/commands/doc.h"
 #include "cli/commands/format.h"
@@ -46,11 +47,14 @@ int main(int argc, const char* argv[]) {
     auto linter   = std::make_unique<LinterCmd>();
     auto install  = std::make_unique<InstallCmd>();
     auto codegen  = std::make_unique<CodegenCmd>();
+    auto complexity = std::make_unique<ComplexityCmd>();
     auto fmtcmd   = std::make_unique<FormatCmd>();
     auto debug    = std::make_unique<DebugCmd>();
     auto doc      = std::make_unique<DocCmd>();
     auto profile  = std::make_unique<ProfileCmd>();
     auto tests    = std::make_unique<TestsCmd>();
+    // `lython test` is the same command under a second name
+    auto test     = std::make_unique<TestsCmd>("test");
     auto internal = std::make_unique<InternalCmd>();
     auto vm       = std::make_unique<VMCmd>();
     auto rvm      = std::make_unique<RegisterVMCmd>();
@@ -63,11 +67,13 @@ int main(int argc, const char* argv[]) {
         linter.get(),
         install.get(),
         codegen.get(),
+        complexity.get(),
         fmtcmd.get(),
         debug.get(),
         doc.get(),
         profile.get(),
         tests.get(),
+        test.get(),
         internal.get(),
         vm.get(),
         rvm.get(),

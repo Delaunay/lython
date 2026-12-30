@@ -1,0 +1,6 @@
+Name                              Stmts   Miss   Branch   Partial   Cover
+tests/coverage/threads_merge.py       9      3        1         1      66%
+TOTAL                                 9      3        1         1      66%
+tests/coverage/threads_merge.py:
+  line 11: never jumped to the body
+  line 11: never jumped past the test

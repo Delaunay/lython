@@ -14,7 +14,7 @@ namespace lython {
 // a runner, not a unittest framework: a file is a program, its output is the program's output.
 //
 struct TestsCmd: public Command {
-    TestsCmd();
+    TestsCmd(String name = "tests"): Command(name) {}
 
     virtual argparse::ArgumentParser* parser();
     virtual int                       main(argparse::ArgumentParser const& args);

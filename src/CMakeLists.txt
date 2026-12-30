@@ -148,6 +148,7 @@ SET(ADD_SOURCE
     ast/ops/equality.cpp
     ast/ops/attribute.cpp
     ast/ops/print.cpp
+    ast/ops/complexity.cpp
     ast/ops/circle.cpp
     builtin/operators.cpp
     codegen/cpp/cpp_gen.cpp
@@ -203,6 +204,7 @@ SET(ADD_SOURCE
     rvm/library.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/frozen_modules.cpp
     rvm/loader.cpp
+    rvm/capabilities.cpp
     rvm/loop.cpp
     rvm/os.cpp
     rvm/bytes.cpp
@@ -271,6 +273,9 @@ ADD_SUBDIRECTORY(jsonrpc)
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
 ADD_SUBDIRECTORY(os)
+# the language server protocol of `lython lsp` (the positions, the documents, the hover), on top
+# of the VM-free libraries and of sema
+ADD_SUBDIRECTORY(lsp)
 
 # the builtin declarations of sema (sema/builtins.pyi, a core file: it describes the builtins of
 # the VM, not the optional python library) compiled into the binary
@@ -311,6 +316,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/code.cpp
     cli/commands/format.cpp
     cli/commands/codegen.cpp
+    cli/commands/complexity.cpp
     cli/commands/debug.cpp
     cli/commands/doc.cpp
     cli/commands/install.cpp
@@ -324,7 +330,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/tooling.cpp
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
-TARGET_LINK_LIBRARIES(lython liblython liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(lython liblython liblython_lsp liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
 
 # cmake --install: <prefix>/bin/lython and its standard library <prefix>/share/lython/lib
 INSTALL(TARGETS lython RUNTIME DESTINATION bin)

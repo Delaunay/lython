@@ -58,11 +58,23 @@ NodeKind nodekind() {
 struct Node: public GCObject {
     // String __str__() const;
 
-    Node(NodeKind _kind): kind(_kind) {}
+    // every node gets the next stable id of the module being parsed (0 outside of one), it
+    // never changes: see NodeIds in src/utilities/object.h
+    Node(NodeKind _kind): kind(_kind) { id = NodeIds::next(); }
+
+    // a node made with `new` and not by new_object (the module of Parser::parse_module): its id
+    // is the one it is given
+    Node(NodeKind _kind, uint32 node_id): kind(_kind) { id = node_id; }
 
     virtual NodeFamily family() const = 0;
 
     const NodeKind kind;
+
+    // the stable id of this node (see NodeIds): unique among the nodes of its module, handed out
+    // in creation order, 0 for a node that was not built while a module was being parsed. It sits
+    // here and not in GCObject: `kind` is an int8_t, so the id takes the padding that follows it
+    // and Node keeps its size.
+    uint32 id = 0;
 
     template <typename T>
     bool is_instance() const {
@@ -72,10 +84,15 @@ struct Node: public GCObject {
     virtual bool is_leaf() = 0;
 
     Node const* get_parent() const { return static_cast<Node*>(get_gc_parent()); }
+
+    // the stable id of this node: unique among the nodes of its module, 0 for a node that was
+    // not built while a module was being parsed
+    uint32 node_id() const { return id; }
 };
 
 struct ModNode: public Node {
     ModNode(NodeKind kind): Node(kind) {}
+    ModNode(NodeKind kind, uint32 node_id): Node(kind, node_id) {}
 
     NodeFamily family() const override { return NodeFamily::Module; }
 
@@ -862,6 +879,8 @@ struct Module: public ModNode {
     struct FunctionDef* __init__ = nullptr;
 
     Module(): ModNode(NodeKind::Module) {}
+    // the module of Parser::parse_module: it is made with `new`, its id is given to it
+    explicit Module(uint32 node_id): ModNode(NodeKind::Module, node_id) {}
 };
 
 struct Interactive: public ModNode {
@@ -981,6 +1000,10 @@ struct ClassDef: public StmtNode {
     Optional<Docstring> docstring;
     int                 type_id = -1;
 
+    // The type of the constructor sema built (SemanticAnalyser::build_constructor_type). It is
+    // cached only for a class of the module sema analysed: a class of builtins.pyi is shared by
+    // every analysis of the process, caching on it a type made under one of them would leave the
+    // type pointing into the AST of a module that can be freed
     Arrow* ctor_t = nullptr;
 
     // LOWERING: the variable the class is stored in when it is not `name` (class C[T])
@@ -1008,6 +1031,10 @@ struct ClassDef: public StmtNode {
 
         // copied from a base class, a definition in the class replaces it
         bool inherited = false;
+
+        // the attribute was written with an annotation (`x: int = 1`): a later binding of
+        // another type redeclares the attribute
+        bool annotated = false;
 
         operator bool() { return name != StringRef(); }
 
@@ -1107,6 +1134,15 @@ struct ClassDef: public StmtNode {
         }
 
         return false;
+    }
+
+    // the attribute was written with an annotation (`x: int = 1`): sema reports a later binding
+    // of another type as a redeclaration of the attribute
+    void annotate_attribute(StringRef name) {
+        int attrid = get_attribute(name);
+        if (attrid >= 0 && !attributes[attrid].inherited) {
+            attributes[attrid].annotated = true;
+        }
     }
 };
 

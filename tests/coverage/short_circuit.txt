@@ -1,0 +1,8 @@
+Name                              Stmts   Miss   Branch   Partial   Cover
+tests/coverage/short_circuit.py       6      3        2         2      50%
+TOTAL                                 6      3        2         2      50%
+tests/coverage/short_circuit.py:
+  line 3: never jumped to the body
+  line 3: never jumped past the test
+  line 3: never jumped to the body
+  line 3: never jumped past the test

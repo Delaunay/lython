@@ -110,7 +110,34 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
-      did); audit node ownership so deleting a module does not leave dangling types
+      did); audit node ownership so deleting a module does not leave dangling types. Done:
+      `GCObject::shared_owner` parents the objects made from a shared node to the module being
+      analysed, `ImportLib::add_module` shares a published module so its AST is never a type's
+      owner (the cache publishes but does not take a module it did not parse over: `owns_mod` is
+      set only for the modules `importfile` parsed, `~ImportLib` frees those; a module whose
+      analysis does not finish - `RecursionDepthError` - is not published, it is dropped with its
+      analyser), sema never writes into a shared class (`attribute_assign`, `ctor_t`), and
+      `SemanticAnalyser::audit_ownership` walks the references of an analysis and reports the
+      objects whose tree is neither the module being audited nor a process-lifetime tree (the
+      builtins.pyi stub, the static builtin types): a shared module of the cache is reported too,
+      the declarations an import binds (statement nodes, imported values) are skipped as
+      references (the walk follows every other reference a node holds, the annotations of a
+      subscript - `list[int]`, `dict[str, int]`, `Iterable[T]` - and their parameter included).
+      Every type sema takes from the AST of a module it does not own is copied of the analysis that
+      reads it (`SemanticAnalyser::own_type`): the names an import binds (`from m import x`,
+      `from m import *`, `read_type`), the type of a name of the program (`name`) and the type
+      returned from a call, an attribute or a property (`read_result`); the copy is structural, so
+      `equal()` still holds. A copy is parented to the module of the analysis whatever kind of
+      node it copies (a node sema does not know as a type is not copied, its reference is kept).
+      `ImportLib::remove_module` frees the AST of the modules the cache parsed (`owns_mod`), the
+      AST of a module a caller published stays owned by its caller. Tests `SEMA_Ownership`,
+      `SEMA_Ownership_Star_Import`, `SEMA_Ownership_Deleted_Module`,
+      `SEMA_Ownership_Cache_Module`, `SEMA_Ownership_Published_Module`, `NativeModule_Ownership`:
+      the last four free the module the program read and `str()` the types of the program after it
+      is gone, before the program is freed. Left:
+      the cached `ClassDef::ctor_t` itself is dead code (its only writer,
+      `SemanticAnalyser::build_constructor_type`, has no caller since the calls moved to the stub,
+      a99fb13dc19b), so no test can check a cached constructor type today
 * [ ] Mixed numeric operations (`i32 + f64`) and `/` on integers have no native operator for the
       tree evaluator (sema types them like python: f64)
 * [ ] Errors cascade: an unknown type (unresolved name, unknown module) is not reported again

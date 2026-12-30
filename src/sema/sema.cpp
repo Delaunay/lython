@@ -108,6 +108,12 @@ BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
 
 bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type) {
     auto* name = cast<Name>(expr);
+    // the binding comes from an `x: T` annotation: the name is redeclared, not just assigned
+    bool annotated = binding_annotated;
+    // the node the report of the rule points at as the target of this binding (`x` of
+    // `x: i32 = 1`): the binding entry of a name holds the *value* of its statement, the target
+    // of it is the declaration of the name and nothing else
+    Node* target = binding_target(expr);
 
     if (name != nullptr && !scope_declarations.empty()) {
         scope_declarations[scope_declarations.size() - 1].assigned.push_back(name->id);
@@ -117,6 +123,9 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     if (name != nullptr) {
         if (BindingEntry* entry = declared_binding(name->id)) {
             name->ctx = ExprContext::Store;
+            // the declaration of the name (`global x`): the related location of the report of
+            // the rule when the name is bound again with another type
+            mark_first_declaration(name->id, name);
             if (entry->type == nullptr) {
                 entry->type = type;
             } else if (type != nullptr) {
@@ -128,27 +137,407 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
-        // x: i32 = 1; x = "s" is python: the annotation documents the first assignment, it does
-        // not restrict the next ones (a type checker would report it, python does not). The
-        // variable has no single type afterwards, it is unknown (not in class bodies, whose names
-        // are attributes, nor for comprehension variables)
-        bool annotated = false;
-        if (BindingEntry const* previous = scope_binding(name->id)) {
-            annotated = previous->annotated;
-            if (type != nullptr &&
-                (previous->type == nullptr || !compatible(previous->type, type))) {
-                type = nullptr;
+        // one name, one type: the declaration of a name (`global x`, `nonlocal x`) is not a
+        // binding of its own, the type of the name is the one of its first binding in the scope
+        // it is declared for. The declaration is the related location of the report of the rule
+        // when the name is bound again with another type, it does not retype the name. The mark
+        // is kept only while the binding of it is analysed: the name is a declaration of the
+        // scope that declared it, not of the scopes it is looked up in
+        DeclaredName declared{this, name->id};
+        // the binding of the name in its scope before this one (nullptr the first time)
+        BindingEntry const* previous = scope_binding(name->id);
+        // the related location of the report of the rule: the target of the first binding of
+        // the name in its scope, kept by every later binding of it (see BindingEntry::declaration)
+        Node* declaration = previous != nullptr ? previous->declaration : target;
+        // the target of the statement that binds the name (`x` of `x = 1`) is the declaration of
+        // it: the binding entry of a name holds the *value* of its statement, so the report of
+        // the rule cannot find the declaration of the name in it afterwards. The first binding
+        // of the name in its scope keeps its target as the declaration the report points at
+        if (previous == nullptr && target != nullptr) {
+            mark_first_declaration(name->id, target);
+        }
+        // one name, one type: the first binding of the name in its scope fixes its type, a
+        // later binding of another type is an error (`Any` opts out, see check_one_type). The
+        // name keeps the type of its first binding (the report is the only diagnostic of the
+        // name, the uses of it are not reported again)
+        if (previous != nullptr) {
+            // the declaration of a name is not a binding of its own: the type of the name is the
+            // one of its first binding in the scope it is declared for, the declaration is not a
+            // retype of it. The name keeps the type of that binding (`global x` of a function
+            // that binds `x` with a value of another type is a retype of the name, reported
+            // where the binding is)
+            if (declared_name(name->id) && scope_open(name->id)) {
+                type = previous->type;
+            }
+            // the previous binding is not a binding sema knows the type of (an unannotated
+            // parameter, the target of a `for`, ...): it did not fix the type of the name, this
+            // binding is its first one sema knows and it is not a retype of it
+            bool open = contains(open_names, name->id) ||
+                        (previous->type == nullptr && !type_known_name(name->id)) ||
+                        binding_for_target || open_type(name->id, previous->value);
+            if (open) {
+                // the binding does not carry a type sema knows (an unannotated parameter, the
+                // target of a `for`): the name stays open, every binding of it is accepted until
+                // one carries a type sema knows. A binding that does carry one (`a = 1` after
+                // `def f(a):`) fixes the type of the name: the next binding is checked against it
+                if (type == nullptr) {
+                    mark_open_type(name->id, expr);
+                    mark_scope_open(name->id);
+                }
+                declaration = target;
+                // the binding that did not fix the type of the name (the parameter of the
+                // signature) is no more the one the mark of the first declaration points at:
+                // the first binding of the body is its first one sema knows
+                if (open_binding(name->id)) {
+                    drop_first_declarations(name->id);
+                }
+                // the first binding of the body is the first one sema knows of the name: it is
+                // the declaration the report points at from now on
+                if (target != nullptr) {
+                    mark_first_declaration(name->id, target);
+                }
+            } else if (scope_open(name->id)) {
+                // the previous binding of the name did not fix its type (an unannotated
+                // parameter, the target of a `for`) or the rule was already reported for it in
+                // this scope: this binding is not a retype of the name, the name keeps the type
+                // of its first binding sema knows
+                type = previous->type;
+            } else {
+                // the report is about the binding that carries an annotation of its own: a plain
+                // assignment does not redeclare the name, it is checked against its type
+                check_one_type(expr, value, type, annotated);
+            }
+            // the name keeps the type of its first binding: the report of the rule is the only
+            // diagnostic of the name, its later uses are not reported again (a class of the
+            // program is such a type: `p = P(3)` then `p = "s"` reports the retype and the
+            // program keeps working with the `p` of its first binding)
+            if (type != nullptr && previous->type != nullptr &&
+                !compatible(previous->type, type) &&
+                // an instance of a class of the program is a type sema knows only through the
+                // statements of its own body (`p = P(3)` then `p = Pos(-5)`): the rule does not
+                // report it (see report_retype), so the name is bound with the value of the
+                // binding and the uses of it are checked against that value
+                !(is_class_type(previous->type) && is_class_type(type))) {
+                // the name keeps the type of its first binding: the report of the rule is the
+                // only diagnostic of it, the uses of the name are not reported again
+                type = previous->type;
             }
         }
 
         name->ctx      = ExprContext::Store;
         name->type     = type;
+        // the binding entry keeps the node of the first declaration of the name, not the value
+        // it binds: the related location of the report of the rule is the name of the declaration
+        // (`x` of `x: i32 = 1`), never its value (`1` of it)
         add_name(name->id, value, type);
-        bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
+        bindings.bindings[bindings.bindings.size() - 1].annotated   = annotated;
+        bindings.bindings[bindings.bindings.size() - 1].declaration = declaration;
         return true;
     }
 
     return false;
+}
+
+// the annotation `x: Any`: the name holds values of several types and opts out of the "one
+// name, one type" rule. `Any` is a marker of builtins.pyi (it is not bound as a name of a
+// program), so the annotation is its own node: the `Name` `Any`, `typing.Any` or
+// `typing_extensions.Any`, or a union holding one of them
+bool SemanticAnalyser::annotation_is_any(ExprNode* annotation) {
+    if (annotation == nullptr) {
+        return false;
+    }
+    if (Name* name = cast<Name>(annotation)) {
+        return str(name->id) == "Any";
+    }
+    if (Attribute* attr = cast<Attribute>(annotation)) {
+        return str(attr->attr) == "Any";
+    }
+    // a subscript of the marker (`Any[int]`): the container of it is the marker
+    if (Subscript* sub = cast<Subscript>(annotation)) {
+        return annotation_is_any(sub->value);
+    }
+    if (BinOp* op = cast<BinOp>(annotation)) {
+        if (op->op == BinaryOperator::BitOr) {
+            return annotation_is_any(op->left) || annotation_is_any(op->right);
+        }
+    }
+    return false;
+}
+
+// `Any` is a marker of builtins.pyi: it is not bound as a name of a program, so the annotation
+// `x: Any` is the `Name` node itself (an unknown type, `Any`), not the class of the stub
+bool SemanticAnalyser::type_is_any(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (Name* name = cast<Name>(type)) {
+        return str(name->id) == "Any";
+    }
+    if (Attribute* attr = cast<Attribute>(type)) {
+        return str(attr->attr) == "Any";
+    }
+    // a subscript of the marker (`Any[int]`)
+    if (Subscript* sub = cast<Subscript>(type)) {
+        return type_is_any(sub->value);
+    }
+    // a union holding Any: every member may be it
+    if (is_union(type)) {
+        Array<TypeExpr*> members;
+        union_members(type, members);
+        for (TypeExpr* member: members) {
+            if (type_is_any(member)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void SemanticAnalyser::check_one_type(ExprNode*     target,
+                                     ExprNode*     value,
+                                     TypeExpr*     type,
+                                     bool          annotated,
+                                     int           depth) {
+    Name* name = cast<Name>(target);
+    if (name == nullptr) {
+        return;
+    }
+    // the names of a class body are the attributes of the class, the other scopes bind them
+    if (block_kind() == CodeBlock::Class) {
+        if (ClassDef* cls = cast<ClassDef>(current_block()->node)) {
+            check_one_attribute_type(cls, name->id, value, type, annotated, target);
+        }
+        return;
+    }
+    if (BindingEntry const* previous = scope_binding(name->id)) {
+        // the statement that bound the name the first time is the related location of the report
+        report_retype(target, value, name->id, previous->type, declaration_of(name->id, previous),
+                      previous->annotated, type, annotated, depth);
+    }
+}
+
+// The target of the statement that binds a name: the related location of the report of the
+// "one name, one type" rule is the name of the declaration (`x` of `x: i32 = 1`), never the
+// value it binds (`1` of it). The statement of a binding is a `Name`, an `Attribute`
+// (`self.x`), a `TupleExpr` (`x, y = ...`) or the name of a `for` target; anything else (a
+// subscript, a call, ...) has no name of its own and is the fallback
+Node* SemanticAnalyser::binding_target(Node* binding) {
+    if (binding == nullptr) {
+        return nullptr;
+    }
+    switch (binding->kind) {
+    case NodeKind::Name:
+    case NodeKind::Attribute:
+        return binding;
+    case NodeKind::TupleExpr: {
+        TupleExpr* tup = cast<TupleExpr>(binding);
+        if (tup != nullptr && !tup->elts.empty()) {
+            return binding_target(tup->elts[0]);
+        }
+        return binding;
+    }
+    default:
+        return nullptr;
+    }
+}
+
+// The node the report of the "one name, one type" rule points at as the first declaration of
+// `name`: the target of the statement that bound it the first time (`x` of `x: i32 = 1`,
+// `self.x` of `self.x = 1`), the statement itself when it has no name of its own, and `nullptr`
+// when the first binding is not known here. The binding entry of a name holds the *value* of
+// the statement that bound it, so the target of that value is looked up in the marks of
+// mark_first_declaration (the target of the binding of a name is marked there too)
+Node* SemanticAnalyser::first_binding(StringRef name, Node* binding) {
+    // the target of the binding wins over the binding itself: the binding entry of a name holds
+    // the *value* of its statement, and the value is marked as a declaration too (the statements
+    // that have no target of their own), but the report points at the name of the declaration
+    Node* target = binding_target(binding);
+    if (target != nullptr && first_declaration(name, target) != nullptr) {
+        return target;
+    }
+    // the binding itself: the statements that have no target of their own (the value of a `for`,
+    // the name of a `global`) are marked as declarations of the name
+    if (first_declaration(name, binding) != nullptr) {
+        return binding;
+    }
+    // the fallback is the binding itself, never the target of it: the target of a binding is
+    // the declaration the report points at only when that binding gave the name its type, a
+    // later binding of the name is not the declaration of the name
+    return binding;
+}
+
+// The node the report of the "one name, one type" rule points at as the first declaration of
+// `name`: the target of the statement that bound the name the first time in its scope (`x` of
+// `x: i32 = 1`), recorded in the binding entry by add_name and carried by every later binding
+// of the name. After a binding that did not fix the type of the name (an unannotated parameter,
+// the target of a `for` sema cannot type) it is the target of the first binding that did
+// (`def f(a):` then `a = 1` then `a = "s"`: the `a` of `a = 1`)
+Node* SemanticAnalyser::declaration_of(StringRef /*name*/, BindingEntry const* previous) const {
+    if (previous == nullptr) {
+        return nullptr;
+    }
+    if (previous->declaration != nullptr) {
+        return previous->declaration;
+    }
+    // a binding add_name did not make (a parameter of the signature): its value, if any
+    return previous->value;
+}
+
+// The attributes of a class body: the name is not bound in the bindings of the class, it is
+// the attribute of the class the statement binds
+void SemanticAnalyser::check_one_attribute_type(ClassDef* cls, StringRef name, ExprNode* value,
+                                                TypeExpr* type, bool annotated,
+                                                ExprNode* target) {
+    int id = cls != nullptr ? cls->get_attribute(name) : -1;
+    if (id >= 0 && !cls->attributes[id].inherited) {
+        // the statement that gave the attribute its type is the related location of the report
+        // (see mark_first_declaration); the target of the binding is the fallback
+        Node* first = first_binding(name, cls->attributes[id].stmt);
+        if (first == nullptr) {
+            first = binding_target(cls->attributes[id].stmt);
+        }
+        report_retype(target, value, name, cls->attributes[id].type, first,
+                      cls->attributes[id].annotated, type, annotated);
+    }
+}
+
+// The attributes a method binds on `self` (`self.x = ...`): the class keeps them, the method
+// scope does not (its bindings are dropped on return), so the types of the attributes of the
+// class seen so far are remembered here. `self.x` of one method is not the same name as the
+// `x` of the class body: the two are checked apart, a subclass method sees the attributes of
+// its own class only (the inherited ones are skipped).
+void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, ExprNode* value,
+                                              TypeExpr* type, bool annotated, ExprNode* target) {
+    if (cls == nullptr) {
+        return;
+    }
+    // the method binds a local name of its own (`self`, the parameters): it is not the
+    // attribute of the class
+    if (scope_binding(name) != nullptr) {
+        return;
+    }
+    auto& seen = ctor_attributes[cls->name];
+    auto  it   = seen.find(name);
+    if (it != seen.end()) {
+        // the statement that gave the attribute its type is the related location of the report;
+        // the target of that statement (`self.x`) is the fallback
+        Node* first = first_binding(name, it->second.stmt);
+        if (first == nullptr) {
+            first = binding_target(it->second.stmt);
+        }
+        report_retype(target, value, name, it->second.type, first, it->second.annotated, type,
+                      annotated);
+        return;
+    }
+    // the attribute of the class itself (`self.x` of a method, `x` of the class body)
+    int id = cls->get_attribute(name);
+    if (id >= 0 && !cls->attributes[id].inherited) {
+        // an attribute declared `Any` opts out of the rule: the first binding of it in a method
+        // does not report against the `Any` of the class body
+        if (type_is_any(cls->attributes[id].type)) {
+            return;
+        }
+        Node* first = first_binding(name, cls->attributes[id].stmt);
+        if (first == nullptr) {
+            first = binding_target(cls->attributes[id].stmt);
+        }
+        report_retype(target, value, name, cls->attributes[id].type, first,
+                      cls->attributes[id].annotated, type, annotated);
+    }
+    // a binding whose type sema could not compute does not fix the type of the attribute: the
+    // next binding of it is the first one sema knows
+    if (type == nullptr) {
+        return;
+    }
+    AttributeType seen_type{type, target, annotated};
+    seen[name] = seen_type;
+}
+
+// `type` binds `name` again in its scope: the report of the rule, unless the name opts out
+// (`Any`) or the type does not match the rule at all (see the checks below)
+void SemanticAnalyser::report_retype(ExprNode*     target,
+                                     ExprNode*     value,
+                                     StringRef     name,
+                                     TypeExpr*     old_t,
+                                     Node*         first,
+                                     bool          was_annotated,
+                                     TypeExpr*&    new_t,
+                                     bool          annotated,
+                                     int           depth) {
+    if (old_t == nullptr || new_t == nullptr) {
+        return;
+    }
+    // `Any` on either side opts out: the name holds values of several types
+    if (type_is_any(old_t) || type_is_any(new_t)) {
+        return;
+    }
+    // `x: int = 1` then `x: str = "s"`: a second annotation of another type redeclares the
+    // name. A plain assignment (`x = "s"`) does not redeclare it: it is a value of another type
+    // assigned to the name, whatever the annotation of the name is
+    bool redeclared = annotated;
+    // the same type (`x: i32 = 0` of a class body then `self.x = 2` of a method, `x: int = 0`
+    // then `x = 2`): not a retype of the name, a plain assignment of it is never reported
+    if (equal(old_t, new_t) || compatible(old_t, new_t, depth)) {
+        return;
+    }
+    // the type parameters of a generic class are unknown types: `d: dict[str, T]` then
+    // `d[k] = [...]` binds T to the value, it is not another type of the name
+    if (holds_type_param(old_t) || holds_type_param(new_t)) {
+        return;
+    }
+    // the same for the types sema cannot know the content of (`dict_keys[T]`, `Iterator[]`,
+    // the object types of builtins.pyi): they are not types the name was declared with
+    if (unknown_type(old_t) || unknown_type(new_t)) {
+        return;
+    }
+    // two instances of classes of the program: sema does not know the whole of them (the
+    // attributes can be stored anywhere) and a subclass relation is not always visible, so the
+    // retype is not reported (`p = P(3)` then `p = Pos(-5)`). A class and a type sema does know
+    // (`p = P()` then `p = 1`) is a retype of the name and is reported
+    if (is_class_type(old_t) && is_class_type(new_t)) {
+        return;
+    }
+    // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
+    // and reports it once, at the binding that does not match it: one report per name of the
+    // scope now analysed (the names of two functions are two names)
+    if (name_reported(name)) {
+        return;
+    }
+    mark_reported(name);
+    // the name is reported: a later binding of it in the same scope is not reported again
+    mark_scope_open(name);
+    // the report is made once per name of the scope, the binding it is made for is the last one
+    // sema sees of the name: the type of the name is the one of the binding the rule was
+    // reported on, the value sema binds for the uses of the name is that type
+    TypeExpr* reported = new_t;
+    new_t              = old_t;
+    // the statement that binds the name the second time (the report is anchored on it); the
+    // first declaration of the name is the related location of the record
+    SEMA_ERROR(target, RedeclaredName, name, old_t, reported, first, redeclared);
+}
+
+// The report of the rule is made once per name of the scope now analysed: the names of two
+// functions are two names, so the list of the reported names belongs to the scope
+bool SemanticAnalyser::name_reported(StringRef name) const {
+    return !scope_reported.empty() && contains(scope_reported[scope_reported.size() - 1], name);
+}
+
+void SemanticAnalyser::mark_reported(StringRef name) {
+    if (!scope_reported.empty()) {
+        scope_reported[scope_reported.size() - 1].push_back(name);
+    }
+}
+
+// a name the "one name, one type" rule did not hold for in the scope now analysed (an
+// unannotated parameter, the target of a `for`): see scope_open_names
+bool SemanticAnalyser::scope_open(StringRef name) const {
+    return !scope_open_names.empty() && contains(scope_open_names[scope_open_names.size() - 1], name);
+}
+
+void SemanticAnalyser::mark_scope_open(StringRef name) {
+    if (!scope_open_names.empty()) {
+        scope_open_names[scope_open_names.size() - 1].push_back(name);
+    }
 }
 
 // The binding of `name` in the current function or module scope (nullptr in class bodies,
@@ -177,6 +566,230 @@ Name* SemanticAnalyser::make_ref(Node* parent, String const& name, ExprNode* typ
     return make_ref(parent, StringRef(name), type);
 }
 
+// The types sema takes from the AST of a module it does not own
+// -------------------------------------------------------------
+//
+// A module the analysis does not own is a module it reads: the declarations of builtins.pyi (a
+// shared tree, read by every analysis of the process), the module of an import (the cache frees
+// it with the analysis that read it, a module a caller published through ImportLib::add_module is
+// freed by its builder). A type sema returns from such a tree - the arrow of one of its functions,
+// the type of one of its attributes, the return type of one of its methods - would be a pointer
+// into that AST: the type of the analysis would dangle when the module is dropped. Every type
+// sema takes out of a tree it does not own is therefore *copied* here, as a node of the tree of
+// the module it analyses (GCObject::new_object parents it to GCObject::shared_owner).
+//
+// The copy is structural: the nodes of the type are made again under `own` and their references
+// are copied, so `equal()` (structural) still holds between a type of the analysis and the type of
+// the module read. The locations are those of the source, the type prints as written.
+namespace {
+
+// the copy is made under the module of the analysis: GCObject::new_object parents it to
+// GCObject::shared_owner, so it belongs to this analysis, not to the tree it was read of. The
+// kind of a node is set by its constructor, so the node is made through GCObject::new_root and
+// parented with GCObject::add_child (the kind of the type it copies)
+// (a function, not a GNU statement expression: MSVC has none)
+template <typename KIND, typename Parent>
+static KIND* copy_type_node(Parent* parent) {
+    KIND* node = GCObject::new_root<KIND>();
+    parent->add_child(node);
+    return node;
+}
+#define LY_COPY_TYPE(KIND) copy_type_node<KIND>(parent)
+
+// the location of the type is the one of the source: the copy prints as written
+static void copy_location(TypeExpr* dst, TypeExpr const* src) {
+    dst->lineno         = src->lineno;
+    dst->col_offset     = src->col_offset;
+    dst->end_lineno     = src->end_lineno;
+    dst->end_col_offset = src->end_col_offset;
+}
+
+// the copy of `type` under `parent`: every node of the type is made again under `parent` and its
+// references are copied too (a reference left as it is would point into the tree the type was
+// read of), `made` holds the copies so that a type that refers to itself is copied once
+static TypeExpr* copy_type(TypeExpr* type, Node* parent,
+                           std::unordered_map<ExprNode*, ExprNode*>& made, int depth) {
+    if (type == nullptr || depth > 32) {
+        return type;
+    }
+    if (std::unordered_map<ExprNode*, ExprNode*>::const_iterator found = made.find(type);
+        found != made.end()) {
+        return found->second;
+    }
+
+    // the reference of a node that holds a type: copied of this analysis too. A node that is not
+    // a type sema knows (a Constant, an expression) is not copied: it is a node of the tree the
+    // type was read of, and copying it would leave the analysis with a node it does not own
+    auto member = [&](ExprNode* value) -> ExprNode* {
+        if (value == nullptr) {
+            return nullptr;
+        }
+        switch (value->kind) {
+        case NodeKind::Name:
+        case NodeKind::Subscript:
+        case NodeKind::Arrow:
+        case NodeKind::DictType:
+        case NodeKind::SetType:
+        case NodeKind::ArrayType:
+        case NodeKind::TupleType:
+        case NodeKind::BinOp:
+        case NodeKind::BuiltinType:
+            return copy_type(value, parent, made, depth + 1);
+        default:
+            return value;
+        }
+    };
+
+    TypeExpr* result = nullptr;
+    switch (type->kind) {
+    case NodeKind::Name: {
+        Name const* name = static_cast<Name const*>(type);
+        Name*       clone = LY_COPY_TYPE(Name);
+        clone->id         = name->id;  // a StringRef is the id of the string database
+        clone->ctx        = name->ctx;
+        clone->type       = member(name->type);
+        result           = clone;
+        break;
+    }
+    case NodeKind::Subscript: {
+        Subscript const* sub = static_cast<Subscript const*>(type);
+        Subscript*       clone = LY_COPY_TYPE(Subscript);
+        clone->value = member(sub->value);
+        clone->slice = member(sub->slice);
+        clone->ctx   = sub->ctx;
+        result      = clone;
+        break;
+    }
+    case NodeKind::Arrow: {
+        Arrow const* arrow = static_cast<Arrow const*>(type);
+        Arrow*       clone  = LY_COPY_TYPE(Arrow);
+        for (ExprNode* arg: arrow->args) {
+            clone->args.push_back(member(arg));
+        }
+        // the names of the parameters, their defaults and their keyword only flag are read by a
+        // call (Arrow::names, Arrow::defaults, Arrow::kwonly): the copy has them, it does not
+        // read them from the arrow of the module it was copied of
+        for (int i = 0; i < int(arrow->names.size()); i++) {
+            clone->names.push_back(arrow->names[i]);
+        }
+        for (auto const& entry: arrow->defaults) {
+            clone->defaults[entry.first] = entry.second;
+        }
+        for (int i = 0; i < int(arrow->kwonly.size()); i++) {
+            clone->kwonly.push_back(arrow->kwonly[i]);
+        }
+        clone->variadic = arrow->variadic;
+        clone->returns  = member(arrow->returns);
+        result         = clone;
+        break;
+    }
+    case NodeKind::DictType: {
+        DictType const* dict = static_cast<DictType const*>(type);
+        DictType*       clone = LY_COPY_TYPE(DictType);
+        clone->key   = member(dict->key);
+        clone->value = member(dict->value);
+        result      = clone;
+        break;
+    }
+    case NodeKind::SetType: {
+        SetType const* set = static_cast<SetType const*>(type);
+        SetType*       clone = LY_COPY_TYPE(SetType);
+        clone->value = member(set->value);
+        result      = clone;
+        break;
+    }
+    case NodeKind::ArrayType: {
+        ArrayType const* array = static_cast<ArrayType const*>(type);
+        ArrayType*       clone  = LY_COPY_TYPE(ArrayType);
+        clone->value = member(array->value);
+        result      = clone;
+        break;
+    }
+    case NodeKind::TupleType: {
+        TupleType const* tuple = static_cast<TupleType const*>(type);
+        TupleType*       clone  = LY_COPY_TYPE(TupleType);
+        for (ExprNode* elt: tuple->types) {
+            clone->types.push_back(member(elt));
+        }
+        clone->variadic = tuple->variadic;
+        result         = clone;
+        break;
+    }
+    case NodeKind::BinOp: {
+        // `int | None`: a union of types, its members are copied and the union is made again
+        if (is_union(type)) {
+            Array<TypeExpr*> members;
+            union_members(type, members);
+            Array<TypeExpr*> copied;
+            for (TypeExpr* elt: members) {
+                copied.push_back(member(elt));
+            }
+            result = make_union(copied, parent);
+            break;
+        }
+        // an expression of the AST that is not a type sema knows: the reference is kept
+        result = type;
+        break;
+    }
+    case NodeKind::BuiltinType: {
+        // a builtin type sema made for an analysis (make_ref): its name is the type
+        BuiltinType const* builtin = static_cast<BuiltinType const*>(type);
+        BuiltinType*       clone = LY_COPY_TYPE(BuiltinType);
+        clone->name          = builtin->name;
+        clone->native_macro  = builtin->native_macro;
+        result              = clone;
+        break;
+    }
+    default:
+        // a node sema does not use as a type (a call, a constant, a class): the reference is kept
+        result = type;
+        break;
+    }
+
+    // the copy belongs to this analysis whatever the kind of the node it copies: a node sema does
+    // not know as a type is not copied (the reference would point into the tree the type was read
+    // of), but a node it does know is adopted as a node of the tree of the analysis, so that no
+    // type of the analysis points into the AST of a module that can be freed
+    if (result != nullptr && result != type && result->get_gc_parent() == nullptr) {
+        parent->add_child(result);
+    }
+
+    if (result == nullptr || result == type) {
+        return result;
+    }
+    copy_location(result, type);
+    made[type] = result;
+    return result;
+}
+
+}  // namespace
+
+// the type sema takes from the AST of a module it does not own: a copy of it, made under the
+// module of this analysis (see the comment above). The static types of builtins.pyi have no owner
+// and no children (src/sema/builtin.cpp), a type of this analysis is its own
+TypeExpr* SemanticAnalyser::own_type(TypeExpr* type) {
+    if (type == nullptr || own == nullptr || type->get_gc_parent() == nullptr ||
+        GCObject::owned_by(type, own)) {
+        return type;
+    }
+    std::unordered_map<ExprNode*, ExprNode*> made;
+    return copy_type(type, own, made, 0);
+}
+
+// the type of a name an import binds: the binding of this analysis must not point into the AST of
+// the module read (the cache frees its modules, the AST of a module a caller published is freed by
+// its builder): the type is copied of this analysis (own_type)
+TypeExpr* SemanticAnalyser::read_type(TypeExpr* type) {
+    return own_type(type);
+}
+
+// the type sema returns from the AST of a module it does not own: the arrow of one of its
+// functions, the type of one of its attributes, the return type of one of its methods. It is
+// copied of this analysis (own_type) so that no type of the analysis points into that AST
+TypeExpr* SemanticAnalyser::read_result(TypeExpr* type) {
+    return own_type(type);
+}
+
 bool SemanticAnalyser::typecheck(
     ExprNode* lhs, TypeExpr* lhs_t, ExprNode* rhs, TypeExpr* rhs_t, CodeLocation const& loc) {
 
@@ -190,6 +803,12 @@ bool SemanticAnalyser::typecheck(
     }
 
     auto match = compatible(lhs_t, rhs_t);
+
+    // `Any` on either side: the name holds values of several types, the value is not checked
+    // against it (`x: Any = 1`, `x = "s"` of a name declared `Any`)
+    if (type_is_any(lhs_t) || type_is_any(rhs_t)) {
+        return true;
+    }
 
     if (!match) {
         SEMA_ERROR(lhs, TypeError, lhs, lhs_t, rhs, rhs_t, loc);
@@ -236,6 +855,87 @@ static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
         return GenericKind::Callable;
     }
     return GenericKind::None;
+}
+
+// the type parameters of the class or the function a type was written in: the generics are
+// erased, a parameter is an unknown type, not a type of a value (`d: dict[str, T]` then
+// `d[k] = [...]` binds T, it does not retype `d`). The parameters are the names bound with a
+// `type_param` binding in the current scope (the ones of the enclosing def / class).
+bool SemanticAnalyser::holds_type_param(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    auto is_param = [&](ExprNode* node) {
+        Name* name = cast<Name>(node);
+        return name != nullptr && bindings.find(name->id) != nullptr &&
+               bindings.find(name->id)->type_param;
+    };
+    switch (type->kind) {
+    case NodeKind::Name: return is_param(type);
+    case NodeKind::Subscript: {
+        Subscript* sub = cast<Subscript>(type);
+        return is_param(sub->value) || holds_type_param(sub->slice);
+    }
+    case NodeKind::ArrayType: return holds_type_param(cast<ArrayType>(type)->value);
+    case NodeKind::SetType: return holds_type_param(cast<SetType>(type)->value);
+    case NodeKind::DictType: {
+        DictType* dict = cast<DictType>(type);
+        return holds_type_param(dict->key) || holds_type_param(dict->value);
+    }
+    case NodeKind::TupleType: {
+        TupleType* tuple = cast<TupleType>(type);
+        for (TypeExpr* elt: tuple->types) {
+            if (holds_type_param(elt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default: return false;
+    }
+}
+
+// a type sema does not know the content of: an object type of builtins.pyi whose parameter is
+// unknown (`Iterator[]`, `dict_keys[T]`, `generator[]`), a subscript of a generic alias whose
+// parameters were not resolved, a container of an unknown element
+bool SemanticAnalyser::unknown_type(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (Subscript* sub = cast<Subscript>(type)) {
+        Name* name = cast<Name>(sub->value);
+        if (name != nullptr && !protocol_name(name).empty() &&
+            (is_protocol_type(str(name->id)) || is_object_type(str(name->id)))) {
+            // the type sema does not know the content of (an `async def` without a return
+            // annotation gives `coroutine[None]`, a coroutine of an unknown value)
+            return sub->slice == nullptr || unknown_type(sub->slice);
+        }
+        return generic_kind(bindings, sub->value) != GenericKind::None;
+    }
+    if (ArrayType* array = cast<ArrayType>(type)) {
+        return array->value == nullptr;
+    }
+    if (SetType* set = cast<SetType>(type)) {
+        return set->value == nullptr;
+    }
+    if (DictType* dict = cast<DictType>(type)) {
+        return dict->key == nullptr || dict->value == nullptr;
+    }
+    if (TupleType* tuple = cast<TupleType>(type)) {
+        for (TypeExpr* elt: tuple->types) {
+            if (unknown_type(elt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// an instance of a class of the program: sema does not know its whole content (an attribute can
+// be stored anywhere), its names are not types the "one name, one type" rule can hold to
+bool SemanticAnalyser::is_class_type(TypeExpr* type) {
+    return type != nullptr && find_class(type) != nullptr;
 }
 
 TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
@@ -537,6 +1237,17 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         return;
     }
 
+    // the target of the statement that binds a name is the declaration of it: the binding entry
+    // of a name holds the *value* of its statement, so the report of the "one name, one type"
+    // rule cannot find the declaration of the name in it afterwards. The target of a binding of
+    // a name is recorded here, `add_name` drops the marks of the name when it binds it (the mark
+    // of the first declaration is the record of the binding that gave the name its type)
+    if (Node* name_target = binding_target(target); name_target != nullptr) {
+        if (Name* name = cast<Name>(name_target); name != nullptr) {
+            mark_first_declaration(name->id, name_target);
+        }
+    }
+
     switch (target->kind) {
     case NodeKind::Name: {
         add_name(target, value, type);
@@ -626,7 +1337,8 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         return;
     }
     case NodeKind::Attribute: {
-        auto* attr_t = attribute_assign(cast<Attribute>(target), depth, type);
+        Attribute* attr = cast<Attribute>(target);
+        auto*      attr_t = attribute_assign(attr, depth, type);
         if (attr_t != nullptr && type != nullptr) {
             typecheck(target, attr_t, value, type, LOC);
         }
@@ -938,6 +1650,12 @@ TypeExpr* SemanticAnalyser::binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_
         return nullptr;
     }
 
+    // `Any` on one side: the value holds values of several types, the operation is not checked
+    // (the result is `Any` too)
+    if (type_is_any(lhs_t) || type_is_any(rhs_t)) {
+        return lhs_t != nullptr ? lhs_t : rhs_t;
+    }
+
     // User defined types: lhs.__add__(rhs), then rhs.__radd__(lhs)
     if (find_class(lhs_t) != nullptr || find_class(rhs_t) != nullptr) {
         bool found    = false;
@@ -1143,6 +1861,8 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     // (it can use the module names bound later), loops around it cannot be broken from it
     Scope    scope(bindings);
     PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+    PopGuard fscope_reported(scope_reported, Array<StringRef>());
+    PopGuard fscope_open(scope_open_names, Array<StringRef>());
     PopGuard ctx(semactx, SemaContext());
     PopGuard returns(return_types, Array<TypeExpr*>());
     PopGuard loops(loop_depth, 0);
@@ -1898,8 +2618,12 @@ Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, in
         }
     }
 
-    // a class of builtins.pyi is shared by the whole process: the type is allocated under the
-    // module being analysed (GCObject::shared_owner), caching it on the class would dangle
+    // A class of builtins.pyi or of an imported module is shared by every analysis of the process
+    // (GCObject::shared): its constructor type is made under the module being analysed
+    // (GCObject::shared_owner), caching it on the class would leave that type pointing into the
+    // AST of the module that read the class last (see ClassDef::ctor_t). Only the classes of the
+    // module sema analyses cache their type: it is made under the class, the cache points into the
+    // AST that owns it
     if (!cls->shared) {
         cls->ctor_t = ctor_t;
     }
@@ -2731,7 +3455,7 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         int getattr_id = class_t->get_attribute(StringRef("__getattr__"));
         if (getattr_id != -1) {
             FunctionDef* fun = cast<FunctionDef>(class_t->attributes[getattr_id].stmt);
-            return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
+            return fun != nullptr && fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
         // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
@@ -2748,18 +3472,18 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
     if (FunctionDef* fun = cast<FunctionDef>(attr.stmt)) {
         if (is_property(fun)) {
             n->resolved = nullptr;
-            return fun->type != nullptr ? fun->type->returns : nullptr;
+            return fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
     }
 
     // a descriptor (its class defines __get__): the value __get__ returns
     if (FunctionDef* get = descriptor_method(attr.type, "__get__")) {
         n->resolved = nullptr;
-        return get->type != nullptr ? get->type->returns : nullptr;
+        return get->type != nullptr ? read_result(get->type->returns) : nullptr;
     }
 
     if (attr.type != nullptr && is_type(attr.type, depth, LOC)) {
-        return attr.type;
+        return read_result(attr.type);
     }
     return nullptr;
 }
@@ -3237,7 +3961,10 @@ TypeExpr* SemanticAnalyser::name(Name* n, int depth) {
         if (!n->shared) {
             n->type = entry->type;
         }
-        return entry->type;
+        // the type of a name of a module this analysis does not own is a node of its AST: the
+        // type of the use is copied of this analysis (own_type), the binding keeps the node it
+        // read (the module it belongs to outlives the analysis of the module that read it)
+        return own_type(entry->type);
     }
 
     if (expr_context == ExprContext::Store) {
@@ -3459,6 +4186,11 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
             if (arrow != nullptr) {
                 arrow->defaults[StringRef(iter.kind == ArgumentKind::VarArg ? "*" : "**")] = true;
             }
+            // an unannotated `*args` / `**kwargs` does not fix the type of the name: the
+            // elements of the value are unknown
+            if (arg_t == nullptr && !iter.arg.annotation.has_value()) {
+                mark_open_type(iter.arg.arg, nullptr);
+            }
             return;
         }
 
@@ -3495,6 +4227,17 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         add_name(iter.arg.arg, nullptr, arg_t);
         if (ann_v) {
             bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+            // the annotation of the parameter fixes its type: a later binding of it in the
+            // signature of the function is checked against it
+            mark_type_known(iter.arg.arg);
+        }
+        // an unannotated parameter does not fix the type of the name: the value of the call is
+        // not known here, the next binding of it is its first one sema knows
+        if (arg_t == nullptr && !iter.arg.annotation.has_value()) {
+            mark_open_type(iter.arg.arg, nullptr);
+            // the parameter of the signature is the binding that did not fix the type of the
+            // name: the first binding of the body is its first one sema knows
+            mark_open_binding(iter.arg.arg, arrow);
         }
 
         if (arrow != nullptr) {
@@ -3950,6 +4693,8 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
         PopGuard nested_stmt(nested, (StmtNode*)n);
         Scope    scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fscope_reported(scope_reported, Array<StringRef>());
+        PopGuard fscope_open(scope_open_names, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // the arguments with the types of the signature
@@ -3963,6 +4708,11 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
             bindings.add(fun_type->names[i], nullptr, fun_type->args[i]);
             bindings.bindings[bindings.bindings.size() - 1].annotated = contains(annotated, fun_type->names[i]);
         }
+        // the parameters annotated in the signature fix their type (see add_arguments)
+        auto declared_guard = declared_parameters(annotated);
+        // the parameters that did not fix the type of their name are the names of this scope
+        auto open_guard = open_bindings_scope();
+        (void)open_guard;
 
         functiondef_body(n, fun_type, fun_type->returns, depth);
     }
@@ -4087,7 +4837,21 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         // Enter function context
         Scope scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fscope_reported(scope_reported, Array<StringRef>());
+        PopGuard fscope_open(scope_open_names, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
+        // the parameters annotated in the signature of the function fix their type: the body
+        // binds them again and the binding of the body is checked against the annotation
+        Array<StringRef> declared;
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                declared.push_back(iter.arg.arg);
+            }
+        });
+        auto declared_guard = declared_parameters(declared);
+        // the parameters that did not fix the type of their name are the names of this scope
+        auto open_guard = open_bindings_scope();
+        (void)open_guard;
 
         // def f[T](x: T): the type parameters are names of the function scope
         // TODO: they are bound as types without being a TypeVar (no generic arrow types)
@@ -4203,6 +4967,10 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
 
         ExprNode* value   = nullptr;
         TypeExpr* value_t = nullptr;
+        // the statement is `x: Any = ...`: the attribute opts out of the "one name, one type" rule
+        bool class_any = false;
+        // the statement carries an annotation of its own (`x: int = 1`)
+        bool annotated = false;
 
         switch (stmt->kind) {
         case NodeKind::FunctionDef: {
@@ -4243,6 +5011,9 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
                 target_t = resolve_type(ann->annotation, depth);
                 target_t = is_type(target_t, depth, LOC, false) ? target_t : nullptr;
             }
+            // `x: Any` opts out of the rule: the attribute holds values of several types
+            class_any   = annotation_is_any(ann->annotation);
+            annotated   = !class_any;
             break;
         }
         case NodeKind::Pass: continue;
@@ -4297,16 +5068,43 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             }
         }
 
+        // one name, one type: the attribute keeps the type of its first binding in the class
+        // body, a later binding of another type is an error (`Any` opts out). The check is on
+        // the attribute of the class: the names of the body are not bound in its bindings
+        if (!class_any) {
+            check_one_attribute_type(n, name->id, value,
+                                     target_t != nullptr ? target_t : value_t, annotated, name);
+        }
+
         // if both types are available do a type check
         if (target_t != nullptr && value_t != nullptr) {
             typecheck(target, target_t, value, value_t, LOC);
         }
 
-        // insert attribute using the annotation first
-        n->insert_attribute(name->id, stmt, target_t != nullptr ? target_t : value_t);
-
+        // insert attribute using the annotation first. An `Any` annotation is the marker of the
+        // rule, not a type sema knows: the attribute is stored as `Any`, so a later binding of
+        // it is not reported (a `self.x = ...` of a method sees it)
+        n->insert_attribute(name->id, stmt,
+                            class_any ? cast<Name>(target)->type : target_t != nullptr ? target_t
+                                                                                      : value_t);
+        if (target_t != nullptr) {
+            n->annotate_attribute(name->id);
+        }
+        // the target of the statement that gave the attribute its type: the related location of
+        // the report of the rule when the attribute is bound again (a class body is not a scope
+        // of the bindings: the first binding is looked up in the attributes of the class). The
+        // record is kept only for the statement that gave the attribute its type: a later
+        // binding does not move the first declaration of the name
+        if (int first_id = n->get_attribute(name->id); first_id >= 0 &&
+            !n->attributes[first_id].inherited && n->attributes[first_id].stmt == stmt) {
+            mark_first_declaration(name->id, name);
+        }
+        // the statement of the attribute: the record the class looks up when it binds it again
+        mark_first_declaration(name->id, stmt);
         // the next statements of the class body see it (not the methods)
-        bindings.add(name->id, nullptr, target_t != nullptr ? target_t : value_t);
+        bindings.add(name->id, nullptr,
+                     class_any ? cast<Name>(target)->type
+                               : target_t != nullptr ? target_t : value_t);
     }
 }
 
@@ -4331,6 +5129,7 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
         ExprNode* attr_expr = nullptr;
         ExprNode* value     = nullptr;
         TypeExpr* type      = nullptr;
+        bool      attr_annot = false;
 
         switch (stmt->kind) {
         case NodeKind::Assign: {
@@ -4343,7 +5142,14 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
             auto* ann = cast<AnnAssign>(stmt);
             attr_expr = ann->target;
             value     = ann->value.has_value() ? ann->value.value() : nullptr;
-            type      = resolve_type(ann->annotation, depth);
+            // `self.x: Any` opts out of the rule: the attribute holds values of several types
+            // (the marker is not a name of the program, it is not resolved)
+            attr_annot = true;
+            if (annotation_is_any(ann->annotation)) {
+                type = ann->annotation;
+            } else {
+                type = resolve_type(ann->annotation, depth);
+            }
             break;
         }
         default: break;
@@ -4384,6 +5190,27 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
                 type = nullptr;
             }
         }
+
+        // one name, one type: the attribute keeps the type of its first binding, a later binding
+        // of another type is an error (`Any` opts out). The attributes a method binds on `self`
+        // are checked apart from the names of the class body: the method scope is dropped when
+        // it returns, the class keeps the attribute (see check_method_attribute)
+        check_method_attribute(n, attr->attr, value, type, attr_annot, attr_expr);
+        // the statement that gave the attribute its type: the related location of the report
+        // (the target of it, `self.x`, is the fallback when the attribute was not bound by this
+        // statement: the record of the first declaration is looked up by the attribute name).
+        // The record is kept only for the statement that gave the attribute its type: the
+        // statements that bind the attribute again (the `self.x = ...` of a method) do not move
+        // the first declaration of the name, the report keeps pointing at the class body
+        if (int first_id = n->get_attribute(attr->attr); first_id >= 0 &&
+            !n->attributes[first_id].inherited && n->attributes[first_id].stmt == stmt) {
+            mark_first_declaration(attr->attr, attr_expr);
+            mark_first_declaration(attr->attr, stmt);
+        }
+        // the marks of the first declaration of the attribute are dropped: the attribute keeps
+        // the type of its first binding in the class, the statements that bind it again (the
+        // `self.x = ...` of a method) are not the declaration of the name the report points at
+        drop_first_declarations(attr->attr);
 
         n->insert_attribute(attr->attr, stmt, type);
     }
@@ -4615,6 +5442,12 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
         return type;
     }
 
+    // `Any` on one side: the value holds values of several types, the operation is not checked
+    // (the result is `Any` too)
+    if (type_is_any(expected_type) || type_is_any(type)) {
+        return expected_type != nullptr ? expected_type : type;
+    }
+
     // User defined types: a += b calls a.__iadd__(b), then falls back to a = a + b
     if (find_class(expected_type) != nullptr || find_class(type) != nullptr) {
         bool   found    = false;
@@ -4717,10 +5550,27 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
             decl.annotated.push_back(name->id);
         }
     }
+    // the target of an annotated statement is the declaration of the name: `x: i32 = 1` binds
+    // the name `x` with the value `1`, and the report of the "one name, one type" rule points
+    // at the target of the statement that gave the name its type (`x` of `x: i32 = 1`)
+    if (Node* name_target = binding_target(n->target); name_target != nullptr) {
+        if (Name* name = cast<Name>(name_target); name != nullptr) {
+            mark_first_declaration(name->id, name_target);
+        }
+    }
     // the annotation of a local variable is never evaluated
     TypeExpr* constraint = nullptr;
     bool      ann_valid  = false;
-    if (!value_annotation(n->annotation, block_kind() != CodeBlock::Function, depth)) {
+    // `x: Any` opts out of the "one name, one type" rule: the annotation is the marker itself,
+    // not a name of the program (it is not bound, `is_type` would report a NameError)
+    bool any_annotation = annotation_is_any(n->annotation);
+    if (any_annotation) {
+        // the marker of the rule, whatever the annotation says (`Any`, `typing.Any`, `int | Any`)
+        // the annotation is not resolved: `Any` is not a name of the program, resolving it
+        // would report that it is not defined
+        constraint = n->annotation;
+        ann_valid  = true;
+    } else if (!value_annotation(n->annotation, block_kind() != CodeBlock::Function, depth)) {
         bool old_unevaluated   = unevaluated_annotation;
         unevaluated_annotation = block_kind() == CodeBlock::Function;
         constraint             = resolve_type(n->annotation, depth);
@@ -4744,7 +5594,7 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
         constraint = nullptr;
     }
 
-    if (constraint != nullptr && value_t != nullptr) {
+    if (constraint != nullptr && value_t != nullptr && !any_annotation) {
         // if we were able to deduce a type from the expression
         // make sure it matches the annotation constraint
         typecheck(n->target,   // a
@@ -4768,14 +5618,34 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
     }
 
     if (n->target->kind == NodeKind::Name) {
-        add_name(n->target, value, constraint);
-        if (constraint != nullptr && !bindings.bindings.empty() &&
+        bool old_annotated = binding_annotated;
+        // the binding comes from an annotation of its own statement: the name is redeclared by
+        // it, whatever the annotation resolved to (`x: int = 0` then `x = "s"` is a value of
+        // another type assigned to the name, `x: int = 0` then `x: str = "s"` redeclares it)
+        binding_annotated = true;
+        // an `Any` annotation is not a type sema knows: the name is bound with the marker itself,
+        // the next bindings of it are not checked (type_is_any opts them out)
+        add_name(n->target, value, any_annotation ? n->annotation : constraint);
+        binding_annotated = old_annotated;
+        // the annotation of the name is a binding sema knows: the next binding of the name is
+        // checked against it (a binding whose type sema could not compute does not fix the type
+        // of the name, see add_name)
+        if (constraint != nullptr || any_annotation) {
+            if (Name* target_name = cast<Name>(n->target)) {
+                mark_type_known(target_name->id);
+            }
+        }
+        // the marker of the rule is written in the binding of the name: a later binding of it is
+        // not checked against it (type_is_any opts them out)
+        if (any_annotation && !bindings.bindings.empty() &&
             bindings.bindings[bindings.bindings.size() - 1].name == cast<Name>(n->target)->id) {
-            bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+            bindings.bindings[bindings.bindings.size() - 1].type = n->annotation;
         }
     } else if (n->target->kind == NodeKind::Attribute) {
         // if it is an attribute make sure to update its type
-        auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth, constraint);
+        // `x: Any` opts out of the rule: the attribute holds values of several types
+        auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth,
+                                        any_annotation ? n->annotation : constraint);
 
         // if attr has no type it will be added
         // if attr has a type then we need to check that the assignment type
@@ -4802,8 +5672,13 @@ TypeExpr* SemanticAnalyser::forstmt(For* n, int depth) {
     // type could be an object with a __iter__ + __next__
     auto* iter_t = exec(n->iter, depth);
 
-    // The target receives the elements of the iterable
+    // The target receives the elements of the iterable. The target of a `for` is a binding of
+    // the name: it does not fix the type of the name (the loop binds it again at every step),
+    // the next binding of it is its first one sema knows
+    bool old_for_target = binding_for_target;
+    binding_for_target  = true;
     bind_target(n->target, nullptr, iterated_type(n->iter, iter_t, depth), depth);
+    binding_for_target = old_for_target;
 
     loop_depth[loop_depth.size() - 1] += 1;
     auto return_t1 = exec<TypeExpr*>(n->body, depth);
@@ -4846,6 +5721,14 @@ TypeExpr* SemanticAnalyser::ifstmt(If* n, int depth) {
     for (int i = 0; i < n->tests.size(); i++) {
         exec(n->tests[i], depth);
         exec<TypeExpr*>(n->bodies[i], depth);
+    }
+
+    // the `else` of the chain: the branches are two bindings of the same name of the same
+    // scope, the "one name, one type" rule checks the second one against the first (there is no
+    // implicit join of the branches to a union). An `elif` is an `If` of its own, walked the
+    // same way
+    for (StmtNode* stmt: n->orelse) {
+        exec(stmt, depth);
     }
 
     return oneof(types);
@@ -5772,12 +6655,55 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     int old_module_start = module_start;
     module_start         = int(bindings.bindings.size());
 
+    // the module the analyser analyses owns the objects sema makes (GCObject::new_object), even
+    // when it reads another tree: the nodes of an imported module (the declarations of the cache,
+    // ImportLib::importfile / add_module). The objects made from them are made under this module,
+    // not under the tree they refer to: that module is shared when the cache publishes it, so the
+    // objects made from its nodes belong to the analysis that read them, never to its AST.
+    //
+    // The analyser is the owner, not the module: an analyser that reads several modules (the
+    // nested analysis of an import) makes the objects of every one of them under the module it
+    // analyses, so a module can be freed without leaving a type of another analysis pointing
+    // into its AST. `own` is the module of the analysis, it is what the ownership audit starts
+    // from; it is reset when the analysis is over: the objects of the analyser are the objects of
+    // the module, and nothing is made under it afterwards
+    // the "one name, one type" rule reports a name once per scope: the module is a scope of its
+    // own (the names of the functions of the module are reported in theirs)
+    PopGuard module_reported(scope_reported, Array<StringRef>());
+    PopGuard module_open(scope_open_names, Array<StringRef>());
+
     // the types made from the builtin types and builtins.pyi belong to this module
     struct OwnerGuard {
-        GCObject* previous;
-        OwnerGuard(GCObject* owner): previous(GCObject::shared_owner()) { GCObject::shared_owner() = owner; }
-        ~OwnerGuard() { GCObject::shared_owner() = previous; }
-    } owner_guard(stmt);
+        SemanticAnalyser& self;
+        GCObject*         previous_owner;
+        Module*           previous_own;
+        OwnerGuard(SemanticAnalyser& self, Module* module): self(self), previous_owner(GCObject::shared_owner()),
+                                        previous_own(self.own) {
+            GCObject::shared_owner() = module;
+            self.own                 = module;
+        }
+        ~OwnerGuard() {
+            GCObject::shared_owner() = previous_owner;
+            self.own                 = previous_own;
+        }
+    } owner_guard(*this, stmt);
+
+    // the tree the analysis reads right now: the module of an import, the module of the analysis
+    // at its own level. The objects sema makes from its nodes are made under the module the
+    // analysis analyses (OwnerGuard), never under the tree it reads: that tree is shared when the
+    // cache publishes it, so the objects belong to the analysis that read them, not to its AST
+    struct ReadGuard {
+        SemanticAnalyser& self;
+        GCObject*         previous;
+        ReadGuard(SemanticAnalyser& self, GCObject* reader): self(self), previous(self.reading) {
+            self.reading             = reader;
+            GCObject::shared_owner() = self.own;
+        }
+        ~ReadGuard() {
+            GCObject::shared_owner() = previous;
+            self.reading             = previous;
+        }
+    } read_guard(*this, module_start < int(bindings.bindings.size()) ? bindings.bindings[module_start].value : stmt);
 
     // the module block, its `from __future__` imports (at the top of the module)
     CodeBlock module_block;
@@ -5975,4 +6901,557 @@ void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) 
         out << "\n";
     }
 }
+
+// ---------------------------------------------------------------------------
+// The audit of the ownership of the types sema built for a module
+// ---------------------------------------------------------------------------
+
+struct Audit;
+
+// what the object is, for the messages of the audit
+static String audit_name(GCObject const* obj) {
+    if (Node const* node = dynamic_cast<Node const*>(obj)) {
+        return String("node ") + str(node->kind);
+    }
+    return String(meta::type_name(obj->class_id));
+}
+
+// a module: the tree an import binds (the module of the cache, the module of add_module, the
+// module a NativeModuleBuilder made). Every module node derives from ModNode (NodeFamily::Module)
+static bool is_module_tree(GCObject const* obj) {
+    Node const* node = dynamic_cast<Node const*>(obj);
+    return node != nullptr && node->family() == NodeFamily::Module;
+}
+
+// a tree that lives as long as the process: the declarations of builtins.pyi (builtin_stub, never
+// freed) and the static builtin types and constants of src/sema/builtin.cpp (shared roots that are
+// not modules). Any other tree can be freed under a reader: the module the cache parsed
+// (ImportLib::remove_module frees it), a module a caller published (add_module) or made
+// (newmodule) and frees itself. Being shared says the tree is read by several analyses, not that
+// it outlives them, so a shared module is not exempted
+static bool process_tree(GCObject const* root) {
+    return root == builtin_stub().module || (root->shared && !is_module_tree(root));
+}
+
+// the object is reported: it is a type of the analysis owned by a tree that can be freed under it
+// (`module` is the module the analysis audits): neither the tree of the analysis nor a tree that
+// lives as long as the process (process_tree)
+static bool audit_foreign(GCObject const* root, GCObject const* module) {
+    return root != nullptr && root != module && !process_tree(root);
+}
+
+// The walk of the ownership audit (declared in sema.h, used by the tests to check what it
+// reaches): the objects sema made for a module are owned by that module (GCObject::new_object
+// parents them to GCObject::shared_owner), and a type of this module must not be owned by an AST
+// of another one: deleting that module frees the nodes of the type (the cached ClassDef::ctor_t
+// of a class of builtins.pyi did).
+//
+// The walk follows the references of the analysis, not its ownership: the nodes of the tree of
+// the module, the types and the values of its bindings and the maps of the analyser. An object is
+// reported when its tree is neither the module being audited nor a tree shared by every analysis
+// of the process (process_tree: the declarations of builtins.pyi, the static builtin types). A
+// module the analysis read - the cache's, a published one, a native one - is foreign even though
+// it is shared: the ImportLib or its caller frees it while readers may still hold their types.
+// The value of a name an import bound (BindingEntry::imported: the Module of `import m`, the
+// ClassDef, FunctionDef or AnnAssign of `from m import x`) is a reference to that module, not a
+// type, and is skipped; nothing else is (a ClassType of this analysis whose `def` is a ClassDef of
+// another module dangles once that module is freed, it is reported).
+Audit::Audit(Module* module, Array<String>& out): module(module), out(out) {}
+
+// an object of the tree of the analysis: the module itself and the objects made under it
+// (GCObject::new_object parents them to GCObject::shared_owner)
+bool Audit::own(GCObject* obj) const {
+    return obj != nullptr && (obj == module || GCObject::owned_by(obj, module));
+}
+
+void Audit::object(GCObject* obj) {
+    if (obj == nullptr || seen.count(obj) != 0) {
+        return;
+    }
+    seen[obj] = 1;
+    reached.insert(obj);
+
+    // the tree of the object: the module being audited is its own, the builtins live as long as
+    // the process, any other tree (a module an import bound, shared or not) can be freed under
+    // this type
+    GCObject* root = GCObject::tree_root(obj);
+    if (audit_foreign(root, module)) {
+        out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
+                      fmtstr("{}", (void*)root));
+        return;  // the objects it refers to belong to that tree
+    }
+
+    if (Node const* node = dynamic_cast<Node const*>(obj)) {
+        references(node);
+    }
+}
+
+// the types and the values of the bindings of the analysis: an object the walk reached is a
+// type of this module (the analysis made it, under the module it analyses), one it did not
+// reach is reported when its tree is not this module and not a process-lifetime tree. The value
+// of a name an import bound (`imported`) is the node of the module read: a reference, skipped.
+// The value of any other binding (an assignment, a def of this module) is walked like a type
+void Audit::binding(Node* value, TypeExpr* type, bool imported) {
+    for (GCObject* obj: {static_cast<GCObject*>(value), static_cast<GCObject*>(type)}) {
+        if (obj == nullptr || reached.count(obj) != 0) {
+            continue;
+        }
+        // the value of a name an import bound is the node of the module read (its declaration,
+        // the module itself): a reference to that module, not a type of this analysis
+        if (obj == value && imported && !own(obj)) {
+            continue;
+        }
+        object(obj);
+    }
+}
+
+// the nodes of the tree are read, the audit does not change them
+void Audit::object(GCObject const* obj) { object(const_cast<GCObject*>(obj)); }
+
+void Audit::objects(Array<GCObject*> const& objects) {
+    for (GCObject* obj: objects) {
+        object(obj);
+    }
+}
+
+void Audit::exprs(Array<ExprNode*> const& exprs) {
+    for (ExprNode* expr: exprs) {
+        object(expr);
+    }
+}
+
+void Audit::statements(Array<StmtNode*> const& body) {
+    for (StmtNode* stmt: body) {
+        object(stmt);
+    }
+}
+
+void Audit::keywords(Array<Keyword> const& keywords) {
+    for (Keyword const& keyword: keywords) {
+        object(keyword.value);
+    }
+}
+
+void Audit::arguments(Arguments const& args) {
+    auto annotation = [this](Optional<ExprNode*> const& annotation) {
+        if (annotation.has_value()) {
+            object(annotation.value());
+        }
+    };
+    for (Arg const& a: args.posonlyargs)
+        annotation(a.annotation);
+    for (Arg const& a: args.args)
+        annotation(a.annotation);
+    for (Arg const& a: args.kwonlyargs)
+        annotation(a.annotation);
+    if (args.vararg.has_value())
+        annotation(args.vararg.value().annotation);
+    if (args.kwarg.has_value())
+        annotation(args.kwarg.value().annotation);
+    exprs(args.defaults);
+    exprs(args.kw_defaults);
+    objects(Array<GCObject*>(args.comments.begin(), args.comments.end()));
+}
+
+void Audit::type_params(Array<TypeParam> const& params) {
+    for (TypeParam const& param: params) {
+        object(param.bound);
+    }
+}
+
+void Audit::decorators(Array<Decorator> const& decorators) {
+    for (Decorator const& deco: decorators) {
+        object(deco.expr);
+        object(deco.comment);
+    }
+}
+
+void Audit::comprehensions(Array<Comprehension> const& generators) {
+    for (Comprehension const& gen: generators) {
+        object(gen.target);
+        object(gen.iter);
+        exprs(gen.ifs);
+    }
+}
+
+void Audit::patterns(Array<Pattern*> const& patterns) {
+    for (Pattern* pattern: patterns) {
+        object(pattern);
+    }
+}
+
+// the operands, the annotations and the types one expression node holds
+void Audit::references(Node const* node) {
+    switch (node->kind) {
+    case NodeKind::Name: {
+        object(static_cast<Name const*>(node)->type);
+        break;
+    }
+    case NodeKind::TupleExpr: {
+        TupleExpr const* tuple = static_cast<TupleExpr const*>(node);
+        exprs(tuple->elts);
+        object(tuple->type);
+        break;
+    }
+    case NodeKind::ListExpr:
+    case NodeKind::SetExpr: {
+        exprs(static_cast<ListExpr const*>(node)->elts);
+        break;
+    }
+    case NodeKind::DictExpr: {
+        DictExpr const* dict = static_cast<DictExpr const*>(node);
+        exprs(dict->keys);
+        exprs(dict->values);
+        break;
+    }
+    case NodeKind::Arrow: {
+        Arrow const* arrow = static_cast<Arrow const*>(node);
+        exprs(arrow->args);
+        object(arrow->returns);
+        break;
+    }
+    case NodeKind::DictType: {
+        DictType const* dict = static_cast<DictType const*>(node);
+        object(dict->key);
+        object(dict->value);
+        break;
+    }
+    case NodeKind::SetType: {
+        object(static_cast<SetType const*>(node)->value);
+        break;
+    }
+    case NodeKind::ArrayType: {
+        object(static_cast<ArrayType const*>(node)->value);
+        break;
+    }
+    case NodeKind::TupleType: {
+        exprs(static_cast<TupleType const*>(node)->types);
+        break;
+    }
+    case NodeKind::ClassType: {
+        // ClassType::def is the definition of the class the type names: a type of the analysis
+        // made for a class of another module (an import) refers to the class of that module, a
+        // node of its AST: the audit walks it and reports it (it dangles once that module is
+        // freed)
+        ClassType const* class_type = static_cast<ClassType const*>(node);
+        if (class_type->def != nullptr) {
+            object(class_type->def);
+        }
+        break;
+    }
+    case NodeKind::Subscript: {
+        // list[int], dict[str, int], Iterable[T]: the annotations of the stubs and the generics
+        // of the program are subscripts, their value and their parameter are types of this
+        // analysis (a type the audit did not walk is a type it did not check)
+        Subscript const* sub = static_cast<Subscript const*>(node);
+        object(sub->value);
+        object(sub->slice);
+        break;
+    }
+    case NodeKind::Starred:
+    case NodeKind::Await:
+    case NodeKind::YieldFrom:
+    case NodeKind::FormattedValue: {
+        object(static_cast<ExprNode const*>(node));
+        break;
+    }
+    case NodeKind::BuiltinType: {
+        // a leaf: the builtin types are the static ones of src/sema/builtin.cpp, shared by
+        // every analysis (they have no owner and no children)
+        break;
+    }
+    case NodeKind::Placeholder: {
+        object(static_cast<Placeholder const*>(node)->expr);
+        break;
+    }
+    case NodeKind::ListComp:
+    case NodeKind::GeneratorExp:
+    case NodeKind::SetComp: {
+        auto const* comp = static_cast<ListComp const*>(node);
+        object(comp->elt);
+        comprehensions(comp->generators);
+        break;
+    }
+    case NodeKind::DictComp: {
+        DictComp const* comp = static_cast<DictComp const*>(node);
+        object(comp->key);
+        object(comp->value);
+        comprehensions(comp->generators);
+        break;
+    }
+    case NodeKind::BinOp:
+    case NodeKind::UnaryOp:
+    case NodeKind::NamedExpr:
+    case NodeKind::IfExp:
+    case NodeKind::Yield: {
+        auto const* expr = static_cast<ExprNode const*>(node);
+        object(expr);
+        break;
+    }
+    case NodeKind::Compare: {
+        Compare const* cmp = static_cast<Compare const*>(node);
+        object(cmp->left);
+        exprs(cmp->comparators);
+        objects(Array<GCObject*>(cmp->resolved_operator.begin(),
+                                    cmp->resolved_operator.end()));
+        break;
+    }
+    case NodeKind::Call: {
+        Call const* call = static_cast<Call const*>(node);
+        object(call->func);
+        exprs(call->args);
+        exprs(call->varargs);
+        keywords(call->keywords);
+        break;
+    }
+    case NodeKind::Attribute: {
+        object(static_cast<Attribute const*>(node)->value);
+        break;
+    }
+    case NodeKind::JoinedStr: {
+        exprs(static_cast<JoinedStr const*>(node)->values);
+        break;
+    }
+    case NodeKind::Slice: {
+        Slice const* slice = static_cast<Slice const*>(node);
+        if (slice->lower.has_value())
+            object(slice->lower.value());
+        if (slice->upper.has_value())
+            object(slice->upper.value());
+        if (slice->step.has_value())
+            object(slice->step.value());
+        break;
+    }
+    case NodeKind::XML: {
+        XML const* xml = static_cast<XML const*>(node);
+        keywords(xml->attributes);
+        exprs(xml->children);
+        break;
+    }
+    case NodeKind::FunctionDef: {
+        FunctionDef const* def = static_cast<FunctionDef const*>(node);
+        arguments(def->args);
+        type_params(def->type_params);
+        decorators(def->decorator_list);
+        if (def->returns.has_value())
+            object(def->returns.value());
+        object(def->type);
+        statements(def->body);
+        break;
+    }
+    case NodeKind::ClassDef: {
+        ClassDef const* cls = static_cast<ClassDef const*>(node);
+        exprs(cls->bases);
+        keywords(cls->keywords);
+        objects(Array<GCObject*>(cls->comments.begin(), cls->comments.end()));
+        type_params(cls->type_params);
+        decorators(cls->decorator_list);
+        statements(cls->body);
+        for (ClassDef::Attr const& attr: cls->attributes) {
+            object(attr.stmt);
+            object(attr.type);
+        }
+        object(cls->ctor_t);
+        break;
+    }
+    case NodeKind::Assign: {
+        Assign const* assign = static_cast<Assign const*>(node);
+        exprs(assign->targets);
+        object(assign->value);
+        break;
+    }
+    case NodeKind::AugAssign: {
+        AugAssign const* aug = static_cast<AugAssign const*>(node);
+        object(aug->target);
+        object(aug->value);
+        object(aug->resolved_operator);
+        break;
+    }
+    case NodeKind::AnnAssign: {
+        AnnAssign const* ann = static_cast<AnnAssign const*>(node);
+        object(ann->target);
+        object(ann->annotation);
+        if (ann->value.has_value())
+            object(ann->value.value());
+        break;
+    }
+    case NodeKind::Return: {
+        Return const* ret = static_cast<Return const*>(node);
+        if (ret->value.has_value())
+            object(ret->value.value());
+        break;
+    }
+    case NodeKind::Delete: {
+        exprs(static_cast<Delete const*>(node)->targets);
+        break;
+    }
+    case NodeKind::For: {
+        auto const* loop = static_cast<For const*>(node);
+        object(loop->target);
+        object(loop->iter);
+        statements(loop->body);
+        statements(loop->orelse);
+        break;
+    }
+    case NodeKind::While: {
+        While const* loop = static_cast<While const*>(node);
+        object(loop->test);
+        statements(loop->body);
+        statements(loop->orelse);
+        break;
+    }
+    case NodeKind::If: {
+        If const* stmt = static_cast<If const*>(node);
+        object(stmt->test);
+        statements(stmt->body);
+        statements(stmt->orelse);
+        exprs(stmt->tests);
+        break;
+    }
+    case NodeKind::With: {
+        With const* stmt = static_cast<With const*>(node);
+        for (WithItem const& item: stmt->items) {
+            object(item.context_expr);
+            if (item.optional_vars.has_value())
+                object(item.optional_vars.value());
+        }
+        statements(stmt->body);
+        break;
+    }
+    case NodeKind::Raise: {
+        Raise const* stmt = static_cast<Raise const*>(node);
+        if (stmt->exc.has_value())
+            object(stmt->exc.value());
+        if (stmt->cause.has_value())
+            object(stmt->cause.value());
+        break;
+    }
+    case NodeKind::Try: {
+        Try const* stmt = static_cast<Try const*>(node);
+        statements(stmt->body);
+        statements(stmt->orelse);
+        statements(stmt->finalbody);
+        for (ExceptHandler const& handler: stmt->handlers) {
+            if (handler.type.has_value())
+                object(handler.type.value());
+            statements(handler.body);
+            object(handler.comment);
+        }
+        break;
+    }
+    case NodeKind::Assert: {
+        Assert const* stmt = static_cast<Assert const*>(node);
+        object(stmt->test);
+        if (stmt->msg.has_value())
+            object(stmt->msg.value());
+        break;
+    }
+    case NodeKind::Expr: {
+        object(static_cast<Expr const*>(node)->value);
+        break;
+    }
+    case NodeKind::TypeAlias: {
+        TypeAlias const* alias = static_cast<TypeAlias const*>(node);
+        object(alias->value);
+        type_params(alias->type_params);
+        break;
+    }
+    case NodeKind::Inline: {
+        statements(static_cast<Inline const*>(node)->body);
+        break;
+    }
+    case NodeKind::Match: {
+        Match const* stmt = static_cast<Match const*>(node);
+        object(stmt->subject);
+        for (MatchCase const& case_: stmt->cases) {
+            if (case_.guard.has_value())
+                object(case_.guard.value());
+            object(case_.comment);
+            statements(case_.body);
+        }
+        break;
+    }
+    case NodeKind::MatchValue: {
+        object(static_cast<MatchValue const*>(node)->value);
+        break;
+    }
+    case NodeKind::MatchSequence:
+    case NodeKind::MatchOr: {
+        patterns(static_cast<MatchSequence const*>(node)->patterns);
+        break;
+    }
+    case NodeKind::MatchMapping: {
+        auto const* match = static_cast<MatchMapping const*>(node);
+        exprs(match->keys);
+        patterns(match->patterns);
+        break;
+    }
+    case NodeKind::MatchClass: {
+        MatchClass const* match = static_cast<MatchClass const*>(node);
+        object(match->cls);
+        patterns(match->patterns);
+        patterns(match->kwd_patterns);
+        break;
+    }
+    case NodeKind::MatchAs: {
+        auto const* match = static_cast<MatchAs const*>(node);
+        if (match->pattern.has_value())
+            object(match->pattern.value());
+        break;
+    }
+    case NodeKind::Module: {
+        statements(static_cast<Module const*>(node)->body);
+        break;
+    }
+    case NodeKind::Interactive: {
+        statements(static_cast<Interactive const*>(node)->body);
+        break;
+    }
+    case NodeKind::Expression: {
+        object(static_cast<Expression const*>(node)->body);
+        break;
+    }
+    case NodeKind::FunctionType: {
+        FunctionType const* type = static_cast<FunctionType const*>(node);
+        exprs(type->argtypes);
+        object(type->returns);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// Every object sema made for the analysis of `module` is owned by that module (GCObject::new_object
+// parents the objects made under a shared_owner to it). The objects owned by a tree that is
+// neither this module nor a process-lifetime tree (builtins.pyi, the static builtin types) are
+// reported in `out`: they are types of this module that
+// point into an AST that can be freed.
+void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
+    Audit audit(module, out);
+
+    // the tree of the module: the nodes the parser made and the ones sema made under it
+    audit.object(module);
+
+    // the types and the values of the bindings (the names an import binds are the nodes of
+    // another module: they are read, not built)
+    for (BindingEntry const& entry: bindings.bindings) {
+        audit.binding(entry.value, entry.type, entry.imported);
+    }
+
+    // the maps of the analyser: the receivers of the methods of the builtin types, the default
+    // values of the methods, the names sema could not resolve
+    for (auto const& entry: container_receivers) {
+        audit.object(entry.first);
+        audit.object(entry.second);
+    }
+    for (auto const& entry: class_defaults) {
+        audit.object(entry.first);
+        audit.object(entry.second);
+    }
+    for (auto const& entry: unresolved_names) {
+        audit.object(entry.first);
+    }
+}
+
 }  // namespace lython
