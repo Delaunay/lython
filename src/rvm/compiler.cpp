@@ -2331,6 +2331,8 @@ void Compiler::compile_if(If* n) {
         }
         fs->bound = fallthrough;
         if (truth < 0) {
+            // an elif test is on its own line, not on the last line of the previous body
+            LocationScope location(fs, *test);
             next        = compile_test_jump(test, false);
             fallthrough = fs->bound;
         }

@@ -167,6 +167,13 @@ TEST_CASE("RVM_coverage_short_circuit") {
     REQUIRE(report_of(name) == expected_of(name));
 }
 
+TEST_CASE("RVM_coverage_branch_lines") {
+    // a `while <compare>` and both kinds of `elif` are reported on the line of their test, as
+    // coverage.py does (the expected file lists its missing_branches)
+    std::string const name = "branch_lines";
+    REQUIRE(report_of(name) == expected_of(name));
+}
+
 TEST_CASE("RVM_coverage_never_called") {
     // the lines of a function that never ran are missed
     std::string const name = "never_called";
