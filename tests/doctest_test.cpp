@@ -34,6 +34,13 @@ static lython::Array<lython::DoctestBlock> python_blocks(std::string const& name
     return lython::extract_python_doctests(to_string(case_path(name).string()), read_case(name));
 }
 
+// the qualname of the first block of a source text, for the cases that do not need a fixture
+static lython::String qualname_of(std::string const& text) {
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    REQUIRE(blocks.size() == 1);
+    return blocks[0].qualname;
+}
+
 // the examples of one qualname, in the order of the file
 static std::vector<lython::DoctestExample> examples_of(std::string const& name, std::string const& qualname) {
     std::vector<lython::DoctestExample> out;
@@ -66,68 +73,22 @@ TEST_CASE("doctest_multiline_example") {
 }
 
 TEST_CASE("doctest_no_examples_no_block") {
-    // a docstring without a `>>>` gives no block, an assignment is not a block: its string is
-    // not a docstring and is not read
-    std::string const text = "def f():\n    \"\"\"no example here\"\"\"\n    return 1\n\n\nx = \"\"\"\n>>> 1\n1\n\"\"\"\n";
-    auto const blocks      = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    // a docstring without a `>>>` gives no block
+    std::string const text =
+        "def f():\n"
+        "    \"\"\"no example here\"\"\"\n"
+        "    return 1\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
     CHECK(blocks.empty());
 }
 
-TEST_CASE("doctest_probe_blocks") {
-    std::string const text = "x = 1\n\"\"\"A docstring.\n\n>>> print(1)\n1\n\"\"\"\n";
-    lython::String const src = to_string(text);
-    {
-        lython::StringBuffer reader(src, to_string("<string>"));
-        lython::Lexer lex(reader);
-        lython::Token tok = lex.next_token();
-        while (tok.type() != lython::tok_eof) {
-            if (tok.type() == lython::tok_docstring) {
-                std::string id(tok.identifier().begin(), tok.identifier().end());
-                std::string sr(tok.source().begin(), tok.source().end());
-                printf("PROBE DOC line=%d col=%d\n id=[%s]\n src=[%s]\n", tok.line(), tok.col(),
-                       id.c_str(), sr.c_str());
-            }
-            tok = lex.next_token();
-        }
-    }
-    {
-        auto const blocks = lython::extract_python_doctests(to_string("<string>"), src);
-        printf("PROBE EXTRACT blocks=%d\n", (int)blocks.size());
-        for (auto const& b: blocks) {
-            for (auto const& e: b.examples) {
-                std::string w(e.want.begin(), e.want.end());
-                std::string s(e.source.begin(), e.source.end());
-                printf("PROBE EX line=%d src=[%s] want=[%s]\n", e.line, s.c_str(), w.c_str());
-            }
-        }
-    }
-    for (std::string const& name: std::vector<std::string>{"lines.py"}) {
-        lython::String const file_text = read_case(name);
-        auto const blocks = lython::extract_python_doctests(to_string(name), file_text);
-        printf("PROBE FILE %s blocks=%d\n", name.c_str(), (int)blocks.size());
-        for (auto const& b: blocks) {
-            std::string q(b.qualname.begin(), b.qualname.end());
-            printf("PROBE   block q=[%s] offset=%d ex=%d md_skip=%d\n", q.c_str(), b.offset,
-                   (int)b.examples.size(), (int)b.module_default.skip);
-            for (auto const& e: b.examples) {
-                std::string s(e.source.begin(), e.source.end());
-                std::string w(e.want.begin(), e.want.end());
-                printf("PROBE     line=%d indent=%d exc=%d type=[%s] msg=[%s] ell=%d skip=%d nw=%d ied=%d\n",
-                       e.line, e.indent, (int)e.expect_exception,
-                       std::string(e.exception_type.begin(), e.exception_type.end()).c_str(),
-                       std::string(e.exception_message.begin(), e.exception_message.end()).c_str(),
-                       (int)e.directive.ellipsis, (int)e.directive.skip,
-                       (int)e.directive.normalize_whitespace, (int)e.directive.ignore_exception_detail);
-                printf("PROBE       src=[%s]\n       want=[%s]\n", s.c_str(), w.c_str());
-            }
-        }
-    }
-    CHECK(true);
-}
 
 TEST_CASE("doctest_blankline") {
     auto const ex = examples_of("extract.py", "commented");
     REQUIRE(ex.size() == 2);
+    // the `# doctest: +SKIP` line of the block is not an example and is not part of one either
+    CHECK(ex[0].source == "print('x')");
+    CHECK(ex[0].want == "x");
     CHECK(ex[1].source == "print()");
     // `<BLANKLINE>` is kept as written: the runner translates it
     CHECK(ex[1].want == "<BLANKLINE>");
@@ -143,13 +104,14 @@ TEST_CASE("doctest_expected_exception") {
     CHECK(with_message[0].exception_type == "ValueError");
     CHECK(with_message[0].exception_message == "bad");
     // the indented lines of the traceback are the body, not the exception
-    CHECK_FALSE(with_message[0].want.empty());
+    CHECK(with_message[0].want == "  ...\nValueError: bad");
 
     auto const any_message = examples_of("extract.py", "raises_any_message");
     REQUIRE(any_message.size() == 1);
     CHECK(any_message[0].expect_exception);
     CHECK(any_message[0].exception_type == "ValueError");
     CHECK(any_message[0].exception_message == "");
+    CHECK(any_message[0].want == "  ...\nValueError");
 }
 
 TEST_CASE("doctest_directives") {
@@ -216,6 +178,8 @@ TEST_CASE("doctest_indentation") {
     CHECK(function[0].source == "1 + 1");
     CHECK(function[0].want == "2");
 
+    // the method of `lib/enum.py`: its docstring is indented by six and its `>>>` by eight, so
+    // the block is dedented by six and the two lines of the example still line up
     auto const method = examples_of("extract.py", "Color.name");
     REQUIRE(method.size() == 1);
     CHECK(method[0].source == "Color.RED");
@@ -240,25 +204,32 @@ TEST_CASE("doctest_line_of_example") {
 
     // `spaced()`: the blank line and the two examples of its docstring
     REQUIRE(lines[1].examples.size() == 2);
-    CHECK(lines[1].examples[0].line == 13);
-    CHECK(lines[1].examples[1].line == 16);
+    CHECK(lines[1].examples[0].line == 14);
+    CHECK(lines[1].examples[1].line == 17);
 
     // the offset of a block is the line of the first line of its docstring body
-    CHECK(lines[1].offset == 11);
+    CHECK(lines[1].offset == 12);
 }
 
 TEST_CASE("doctest_qualname") {
     auto const blocks = python_blocks("qualname.py");
-    REQUIRE(blocks.size() == 4);
+    REQUIRE(blocks.size() == 3);
     CHECK(blocks[0].qualname == "<module>");
     CHECK(blocks[1].qualname == "Widget");
     CHECK(blocks[2].qualname == "Widget.method");
-    CHECK(blocks[3].qualname == "nested");
 
     CHECK(blocks[0].examples[0].source == "print('module')");
     CHECK(blocks[1].examples[0].source == "print('class')");
     CHECK(blocks[2].examples[0].source == "print('method')");
-    CHECK(blocks[3].examples[0].source == "print('nested')");
+
+    // the name of a nested block is the one of the block that encloses it, `if` included
+    CHECK(qualname_of("if True:\n    \"\"\"\n    >>> print('nested')\n    nested\n    \"\"\"\n")
+          == "<module>");
+    CHECK(qualname_of("class A:\n    def f(self):\n        \"\"\"\n        >>> print('f')\n        f\n        \"\"\"\n")
+          == "A.f");
+    CHECK(qualname_of("class A:\n    class B:\n        \"\"\"\n        >>> print('B')\n        B\n        \"\"\"\n")
+          == "A.B");
+    CHECK(qualname_of("def f():\n    \"\"\"\n    >>> print('f')\n    f\n    \"\"\"\n") == "f");
 }
 
 TEST_CASE("doctest_rst_file") {

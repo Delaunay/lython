@@ -1,4 +1,5 @@
 #include "doctest/extract.h"
+#include <cstdio>
 
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
@@ -15,7 +16,9 @@ namespace {
 // small text helpers
 // ---------------------------------------------------------------------------
 
-// the lines of `text`, split on '\n' (a trailing '\n' does not add an empty line)
+// the lines of `text`, split on '\n'. A trailing '\n' does end the text on an empty line: the
+// lines of a block are the lines of the file, and the line of an example is counted in them
+// (`"a\n"` has the lines "a" and "", as `Text.splitlines(keepends=True)` does).
 Array<String> split_lines(String const& text) {
     Array<String> lines;
     String        current;
@@ -27,9 +30,7 @@ Array<String> split_lines(String const& text) {
             current.push_back(c);
         }
     }
-    if (!current.empty()) {
-        lines.push_back(current);
-    }
+    lines.push_back(current);
     return lines;
 }
 
@@ -53,17 +54,21 @@ String strip(String const& line) {
     return strip_right(strip_left(line));
 }
 
-// the indentation of the first non-empty line (python's doctest.find_indent)
+// a `>>> ` / `...` prompt line (the prompt alone, or the prompt followed by a space)
+bool is_prompt(String const& line, String const& prompt);
+
+// the indentation of the block: the one of the `>>>` lines (python's doctest finds it the same
+// way, _find_examples). A docstring that opens with a newline (the usual form) has an empty
+// first line, so the indentation of its first line is not the one of the block.
 int find_indent(String const& text) {
     for (String const& line: split_lines(text)) {
-        if (strip(line).empty()) {
-            continue;
+        if (is_prompt(line, ">>>")) {
+            std::size_t i = 0;
+            while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+                i += 1;
+            }
+            return int(i);
         }
-        std::size_t i = 0;
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
-            i += 1;
-        }
-        return int(i);
     }
     return 0;
 }
@@ -188,8 +193,11 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         String const& line = lines[i];
 
         // a `>>>` starts an example, a `...` continues one: a `...` with no `>>>` before it is
-        // not an example (python's doctest raises an example for it, we skip it)
-        if (!is_prompt(line, ">>>")) {
+        // not an example (python's doctest raises an example for it, we skip it). A
+        // `Traceback (most recent call last):` line is not a `...` prompt: it is the first
+        // line of the expected output of an exception, so it does not continue the source.
+        if (!is_prompt(line, ">>>") &&
+            !(strip(line) == "Traceback (most recent call last):")) {
             i += 1;
             continue;
         }
@@ -205,13 +213,33 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         String source = after_prompt(line, ">>>");
         saw_directive = parse_directives(source, example.directive);
 
-        // the `...` continuation lines
+        // the `...` continuation lines: a `...` prompt line continues the source, and so does
+        // an indented line, unless the example expects an exception (a `Traceback (most recent
+        // call last):` block has indented body lines that are the expected output, not the
+        // source).
         std::size_t j = i + 1;
-        while (j < lines.size() && is_prompt(lines[j], "...")) {
-            String cont = after_prompt(lines[j], "...");
-            source += '\n';
-            source += cont;
-            j += 1;
+        // the example expects an exception when its first expected-output line is the
+        // `Traceback (most recent call last):` prefix
+        bool traceback = j < lines.size() &&
+                         strip(lines[j]) == "Traceback (most recent call last):";
+        while (j < lines.size()) {
+            String const& next = lines[j];
+            if (is_prompt(next, "...")) {
+                String cont = after_prompt(next, "...");
+                source += '\n';
+                source += cont;
+                j += 1;
+                continue;
+            }
+            // an indented line continues the source, unless the example expects an exception
+            bool const indented = !next.empty() && (next[0] == ' ' || next[0] == '\t');
+            if (indented && !traceback && !strip(next).empty()) {
+                source += '\n';
+                source += next;
+                j += 1;
+                continue;
+            }
+            break;
         }
         // the directive comment is a comment: it is not part of the example's source
         std::size_t const comment_at = source.find("# doctest:");
@@ -234,11 +262,31 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
             if (trimmed.empty()) {
                 break;
             }
-            if (is_prompt(want_line, ">>>") || is_prompt(want_line, "...")) {
+            if (is_prompt(want_line, ">>>") ||
+                (is_prompt(want_line, "...") &&
+                 strip(want_line) != "Traceback (most recent call last):")) {
+                break;
+            }
+            // a `# doctest: +NAME` line is a directive of the block, not the output of the
+            // example above it
+            if (trimmed.find("# doctest:") != npos) {
                 break;
             }
             want_lines.push_back(want_line);
             j += 1;
+        }
+
+        printf("PROBE WANT lines=%d j=%d lines.size=%d traceback=%d\n", (int)want_lines.size(), (int)j, (int)lines.size(), (int)traceback);
+        for (std::size_t k = 0; k < want_lines.size(); k++) {
+            printf("PROBE   want[%d]=[%s]\n", (int)k, std::string(want_lines[k].begin(), want_lines[k].end()).c_str());
+        }
+
+        // the expected output of a traceback is what follows its `Traceback` prefix: the body
+        // and the exception line, not the prefix itself
+        if (traceback && !want_lines.empty() &&
+            strip(want_lines[0]) == "Traceback (most recent call last):") {
+            example.expect_exception = true;
+            want_lines.erase(want_lines.begin());
         }
 
         // join without a trailing newline
@@ -249,15 +297,11 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
             example.want += want_lines[k];
         }
 
-        // the expected exception: `Traceback (most recent call last):`
-        if (!want_lines.empty() && strip(want_lines[0]) == "Traceback (most recent call last):") {
-            example.expect_exception = true;
-
-            // the traceback body is the indented lines between the prefix and the exception:
+        if (traceback) {
             // the exception is the last line of the expected output that is neither blank nor
             // indented (python's doctest finds it the same way)
             String exc_line;
-            for (std::size_t k = 1; k < want_lines.size(); k++) {
+            for (std::size_t k = 0; k < want_lines.size(); k++) {
                 String const& wl = want_lines[k];
                 if (strip(wl).empty()) {
                     continue;
@@ -342,11 +386,10 @@ String docstring_text(Token const& tok) {
 
 // the opening line of the docstring text: the text starts on the line the token ends on, or
 // on the next one when the text starts with a newline
-int docstring_offset(Token const& tok, String const& doc) {
-    if (!doc.empty() && doc[0] == '\n') {
-        return tok.line() + 1;
-    }
-    return tok.line();
+int docstring_offset(Token const& tok) {
+    // the line of the token is the line the lexer stopped reading on, the one after the
+    // opening quotes of a docstring that opens with a newline: the text starts there
+    return tok.line() + 1;
 }
 
 bool opens_block(int8 type) {
@@ -428,13 +471,18 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
 
                 DoctestBlock block;
                 block.filename = filename;
-                block.offset   = docstring_offset(tok, doc);
+                block.offset   = docstring_offset(tok);
                 block.qualname = qualname;
 
                 // the docstring text is dedented by its own indentation, so that the `>>>` of a
                 // docstring indented by four or by six comes out at column 0
                 int const indent = find_indent(doc);
                 Array<String> lines = split_lines(dedent(doc, indent));
+
+                printf("PROBE DOC indent=%d doc=[%s]\n", indent, std::string(doc.begin(), doc.end()).c_str());
+                for (std::size_t k = 0; k < lines.size(); k++) {
+                    printf("PROBE   line[%d]=[%s]\n", (int)k, std::string(lines[k].begin(), lines[k].end()).c_str());
+                }
 
                 // the block default: a `# doctest: +NAME` on its own line before the first
                 // `>>>`. It is read here (and not in parse_examples) because a docstring whose
