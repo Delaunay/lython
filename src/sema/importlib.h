@@ -113,6 +113,11 @@ public:
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;
 
+    // the source of the modules the host provides (read_source): the modules of the standard
+    // library of the register VM, its frozen modules. Read with read_files: the source of a
+    // module the host gives is not a file of the import paths, it is what the VM runs
+    bool read_host_source = true;
+
 private:
 
     String lookup_module(StringRef const& module_path, Array<String> const& paths);

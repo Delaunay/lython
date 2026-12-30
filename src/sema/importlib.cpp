@@ -228,7 +228,7 @@ ImportLib::ImportedLib* ImportLib::published_import(StringRef const& modulepath)
 }
 
 ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
-    if (!read_files) {
+    if (!read_files && !read_host_source) {
         return nullptr;
     }
 
@@ -246,12 +246,17 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     // the modules the host provides (the standard library of the register VM): its source is read
     // when the embedding gave it, the module is otherwise one of unknown content
     if (is_runtime_module(modulepath)) {
-        if (read_source) {
+        if (read_source && read_host_source) {
             ModuleSource source = read_source(str(modulepath));
             if (!source.code.empty()) {
                 return import_source(modulepath, source.file, source.code);
             }
         }
+        return nullptr;
+    }
+
+    // the files of the import paths are not read
+    if (!read_files) {
         return nullptr;
     }
 
@@ -384,6 +389,9 @@ ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String c
 }
 
 ImportLib::ImportedLib* ImportLib::import(StringRef const& name, StringRef const& package) {
+    if (!read_files && !read_host_source) {
+        return nullptr;
+    }
     ImportedLib* imported = importfile(name);
     if (imported != nullptr) {
         return imported;
@@ -397,7 +405,7 @@ ImportLib::ImportedLib* ImportLib::import(StringRef const& name, StringRef const
     }
 
     String full = package_str + "." + name_str;
-    if (is_runtime_module(StringRef(full)) && read_source) {
+    if (is_runtime_module(StringRef(full)) && read_source && read_host_source) {
         ModuleSource source = read_source(full);
         if (!source.code.empty()) {
             return import_source(StringRef(full), source.file, source.code);

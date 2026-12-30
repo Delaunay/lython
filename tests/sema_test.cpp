@@ -785,6 +785,14 @@ TEST_CASE("SEMA_RVM_Library_Modules") {
                   .empty());
         // a name the module does not bind is unknown (python: ImportError, sema: unknown)
         CHECK(here("from json import no_such_name_at_all\nprint(no_such_name_at_all)\n").empty());
+        // a module of lib/ that imports the standard library of the VM itself: its own names are
+        // known (the members of an Enum are the values the class binds)
+        CHECK(here("from enum import Enum, auto\n"
+                   "class Colour(Enum):\n"
+                   "    RED = auto()\n"
+                   "    BLUE = 2\n"
+                   "print(Colour.RED, Colour.BLUE)\n")
+                  .empty());
     }
 
     SECTION("the native modules are unknown") {
