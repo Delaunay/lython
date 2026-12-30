@@ -55,6 +55,22 @@ A handler never ends the server: an exception that escapes it becomes an interna
 the failure of a notification handler is written to the log (a notification has no reply to carry
 it). ``Dispatcher::handle`` is the whole rule set over the text of one message: it never throws.
 
+The methods of the two servers
+------------------------------
+
+``register_transport_methods`` (``src/cli/commands/tooling.cpp``) registers the methods of the
+transport itself; the servers register their own on top of the same dispatcher.
+
+``lython lsp`` answers ``initialize`` (``textDocumentSync``), ``ping`` and the ``exit``
+notification. ``lython mcp`` answers ``initialize``, ``tools/list`` and ``ping``:
+
+* ``initialize`` answers the ``protocolVersion`` the client asked for (``2025-06-18`` when it asked
+  for none), a ``serverInfo`` of ``lython`` with the revision of the build and
+  ``capabilities: {"tools": {}}``;
+* ``tools/list`` answers an empty table: the read-only code tools land in a later part;
+* ``ping`` answers an empty object (the LSP ``ping`` of the base protocol answers ``null``);
+* every other method is a ``-32601``.
+
 Nothing but protocol messages on stdout
 ---------------------------------------
 
@@ -84,7 +100,19 @@ Serving a stream
 
 ``Server::write`` sends one message of the server (framed as this server frames its replies, and
 flushed); the replies of the handlers are written by ``serve``. A framing error is logged and ends
-the loop: the bytes of the stream cannot be trusted any more.
+the loop: the bytes of the stream cannot be trusted any more. The header framing throws it (a
+``Content-Length`` the transport cannot hold, a header block without a blank line).
+
+The line framing never ends the session on an over-long line: a line larger than
+``FramingOptions::max_line`` (16 MiB) is a guard, not a policy. Its bytes are dropped as they grow
+(they are never held whole), the framer marks the frame ``too_long`` and ``serve`` answers it with
+an ``InvalidRequest`` (``-32600``, ``Request too large``, ``id`` null, since the id of the message
+is lost with its bytes) and keeps reading: the next message is answered as usual.
+
+One over-long line gets **one** ``InvalidRequest``, however many reads its bytes arrive in: the
+framer keeps a ``discarding`` flag from the moment the line passes the cap, drops the rest of it up
+to its newline and gives out the ``too_long`` frame then. The tail of the line is therefore never
+framed as a message of its own (no ``-32700`` for it), and the next line is read as usual.
 
 Every byte of a read is fed to the framer **once**: ``serve`` feeds the read, then asks the framer
 for the messages the bytes it holds complete (an empty ``feed()`` drains its buffer without

@@ -2,7 +2,11 @@
 #include "cases_sample.h"
 
 #include <catch2/catch_all.hpp>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
+#include <thread>
 
 // Kiwi
 #include "lexer/buffer.h"
@@ -1374,6 +1378,317 @@ TEST_CASE("Parser_Python_Locations") {
         std::sort(wanted.begin(), wanted.end());
         CHECK(join("\n", nodes) == join("\n", wanted));
     }
+}
+
+// Every node of the tree, the module included
+static void collect_nodes(GCObject* obj, Array<Node*>& out) {
+    if (Node* node = dynamic_cast<Node*>(obj)) {
+        out.push_back(node);
+    }
+    for (GCObject* child: obj->get_children()) {
+        collect_nodes(child, out);
+    }
+}
+
+static Array<uint32> node_ids(Array<Node*> const& nodes) {
+    Array<uint32> ids;
+    for (Node* node: nodes) {
+        ids.push_back(node->node_id());
+    }
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+static String read_file(std::filesystem::path const& path) {
+    std::ifstream     file(path);
+    std::stringstream ss;
+    ss << file.rdbuf();
+    return String(ss.str().c_str());
+}
+
+// Every node of a module gets a stable id: unique in its module, handed out in creation order
+// (1 .. the number of nodes) and the same for the same source parsed twice. A node keeps its id
+// when it is moved, when its location is taken from the parentheses around it and when a display
+// is merged into another one.
+TEST_CASE("Parser_NodeIds") {
+    auto nodes_of = [](String const& code) {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Array<Node*> nodes;
+        collect_nodes(mod.get(), nodes);
+        // the ids are read before the module is destroyed: the nodes it owns are freed with it
+        Array<uint32> ids = node_ids(nodes);
+        return std::make_pair(ids, uint32(ids.size()));
+    };
+    // the ids of a module are consecutive, starting at `first`, and each one is used once
+    auto check_unique = [](Array<uint32> const& ids, uint32 count, uint32 first) {
+        for (std::size_t i = 0; i < ids.size(); i++) {
+            INFO(i);
+            REQUIRE(ids[i] == first + uint32(i));
+        }
+        REQUIRE(count == uint32(ids.size()));
+    };
+    // the ids of a module are 1 .. count, each one once: the module parsed next is numbered
+    // from 1 again, so the ids of a module do not depend on the modules parsed before it
+    auto check_ids = [&](Array<uint32> const& ids, uint32 count) {
+        check_unique(ids, count, 1);
+    };
+
+    String code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x], {k: v}\n";
+    auto [ids, count] = nodes_of(code);
+    INFO(join(", ", ids));
+    check_ids(ids, count);
+    REQUIRE(count > 10);
+
+    // the same source gives the same ids
+    auto [again, again_count] = nodes_of(code);
+    REQUIRE(again_count == count);
+    REQUIRE(again == ids);
+
+    // a different source is numbered the same way: the ids of a module are consecutive
+    auto [other, other_count] = nodes_of("x = 1\n");
+    check_ids(other, other_count);
+
+    // a node built outside of a parse has no id
+    Module standalone;
+    REQUIRE(standalone.node_id() == 0);
+    Name* name = standalone.new_object<Name>();
+    REQUIRE(name->node_id() == 0);
+
+    // the ids of the nodes of a module are the same when the module is parsed again
+    auto [third, third_count] = nodes_of(code);
+    REQUIRE(third_count == count);
+    REQUIRE(third == ids);
+}
+
+// the module is the first node of its module, its statements follow in source order
+TEST_CASE("Parser_NodeIds_Order") {
+    String       code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x]\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    auto         mod = Unique<Module>(parser.parse_module());
+    REQUIRE(!parser.has_errors());
+
+    Array<Node*> nodes;
+    collect_nodes(mod.get(), nodes);
+
+    // the module is the first node of its module: its id is the first one of the module
+    REQUIRE(nodes[0]->kind == NodeKind::Module);
+    REQUIRE(nodes[0]->node_id() == 1);
+    FunctionDef* fun = cast<FunctionDef>(mod->body[0]);
+    REQUIRE(fun != nullptr);
+    AnnAssign* ann = cast<AnnAssign>(fun->body[0]);
+    Return*    ret = cast<Return>(fun->body[1]);
+    REQUIRE(fun->node_id() < ann->node_id());
+    REQUIRE(ann->node_id() < ret->node_id());
+    // the statements of the body are numbered after the ones of the header
+    REQUIRE(ret->value.value()->node_id() > ret->node_id());
+}
+
+// A node keeps its id when it changes parent, when its location is copied from the node it was
+// written inside of, and when a display is merged into another one
+TEST_CASE("Parser_NodeIds_Kept") {
+    auto only = [](Module* mod, NodeKind kind) -> Node* {
+        Array<Node*> nodes;
+        collect_nodes(mod, nodes);
+        Array<Node*> found;
+        for (Node* node: nodes) {
+            if (node->kind == kind) {
+                found.push_back(node);
+            }
+        }
+        REQUIRE(found.size() == 1);
+        return found[0];
+    };
+
+    {
+        // the parentheses around an expression: the node inside keeps its own id
+        StringBuffer reader(String("x = (a + b) * c\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Array<Node*> nodes;
+        collect_nodes(mod.get(), nodes);
+        // `(a + b) * c`: the two BinOp of the expression, the inner one is the left operand
+        Array<BinOp*> bins;
+        for (Node* node: nodes) {
+            if (BinOp* bin = cast<BinOp>(node)) {
+                bins.push_back(bin);
+            }
+        }
+        REQUIRE(bins.size() == 2);
+        BinOp* inner = nullptr;
+        BinOp* outer = nullptr;
+        for (BinOp* bin: bins) {
+            if (bin->left != nullptr && cast<BinOp>(bin->left) != nullptr) {
+                outer = bin;
+            } else {
+                inner = bin;
+            }
+        }
+        REQUIRE(inner != nullptr);
+        REQUIRE(outer != nullptr);
+        REQUIRE(inner->node_id() != outer->node_id());
+        REQUIRE(inner->node_id() != 0);
+        REQUIRE(outer->node_id() != 0);
+    }
+
+    {
+        // the implicit concatenation of two literals: one node is dropped, the other keeps its id
+        StringBuffer reader(String("x = \"a\" 'b'\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        Constant* lit = cast<Constant>(only(mod.get(), NodeKind::Constant));
+        REQUIRE(lit != nullptr);
+        REQUIRE(lit->node_id() != 0);
+    }
+
+    {
+        // a node moved to another parent (a comprehension target) keeps its id
+        StringBuffer reader(String("x = [i for i in y]\n"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        REQUIRE(!parser.has_errors());
+
+        ListComp* comp = cast<ListComp>(only(mod.get(), NodeKind::ListComp));
+        REQUIRE(comp != nullptr);
+        REQUIRE(comp->generators.size() == 1);
+        ExprNode* target = comp->generators[0].target;
+        REQUIRE(target != nullptr);
+        REQUIRE(target->node_id() != 0);
+        REQUIRE(target->node_id() != comp->node_id());
+        // it is a child of the comprehension now
+        bool found = false;
+        for (GCObject* child: comp->get_children()) {
+            found = found || child == target;
+        }
+        REQUIRE(found);
+    }
+}
+
+// Every program of tests/rvm: each node of its module has an id (never 0, never twice), the ids
+// are consecutive from 1 and parsing the program again gives the same ids
+TEST_CASE("Parser_NodeIds_Programs") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    std::vector<std::filesystem::path> programs;
+    for (auto const& entry: std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() == ".py") {
+            programs.push_back(entry.path());
+        }
+    }
+    std::sort(programs.begin(), programs.end());
+    REQUIRE(programs.size() > 100);
+
+    for (auto const& program: programs) {
+        INFO(program.string());
+        String code = read_file(program);
+
+        // the ids of one parse of the program, sorted, and the number of nodes the parser made
+        // and dropped (the literals of an implicit concatenation, Parser::parse_strings)
+        auto parse_ids = [&]() {
+            StringBuffer reader(code);
+            Lexer        lex(reader);
+            Parser       parser(lex);
+            auto         mod = Unique<Module>(parser.parse_module());
+            REQUIRE(!parser.has_errors());
+
+            Array<Node*> nodes;
+            collect_nodes(mod.get(), nodes);
+            Array<uint32> ids;
+            for (Node* node: nodes) {
+                // every node of the tree has an id: unique, never 0
+                REQUIRE(node->node_id() != 0);
+                REQUIRE(std::find(ids.begin(), ids.end(), node->node_id()) == ids.end());
+                ids.push_back(node->node_id());
+            }
+            std::sort(ids.begin(), ids.end());
+            return std::make_pair(ids, parser.dropped_nodes());
+        };
+
+        auto [first, dropped] = parse_ids();
+        REQUIRE(first.size() > 1);
+        // the ids of a module start at 1 and are consecutive from 1 to the number of nodes it
+        // made: the module parsed next is numbered from 1 again. The nodes the parser dropped
+        // while it parsed (the literals merged into one by an implicit concatenation) took an id
+        // of the module too, so the last id is above the number of nodes of the tree by exactly
+        // the number of nodes dropped
+        REQUIRE(first[0] == 1);
+        REQUIRE(first.back() == uint32(first.size() + dropped));
+        // parsing the same program again gives the same ids, and drops the same nodes
+        auto [again, again_dropped] = parse_ids();
+        REQUIRE(again == first);
+        REQUIRE(again_dropped == dropped);
+    }
+}
+
+// The ids are numbered per thread: two threads parsing at the same time each number their own
+// module from 1, the ids never depend on what another thread does
+TEST_CASE("Parser_NodeIds_Threads") {
+    String code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x], {k: v}\n";
+
+    // the ids of one parse of `code`, empty when it does not parse. It captures `code` by
+    // reference: the threads only read it, and the test case outlives them
+    auto parse_ids = [&]() {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = Unique<Module>(parser.parse_module());
+        if (parser.has_errors()) {
+            return Array<uint32>();
+        }
+
+        Array<Node*> nodes;
+        collect_nodes(mod.get(), nodes);
+        Array<uint32> ids;
+        for (Node* node: nodes) {
+            ids.push_back(node->node_id());
+        }
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+
+    // the ids of a module parsed on this thread
+    Array<uint32> single = parse_ids();
+    REQUIRE(single.size() > 10);
+    REQUIRE(single[0] == 1);
+
+    // the workers do not use the Catch2 assertions: they are not thread safe. A worker counts
+    // the parses whose ids differ from the ones of this thread, and the ones that did not parse
+    std::atomic<int> bad{0};
+    std::atomic<int> unparsed{0};
+    auto             worker = [&]() {
+        for (int i = 0; i < 200; i++) {
+            Array<uint32> ids = parse_ids();
+            if (ids.empty()) {
+                unparsed++;
+            } else if (ids != single) {
+                bad++;
+            }
+        }
+    };
+
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; i++) {
+        threads.emplace_back(worker);
+    }
+    for (std::thread& thread: threads) {
+        thread.join();
+    }
+    REQUIRE(unparsed.load() == 0);
+    REQUIRE(bad.load() == 0);
+    // this thread is not disturbed either
+    REQUIRE(parse_ids() == single);
 }
 
 // from imports: several names, *, relative paths, parentheses

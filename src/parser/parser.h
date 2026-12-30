@@ -1,4 +1,4 @@
-﻿#ifndef LYTHON_PARSER_H
+#ifndef LYTHON_PARSER_H
 #define LYTHON_PARSER_H
 
 #include "utilities/recursion.h"
@@ -108,8 +108,17 @@ class Parser {
 
     Module* parse_module() {
         // lookup the module
-        Module* module   = new Module();
+        // the nodes of the module are numbered from 1 (see NodeIds), the module itself included
+        NodeIds::begin();
+        // the module is made with `new`, not with new_object: its id is given to it directly
+        Module* module = new Module(NodeIds::next());
         module->class_id = meta::type_id<Module>();
+
+        // the sequence is closed whatever happens: the nodes of a module that failed to parse
+        // keep their ids, the ones built after the parse (by the passes) get none
+        struct CloseIds {
+            ~CloseIds() { NodeIds::end(); }
+        } close_ids;
 
         parse_to_module(module);
         return module;
@@ -389,6 +398,12 @@ class Parser {
 
     Array<ParsingError> const& get_errors() const { return errors; }
 
+    // the nodes the parser made and dropped while parsing the module it just parsed: the
+    // literals of an implicit concatenation are merged into one node and the ones it does not
+    // keep are freed (Parser::parse_strings). They took an id of the module and are not in its
+    // tree, so the ids of the nodes of a module are 1 .. <nodes> + dropped_nodes().
+    int dropped_nodes() const { return dropped_nodes_count; }
+
     // the diagnostics of the parsing errors (in source order): the code of the error kind, the
     // message, the range of the token that was received
     Array<Diagnostic> diagnostics();
@@ -447,6 +462,7 @@ class Parser {
 
     bool                is_empty_line = true;
     int                 current_error = -1;
+    int                 dropped_nodes_count = 0;
     Array<ParsingError> errors;
 };
 
