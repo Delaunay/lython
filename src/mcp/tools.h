@@ -22,9 +22,10 @@
 //    `Name` of the file whose range holds (line, col) and the type sema recorded on it; given a
 //    symbol, the type of its binding
 //        {"type", "qualified_name", "file", "lineno", "col", "symbol"}
-//    `qualified_name` is the symbol the name resolves to, `symbol` the name asked for; a type sema
-//    does not know is `"unknown"`, and a name that is not the binding of the module (a local, a
-//    builtin) is answered with an empty `qualified_name`
+//    `qualified_name` is the symbol of the file the name *defines* (`m.x` for the `x` of `x: str`
+//    at module level), `symbol` the name asked for; a type sema does not know is `"unknown"`, and a
+//    name that defines no symbol of the file (a use of a name, a local of a function, a parameter,
+//    a builtin) is answered with an empty `qualified_name`
 //
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
@@ -67,7 +68,9 @@ enum class SymbolKind {
 // names they bind): `show` slices the lines of `node`.
 //
 // `target` is the node the definition is written on: the Name a variable is bound to (its location
-// is the one of the name), nullptr for a definition that is its own statement
+// is the one of the name), nullptr for a definition that is its own statement (a function, a class)
+// or for a statement that binds no name of its own (an import, a `with ... as` whose target is not
+// a name)
 struct SymbolEntry {
     std::string name;
     std::string qualified_name;

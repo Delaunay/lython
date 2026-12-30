@@ -428,82 +428,70 @@ struct NameCollector: public TreeWalk<NameCollector, false, DefaultVisitorTrait>
     std::vector<lython::Name*>& collected;
 };
 
-// whether `value` and `name` are written at the same place: the target sema bound is not always the
-// very node of the AST (the target of an annotated assign is a copy of the name), so the two are
-// compared by where they are written. The location of a node is its `CommonAttributes` (nodes.h:38)
-bool written_at(Node* value, Name* name) {
-    if (value == nullptr || name == nullptr) {
+// whether a name is written where the index writes a definition: the target of the binding sema
+// kept is not always the very node of the AST (the target of an annotated assign is a copy of the
+// name), so the two are compared by where they are written. The location of a node is its
+// `CommonAttributes` (nodes.h:38); a definition that is its own statement (a function, a class)
+// is written where the statement is
+bool written_at(Node* node, Name* name) {
+    if (node == nullptr || name == nullptr) {
         return false;
     }
-    int value_line = -2;
-    int value_col  = -2;
-    if (ExprNode* expr = cast<ExprNode>(value)) {
-        value_line = expr->lineno;
-        value_col  = expr->col_offset;
-    } else if (StmtNode* stmt = cast<StmtNode>(value)) {
-        value_line = stmt->lineno;
-        value_col  = stmt->col_offset;
+    // a name of the AST is read where it is written. It is not an `ExprNode` in the hierarchy the
+    // casts below work on (`Name` is a leaf, src/ast/nodekind.h), so it is its own case
+    if (NodeKind kind = node->kind; kind == NodeKind::Name) {
+        Name* target = static_cast<Name*>(node);
+        return target->lineno == name->lineno && target->col_offset == name->col_offset;
+    }
+    int line = -2;
+    int col  = -2;
+    if (ExprNode* expr = cast<ExprNode>(node)) {
+        line = expr->lineno;
+        col  = expr->col_offset;
+    } else if (StmtNode* stmt = cast<StmtNode>(node)) {
+        line = stmt->lineno;
+        col  = stmt->col_offset;
     } else {
         return false;
     }
-    return value_line == name->lineno && value_col == name->col_offset;
+    return line == name->lineno && col == name->col_offset;
 }
 
 // the document of one name, as `type_of` writes it. `Name::type` is the type sema recorded on the
 // name itself, so the name is answered under the name it is written as and the qualified name says
-// which symbol it is
-json::Value type_of_name(FileAnalysis const& analysis, Name* name, std::string const& symbol) {
+// which symbol of the file it is
+json::Value type_of_name(std::string const& path, SymbolIndex const& index, Name* name,
+                         std::string const& symbol) {
     std::string const type = text_of(name->type);
 
-    // the qualified name of the symbol the name is, empty when the name is not one of the API of
-    // the file
+    // the qualified name of the symbol the name *defines*, empty when it defines none
     //
-    // The binding of the name is found by its *node*, not by its text: a local `x` inside a
-    // function shadows the `x` of the module, and the text of both is the same. The binding whose
-    // `value` is the node sema bound for that name is the one it is (`Bindings::add` binds the
-    // target of the statement, sema.cpp `add_name`; the target of an annotated assign is a copy of
-    // the name, so the two are compared by where they are written). A name that is not that node is
-    // not a symbol of the file: a use of a module variable, a local, a parameter, a builtin (`int`
-    // of an annotation) - the answer is "" for it, never the name of a same spelled symbol of
-    // another scope. The symbol of a file is asked for by its name (`{"symbol": "pkg.mod.C.x"}`)
+    // The name is matched against the index of the file, never against the bindings of the module:
+    // the `value` of a BindingEntry is the value a statement binds (the right hand side of an
+    // assign, the expression of an import), so a *use* of a name would be answered with the
+    // qualified name of the variable it is assigned to (`x` of `z = x` would be `m.z`). The index
+    // holds the definitions of the module and of its classes, each with the node it is written on:
+    // the entry of a variable is the target of the statement that binds it (its `Name`), the entry
+    // of a function or of a class is the definition itself, and the name of the position is that
+    // node (or the copy sema made of it, so the two are compared by where they are written).
+    //
+    // A name that defines no symbol of the file is answered with "": a use of a name, a local of a
+    // function, a parameter, a builtin (`int` of an annotation), and a name bound by a statement
+    // the index holds no target for (a `with ... as`). The symbol of a file is asked for by its
+    // name (`{"symbol": "pkg.mod.C.x"}`)
     std::string qualified;
-    if (analysis.sema != nullptr) {
-        Bindings& bindings = analysis.sema->bindings;
-        int const last = int(bindings.bindings.size()) - 1;
-        for (int i = last; i >= 0; i--) {
-            BindingEntry const& entry = bindings.bindings[i];
-            // the forward references are not the bindings of a use: their value is the definition
-            // itself, bound before the body was analysed
-            if (entry.forward || !entry.name || entry.value == nullptr) {
-                continue;
-            }
-            // the binding is the one of the name when its value *is* the name, or when the name is
-            // the target it was made of (the target of an annotated assign is a copy of the name,
-            // so the two are compared by where they are written)
-            if (entry.value != name && !written_at(entry.value, name)) {
-                continue;
-            }
-            qualified = module_name_of(analysis.path) + "." + name_text(entry.name);
+    for (SymbolEntry const& entry: index.symbols()) {
+        Node* written = entry.target != nullptr ? entry.target : entry.node;
+        if (entry.name == symbol && written_at(written, name)) {
+            qualified = entry.qualified_name;
             break;
-        }
-    }
-    // a name that is not the target of a binding but the definition the index holds: the name of a
-    // class or of a function, whose entry is the definition itself. The entry is written where the
-    // definition is written, which is where its name is
-    if (qualified.empty()) {
-        SymbolIndex index(analysis);
-        for (SymbolEntry const& entry: index.symbols()) {
-            if (entry.name == symbol && written_at(entry.node, name)) {
-                qualified = entry.qualified_name;
-                break;
-            }
         }
     }
 
     json::Object members;
     members.emplace_back("type", json::Value(type.empty() ? std::string("unknown") : type));
     members.emplace_back("qualified_name", json::Value(qualified));
-    members.emplace_back("file", json::Value(analysis.path));
+    members.emplace_back("file", json::Value(path));
     members.emplace_back("lineno", name->lineno < 0 ? json::Value() : json::Value(int64_t(name->lineno)));
     members.emplace_back("col", name->col_offset < 0 ? json::Value() : json::Value(int64_t(name->col_offset)));
     members.emplace_back("symbol", json::Value(symbol));
@@ -579,6 +567,35 @@ SymbolIndex::SymbolIndex(FileAnalysis const& analysis): analysis(&analysis) {
 
     walk_body(analysis.mod->body, module + ".", false);
     index_bindings();
+}
+
+// the target of a statement that binds a name of the module: the node the definition is written on
+// (the Name of an assign, of an annotated assign, of an augmented assign, of a `for`, the
+// `optional_vars` of a `with ... as`), nullptr for the statements that bind no name of their own
+// (an import binds the module it reads, a `del`, a `global`)
+Node* target_of(StmtNode* stmt) {
+    if (stmt == nullptr) {
+        return nullptr;
+    }
+    switch (stmt->kind) {
+    case NodeKind::Assign: {
+        Assign const& assign = *cast<Assign>(stmt);
+        return assign.targets.empty() ? nullptr : assign.targets[0];
+    }
+    case NodeKind::AnnAssign: return cast<AnnAssign>(stmt)->target;
+    case NodeKind::AugAssign: return cast<AugAssign>(stmt)->target;
+    case NodeKind::For:       return cast<For>(stmt)->target;
+    case NodeKind::With: {
+        With const& block = *cast<With>(stmt);
+        for (WithItem const& item: block.items) {
+            if (item.optional_vars.has_value()) {
+                return item.optional_vars.value();
+            }
+        }
+        return nullptr;
+    }
+    default: return nullptr;
+    }
 }
 
 // the definitions of one body: the functions and the classes it holds, their bodies never entered
@@ -795,14 +812,22 @@ void SymbolIndex::index_bindings() {
         }
 
         SymbolEntry item;
-        item.name         = name_text(entry.name);
+        item.name           = name_text(entry.name);
         item.qualified_name = qualified;
-        item.kind         = SymbolKind::Variable;
-        item.node         = stmt;
-        item.file         = analysis->path;
-        item.lineno       = stmt->lineno;
-        item.end_lineno   = stmt->end_lineno.has_value() ? stmt->end_lineno.value() : stmt->lineno;
-        item.col_offset   = stmt->col_offset;
+        item.kind           = SymbolKind::Variable;
+        item.node           = stmt;
+        // the node the definition is written on, when the statement binds a name: the target of it
+        // (the Name of an assign, of an annotated assign, of a `for`). A statement that binds no
+        // name of its own (an import, a `with ... as` whose target is not a name) keeps no target:
+        // `type_of` answers a name by the node it is written on, and such a symbol is then asked
+        // for by its name, the way `outline` and `show` answer it
+        if (Node* target = target_of(stmt); target != nullptr && target->kind == NodeKind::Name) {
+            item.target = target;
+        }
+        item.file           = analysis->path;
+        item.lineno         = stmt->lineno;
+        item.end_lineno     = stmt->end_lineno.has_value() ? stmt->end_lineno.value() : stmt->lineno;
+        item.col_offset     = stmt->col_offset;
         if (entry.type != nullptr) {
             item.type = text_of(entry.type);
         }
@@ -1109,7 +1134,8 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
                 throw ToolError("no name at that position");
             }
             std::string const text = name_text(name->id);
-            json::Value const document = type_of_name(analysis, name, text);
+            json::Value const document =
+                    type_of_name(analysis.path, workspace.symbol_index(file), name, text);
             std::string const type = document.find("type")->as_string();
             return ToolResult{document, type, false};
         }
