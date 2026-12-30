@@ -456,19 +456,32 @@ TEST_CASE("MCP_tool_outline_show") {
         REQUIRE(classes[0].find("lineno")->as_int() == 4);
         REQUIRE(classes[0].find("end_lineno")->as_int() == 12);
         REQUIRE(classes[0].find("col_offset")->as_int() == 0);
+        // a class is written `name(bases...)`: here it has no base of its own
+        REQUIRE(member_text(classes[0], "signature") == "C()");
         REQUIRE(member_text(classes[0], "type") == "Type");
         // the nested class is qualified through its own: `pkg.mod.C.Inner`
         REQUIRE(member_text(classes[1], "qualified_name") == "pkg.mod.C.Inner");
         REQUIRE(classes[1].find("lineno")->as_int() == 10);
         REQUIRE(classes[1].find("end_lineno")->as_int() == 12);
+        REQUIRE(member_text(classes[1], "signature") == "Inner()");
 
         json::Array const& functions = member_array(result.structured, "functions");
-        REQUIRE(functions.size() == 1);
+        REQUIRE(functions.size() == 5);
         REQUIRE(member_text(functions[0], "name") == "top");
         REQUIRE(member_text(functions[0], "qualified_name") == "pkg.mod.top");
         REQUIRE(functions[0].find("lineno")->as_int() == 15);
         REQUIRE(functions[0].find("end_lineno")->as_int() == 16);
         REQUIRE(member_text(functions[0], "signature") == "(z)");
+        // the markers of python's own signature are their own elements of the signature:
+        // `def f(a, /, b)` is `(a, /, b)`, `def f(a, /)` is `(a, /)`, `def f(*, b)` is `(*, b)`
+        REQUIRE(member_text(functions[1], "name") == "posonly");
+        REQUIRE(member_text(functions[1], "signature") == "(a, /, b)");
+        REQUIRE(member_text(functions[2], "name") == "only");
+        REQUIRE(member_text(functions[2], "signature") == "(a, /)");
+        REQUIRE(member_text(functions[3], "name") == "kwonly");
+        REQUIRE(member_text(functions[3], "signature") == "(*, b)");
+        REQUIRE(member_text(functions[4], "name") == "both");
+        REQUIRE(member_text(functions[4], "signature") == "(a, /, *, b)");
 
         json::Array const& methods = member_array(result.structured, "methods");
         REQUIRE(methods.size() == 2);
@@ -488,7 +501,7 @@ TEST_CASE("MCP_tool_outline_show") {
         REQUIRE(member_text(variables[0], "qualified_name") == "pkg.mod.C.x");
         REQUIRE(variables[0].find("lineno")->as_int() == 5);
         REQUIRE(member_text(variables[1], "qualified_name") == "pkg.mod.VALUE");
-        REQUIRE(variables[1].find("lineno")->as_int() == 19);
+        REQUIRE(variables[1].find("lineno")->as_int() == 37);
 
         // the members of `object` are not listed: the class holds what its own body defines
         for (json::Value const& entry: methods) {
@@ -530,8 +543,8 @@ TEST_CASE("MCP_tool_outline_show") {
         ToolResult result = tool_show(workspace, json::parse(R"({"symbol": "pkg.mod.VALUE"})"));
         REQUIRE_FALSE(result.is_error);
         REQUIRE(member_text(result.structured, "qualified_name") == "pkg.mod.VALUE");
-        REQUIRE(result.structured.find("lineno")->as_int() == 19);
-        REQUIRE(result.structured.find("end_lineno")->as_int() == 19);
+        REQUIRE(result.structured.find("lineno")->as_int() == 37);
+        REQUIRE(result.structured.find("end_lineno")->as_int() == 37);
         REQUIRE(member_text(result.structured, "source") == "VALUE = 1");
     }
 
@@ -549,6 +562,33 @@ TEST_CASE("MCP_tool_outline_show") {
         ToolResult none = tool_show(workspace, json::parse(R"({})"));
         REQUIRE(none.is_error);
         REQUIRE(none.summary.find("parameter 'symbol' is required") != std::string::npos);
+    }
+
+    SECTION("a name is matched on whole segments only") {
+        // `od.C.m` ends with `C.m`, but the segment before it is `pkg.m`, not `pkg.mod`: the match
+        // is on the segments, so the name is not the one of a symbol
+        for (std::string const& name: {"od.C.m", "d.C.m", "g.mod.C.m"}) {
+            json::Object arguments;
+            arguments.emplace_back("symbol", json::Value(name));
+            ToolResult result = tool_show(
+                workspace, json::parse(std::string(json::dump(json::Value(std::move(arguments))))));
+            REQUIRE(result.is_error);
+            REQUIRE(result.summary == "unknown symbol: " + name);
+        }
+    }
+
+    SECTION("a module name bound twice is one variable") {
+        std::string root = scratch_root("lython_mcp_tool_twice");
+        write_file(root + "/a.py", "x = 1\nx = 2\n");
+
+        Workspace twice(root);
+        ToolResult result = tool_outline(twice, json::parse(R"({"file": "a.py"})"));
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& variables = member_array(result.structured, "variables");
+        REQUIRE(variables.size() == 1);
+        REQUIRE(member_text(variables[0], "qualified_name") == "a.x");
+
+        fs::remove_all(root);
     }
 
     SECTION("the call of the two tools through `tool_call`") {

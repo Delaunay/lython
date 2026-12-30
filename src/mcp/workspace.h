@@ -119,7 +119,12 @@ class Workspace
     // the symbol of `name` over the files of the workspace, matched on its trailing segments
     // (`C.m`, `mod.C.m` and `pkg.mod.C.m` find the same symbol). A name two files hold resolves
     // to the first one the workspace walked
-    SymbolEntry const* resolve_symbol(std::string const& name, std::string& file);
+    //
+    // The analysis the symbol was found in is returned beside it (`analysis`): the caller reads
+    // the index and the source lines out of that one, never out of `file(path)` again (the file
+    // may have changed on the disk in between, and then the analysis - and with it the entry -
+    // was freed and made again)
+    SymbolEntry const* resolve_symbol(std::string const& name, FileAnalysis const*& analysis);
 
   private:
 

@@ -307,18 +307,21 @@ SymbolIndex const& Workspace::symbol_index(std::string const& path) {
 // also matched on its trailing segments, so the bare `C.m` and the module qualified `mod.C.m` find
 // the same symbol. The files are walked in the order `python_files` gives them (sorted), so a name
 // two files hold resolves to the first one, and the answer says which file it came from
-SymbolEntry const* Workspace::resolve_symbol(std::string const& name, std::string& file) {
+SymbolEntry const* Workspace::resolve_symbol(std::string const& name,
+                                            FileAnalysis const*& analysis) {
     std::vector<std::string> paths = python_files();
     for (std::string const& path: paths) {
         // the analysis of the path: the name of the parameter `file` (the file the answer comes
         // from) is written out, it shadows the analysis of the workspace
-        FileAnalysis const& analysis = this->file(path);
-        if (!analysis.ok()) {
+        FileAnalysis const& found = this->file(path);
+        if (!found.ok()) {
             continue;
         }
-        SymbolIndex const& index = symbol_index(path);
-        if (SymbolEntry const* entry = index.find(name)) {
-            file = analysis.path;
+        SymbolIndex const& built = symbol_index(path);
+        if (SymbolEntry const* entry = built.find(name)) {
+            // the analysis the symbol was found in: the caller reads the source out of it, the
+            // workspace is not asked for the file again
+            analysis = &found;
             return entry;
         }
     }

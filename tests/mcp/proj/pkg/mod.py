@@ -16,4 +16,22 @@ def top(z):
     return z
 
 
+# the four shapes of python's own signature: the positional only marker, the keyword only one, and
+# the two together (`outline` writes them as their own elements of the signature)
+def posonly(a, /, b):
+    return a
+
+
+def only(a, /):
+    return a
+
+
+def kwonly(*, b):
+    return b
+
+
+def both(a, /, *, b):
+    return a
+
+
 VALUE = 1

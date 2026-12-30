@@ -63,12 +63,20 @@ ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
 # qualified through its own), the function, the methods (with the signature built out of the
 # `Arguments`) and the variables, every one with its qualified name and its locations
 OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
-           '"end_lineno":12,"col_offset":0,"signature":"()","type":"Type"},'
+           '"end_lineno":12,"col_offset":0,"signature":"C()","type":"Type"},'
            '{"name":"Inner","qualified_name":"pkg.mod.C.Inner","lineno":10,'
-           '"end_lineno":12,"col_offset":4,"signature":"()","type":"Type"}],'
+           '"end_lineno":12,"col_offset":4,"signature":"Inner()","type":"Type"}],'
            '"file":"pkg/mod.py","functions":[{"name":"top","qualified_name":"pkg.mod.top",'
            '"lineno":15,"end_lineno":16,"col_offset":0,"signature":"(z)",'
-           '"type":"(None) -> None"}],'
+           '"type":"(None) -> None"},{"name":"posonly","qualified_name":"pkg.mod.posonly",'
+           '"lineno":21,"end_lineno":22,"col_offset":0,"signature":"(a, /, b)",'
+           '"type":"(None, None) -> None"},{"name":"only","qualified_name":"pkg.mod.only",'
+           '"lineno":25,"end_lineno":26,"col_offset":0,"signature":"(a, /)",'
+           '"type":"(None) -> None"},{"name":"kwonly","qualified_name":"pkg.mod.kwonly",'
+           '"lineno":29,"end_lineno":30,"col_offset":0,"signature":"(*, b)",'
+           '"type":"(None) -> None"},{"name":"both","qualified_name":"pkg.mod.both",'
+           '"lineno":33,"end_lineno":34,"col_offset":0,"signature":"(a, /, *, b)",'
+           '"type":"(None, None) -> None"}],'
            '"methods":[{"name":"m","qualified_name":"pkg.mod.C.m","lineno":7,'
            '"end_lineno":8,"col_offset":4,'
            '"signature":"(self, a: int = 2, *args, b, **kw) -> str",'
@@ -78,8 +86,8 @@ OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
            '"type":"(Inner) -> None"}],'
            '"module":"pkg.mod","variables":[{"name":"x","qualified_name":"pkg.mod.C.x",'
            '"lineno":5,"end_lineno":5,"col_offset":4,"signature":"","type":"i32"},'
-           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":19,'
-           '"end_lineno":19,"col_offset":0,"signature":"","type":"i32"}]}')
+           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":37,'
+           '"end_lineno":37,"col_offset":0,"signature":"","type":"i32"}]}')
 
 # the source of one symbol, the lines `lineno..end_lineno` of its file sliced out of the buffer
 SHOW = ('{"end_lineno":8,"file":"pkg/mod.py","lineno":7,'
@@ -100,7 +108,7 @@ EXPECTED = [
     '{"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"1 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ONE + '}}',
     '{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"2 class(es), '
-    '1 function(s), 2 method(s), 2 variable(s)"}],"isError":false,'
+    '5 function(s), 2 method(s), 2 variable(s)"}],"isError":false,'
     '"structuredContent":' + OUTLINE + '}}',
     '{"jsonrpc":"2.0","id":11,"result":{"content":[{"type":"text","text":"    def m(self, '
     'a: int = 2, *args, b, **kw) -> str:\\n        return \\"m\\""}],"isError":false,'

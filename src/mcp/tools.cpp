@@ -248,8 +248,12 @@ bool target_name(ExprNode* target, std::string& out) {
 // annotations, the defaults, `*args` / `**kwargs` and the `/` and `*` markers) and its `returns`.
 // The type of a function is its arrow, which keeps every argument and the return type: the
 // signature is built out of the `Arguments` the parser wrote, not out of the arrow sema resolved
+//
+// The parts of the signature (an argument, the `/` and the `*` markers) are collected and joined
+// with ", ": python writes the markers as their own elements of the signature, and joining keeps
+// the separators right whatever the shape of the def is (`def f(a, /, b)` -> `(a, /, b)`)
 std::string function_signature(FunctionDef const& fun) {
-    std::string out = "(";
+    std::vector<std::string> parts;
 
     ArgumentKind previous = ArgumentKind::None;
     fun.args.visit([&](ArgumentIter<true> const& iter) {
@@ -258,38 +262,43 @@ std::string function_signature(FunctionDef const& fun) {
         // the markers of python's own signature: `/` closes the positional only ones, `*` opens
         // the keyword only ones (a `*args` already is one)
         if (previous == ArgumentKind::PosOnly && kind != ArgumentKind::PosOnly) {
-            out += ", /";
-            previous = ArgumentKind::None;
+            parts.push_back("/");
         }
         if (kind == ArgumentKind::KwOnly && previous != ArgumentKind::VarArg &&
             previous != ArgumentKind::KwOnly) {
-            out += ", *";
-        }
-
-        if (previous != ArgumentKind::None) {
-            out += ", ";
+            parts.push_back("*");
         }
 
         Arg const& arg = iter.arg;
+        std::string part;
         if (kind == ArgumentKind::VarArg || kind == ArgumentKind::KwArg) {
-            out += kind == ArgumentKind::VarArg ? "*" : "**";
+            part += kind == ArgumentKind::VarArg ? "*" : "**";
         }
-        out += name_text(arg.arg);
+        part += name_text(arg.arg);
 
         if (arg.annotation.has_value()) {
-            out += ": ";
-            out += expr_text(arg.annotation.value());
+            part += ": ";
+            part += expr_text(arg.annotation.value());
         }
         if (iter.value != nullptr) {
-            out += arg.annotation.has_value() ? " = " : "=";
-            out += expr_text(iter.value);
+            part += arg.annotation.has_value() ? " = " : "=";
+            part += expr_text(iter.value);
         }
+        parts.push_back(part);
         previous = kind;
     });
 
     // only positional only arguments: def f(a, /)
     if (previous == ArgumentKind::PosOnly) {
-        out += "/";
+        parts.push_back("/");
+    }
+
+    std::string out = "(";
+    for (std::size_t i = 0; i < parts.size(); i++) {
+        if (i > 0) {
+            out += ", ";
+        }
+        out += parts[i];
     }
     out += ")";
 
@@ -302,7 +311,8 @@ std::string function_signature(FunctionDef const& fun) {
 
 // the signature of a class: `name(bases...)`, the keywords of the bases (`metaclass=...`) left out
 std::string class_signature(ClassDef const& klass) {
-    std::string out = "(";
+    std::string out = name_text(klass.name);
+    out += "(";
     for (std::size_t i = 0; i < klass.bases.size(); i++) {
         if (i > 0) {
             out += ", ";
@@ -589,6 +599,9 @@ void SymbolIndex::index_bindings() {
     // the names the walk indexed, read out of the entries: `indexed` is only kept in step with them
     // when it is filled, and reading the table from the entries leaves no way for the two to drift
     std::vector<std::string> const indexed = qualified_names(entries);
+    // the qualified names this loop adds: a module name bound twice (`x = 1` then `x = 2`) has two
+    // bindings, and the second one is not a second symbol of the module
+    std::vector<std::string> added;
 
     for (int i = start; i < int(bindings.bindings.size()); i++) {
         BindingEntry const& entry = bindings.bindings[i];
@@ -596,6 +609,9 @@ void SymbolIndex::index_bindings() {
             continue;
         }
         std::string const qualified = module + "." + name_text(entry.name);
+        if (std::find(added.begin(), added.end(), qualified) != added.end()) {
+            continue;
+        }
 
         // a name the walk indexed keeps its place: the binding only gives its type
         bool known = std::find(indexed.begin(), indexed.end(), qualified) != indexed.end();
@@ -647,6 +663,7 @@ void SymbolIndex::index_bindings() {
             item.type = text_of(entry.type);
         }
         entries.push_back(item);
+        added.push_back(item.qualified_name);
     }
 }
 
@@ -746,23 +763,20 @@ ToolResult tool_show(Workspace& workspace, json::Value const& params) {
             throw ToolError("parameter 'symbol' is required");
         }
 
-        std::string file;
-        SymbolEntry const* entry = workspace.resolve_symbol(symbol, file);
+        FileAnalysis const* analysis = nullptr;
+        SymbolEntry const*  entry    = workspace.resolve_symbol(symbol, analysis);
         if (entry == nullptr) {
             throw ToolError("unknown symbol: " + symbol);
         }
-
-        FileAnalysis const& analysis = workspace.file(file);
-        if (!analysis.ok()) {
-            throw ToolError(analysis.error);
-        }
-
-        std::string source = source_of(analysis, *entry);
+        // the source is sliced out of the analysis the symbol was resolved in: the workspace is not
+        // asked for the file again (a file that changed on the disk in between would have been
+        // re-analysed, and the entry of the answer would then point into the analysis that was freed)
+        std::string source = source_of(*analysis, *entry);
 
         json::Object members;
         members.emplace_back("end_lineno",
                              entry->end_lineno < 0 ? json::Value() : json::Value(int64_t(entry->end_lineno)));
-        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("file", json::Value(analysis->path));
         members.emplace_back("lineno",
                              entry->lineno < 0 ? json::Value() : json::Value(int64_t(entry->lineno)));
         members.emplace_back("qualified_name", json::Value(entry->qualified_name));
