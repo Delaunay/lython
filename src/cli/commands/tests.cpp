@@ -509,8 +509,14 @@ std::string plain_assert_message(rvm::VM& vm) {
     }
     // the line of an assertion is already `assert <what was asserted>`: prefixing it again would
     // read `assert assert f(1)`. Only a line that is not an assertion gets the prefix.
-    if (starts_with(line, "assert ") && (line.size() == 7 || line[7] == '\t' || line[7] == ' ')) {
-        return line;
+    // the line of an `assert` statement already carries the keyword: strip it and put it back
+    // once, so the message never reads `assert assert <what was asserted>`.
+    if (starts_with(line, "assert ")) {
+        line = line.substr(7);
+        std::size_t rest = line.find_first_not_of(" \t\f");
+        if (rest != std::string::npos) {
+            line = line.substr(rest);
+        }
     }
     return "assert " + line;
 }
@@ -1018,8 +1024,9 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         }
         json::Object report =
             report_json(status, results.size(), results.size() - failed, failed, errors, results, collected);
+        // a report that cannot be written is a usage error: the exit status says so, and the
+        // summary on stdout still tells which tests ran
         if (!write_report(options.json_path, report)) {
-            std::cerr << "lython " << name << ": cannot write " << options.json_path << "\n";
             return ExitStatus::Usage;
         }
     }
