@@ -122,47 +122,48 @@ std::string normalize_whitespace(std::string const& text) {
     return out;
 }
 
-// +ELLIPSIS: `...` of the expected output matches any text (python's `_ellipsis_match`: a scan
-// that resumes at the next occurrence of the text after the wildcard when what follows it does
-// not match). A run of dots longer than three is not a wildcard.
+// +ELLIPSIS: `...` of the expected output matches any text. Ported from python's
+// `doctest.OutputChecker._ellipsis_match`: the expected output is split on the wildcards, the
+// first piece must be a prefix of the actual one, the last a suffix, and the pieces between two
+// wildcards are found left to right (`[1, ..., 4]` matches `[1, 2, 3, 4]`, `a...b...c` matches
+// `axxbyyc`). The prefix and the suffix must not overlap the text the wildcards matched.
+// A run of dots longer than three is not a wildcard.
 bool ellipsis_match(std::string const& want, std::string const& got) {
-    std::size_t w       = 0;
-    std::size_t g       = 0;
-    std::size_t retry   = npos;  // the wildcard to resume at, when one matched but failed after
-    std::size_t retry_g = 0;
-    while (w < want.size() || g < got.size()) {
-        bool const dots = w + 2 < want.size() && want[w] == '.' && want[w + 1] == '.' &&
-                          want[w + 2] == '.';
-        if (dots) {
-            std::size_t const rest = w + 3;
-            if (rest == want.size()) {
-                return true;  // `...` at the end matches whatever is left
-            }
-            std::size_t const found = got.find(want.substr(rest), g);
-            if (found == npos) {
-                return false;
-            }
-            if (retry != npos) {
-                // an earlier wildcard matched here and what followed it failed: resume that one
-                // at its next occurrence
-                w     = retry;
-                g     = retry_g;
-                retry = npos;
-                continue;
-            }
-            retry   = w;
-            retry_g = found + 1;
-            g       = found;
+    // the pieces of `want` around its wildcards
+    std::vector<std::string> pieces;
+    std::string              current;
+    std::size_t              k = 0;
+    while (k < want.size()) {
+        if (want.compare(k, 3, "...") == 0 && (k + 3 >= want.size() || want[k + 3] != '.')) {
+            pieces.push_back(current);
+            current.clear();
+            k += 3;
             continue;
         }
-        if (w < want.size() && g < got.size() && want[w] == got[g]) {
-            w += 1;
-            g += 1;
-            continue;
-        }
+        current.push_back(want[k]);
+        k += 1;
+    }
+    pieces.push_back(current);
+
+    // the first piece is a prefix, the last one a suffix, the wildcards between them match
+    // whatever is left, from left to right
+    std::string const prefix = pieces.front();
+    std::string const suffix = pieces.back();
+    if (got.size() < prefix.size() || got.size() < suffix.size() ||
+        got.compare(0, prefix.size(), prefix) != 0 ||
+        got.compare(got.size() - suffix.size(), suffix.size(), suffix) != 0) {
         return false;
     }
-    return w == want.size() && g == got.size();
+    std::size_t start = prefix.size();
+    std::size_t end   = got.size() - suffix.size();
+    for (std::size_t i = 1; i + 1 < pieces.size(); i++) {
+        std::size_t const found = got.find(pieces[i], start);
+        if (found == npos || found > end) {
+            return false;
+        }
+        start = found + pieces[i].size();
+    }
+    return true;
 }
 
 // the unified diff of the expected and the actual output: `-` the expected lines, `+` the actual
@@ -274,7 +275,7 @@ std::string unified_diff(std::string const& want, std::string const& got) {
         }
         out += "@@ -" + std::to_string(old_start) + "," + std::to_string(old_count) + " +" +
                std::to_string(new_start) + "," + std::to_string(new_count) + " @@\n";
-            for (std::size_t m = start; m < stop; m++) {
+        for (std::size_t m = start; m < stop; m++) {
             out += text[m] + "\n";
         }
         // the next hunk starts after this one and its context
@@ -411,30 +412,41 @@ rvm::Dict* copy_namespace(rvm::VM& vm, rvm::Dict* globals) {
     return ns;
 }
 
-// the output of the VM while an example runs: `vm.out` and `vm.err` are swapped for a buffer, so
-// the output of the example is compared and not printed, and both are put back afterwards.
+// the output of the VM while an example runs: `vm.out` is swapped for a buffer, so the output of
+// the example is compared and not printed, and it is put back afterwards. Only stdout is
+// captured (as python's doctest does): what the example writes to sys.stderr goes where it went.
 struct Captured {
-    Captured(rvm::VM& vm, std::stringstream& buffer): vm(vm), out(vm.out), err(vm.err), stream(buffer) {
+    Captured(rvm::VM& vm, std::stringstream& buffer): vm(vm), out(vm.out), stream(buffer) {
         vm.out = &buffer;
-        vm.err = &buffer;
     }
-    ~Captured() {
-        vm.out = out;
-        vm.err = err;
-    }
+    ~Captured() { vm.out = out; }
 
-    rvm::VM&          vm;
-    std::ostream*     out;
-    std::ostream*     err;
+    rvm::VM&           vm;
+    std::ostream*      out;
     std::stringstream& stream;
 };
 
-// the result of one example: what it wrote, whether it raised, and the exception it raised
+// the result of one example: what it wrote, whether it raised, the line of the exception it
+// raised and the message of the compiler when the example does not compile.
+//
+// The exception is formatted here, while the example runs: its text is built by calling the
+// exception (`__str__`, `format_exception`), which is a VM call that can collect, and the value
+// of an exception is only reachable from the C++ stack of the caller.
 struct Ran {
     bool        raised = false;
-    std::string error;  // the message of the compiler when the example does not compile
-    rvm::TValue exception;
+    std::string error;   // the message of the compiler when the example does not compile
+    std::string raised_text;  // the last line of the traceback of the exception raised
 };
+
+// the last line of a traceback (`ValueError: bad`): the text of the exception the example raised
+std::string last_traceback_line(rvm::VM& vm, rvm::TValue exc) {
+    std::string           text  = vm.format_uncaught(exc);
+    std::vector<std::string> lines = split_lines(text);
+    while (!lines.empty() && lines.back().empty()) {
+        lines.pop_back();
+    }
+    return lines.empty() ? "" : lines.back();
+}
 
 // Compiles the example like the code of exec() (`CompileMode::Single`: the value of an
 // expression statement goes to sys.displayhook, `namespace_scope`: the names it reads and writes
@@ -472,28 +484,19 @@ Ran run_example(rvm::VM& vm, rvm::Dict* ns, DoctestExample const& example, std::
             vm.call_rooted(fn_value, {});
         }
     } catch (rvm::ScriptError& err) {
-        ran.raised    = true;
-        ran.exception = err.exception;
+        ran.raised      = true;
+        ran.raised_text = last_traceback_line(vm, err.exception);
     }
     return ran;
 }
 
-// the last line of a traceback (`ValueError: bad`), the text of the exception the example raised
-std::string raised_text(rvm::VM& vm, rvm::TValue exc) {
-    std::string text = vm.format_uncaught(exc);
-    std::vector<std::string> lines = split_lines(text);
-    while (!lines.empty() && lines.back().empty()) {
-        lines.pop_back();
-    }
-    return lines.empty() ? "" : lines.back();
-}
 
 // the failure of one example: `detail` is the message of the compiler (SyntaxError) or the
 // exception that was raised (Exception), `diff` the unified diff of the two outputs (Output)
-DoctestFailure failure_of(std::string const& id, DoctestExample const& example, std::string const& source,
-                          std::string const& want, std::string const& got,
-                          DoctestFailure::Kind kind, std::string const& detail,
-                          std::string const& diff = "") {
+DoctestFailure failure_of(std::string const& id, DoctestExample const& example,
+                          std::string const& source, std::string const& want,
+                          std::string const& got, DoctestFailure::Kind kind,
+                          std::string const& detail, std::string const& diff = "") {
     DoctestFailure failure;
     failure.id           = id;
     failure.example_line = example.line;
@@ -533,40 +536,53 @@ DoctestResult run_doctest_block(rvm::VM& vm, DoctestBlock const& block, rvm::Dic
         std::string const source = to_std(example.source);
         std::string const want   = to_std(example.want);
         std::stringstream out;
-        Ran ran = run_example(vm, ns, example, id, out);
-        std::string got = out.str();
+        Ran               ran = run_example(vm, ns, example, id, out);
+        std::string const got = out.str();
 
         // the example does not compile: nothing ran, the message of the compiler is the failure
         if (!ran.error.empty()) {
-            result.failures.push_back(
-                failure_of(id, example, source, want, "", DoctestFailure::Kind::SyntaxError, ran.error));
+            result.failures.push_back(failure_of(id, example, source, want, "",
+                                                 DoctestFailure::Kind::SyntaxError, ran.error));
             continue;
         }
 
         if (example.expect_exception) {
             if (!ran.raised) {
-                result.failures.push_back(failure_of(id, example, source, want, got,
-                                                     DoctestFailure::Kind::Exception,
-                                                     "no exception was raised"));
+                result.failures.push_back(
+                    failure_of(id, example, source, want, got, DoctestFailure::Kind::Exception,
+                               "no exception was raised"));
                 continue;
             }
-            std::string const line = raised_text(vm, ran.exception);
-            auto const [type, message] = exception_of(line);
+            auto const [type, message] = exception_of(ran.raised_text);
             if (!exception_matches(directive, example, type, message)) {
                 result.failures.push_back(failure_of(id, example, source, want, got,
-                                                     DoctestFailure::Kind::Exception, line));
+                                                     DoctestFailure::Kind::Exception,
+                                                     ran.raised_text));
             }
             continue;
         }
 
+        // an example that raises was not expected to: the exception is the failure, whatever it
+        // wrote before raising (as python's doctest: the traceback is compared, not the output)
+        if (ran.raised) {
+            result.failures.push_back(failure_of(id, example, source, want, got,
+                                                 DoctestFailure::Kind::Exception,
+                                                 ran.raised_text));
+            continue;
+        }
+
         // the expected output: `<BLANKLINE>` is an empty line, +NORMALIZE_WHITESPACE and
-        // +ELLIPSIS relax the comparison (python's doctest.OutputChecker)
+        // +ELLIPSIS relax the comparison (python's doctest.OutputChecker). With both directives
+        // the two texts are normalised first and the wildcards are matched after (python does the
+        // same: `_check_output` normalises, then `_ellipsis_match` runs on the normalised text).
         std::string expected = translate_blanklines(want);
         std::string actual   = strip_trailing_newline(got);
-        bool        same     = false;
         if (directive.normalize_whitespace) {
-            same = normalize_whitespace(expected) == normalize_whitespace(actual);
-        } else if (directive.ellipsis) {
+            expected = normalize_whitespace(expected);
+            actual   = normalize_whitespace(actual);
+        }
+        bool same = false;
+        if (directive.ellipsis) {
             same = ellipsis_match(expected, actual);
         } else {
             // python's doctest strips the trailing newline of the expected output and of the
@@ -577,9 +593,10 @@ DoctestResult run_doctest_block(rvm::VM& vm, DoctestBlock const& block, rvm::Dic
         if (!same) {
             // the diff is written on the two texts that were compared: the actual one without
             // its last newline, the expected one with its `<BLANKLINE>` turned into a line
-            result.failures.push_back(
-                failure_of(id, example, source, want, got, DoctestFailure::Kind::Output, "",
-                           unified_diff(expected, strip_trailing_newline(actual))));
+            result.failures.push_back(failure_of(id, example, source, want, got,
+                                                 DoctestFailure::Kind::Output, "",
+                                                 unified_diff(expected,
+                                                              strip_trailing_newline(actual))));
         }
     }
     return result;
@@ -653,9 +670,10 @@ DoctestList<DoctestBlock> collect_doctests(std::vector<std::string> const& paths
             continue;
         }
         std::error_code error;
-        for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, error),
-                                              end;
-             !error && it != end; it.increment(error)) {
+        fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied,
+                                           error);
+        for (fs::recursive_directory_iterator end; !error && it != end;
+             it.increment(error)) {
             if (!it->is_regular_file(error) || error) {
                 continue;
             }

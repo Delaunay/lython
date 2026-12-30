@@ -651,7 +651,8 @@ TEST_CASE("doctest_run_expected_exception") {
     CHECK(result.failed() == 0);
 
     // a ZeroDivisionError where a ValueError was expected does not match: the failure names the
-    // exception that was raised
+    // exception that was raised. The message is the one the example expects, so only the type
+    // differs and the type check is what makes it fail
     QuietVM      wrong;
     rvm::VM&     wvm = wrong.vm;
     lython::DoctestResult const other =
@@ -659,6 +660,34 @@ TEST_CASE("doctest_run_expected_exception") {
     REQUIRE(other.failed() == 1);
     CHECK(other.failures[0].kind == lython::DoctestFailure::Kind::Exception);
     CHECK(other.failures[0].exception == "ZeroDivisionError: division by zero");
+}
+
+TEST_CASE("doctest_run_unexpected_exception") {
+    // an example that raises and expects nothing is a failure of its own, even when it wrote the
+    // output it expects before raising: the exception, not the output, is what happened
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    lython::DoctestResult const bare =
+        lython::run_doctest_block(vm, run_block("unexpected_exception"), nullptr);
+    INFO(describe(bare));
+    REQUIRE(bare.failed() == 1);
+    CHECK(bare.failures[0].kind == lython::DoctestFailure::Kind::Exception);
+    CHECK(bare.failures[0].exception == "ZeroDivisionError: division by zero");
+
+    QuietVM      second;
+    rvm::VM&     sv = second.vm;
+    rvm::Module* module = test_module(sv);
+    run_module(sv, module, "def before():\n    print('before')\n    raise ValueError('boom')\n");
+
+    lython::DoctestResult const after =
+        lython::run_doctest_block(sv, run_block("raises_after_output"), module->globals);
+    INFO(describe(after));
+    REQUIRE(after.failed() == 1);
+    CHECK(after.failures[0].kind == lython::DoctestFailure::Kind::Exception);
+    CHECK(after.failures[0].exception == "ValueError: boom");
+    // the output it wrote before raising is kept in the failure
+    CHECK(after.failures[0].got == "before\n");
 }
 
 TEST_CASE("doctest_run_skip_is_not_attempted") {
@@ -696,6 +725,49 @@ TEST_CASE("doctest_run_ellipsis") {
     CHECK(strict.failed() == 1);
 }
 
+TEST_CASE("doctest_run_ellipsis_pieces") {
+    // `...` between two pieces of the expected output: the first piece is a prefix, the last a
+    // suffix and the ones between are found left to right (python's _ellipsis_match)
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    lython::DoctestBlock block = run_block("ellipsis_middle");
+    REQUIRE(block.examples.size() == 3);
+    CHECK(block.examples[0].want == "[1, ..., 4]");
+    CHECK(block.examples[1].want == "a...b...c");
+    CHECK(block.examples[2].want == "a...b");
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.attempted == 3);
+    CHECK(result.failed() == 0);
+}
+
+TEST_CASE("doctest_run_ellipsis_and_whitespace") {
+    // +ELLIPSIS together with +NORMALIZE_WHITESPACE: the two texts are normalised first and the
+    // wildcards are matched after (python's doctest does the same)
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    lython::DoctestBlock block = run_block("ellipsis_and_spacing");
+    REQUIRE(block.examples.size() == 1);
+    CHECK(block.examples[0].directive.ellipsis);
+    CHECK(block.examples[0].directive.normalize_whitespace);
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.failed() == 0);
+
+    // the wildcard is what makes it pass: the same two texts without `...` do not match
+    lython::DoctestExample plain = block.examples[0];
+    plain.want                  = to_string("a b");
+    lython::DoctestBlock   tight;
+    tight                      = block;
+    tight.examples.clear();
+    tight.examples.push_back(plain);
+    CHECK(lython::run_doctest_block(vm, tight, nullptr).failed() == 1);
+}
+
 TEST_CASE("doctest_run_normalize_whitespace") {
     // `+NORMALIZE_WHITESPACE`: `a b` matches the `a  b` the example prints
     QuietVM      quiet;
@@ -720,14 +792,11 @@ TEST_CASE("doctest_run_blankline") {
     // `<BLANKLINE>` is an empty line: `>>> print()` writes one
     QuietVM      quiet;
     rvm::VM&     vm = quiet.vm;
-    QuietVM      module_vm;
-    rvm::VM&     mv = module_vm.vm;
-    rvm::Module* module = test_module(mv);
-    run_module(mv, module, "def add(a, b):\n    return a + b\n");
+    rvm::Module* module = test_module(vm);
+    run_module(vm, module, "def add(a, b):\n    return a + b\n");
 
     lython::DoctestBlock block = run_block("<module>");
-    lython::DoctestResult const result =
-        lython::run_doctest_block(mv, block, module->globals);
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, module->globals);
     INFO(describe(result));
     // the four examples of the module docstring, the last one is the `<BLANKLINE>` one
     CHECK(result.attempted == 4);
@@ -777,7 +846,8 @@ TEST_CASE("doctest_run_syntax_error") {
     QuietVM quiet;
     rvm::VM& vm = quiet.vm;
 
-    lython::DoctestResult const result = lython::run_doctest_block(vm, run_block("broken"), nullptr);
+    lython::DoctestResult const result =
+        lython::run_doctest_block(vm, run_block("broken"), nullptr);
     REQUIRE(result.failed() == 1);
     CHECK(result.failures[0].kind == lython::DoctestFailure::Kind::SyntaxError);
     CHECK(result.failures[0].source == "1 +");
@@ -801,24 +871,33 @@ TEST_CASE("doctest_run_file") {
                   failure.diff + "]\n";
     }
     INFO(failed);
-    // the module docstring (4), add (1), loop (1), ellipsis (1), spaced (1), raises (1),
-    // wrong_exception (1), broken (1) and skipped (1, not attempted)
-    CHECK(result.attempted == 11);
+    // the module docstring (4), add (1), loop (1), ellipsis (1), ellipsis_middle (3),
+    // ellipsis_and_spacing (1), spaced (1), raises (1), wrong_exception (1),
+    // unexpected_exception (1), raises_after_output (1), broken (1) and skipped (1, not
+    // attempted)
+    CHECK(result.attempted == 17);
     // the `+SKIP` one is not attempted
     CHECK(result.skipped == 1);
-    // wrong_exception (the ZeroDivisionError) and broken (the syntax error)
-    CHECK(result.failed() == 2);
+    // wrong_exception (the ZeroDivisionError), unexpected_exception, raises_after_output and
+    // broken (the syntax error)
+    CHECK(result.failed() == 4);
 }
 
 TEST_CASE("doctest_collect_a_directory") {
-    // collect_doctests walks a directory: the fixture is found, and so is the standard library
-    // skip (a module the VM provides is not doctested)
+    // collect_doctests walks a directory recursively: every fixture of tests/cases/doctest is
+    // read, and the module name of a block is the one of its file
     lython::DoctestList<lython::DoctestBlock> const blocks =
-        lython::collect_doctests({case_path("run.py").string()});
+        lython::collect_doctests({case_path("").string()});
     std::string const ids = block_ids(blocks);
     INFO(ids);
     CHECK(ids.find("run.py::<module>") != std::string::npos);
     CHECK(ids.find("run.py::add") != std::string::npos);
+    // the other fixtures of the folder, so the walk went past run.py
+    CHECK(ids.find("extract.py::<module>") != std::string::npos);
+    CHECK(ids.find("qualname.py::Widget.method") != std::string::npos);
+    // the documents are collected too
+    CHECK(ids.find("nested.rst::") != std::string::npos);
+    CHECK(ids.find("blocks.md::") != std::string::npos);
 
     // a module of the standard library: its examples are CPython's, they are not collected
     fs::path const enum_py = fs::path(rvm::default_library_dir()) / "enum.py";

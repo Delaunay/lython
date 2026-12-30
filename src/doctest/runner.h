@@ -55,7 +55,9 @@ struct DoctestFailure {
     // a unified diff of `want` and `got` (`-` the expected lines, `+` the actual ones), only
     // when `kind` is Output
     std::string diff;
-    // the message of the exception the example raised (Kind::Exception)
+    // Kind::Exception: the last line of the traceback of what happened instead — the exception
+    // that was raised when none was expected, the one that does not match when another one was
+    // expected, or "no exception was raised" when the example raised nothing
     std::string exception;
 };
 

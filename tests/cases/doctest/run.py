@@ -71,12 +71,50 @@ def raises():
 
 
 def wrong_exception():
-    """An expected exception that is not the one raised.
+    """An expected exception whose type is not the one raised.
 
     >>> 1 / 0
     Traceback (most recent call last):
       ...
-    ValueError: nope
+    ValueError: division by zero
+    """
+
+
+def unexpected_exception():
+    """An example that raises and expects nothing.
+
+    >>> 1 / 0
+    """
+
+
+def raises_after_output():
+    """An example that writes and then raises: the output written before it is not the expected
+    output, the exception is the failure.
+
+    >>> before()
+    before
+    """
+
+
+def ellipsis_middle():
+    """`...` between two pieces of the expected output.
+
+    >>> print([1, 2, 3, 4])  # doctest: +ELLIPSIS
+    [1, ..., 4]
+
+    >>> print('axxbyyc')  # doctest: +ELLIPSIS
+    a...b...c
+
+    >>> print('axbxb')  # doctest: +ELLIPSIS
+    a...b
+    """
+
+
+def ellipsis_and_spacing():
+    """+ELLIPSIS together with +NORMALIZE_WHITESPACE.
+
+    >>> print('a  b  c')  # doctest: +ELLIPSIS, +NORMALIZE_WHITESPACE
+    a b ...
     """
 
 
