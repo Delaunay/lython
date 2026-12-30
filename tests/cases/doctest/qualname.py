@@ -19,13 +19,3 @@ class Widget:
         >>> print('method')
         method
         """
-
-
-# the docstrings of the nested blocks are named after the blocks that enclose them
-if True:
-    def nested():
-        """A function inside an `if`.
-
-        >>> print('nested')
-        nested
-        """

@@ -7,6 +7,7 @@
 
 
 # a comment
+
 def spaced():
     """The block starts after a blank line.
 

@@ -1,5 +1,4 @@
 #include "doctest/extract.h"
-#include <cstdio>
 
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
@@ -253,7 +252,9 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         example.source = source;
 
         // the expected output: every following line until a blank line, a `>>>`/`...` line,
-        // or the end of the block. `<BLANKLINE>` is kept verbatim (the runner translates it)
+        // or the end of the block. `<BLANKLINE>` is kept verbatim (the runner translates it).
+        // An indented `...` is the body of a traceback, not a `...` prompt: it is the expected
+        // output, so it does not end the example.
         Array<String> want_lines;
         while (j < lines.size()) {
             String const& want_line = lines[j];
@@ -262,9 +263,10 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
             if (trimmed.empty()) {
                 break;
             }
+            bool const indented = !want_line.empty() &&
+                                  (want_line[0] == ' ' || want_line[0] == '\t');
             if (is_prompt(want_line, ">>>") ||
-                (is_prompt(want_line, "...") &&
-                 strip(want_line) != "Traceback (most recent call last):")) {
+                (is_prompt(want_line, "...") && !indented)) {
                 break;
             }
             // a `# doctest: +NAME` line is a directive of the block, not the output of the
@@ -274,11 +276,6 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
             }
             want_lines.push_back(want_line);
             j += 1;
-        }
-
-        printf("PROBE WANT lines=%d j=%d lines.size=%d traceback=%d\n", (int)want_lines.size(), (int)j, (int)lines.size(), (int)traceback);
-        for (std::size_t k = 0; k < want_lines.size(); k++) {
-            printf("PROBE   want[%d]=[%s]\n", (int)k, std::string(want_lines[k].begin(), want_lines[k].end()).c_str());
         }
 
         // the expected output of a traceback is what follows its `Traceback` prefix: the body
@@ -384,12 +381,21 @@ String docstring_text(Token const& tok) {
     return tok.identifier();
 }
 
-// the opening line of the docstring text: the text starts on the line the token ends on, or
-// on the next one when the text starts with a newline
+int count_newlines(String const& text) {
+    int n = 0;
+    for (char c: text) {
+        if (c == '\n') {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+// the file line of the first line of the docstring text. The token's line is the line the
+// lexer stopped reading on (the closing quotes); the text starts `newlines` lines above it.
 int docstring_offset(Token const& tok) {
-    // the line of the token is the line the lexer stopped reading on, the one after the
-    // opening quotes of a docstring that opens with a newline: the text starts there
-    return tok.line() + 1;
+    String const doc = docstring_text(tok);
+    return tok.line() - count_newlines(doc);
 }
 
 bool opens_block(int8 type) {
@@ -479,11 +485,6 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                 int const indent = find_indent(doc);
                 Array<String> lines = split_lines(dedent(doc, indent));
 
-                printf("PROBE DOC indent=%d doc=[%s]\n", indent, std::string(doc.begin(), doc.end()).c_str());
-                for (std::size_t k = 0; k < lines.size(); k++) {
-                    printf("PROBE   line[%d]=[%s]\n", (int)k, std::string(lines[k].begin(), lines[k].end()).c_str());
-                }
-
                 // the block default: a `# doctest: +NAME` on its own line before the first
                 // `>>>`. It is read here (and not in parse_examples) because a docstring whose
                 // text starts with a newline has its body on the line after the token, so the
@@ -491,16 +492,12 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                 for (std::size_t k = 0; k < lines.size(); k++) {
                     String const& line    = lines[k];
                     String const  trimmed = strip(line);
-                    if (trimmed.empty()) {
-                        continue;
-                    }
                     if (is_prompt(line, ">>>")) {
                         break;
                     }
                     if (starts_with(trimmed, "# doctest:")) {
                         parse_directives(trimmed, block.module_default);
                     }
-                    break;
                 }
 
                 parse_examples(lines, block.offset, block.module_default, block.examples);
@@ -563,11 +560,15 @@ Array<DoctestBlock> extract_text_doctests(String const& filename, String const& 
         block.offset   = int(i) + 1;  // 1-based file line
         block.qualname = "";          // a text file has no qualname
 
-        // collect the lines of the block: `>>>`, `...`, blank, or indented lines. A fenced
-        // markdown block ends at its closing fence, otherwise a line at column 0 that is
-        // neither a prompt, nor a blank line, nor indented ends it (python's doctest.testfile)
+        // collect the lines of the block: `>>>`, `...`, blank, indented, and the expected
+        // output of an example. A fenced markdown block ends at its closing fence, otherwise a
+        // line at column 0 that is neither a prompt, nor a blank line, nor indented ends it --
+        // but only when it follows a blank line (prose between two blocks): a column-0 line
+        // that directly follows a prompt or an output line is the expected output of the
+        // example, not prose (python's doctest.testfile)
         Array<String> block_lines;
-        std::size_t   j = i;
+        std::size_t   j            = i;
+        bool          after_blank  = true;  // the line before the block is not part of it
         while (j < lines.size()) {
             String const& bl      = lines[j];
             String const  trimmed = strip(bl);
@@ -575,19 +576,27 @@ Array<DoctestBlock> extract_text_doctests(String const& filename, String const& 
             bool const    indented   = !bl.empty() && (bl[0] == ' ' || bl[0] == '\t');
             bool const    fence_line = trimmed.size() >= 3 &&
                                        (starts_with(trimmed, "```") || starts_with(trimmed, "~~~"));
-            // a line at column 0 that is neither a prompt, nor a blank line, nor indented ends
-            // the block (python's doctest.testfile), unless the block is fenced: there only
-            // the closing fence ends it
             if (indented) {
                 block_lines.push_back(bl);
-            } else if (trimmed.empty() || prompt) {
+                after_blank = false;
+            } else if (trimmed.empty()) {
                 block_lines.push_back(bl);
+                after_blank = true;
+            } else if (prompt) {
+                block_lines.push_back(bl);
+                after_blank = false;
             } else if (fence && fence_line) {
                 // the closing fence is not part of the block
                 fence = false;
                 break;
-            } else {
+            } else if (after_blank) {
+                // a column-0 line after a blank line is prose: it ends the block
                 break;
+            } else {
+                // a column-0 line right after a prompt or an output line is the expected
+                // output of the example
+                block_lines.push_back(bl);
+                after_blank = false;
             }
             j += 1;
         }
@@ -620,16 +629,12 @@ Array<DoctestBlock> extract_text_doctests(String const& filename, String const& 
         for (std::size_t k = 0; k < dedented_lines.size(); k++) {
             String const& line     = dedented_lines[k];
             String const  trimmed  = strip(line);
-            if (trimmed.empty()) {
-                continue;
-            }
             if (is_prompt(line, ">>>")) {
                 break;
             }
             if (starts_with(trimmed, "# doctest:")) {
                 parse_directives(trimmed, block.module_default);
             }
-            break;
         }
 
         parse_examples(dedented_lines, block.offset, block.module_default, block.examples);
