@@ -23,10 +23,10 @@
 #include <string>
 #include <unordered_map>
 
-#include "ast/nodes.h"
 #include "diagnostics.h"
-#include "dtypes.h"
+#include "lexer/buffer.h"
 #include "lexer/lexer.h"
+#include "mcp/tools.h"
 #include "sema/importlib.h"
 #include "sema/sema.h"
 
@@ -60,6 +60,9 @@ struct FileAnalysis {
     bool parsed = false;
     // a path or a read error, which the tools turn into an isError result
     std::string error;
+    // the index of the file was built (`outline`, `show`): the workspace holds it, keyed by this
+    // analysis (see Workspace::symbol_index)
+    bool indexed = false;
 
     bool ok() const { return error.empty(); }
 };
@@ -108,8 +111,24 @@ class Workspace
     // read, parse and analyse `confined` into `entry->analysis` (the entry is dropped first)
     void read_and_analyse(Entry& entry, std::string const& confined);
 
+    // the index of `path`, built on the first use and kept beside the analysis it was built from
+    // (`outline`, `show`): rebuilt whenever the file is analysed again
+  public:
+    SymbolIndex const& symbol_index(std::string const& path);
+
+    // the symbol of `name` over the files of the workspace, matched on its trailing segments
+    // (`C.m`, `mod.C.m` and `pkg.mod.C.m` find the same symbol). A name two files hold resolves
+    // to the first one the workspace walked
+    SymbolEntry const* resolve_symbol(std::string const& name, std::string& file);
+
+  private:
+
     std::string root_dir;
     std::unordered_map<std::string, Entry> entries;
+    // the index of every analysis that was indexed, keyed by the analysis it was built from
+    // (a file analysed again gets a new analysis and a new index; the one of the analysis that
+    // was freed is dropped here)
+    std::unordered_map<FileAnalysis const*, std::unique_ptr<SymbolIndex>> indexes;
 };
 
 }  // namespace mcp

@@ -50,6 +50,15 @@ std::vector<std::string> codes_of(Array<Diagnostic> const& diagnostics) {
     return out;
 }
 
+// the array of a member of a JSON object (an absent member or one that is not an array fails the
+// REQUIRE)
+json::Array const& member_array(json::Value const& value, char const* key) {
+    json::Value const* member = value.find(key);
+    REQUIRE(member != nullptr);
+    REQUIRE(member->is_array());
+    return member->as_array();
+}
+
 // the text of a member of a JSON object (an absent or a non string member fails the REQUIRE)
 std::string member_text(json::Value const& value, char const* key) {
     json::Value const* member = value.find(key);
@@ -275,7 +284,7 @@ TEST_CASE("MCP_workspace") {
     SECTION("every .py / .ly file of the root is walked") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
-        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "syntax.py"});
+        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "pkg/mod.py", "syntax.py"});
     }
 }
 
@@ -315,7 +324,7 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
-        REQUIRE(result.structured.find("files")->as_int() == 3);
+        REQUIRE(result.structured.find("files")->as_int() == 4);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
@@ -387,16 +396,27 @@ TEST_CASE("MCP_tool_diagnostics") {
 
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
-        REQUIRE(tools.size() == 1);
-        REQUIRE(member_text(tools[0], "name") == "diagnostics");
+        // the table of the server: `outline`, `show` and `diagnostics`, every one with its schema
+        REQUIRE(tools.size() == 3);
+        REQUIRE(member_text(tools[0], "name") == "outline");
+        REQUIRE(member_text(tools[1], "name") == "show");
+        REQUIRE(member_text(tools[2], "name") == "diagnostics");
+        for (json::Value const& tool: tools) {
+            REQUIRE_FALSE(member_text(tool, "description").empty());
+        }
 
         // the parameters are a JSON schema: every property carries its type
-        json::Value const& schema = *tools[0].find("inputSchema");
+        json::Value const& schema = *tools[2].find("inputSchema");
         REQUIRE(member_text(schema, "type") == "object");
         json::Value const& properties = *schema.find("properties");
         REQUIRE(member_text(*properties.find("file"), "type") == "string");
         REQUIRE(member_text(*properties.find("all"), "type") == "boolean");
         REQUIRE_FALSE(member_text(*properties.find("file"), "description").empty());
+
+        json::Value const& outline_schema = *tools[0].find("inputSchema");
+        REQUIRE(member_text(*outline_schema.find("properties")->find("file"), "type") == "string");
+        json::Value const& show_schema = *tools[1].find("inputSchema");
+        REQUIRE(member_text(*show_schema.find("properties")->find("symbol"), "type") == "string");
 
         Workspace workspace(fixture_root());
         json::Value call = json::parse(R"({"name": "diagnostics",
@@ -412,5 +432,134 @@ TEST_CASE("MCP_tool_diagnostics") {
         json::Value unknown = tool_call(workspace, json::parse(R"({"name": "nope"})"));
         REQUIRE(unknown.find("isError")->as_bool());
         REQUIRE(member_text(unknown.find("content")->as_array()[0], "text") == "unknown tool: nope");
+    }
+}
+
+TEST_CASE("MCP_tool_outline_show") {
+    outlog().disable_all();
+
+    // the fixture of tests/mcp/proj/pkg/mod.py: a package module holding a class with a variable,
+    // a method and a nested class, a function and a variable of its own
+    Workspace workspace(fixture_root());
+
+    SECTION("the outline of a file: the classes, the methods, the functions and the variables") {
+        ToolResult result = tool_outline(workspace, json::parse(R"({"file": "pkg/mod.py"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "file") == "pkg/mod.py");
+        REQUIRE(member_text(result.structured, "module") == "pkg.mod");
+
+        json::Array const& classes = member_array(result.structured, "classes");
+        REQUIRE(classes.size() == 2);
+        REQUIRE(member_text(classes[0], "name") == "C");
+        REQUIRE(member_text(classes[0], "qualified_name") == "pkg.mod.C");
+        REQUIRE(classes[0].find("lineno")->as_int() == 4);
+        REQUIRE(classes[0].find("end_lineno")->as_int() == 12);
+        REQUIRE(classes[0].find("col_offset")->as_int() == 0);
+        REQUIRE(member_text(classes[0], "type") == "Type");
+        // the nested class is qualified through its own: `pkg.mod.C.Inner`
+        REQUIRE(member_text(classes[1], "qualified_name") == "pkg.mod.C.Inner");
+        REQUIRE(classes[1].find("lineno")->as_int() == 10);
+        REQUIRE(classes[1].find("end_lineno")->as_int() == 12);
+
+        json::Array const& functions = member_array(result.structured, "functions");
+        REQUIRE(functions.size() == 1);
+        REQUIRE(member_text(functions[0], "name") == "top");
+        REQUIRE(member_text(functions[0], "qualified_name") == "pkg.mod.top");
+        REQUIRE(functions[0].find("lineno")->as_int() == 15);
+        REQUIRE(functions[0].find("end_lineno")->as_int() == 16);
+        REQUIRE(member_text(functions[0], "signature") == "(z)");
+
+        json::Array const& methods = member_array(result.structured, "methods");
+        REQUIRE(methods.size() == 2);
+        REQUIRE(member_text(methods[0], "qualified_name") == "pkg.mod.C.m");
+        REQUIRE(methods[0].find("lineno")->as_int() == 7);
+        REQUIRE(methods[0].find("end_lineno")->as_int() == 8);
+        REQUIRE(methods[0].find("col_offset")->as_int() == 4);
+        // the signature is built out of the `Arguments`: the default, the `*args`, the keyword
+        // only `b`, the `**kw` and the arrow
+        REQUIRE(member_text(methods[0], "signature") == "(self, a: int = 2, *args, b, **kw) -> str");
+        REQUIRE(member_text(methods[1], "qualified_name") == "pkg.mod.C.Inner.im");
+        REQUIRE(member_text(methods[1], "signature") == "(self)");
+
+        json::Array const& variables = member_array(result.structured, "variables");
+        // the variable of the class and the one of the module
+        REQUIRE(variables.size() == 2);
+        REQUIRE(member_text(variables[0], "qualified_name") == "pkg.mod.C.x");
+        REQUIRE(variables[0].find("lineno")->as_int() == 5);
+        REQUIRE(member_text(variables[1], "qualified_name") == "pkg.mod.VALUE");
+        REQUIRE(variables[1].find("lineno")->as_int() == 19);
+
+        // the members of `object` are not listed: the class holds what its own body defines
+        for (json::Value const& entry: methods) {
+            std::string const name = member_text(entry, "name");
+            REQUIRE(name != "__init__");
+            REQUIRE(name.find("__") == std::string::npos);
+        }
+    }
+
+    SECTION("a file that is not there is an isError result") {
+        ToolResult result = tool_outline(workspace, json::parse(R"({"file": "nope.py"})"));
+        REQUIRE(result.is_error);
+        REQUIRE(result.summary.find("cannot stat") != std::string::npos);
+
+        ToolResult none = tool_outline(workspace, json::parse(R"({})"));
+        REQUIRE(none.is_error);
+        REQUIRE(none.summary.find("parameter 'file' is required") != std::string::npos);
+    }
+
+    SECTION("the source of one symbol, under any of its names") {
+        // the whole qualified name, the one without the package and the bare one: the same symbol
+        std::vector<std::string> const names = {"pkg.mod.C.m", "mod.C.m", "C.m"};
+        for (std::string const& name: names) {
+            json::Object arguments;
+            arguments.emplace_back("symbol", json::Value(name));
+            ToolResult result = tool_show(
+                workspace, json::parse(std::string(json::dump(json::Value(std::move(arguments))))));
+            REQUIRE_FALSE(result.is_error);
+            REQUIRE(member_text(result.structured, "qualified_name") == "pkg.mod.C.m");
+            REQUIRE(member_text(result.structured, "file") == "pkg/mod.py");
+            REQUIRE(result.structured.find("lineno")->as_int() == 7);
+            REQUIRE(result.structured.find("end_lineno")->as_int() == 8);
+            REQUIRE(member_text(result.structured, "source") ==
+                    "    def m(self, a: int = 2, *args, b, **kw) -> str:\n        return \"m\"");
+        }
+    }
+
+    SECTION("a variable is shown through the statement that binds it") {
+        ToolResult result = tool_show(workspace, json::parse(R"({"symbol": "pkg.mod.VALUE"})"));
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "qualified_name") == "pkg.mod.VALUE");
+        REQUIRE(result.structured.find("lineno")->as_int() == 19);
+        REQUIRE(result.structured.find("end_lineno")->as_int() == 19);
+        REQUIRE(member_text(result.structured, "source") == "VALUE = 1");
+    }
+
+    SECTION("a symbol of another file resolves to the file it is in") {
+        ToolResult result = tool_show(workspace, json::parse(R"({"symbol": "clean.VALUE"})"));
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "file") == "clean.py");
+    }
+
+    SECTION("an unknown symbol is an isError result naming it") {
+        ToolResult result = tool_show(workspace, json::parse(R"({"symbol": "nope.nope"})"));
+        REQUIRE(result.is_error);
+        REQUIRE(result.summary == "unknown symbol: nope.nope");
+
+        ToolResult none = tool_show(workspace, json::parse(R"({})"));
+        REQUIRE(none.is_error);
+        REQUIRE(none.summary.find("parameter 'symbol' is required") != std::string::npos);
+    }
+
+    SECTION("the call of the two tools through `tool_call`") {
+        json::Value outline = tool_call(workspace, json::parse(
+                                            R"({"name": "outline", "arguments": {"file": "pkg/mod.py"}})"));
+        REQUIRE(outline.find("isError")->as_bool() == false);
+        REQUIRE(member_text(*outline.find("structuredContent"), "module") == "pkg.mod");
+
+        json::Value show = tool_call(workspace, json::parse(
+                                           R"({"name": "show", "arguments": {"symbol": "C.m"}})"));
+        REQUIRE(show.find("isError")->as_bool() == false);
+        REQUIRE(member_text(*show.find("structuredContent"), "qualified_name") == "pkg.mod.C.m");
     }
 }

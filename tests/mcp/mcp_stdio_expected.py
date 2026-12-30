@@ -9,21 +9,39 @@ The script of mcp_stdio.sh holds one line of every case: initialize (its protoco
 a notification (no reply), tools/list, ping, a line that is not JSON (-32700, id null), a line over
 the 16 MiB cap (one -32600, id null: the server drops the line and stays up), an unknown method
 (-32601), a request with an id of null (answered with an id of null) and a message whose method is
-not a string (not a message of the protocol: no reply).
+not a string (not a message of the protocol: no reply), plus one `outline` and one `show` call over
+the package module of the fixture.
 
 `ping` answers an empty object, not null: a mutant that answers null is caught by the line below.
 
 The server runs on the fixture of tests/mcp/proj (tests/CMakeLists.txt passes `--root`), so the
-`tools/list` reply holds the tool table and the two `tools/call` replies are the diagnostics of
-that fixture: three files, one record each, sorted by (file, line).
+`tools/list` reply holds the tool table, the `tools/call` replies of `diagnostics` are the records
+of that fixture (four files, two records, sorted by (file, line)) and the ones of `outline` and of
+`show` are the API of its package module.
 """
 
 import re
 import sys
 
-# the tool table of `tools/list`: the name and the schema of the `diagnostics` tool. Every
-# property is a JSON schema object (type + description): an MCP client validates `inputSchema`
-TOOLS = ('{"tools":[{"name":"diagnostics",'
+# the tool table of `tools/list`: the name and the schema of `outline` and of `show`, then the one
+# of `diagnostics`. Every property is a JSON schema object (type + description): an MCP client
+# validates `inputSchema`
+OUTLINE_TOOL = ('{"tools":[{"name":"outline",'
+                '"description":"the classes, the functions, the methods and the variables one '
+                'file of the workspace defines, with their qualified names, their locations and '
+                'their signatures",'
+                '"inputSchema":{"type":"object","properties":{"file":{"type":"string",'
+                '"description":"the file to outline, relative to the workspace"}},'
+                '"required":["file"]}}')
+SHOW_TOOL = (',{"name":"show","description":"the source of one symbol of the workspace, the '
+             'lines of its definition",'
+             '"inputSchema":{"type":"object","properties":{"symbol":{"type":"string",'
+             '"description":"the qualified name of the symbol to show (a bare `C.m` or `mod.C.m` '
+             'matches the same symbol as `pkg.mod.C.m`)"}},'
+             '"required":["symbol"]}}')
+
+# the tool table of `tools/list`: the name and the schema of the `diagnostics` tool
+TOOLS = (',{"name":"diagnostics",'
          '"description":"the diagnostics of one file of the workspace, or of every file of it '
          '(`all`)",'
          '"inputSchema":{"type":"object","properties":{'
@@ -39,7 +57,34 @@ MISSING = ('{"code":"E-import-module-not-found","severity":"error","message":"Mo
            'No module named \'nope\'","file":"import.py","range":{"lineno":2,"col_offset":0,'
            '"end_lineno":2,"end_col_offset":11},"related":[]}')
 ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
-       '"files":3,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
+       '"files":4,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
+
+# the API of tests/mcp/proj/pkg/mod.py, as `outline` writes it: the classes (the nested one
+# qualified through its own), the function, the methods (with the signature built out of the
+# `Arguments`) and the variables, every one with its qualified name and its locations
+OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
+           '"end_lineno":12,"col_offset":0,"signature":"()","type":"Type"},'
+           '{"name":"Inner","qualified_name":"pkg.mod.C.Inner","lineno":10,'
+           '"end_lineno":12,"col_offset":4,"signature":"()","type":"Type"}],'
+           '"file":"pkg/mod.py","functions":[{"name":"top","qualified_name":"pkg.mod.top",'
+           '"lineno":15,"end_lineno":16,"col_offset":0,"signature":"(z)",'
+           '"type":"(None) -> None"}],'
+           '"methods":[{"name":"m","qualified_name":"pkg.mod.C.m","lineno":7,'
+           '"end_lineno":8,"col_offset":4,'
+           '"signature":"(self, a: int = 2, *args, b, **kw) -> str",'
+           '"type":"(C, int, None) -> str"},'
+           '{"name":"im","qualified_name":"pkg.mod.C.Inner.im","lineno":11,'
+           '"end_lineno":12,"col_offset":8,"signature":"(self)",'
+           '"type":"(Inner) -> None"}],'
+           '"module":"pkg.mod","variables":[{"name":"x","qualified_name":"pkg.mod.C.x",'
+           '"lineno":5,"end_lineno":5,"col_offset":4,"signature":"","type":"i32"},'
+           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":19,'
+           '"end_lineno":19,"col_offset":0,"signature":"","type":"i32"}]}')
+
+# the source of one symbol, the lines `lineno..end_lineno` of its file sliced out of the buffer
+SHOW = ('{"end_lineno":8,"file":"pkg/mod.py","lineno":7,'
+        '"qualified_name":"pkg.mod.C.m","source":"    def m(self, a: int = 2, *args, b, '
+        '**kw) -> str:\\n        return \\"m\\""}')
 
 # the records of the one file the script asks for
 ONE = ('{"diagnostics":[' + SYNTAX + '],'
@@ -48,12 +93,18 @@ ONE = ('{"diagnostics":[' + SYNTAX + '],'
 EXPECTED = [
     '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":'
     '{"name":"lython","version":"<hash>"},"capabilities":{"tools":{}}}}',
-    '{"jsonrpc":"2.0","id":2,"result":' + TOOLS + '}',
+    '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + TOOLS + '}',
     '{"jsonrpc":"2.0","id":3,"result":{}}',
     '{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"2 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ALL + '}}',
     '{"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"1 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ONE + '}}',
+    '{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"2 class(es), '
+    '1 function(s), 2 method(s), 2 variable(s)"}],"isError":false,'
+    '"structuredContent":' + OUTLINE + '}}',
+    '{"jsonrpc":"2.0","id":11,"result":{"content":[{"type":"text","text":"    def m(self, '
+    'a: int = 2, *args, b, **kw) -> str:\\n        return \\"m\\""}],"isError":false,'
+    '"structuredContent":' + SHOW + '}}',
     '{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"path is outside the '
     'workspace: /etc/passwd"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"parameter \'name\' must be a '
