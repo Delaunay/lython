@@ -15,12 +15,12 @@ FILE* internal_fopen(String filename) {
     FILE* file;
 
 #if (defined __STDC_LIB_EXT1__) || BUILD_WINDOWS
-    auto err = fopen_s(&file, filename.c_str(), "r");
+    auto err = fopen_s(&file, filename.c_str(), "rb");
     if (err != 0) {
         throw FileError("{}: File `{}` does not exist", filename);
     }
 #else
-    file = fopen(filename.c_str(), "r");
+    file = fopen(filename.c_str(), "rb");
 
     if (!file) {
         throw FileError("{}: File `{}` does not exist", filename);
@@ -30,40 +30,48 @@ FILE* internal_fopen(String filename) {
     return file;
 }
 
+String universal_newlines(String code) {
+    if (code.find('\r') == String::npos) {
+        return code;
+    }
+    String out;
+    out.reserve(code.size());
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        if (!(code[i] == '\r' && i + 1 < code.size() && code[i + 1] == '\n')) {
+            out.push_back(code[i]);
+        }
+    }
+    return out;
+}
+
 AbstractBuffer::~AbstractBuffer() {}
 
 FileBuffer::FileBuffer(String const& name): _file_name(name) {
-
-    _file = internal_fopen(_file_name);
+    FILE* file = internal_fopen(_file_name);
+    char  chunk[65536];
+    std::size_t n = 0;
+    while ((n = fread(chunk, 1, sizeof(chunk), file)) > 0) {
+        _code.append(chunk, n);
+    }
+    fclose(file);
+    _code = universal_newlines(std::move(_code));
 
     init();
 }
 
-FileBuffer::~FileBuffer() { fclose(_file); }
+FileBuffer::~FileBuffer() {}
 
 void FileBuffer::reset() {
-    fseek(_file, 0, SEEK_SET);
+    _pos = 0;
     AbstractBuffer::reset();
 }
 
 String FileBuffer::getline(int start_line, int end_line) {
-    fpos_t pos;
-    fgetpos(_file, &pos);
-    //--
-
     String result;
     result.reserve(128);
-    fseek(_file, start_line, SEEK_SET);
-
-    int c = fgetc(_file);
-
-    while (c != '\n' && c != EOF) {
-        result.push_back(char(c));
-        c = fgetc(_file);
+    for (std::size_t i = std::size_t(start_line); i < _code.size() && _code[i] != '\n'; ++i) {
+        result.push_back(_code[i]);
     }
-
-    // --
-    fsetpos(_file, &pos);
     return result;
 }
 

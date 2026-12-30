@@ -26,6 +26,7 @@ ExprRet ExampleVisitor::call(Call_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::joinedstr(JoinedStr_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::formattedvalue(FormattedValue_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::constant(Constant_t* n, int depth) { return ExprRet(); }
+ExprRet ExampleVisitor::xml(XML_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::attribute(Attribute_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::subscript(Subscript_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::starred(Starred_t* n, int depth) { return ExprRet(); }
