@@ -144,6 +144,7 @@ TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
+TEST_MACRO(complexity .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 
@@ -539,6 +540,98 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
   PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+
+# the cyclomatic complexity of the functions of a file (src/ast/complexity.h)
+ADD_TEST(
+  NAME lython_complexity
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity -h
+)
+
+# the table of the case file: one record per function, sorted by complexity, the file and the
+# line of the function in one column
+ADD_TEST(
+  NAME lython_complexity_table
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_table PROPERTIES
+  PASS_REGULAR_EXPRESSION "complexity\\.py:160")
+
+# --min shows only the functions of complexity N and above
+ADD_TEST(
+  NAME lython_complexity_min
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --min 3 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_min PROPERTIES
+  PASS_REGULAR_EXPRESSION "complexity\.everything" FAIL_REGULAR_EXPRESSION "complexity\.plain")
+
+# --max: 0 while every function is at or below N, 1 as soon as one is above it (for CI)
+ADD_TEST(
+  NAME lython_complexity_max_ok
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 10 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_ok PROPERTIES WILL_FAIL FALSE)
+
+ADD_TEST(
+  NAME lython_complexity_max_fail
+  WORKING_DIRECTORY .
+  # the exit code is checked, not only "the run failed": a crash would pass a bare WILL_FAIL
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 2 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py > /dev/null 2>&1; test \$? -eq 1"
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_fail PROPERTIES WILL_FAIL FALSE)
+
+# --max 1: every function of the case file is above it, the run fails
+ADD_TEST(
+  NAME lython_complexity_max_fail_all
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 1 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py > /dev/null 2>&1; test \$? -eq 1"
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_fail_all PROPERTIES WILL_FAIL FALSE)
+
+# --max 100: nothing is above it, the run passes
+ADD_TEST(
+  NAME lython_complexity_max_ok_all
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 100 ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py > /dev/null 2>&1; test \$? -eq 0"
+)
+SET_TESTS_PROPERTIES(lython_complexity_max_ok_all PROPERTIES WILL_FAIL FALSE)
+
+# a file that could not be parsed is reported and the run fails with 2, whatever --max says:
+# a CI gate must not pass on a file it did not look at
+ADD_TEST(
+  NAME lython_complexity_syntax_error
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --max 100 ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly > /dev/null 2>&1; test \$? -eq 2"
+)
+SET_TESTS_PROPERTIES(lython_complexity_syntax_error PROPERTIES WILL_FAIL FALSE)
+
+# --json: one array of objects, one per function
+ADD_TEST(
+  NAME lython_complexity_json
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
+)
+SET_TESTS_PROPERTIES(lython_complexity_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\{\"name\": \"complexity\\.everything\", \"file\": \"[^\\\"]*\", \"lineno\": 160, \"complexity\": 6, \"statements\": 6, \"depth\": 4, \"rank\": \"B\"")
+
+# the output of --json is one JSON array and nothing else: it starts with `[`, ends with `]`,
+# holds the records separated by a single comma, and parses. A ctest cannot run a JSON parser
+# portably, so the shape is checked with a script: `,,` (two records written one after the other,
+# the bug this guards against) and the leading and trailing brackets are what is looked at
+ADD_TEST(
+  NAME lython_complexity_json_array
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py 2>/dev/null | grep -v stdout > '${CMAKE_CURRENT_BINARY_DIR}/complexity.json'; test \$(head -c 1 '${CMAKE_CURRENT_BINARY_DIR}/complexity.json') = '[' -a \$(tail -c 2 '${CMAKE_CURRENT_BINARY_DIR}/complexity.json' | head -c 1) = ']' -a \$(grep -c ',,' '${CMAKE_CURRENT_BINARY_DIR}/complexity.json') -eq 0"
+)
+SET_TESTS_PROPERTIES(lython_complexity_json_array PROPERTIES WILL_FAIL FALSE)
 
 ADD_TEST(
   NAME lython_profile
