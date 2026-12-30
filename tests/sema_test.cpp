@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -20,6 +22,7 @@
 #include "sema/sema.h"
 #include "utilities/strings.h"
 #include "logging/logging.h"
+#include "cli/commands/linter.h"
 #include "lowering/anf.h"
 #include "comptime/fold.h"
 #include "rvm/library.h"
@@ -1411,6 +1414,319 @@ static std::vector<std::string> stub_snapshot() {
     return snapshot;
 }
 
+// the modules of the register VM: sema reads the source of the ones it has (the standard library
+// of lib/, the frozen modules), the native modules (C++ code) are bound with unknown content
+static void rvm_read_source() {
+    ImportLib::instance()->read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
+    };
+}
+
+// the modules of the register VM are analysed by sema (its standard library, lib/): the names
+// they bind are known, the relative imports inside them resolve, the native modules (C++ code)
+// stay unknown
+TEST_CASE("SEMA_RVM_Library_Modules") {
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    rvm_read_source();
+
+    // the packages of the tests (importpkg, nspkg) are modules of the import paths
+    ImportLib::instance()->add_to_path(
+        String((std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm").string().c_str()));
+
+    // the errors of the module `code`, read as the file `file` (a relative import resolves
+    // against it)
+    auto analyse = [](String const& code, String const& file) {
+        StringBuffer    reader(String(code.c_str()), file);
+        Lexer           lex(reader);
+        Parser          parser(lex);
+        Module*         mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+        SemanticAnalyser sema;
+        sema.rewrite_calls = false;
+        sema.exec(mod, 0);
+        std::vector<std::string> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        delete mod;
+        return errors;
+    };
+    auto here = [&analyse](String const& code) { return analyse(code, String("<test>")); };
+
+    SECTION("the standard library of the VM is analysed") {
+        // json, collections, pathlib and typing are the modules of lib/ (python code)
+        CHECK(here("import json\nfrom collections import OrderedDict\n"
+                   "from pathlib import Path\n"
+                   "from typing import Optional\n"
+                   "print(json.dumps({\"a\": 1}), Path(\".\"), OrderedDict(), Optional[int])\n")
+                  .empty());
+        // the names of lib/ have their types: a misuse is reported (an unknown name accepts it)
+        CHECK(here("from textwrap import dedent\ndedent(1, 2, 3)\n") ==
+              std::vector<std::string>{
+                  "TypeError: dedent() takes 1 positional argument but 3 were given"});
+        // a name the module does not bind is unknown (python: ImportError, sema: unknown)
+        CHECK(here("from json import no_such_name_at_all\nprint(no_such_name_at_all)\n").empty());
+        // a module of lib/ that imports the standard library of the VM itself: its own names are
+        // known (the members of an Enum are the values the class binds)
+        CHECK(here("from enum import Enum, auto\n"
+                   "class Colour(Enum):\n"
+                   "    RED = auto()\n"
+                   "    BLUE = 2\n"
+                   "print(Colour.RED, Colour.BLUE)\n")
+                  .empty());
+    }
+
+    SECTION("the native modules are unknown") {
+        // math is C++ code: every name it binds is unknown, but there is no error
+        CHECK(here("import math\nprint(math.sqrt(4), math.nope())\n").empty());
+    }
+
+    SECTION("the relative imports of the package of the tests resolve") {
+        // tests/rvm/importpkg: `from .base import VALUE`, `from . import helpers`,
+        // `from .sub import deep` and, inside sub, `from ..base import public`
+        CHECK(here("import importpkg.relative_user\n"
+                   "print(importpkg.relative_user.VALUE, importpkg.relative_user.helpers.double(2))\n"
+                   "print(importpkg.relative_user.sub.deep.DEEP)\n")
+                  .empty());
+        // a submodule is a module: the names it binds are not the names of the package
+        CHECK(here("from importpkg.sub import deep\nprint(deep.DEEP)\n").empty());
+    }
+
+    SECTION("a relative import outside a package") {
+        CHECK(here("from .base import VALUE\n") ==
+              std::vector<std::string>{
+                  "ImportError: attempted relative import with no known parent package"});
+    }
+}
+
+// an import cycle (lib/ has them): a module being imported binds its names as unknown, each module
+// is read once. A module that cannot be read is not left reserved: it is looked up again
+TEST_CASE("SEMA_Import_Cycle") {
+    std::map<std::string, int> reads;
+    ImportLib                  lib;
+    lib.read_files     = false;
+    lib.runtime_module = [](String const& name) { return name.rfind("cyc_", 0) == 0; };
+    lib.read_source    = [&reads](String const& name) {
+        reads[name.c_str()] += 1;
+        ImportLib::ModuleSource source;
+        if (name == "cyc_a") {
+            source.code = "import cyc_b\nA = 1\n";
+        } else if (name == "cyc_b") {
+            source.code = "from cyc_a import A\nB = A\n";
+        }
+        return source;
+    };
+
+    String           code("import cyc_a\nfrom cyc_b import B\n");
+    StringBuffer     reader(code);
+    Lexer            lex(reader);
+    Parser           parser(lex);
+    Module*          mod = parser.parse_module();
+    SemanticAnalyser sema(&lib);
+    sema.exec(mod, 0);
+    CHECK(sema.errors.empty());
+    CHECK(reads["cyc_a"] == 1);
+    CHECK(reads["cyc_b"] == 1);
+    delete mod;
+
+    CHECK(lib.importfile(StringRef("cyc_missing")) == nullptr);
+    CHECK(lib.importfile(StringRef("cyc_missing")) == nullptr);
+    CHECK(reads["cyc_missing"] == 2);
+}
+
+// the logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
+// lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics: they are not mixed
+// unless --verbose (`lython rvm` does the same: outlog().disable_all()). `lython lint` is the only
+// place that turns them off, so the logs of an analysis stay on (the tests and the VM read them).
+// --no-logs keeps them off even with --verbose (a lint of a program importing the standard library
+// logs far more than it reports)
+TEST_CASE("SEMA_Lint_Logs") {
+    SECTION("the logs are off unless --verbose") {
+        outlog().enable_all();
+        REQUIRE(outlog().is_enabled(LogLevel::Trace));
+
+        std::string file = (std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" /
+                            "builtin_value_dunders.py").string();
+        std::vector<std::string> argv{"lint", "--verbose", file.c_str()};
+        LinterCmd lint;
+        lint.parser();
+        lint.args->parse_args(argv);
+        CHECK(lint.args->get<bool>("--verbose"));
+        lint.main(*lint.args);
+        CHECK(outlog().is_enabled(LogLevel::Trace));
+
+        // without it the logs are off
+        LinterCmd quietcmd;
+        quietcmd.parser();
+        std::vector<std::string> quiet{"lint", file.c_str()};
+        quietcmd.args->parse_args(quiet);
+        CHECK_FALSE(quietcmd.args->get<bool>("--verbose"));
+        quietcmd.main(*quietcmd.args);
+        CHECK_FALSE(outlog().is_enabled(LogLevel::Trace));
+
+        // --no-logs keeps them off with --verbose as well
+        LinterCmd silentcmd;
+        silentcmd.parser();
+        std::vector<std::string> silent{"lint", "--verbose", "--no-logs", file.c_str()};
+        silentcmd.args->parse_args(silent);
+        CHECK(silentcmd.args->get<bool>("--no-logs"));
+        silentcmd.main(*silentcmd.args);
+        CHECK_FALSE(outlog().is_enabled(LogLevel::Trace));
+
+        // the logs of the other analyses stay on: `lython lint` is the only place that turns them
+        // off (the tests, the VM and the wasm API read them)
+        outlog().enable_all();
+        REQUIRE(outlog().is_enabled(LogLevel::Trace));
+    }
+}
+
+// the imports of `lython lint` are its own: it does not read the hooks another embedding set on the
+// process wide cache of ImportLib (the wasm API, the tests), and the modules it reads are not kept
+// for a later analysis. A module the VM provides is analysed (its names are known, a relative
+// import inside it resolves), a native module (C++ code) stays unknown
+TEST_CASE("SEMA_Lint_Import_Lib") {
+    ImportLib* shared        = ImportLib::instance();
+    auto       previous_hook = shared->runtime_module;
+
+    // a hook of another embedding: every module of the process is one of unknown content, and no
+    // source is read for them
+    shared->runtime_module = [](String const&) { return true; };
+    shared->read_source    = nullptr;
+
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    std::string           file   = (folder / "json_module.py").string();
+
+    // the modules of the process wide cache: the ones another analysis imported before this one
+    // (SEMA_Import_Shared, SEMA_rvm_programs) are still there
+    std::vector<String> before;
+    for (String const& name: {String("typing"), String("json")}) {
+        if (shared->is_imported(name)) {
+            before.push_back(name);
+        }
+    }
+
+    SECTION("the modules of the VM are analysed, not taken for unknown modules") {
+        // the command sets the hooks of the embedding it is, not the ones the process wide cache
+        // holds: the lint of a program importing the standard library of the register VM reports no
+        // diagnostic (the hook of the cache would bind every module with unknown content, and the
+        // program would not even be checked)
+        {
+            std::vector<std::string> argv{"lint", file.c_str()};
+            LinterCmd                cmd;
+            cmd.parser();
+            cmd.args->parse_args(argv);
+            CHECK(cmd.main(*cmd.args) == 0);
+        }
+    }
+
+    SECTION("the modules it reads are not left in the process wide cache") {
+        // the hooks of the embedding are set again by the command, the modules it reads are its own
+        {
+            std::vector<std::string> argv{"lint", file.c_str()};
+            LinterCmd                cmd;
+            cmd.parser();
+            cmd.args->parse_args(argv);
+            CHECK(cmd.main(*cmd.args) == 0);
+        }
+        // the cache of the process holds the modules it held before: the ones `lython lint`
+        // analysed are its own, they are freed with it
+        for (String const& name: before) {
+            CHECK(shared->is_imported(name));
+        }
+    }
+
+    SECTION("--path: the modules of the program are looked up there") {
+        std::filesystem::path dir = std::filesystem::temp_directory_path() / "lython_lint_path";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "lint_path_helper.py") << "def h(a):\n    return a\n";
+        std::ofstream(dir / "lint_path_main.py") << "from lint_path_helper import h\nh(1, 2)\n";
+        std::string main = (dir / "lint_path_main.py").string();
+        std::string path = dir.string();
+
+        // found: the call is checked against the helper (one error: h takes 1 argument)
+        std::vector<std::string> argv{"lint", "--quiet", "--path", path, main};
+        LinterCmd                cmd;
+        cmd.parser();
+        cmd.args->parse_args(argv);
+        std::ostringstream captured;
+        std::streambuf*    previous = std::cout.rdbuf(captured.rdbuf());
+        int                code     = cmd.main(*cmd.args);
+        std::cout.rdbuf(previous);
+        std::string out = captured.str();
+        CHECK(code == 1);
+        CHECK(out.find("ModuleNotFoundError") == std::string::npos);
+        CHECK(out.find("h() takes 1 positional argument but 2 were given") != std::string::npos);
+        std::filesystem::remove_all(dir);
+    }
+
+    // the hooks of the other embedding are left as they were
+    shared->runtime_module = previous_hook;
+}
+
+// a module read from one of the import paths is named by the importer, not by the directory it was
+// read from: `tests/rvm/importpkg/sub/deep.py` is `importpkg.sub.deep`, so the relative imports of
+// the modules of the packages resolve against their package (`from ..base import x` in
+// importpkg.sub reads importpkg.base) and a module of the program is not named after the path the
+// importer happened to find it at
+TEST_CASE("SEMA_Import_Named_By_Its_Importer") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    ImportLib*            imports = ImportLib::instance();
+    imports->add_to_path(String(folder.string().c_str()));
+
+    // the module of the package: its name is the name it was imported as, its package the one the
+    // relative imports of its own relative imports resolve against
+    ImportLib::ImportedLib* deep = imports->importfile(StringRef("importpkg.sub.deep"));
+    REQUIRE(deep != nullptr);
+    REQUIRE(deep->mod != nullptr);
+    CHECK(str(deep->mod->name) == "importpkg.sub.deep");
+    CHECK(str(deep->mod->package) == "importpkg.sub");
+
+    // a module the importer reads itself (the modules of the VM, `read_source`) is named the same
+    // way: the file the embedding gives names it for the diagnostics, not for the imports
+    ImportLib local;
+    local.runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    local.read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
+    };
+    ImportLib::ImportedLib* json = local.importfile(StringRef("json"));
+    REQUIRE(json != nullptr);
+    REQUIRE(json->mod != nullptr);
+    CHECK(str(json->mod->name) == "json");
+    CHECK(str(json->mod->package).empty());
+
+    // a module given to the compiler by hand (`<stdin>`, `<test>`: the file names of the analyses)
+    // is not named: it is no package, a relative import in it is an ImportError
+    // (SEMA_RVM_Library_Modules)
+    for (String const& file: {String("<stdin>"), String("<test>")}) {
+        String       code("from .base import VALUE\n");
+        StringBuffer reader(code, file);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        CHECK(str(mod->name).empty());
+        CHECK(str(mod->package).empty());
+        delete mod;
+    }
+}
+
 static std::string stub_changes(std::vector<std::string> const& before,
                                 std::vector<std::string> const& after) {
     if (before.size() != after.size()) {
@@ -1433,6 +1749,7 @@ TEST_CASE("SEMA_rvm_programs") {
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
+    rvm_read_source();
 
     std::vector<std::filesystem::path> programs;
     for (auto const& entry: std::filesystem::directory_iterator(folder)) {
@@ -1457,6 +1774,9 @@ TEST_CASE("SEMA_rvm_programs") {
             Parser       parser(lex);
             Module*      mod = parser.parse_module();
             REQUIRE(!parser.has_errors());
+            // the program is the module `name`: its relative imports and `__name__` resolve
+            mod->name    = name;
+            mod->package = String();
 
             // as the register VM runs it (rvm::compile_code): the calls are not rewritten
             std::vector<std::string> stub_before = stub_snapshot();
@@ -1805,6 +2125,7 @@ TEST_CASE("SEMA_Soundness") {
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
+    rvm_read_source();
 
     static const SoundnessCase cases[] = {
         // an operand of unknown type gives an unknown result (`path / "a"` is not a str)
