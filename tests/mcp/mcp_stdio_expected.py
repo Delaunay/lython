@@ -21,13 +21,15 @@ that fixture: three files, one record each, sorted by (file, line).
 import re
 import sys
 
-# the tool table of `tools/list`: the name and the schema of the `diagnostics` tool
+# the tool table of `tools/list`: the name and the schema of the `diagnostics` tool. Every
+# property is a JSON schema object (type + description): an MCP client validates `inputSchema`
 TOOLS = ('{"tools":[{"name":"diagnostics",'
          '"description":"the diagnostics of one file of the workspace, or of every file of it '
          '(`all`)",'
          '"inputSchema":{"type":"object","properties":{'
-         '"file":"the file to analyse, relative to the workspace",'
-         '"all":"analyse every .py / .ly file of the workspace"},"required":[]}}]}')
+         '"file":{"type":"string","description":"the file to analyse, relative to the workspace"},'
+         '"all":{"type":"boolean","description":"analyse every .py / .ly file of the workspace"}},'
+         '"required":[]}}]}')
 
 # the records of the fixture, in the order the tool sorts them (by file, then by line)
 SYNTAX = ('{"code":"E-syntax","severity":"error","message":"SyntaxError: Expected: identifier '
@@ -37,7 +39,7 @@ MISSING = ('{"code":"E-import-module-not-found","severity":"error","message":"Mo
            'No module named \'nope\'","file":"import.py","range":{"lineno":2,"col_offset":0,'
            '"end_lineno":2,"end_col_offset":11},"related":[]}')
 ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
-       '"files":3,"summary":"2 error(s), 0 warning(s)"}')
+       '"files":3,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
 
 # the records of the one file the script asks for
 ONE = ('{"diagnostics":[' + SYNTAX + '],'

@@ -8,10 +8,7 @@
 #include <sstream>
 #include <utility>
 
-#if BUILD_POSIX
-#  include <fcntl.h>
-#  include <unistd.h>
-#endif
+#include "os/files.h"
 
 namespace lython {
 namespace jsonrpc {
@@ -167,22 +164,20 @@ std::streamsize read_available(std::istream& in, char* buffer, std::streamsize l
     // the stream is cleared before the read: a stream left in a fail state (the eofbit of a
     // previous read, a badbit) would read nothing and end the loop at once
     in.clear();
-#if BUILD_POSIX
-    // the bytes of the pipe: `read` returns after the first of them, and a stream that is not
-    // synchronized with C stdio holds none of them
+    // the bytes of the pipe, read from fd 0 on every system: `read` returns after the first of
+    // them, and a stream that is not synchronized with C stdio holds none of them. std::cin
+    // itself would not do: its `sgetn` waits until `limit` bytes came (Windows), and a client that
+    // waits for the reply of its request before it writes the next one would wait forever
     if (in.rdbuf() == std::cin.rdbuf()) {
-        std::streamsize count = ::read(STDIN_FILENO, buffer, std::size_t(limit));
-        if (count < 0) {
-            // EINTR: the read is tried again; EAGAIN on a descriptor in non blocking mode: nothing
-            // now, and the loop ends rather than spin on it
-            if (errno == EINTR) {
-                return read_available(in, buffer, limit);
-            }
+        std::string bytes;
+        // an error (EAGAIN on a descriptor in non blocking mode): nothing now, and the loop ends
+        // rather than spin on it. files::read tries EINTR again
+        if (lython::files::read(0, std::size_t(limit), bytes) != 0) {
             return 0;
         }
-        return std::streamsize(count);
+        std::copy(bytes.begin(), bytes.end(), buffer);
+        return std::streamsize(bytes.size());
     }
-#endif
     // what the stream serves now: one byte is asked for first, so that a streambuf whose get area
     // is momentarily empty (a stream that serves one piece at a time) still serves the first byte
     // of what it holds, and the rest of the piece is taken with `sgetn` (a string stream serves

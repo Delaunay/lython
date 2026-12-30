@@ -53,8 +53,9 @@ std::string relative_of(fs::path const& path, fs::path const& root) {
 // The workspace
 
 Workspace::Workspace(std::string root): root_dir(std::move(root)) {
-    // the files of the root import each other: the root is one of the import paths
-    ImportLib::instance()->add_to_path(String(root.c_str()));
+    // the files of the root import each other: the root is one of the import paths. `root_dir` is
+    // read here, not the parameter: the parameter was moved into it above
+    ImportLib::instance()->add_to_path(String(root_dir.c_str()));
     // the modules of the register VM have no source sema can read: an import of one binds it as a
     // module of unknown content (as `lython lint --path`, src/cli/commands/linter.cpp)
     ImportLib::instance()->runtime_module = [](String const& name) {
@@ -100,6 +101,8 @@ static void free_analysis(FileAnalysis& analysis) {
     analysis.sema = nullptr;
     delete analysis.lex;
     analysis.lex = nullptr;
+    delete analysis.reader;
+    analysis.reader = nullptr;
     delete analysis.mod;
     analysis.mod = nullptr;
     analysis.diagnostics = Array<Diagnostic>();
@@ -132,27 +135,38 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
 
     // the source is read whole: the lexer reads it from the string, so `source_line()` (the
     // printers, the text output) has the lines of the file and the records carry its name
-    StringBuffer reader(String(analysis.source.c_str(), analysis.source.size()),
-                        String(analysis.path.c_str()));
-    Lexer*       lex = new Lexer(reader);
-    Parser       parser(*lex);
+    //
+    // the buffer and the lexer are owned by the entry: `Lexer` keeps `AbstractBuffer&`, so a
+    // buffer of this function would dangle as soon as it returns, and `source_line()` of the
+    // kept lexer would read freed memory
+    analysis.reader = new StringBuffer(String(analysis.source.c_str(), analysis.source.size()),
+                                       String(analysis.path.c_str()));
+    analysis.lex    = new Lexer(*analysis.reader);
+    Parser          parser(*analysis.lex);
 
     Module* mod = nullptr;
     try {
         mod = parser.parse_module();
     } catch (RecursionDepthError const& err) {
+        // the entry owns the buffer and the lexer: nothing of them is handed over
+        delete analysis.lex;
+        analysis.lex = nullptr;
+        delete analysis.reader;
+        analysis.reader = nullptr;
         analysis.error = std::string("RecursionError: ") + err.what();
         entry.cached   = true;
         return;
     } catch (std::exception const& err) {
+        delete analysis.lex;
+        analysis.lex = nullptr;
+        delete analysis.reader;
+        analysis.reader = nullptr;
         analysis.error = std::string("parse error: ") + err.what();
         entry.cached   = true;
         return;
     }
 
     analysis.mod = mod;
-    analysis.lex = lex;
-    lex          = nullptr;  // the entry owns it from now on
 
     // the records of the parser and of sema are one list: the parser's first
     analysis.diagnostics = parser.diagnostics();
@@ -214,6 +228,9 @@ FileAnalysis const& Workspace::analyse(std::string const& path, std::string& con
     // the cache without resolving the path again
     Entry& entry = entries[path];
     entry.analysis.path = path;
+    // the entry may hold the refusal of an earlier call (a symbolic link that was re-pointed out
+    // of the root): the error of the analysis is the one of *this* call
+    entry.analysis.error.clear();
 
     fs::path asked(path);
     if (asked.empty()) {
@@ -255,17 +272,10 @@ FileAnalysis const& Workspace::analyse(std::string const& path, std::string& con
 }
 
 Workspace::~Workspace() {
-    // the analyser first: it refers to the nodes of the module (ImportLib::~ImportLib)
+    // every entry is freed the way `read_and_analyse` frees it: the analyser first (it refers to
+    // the nodes of the module), then the lexer, then the buffer it reads, then the module
     for (auto& item: entries) {
-        item.second.analysis.sema = nullptr;
-    }
-    for (auto& item: entries) {
-        delete item.second.analysis.sema;
-        item.second.analysis.sema = nullptr;
-        delete item.second.analysis.lex;
-        item.second.analysis.lex = nullptr;
-        delete item.second.analysis.mod;
-        item.second.analysis.mod = nullptr;
+        free_analysis(item.second.analysis);
     }
 }
 

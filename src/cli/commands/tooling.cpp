@@ -5,6 +5,7 @@
 #include "lsp/lsp.h"
 #include "logging/logging.h"
 #include "mcp/tools.h"
+#include "os/terminal.h"
 #include "revision_data.h"
 #include "sema/importlib.h"
 #include "utilities/strings.h"
@@ -235,6 +236,8 @@ class ProtocolStream
 };
 
 int serve(jsonrpc::Framing framing, jsonrpc::Dispatcher& dispatcher) {
+    // the messages are counted in bytes: stdin reads them as they are
+    os::binary_stdin();
     ProtocolStream stream;
     jsonrpc::Server server(framing, dispatcher);
     // the notifications the server writes on its own (the diagnostics of a document) go on the

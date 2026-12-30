@@ -48,6 +48,9 @@ struct FileAnalysis {
     Module*     mod  = nullptr;
     // owned: the lexer of the source, kept because the printers and `source_line()` read it
     Lexer*      lex  = nullptr;
+    // owned: the buffer the lexer reads. `Lexer` keeps `AbstractBuffer&` (src/lexer/lexer.h), so
+    // the buffer outlives the analysis: it is freed after the lexer, before the module
+    StringBuffer* reader = nullptr;
     // owned: the analyser sema ran on `mod`, nullptr when the module did not parse
     SemanticAnalyser* sema = nullptr;
     // the records of the parser first, then the ones of sema

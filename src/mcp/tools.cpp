@@ -99,13 +99,19 @@ ToolResult one_file(Workspace& workspace, std::string const& path) {
 
 // every `.py` / `.ly` file of the workspace: the records merged and sorted by (file, line)
 ToolResult every_file(Workspace& workspace) {
-    Array<Diagnostic>      merged;
+    Array<Diagnostic>        merged;
+    json::Array              skipped;
     std::vector<std::string> files = workspace.python_files();
     for (std::string const& path: files) {
         FileAnalysis const& analysis = workspace.file(path);
         if (!analysis.ok()) {
             // a file the workspace refuses (a symbolic link out of the root, a file it cannot
-            // read) is skipped: the whole workspace is still answered
+            // read) is not analysed: it is reported as skipped, so that the answer never claims
+            // "0 error(s)" for a file that was never read
+            json::Object member;
+            member.emplace_back("file", json::Value(analysis.path));
+            member.emplace_back("error", json::Value(analysis.error));
+            skipped.push_back(json::Value(std::move(member)));
             continue;
         }
         for (Diagnostic const& diagnostic: analysis.diagnostics) {
@@ -120,11 +126,17 @@ ToolResult every_file(Workspace& workspace) {
     });
 
     std::string const summary = summary_of(merged);
+    // the summary counts the files that could not be read: a workspace whose analysis was
+    // incomplete is not "0 error(s)". Counted before `skipped` is moved into the document
+    std::string const text = summary + (skipped.empty() ? std::string()
+                                                        : ", " + std::to_string(skipped.size()) +
+                                                              " file(s) skipped");
     json::Object members;
     members.emplace_back("diagnostics", json::Value(diagnostics_array(merged)));
     members.emplace_back("files", json::Value(int64_t(files.size())));
-    members.emplace_back("summary", json::Value(summary));
-    return ToolResult{json::Value(std::move(members)), summary, false};
+    members.emplace_back("skipped", json::Value(std::move(skipped)));
+    members.emplace_back("summary", json::Value(text));
+    return ToolResult{json::Value(std::move(members)), text, false};
 }
 
 }  // namespace
@@ -133,8 +145,19 @@ json::Array tool_descriptions() {
     json::Array out;
 
     json::Object properties;
-    properties.emplace_back("file", json::Value("the file to analyse, relative to the workspace"));
-    properties.emplace_back("all", json::Value("analyse every .py / .ly file of the workspace"));
+    // a JSON schema property (type + description): an MCP client validates `inputSchema`
+    json::Object file_property;
+    file_property.emplace_back("type", json::Value("string"));
+    file_property.emplace_back("description",
+                               json::Value("the file to analyse, relative to the workspace"));
+    properties.emplace_back("file", json::Value(std::move(file_property)));
+
+    json::Object all_property;
+    all_property.emplace_back("type", json::Value("boolean"));
+    all_property.emplace_back("description",
+                              json::Value("analyse every .py / .ly file of the workspace"));
+    properties.emplace_back("all", json::Value(std::move(all_property)));
+
     out.push_back(tool_description("diagnostics",
                                    "the diagnostics of one file of the workspace, or of every file "
                                    "of it (`all`)",

@@ -115,6 +115,12 @@ Branch* generatorexp();
 // XML (lython extension, not python)
 Branch* xml();
 
+// Typed mode (gr_typed.cpp): programs that parse, pass sema --strict and run
+Branch* typed_program();
+Branch* typed_statement();
+Branch* typed_expr();
+Branch* typed_atom();
+
 // Helpers
 Branch* body();
 Branch* block();

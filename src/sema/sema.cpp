@@ -587,12 +587,14 @@ namespace {
 // GCObject::shared_owner, so it belongs to this analysis, not to the tree it was read of. The
 // kind of a node is set by its constructor, so the node is made through GCObject::new_root and
 // parented with GCObject::add_child (the kind of the type it copies)
-#define LY_COPY_TYPE(KIND)                                                              \
-    ({                                                                                  \
-        KIND* node = GCObject::new_root<KIND>();                                       \
-        parent->add_child(node);                                                       \
-        node;                                                                           \
-    })
+// (a function, not a GNU statement expression: MSVC has none)
+template <typename KIND, typename Parent>
+static KIND* copy_type_node(Parent* parent) {
+    KIND* node = GCObject::new_root<KIND>();
+    parent->add_child(node);
+    return node;
+}
+#define LY_COPY_TYPE(KIND) copy_type_node<KIND>(parent)
 
 // the location of the type is the one of the source: the copy prints as written
 static void copy_location(TypeExpr* dst, TypeExpr const* src) {

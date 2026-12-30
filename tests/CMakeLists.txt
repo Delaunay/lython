@@ -35,6 +35,7 @@ ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/gr_pattern.cpp
   fuzzer/gr_mod.cpp
   fuzzer/gr_xml.cpp
+  fuzzer/gr_typed.cpp
 )
 TARGET_LINK_LIBRARIES(liblythonfuzz liblython liblogging)
 TARGET_INCLUDE_DIRECTORIES(liblythonfuzz PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fuzzer)
@@ -517,7 +518,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
 )
 SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES
-  PASS_REGULAR_EXPRESSION "^hello.120.read: root:.status=0")
+  PASS_REGULAR_EXPRESSION "^hello.120.read: # the.status=0")
 SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "stopped:")
 # the traceback of an uncaught exception shows the source lines of the file
@@ -618,7 +619,9 @@ DEEP_INPUT_TEST(rvm_cmp_no_fold cmp 30000 "^True\nstatus=0" rvm --no-fold --file
 DEEP_INPUT_TEST(fmt_cmp cmp 100000 "< 99999\nprint.x.\nstatus=0" fmt FILE)
 SET_TESTS_PROPERTIES(lython_deep_fmt_cmp PROPERTIES TIMEOUT 30)
 DEEP_INPUT_TEST(lint_cmp cmp 100000 "status=0" lint FILE)
-SET_TESTS_PROPERTIES(lython_deep_lint_cmp PROPERTIES TIMEOUT 30)
+# 14-27 s under the sanitizers (ctest --parallel 4): 30 s timed out on a busy runner. A quadratic
+# parse of 100000 comparisons takes far longer than 120 s, so the limit still catches it
+SET_TESTS_PROPERTIES(lython_deep_lint_cmp PROPERTIES TIMEOUT 120)
 DEEP_INPUT_TEST(rvm_attr_too_deep attr 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
 DEEP_INPUT_TEST(fmt_sum sum 100000 "1 . 1\nprint.x.\nstatus=0" fmt FILE)
 DEEP_INPUT_TEST(lint_sum sum 30000 "status=0" lint FILE)

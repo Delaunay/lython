@@ -161,6 +161,94 @@ TEST_CASE("MCP_workspace") {
         fs::remove_all(root);
     }
 
+    SECTION("a file of the root imports a sibling of the root") {
+        // a root of its own, and the working directory is *not* it: the root is added to the
+        // import paths, so `import b` finds root/b.py wherever the server was started
+        std::string root = scratch_root("lython_mcp_workspace_import");
+        write_file(root + "/a.py", "import b\n\nx = b.value\n");
+        write_file(root + "/b.py", "value = 1\n");
+
+        std::string const here = fs::current_path().generic_string();
+        fs::current_path(fs::temp_directory_path());
+
+        Workspace workspace(root);
+        FileAnalysis const& analysis = workspace.file("a.py");
+        REQUIRE(analysis.ok());
+        REQUIRE(analysis.parsed);
+        REQUIRE(analysis.diagnostics.empty());
+
+        fs::current_path(here);
+        fs::remove_all(root);
+    }
+
+    SECTION("the lexer of an entry still reads the source after file() returned") {
+        Workspace workspace(fixture_root());
+        FileAnalysis const& analysis = workspace.file("clean.py");
+        REQUIRE(analysis.ok());
+
+        // the lexer keeps `AbstractBuffer&` (src/lexer/lexer.h): the buffer of the analysis must
+        // outlive the call, or `source_line()` reads freed memory
+        String line;
+        bool   complete = false;
+        REQUIRE(analysis.lex->source_line(2, line, complete));
+        REQUIRE(complete);
+        REQUIRE(line == "VALUE = 1");
+
+        // the printers read the same line through the buffer of the analysis
+        String from_buffer;
+        bool   buffer_complete = false;
+        REQUIRE(analysis.reader->source_line(2, from_buffer, buffer_complete));
+        REQUIRE(from_buffer == "VALUE = 1");
+    }
+
+    SECTION("a symbolic link out of the root is refused, and refused again once it is back") {
+        std::string root = scratch_root("lython_mcp_workspace_symlink");
+        fs::path    out  = fs::temp_directory_path() / "lython_mcp_outside.py";
+        fs::remove(out);
+        write_file(out.generic_string(), "x = nope\n");
+        fs::path link = fs::path(root) / "linked.py";
+        fs::remove(link);
+        fs::create_symlink(out, link);
+
+        Workspace workspace(root);
+        FileAnalysis const& refused = workspace.file("linked.py");
+        REQUIRE_FALSE(refused.ok());
+        REQUIRE(refused.error.find("outside the workspace") != std::string::npos);
+
+        // the link is re-pointed inside the root: the entry of the earlier refusal is not answered
+        // again, the file is read and analysed
+        fs::remove(link);
+        write_file(link.generic_string(), "y = 1\n");
+        FileAnalysis const& read = workspace.file("linked.py");
+        REQUIRE(read.ok());
+        REQUIRE(read.parsed);
+        REQUIRE(read.diagnostics.empty());
+        REQUIRE(read.source == "y = 1\n");
+
+        fs::remove(link);
+        fs::remove(out);
+        fs::remove_all(root);
+    }
+
+    SECTION("two roots whose names share a prefix") {
+        std::string root  = scratch_root("lython_mcp_proj");
+        std::string other = scratch_root("lython_mcp_proj2");
+        write_file(root + "/inside.py", "x = 1\n");
+        write_file(other + "/outside.py", "y = nope\n");
+
+        Workspace workspace(root);
+        FileAnalysis const& inside = workspace.file("inside.py");
+        REQUIRE(inside.ok());
+
+        // "../lython_mcp_proj2/outside.py" stays under the root as a text, but resolves outside it
+        FileAnalysis const& sibling = workspace.file("../lython_mcp_proj2/outside.py");
+        REQUIRE_FALSE(sibling.ok());
+        REQUIRE(sibling.error.find("outside the workspace") != std::string::npos);
+
+        fs::remove_all(root);
+        fs::remove_all(other);
+    }
+
     SECTION("a path outside the root is refused") {
         Workspace workspace(fixture_root());
 
@@ -228,6 +316,8 @@ TEST_CASE("MCP_tool_diagnostics") {
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
         REQUIRE(result.structured.find("files")->as_int() == 3);
+        // nothing was skipped: the summary of a complete walk stays the one of the records
+        REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
 
         json::Array const& diagnostics = result.structured.find("diagnostics")->as_array();
@@ -260,10 +350,53 @@ TEST_CASE("MCP_tool_diagnostics") {
         REQUIRE(none.summary.find("parameter 'file' is required") != std::string::npos);
     }
 
+    SECTION("all: a file the workspace refuses is reported as skipped") {
+        std::string root = scratch_root("lython_mcp_tool_all_skipped");
+        write_file(root + "/clean.py", "x = 1\n");
+        write_file(root + "/bad.py", "y = nope\n");
+        fs::path out  = fs::temp_directory_path() / "lython_mcp_outside_tool.py";
+        fs::remove(out);
+        write_file(out.generic_string(), "z = nope\n");
+        fs::path link = fs::path(root) / "linked.py";
+        fs::remove(link);
+        fs::create_symlink(out, link);
+
+        Workspace workspace(root);
+        ToolResult result = tool_diagnostics(workspace, json::parse(R"({"all": true})"));
+
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(result.structured.find("files")->as_int() == 3);
+        // the record of the file that was read, the link is not analysed at all
+        json::Array const& diagnostics = result.structured.find("diagnostics")->as_array();
+        REQUIRE(diagnostics.size() == 1);
+        REQUIRE(member_text(diagnostics[0], "code") == "E-name-undefined");
+
+        json::Array const& skipped = result.structured.find("skipped")->as_array();
+        REQUIRE(skipped.size() == 1);
+        // the file is named as the workspace read it: the target of the link, outside the root
+        REQUIRE(member_text(skipped[0], "file").find("lython_mcp_outside_tool.py") != std::string::npos);
+        REQUIRE(member_text(skipped[0], "error").find("outside the workspace") != std::string::npos);
+        // the summary says the walk was incomplete
+        REQUIRE(member_text(result.structured, "summary") ==
+                "1 error(s), 0 warning(s), 1 file(s) skipped");
+
+        fs::remove(link);
+        fs::remove(out);
+        fs::remove_all(root);
+    }
+
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
         REQUIRE(tools.size() == 1);
         REQUIRE(member_text(tools[0], "name") == "diagnostics");
+
+        // the parameters are a JSON schema: every property carries its type
+        json::Value const& schema = *tools[0].find("inputSchema");
+        REQUIRE(member_text(schema, "type") == "object");
+        json::Value const& properties = *schema.find("properties");
+        REQUIRE(member_text(*properties.find("file"), "type") == "string");
+        REQUIRE(member_text(*properties.find("all"), "type") == "boolean");
+        REQUIRE_FALSE(member_text(*properties.find("file"), "description").empty());
 
         Workspace workspace(fixture_root());
         json::Value call = json::parse(R"({"name": "diagnostics",
