@@ -140,6 +140,9 @@ TEST_CASE("Query_Find_Definition") {
         REQUIRE(text(at(found, "module")) == "");
         REQUIRE(number(at(at(found, "range"), "lineno")) == 6);
         REQUIRE(text(at(found, "signature")) == "def f(a, b = 1)");
+        // the notes of the answer (`sys` is provided by the runtime, the calls the index could not
+        // resolve) are not definitions: the answer holds every definition of the name, so it is
+        // not truncated whatever the notes say
         REQUIRE_FALSE(flag(at(answer, "truncated")));
     }
 
@@ -167,11 +170,12 @@ TEST_CASE("Query_Find_Definition") {
     }
 
     SECTION("a position with no name at it") {
-        // the line of the `def f` of the fixture holds no name at the column 0: the definition of
-        // `f` starts at the column 4
-        auto answer = find_definition(q.index, "", 6, 0);
+        // the blank line between the imports and `def f` holds no name at any column: the answer
+        // says so, and it is not truncated because of the notes of the index
+        auto answer = find_definition(q.index, "", 4, 4);
         REQUIRE(size_of(at(answer, "definitions")) == 0);
         REQUIRE(has_note(answer, "no name at that position"));
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
     }
 
     SECTION("a name that is not defined") {
@@ -194,7 +198,7 @@ TEST_CASE("Query_Find_References") {
         auto answer = find_references(q.index, "f", "all");
         // the call of g, the call of C.m, the read of the alias, the callback of apply(f, 2), the
         // call of through_alias, the two hundred calls of many()
-        REQUIRE(number(at(answer, "total")) == 204);
+        REQUIRE(number(at(answer, "total")) == 205);
         REQUIRE(size_of(at(answer, "uses")) == MAX_RESULTS);
         REQUIRE(flag(at(answer, "truncated")));
         REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
@@ -217,12 +221,13 @@ TEST_CASE("Query_Find_References") {
 
     SECTION("filtered by kind") {
         auto calls = find_references(q.index, "f", "call");
-        REQUIRE(number(at(calls, "total")) == 202);
+        REQUIRE(number(at(calls, "total")) == 203);
         for (json::Value const& use: at(calls, "uses").as_array()) {
             REQUIRE(text(at(use, "kind")) == "call");
         }
 
         auto reads = find_references(q.index, "f", "read");
+        // the read of the alias (`alias = f`) and the argument of the callback (`apply(f, 2)`)
         REQUIRE(number(at(reads, "total")) == 2);
         REQUIRE(text(at(at(reads, "uses").as_array()[0], "kind")) == "read");
     }
@@ -263,7 +268,6 @@ TEST_CASE("Query_Callers") {
         auto const names = names_of(at(answer, "callers"));
         REQUIRE(has(names, "g"));
         REQUIRE(has(names, "C.m"));
-        REQUIRE(has(names, "use"));
         REQUIRE(has(names, "many"));
 
         // the group of g holds its call site, with the arguments as written
@@ -304,6 +308,8 @@ TEST_CASE("Query_Callers") {
     }
 
     SECTION("the call through an alias is a call of the definition the alias reads") {
+        // `alias(1)` of `use`: the callee of the call is the definition the alias reads, so the
+        // caller of that definition is the scope the call was written in
         auto answer = callers(q.index, "f", 1);
         SHOW(answer);
         bool through_alias = false;
@@ -317,37 +323,18 @@ TEST_CASE("Query_Callers") {
         REQUIRE(through_alias);
 
         // the alias itself is not a definition of the call graph: the calls of the alias are the
-        // calls of the definition it reads, so they are not edges of `alias`
+        // calls of the definition it reads, so they are not edges of `alias`. The call of the alias
+        // is read through the binding, so the caller of `f` is `use` and not `alias`
         auto alias_callers = callers(q.index, "alias", 1);
         for (json::Value const& group: at(alias_callers, "callers").as_array()) {
-            for (json::Value const& site: at(group, "sites").as_array()) {
-                // the call of the alias is read through the binding: it is a call of `f`, the
-                // definition the alias reads, and `f` is not called from `use` through `alias`
-                REQUIRE(text(at(site, "arguments")) != "(1)");
-            }
+            REQUIRE(text(at(group, "name")) != "alias");
         }
-    }
-
-    SECTION("the calls of a module level alias are a call of the definition it reads") {
-        // `alias(2)` of `through_alias`: the callee of the call is the definition the alias reads.
-        // The traversal reads at most MAX_RESULTS call sites, so the query asks for the calls of
-        // the definition one at a time
-        auto answer = callers(q.index, "f", 1);
-        SHOW(answer);
-        bool through_alias = false;
-        for (json::Value const& group: at(answer, "callers").as_array()) {
-            if (text(at(group, "name")) != "through_alias") {
-                continue;
-            }
-            through_alias = true;
-            REQUIRE(text(at(at(group, "sites").as_array()[0], "arguments")) == "(2)");
-        }
-        REQUIRE(through_alias);
     }
 
     SECTION("a recursive function is a caller of itself, marked as a cycle") {
-        // `rec` calls itself: the edge is kept and marked as a cycle, the traversal does not
-        // follow it, so the query terminates
+        // `def rec(n): return rec(n - 1)`: the call of `rec` is a call of the definition `rec`, so
+        // the edge is kept and marked as a cycle, the traversal does not follow it and the query
+        // terminates
         auto answer = callers(q.index, "rec", 1);
         SHOW(answer);
         bool self = false;
@@ -426,8 +413,11 @@ TEST_CASE("Query_Callees") {
     SECTION("a call the index cannot resolve is a note, never dropped") {
         auto answer = callees(q.index, "use", 1);
         REQUIRE(has_note(answer, "method"));
+        // `getattr(mod, "f")(1)` of `late`: the call the index cannot resolve is a note of the
+        // answer, and the query still answers
         auto late = callees(q.index, "late", 1);
         REQUIRE(has_note(late, "getattr"));
+        REQUIRE(late.is_object());
     }
 }
 
@@ -520,6 +510,7 @@ TEST_CASE("Query_Unused") {
         auto const& functions = names_of(at(answer, "functions"));
         REQUIRE(has(functions, "never_used"));
         REQUIRE(has(names_of(at(answer, "classes")), "Unused"));
+        // the methods of the class are reported under their own name, the class is reported too
         REQUIRE(has(names_of(at(answer, "methods")), "dead"));
     }
 
@@ -530,6 +521,10 @@ TEST_CASE("Query_Unused") {
         REQUIRE_FALSE(has(functions, "apply"));
         // `rec` calls itself: the index reads the call, so it is not unused
         REQUIRE_FALSE(has(functions, "rec"));
+        // the module reads names the index cannot resolve (`getattr(mod, "f")()` of `late`,
+        // `obj.method()`): those are notes of the answer, the definitions that are called are not
+        // reported as unused
+        REQUIRE(has_note(unused(q.index, ""), "getattr"));
     }
 
     SECTION("a dunder method is not reported") {

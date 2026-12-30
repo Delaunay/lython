@@ -574,6 +574,24 @@ struct Indexer: comptime::Walk {
     // the arguments of a call as written (see `call_arguments`)
     String arguments_of(Call* call) { return call_arguments(source, call); }
 
+    // the source text of the range of a node, empty when it could not be read
+    String text_of(Node const* node) {
+        if (node == nullptr) {
+            return String();
+        }
+        Location const range = Location::of(node);
+        if (range.lineno < 1 || range.lineno > int(source->lines.size())) {
+            return String();
+        }
+        String const& text = source->lines[range.lineno - 1];
+        int           from = range.col_offset < 0 ? 0 : range.col_offset;
+        int           to   = range.end_col_offset < 0 ? int(text.size()) : range.end_col_offset;
+        if (from >= int(text.size()) || to <= from) {
+            return String();
+        }
+        return text.substr(from, to - from);
+    }
+
     void expr(ExprNode*& slot) override {
         if (slot == nullptr) {
             return;
@@ -604,6 +622,18 @@ struct Indexer: comptime::Walk {
                 expr(keyword.value);
             }
             exprs(call->varargs);
+
+            // the text the callee was written with: the name of a Name, the attribute of an
+            // Attribute, the text of the source line for anything else (`getattr(m, "f")`). The
+            // call site is made after the func is visited, so the note of a call the index could
+            // not resolve names the callee as it was written
+            if (Name const* callee_name = cast<Name>(call->func)) {
+                site.callee_text = str(callee_name->id);
+            } else if (Attribute const* callee_attr = cast<Attribute>(call->func)) {
+                site.callee_text = str(callee_attr->attr);
+            } else if (call->func != nullptr) {
+                site.callee_text = text_of(call->func);
+            }
             return;
         }
         if (Name* name = cast<Name>(slot)) {
@@ -752,6 +782,40 @@ struct Indexer: comptime::Walk {
 
 };
 
+// the text of every line of the file: `Use::line` and `CallSite::arguments` read it without
+// lexing the file again, and the arguments as written are the source text of the call (the
+// analyser fills in the defaults of the call it checked). The lexer keeps only the lines it
+// consumed, so the source is read once more here, the way the lexer reads it (the same file: one
+// that could not be read here could not be parsed either). The analysis of a module reads the
+// name of the errors it left out of these lines, so they are read before it
+static void read_source_lines(ModuleSource& source, String const& file) {
+    String code;
+    {
+        std::FILE* f = std::fopen(file.c_str(), "rb");
+        if (f != nullptr) {
+            char        buffer[4096];
+            std::size_t got = 0;
+            while ((got = std::fread(buffer, 1, sizeof(buffer), f)) > 0) {
+                code.append(buffer, got);
+            }
+            std::fclose(f);
+        }
+    }
+    source.text = universal_newlines(code);
+    String      line;
+    for (std::size_t i = 0; i < source.text.size(); i++) {
+        if (source.text[i] == '\n') {
+            source.lines.push_back(line);
+            line.clear();
+        } else {
+            line.push_back(source.text[i]);
+        }
+    }
+    if (!line.empty()) {
+        source.lines.push_back(line);
+    }
+}
+
 Location Location::of(CommonAttributes const* node) {
     Location        location;
     DiagnosticRange range = DiagnosticRange::of(node);
@@ -805,6 +869,11 @@ ModuleSource* SourceIndex::load(String file, String name) {
         diagnostics_.push_back(diagnostic);
     }
     source->error = source->mod == nullptr || !parser.get_errors().empty();
+    // the text of every line of the file, read before the analysis: `Use::line` and
+    // `CallSite::arguments` read it without lexing the file again, the arguments as written are the
+    // source text of the call, and the name of a name the analysis could not resolve is read out of
+    // the line it is on
+    read_source_lines(*source, file);
 
     if (source->mod != nullptr) {
         source->sema = new SemanticAnalyser(imports.get());
@@ -820,6 +889,47 @@ ModuleSource* SourceIndex::load(String file, String name) {
             source->dynamic_names      = source->sema->module_flags.dynamic_names;
             source->dynamic_attributes = source->sema->module_flags.dynamic_attributes;
             source->dynamic_imports    = source->sema->module_flags.dynamic_imports;
+            // the names the analysis of the module could not resolve: `getattr(m, "f")()` and
+            // `obj.method()` are calls the index cannot resolve either, and the queries that read
+            // the call graph report them. The names sema left unresolved are the ones of the
+            // NameErrors of the module, read out of its diagnostics and of the text of the lines
+            // they are on
+            for (Diagnostic const& diagnostic: source->sema->diagnostics(source->lex)) {
+                if (diagnostic.code != "E-name-undefined") {
+                    continue;
+                }
+                DiagnosticRange const& range = diagnostic.range;
+                if (range.lineno == DIAGNOSTIC_UNKNOWN) {
+                    continue;
+                }
+                if (range.lineno < 1 || range.lineno > int(source->lines.size())) {
+                    continue;
+                }
+                String const& text = source->lines[range.lineno - 1];
+                // the columns of a diagnostic are byte columns, the ones the lexer counts: the
+                // name is read at the column of the error, the one of the token that follows it
+                // when the range holds none
+                int from = range.col_offset >= 0 ? range.col_offset
+                                                 : (range.end_col_offset >= 0 ? range.end_col_offset
+                                                                              : 0);
+                if (from > int(text.size())) {
+                    from = int(text.size());
+                }
+                // the name as it is written at the range of the error: a name is an identifier,
+                // the characters around it are not part of it
+                while (from > 0 && (isalnum(static_cast<unsigned char>(text[from - 1])) ||
+                                    text[from - 1] == '_')) {
+                    from -= 1;
+                }
+                int to = from;
+                while (to < int(text.size()) &&
+                       (isalnum(static_cast<unsigned char>(text[to])) || text[to] == '_')) {
+                    to += 1;
+                }
+                if (to > from) {
+                    source->unresolved.insert(text.substr(from, to - from));
+                }
+            }
         } catch (...) {
             // a module nested too deeply, an internal error: the index of it stays partial
             source->error = true;
@@ -831,36 +941,6 @@ ModuleSource* SourceIndex::load(String file, String name) {
             source->error = true;
         }
 
-        // the text of every line of the file: `Use::line` and `CallSite::arguments` read it
-        // without lexing the file again, and the arguments as written are the source text of the
-        // call (the analyser fills in the defaults of the call it checked). The lexer keeps only
-        // the lines it consumed, so the source is read once more here, the way the lexer reads it
-        // (the same file: one that could not be read here could not be parsed either)
-        String code;
-        {
-            std::FILE* f = std::fopen(file.c_str(), "rb");
-            if (f != nullptr) {
-                char         buffer[4096];
-                std::size_t  got = 0;
-                while ((got = std::fread(buffer, 1, sizeof(buffer), f)) > 0) {
-                    code.append(buffer, got);
-                }
-                std::fclose(f);
-            }
-        }
-        source->text = universal_newlines(code);
-        String       line;
-        for (std::size_t i = 0; i < source->text.size(); i++) {
-            if (source->text[i] == '\n') {
-                source->lines.push_back(line);
-                line.clear();
-            } else {
-                line.push_back(source->text[i]);
-            }
-        }
-        if (!line.empty()) {
-            source->lines.push_back(line);
-        }
     }
 
     modules_.push_back(source);

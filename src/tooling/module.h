@@ -111,6 +111,10 @@ struct CallSite {
     Definition callee;       // resolved, or TargetKind::Unknown
     String     arguments;    // the arguments as written
     bool       variadic = false;  // f(*xs) / f(**kw): the arguments are not all known
+    // the name the call was written with when the callee resolves to nothing: `getattr(m, "f")`,
+    // a call of a parameter, an attribute the index cannot read. The queries that read the call
+    // graph report it (`unresolved`), it is never dropped silently
+    String     callee_text;
 };
 
 // one parsed and analysed module: the index owns all of it
@@ -128,6 +132,10 @@ struct ModuleSource {
     // `unused` reads them (the module of the index is analysed once)
     bool                dynamic_names      = false;
     bool                dynamic_attributes = false;
+    // the names the analysis of the module could not resolve (a NameError, "E-name-undefined"):
+    // `getattr(m, "f")()` and `obj.method()` are calls the index cannot resolve and the queries
+    // that read the call graph report them, so the module keeps the names sema left unresolved
+    Set<String>         unresolved;
     // the analysis of the module left a name it could not resolve: the module binds names the
     // index cannot account for
     bool                unresolved_names = false;
