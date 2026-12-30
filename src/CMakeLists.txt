@@ -149,6 +149,7 @@ SET(ADD_SOURCE
     ast/ops/attribute.cpp
     ast/ops/print.cpp
     ast/ops/circle.cpp
+    ast/ops/complexity.cpp
     builtin/operators.cpp
     codegen/cpp/cpp_gen.cpp
     codegen/clang/clang_gen.cpp
@@ -311,6 +312,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/code.cpp
     cli/commands/format.cpp
     cli/commands/codegen.cpp
+    cli/commands/complexity.cpp
     cli/commands/debug.cpp
     cli/commands/doc.cpp
     cli/commands/install.cpp
