@@ -23,6 +23,7 @@
 //
 
 #include "rvm/capabilities.h"
+#include "rvm/limits.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
 #include "rvm/opcodes.h"
@@ -52,6 +53,12 @@ struct RunResult {
     // the message to print (str(code) when the code is not an int or None)
     bool        exited    = false;
     int         exit_code = 0;
+    // why the run stopped (limits.h): Finished when it ran to its end, Exit on a SystemExit,
+    // Exception on an exception the program did not catch, and the reason of the host when a
+    // limit (Budget, Memory, Time, Output, Depth) stopped it
+    StopReason  reason = StopReason::Finished;
+    // the bytes written to the output of the VM (stdout + stderr)
+    std::size_t output_bytes = 0;
 };
 
 // Interned names used by the runtime
@@ -302,6 +309,14 @@ struct VM {
     VM(VM const&)            = delete;
     VM& operator=(VM const&) = delete;
 
+    // A VM made for a program the host does not trust (limits.h): the capabilities of
+    // `options.caps`, the limits of `options.limits`, the native modules of `options.deny_modules`
+    // refused (`import <name>`: a ModuleNotFoundError) and, when `options.root` is not empty,
+    // FileRead / FileWrite scoped to that directory. A sandbox denies `_os` and `threads` by
+    // default: they are the only natives that touch the OS besides the capability gated ones.
+    // The VM is made here and moved into the caller (a VM is not copyable)
+    static std::unique_ptr<VM> sandbox(SandboxOptions const& options);
+
     // Execution
     // ---------
 
@@ -332,6 +347,15 @@ struct VM {
     TValue async_next(TValue aiter);
     // the method `name` of the type of v bound to v (python's special method lookup)
     bool   type_method(TValue v, String* name, TValue& method);
+
+    // the bytes written to the output of the VM since the last run (run_source / run_module):
+    // the output of a run is counted from here, a VM whose host writes to VM::out is counted too
+    std::size_t output_written = 0;
+    // counts `bytes` written to the output of the VM (print(), the prompt of input()); the
+    // writes of a stream (sys.stdout.write, os.write) are counted by the output limit
+    void count_output(std::size_t bytes) {
+        output_written += bytes;
+    }
 
     // Configuration
     // -------------
@@ -416,6 +440,10 @@ struct VM {
     }
     [[noreturn]] void size_exceeded();
     [[noreturn]] void budget_exhausted();
+    // a limit of the host stopped the run (limits.h): a LimitError, a C++ exception carrying no
+    // TValue, that no python `except` clause can catch. The unwinder passes it through every
+    // frame; run_module records its `reason` and returns ok = false with one line of error
+    [[noreturn]] void limit_hit(StopReason reason, std::string message);
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;
     bool                     trace     = false;  // print executed instructions
@@ -686,6 +714,10 @@ struct VM {
     Builtins b;
     Names    names;
     Dict*    builtins = nullptr;
+    // the native modules refused by the sandbox (VM::sandbox): their factory is taken out of
+    // `builtins`, so `import <name>` raises a ModuleNotFoundError like a module that is not there
+    void deny_module(std::string const& name);
+
     Dict*    modules  = nullptr;  // sys.modules
     // the event loop of this VM (rvm/loop.h, null until _loop is imported) and the name of its
     // backend ("libuv", "portable", "host"; "": the default one), chosen before the first import;
