@@ -55,8 +55,9 @@ another module pointing into it:
   ``ImportLib::add_module``);
 * the cache publishes a module but never takes a module it did not parse over: the AST of a
   module of ``add_module`` or ``newmodule`` stays owned by its caller (a native module: the
-  ``ImportLib`` that made it, ``ImportLib::newmodule``), ``ImportLib::remove_module`` frees only
-  the analyser and ``~ImportLib`` frees only the modules it parsed itself (``owns_mod``);
+  ``ImportLib`` that made it, ``ImportLib::newmodule``). ``ImportLib::remove_module`` frees the
+  analyser of the module and the AST of the modules it parsed itself (``owns_mod``), and
+  ``~ImportLib`` frees only those too;
 * a module the cache parses is analysed under a guard: when its analysis does not finish
   (``RecursionDepthError``) it is not published, it is dropped with its analyser instead - a
   module a reader holds is a module whose types can dangle;
@@ -71,7 +72,9 @@ another module pointing into it:
   (``SemanticAnalyser::read_result``). The copy is structural - the nodes of the type are made
   again under the module of the analysis and their references are copied too - so ``equal()``
   still holds between a type of the analysis and the type of the module read, and no type of the
-  analysis points into the AST of another module.
+  analysis points into the AST of another module. A copy is parented to the module of the analysis
+  whatever kind of node it copies (a node sema does not know as a type is not copied, the
+  reference to it is kept).
 
 ``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
 the types and the values of its bindings, the maps of the analyser) and reports the objects whose
@@ -79,9 +82,13 @@ tree is neither the module being audited nor a tree shared by every analysis of 
 (``GCObject::shared_tree``): a module the analysis read is safe only while it is shared and
 outlives the reader. The walk follows every reference a node holds: the annotations of a subscript
 (``list[int]``, ``dict[str, int]``, ``Iterable[T]``) and their parameter, the arguments and the
-defaults of an arrow, the attributes of a class. The ownership is checked by
-``SEMA_Ownership``, ``SEMA_Ownership_Star_Import`` and ``SEMA_Ownership_Deleted_Module``
-(``tests/sema_test.cpp``) and by ``NativeModule_Ownership`` (``tests/vm_test.cpp``).
+defaults of an arrow, the attributes of a class, the class a ``ClassType`` names. The ownership is
+checked by ``SEMA_Ownership``, ``SEMA_Ownership_Star_Import``,
+``SEMA_Ownership_Deleted_Module``, ``SEMA_Ownership_Cache_Module`` and
+``SEMA_Ownership_Published_Module`` (``tests/sema_test.cpp``) and by ``NativeModule_Ownership``
+(``tests/vm_test.cpp``): the last two drop the module the program read - the cache frees the AST
+of the one it parsed, the caller frees the one it published - and read the types of the program
+afterwards.
 
 Builtins
 --------

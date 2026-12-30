@@ -368,11 +368,12 @@ bool ImportLib::add_module(String const& name, Module* module)
 }
 
 
-// drops a published module: the analyser of the cache is freed with it, the module is not (it is
-// the AST of an analysis: a module the cache parsed is freed with the analysis that parsed it, a
-// module a caller published by its builder). The modules that read it keep their types: the
-// module was shared when it was published, so the objects sema made for them from its nodes are
-// owned by them (GCObject::new_object), not by the AST that stays here
+// drops a published module: the analyser of the cache is freed with it, and so is the AST when
+// the cache parsed it (owns_mod: the cache owns it, see ~ImportLib). A module a caller published
+// (add_module) or made (newmodule) is not freed here, it stays owned by its caller. The modules
+// that read it keep their types: the module was shared when it was published, so the objects sema
+// made for them from its nodes are owned by them (GCObject::new_object), not by the AST that goes
+// away here
 bool ImportLib::remove_module(StringRef const& name) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
     auto                                  found = imported.find(name);
@@ -385,6 +386,12 @@ bool ImportLib::remove_module(StringRef const& name) {
 
     // the analyser first: it refers to the nodes of the module
     lib.sema.reset();
+    if (lib.owns_mod) {
+        // the module the cache parsed: the cache owned its AST (it is not a module of an
+        // analysis, nobody else frees it)
+        delete lib.mod;
+    }
+    lib.mod = nullptr;
     return true;
 }
 

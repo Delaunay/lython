@@ -50,12 +50,12 @@ public:
     // owned by their caller)
     ~ImportLib();
 
-    // drops a published module: the analyser of the cache is freed with it, the module is not
-    // (it is a module of the AST of an analysis: a module the cache parsed is freed with the
-    // analysis that parsed it, a module a caller published - a native module of the VM - is
-    // freed by its builder). The modules that read it keep their types: the module was shared
+    // drops a published module: the analyser of the cache is freed with it, and so is the AST
+    // when the cache parsed it (owns_mod, the cache owns it: ~ImportLib frees those). A module a
+    // caller published - a native module of the VM, the module of a test - is not freed here, it
+    // stays owned by its builder. The modules that read it keep their types: the module was shared
     // when it was published, so the objects sema made for them from its nodes are owned by them
-    // (GCObject::new_object), not by the AST that stays here
+    // (GCObject::new_object), not by the AST that goes away here
     bool remove_module(StringRef const& name);
 
     ImportedLib* importfile(StringRef const& modulepath);

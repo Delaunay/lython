@@ -355,6 +355,14 @@ static TypeExpr* copy_type(TypeExpr* type, Node* parent,
         break;
     }
 
+    // the copy belongs to this analysis whatever the kind of the node it copies: a node sema does
+    // not know as a type is not copied (the reference would point into the tree the type was read
+    // of), but a node it does know is adopted as a node of the tree of the analysis, so that no
+    // type of the analysis points into the AST of a module that can be freed
+    if (result != nullptr && result != type && result->get_gc_parent() == nullptr) {
+        parent->add_child(result);
+    }
+
     if (result == nullptr || result == type) {
         return result;
     }
@@ -6452,7 +6460,13 @@ void Audit::references(Node const* node) {
         break;
     }
     case NodeKind::ClassType: {
-        object(static_cast<ClassType const*>(node)->def);
+        // ClassType::def is the definition of the class the type names: a type of the analysis
+        // made for a class of another module (an import) refers to the class of that module, a
+        // node of its AST, and the audit walks it
+        ClassType const* class_type = static_cast<ClassType const*>(node);
+        if (class_type->def != nullptr) {
+            object(class_type->def);
+        }
         break;
     }
     case NodeKind::Subscript: {

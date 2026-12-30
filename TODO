@@ -125,8 +125,14 @@ for: only the intentional runtime errors and the annotation violations (python i
       reads it (`SemanticAnalyser::own_type`): the names an import binds (`from m import x`,
       `from m import *`, `read_type`), the type of a name of the program (`name`) and the type
       returned from a call, an attribute or a property (`read_result`); the copy is structural, so
-      `equal()` still holds. Tests `SEMA_Ownership`, `SEMA_Ownership_Star_Import`,
-      `SEMA_Ownership_Deleted_Module`, `NativeModule_Ownership`. Left:
+      `equal()` still holds. A copy is parented to the module of the analysis whatever kind of
+      node it copies (a node sema does not know as a type is not copied, its reference is kept).
+      `ImportLib::remove_module` frees the AST of the modules the cache parsed (`owns_mod`), the
+      AST of a module a caller published stays owned by its caller. Tests `SEMA_Ownership`,
+      `SEMA_Ownership_Star_Import`, `SEMA_Ownership_Deleted_Module`,
+      `SEMA_Ownership_Cache_Module`, `SEMA_Ownership_Published_Module`, `NativeModule_Ownership`:
+      the last ones drop the module the program read and read the types of the program after it is
+      gone. Left:
       the cached `ClassDef::ctor_t` itself is dead code (its only writer,
       `SemanticAnalyser::build_constructor_type`, has no caller since the calls moved to the stub,
       a99fb13dc19b), so no test can check a cached constructor type today
