@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <sstream>
 
 //
@@ -146,14 +147,18 @@ bool with_cpython() {
 }
 
 // parse `program`, print it, parse the text back and compare the two trees: the invariant of
-// the printer (equal() is structural, the locations of the second parse do not matter)
+// the printer (equal() is structural, the locations of the second parse do not matter).
+// Both modules are owned by a unique_ptr from the parse on: the REQUIREs below throw when the
+// printer is not idempotent, and a tree left behind by a thrown REQUIRE is a leak the sanitizer
+// jobs report (the case is `[!shouldfail]`, so it throws on most seeds today)
 void round_trip(Program const& program) {
     outlog().disable_all();
     std::string  code = std::string(program.code.data(), program.code.size());
     StringBuffer reader(code, String("fuzz.py"));
     Lexer        lex(reader);
     Parser       parser(lex);
-    Module*      mod = parser.parse_module();
+    std::unique_ptr<Module> own1(parser.parse_module());
+    Module*                  mod = own1.get();
     REQUIRE(!parser.has_errors());
 
     std::stringstream printed;
@@ -163,7 +168,8 @@ void round_trip(Program const& program) {
     StringBuffer reader2(std::string(written.data(), written.size()), String("fuzz2.py"));
     Lexer        lex2(reader2);
     Parser       parser2(lex2);
-    Module*      mod2 = parser2.parse_module();
+    std::unique_ptr<Module> own2(parser2.parse_module());
+    Module*                 mod2 = own2.get();
 
     if (mod2 == nullptr || parser2.has_errors()) {
         info(program, save(program, String("print(mod) does not parse back:\n") + written));
@@ -179,9 +185,6 @@ void round_trip(Program const& program) {
     } else {
         FAIL("the first parse gave no module");
     }
-
-    delete mod;
-    delete mod2;
 }
 
 }  // namespace
