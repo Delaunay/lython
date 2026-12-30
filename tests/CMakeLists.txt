@@ -156,6 +156,16 @@ TEST_MACRO(complexity .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 
+# the language server protocol of `lython lsp` (the positions, the documents, the hover), on top
+# of the VM-free libraries and of sema
+ADD_EXECUTABLE(lsp_test lsp_main.cpp lsp_test.cpp ${TEST_HEADERS})
+TARGET_LINK_LIBRARIES(lsp_test Catch2::Catch2 liblython_lsp liblython liblogging)
+ADD_DEPENDENCIES(lsp_test liblython liblogging liblython_lsp)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage lsp_test)
+ENDIF()
+ADD_TEST(NAME lsp WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lsp_test)
+
 if (WITH_LLVM)
   TEST_MACRO(llvm .)
   ADD_DEFINITIONS(-DWITH_LLVM=${WITH_LLVM})
@@ -385,6 +395,22 @@ SET_TESTS_PROPERTIES(lython_lsp_split PROPERTIES
   # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
   # CMake, which would match any capital E of the output
   FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+
+# the whole document flow of the language server over stdio: initialize, didOpen (and the
+# diagnostics it publishes), hover, didChange (and the diagnostics of the new text), hover, didClose,
+# hover, shutdown, exit. The client is a script of its own: it writes one message and reads its
+# reply before sending the next one, which the two tests above do not do
+ADD_TEST(
+  NAME lython_lsp_document_flow
+  WORKING_DIRECTORY .
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_document_flow.py ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp_document_flow PROPERTIES
+  TIMEOUT 30
+  PASS_REGULAR_EXPRESSION "lsp document flow: ok"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
 
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
