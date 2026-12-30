@@ -2,6 +2,7 @@
 import errno
 import os
 import shutil
+import sys
 import stat
 import tempfile
 
@@ -29,13 +30,14 @@ for rel, text in [("a.txt", "alpha"), ("b.py", "print(1)"), ("sub/c.txt", "gamma
 print(shutil.copyfile(os.path.join(src, "a.txt"), os.path.join(root, "copy.txt")) == os.path.join(root, "copy.txt"))
 print(open(os.path.join(root, "copy.txt")).read())
 os.chmod(os.path.join(src, "b.py"), 0o755)
+mode = stat.S_IMODE(os.stat(os.path.join(src, "b.py")).st_mode)  # 0o755, 0o666 on Windows (no x bit)
 dest = shutil.copy(os.path.join(src, "b.py"), root)
-print(os.path.basename(dest), oct(stat.S_IMODE(os.stat(dest).st_mode)))
+print(os.path.basename(dest), stat.S_IMODE(os.stat(dest).st_mode) == mode)
 os.utime(os.path.join(src, "a.txt"), (1000000000, 1234567890))
 dest2 = shutil.copy2(os.path.join(src, "a.txt"), os.path.join(root, "copy2.txt"))
 print(os.stat(dest2).st_mtime)
 shutil.copymode(os.path.join(src, "b.py"), os.path.join(root, "copy.txt"))
-print(oct(stat.S_IMODE(os.stat(os.path.join(root, "copy.txt")).st_mode)))
+print(stat.S_IMODE(os.stat(os.path.join(root, "copy.txt")).st_mode) == mode)
 try:
     shutil.copyfile(os.path.join(src, "a.txt"), os.path.join(src, "a.txt"))
 except shutil.SameFileError as e:
@@ -87,7 +89,13 @@ tool = os.path.join(bindir, "mytool")
 with open(tool, "w") as f:
     f.write("#!/bin/sh\n")
 print(shutil.which("mytool", path=bindir))
-os.chmod(tool, 0o755)
+if sys.platform == "win32":
+    # Windows runs a file by its extension (PATHEXT), it has no execute bit
+    # spelled like PATHEXT: which returns the name with the extension of PATHEXT
+    os.rename(tool, tool + ".BAT")
+    tool += ".BAT"
+else:
+    os.chmod(tool, 0o755)
 print(shutil.which("mytool", path=bindir) == tool, shutil.which("nonexistent-tool", path=bindir))
 print(shutil.which(tool) == tool)
 

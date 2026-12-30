@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # chmod, stat, samefile, resolve, absolute, cwd
     f.chmod(0o600)
-    print(oct(f.stat().st_mode & 0o777), f.samefile(str(f)), f.samefile(root / "top.txt"))
+    # the bits of the owner: Windows has a read-only flag only, the others read 0o66
+    print(oct(f.stat().st_mode & 0o700), f.samefile(str(f)), f.samefile(root / "top.txt"))
     print(f.resolve() == f.resolve(strict=True), (root / "pkg" / ".." / "top.txt").resolve() == (root / "top.txt").resolve())
     print(Path("relative").absolute() == Path.cwd() / "relative", Path.cwd().is_absolute())
     print(Path(".").resolve() == Path.cwd().resolve())

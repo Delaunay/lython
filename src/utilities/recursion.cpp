@@ -1,12 +1,8 @@
 #include "utilities/recursion.h"
 
-#include <cstdint>
+#include "os/stack.h"
 
-#if defined(__EMSCRIPTEN__)
-#    include <emscripten/stack.h>
-#elif defined(__linux__)
-#    include <pthread.h>
-#endif
+#include <cstdint>
 
 namespace lython {
 
@@ -14,53 +10,12 @@ namespace lython {
 // handling (formatting the error, unwinding); a debug build has large frames
 static constexpr std::size_t stack_margin = 512 * 1024;
 
-namespace {
-struct StackBounds {
-    std::uintptr_t low   = 0;  // lowest usable address (the stack grows down)
-    bool           known = false;
-
-    StackBounds() {
-#if defined(__EMSCRIPTEN__)
-        // the stack of the wasm program (-sSTACK_SIZE) is in the linear memory, it grows down
-        // to emscripten_stack_get_end()
-        low   = reinterpret_cast<std::uintptr_t>(emscripten_stack_get_end());
-        known = low != 0;
-#elif defined(__linux__)
-        pthread_attr_t attr;
-        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-            void*       addr = nullptr;
-            std::size_t size = 0;
-            if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr != nullptr) {
-                low   = reinterpret_cast<std::uintptr_t>(addr);
-                known = true;
-            }
-            pthread_attr_destroy(&attr);
-        }
-#endif
-    }
-};
-
-// An address in the current frame of the real stack. Not the address of a local: under ASan with
-// detect_stack_use_after_return the locals live in a "fake stack" on the heap, far from the
-// bounds of the thread's stack
-inline std::uintptr_t current_stack_address() {
-#if defined(__EMSCRIPTEN__)
-    return static_cast<std::uintptr_t>(emscripten_stack_get_current());
-#elif defined(__GNUC__) || defined(__clang__)
-    return reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
-#else
-    char marker = 0;
-    return reinterpret_cast<std::uintptr_t>(&marker);
-#endif
-}
-}  // namespace
-
 std::size_t stack_remaining() {
-    static thread_local StackBounds bounds;
-    if (!bounds.known) {
+    static thread_local os::StackBounds bounds = os::thread_stack();
+    if (!bounds.known()) {
         return std::size_t(-1);
     }
-    std::uintptr_t here = current_stack_address();
+    std::uintptr_t here = os::stack_address();
     return here > bounds.low ? std::size_t(here - bounds.low) : 0;
 }
 

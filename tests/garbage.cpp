@@ -62,21 +62,11 @@ bool is_pointer_in_root_set(void *ptr) {
 }
 
 
-#include <pthread.h>
-#include <unistd.h>
-#include <sys/types.h>
+#include "os/stack.h"
 
 void identify_stack_roots() {
-    pthread_attr_t attr;
-    pthread_getattr_np(pthread_self(), &attr);
-
-    void *stack_addr;
-    size_t stack_size;
-    pthread_attr_getstack(&attr, &stack_addr, &stack_size);
-
-    register_root_range(stack_addr, stack_addr + stack_size);
-
-    pthread_attr_destroy(&attr);
+    lython::os::StackBounds bounds = lython::os::thread_stack();
+    register_root_range((void*)bounds.low, (void*)bounds.high);
 }
 
 

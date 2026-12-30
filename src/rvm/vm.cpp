@@ -1,3 +1,5 @@
+#include "os/files.h"
+#include "os/intrinsics.h"
 #include "rvm/vm.h"
 #include "comptime/fold.h"
 #include "rvm/compiler.h"
@@ -2350,9 +2352,9 @@ VM::Status VM::run(std::size_t base) {
         }                                                              \
         break;                                                         \
     }
-                    RVM_ARITH(ADD, __builtin_add_overflow, TValue::number(x.f + y.f))
-                    RVM_ARITH(SUB, __builtin_sub_overflow, TValue::number(x.f - y.f))
-                    RVM_ARITH(MUL, __builtin_mul_overflow, TValue::number(x.f * y.f))
+                    RVM_ARITH(ADD, LY_ADD_OVERFLOW, TValue::number(x.f + y.f))
+                    RVM_ARITH(SUB, LY_SUB_OVERFLOW, TValue::number(x.f - y.f))
+                    RVM_ARITH(MUL, LY_MUL_OVERFLOW, TValue::number(x.f * y.f))
 #undef RVM_ARITH
 
                 case OpCode::DIV:
@@ -2372,11 +2374,11 @@ VM::Status VM::run(std::size_t base) {
                     OpCode op = OpCode(get_C(i));
                     if (x.type == VType::Int && y.type == VType::Int) {
                         int64_t r;
-                        if (op == OpCode::ADD && !__builtin_add_overflow(x.i, y.i, &r)) {
+                        if (op == OpCode::ADD && !LY_ADD_OVERFLOW(x.i, y.i, &r)) {
                             R[a] = TValue::integer(r);
                             break;
                         }
-                        if (op == OpCode::SUB && !__builtin_sub_overflow(x.i, y.i, &r)) {
+                        if (op == OpCode::SUB && !LY_SUB_OVERFLOW(x.i, y.i, &r)) {
                             R[a] = TValue::integer(r);
                             break;
                         }
@@ -3833,8 +3835,11 @@ Proto* compile_source(VM& vm, std::string const& code, std::string const& filena
     return proto;
 }
 
-RunResult VM::run_source(std::string const& code, std::string const& filename) {
+RunResult VM::run_source(std::string const& code, std::string const& given_filename) {
     ActiveVM active(this);
+
+    // lython writes every path with '/' (a path given with '\\' on Windows)
+    std::string const filename = given_filename == "<string>" ? given_filename : files::generic_path(given_filename);
 
     if (filename != "<string>" && path.empty()) {
         path.push_back(dirname(filename));
