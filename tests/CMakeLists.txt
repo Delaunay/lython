@@ -807,6 +807,28 @@ SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
   FAIL_REGULAR_EXPRESSION "KeyError")
 
+# an assert without a message reports the values of the comparison (`assert 1 == 2`), not the
+# operands of a chained one (they are kept only for a single comparison)
+ADD_TEST(
+  NAME lython_tests_assert_values
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cd ${CMAKE_CURRENT_BINARY_DIR}; \"$0\" tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/assert_values -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_assert_values PROPERTIES
+  PASS_REGULAR_EXPRESSION "AssertionError: assert 1 == 2.*AssertionError: assert 2 == 5.*AssertionError: assert None is not None.*AssertionError: assert \\['a'\\] == \\['b'\\].*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "StopIteration|__eq__|__lt__|1 < 2 < 3")
+
+# the report of a run over a file with a sema diagnostic: the records of the diagnostics are in
+# the report (they are made while the module they point into is still there)
+ADD_TEST(
+  NAME lython_tests_json_diagnostics
+  WORKING_DIRECTORY .
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/sema_error --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_diagnostics.json > /dev/null; echo status=$?; echo records=$(grep -c E-name-undefined ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_diagnostics.json)"
+)
+SET_TESTS_PROPERTIES(lython_tests_json_diagnostics PROPERTIES
+  PASS_REGULAR_EXPRESSION "status=1.*records=2")
+
 # any other exception is an error, its type is in the message (python writes KeyError: 'nope')
 LYTHON_TESTS(error -v)
 SET_TESTS_PROPERTIES(lython_tests_error PROPERTIES
@@ -850,6 +872,16 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_test_alias PROPERTIES
   PASS_REGULAR_EXPRESSION "all tests passed.*status=0")
+
+# --json <file>: the report is a JSON document (the same writer as `lython lint --json`), read
+# back by tests/cli/tests/check.py, a lython program that checks its records with the json module
+ADD_TEST(
+  NAME lython_tests_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/failure --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_report.json > /dev/null; echo status=$?; ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython rvm --file ${CMAKE_SOURCE_DIR}/tests/cli/tests/check.py ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_report.json; echo status=$?"
+)
+SET_TESTS_PROPERTIES(lython_tests_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "status=1.*the report is what the runner says it is.*status=0")
 
 IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage lython)

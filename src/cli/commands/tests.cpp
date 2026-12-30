@@ -3,6 +3,8 @@
 #include "ast/nodes.h"
 #include "ast/ops.h"
 #include "diagnostics.h"
+#include "diagnostics_json.h"
+#include "json/json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
@@ -39,6 +41,8 @@ struct TestOptions {
     bool failfast = false;              // -x: stop at the first failure
     bool strict   = false;              // --strict: the sema errors stop a file
     bool no_stdlib = false;             // --no-stdlib: the VM core only
+    // --json <file>: the report as a JSON document, written to the file
+    std::string json_path;
 };
 
 // the exit statuses of the runner (like pytest)
@@ -218,6 +222,9 @@ struct TestFile {
     std::string path;
     std::string module;  // the name of the module in the VM (the stem of the file)
     std::vector<FoundTest> tests;
+    // the diagnostics of the file as JSON records (the report ships them; made while the module
+    // the records point into is still there)
+    json::Array diagnostic_json;
     bool has_setup_module    = false;
     bool has_teardown_module = false;
     // the classes that have a setup / teardown method
@@ -307,6 +314,10 @@ void analyse_file(TestFile& file, TestOptions const& options) {
         return;
     }
 
+    // the diagnostics of the file, kept for the JSON report (they point into the module, which
+    // is freed at the end of the function: the records of the report are made here, not after)
+    file.diagnostic_json = diagnostics_array(diagnostics);
+
     // the tests of the module and the methods of its Test* classes, in the order of the file
     for (StmtNode* stmt: mod->body) {
         if (FunctionDef* def = stmt != nullptr ? cast<FunctionDef>(stmt) : nullptr) {
@@ -395,6 +406,8 @@ struct TestResult {
     Outcome     outcome = Outcome::Passed;
     // the message of the failure (the assertion, the exception of an error)
     std::string message;
+    // the traceback of the failure, one entry per line ("  File \"f.py\", line 3, in test_x")
+    std::string traceback;
     // the text of the report: made when the test did not pass, the VM of the file is gone by
     // the time the reports are printed
     std::string report;
@@ -450,6 +463,9 @@ void compile_file(FileRun& run, TestFile const& file, TestOptions const& options
 
     rvm::CompileOptions compile;
     compile.filename = file.path;
+    // the constants of the tests are not folded: `assert 1 == 2` folded to `assert False` has no
+    // operands left for the message the runner reports (ANF::assertstmt)
+    compile.fold = false;
     rvm::SyntaxErrorInfo info;
     run.proto = rvm::compile_code(*run.vm, code, compile, info);
     if (run.proto == nullptr) {
@@ -521,6 +537,21 @@ rvm::TValue call_name(rvm::VM& vm, rvm::Module* module, std::string const& name)
     return vm.call(module_function(vm, module, name), {});
 }
 
+// the traceback of the current exception, as the report writes it: the entries of
+// `vm.format_traceback` (the file, the line, the source line and the carets), one entry per
+// line, without the header `format_uncaught` prints before them
+std::string joined_traceback(rvm::VM& vm) {
+    std::vector<std::string> entries = vm.format_traceback(vm.traceback);
+    std::string              text;
+    for (std::string const& line: entries) {
+        if (!text.empty()) {
+            text += "\n";
+        }
+        text += line;
+    }
+    return text;
+}
+
 // the result of a test that did not pass: the exception, the traceback and what the program
 // printed. The exception is pinned: the report is printed after the run, the collector must not
 // have freed it.
@@ -536,6 +567,7 @@ rvm::TValue record_failure(rvm::VM& vm, TestResult& result, rvm::ScriptError& er
     for (std::string const& line: vm.format_traceback(vm.traceback)) {
         text += "\n" + line;
     }
+    result.traceback = joined_traceback(vm);
     result.report = text;
     vm.traceback       = rvm::TValue::none();
     vm.traceback_frame = nullptr;
@@ -594,6 +626,7 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
         for (std::string const& line: vm.format_traceback(vm.traceback)) {
             text += "\n" + line;
         }
+        result.traceback = joined_traceback(vm);
         result.report = text;
         vm.traceback       = rvm::TValue::none();
         vm.traceback_frame = nullptr;
@@ -708,6 +741,100 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
 }
 
 // =============================================================================
+// The JSON report (--json <file>)
+// =============================================================================
+
+// the outcome of a test as the report writes it
+const char* outcome_json(Outcome outcome) {
+    switch (outcome) {
+    case Outcome::Passed: return "passed";
+    case Outcome::Failed: return "failed";
+    case Outcome::Errored: return "error";
+    }
+    return "?";
+}
+
+// the id of a test as its members: `file::Class::test` (a function has no class)
+void split_id(std::string const& id, std::string& file, std::string& klass, std::string& name) {
+    std::vector<std::string> parts;
+    std::size_t              start = 0;
+    while (true) {
+        std::size_t found = id.find("::", start);
+        if (found == std::string::npos) {
+            parts.push_back(id.substr(start));
+            break;
+        }
+        parts.push_back(id.substr(start, found - start));
+        start = found + 2;
+    }
+    name  = parts.empty() ? "" : parts.back();
+    file  = parts.size() > 0 ? parts[0] : "";
+    klass = parts.size() == 3 ? parts[1] : "";
+}
+
+// the report as a JSON document. Every member is always written (null when it is not known),
+// like the diagnostics of `lython lint --json`: a consumer can rely on the keys.
+//
+//  {"exit_code": 1, "collected": 2, "passed": 1, "failed": 1, "errors": 0,
+//   "tests": [{"id": "f.py::test_x", "file": "f.py", "class": null, "name": "test_x",
+//              "kind": "test", "outcome": "failed", "duration": 0.001,
+//              "message": "AssertionError: assert 1 == 2", "traceback": "...",
+//              "diagnostics": []}]}
+//
+// `tests` holds one record per test that ran, in the order the runner ran them; a file that could
+// not be collected has no record of its own, the diagnostics of the files that ran are in the
+// `diagnostics` of their tests.
+json::Object report_json(int exit_code, std::size_t collected, std::size_t passed, std::size_t failed,
+                         std::size_t errors, std::vector<TestResult> const& results,
+                         std::vector<TestFile> const& files) {
+    json::Array tests;
+    for (TestResult const& result: results) {
+        std::string file, klass, name;
+        split_id(result.id, file, klass, name);
+        // the diagnostics of the file the test comes from: what sema said of it
+        json::Array diagnostics;
+        for (TestFile const& collected_file: files) {
+            if (collected_file.path == file) {
+                diagnostics = collected_file.diagnostic_json;
+                break;
+            }
+        }
+        json::Object test;
+        test.emplace_back("id", json::Value(result.id));
+        test.emplace_back("file", json::Value(file));
+        test.emplace_back("class", klass.empty() ? json::Value() : json::Value(klass));
+        test.emplace_back("name", json::Value(name));
+        test.emplace_back("kind", json::Value("test"));
+        test.emplace_back("outcome", json::Value(outcome_json(result.outcome)));
+        test.emplace_back("duration", json::Value(result.seconds));
+        test.emplace_back("message", result.message.empty() ? json::Value() : json::Value(result.message));
+        test.emplace_back("traceback",
+                          result.traceback.empty() ? json::Value() : json::Value(result.traceback));
+        test.emplace_back("diagnostics", json::Value(diagnostics));
+        tests.push_back(json::Value(test));
+    }
+
+    json::Object report;
+    report.emplace_back("exit_code", json::Value(exit_code));
+    report.emplace_back("collected", json::Value(int64_t(collected)));
+    report.emplace_back("passed", json::Value(int64_t(passed)));
+    report.emplace_back("failed", json::Value(int64_t(failed)));
+    report.emplace_back("errors", json::Value(int64_t(errors)));
+    report.emplace_back("tests", json::Value(tests));
+    return report;
+}
+
+// write the report to a file; false when it could not be written
+bool write_report(std::string const& path, json::Object const& report) {
+    std::ofstream output(path, std::ios::binary);
+    if (!output) {
+        return false;
+    }
+    output << json::dump(json::Value(report), json::Format::indented("    ")) << "\n";
+    return output.good();
+}
+
+// =============================================================================
 // The command
 // =============================================================================
 
@@ -738,6 +865,9 @@ argparse::ArgumentParser* TestsCmd::parser() {
         .help("run without the standard library: the VM core only")
         .default_value(false)
         .implicit_value(true);
+    p->add_argument("--json")
+        .help("write the report as a JSON document to this file (stdout keeps the summary)")
+        .default_value(std::string(""));
     return p;
 }
 
@@ -764,6 +894,7 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     options.failfast = args.get<bool>("-x");
     options.strict   = args.get<bool>("--strict");
     options.no_stdlib = args.get<bool>("--no-stdlib");
+    options.json_path = args.get<std::string>("--json");
 
     // the parser and sema log what they do (the traces of the C++ tests turn them on): the
     // runner is quiet, its output is the report of the tests
@@ -823,21 +954,43 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         }
     }
 
+    // the exit status of the run: like pytest, 0 every test passed, 1 a test failed or errored,
+    // 2 a path could not be read or a file could not be collected, 5 no test was found
+    int status;
+    if (results.empty()) {
+        status = broken > 0 ? ExitStatus::Usage : ExitStatus::NoTests;
+    } else if (failed > 0) {
+        status = ExitStatus::Failed;
+    } else {
+        status = broken > 0 ? ExitStatus::Usage : ExitStatus::Passed;
+    }
+
+    // the JSON report goes to its file, stdout keeps the summary
+    if (!options.json_path.empty()) {
+        std::size_t errors = 0;
+        for (TestResult const& result: results) {
+            errors += result.outcome == Outcome::Errored ? 1 : 0;
+        }
+        json::Object report =
+            report_json(status, results.size(), results.size() - failed, failed, errors, results, collected);
+        if (!write_report(options.json_path, report)) {
+            std::cerr << "lython " << name << ": cannot write " << options.json_path << "\n";
+            return ExitStatus::Usage;
+        }
+    }
+
     for (std::string const& report: reports) {
         std::cout << report;
     }
     if (results.empty()) {
         std::cout << "no tests found\n";
-        return broken > 0 ? ExitStatus::Usage : ExitStatus::NoTests;
+        return status;
     }
 
     std::cout << (failed == 0 ? "all tests passed" : std::to_string(failed) + " of " +
                                           std::to_string(results.size()) + " test(s) did not pass")
               << " (" << results.size() << " run)\n";
-    if (failed > 0) {
-        return ExitStatus::Failed;
-    }
-    return broken > 0 ? ExitStatus::Usage : ExitStatus::Passed;
+    return status;
 }
 
 }  // namespace lython

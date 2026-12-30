@@ -1,5 +1,6 @@
 //
-// compile(), exec(), eval(), the SyntaxError exceptions and sys.displayhook
+// compile(), exec(), eval(), the SyntaxError exceptions, sys.displayhook and the assert the
+// lowering makes (`__builtin_assert_fail`)
 //
 // The source is compiled by compile_code (compiler.h) like an imported module, without
 // semantic analysis: the names are resolved at run time. The module level variables of the
@@ -348,6 +349,28 @@ TValue sys_displayhook(VM& vm, TValue, CallArgs const& args) {
     return TValue::none();
 }
 
+// `assert a == b` without a message (ANF::assertstmt): the AssertionError says what was
+// compared, `assert <repr(left)> <op> <repr(right)>`. The operands are the values the test
+// already evaluated (the lowering passes the atoms of the comparison), so a test with a side
+// effect is not run twice. `op` is the comparison operator as python writes it ("==", "is not",
+// ...): the lowering only makes this call for a single comparison, a chained one keeps the
+// message of the assertion.
+TValue assert_fail(VM& vm, TValue, CallArgs const& args) {
+    if (args.npos != 3) {
+        vm.raise(vm.b.TypeError, "assert_fail() takes exactly 3 arguments (" + std::to_string(args.npos) +
+                                     " given)");
+    }
+    // the values are held across the repr and the call that makes the exception
+    Pin pin(vm, {args[0], args[1], args[2]});
+    if (!args[1].is<String>()) {
+        vm.raise(vm.b.TypeError, "assert_fail() argument 2 must be str, not " + vm.type_name(args[1]));
+    }
+    std::string message = "assert " + vm.repr(args[0]) + " " + args[1].as<String>()->data + " " +
+                          vm.repr(args[2]);
+    // the message is the first argument of the exception, like AssertionError("...")
+    vm.raise_value(vm.make_exception(vm.b.AssertionError, message));
+}
+
 // the expression statements of compile(mode='single') code: sys.displayhook(value)
 TValue print_expr(VM& vm, TValue, CallArgs const& args) {
     TValue hook = vm.sys_attr("displayhook");
@@ -454,6 +477,8 @@ void VM::init_exec() {
     def("exec", fn_exec, "globals locals closure");
     def("eval", fn_eval, "globals locals");
     def("__builtin_print_expr", print_expr);
+    // the assert the lowering makes (ANF::assertstmt): declared in builtins.pyi
+    def("__builtin_assert_fail", assert_fail, "left op right /");
 
     for (const char* name: SYNTAX_ATTRS) {
         b.SyntaxError->dict.set(str(name), TValue::none());
