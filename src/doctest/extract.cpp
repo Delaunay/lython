@@ -111,19 +111,6 @@ int least_indent(Array<String> const& lines) {
     return least < 0 ? 0 : least;
 }
 
-// the indentation of the first non-blank line of a block: python's doctest `_indent`, the one a
-// docstring that opens with a newline indents its whole body by
-int first_indent(Array<String> const& lines) {
-    for (std::size_t k = 0; k < lines.size(); k++) {
-        String const& line = lines[k];
-        if (strip(line).empty()) {
-            continue;
-        }
-        return line_indent(line);
-    }
-    return 0;
-}
-
 // drop `n` leading characters from one line (a character, not a display column, like python's
 // doctest: a line that is not indented at all is left as it is)
 String strip_indent(String const& line, int n) {
@@ -591,17 +578,6 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                         strip_directive(lines[k], block.module_default);
                     }
                 }
-                // the body of a docstring that opens with a newline is indented as a whole:
-                // it is dedented by the indentation of its first non-blank line (python's
-                // doctest `_indent`), so an example's `indent` is the indentation of its `>>>`
-                // relative to the docstring itself and not the one in the file
-                int const block_indent = first_indent(lines);
-                if (block_indent > 0) {
-                    for (std::size_t k = 0; k < lines.size(); k++) {
-                        lines[k] = strip_indent(lines[k], block_indent);
-                    }
-                }
-
                 // every example is dedented by its own `>>>` indentation (parse_examples)
                 parse_examples(lines, block.offset, block.module_default, block.examples);
 

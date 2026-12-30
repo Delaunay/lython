@@ -364,12 +364,10 @@ TEST_CASE("doctest_indented_output_is_want") {
 }
 
 TEST_CASE("doctest_example_indent") {
-    // a docstring that opens with a newline has its whole body indented: the block is dedented
-    // by that indentation (python's `_min_indent`) and an example's `indent` is the indentation
-    // of its `>>>` *relative to the docstring*, not the one in the file (round-3 bug C: the
-    // block indentation was counted twice, which also stripped meaningful spaces from the want)
+    // an example's `indent` is the indentation of its `>>>` in the file, as CPython's doctest,
+    // and the want keeps the spaces it has beyond it (values checked against DocTestParser)
     auto const blocks = python_blocks("indent.py");
-    REQUIRE(blocks.size() == 3);
+    REQUIRE(blocks.size() == 5);
 
     // the module docstring does not open with a newline, so there is no block-level dedent:
     // the example's `indent` is its absolute indentation inside the docstring text (4), and
@@ -391,6 +389,20 @@ TEST_CASE("doctest_example_indent") {
     REQUIRE(blocks[2].examples.size() == 1);
     CHECK(blocks[2].examples[0].indent == 10);
     CHECK(blocks[2].examples[0].want == "  x");
+
+    // docstrings that open with a newline: no block-level dedent. Counting the block
+    // indentation twice, or dedenting by the first line's indentation, strips the want again
+    REQUIRE(blocks[3].examples.size() == 2);
+    CHECK(blocks[3].examples[0].line == 32);
+    CHECK(blocks[3].examples[0].indent == 4);
+    CHECK(blocks[3].examples[0].want == "  x");
+    CHECK(blocks[3].examples[1].line == 34);
+    CHECK(blocks[3].examples[1].indent == 6);
+    CHECK(blocks[3].examples[1].want == "  y");
+    REQUIRE(blocks[4].examples.size() == 1);
+    CHECK(blocks[4].examples[0].line == 43);
+    CHECK(blocks[4].examples[0].indent == 4);
+    CHECK(blocks[4].examples[0].want == "  x");
 }
 
 TEST_CASE("doctest_traceback_after_continuation") {
