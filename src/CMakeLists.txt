@@ -40,6 +40,7 @@ SET(ADD_HEADERS
     # the diagnostics of the parser and of sema (a record, its JSON document)
     diagnostics.h
     diagnostics_json.h
+    ast_json.h
 
     # ast/values/native.h
     # ast/values/generator.h
@@ -146,6 +147,7 @@ SET(ADD_SOURCE
 
     diagnostics.cpp
     diagnostics_json.cpp
+    ast_json.cpp
 
     generated.cpp
 

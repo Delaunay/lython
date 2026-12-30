@@ -2,9 +2,6 @@
 
 namespace lython {
 
-namespace {
-
-// the four location attributes of a range, null when the node has none
 json::Value range_json(DiagnosticRange const& range) {
     json::Object members;
     members.emplace_back("lineno", range.lineno > 0 ? json::Value(range.lineno) : json::Value());
@@ -17,6 +14,8 @@ json::Value range_json(DiagnosticRange const& range) {
                                                    : json::Value());
     return json::Value(std::move(members));
 }
+
+namespace {
 
 json::Array related_json(Array<RelatedLocation> const& related) {
     json::Array out;

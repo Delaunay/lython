@@ -182,6 +182,7 @@ TARGET_COMPILE_DEFINITIONS(mcp_test PRIVATE LY_MCP_FIXTURE="${CMAKE_SOURCE_DIR}/
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
 TEST_MACRO(complexity .)
+TEST_MACRO(ast_json .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 

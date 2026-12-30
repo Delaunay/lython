@@ -18,6 +18,7 @@ Contents:
    coverage
    fuzzing
    jsonrpc
+   ast
    tooling
    lsp
    complexity
