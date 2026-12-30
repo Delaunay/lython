@@ -671,6 +671,10 @@ struct ThreadJob {
     std::size_t memory_cap     = 0;
     std::size_t max_output     = 0;
     std::size_t max_object_size = 0;
+    // the coverage of the parent (rvm/coverage.h): the thread records into it too, so the report
+    // of the run holds the lines the thread ran. The thread has its own prototypes (its own VM):
+    // they are snapshotted into the shared record before its VM is gone (FileCoverage::snapshot)
+    std::shared_ptr<Coverage> coverage;
 };
 
 struct ThreadState: NativeState {
@@ -748,6 +752,7 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.memory_cap       = job.memory_cap;
         vm.max_output       = job.max_output;
         vm.max_object_size  = job.max_object_size;
+        vm.coverage     = job.coverage;
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module
         vm.main_file    = job.main_file.empty() ? "<none>" : job.main_file;
@@ -760,6 +765,16 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
         running_vm       = nullptr;
+
+        // the coverage of the thread (rvm/coverage.h): the VM of the thread is gone at the end of
+        // this function, so its prototypes are snapshotted into the coverage of the parent here.
+        // The thread ran the main module as `__mp_main__`, under the file name of the parent (or
+        // `<thread source>` for a source= thread), so the snapshot merges into the record of that
+        // file: the two recordings are of the same lines and FileCoverage::snapshot merges them
+        // by line and by branch
+        if (vm.coverage != nullptr && !job.main_file.empty()) {
+            vm.snapshot_coverage(job.main_file, result.protos);
+        }
 
         {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -910,6 +925,10 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.memory_cap       = vm.memory_cap;
     job.max_output       = vm.max_output;
     job.max_object_size  = vm.max_object_size;
+    // the coverage of the parent (rvm/coverage.h): the thread measures into the same record. The
+    // writers lock `Coverage::mutex` (coverage.h), so the thread and the parent
+    // may compile and snapshot at the same time
+    job.coverage = vm.coverage;
 
     if (!name.is_undef() && !name.is_none()) {
         state->name = vm.to_str(name);
