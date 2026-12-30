@@ -20,7 +20,7 @@ using namespace lython;
 namespace {
 
 std::string read(std::string const& path) {
-    std::ifstream     file(path);
+    std::ifstream     file(path, std::ios::binary);  // the bytes (io_module.out holds a \r\n)
     std::stringstream ss;
     ss << file.rdbuf();
     return ss.str();

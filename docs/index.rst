@@ -17,6 +17,7 @@ Contents:
    testing
    jsonrpc
    lsp
+   complexity
 
 
 Indices and tables

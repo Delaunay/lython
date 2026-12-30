@@ -1210,18 +1210,21 @@ enum class AtomicOp
     Xor,
 };
 
+// std::atomic<T> over the item's memory (a lock-free atomic of an integer has its size and
+// alignment): the same code with every compiler
 template <typename T>
 uint64_t apply(T* p, AtomicOp op, uint64_t value) {
-    T v = T(value);
+    T             v = T(value);
+    std::atomic<T>* a = reinterpret_cast<std::atomic<T>*>(p);
     switch (op) {
-    case AtomicOp::Load: return uint64_t(__atomic_load_n(p, __ATOMIC_SEQ_CST));
-    case AtomicOp::Store: __atomic_store_n(p, v, __ATOMIC_SEQ_CST); return uint64_t(v);
-    case AtomicOp::Exchange: return uint64_t(__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Add: return uint64_t(__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Sub: return uint64_t(__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::And: return uint64_t(__atomic_fetch_and(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Or: return uint64_t(__atomic_fetch_or(p, v, __ATOMIC_SEQ_CST));
-    case AtomicOp::Xor: return uint64_t(__atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST));
+    case AtomicOp::Load: return uint64_t(a->load());
+    case AtomicOp::Store: a->store(v); return uint64_t(v);
+    case AtomicOp::Exchange: return uint64_t(a->exchange(v));
+    case AtomicOp::Add: return uint64_t(a->fetch_add(v));
+    case AtomicOp::Sub: return uint64_t(a->fetch_sub(v));
+    case AtomicOp::And: return uint64_t(a->fetch_and(v));
+    case AtomicOp::Or: return uint64_t(a->fetch_or(v));
+    case AtomicOp::Xor: return uint64_t(a->fetch_xor(v));
     }
     return 0;
 }
@@ -1238,7 +1241,7 @@ uint64_t apply(AtomicItem const& item, AtomicOp op, uint64_t value) {
 template <typename T>
 uint64_t compare_exchange(T* p, uint64_t expected, uint64_t desired) {
     T e = T(expected);
-    __atomic_compare_exchange_n(p, &e, T(desired), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    reinterpret_cast<std::atomic<T>*>(p)->compare_exchange_strong(e, T(desired));
     return uint64_t(e);
 }
 

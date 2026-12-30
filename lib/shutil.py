@@ -36,9 +36,9 @@ if os.name == 'posix':
 elif _WINDOWS:
     import nt
 
-if sys.platform == 'win32':
-    import _winapi
-else:
+try:
+    import _winapi  # CPython on Windows; lython has none (its Windows is POSIX like)
+except ImportError:
     _winapi = None
 
 COPY_BUFSIZE = 1024 * 1024 if _WINDOWS else 64 * 1024
@@ -1225,6 +1225,8 @@ def _access_check(fn, mode):
 
 
 def _win_path_needs_curdir(cmd, mode):
+    if _winapi is None:
+        return True  # NeedCurrentDirectoryForExePath without NoDefaultCurrentDirectoryInExePath
     return (not (mode & os.X_OK)) or _winapi.NeedCurrentDirectoryForExePath(
                 os.fsdecode(cmd))
 

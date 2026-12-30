@@ -148,6 +148,7 @@ SET(ADD_SOURCE
     ast/ops/attribute.cpp
     ast/ops/print.cpp
     ast/ops/circle.cpp
+    ast/ops/complexity.cpp
     builtin/operators.cpp
     codegen/cpp/cpp_gen.cpp
     codegen/clang/clang_gen.cpp
@@ -268,7 +269,7 @@ ADD_SUBDIRECTORY(jsonrpc)
 # Regular expressions (python's re engine), without the VM
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
-ADD_SUBDIRECTORY(files)
+ADD_SUBDIRECTORY(os)
 # the language server protocol of `lython lsp` (the positions, the documents, the hover), on top
 # of the VM-free libraries and of sema
 ADD_SUBDIRECTORY(lsp)
@@ -289,7 +290,7 @@ ADD_LIBRARY(liblython ${SRC_LIST} ${ADD_HEADERS} ${ADD_SOURCE})
 # without installing, library.h)
 SET_SOURCE_FILES_PROPERTIES(rvm/library.cpp PROPERTIES
     COMPILE_DEFINITIONS "LY_LIBRARY_DIR=\"${CMAKE_SOURCE_DIR}/lib\"")
-TARGET_LINK_LIBRARIES(liblython libbuffer libjson libjsonrpc libregex libfiles ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(liblython libbuffer libjson libjsonrpc libregex libos ${LIBRARIES} ${LLVM_LIRARIES})
 IF(WITH_LIBUV)
     TARGET_LINK_LIBRARIES(liblython ly_libuv)
 ENDIF()
@@ -312,6 +313,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/code.cpp
     cli/commands/format.cpp
     cli/commands/codegen.cpp
+    cli/commands/complexity.cpp
     cli/commands/debug.cpp
     cli/commands/doc.cpp
     cli/commands/install.cpp
