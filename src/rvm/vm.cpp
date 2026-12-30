@@ -3376,8 +3376,9 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         traceback_frame = nullptr;
         last_exception  = TValue::undef();
     } catch (ScriptError& err) {
-        result.ok = false;
-        result.reason = StopReason::Exception;
+        result.ok        = false;
+        result.exception = err.exception;
+        result.reason    = StopReason::Exception;
 
         if (isinstance(err.exception, b.SystemExit)) {
             // python's handle_system_exit: no traceback, the code is the exit status

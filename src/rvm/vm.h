@@ -46,6 +46,9 @@ struct RunResult {
     bool        ok = true;
     std::string error;  // formatted traceback if the program raised
     TValue      value;
+    // the exception the program raised (undef when it did not): what a caller that reports the
+    // error itself needs (its type, its message). `error` is the text, this is the value.
+    TValue exception;
     // the program raised SystemExit (sys.exit): the exit status of the process, `error` is
     // the message to print (str(code) when the code is not an int or None)
     bool        exited    = false;

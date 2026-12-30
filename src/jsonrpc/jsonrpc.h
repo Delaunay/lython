@@ -148,10 +148,16 @@ struct Frame {
     bool        complete = false;
     std::string body;
     std::size_t consumed = 0;
+    // the message is too large for this framing: `consumed` counts the bytes it took (the whole
+    // over-long line, dropped without being held). The line framing answers it with an
+    // InvalidRequest and keeps serving; the header framing cannot recover and throws instead
+    bool too_long = false;
 };
 
 // a framing error: the bytes read cannot be framed (no Content-Length, a length the transport
-// cannot hold). The server logs it and stops reading this stream
+// cannot hold). The server logs it and stops reading this stream. The header framing throws it;
+// the line framing answers an over-long line with a `Frame::too_long` instead (a line is bounded
+// by its own newline, so the stream is still trustworthy after it)
 struct FramingError: public std::runtime_error {
     using std::runtime_error::runtime_error;
 };

@@ -26,6 +26,12 @@
 
 namespace lython {
 
+// The grammar lives in its own namespace: its node names (`String`, `Keyword`, `Optional`,
+// `Pair`, ...) and its `Array` / `Str` aliases would clash with the ones of the AST
+// (`dtypes.h`, `ast/nodes.h`) a program that generates a program, analyses it and runs it
+// (fuzz_harness.cpp) includes in the same translation unit.
+namespace grammar {
+
 using Str = std::string;
 
 template <typename T>
@@ -631,10 +637,10 @@ struct Builder {
     Builder& one_or_more(int limit) { return multiple(1, limit); }
     Builder& none_or_more(int limit) { return multiple(0, limit); }
 
-#define HELPER(name)            \
-    Builder& name() {           \
-        expect(lython::name()); \
-        return *this;           \
+#define HELPER(name)                        \
+    Builder& name() {                       \
+        expect(lython::grammar::name());    \
+        return *this;                       \
     }
 
     HELPER(expr)
@@ -701,4 +707,5 @@ inline Str generate(Branch* rule, Generator& gen) {
     return gen.str();
 }
 
+}  // namespace grammar
 }  // namespace lython

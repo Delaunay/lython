@@ -31,9 +31,7 @@ struct LspCmd: public Command {
 struct McpCmd: public Command {
     McpCmd(): Command("mcp") {}
 
-    virtual argparse::ArgumentParser* parser() {
-        return new_parser();
-    }
+    virtual argparse::ArgumentParser* parser();
 
     virtual int main(argparse::ArgumentParser const& args);
 };

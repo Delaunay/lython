@@ -147,7 +147,11 @@ except NameError as e:
 class Later:
     pass
 print(T.__bound__, U.__constraints__, V.__bound__, V.__constraints__, T.__constraints__, U.__bound__)
-Later = 1
+# `Later` is a name of the module and so is the integer bound to it: a name has one type
+# (see the "one name, one type" rule), the program keeps the class in another name and binds
+# the integer to a name of its own
+Other = Later
+Value = 1
 print(T.__bound__, U.__constraints__)
 
 # the type params are visible in the body, a closure keeps them
@@ -167,11 +171,13 @@ TA, UA = A.__type_params__
 print(A.__value__, TA.__bound__, UA.__constraints__, A[int, str])
 
 # __type_params__ of the plain functions and classes
-f = lambda: 0
-f.__type_params__ = (TA,)
-print(f.__type_params__, (lambda: 0).__type_params__, int.__type_params__)
+# `f` is the name of a function of the module above: a name has one type, the lambda is bound
+# to a name of its own
+lam = lambda: 0
+lam.__type_params__ = (TA,)
+print(lam.__type_params__, (lambda: 0).__type_params__, int.__type_params__)
 try:
-    f.__type_params__ = [TA]
+    lam.__type_params__ = [TA]
 except TypeError as e:
     print("TypeError", e)
 class Q:
