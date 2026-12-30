@@ -252,6 +252,9 @@ ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTO
 
 # the code query library alone (src/tooling): the modules, the symbol table, the call graph
 TEST_MACRO(tooling .)
+# the queries of that library (src/tooling/query.h): the definition of a name, its references, the
+# callers and the callees of a function, the call paths, the unused definitions
+TEST_MACRO(tooling_query .)
 
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
@@ -981,3 +984,4 @@ SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm_threads.RVM_concurrent_vms_gc_stress.part2 rvm_threads.RVM_concurrent_vms_gc_stress.part3
   rvm_threads.RVM_concurrent_vms_gc_stress.part4
   APPEND PROPERTY LABELS threads)
+

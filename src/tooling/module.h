@@ -122,6 +122,14 @@ struct ModuleSource {
     String              file;  // the path the lexer was given
     String              name;  // the module name ("mymod", "" for the entry file)
     bool                error = false;  // parsed with syntax errors: the index is partial
+    // the module writes names or attributes sema cannot see (`exec`, `globals`, `vars`,
+    // `setattr`, `builtins.x = v`, ...): sema clears those flags when the module is done, so the
+    // index keeps them here, `unused` reads them (the module of the index is analysed once)
+    bool                dynamic_names      = false;
+    bool                dynamic_attributes = false;
+    // the analysis of the module left a name it could not resolve: the module binds names the
+    // index cannot account for
+    bool                unresolved_names = false;
 
     // the text of the source lines that were read (line number - 1), empty when it could not be
     // read (`line` of a Use)
@@ -172,6 +180,17 @@ struct SourceIndex {
     Array<Use> const& uses() const { return uses_; }
     // the edges of the call graph, in the order they were found (collect)
     Array<CallSite> const& calls() const { return calls_; }
+    // the qualified name of the scope `node` is in ("C.m", "f", "<module>"), empty when the walk
+    // did not record one. A nested definition has no key of its own in the symbol table: its
+    // scope is the one that holds it, so the callers and the callees group on it
+    String scope_key_of(Node const* node) const {
+        auto entry = scope_of_node.find(node);
+        return entry == scope_of_node.end() ? String() : entry->second;
+    }
+    // the call sites the index could not resolve: the calls of a name that resolves to nothing
+    // (`obj.method()`, `getattr(m, "f")()`), the calls of a parameter (`apply(fn, x)`). They are
+    // notes of every query that reads the call graph, they are never dropped silently
+    Array<CallSite> const& unresolved_calls() const { return unresolved_calls_; }
 
     // the modules loaded, in the order they were loaded (the entry file first)
     Array<ModuleSource*> const& modules() const { return modules_; }
@@ -226,8 +245,15 @@ private:
     // the same table the other way round: the definition node -> its key. `build()` makes it,
     // `collect()` reads it (the walk looks a method up by its node, once per method call)
     Dict<Node const*, String> key_of_node;
+    // the scope node -> the qualified name of the scope it is in ("C.m", "f", "<module>"): the
+    // walk records it (collect()), the queries read it. A nested definition has no key of its own
+    // in the symbol table: its scope is the one that holds it, so the callers and the callees
+    // group on it
+    Dict<Node const*, String> scope_of_node;
     Array<Use>           uses_;
     Array<CallSite>      calls_;
+    // the calls the walk could not resolve to a definition (collect)
+    Array<CallSite>      unresolved_calls_;
     Array<String>        notes;
     // the notes recorded by load_imports, so a second call does not record them twice
     Array<String> import_notes;

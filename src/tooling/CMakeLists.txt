@@ -4,6 +4,8 @@
 ADD_LIBRARY(liblythontooling STATIC
     module.h
     module.cpp
+    query.h
+    query.cpp
 )
 TARGET_LINK_LIBRARIES(liblythontooling PUBLIC liblython)
 TARGET_INCLUDE_DIRECTORIES(liblythontooling PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

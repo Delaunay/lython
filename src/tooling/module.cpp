@@ -393,8 +393,12 @@ struct Indexer: comptime::Walk {
         } else if (ClassDef* def = cast<ClassDef>(node)) {
             enclosing = prefix + str(def->name);
         }
+        // the scope of the body of `node`: the one it is enclosed by, "<module>" at the top level
+        // of a module. A nested definition has no key of its own in the symbol table, the queries
+        // group its sites under the scope that holds them
+        index.scope_of_node[node] = enclosing;
     }
-    void scope_end(Node*) override {
+    void scope_end(Node* node) override {
         enclosing = outer.back().first;
         outer.pop_back();
     }
@@ -584,6 +588,12 @@ struct Indexer: comptime::Walk {
                                          call->keywords.end(),
                                          [](Keyword const& kw) { return !bool(kw.arg); });
             index.calls_.push_back(site);
+            if (site.callee.node == nullptr) {
+                // the call the index could not resolve to a definition: `obj.method()`,
+                // `getattr(m, "f")()`, a call of a parameter. It is a note of the queries that
+                // read the call graph, it is never dropped silently
+                index.unresolved_calls_.push_back(site);
+            }
 
             callees.push_back(call->func);
             ExprNode* func = call->func;
@@ -799,7 +809,51 @@ ModuleSource* SourceIndex::load(String file, String name) {
     if (source->mod != nullptr) {
         source->sema = new SemanticAnalyser(imports.get());
         try {
+            // the flags of the analysis of the module are read while it runs: sema restores them
+            // when the module is done, so they are collected here by a walk of the module. A
+            // module that writes a name the analysis cannot see (`exec`, `globals`,
+            // `builtins.x = v`, ...) is one the index cannot report unused names of
+            struct KeepAttributes: comptime::Walk {
+                ModuleSource* source = nullptr;
+                // a name the analysis of the module could not see: the module binds names sema
+                // did not resolve (`exec`, a namespace given to it, `builtins.x = v`)
+
+                // a call of one of these writes a name the index cannot see: the module binds a
+                // name sema did not resolve, so nothing of it is reported as unused
+                static bool writes_a_name(String const& func) {
+                    return func == "exec" || func == "eval" || func == "globals" ||
+                           func == "locals";
+                }
+                void expr(ExprNode*& slot) override {
+                    if (Call* call = cast<Call>(slot)) {
+                        String func;
+                        if (Name* name = cast<Name>(call->func)) {
+                            func = str(name->id);
+                        } else if (Attribute* attr = cast<Attribute>(call->func)) {
+                            func = str(attr->attr);
+                        }
+                        if (writes_a_name(func)) {
+                            // a name written through one of these: the module binds a name the
+                            // index cannot see, nothing of it is reported as unused
+                            source->dynamic_names = true;
+                        }
+                    }
+                    if (Attribute* attribute = cast<Attribute>(slot)) {
+                        // builtins.x = v: every module sees x
+                        if (Name* owner = cast<Name>(attribute->value)) {
+                            String name = str(owner->id);
+                            if (name == "builtins" || name == "__builtins__") {
+                                source->dynamic_names = true;
+                            }
+                        }
+                    }
+                    comptime::Walk::expr(slot);
+                }
+            };
             source->sema->exec(source->mod, 0);
+            KeepAttributes keep;
+            keep.source = source;
+            keep.body(source->mod->body);
         } catch (...) {
             // a module nested too deeply, an internal error: the index of it stays partial
             source->error = true;
@@ -1233,6 +1287,8 @@ void SourceIndex::collect_methods(ModuleSource* source, Array<StmtNode*> const& 
 void SourceIndex::collect() {
     uses_.clear();
     calls_.clear();
+    unresolved_calls_.clear();
+    scope_of_node.clear();
 
     for (ModuleSource* source: modules_) {
         if (source->mod == nullptr) {
