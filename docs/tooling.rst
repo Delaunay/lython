@@ -89,6 +89,12 @@ resolved: a module the runtime provides (``sys``), a module that was not found, 
 a source line that could not be read. A tool prints them instead of failing: an index of a program
 whose imports are not all there is still the index of the part that is.
 
+The names the analysis of a module could not resolve are kept too (``ModuleSource::unresolved``,
+the names of the ``NameError`` -- ``E-name-undefined`` -- of the module, read out of its
+diagnostics and of the text of the line they are on). ``getattr(m, "f")()`` and ``obj.method()``
+are calls the index cannot resolve either, so the queries that read the call graph report them
+under ``unresolved`` instead of dropping them silently.
+
 Six things the analyser does that the index works around:
 
 * sema has no search path: ``import mod`` of a file next to the entry one is a
@@ -125,8 +131,10 @@ The queries
 one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``.
 Every answer ends with the same tail -- ``truncated``, ``total``, ``max_results`` and ``unresolved``
 -- built by ``bounded_result``, so the six queries cannot drift. ``unresolved`` holds the notes of
-the index (a module that could not be loaded, a call the index could not resolve): a note is never
-dropped silently.
+the index (a module that could not be loaded, a call the index could not resolve) and the names the
+analysis of the module left unresolved: a note is never dropped silently. The notes are not entries
+of the answer, so an answer that holds every definition of a name is not ``truncated`` because of
+them.
 
 .. code-block:: cpp
 
@@ -175,7 +183,10 @@ detection: a callee already on the current path stops the walk and the edge is m
 ``"cycle": true``. A recursive function is a caller of itself: the edge is kept and marked.
 ``callees`` resolves every callee to a definition (``builtin`` / ``native`` come from the stub and
 from ``rvm::is_native_module``); the ones it could not resolve (``obj.method()``, ``getattr(m,
-"f")()``, a call of a parameter) are listed under ``unresolved``, never dropped.
+"f")()``, a call of a parameter) are listed under ``unresolved``, never dropped. The note of such a
+call names the callee as it was written (``CallSite::callee_text``: the name of a ``Name``, the
+attribute of an ``Attribute``, the source text of anything else), so ``getattr(m, "f")(1)`` is
+reported as ``getattr``, not as an anonymous call.
 
 ``call_paths``
 ~~~~~~~~~~~~~~

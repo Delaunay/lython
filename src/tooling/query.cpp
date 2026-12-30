@@ -22,7 +22,9 @@ json::Object bounded_result(int total, int returned, int max_results, Array<Stri
                             bool cut = false) {
     json::Object members;
     // `truncated`: the answer holds fewer entries than there are, or the query stopped before it
-    // had read all of them (a node budget, a depth limit)
+    // had read all of them (a node budget, a depth limit). The notes of the answer (`unresolved`)
+    // are not entries of it: a query that answers a definition and reports the calls it could not
+    // resolve is not truncated because of them
     members.emplace_back("truncated", json::Value(returned < total || cut));
     members.emplace_back("total", json::Value(total));
     members.emplace_back("max_results", json::Value(max_results));
@@ -160,10 +162,28 @@ template <typename... T> String note(fmt::format_string<T...> format, T&&... arg
 
 // the notes of a call site that could not be resolved: "file:lineno: `callee` was not resolved"
 String unresolved_note(CallSite const& site) {
-    String name = site.callee.name.empty() ? "<anonymous>" : site.callee.name;
+    // the callee as it was written: the name of a Name, the attribute of an Attribute, the text of
+    // the source line for anything else (`getattr(m, "f")`)
+    String name = site.callee_text.empty() ? site.callee.name : site.callee_text;
+    if (name.empty()) {
+        name = "<anonymous>";
+    }
     return note("{}:{}: `{}` was not resolved",
                 std::string(site.site.file.data(), site.site.file.size()), site.site.range.lineno,
                 name.c_str());
+}
+
+// the notes of the names the analysis of the module could not resolve (`getattr(m, "f")()`,
+// `obj.method()`): a call the index cannot resolve is a note of the answer, never dropped silently
+void add_unresolved_names(ModuleSource const* source, Array<String>& notes) {
+    if (source == nullptr) {
+        return;
+    }
+    for (String const& name: source->unresolved) {
+        notes.push_back(note("{}: the name `{}` could not be resolved",
+                             std::string(source->file.data(), source->file.size()),
+                             std::string(name.data(), name.size())));
+    }
 }
 
 // the uses of `target`: the uses whose target is that definition, matched by the node of the
@@ -407,7 +427,12 @@ Edges callers_of(SourceIndex const& index, Definition const& target) {
     }
     for (CallSite const& site: index.calls()) {
         if (site.callee.node == nullptr) {
-            // the call the index could not resolve: a note of the answer, never an edge
+            // the call the index could not resolve: a note of the answer, never an edge. A call of
+            // a variable the index cannot read (`alias = getattr(m, "f")`) is a note of its own
+            if (site.callee.kind == TargetKind::Variable &&
+                aliases_of(index, site.callee).empty()) {
+                edges.unresolved.push_back(site);
+            }
             continue;
         }
         if (site.callee.node == target.node) {
@@ -417,13 +442,19 @@ Edges callers_of(SourceIndex const& index, Definition const& target) {
         // `alias(1)`: the callee is a variable the index resolved to its target, and the value of
         // that assignment is the definition the call reads
         if (site.callee.kind == TargetKind::Variable) {
-            for (Definition const& alias: aliases_of(index, site.callee)) {
+            Array<Definition> aliases = aliases_of(index, site.callee);
+            for (Definition const& alias: aliases) {
                 if (alias.node == target.node) {
                     edges.sites.push_back(site);
                     break;
                 }
             }
-            // the call is read through the binding: it is not an edge of the alias itself
+            // the call is read through the binding: it is not an edge of the alias itself. A
+            // variable the index cannot read (`alias = getattr(m, "f")`) is a note of the answer,
+            // never dropped silently
+            if (aliases.empty()) {
+                edges.unresolved.push_back(site);
+            }
             continue;
         }
     }
@@ -462,6 +493,13 @@ Edges callees_of(SourceIndex const& index, Definition const& target) {
             continue;
         }
         if (site.callee.node == nullptr) {
+            // the call the index could not resolve: a note of the answer, never an edge
+            edges.unresolved.push_back(site);
+            continue;
+        }
+        // `alias(1)`: the callee is a variable the index cannot read (`alias = getattr(m, "f")`):
+        // the call is a note of the answer, never an edge of the alias
+        if (site.callee.kind == TargetKind::Variable && aliases_of(index, site.callee).empty()) {
             edges.unresolved.push_back(site);
             continue;
         }
@@ -590,14 +628,15 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             queue.push_back({neighbour, step.level + 1, deeper});
         }
         for (CallSite const& site: edges.unresolved) {
+            // the call the index could not resolve is a note of the answer, never a neighbour of
+            // the call graph: it is not grouped, it is reported as a note. The notes are read
+            // whatever the budget is, the budget stops the search and not the reporting
+            walk.notes.push_back(unresolved_note(site));
             if (budget <= 0) {
                 cut = true;
                 break;
             }
             budget -= 1;
-            // the call the index could not resolve is a note of the answer, never a neighbour of
-            // the call graph: it is not grouped, it is reported as a note
-            walk.notes.push_back(unresolved_note(site));
         }
     }
     return walk;
@@ -741,10 +780,12 @@ void referenced_by_decoration(ModuleSource const* source, Set<String>& names) {
 
 // the module writes names or attributes the index cannot see: sema says so, and the flags it kept
 // for the module are the ones the index reads (`SemanticAnalyser::module_flags`, the copy the index
-// keeps in `ModuleSource`), so nothing of it is reported as unused
+// keeps in `ModuleSource`), so nothing of it is reported as unused. A module that leaves a name the
+// analysis could not resolve is one of them too: the index cannot account for the names it does not
+// know, so it does not report the names of the module as unused
 bool writes_what_the_index_cannot_see(ModuleSource const* source) {
     return source != nullptr && (source->dynamic_names || source->dynamic_attributes ||
-                                 source->dynamic_imports);
+                                 source->dynamic_imports || !source->unresolved.empty());
 }
 
 // the definitions of the module `scope`, in the order they were found
@@ -752,12 +793,15 @@ Array<Definition> definitions_in(SourceIndex const& index, String const& scope) 
     Array<Definition> found;
     for (auto const& entry: index.symbols()) {
         Definition const& definition = entry.second;
-        if (definition.module != scope) {
-            continue;
-        }
-        // the key of the table is "module.name": the name of a definition of the entry module is
-        // its bare name, the one of an imported module is "mod.name"
-        if (!scope.empty() && definition.name.compare(0, scope.size() + 1, scope + ".") != 0) {
+        // the key of the table is "module.name": the definitions of the entry module are keyed by
+        // their bare name, the ones of an imported module by "mod.name". The scope the query named
+        // is the name the index loaded the module under, so the key is matched against it and the
+        // definitions of the entry module are the ones without a dot
+        if (scope.empty()) {
+            if (entry.first.find('.') != String::npos) {
+                continue;
+            }
+        } else if (entry.first.compare(0, scope.size() + 1, scope + ".") != 0) {
             continue;
         }
         found.push_back(definition);
@@ -908,6 +952,10 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
             }
         }
         if (definitions.empty()) {
+            // the position holds no name: the answer says so, and it is not truncated because of
+            // the notes of the index (`sys` is provided by the runtime, the calls the index could
+            // not resolve): those are notes of the answer, not entries of it
+            notes.clear();
             notes.push_back(note("{}:{}: no name at that position",
                                         index.entry() == nullptr
                                             ? std::string()
@@ -934,7 +982,10 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
     json::Object members;
     members.emplace_back("symbol", Document(std::string(symbol.data(), symbol.size())));
     members.emplace_back("definitions", Document(std::move(definitions)));
-    return result(std::move(members), total, int(definitions.size()), limit, notes);
+    // the notes of the index (`sys` is provided by the runtime, the calls the index could not
+    // resolve) are notes of the answer, not entries of it: the answer holds every definition of
+    // the name, so it is not truncated because of them
+    return result(std::move(members), total, int(definitions.size()), limit, notes, false);
 }
 
 json::Value find_references(SourceIndex const& index, String const& symbol, String const& kind,
@@ -1011,6 +1062,8 @@ json::Value callers(SourceIndex const& index, String const& function, int depth,
     for (CallSite const& site: index.unresolved_calls()) {
         notes.push_back(unresolved_note(site));
     }
+    // the names the analysis of the module could not resolve (`getattr(m, "f")()`, `obj.method()`)
+    add_unresolved_names(index.entry(), notes);
 
     GraphAnswer answer = graph_answer(index, found, function, level, limit, true);
     for (String const& note: answer.notes) {
@@ -1043,6 +1096,8 @@ json::Value callees(SourceIndex const& index, String const& function, int depth,
     for (CallSite const& site: index.unresolved_calls()) {
         notes.push_back(unresolved_note(site));
     }
+    // the names the analysis of the module could not resolve (`getattr(m, "f")()`, `obj.method()`)
+    add_unresolved_names(index.entry(), notes);
 
     json::Array callee_docs;
     json::Array edge_docs;
@@ -1252,6 +1307,10 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
     Set<String> exported = exported_names(source);
     Set<String> decorated;
     referenced_by_decoration(source, decorated);
+    // the names the analysis of the module could not resolve (`getattr(mod, "f")()` of `late`,
+    // `obj.method()`) are notes of the answer: a call the index cannot resolve is never dropped
+    // silently, and the query still answers
+    add_unresolved_names(source, notes);
 
     // the uses of every definition of the module, by node: a definition with no use at all is
     // unused
