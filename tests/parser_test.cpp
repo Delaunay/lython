@@ -2357,7 +2357,7 @@ TEST_CASE("Parser_AnnotationScope_Location") {
     CHECK(caret("type X = [\n  (yield)\n]\n").find("^^^^") == String::npos);
 
     // the record of the diagnostic points at the same expression (the LSP and `lint --json`
-    // report its range)
+    // report its range): the caret of the report and the range of the record agree
     auto record = [](String const& code) -> DiagnosticRange {
         String  text(code);
         StringBuffer reader(text, String("snippet.ly"));
