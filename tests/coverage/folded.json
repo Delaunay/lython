@@ -1,0 +1,52 @@
+{
+  "files": [
+    {
+      "file": "tests/coverage/folded.py",
+      "statements": 4,
+      "missed": 0,
+      "branches": 2,
+      "partial": 0,
+      "percent": 100,
+      "lines": [
+        {
+          "lineno": 4,
+          "executed": true
+        },
+        {
+          "lineno": 7,
+          "executed": true
+        },
+        {
+          "lineno": 12,
+          "executed": true
+        },
+        {
+          "lineno": 15,
+          "executed": true
+        }
+      ],
+      "branches": [
+        {
+          "lineno": 8,
+          "ordinal": 0,
+          "kind": 0,
+          "loop": false,
+          "jump": false,
+          "fallthrough": false,
+          "folded_jump": true,
+          "folded_fallthrough": true
+        },
+        {
+          "lineno": 10,
+          "ordinal": 0,
+          "kind": 0,
+          "loop": false,
+          "jump": false,
+          "fallthrough": false,
+          "folded_jump": true,
+          "folded_fallthrough": true
+        }
+      ]
+    }
+  ]
+}
