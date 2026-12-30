@@ -1381,9 +1381,11 @@ TEST_CASE("SEMA_Soundness") {
     rvm_read_source();
 
     // the modules of the VM's standard library are read by sema (ImportLib::read_source,
-    // rvm::module_source): a module that imports one gets the names it binds, and the modules
-    // `lib/` imports between themselves are read too
-    {
+    // rvm::module_source): a module that imports one gets the names it binds. `from enum import
+    // Enum, auto` is checked twice: `enum` is published by the `inspect` analysis (lib/inspect.py
+    // imports it), and whether that import resolves to lib/enum.py depends on the hash table seed
+    // of the process, so the module is not always in the cache
+    for (int round = 0; round < 2; round++) {
         String       source("from enum import Enum, auto\n");
         StringBuffer reader(source);
         Lexer        lex(reader);
@@ -1395,6 +1397,7 @@ TEST_CASE("SEMA_Soundness") {
         for (auto& err: sema.errors) {
             errors.push_back(err->what());
         }
+        INFO("round " << round);
         CHECK(errors.empty());
         REQUIRE(sema.bindings.find(StringRef("Enum")) != nullptr);
         // `auto` is the class lib/enum.py binds: it is read from the source the host gave
