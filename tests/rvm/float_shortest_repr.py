@@ -1,5 +1,6 @@
 # repr(float) is the shortest string that round trips (and the closest to the
 # value among the shortest ones), exponent notation when exp < -4 or exp >= 16
+from typing import Any
 
 # powers of two, both directions
 for e in range(-1074, 1024, 7):
@@ -19,7 +20,7 @@ for x in [1e16, 1e15, 9999999999999998.0, 1e-4, 1e-5, 0.0001, 0.00001, 123456789
 print(repr(0.0), repr(-0.0), repr(float('inf')), repr(float('-inf')), repr(float('nan')))
 
 # random looking doubles (a deterministic linear congruential generator)
-seed = 12345
+seed: Any = 12345
 for i in range(200):
     seed = (seed * 6364136223846793005 + 1442695040888963407) % (2 ** 64)
     mantissa = (seed >> 11) / 2.0 ** 53

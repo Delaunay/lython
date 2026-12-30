@@ -1,6 +1,7 @@
 # repetitions too large to allocate are MemoryErrors, huge counts OverflowErrors
+from typing import Any
 try:
-    x = [1] * (10 ** 15)
+    x: Any = [1] * (10 ** 15)
 except MemoryError:
     print("MemoryError")
 try:

@@ -14,8 +14,12 @@ class Match:
         return self.groups[i - 1]
 
 
+# `match` holds values of several types here: the program declares it `Any` (the rule of the
+# one name, one type would otherwise reject the retyping of the name)
+from typing import Any
+
 re = Re()
-match = re.match("hello world")
+match: Any = re.match("hello world")
 print(match.group(1), match.group(2))
 match = 1
 print(match)
