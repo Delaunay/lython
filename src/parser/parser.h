@@ -1,4 +1,4 @@
-﻿#ifndef LYTHON_PARSER_H
+#ifndef LYTHON_PARSER_H
 #define LYTHON_PARSER_H
 
 #include "utilities/recursion.h"
