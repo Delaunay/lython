@@ -133,7 +133,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
     // relative import (from . import x, from .m import y): the module is read from the package
     // the module being analysed belongs to (`from .base import VALUE` in pkg.sub reads pkg.base)
     if (n->level.has_value() && n->level.value() > 0) {
-        String package = analyser_package();
+        String package = module_package;
         // the dots above the package go up: `from ..base import x` in pkg.sub reads pkg.base
         int level = n->level.value();
         while (level > 1 && !package.empty()) {

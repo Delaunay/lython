@@ -915,6 +915,61 @@ TEST_CASE("SEMA_Lint_Import_Lib") {
     shared->runtime_module = previous_hook;
 }
 
+// a module read from one of the import paths is named by the importer, not by the directory it was
+// read from: `tests/rvm/importpkg/sub/deep.py` is `importpkg.sub.deep`, so the relative imports of
+// the modules of the packages resolve against their package (`from ..base import x` in
+// importpkg.sub reads importpkg.base) and a module of the program is not named after the path the
+// importer happened to find it at
+TEST_CASE("SEMA_Import_Named_By_Its_Importer") {
+    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+    ImportLib*            imports = ImportLib::instance();
+    imports->add_to_path(String(folder.string().c_str()));
+
+    // the module of the package: its name is the name it was imported as, its package the one the
+    // relative imports of its own relative imports resolve against
+    ImportLib::ImportedLib* deep = imports->importfile(StringRef("importpkg.sub.deep"));
+    REQUIRE(deep != nullptr);
+    REQUIRE(deep->mod != nullptr);
+    CHECK(str(deep->mod->name) == "importpkg.sub.deep");
+    CHECK(str(deep->mod->package) == "importpkg.sub");
+
+    // a module the importer reads itself (the modules of the VM, `read_source`) is named the same
+    // way: the file the embedding gives names it for the diagnostics, not for the imports
+    ImportLib local;
+    local.runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    local.read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
+    };
+    ImportLib::ImportedLib* json = local.importfile(StringRef("json"));
+    REQUIRE(json != nullptr);
+    REQUIRE(json->mod != nullptr);
+    CHECK(str(json->mod->name) == "json");
+    CHECK(str(json->mod->package).empty());
+
+    // a module given to the compiler by hand (`<stdin>`, `<test>`: the file names of the analyses)
+    // is not named: it is no package, a relative import in it is an ImportError
+    // (SEMA_RVM_Library_Modules)
+    for (String const& file: {String("<stdin>"), String("<test>")}) {
+        String       code("from .base import VALUE\n");
+        StringBuffer reader(code, file);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        CHECK(str(mod->name).empty());
+        CHECK(str(mod->package).empty());
+        delete mod;
+    }
+}
+
 static std::string stub_changes(std::vector<std::string> const& before,
                                 std::vector<std::string> const& after) {
     if (before.size() != after.size()) {
@@ -991,6 +1046,16 @@ TEST_CASE("SEMA_rvm_programs") {
                              code.str().find("from comptime import") != std::string::npos;
             if (failures.count(name)) {
                 INFO("sema accepts the program now: remove it from tests/sema/rvm_failures.txt");
+                std::vector<std::string> names;
+                for (auto const& e: sema.errors) {
+                    names.push_back(std::string(e->what()));
+                }
+                std::sort(names.begin(), names.end());
+                std::string joined;
+                for (std::size_t i = 0; i < names.size() && i < 30; i++) {
+                    joined += names[i] + "\n";
+                }
+                INFO("DBG " << name << " errors:\n" + joined);
                 CHECK(!sema.errors.empty());
             } else if (!generated) {
                 CHECK(sema.errors.empty());

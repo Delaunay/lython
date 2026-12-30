@@ -10,7 +10,9 @@ namespace lython {
 // C stack left before going deeper: a deeply nested input (a sum of thousands of terms is
 // as many nested BinOp) must give an error, not overflow the stack.
 
-// bytes of C stack left to the current thread (a large value when it cannot be known)
+// bytes of C stack left to the current thread (a large value when it cannot be known): measured
+// against the lowest address of the stack, so a program that recurses sees it go down and a
+// shallow one sees the whole stack
 std::size_t stack_remaining();
 
 // true when the C stack of the current thread is about to run out

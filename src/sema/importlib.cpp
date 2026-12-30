@@ -387,6 +387,13 @@ Module* ImportLib::internal_importfile(StringRef const& modulepath, Array<String
     Lexer      lexer(buffer);
     Parser     parser(lexer);
     Module*    mod = parser.parse_module();
+    // the module is named by its importer, not by the directory it was read from (the paths of
+    // the imports are the directories of the modules of the program): `pkg/sub/mod.py` read as
+    // `pkg.sub.mod` is `pkg.sub.mod`, its relative imports resolve against the package `pkg.sub`
+    mod->name    = str(modulepath);
+    mod->package = str(modulepath);
+    std::size_t  dot = mod->package.find_last_of('.');
+    mod->package    = dot != String::npos ? mod->package.substr(0, dot) : String();
     return mod;
 }
 

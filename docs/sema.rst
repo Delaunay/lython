@@ -121,14 +121,19 @@ the type describes gives its arguments by position).
 Decorators
 ----------
 
-``@a @b def f`` is ``f = a(b(f))``: each decorator must be callable with one argument. A decorator
-sema does not know (a name it cannot resolve, a class, a callable object) makes the decorated
-value unknown: its calls are not checked. The decorators that keep the function as it is
-(``staticmethod``, ``classmethod``, ``property``, ``cached_property``, ``abstractmethod``,
+``@a @b def f`` is ``f = a(b(f))``: each decorator is applied to the value it decorates. A
+decorator sema does not know (a name it cannot resolve, a class, a callable object) makes the
+decorated value unknown: its calls are not checked. A decorator called with arguments
+(``@deco(...)``, ``@dataclass(order=True)``, ``@lru_cache(maxsize=None)``) is a factory: sema does
+not check the call and takes the result as an unknown type, so the decorated value is unknown too
+(the modules of ``lib/`` are analysed by sema and their decorators take more than the value).
+A decorator that is a function with no required argument besides the one it decorates
+(``def deco(cls=None)``) is a factory as well: its result is unknown. The decorators that keep
+the function as it is (``staticmethod``, ``classmethod``, ``property``, ``cached_property``, ``abstractmethod``,
 ``overload``, ``override``, ``final``, ``setter`` / ``getter`` / ``deleter``, ``wraps``) are a
 fixed list of names (``transparent_decorators`` in ``src/sema/sema.cpp``), not declarations of
 ``builtins.pyi``: the name keeps the arrow of the function it decorates. A decorator that is a
-function of the program is checked against the decorated value: its argument is a
+function of the program taking the decorated value is checked against it: its argument is a
 ``Callable[[A], R]``, so its arguments and its return type are compared
 (``TypeError: decorator deco expects (i32) -> i32, got (str) -> str``).
 

@@ -5831,19 +5831,13 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
 
     // the module knows its own name and its package: the relative imports resolve against them
     // (`from .base import x` in pkg.sub reads pkg.base)
-    String old_name    = module_name;
     String old_package = module_package;
-    module_name        = stmt->name;
     module_package     = stmt->package;
     struct RestoreModuleName {
         SemanticAnalyser& self;
-        String            name;
         String            package;
-        ~RestoreModuleName() {
-            self.module_name    = name;
-            self.module_package = package;
-        }
-    } restore_name{*this, old_name, old_package};
+        ~RestoreModuleName() { self.module_package = package; }
+    } restore_name{*this, old_package};
 
     // the module level definitions are bound right away (forward references)
     bind_forward_names(stmt->body);

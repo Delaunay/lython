@@ -5,7 +5,6 @@
 #include "utilities/printing.h"
 #include "utilities/guard.h"
 #include "utilities/strings.h"
-#include "sema/importlib.h"
 
 #define TRACE_START2(tok) \
     kwtrace_start((this->parsinglog),         \
@@ -229,16 +228,17 @@ static String without_extension(String const& path) {
     return dot != String::npos && dot > 0 ? path.substr(0, dot) : path;
 }
 
-// a file read from one of the import paths is named by the importer, not by its path:
-// ImportLib::read_source names the modules the host provides
+// the module is named after the file it is read from; the importer names the modules it reads
+// itself (ImportLib names them after the name it imported), the embedding names the ones it gives
 Module* Parser::parse_module() {
     Module* module   = new Module();
     module->class_id = meta::type_id<Module>();
 
     // the module is named after the file it is read from: `a/b.py` is `a.b`, `a/__init__.py` is
-    // the package `a` (Module::name / Module::package, the relative imports and `__name__`)
+    // the package `a` (Module::name / Module::package, the relative imports and `__name__`). A
+    // file given to the compiler by hand (`<stdin>`, `<test>`) is not named: it is no package
     String path(_lex.file_name().c_str());
-    if (!path.empty() && path[0] != '<' && !ImportLib::instance()->is_import_path(path)) {
+    if (!path.empty() && path[0] != '<') {
         std::size_t slash = path.find_last_of('/');
         if (slash == String::npos) {
             module->name = without_extension(path);
