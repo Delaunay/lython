@@ -6,13 +6,11 @@
 
 
 >>>>>> def classify(n):
->>>>>>     if n > 0:
+>>>>>>     if n > 1:
 >>>>>>         return "positive"
 !!!!!     return "not positive"
 
 
-       # the argument of the call is not a constant (`sys.argv`), so the call is not folded away at
-       # compile time and the body of `classify` really runs. `len(sys.argv)` is positive for the two
-       # arguments the test runs it with and zero for one: one VM sees one side of the `if`, two VMs see
-       # both
+       # `len(sys.argv)` is 2 for the two arguments the test runs it with (the body of the `if`) and 1
+       # with none (the other side)
 >>>>>> print(classify(len(sys.argv)))

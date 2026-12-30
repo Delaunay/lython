@@ -362,22 +362,9 @@ struct Compiler {
     // emit TEST + JMP, the jump is taken when truthy(test) == jump_if
     int compile_test_jump(ExprNode* test, bool jump_if);
 
-    // the branches of the coverage (coverage.h): the compiler records one when VM::coverage is
-    // set, its two sides are filled at the end of the block (Compiler::close_branch). A branch of
-    // an `if` / `elif` chain is closed when the statement is over: its test is compiled where the
-    // `if` was and its jumps are patched at the end
+    // the branches of the coverage (coverage.h): recorded while VM::coverage is set
     bool collecting_coverage = false;
-    int  add_branch(int pc, int kind, bool loop, bool exit_jump = false);
-    void close_branch(int test, int jump, int kind, bool loop, bool exit_jump = false);
-    // the line of the instruction the jumps of a statement land on, the target of the side that
-    // leaves the statement (the exit of a loop, the end of an `if`): the report prints it when
-    // that side never ran (`line 3: never jumped to 5`), never an empty target
-    void set_exit_lines(std::vector<int> const& jumps);
-    // the kind of the TEST the compiler is making now (coverage.h): the test of an `if` / `elif`
-    // / `while`, an operand of an `and` / `or` chain or the test of a conditional expression. The
-    // lowering compiles the operands of a chain one after another, so the kind of each one is set
-    // where its test is compiled
-    int branch_kind = 0;
+    void add_branch(int pc, int kind);
 
     [[noreturn]] void fail(std::string const& message);
 };

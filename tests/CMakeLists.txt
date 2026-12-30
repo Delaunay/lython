@@ -182,7 +182,10 @@ TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part
 # the line and branch coverage of the register VM (src/rvm/coverage.h): the programs are under
 # tests/coverage/, not under tests/rvm/ (every tests/rvm/*.py is compared against CPython and
 # spawns five ctests)
-TEST_MACRO(rvm_coverage .)
+TEST_MACRO(rvm_coverage . "~RVM_coverage_concurrent")
+ADD_TEST(NAME rvm_coverage.concurrent WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_coverage_test RVM_coverage_concurrent)
+SET_TESTS_PROPERTIES(rvm_coverage.concurrent PROPERTIES LABELS threads)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(rvm_sandbox .)
 # the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
@@ -587,7 +590,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
 )
 SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES
-  PASS_REGULAR_EXPRESSION "SF:[^\n]*tests/coverage/if_else.py\nDA:4,1\nDA:7,1\nDA:8,1\nDA:9,1\nDA:10,0\nDA:17,1\nBRDA:8,8,0,1\nBRDA:8,8,1,0\nLF:6\nLH:5\nBRF:2\nBRH:1\nend_of_record\nstatus=0")
+  PASS_REGULAR_EXPRESSION "SF:[^\n]*tests/coverage/if_else.py\nDA:4,1\nDA:7,1\nDA:8,1\nDA:9,0\nDA:10,1\nDA:15,1\nBRDA:8,8,0,0\nBRDA:8,8,1,1\nLF:6\nLH:5\nBRF:2\nBRH:1\nend_of_record\nstatus=0")
 SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "Name .*Stmts")
 # --cov-omit takes a file out of the report: nothing to report, only the output of the program
@@ -599,7 +602,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
 )
 SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES
-  PASS_REGULAR_EXPRESSION "^positive\nstatus=0")
+  PASS_REGULAR_EXPRESSION "^not positive\nstatus=0")
 SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "Stmts")
 ADD_TEST(

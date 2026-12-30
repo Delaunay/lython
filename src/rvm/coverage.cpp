@@ -141,6 +141,23 @@ bool branch_ran(Proto* proto, int index, bool jump_side) {
     return (proto->cov.taken[bit / 64] >> (bit % 64)) & 1;
 }
 
+// the first line the code from `pc` runs other than `line` (the line of the branch: the operands
+// of `a and b` are on it); -1 when it is the exit of the function (the implicit RETURN the
+// compiler ends every prototype with)
+int side_line(Proto* proto, int pc, int line) {
+    int const size = int(proto->code.size());
+    for (; pc >= 0 && pc < size; pc++) {
+        int const at = proto->lines[std::size_t(pc)];
+        if (get_op(proto->code[std::size_t(pc)]) == OpCode::RETURN && pc == size - 1) {
+            return -1;
+        }
+        if (at > 0 && at != line) {
+            return at;
+        }
+    }
+    return -1;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -163,8 +180,7 @@ void ProtoCoverage::mark_branch(int pc, bool jumped) {
         return;
     }
     // two bits per branch: the side that ran, the jump side in the even bit and the fallthrough
-    // one in the odd one. `jumped` says which side the VM took; which of the two is the jump side
-    // is the compiler's (ProtoBranch::taken_jump)
+    // one in the odd one (ProtoBranch)
     std::size_t bit = std::size_t(index) * 2 + (jumped ? 0 : 1);
     taken[bit / 64] |= uint64_t(1) << (bit % 64);
 }
@@ -205,40 +221,12 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
     // line already has is that compiled branch (see below)
     std::map<int, std::set<int>> compiled_kinds;
     std::map<int, int>           folded_per_line;
-    // the line of the instruction after the block of each statement of each prototype, read from
-    // the jump of the test of the statement (Compiler::set_exit_lines patches it): the target of
-    // the jump of an `if` whose test is a constant and of the exit of a loop
-    std::map<std::pair<Proto*, int>, int> exits;
     // the ordinals of the branches of each line of each prototype: the same code compiled twice
     // gives the same ones, so the recordings of two VMs of the same file merge
     std::map<Proto*, std::map<int, int>> ordinals;
     for (Proto* proto: protos) {
         if (proto == nullptr) {
             continue;
-        }
-        // the line of the instruction after the block of each statement of this prototype: the
-        // jump of the test of the statement lands on it, and the compiler read that line when it
-        // patched the jumps of the statement (Compiler::set_exit_lines)
-        for (std::size_t pc = 0; pc + 1 < proto->code.size(); pc++) {
-            if (get_op(proto->code[pc]) != OpCode::JMP) {
-                continue;
-            }
-            int target = int(pc) + 1 + get_sBx(proto->code[pc]);
-            if (target <= int(pc) || target >= int(proto->lines.size())) {
-                continue;
-            }
-            int line = proto->lines[pc];
-            if (line <= 0) {
-                continue;
-            }
-            int const after = proto->lines[std::size_t(target)];
-            if (after <= 0) {
-                continue;
-            }
-            auto& at = exits[std::make_pair(proto, line)];
-            if (at < 0 || after < at) {
-                at = after;
-            }
         }
         std::map<int, int>& per_line = ordinals[proto];
         for (std::size_t pc = 0; pc < proto->lines.size(); pc++) {
@@ -260,78 +248,20 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
             int kind = proto->cov.branches[std::size_t(index)].kind;
             compiled_kinds[line].insert(kind);
 
-            // the two sides of the branch: the pc the test jumps to when the test is true and the
-            // one it falls through to. The VM does not know which of the two is which (it only
-            // sets the bit of the side it took), the compiler does: this is the reading of the
-            // instruction of the branch, and the recording of the same branch of another prototype
-            // of the same code has the same ones
             RecordedBranch recorded;
             ProtoBranch&   made = recorded.branch;
-            made.pc        = int(pc);
-            made.line      = line;
-            made.ordinal   = per_line[line]++;
-            made.kind      = kind;
-            made.loop      = kind != IfKind;
-            made.exit_jump = kind == IfKind || kind == ForKind;
-            Instruction const instruction = proto->code[pc];
-            int jump_target = int(pc) + 1 + get_sBx(instruction);
-            made.target_jump        = jump_target;
-            made.target_fallthrough = int(pc) + 1;
-            // the line of the instruction each side starts with: the report prints it, the line of
-            // the jump itself is the line of the test, which is the line of the branch. The
-            // compiler read them when it closed the branch (Compiler::close_branch), and the
-            // recording of the same branch of another prototype of the same code has the same ones
-            ProtoBranch const& made_branch = proto->cov.branches[std::size_t(index)];
-            made.jump_line        = made_branch.jump_line;
-            made.fallthrough_line = made_branch.fallthrough_line;
-            // the sides the compiler could not describe when it closed the branch: the jump of an
-            // `if` is patched at the end of the statement (compile_if), so the instruction after
-            // it is the join of the blocks and not the side the test jumps to
-            if (made_branch.folded_jump) {
-                made.folded_jump = true;
+            made.pc      = int(pc);
+            made.line    = line;
+            made.ordinal = per_line[line]++;
+            made.kind    = kind;
+            made.loop    = kind == ForKind;
+            // the VM's `jump` side skips the JMP after the branch, its `fallthrough` side runs it
+            made.jump_line = side_line(proto, int(pc) + 2, line);
+            if (pc + 1 < proto->code.size() && get_op(proto->code[pc + 1]) == OpCode::JMP) {
+                made.fallthrough_line = side_line(proto, int(pc) + 2 + get_sBx(proto->code[pc + 1]), line);
             }
-            if (made_branch.folded_fallthrough) {
-                made.folded_fallthrough = true;
-            }
-            // the jump of a branch that leaves its block (the exit of a loop, the end of an `if`)
-            // lands on the statement after it: the compiler read that line when it patched the
-            // jumps of the statement (Compiler::set_exit_lines). The jump itself is patched at the
-            // end of the statement too, so the instruction right after it is the join of the
-            // blocks and not the side the test jumps to
-            if (made.exit_jump) {
-                int const recorded_exit = proto->cov.branches[std::size_t(index)].exit_line;
-                if (recorded_exit > 0) {
-                    made.exit_line = recorded_exit;
-                } else {
-                    auto exit_at = exits.find(std::make_pair(proto, line));
-                    if (exit_at != exits.end()) {
-                        made.exit_line = exit_at->second;
-                    }
-                }
-                // the target of the side is the exit: the line the report prints when the side
-                // never ran
-                made.target_jump = -1;
-                made.jump_line   = made.exit_line > 0 ? made.exit_line : -1;
-                // the fallthrough of a loop is its body: a loop whose test is false on its first
-                // run never runs it, and the report says the line of the body
-                if (made.loop) {
-                    made.fallthrough_line =
-                        made.target_fallthrough < int(proto->lines.size())
-                            ? proto->lines[std::size_t(made.target_fallthrough)]
-                            : -1;
-                }
-            }
-
             recorded.sides.jump        = branch_ran(proto, index, true);
             recorded.sides.fallthrough = branch_ran(proto, index, false);
-            // a side the compiler emitted no instruction for (the folding dropped it) is never
-            // "missed": the code that runs has no such side (coverage.h)
-            if (made.folded_jump) {
-                recorded.sides.jump = true;
-            }
-            if (made.folded_fallthrough) {
-                recorded.sides.fallthrough = true;
-            }
             out.push_back(std::move(recorded));
         }
     }
@@ -439,27 +369,7 @@ void FileCoverage::snapshot(std::vector<Proto*> const& protos) {
         auto key = std::make_tuple(recorded.branch.line, recorded.branch.kind, recorded.branch.ordinal);
         auto at  = index_of.find(key);
         if (at != index_of.end()) {
-            std::size_t      at_index = at->second;
-            ProtoBranch&     kept     = branches[at_index];
-            kept.taken_jump         = kept.taken_jump || recorded.branch.taken_jump;
-            kept.taken_fallthrough  = kept.taken_fallthrough || recorded.branch.taken_fallthrough;
-            kept.loop               = kept.loop || recorded.branch.loop;
-            kept.exit_jump          = kept.exit_jump || recorded.branch.exit_jump;
-            if (kept.target_jump < 0) {
-                kept.target_jump = recorded.branch.target_jump;
-            }
-            if (kept.target_fallthrough < 0) {
-                kept.target_fallthrough = recorded.branch.target_fallthrough;
-            }
-            if (kept.exit_line < 0) {
-                kept.exit_line = recorded.branch.exit_line;
-            }
-            if (kept.jump_line <= 0) {
-                kept.jump_line = recorded.branch.jump_line;
-            }
-            if (kept.fallthrough_line <= 0) {
-                kept.fallthrough_line = recorded.branch.fallthrough_line;
-            }
+            std::size_t at_index = at->second;
             sides[at_index].jump    = sides[at_index].jump || recorded.sides.jump;
             sides[at_index].fallthrough = sides[at_index].fallthrough || recorded.sides.fallthrough;
             continue;
@@ -520,21 +430,9 @@ static std::vector<bool> missing_sides(ProtoBranch const& branch, BranchSides co
     return out;
 }
 
-// the target of a side of a branch that never ran, as the report prints it: the line of the first
-// instruction of that side, the one the VM runs when it takes that side. The line of the jump
-// itself is the line of the test, which is the line of the branch: printing it would say
-// `line 7: never jumped to 7`. A side that leaves the block (the exit of a loop, the end of an
-// `if`) lands on the statement after it, whose line the compiler reads when it patches the jumps
-// of the statement (exit_line); when neither is known the report says `exit`, the word coverage.py
-// uses for leaving the function. A target is never printed empty
+// the target of a side that never ran: its first line, `exit` when it leaves the function
 static std::string target_text(ProtoBranch const& branch, bool jump_side) {
     int line = jump_side ? branch.jump_line : branch.fallthrough_line;
-    if (line <= 0) {
-        line = branch.exit_line;
-    }
-    if (line <= 0) {
-        line = jump_side ? branch.target_jump : branch.target_fallthrough;
-    }
     return line > 0 ? std::to_string(line) : std::string("exit");
 }
 
@@ -543,8 +441,12 @@ std::vector<std::string> FileCoverage::missing_branches() const {
     std::vector<ProtoBranch> all = all_branches();
     for (std::size_t i = 0; i < all.size(); i++) {
         for (bool side: missing_sides(all[i], sides_of(int(i)))) {
-            out.push_back("line " + std::to_string(all[i].line) + ": never jumped to " +
-                          target_text(all[i], side));
+            std::string text = "line " + std::to_string(all[i].line) + ": never jumped to " +
+                               target_text(all[i], side);
+            // the operands of `a and b` are branches of one line: one line per target
+            if (std::find(out.begin(), out.end(), text) == out.end()) {
+                out.push_back(std::move(text));
+            }
         }
     }
     return out;
@@ -584,9 +486,6 @@ int FileCoverage::percent() const {
 }
 
 FileCoverage& Coverage::for_file(std::string const& file) {
-    // the threads of a run share the coverage (threads.cpp): the record of a file is written by
-    // one VM at a time, the lock is the one of Coverage (coverage.h)
-    std::lock_guard<std::mutex> guard(mutex);
     if (FileCoverage const* found = find_file(file)) {
         return const_cast<FileCoverage&>(*found);
     }
@@ -919,6 +818,7 @@ void VM::snapshot_coverage(std::string const& file, std::vector<Proto*> const& m
     if (all.empty()) {
         return;
     }
+    std::lock_guard<std::mutex> guard(coverage->mutex);
     coverage->for_file(file).snapshot(all);
 }
 
@@ -933,6 +833,7 @@ static std::vector<int> block_of(StmtNode* stmt) {
             if (inner == nullptr) {
                 continue;
             }
+            lines.push_back(inner->lineno);
             switch (inner->kind) {
             case NodeKind::If: {
                 If* n = cast<If>(inner);
@@ -1295,7 +1196,8 @@ void scan_coverage_source(VM& vm, std::string const& file, lython::Module* mod, 
 }
 
 void record_coverage_source(VM& vm, std::string const& file, CoverageSource const& source) {
-    FileCoverage& record = vm.coverage->for_file(file);
+    std::lock_guard<std::mutex> guard(vm.coverage->mutex);
+    FileCoverage&               record = vm.coverage->for_file(file);
     // the source is read once per compilation: a recompile of the same file (an import, a second
     // run) does not add the same branches and ranges twice. The branches of a snapshot are kept
     // too: the compiled code of the run that made them is over, and a second compilation of the

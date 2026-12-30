@@ -2,5 +2,5 @@ Name                            Stmts   Miss Branch Partial   Cover
 tests/coverage/never_called.py      9      4      1       1      55%
 TOTAL                               9      4      1       1      55%
 tests/coverage/never_called.py:
-  line 12: never jumped to exit
-  line 12: never jumped to 12
+  line 12: never jumped to 13
+  line 12: never jumped to 14

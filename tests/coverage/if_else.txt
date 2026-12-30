@@ -2,4 +2,4 @@ Name                       Stmts   Miss Branch Partial   Cover
 tests/coverage/if_else.py      6      1      1       1      83%
 TOTAL                          6      1      1       1      83%
 tests/coverage/if_else.py:
-  line 8: never jumped to 3
+  line 8: never jumped to 10

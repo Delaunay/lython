@@ -29,8 +29,9 @@
 //
 // The record of a file is written by one VM at a time. The threads (threads.cpp) share the
 // `Coverage` of the parent: a thread snapshots the prototypes of its own VM into the record of
-// the file it ran while the parent may be snapshotting another file, so `Coverage` locks
-// `mutex` around `for_file` and `FileCoverage::snapshot`. The bitmap of a prototype
+// the file it ran while the parent may be compiling or snapshotting another file, so every write
+// (VM::snapshot_coverage, record_coverage_source) holds `Coverage::mutex` from the lookup of the
+// record to the end of the write; the reports run once the threads are joined. The bitmap of a prototype
 // (`ProtoCoverage`) is written by the dispatch loop of the VM that owns it only: every VM has its
 // own prototypes, so the bits themselves need no lock.
 //
@@ -45,6 +46,7 @@
 //
 
 #include <cstdint>
+#include <deque>
 #include <iosfwd>
 #include <map>
 #include <mutex>
@@ -61,44 +63,21 @@ namespace rvm {
 struct Proto;
 struct VM;
 
-// what the compiler records about one branch of a prototype (Compiler::add_branch)
+// one branch of a prototype: a TEST, FORITER or SEND followed by its JMP. The VM sets the bit of
+// the side it took (ProtoCoverage::mark_branch): `jump` when it skipped the JMP (the body of an
+// `if` or a loop), `fallthrough` when it ran the JMP (its target: the else side, the loop exit)
 struct ProtoBranch {
-    int  pc     = -1;  // the instruction of the branch (TEST, FORITER, SEND)
-    int  line   = -1;  // its source line
-    int  ordinal = 0;  // the branch among the branches of its line in its prototype, in pc order
-    // what kind of branch it is (SourceKind): the branches of the source of a line and the
-    // compiled ones of that line are the same branch when they are of the same kind
-    int kind = 0;
-    // the two sides of the branch: the one the test jumps to (`jump`) and the one it falls
-    // through to (`fallthrough`). The compiler knows which instruction is which (close_branch),
-    // the VM only sets the bit of the side it took (mark_branch)
-    bool taken_jump{false};
-    bool taken_fallthrough{false};
-    // a side the folding removed: the compiler emitted no instruction for it, so it is never
-    // "missed" (the line of the branch is reported as folded)
+    int pc      = -1;  // the instruction of the branch
+    int line    = -1;  // its source line
+    int ordinal = 0;   // the branch among the branches of its line in its prototype, in pc order
+    int kind    = 0;   // a SourceKind: a source branch and a compiled one of a line are the same when of the same kind
+    bool loop{false};  // a FORITER / SEND
+    // a branch of the source the folding removed: no instruction, never "missed"
     bool folded_jump{false};
     bool folded_fallthrough{false};
-    // the line of the instruction the side lands on when the side leaves the block (the exit of a
-    // loop, the end of an `if`): the statement after it, whose line the compiler reads when it
-    // patches the jumps of the statement (Compiler::set_exit_lines). -1 when it is not known, and
-    // then the report prints `never jumped to exit`
-    int exit_line = -1;
-    // a loop: the test runs again on every iteration
-    bool loop{false};
-    // the jump leaves the loop / leaves an `if` whose test is a constant: the instruction it
-    // lands on is the one after the block, whose line is not known when the branch is closed
-    bool exit_jump{false};
-    // the line of the first instruction of each side of the branch, -1 when it is not known: the
-    // compiler emits no instruction for a side the folding removed, and the target of a jump that
-    // leaves a block is the statement after it, whose line is not known when the branch is closed.
-    // The report prints them: `line 12: never jumped to 15`
-    int target_jump = -1;
-    int target_fallthrough = -1;
-    // the source line of the instruction each side starts with, -1 when it is not known (the side
-    // was folded away, or the prototype holds no instruction at that pc). This is what the report
-    // prints: the target of a jump is the line of the test, which is the line of the branch itself,
-    // so the line of the instruction the side starts with is the one worth printing
-    int jump_line = -1;
+    // the first line each side runs (coverage.py's `line 8 didn't jump to line 10`): the next
+    // line other than the branch's own, -1 when the side leaves the function (`exit`)
+    int jump_line        = -1;
     int fallthrough_line = -1;
 };
 
@@ -202,13 +181,12 @@ struct FileCoverage {
 
 // one coverage of a run: the files in the order they were first seen
 struct Coverage {
-    std::vector<FileCoverage> files;
-    // the record of a file is written by one VM at a time: the threads (threads.cpp) share this
-    // object and snapshot their own prototypes into it while the parent runs. Held around
-    // `for_file` and `FileCoverage::snapshot`
+    // a deque: a new file does not move the records other threads hold a reference to
+    std::deque<FileCoverage> files;
+    // held by the writers from `for_file` to the end of their write (the threads share this object)
     std::mutex mutex;
 
-    // the record of `file`, made when it is not there yet
+    // the record of `file`, made when it is not there yet; the caller holds `mutex`
     FileCoverage& for_file(std::string const& file);
     // the record of `file`, null when the file was not recorded
     FileCoverage const* find_file(std::string const& file) const;

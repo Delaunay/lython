@@ -5,10 +5,12 @@
 #include "rvm/coverage.h"
 #include "rvm/vm.h"
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace lython;
@@ -117,32 +119,39 @@ TEST_CASE("RVM_coverage_if_else") {
 }
 
 TEST_CASE("RVM_coverage_if_else_other_side") {
-    // the same program with no argument at all: `classify` runs with n == 1, the other side of the
-    // `if`, so the branch is not partial any more and the other `return` is the missed line
+    // no argument: run_source puts the file in sys.argv, so `classify` runs with n == 1 and takes
+    // the other side of the `if`: `return "positive"` is the missed line and the target
     std::string const name = "if_else";
     std::string const path = "tests/coverage/" + name + ".py";
     std::string const code = read_file(coverage_folder / (name + ".py"));
     rvm::VM vm;
     vm.coverage = std::make_shared<rvm::Coverage>();
-    // no argument: run_source fills sys.argv with the file name, so `len(sys.argv)` is 1 and
-    // `classify` runs with n == 1 -- the positive side of the `if`, the one the other case does
-    // not take
     rvm::RunResult result = vm.run_source(code, path);
     vm.snapshot_coverage(path, result.protos);
     REQUIRE(result.ok);
 
     rvm::FileCoverage const* file = vm.coverage->find_file(path);
     REQUIRE(file != nullptr);
-    // every line ran except the one of the side the `if` did not take (`return "positive"`)
-    REQUIRE(file->statements() > 0u);
     for (int line: file->all_lines()) {
-        INFO("line " << line << " never ran");
-        REQUIRE((line == 10 || file->line_ran(line)));
+        INFO("line " << line);
+        REQUIRE(file->line_ran(line) == (line != 9));
     }
-    REQUIRE(file->missed() == 1u);
-    // the branch is partial on the side the `if` did not take: the body ran, the other one did
-    // not
     REQUIRE(file->partial_count() == 1u);
+    REQUIRE(file->missing_branches() == std::vector<std::string>{"line 8: never jumped to 9"});
+    vm.shutdown();
+}
+
+TEST_CASE("RVM_coverage_exit_target") {
+    // the side that leaves the function is `exit`, not the line of the implicit return
+    std::string const path = "exit_target.py";
+    rvm::VM           vm;
+    vm.coverage           = std::make_shared<rvm::Coverage>();
+    rvm::RunResult result = vm.run_source("def f(n):\n    if n > 0:\n        n = 2\nf(1)\n", path);
+    vm.snapshot_coverage(path, result.protos);
+    REQUIRE(result.ok);
+    rvm::FileCoverage const* file = vm.coverage->find_file(path);
+    REQUIRE(file != nullptr);
+    REQUIRE(file->missing_branches() == std::vector<std::string>{"line 2: never jumped to exit"});
     vm.shutdown();
 }
 
@@ -179,75 +188,87 @@ TEST_CASE("RVM_coverage_pragma") {
 
 TEST_CASE("RVM_coverage_merge") {
     // two VMs sharing one coverage (the `lython tests` runner, the threads): the same file run
-    // twice, the two recordings merged by (line, ordinal). The second VM runs it with one more
-    // argument, so the `if` of `helper` takes the other side: the record holds the branches of
-    // one run of the file, and the `if` took both of its sides
-    std::string const name = "branches_merge";
+    // twice, the two recordings merged by (line, ordinal). The first VM has two arguments (the
+    // body of the `if`), the second none (the other side): the merge ORs the sides
+    std::string const name   = "branches_merge";
     std::string const path   = "tests/coverage/" + name + ".py";
-    std::string const source = (coverage_folder / (name + ".py")).string();
-    std::string const code   = read_file(source);
-
-    auto coverage = std::make_shared<rvm::Coverage>();
+    std::string const code   = read_file(coverage_folder / (name + ".py"));
+    auto              coverage = std::make_shared<rvm::Coverage>();
 
     rvm::VM first;
     first.coverage = coverage;
-    first.argv.push_back(name);
+    first.argv     = {name, "1"};
     rvm::RunResult a = first.run_source(code, path);
     first.snapshot_coverage(path, a.protos);
     first.shutdown();
 
     rvm::VM second;
-    second.coverage = coverage;
-    // no argument at all: the second VM runs the file with no argument, so `len(sys.argv)` is 0
-    // and the `if` takes the other side
+    second.coverage  = coverage;
     rvm::RunResult b = second.run_source(code, path);
     second.snapshot_coverage(path, b.protos);
-    second.shutdown();
-
-    std::ostringstream out;
     REQUIRE(a.ok);
     REQUIRE(b.ok);
+
+    std::ostringstream out;
     rvm::coverage_text(*coverage, second, out, std::vector<std::string>{path}, {});
-    // the merged report: the lines of the two runs, the branches of one run of the file
+    second.shutdown();
     REQUIRE(trim_lines(out.str()) == trim_lines(read_file(coverage_folder / (name + ".txt"))));
 
-    // the merge itself: the branches of the file are the ones of one run of it (the `for` of
-    // `helper` and the `if`), not two of them. The `if` took its body in the first VM (two
-    // arguments) and the other side in the second (no argument), so the record holds both sides
-    // of it; the exit of the `for` never ran, so it is the one partial branch
+    // one record per branch (the `for` and the `if`), not one per VM, each with both sides
     rvm::FileCoverage const* file = coverage->find_file(path);
     REQUIRE(file != nullptr);
     REQUIRE(file->branches.size() == 2u);
-    std::size_t ifs = 0;
-    for (std::size_t i = 0; i < file->branches.size(); i++) {
-        if (file->branches[i].line != 14) {
-            continue;
-        }
-        ifs += 1;
-        REQUIRE(file->branches[i].kind == int(rvm::IfKind));
-        // the body ran in the first VM (two arguments), the other side in the second (no
-        // argument): the merge keeps the side of each run
+    REQUIRE(file->branches[0].line == 10);
+    REQUIRE(file->branches[0].loop);
+    REQUIRE(file->branches[1].line == 12);
+    REQUIRE_FALSE(file->branches[1].loop);
+    for (std::size_t i = 0; i < 2; i++) {
         REQUIRE(file->sides_of(int(i)).jump);
-        REQUIRE_FALSE(file->sides_of(int(i)).fallthrough);
-    }
-    REQUIRE(ifs == 1u);
-    // the one partial branch is the `if` of `helper`: the two runs took its two sides, but the
-    // body of the second one is the `return -total` line the first VM did not run
-    REQUIRE(file->partial_count() == 1u);
-    std::size_t loops = 0;
-    for (std::size_t i = 0; i < file->branches.size(); i++) {
-        if (!file->branches[i].loop) {
-            continue;
-        }
-        loops += 1;
-        REQUIRE(file->branches[i].exit_jump);
-        REQUIRE(file->branches[i].line == 12);
-        // the body of the `for` ran in both VMs; its exit ran in the second one (the loop of the
-        // second run is over before the report is read), so the branch is not partial
         REQUIRE(file->sides_of(int(i)).fallthrough);
-        REQUIRE(file->sides_of(int(i)).jump);
     }
-    REQUIRE(loops == 1u);
+    REQUIRE(file->partial_count() == 0u);
+    REQUIRE(file->missed() == 0u);
+}
+
+TEST_CASE("RVM_coverage_concurrent") {
+    // VMs on several threads write one coverage at once (threads.cpp shares the parent's): the
+    // records are made, compiled into (record_coverage_source) and snapshotted concurrently, so
+    // a lock that does not cover the write is a data race tsan reports (ctest label `threads`)
+    auto                     coverage = std::make_shared<rvm::Coverage>();
+    std::size_t const        nthreads = 4, runs = 8;
+    std::vector<std::thread> threads;
+    std::atomic<int>         ready{0};
+    std::atomic<int>         failed{0};
+    for (std::size_t t = 0; t < nthreads; t++) {
+        threads.emplace_back([&, t]() {
+            ready += 1;
+            while (ready.load() < int(nthreads)) {
+                std::this_thread::yield();
+            }
+            for (std::size_t k = 0; k < runs; k++) {
+                // a new file per run (a new record), and one shared by every thread
+                for (std::string const& path: {"t" + std::to_string(t) + "_" + std::to_string(k) + ".py",
+                                               std::string("shared.py")}) {
+                    rvm::VM vm;
+                    vm.coverage          = coverage;
+                    rvm::RunResult result = vm.run_source("x = 1\nif x > 0:\n    x = 2\n", path);
+                    vm.snapshot_coverage(path, result.protos);
+                    failed += result.ok ? 0 : 1;
+                    vm.shutdown();
+                }
+            }
+        });
+    }
+    for (std::thread& thread: threads) {
+        thread.join();
+    }
+    REQUIRE(failed == 0);
+    REQUIRE(coverage->files.size() == nthreads * runs + 1);
+    for (rvm::FileCoverage const& file: coverage->files) {
+        INFO(file.file);
+        REQUIRE(file.lines_ran == std::vector<int>{1, 2, 3});
+        REQUIRE(file.branches.size() == 1u);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -51,9 +51,8 @@ Reports
       TOTAL                   24      3      10        2    87%
 
    A partial branch is listed as ``line 12: never jumped to 15``: the line of the test and the
-   line of the instruction the side that never ran starts with. A side that leaves the block (the
-   exit of a loop, the end of an ``if``) is listed as ``never jumped to exit`` when the line of its
-   target is not known.
+   first other line the side that never ran runs (coverage.py's ``line 12 didn't jump to line
+   15``). A side that leaves the function is listed as ``never jumped to exit``.
 
 ``lcov``
    an LCOV trace file: ``SF:``, ``DA:<line>,<hits>``, ``BRDA:<line>,<block>,<branch>,<taken>``,
@@ -84,13 +83,14 @@ Lines
    scope.
 
 Branches
-   The compiler records one entry per ``TEST`` / ``FORITER`` / ``SEND`` (``Compiler::add_branch`` /
-   ``close_branch``) and the VM records which side ran (``ProtoCoverage::mark_branch``). A branch
-   is *partial* when one of its two sides never ran. A branch removed by the constant folding
-   (``if False:``) leaves no test in the compiled code: the branches of the source are read before
-   the folding (``scan_coverage_source``, ``VM::coverage_sources``) and a source branch whose line
-   has no compiled branch and whose block is gone from the compiled code is reported as folded,
-   never as missed. A side the compiler emitted no instruction for is never "missed" either.
+   The compiler records one entry per ``TEST`` / ``FORITER`` / ``SEND`` (``Compiler::add_branch``)
+   and the VM records which side ran (``ProtoCoverage::mark_branch``); the targets are read off
+   the code at snapshot time. A branch is *partial* when one of its two sides never ran. An ``if``
+   whose test is a constant (``if False:``, ``if 0:``, a test the folding made constant) compiles
+   no test and no dead body, as in CPython: the branches of the source are read before the
+   folding (``scan_coverage_source``, ``VM::coverage_sources``) and a source branch whose line has
+   no compiled branch and whose block is gone from the compiled code is reported as folded, never
+   as missed; its body is not a statement.
 
 ``# pragma: no cover``
    read from the comments the parser attaches to statements (``StmtNode::comment``), before the
@@ -109,7 +109,9 @@ Threads and several VMs
    ``threads`` starts a new VM per OS thread, and ``lython tests`` one VM per file. Each VM
    records into the prototypes it compiled, and the results are merged into one report. A child
    VM recompiles the module, so the same line sits at a different ``pc`` in each VM: the merge is
-   keyed on source lines (and branches on their line), never on ``pc``.
+   keyed on source lines (and branches on their line), never on ``pc``. The VMs share one
+   ``Coverage``: every write holds ``Coverage::mutex`` from the lookup of the file to the end of
+   the write, and the reports run once the threads are joined.
 
 
 Overhead

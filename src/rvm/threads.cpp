@@ -850,7 +850,7 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
     // the coverage of the parent (rvm/coverage.h): the thread measures into the same record. The
-    // shared object is locked by `Coverage::for_file` (coverage.h), so the thread and the parent
+    // writers lock `Coverage::mutex` (coverage.h), so the thread and the parent
     // may compile and snapshot at the same time
     job.coverage = vm.coverage;
 
