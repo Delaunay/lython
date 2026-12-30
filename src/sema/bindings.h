@@ -32,6 +32,9 @@ struct BindingEntry {
     // a forward reference: the name of the module is bound after this point (a function or a
     // class defined below it), the binding is the definition itself, its type is not known yet
     bool      forward = false;
+    // bound by an import (`import m`, `from m import x`, `from m import *`): the value is a node
+    // of the module read, a reference the ownership audit skips (SemanticAnalyser::audit_ownership)
+    bool      imported = false;
 };
 
 std::ostream& print(std::ostream& out, BindingEntry const& entry);

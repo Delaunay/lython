@@ -974,6 +974,114 @@ TEST_CASE("SEMA_Ownership_Published_Module") {
     delete sema;
 }
 
+// the audit reports what it must: the ownership tests above only check that nothing is reported,
+// an audit that reports nothing would pass them. Foreign nodes (nodes of the module the program
+// read) are planted into the analysis one at a time, each must be reported, then restored
+TEST_CASE("SEMA_Ownership_Audit_Reports") {
+    static String name = fmtstr("sema_ownership_reports_{}", (void*)&builtin_stub());
+
+    {
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Point:\n"
+             << "    def __init__(self, x: int):\n"
+             << "        self.x = x\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n";
+    }
+
+    StringBuffer given_source(String("class Point:\n"
+                                     "    def __init__(self, x: int):\n"
+                                     "        self.x = x\n"
+                                     "def twice(x: int) -> int:\n"
+                                     "    return x * 2\n"));
+    Lexer        given_lex(given_source);
+    Parser       given_par(given_lex);
+    Module*      given = given_par.parse_module();
+    REQUIRE(!given_par.has_errors());
+
+    ImportLib lib;
+    REQUIRE(lib.add_module(name, given));
+    lib.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import Point, twice\n"
+                                                   "p = Point(1)\n"
+                                                   "w = twice(2)\n"),
+                                            sema,
+                                            &lib);
+    CHECK(audit(*sema, mod).empty());
+
+    BindingEntry* point_entry = sema->bindings.find(StringRef("Point"));
+    BindingEntry* twice_entry = sema->bindings.find(StringRef("twice"));
+    BindingEntry* p_entry     = sema->bindings.find(StringRef("p"));
+    BindingEntry* w_entry     = sema->bindings.find(StringRef("w"));
+    REQUIRE(point_entry != nullptr);
+    REQUIRE(twice_entry != nullptr);
+    REQUIRE(p_entry != nullptr);
+    REQUIRE(w_entry != nullptr);
+
+    // the values of the imported names are the declarations of the module read (not reported)
+    CHECK(point_entry->imported);
+    CHECK(twice_entry->imported);
+    CHECK_FALSE(p_entry->imported);
+    ClassDef*    foreign_class = cast<ClassDef>(point_entry->value);
+    FunctionDef* foreign_def   = cast<FunctionDef>(twice_entry->value);
+    REQUIRE(foreign_class != nullptr);
+    REQUIRE(foreign_def != nullptr);
+    REQUIRE(GCObject::tree_root(foreign_def) != mod);
+    REQUIRE(foreign_def->returns.has_value());
+    REQUIRE(foreign_def->type != nullptr);
+    ExprNode* foreign_name  = foreign_def->returns.value();  // `int` of `-> int`, a Name of the module read
+    Arrow*    foreign_arrow = foreign_def->type;
+    REQUIRE(foreign_name->kind == NodeKind::Name);
+
+    // a binding type that is a foreign Name
+    TypeExpr* w_type = w_entry->type;
+    w_entry->type    = foreign_name;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    w_entry->type = w_type;
+
+    // a binding type that is a foreign Arrow
+    TypeExpr* twice_type = twice_entry->type;
+    twice_entry->type    = foreign_arrow;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    twice_entry->type = twice_type;
+
+    // an Arrow of the analysis whose `returns` is a foreign Name
+    Arrow* own_arrow = cast<Arrow>(twice_type);
+    REQUIRE(own_arrow != nullptr);
+    REQUIRE(GCObject::tree_root(own_arrow) == mod);
+    ExprNode* own_returns = own_arrow->returns;
+    own_arrow->returns    = foreign_name;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    own_arrow->returns = own_returns;
+
+    // a ClassType of the analysis whose `def` is the class of the module read: it dangles once
+    // that module is freed (Printer::classtype reads def->name)
+    ClassType* own_class_type = mod->new_object<ClassType>();
+    own_class_type->def       = foreign_class;
+    TypeExpr* p_type          = p_entry->type;
+    p_entry->type             = own_class_type;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    p_entry->type = p_type;
+
+    // the value of a binding no import made (`p = Point(1)`) is walked, a foreign one is reported
+    Node* p_value  = p_entry->value;
+    p_entry->value = foreign_name;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    p_entry->value = p_value;
+
+    // restored: nothing is reported again
+    CHECK(audit(*sema, mod).empty());
+
+    delete mod;
+    delete sema;
+    REQUIRE(lib.remove_module(StringRef(name)));
+    delete given;
+}
+
 TEST_CASE("SEMA_ClassDef_Attribute") {
     run_testcase("sema", "ClassDef_3", get_test_cases("cases", "ClassDef_03"));
 }

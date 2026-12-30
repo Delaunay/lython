@@ -6273,15 +6273,6 @@ static bool process_tree(GCObject const* root) {
     return root == builtin_stub().module || (root->shared && !is_module_tree(root));
 }
 
-// the object is a declaration of a module an import bound (the class, the function, the
-// annotated assignment the name refers to): the binding of the import *is* that node, it is a
-// reference to the module read, not a type sema built. It is not reported and not walked (its
-// types belong to that module)
-static bool is_declaration(GCObject const* obj) {
-    Node const* node = dynamic_cast<Node const*>(obj);
-    return node != nullptr && node->family() == NodeFamily::Statement;
-}
-
 // the object is reported: it is a type of the analysis owned by a tree that can be freed under it
 // (`module` is the module the analysis audits): neither the tree of the analysis nor a tree that
 // lives as long as the process (process_tree)
@@ -6301,9 +6292,10 @@ static bool audit_foreign(GCObject const* root, GCObject const* module) {
 // of the process (process_tree: the declarations of builtins.pyi, the static builtin types). A
 // module the analysis read - the cache's, a published one, a native one - is foreign even though
 // it is shared: the ImportLib or its caller frees it while readers may still hold their types.
-// The declarations an import binds (is_declaration: the ClassDef, FunctionDef, AnnAssign a name
-// refers to, and the value of an imported binding) are references to that module, not types, and
-// are skipped.
+// The value of a name an import bound (BindingEntry::imported: the Module of `import m`, the
+// ClassDef, FunctionDef or AnnAssign of `from m import x`) is a reference to that module, not a
+// type, and is skipped; nothing else is (a ClassType of this analysis whose `def` is a ClassDef of
+// another module dangles once that module is freed, it is reported).
 Audit::Audit(Module* module, Array<String>& out): module(module), out(out) {}
 
 // an object of the tree of the analysis: the module itself and the objects made under it
@@ -6324,9 +6316,6 @@ void Audit::object(GCObject* obj) {
     // this type
     GCObject* root = GCObject::tree_root(obj);
     if (audit_foreign(root, module)) {
-        if (is_declaration(obj)) {
-            return;  // a declaration of the module read (an import binds it): not a type
-        }
         out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
                       fmtstr("{}", (void*)root));
         return;  // the objects it refers to belong to that tree
@@ -6339,16 +6328,17 @@ void Audit::object(GCObject* obj) {
 
 // the types and the values of the bindings of the analysis: an object the walk reached is a
 // type of this module (the analysis made it, under the module it analyses), one it did not
-// reach is reported when its tree is not this module and not a process-lifetime tree (the value
-// of a name an import bound is that module's node: a reference, skipped)
-void Audit::binding(Node* value, TypeExpr* type) {
+// reach is reported when its tree is not this module and not a process-lifetime tree. The value
+// of a name an import bound (`imported`) is the node of the module read: a reference, skipped.
+// The value of any other binding (an assignment, a def of this module) is walked like a type
+void Audit::binding(Node* value, TypeExpr* type, bool imported) {
     for (GCObject* obj: {static_cast<GCObject*>(value), static_cast<GCObject*>(type)}) {
         if (obj == nullptr || reached.count(obj) != 0) {
             continue;
         }
         // the value of a name an import bound is the node of the module read (its declaration,
-        // the value of its assignment): a reference to that module, not a type of this analysis
-        if (obj == value && !own(obj) && audit_foreign(GCObject::tree_root(obj), module)) {
+        // the module itself): a reference to that module, not a type of this analysis
+        if (obj == value && imported && !own(obj)) {
             continue;
         }
         object(obj);
@@ -6481,7 +6471,8 @@ void Audit::references(Node const* node) {
     case NodeKind::ClassType: {
         // ClassType::def is the definition of the class the type names: a type of the analysis
         // made for a class of another module (an import) refers to the class of that module, a
-        // node of its AST, and the audit walks it
+        // node of its AST: the audit walks it and reports it (it dangles once that module is
+        // freed)
         ClassType const* class_type = static_cast<ClassType const*>(node);
         if (class_type->def != nullptr) {
             object(class_type->def);
@@ -6785,7 +6776,7 @@ void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
     // the types and the values of the bindings (the names an import binds are the nodes of
     // another module: they are read, not built)
     for (BindingEntry const& entry: bindings.bindings) {
-        audit.binding(entry.value, entry.type);
+        audit.binding(entry.value, entry.type, entry.imported);
     }
 
     // the maps of the analyser: the receivers of the methods of the builtin types, the default

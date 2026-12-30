@@ -42,7 +42,7 @@ struct Audit {
     void decorators(Array<Decorator> const& decorators);
     void comprehensions(Array<Comprehension> const& generators);
     void patterns(Array<Pattern*> const& patterns);
-    void binding(Node* value, TypeExpr* type);
+    void binding(Node* value, TypeExpr* type, bool imported);
     // the types and the values one node refers to
     void references(Node const* node);
 };

@@ -82,11 +82,12 @@ tree is neither the module being audited nor a tree that lives as long as the pr
 declarations of ``builtins.pyi`` (``builtin_stub().module``) and the static builtin types and
 constants of ``src/sema/builtin.cpp``. Being shared does not exempt a module: the modules the cache
 parsed, published (``add_module``) or made (``newmodule``) are shared but can be freed while a
-reader holds its types, so a type that points into one of them is reported. The declarations an
-import binds are not types: the value of an imported name and a statement node of the module read
-(the ``ClassDef``, ``FunctionDef`` or ``AnnAssign`` a name refers to, the class a ``ClassType``
-names) are references to that module and are skipped, not reported and not walked. The walk
-follows every other reference a node holds: the annotations of a subscript (``list[int]``,
+reader holds its types, so a type that points into one of them is reported. Only the value of a
+name an import bound (``BindingEntry::imported``: the ``Module`` of ``import m``, the ``ClassDef``,
+``FunctionDef`` or ``AnnAssign`` of ``from m import x``) is skipped: it is a reference to that
+module, not a type. The value of any other binding is walked, and a ``ClassType`` of the analysis
+whose ``def`` is a class of another module is reported (it dangles once that module is freed). The
+walk follows every other reference a node holds: the annotations of a subscript (``list[int]``,
 ``dict[str, int]``, ``Iterable[T]``) and their parameter, the arguments and the defaults of an
 arrow, the attributes of a class. The ownership is checked by ``SEMA_Ownership``,
 ``SEMA_Ownership_Star_Import``, ``SEMA_Ownership_Deleted_Module``, ``SEMA_Ownership_Cache_Module``
@@ -95,7 +96,10 @@ and ``SEMA_Ownership_Published_Module`` (``tests/sema_test.cpp``) and by
 - the cache frees the AST of the one it parsed (``remove_module``), the test frees the one it
 published, the native module is freed with the ``ImportLib`` that made it - and then ``str()`` the
 types of the program's bindings and check they belong to the program, before the program and its
-analyser are freed.
+analyser are freed. ``SEMA_Ownership_Audit_Reports`` checks the audit itself: it plants foreign
+nodes into an analysis (a ``Name`` or an ``Arrow`` of the module read as a binding type, as the
+``returns`` of an arrow of the analysis, as the value of an assignment, a ``ClassType`` whose
+``def`` is a class of the module read) and checks each of them is reported.
 
 Builtins
 --------
