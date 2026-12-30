@@ -86,6 +86,12 @@ Outcome analyse(Program const& program);
 // parsed and analysed again by the VM, this is the program as the user runs it)
 Outcome run(Program const& program);
 
+// the output of the program under CPython (`python3 <temp file>`), "" when python3 is not
+// there, could not be started, or the program raised. The differential step of
+// tests/fuzz_test.cpp uses it for the programs of the common subset (`typed_program`); it is
+// off by default (LY_FUZZ_PYTHON) because CI has no guarantee on the interpreter
+String python_output(Program const& program);
+
 // <dir>/<name>.py: the program with a `# rule / seed / depth / budget / path` header, and
 // <dir>/<name>.path: the decision path on one line, what `fuzzer -r` takes back
 bool save_failure(String const& dir, String const& name, Program const& program, String const& note);
