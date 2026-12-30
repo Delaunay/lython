@@ -192,11 +192,12 @@ the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.p
   not matter). **It fails today, on purpose**: the printer is not idempotent on two constructs
   the grammar writes — the two statements of a ``;`` chain come out on one line with two spaces
   (``a;  b``, which the parser reads as one extra statement) and the parentheses of a starred
-  call are lost (``(()) * args`` prints as ``() * args``) — so all eight seeds fail. Both are
-  the printer's, both are reported to the project, so the case is tagged ``[!shouldfail]``:
-  Catch2 runs it and passes it while it fails, and fails it the moment it starts passing, which
-  is when the tag comes off. The ctest ``fuzz`` excludes the case (``fuzz_test "~FUZZ_round_trip"``)
-  so that a failure of the other three is never hidden
+  call are lost (``(()) * args`` prints as ``() * args``) — so most of the eight seeds fail (six
+  of the eight sections today). Both are the printer's, both are reported to the project, so the
+  case is tagged ``[!shouldfail]``: Catch2 runs it and passes it while it fails, and fails it the
+  moment it starts passing, which is when the tag comes off. The ctest ``fuzz`` runs the whole
+  binary, so it stays green while the case fails and turns red when the printer is fixed; the
+  other three cases keep it red on any regression of their own
 * ``FUZZ_no_crash`` — 60 programs of nine untyped rules (``module``, ``statement``, ``expr``,
   ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern``): the whole pipeline
   (``analyse`` then ``run``), no crash, no hang, no assert; every diagnostic is acceptable
