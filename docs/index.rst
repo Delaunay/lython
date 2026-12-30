@@ -15,7 +15,12 @@ Contents:
    comptime
    stdlib
    testing
+   coverage
+   fuzzing
    jsonrpc
+   ast
+   tooling
+   lsp
    complexity
 
 

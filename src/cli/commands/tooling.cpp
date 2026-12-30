@@ -1,6 +1,14 @@
 #include "cli/commands/tooling.h"
 
+#include "diagnostics_json.h"
+#include "json/json.h"
+#include "lsp/lsp.h"
 #include "logging/logging.h"
+#include "mcp/tools.h"
+#include "os/terminal.h"
+#include "revision_data.h"
+#include "sema/importlib.h"
+#include "utilities/strings.h"
 
 #include <cstdio>
 #include <iostream>
@@ -24,27 +32,112 @@ void register_initialize(jsonrpc::Dispatcher& dispatcher, jsonrpc::Value capabil
     });
 }
 
-// the LSP methods of the transport itself: `initialize` and the `exit` notification of the base
-// protocol, and `ping` (every LSP client sends one). The language server methods are registered on
-// top of the same dispatcher
-void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
-    register_initialize(dispatcher, jsonrpc::Value(jsonrpc::Object{{"textDocumentSync", jsonrpc::Value(1)}}));
-    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
-    dispatcher.register_method("exit", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+// `shutdown`: the server keeps serving (the LSP base protocol: the client sends `exit` after it)
+void register_shutdown(jsonrpc::Dispatcher& dispatcher) {
+    dispatcher.register_method("shutdown", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
 }
 
-// the MCP methods of the transport itself: `initialize` and `ping`. The tools and the resources
-// are registered on top of the same dispatcher
-void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
-    register_initialize(dispatcher, jsonrpc::Value(jsonrpc::Object{{"tools", jsonrpc::Value(jsonrpc::Object{})}}));
+// the documents of the language server: the open ones and the analysis of each of them
+DocumentStore& document_store() {
+    static DocumentStore store;
+    return store;
+}
+
+// the messages the server writes on its own (a notification of the protocol): the stream of the
+// protocol, set by `serve`
+std::ostream* protocol_out = nullptr;
+
+// a notification of the protocol, written and flushed on the stream of the protocol. A
+// notification gets no reply, so it is framed and written here: `jsonrpc::Server::write` answers
+// the messages of a dispatcher and writes nothing for one that has no reply
+void write_notification(jsonrpc::Value const& message) {
+    if (protocol_out == nullptr) {
+        return;
+    }
+    std::string const body = json::dump(message, jsonrpc::reply_format());
+    *protocol_out << "Content-Length: " << body.size() << "\r\n\r\n" << body;
+    protocol_out->flush();
+}
+
+// the LSP methods of the transport itself: `initialize`, `shutdown` and the `exit` notification of
+// the base protocol, and `ping` (every LSP client sends one). The language server methods are
+// registered on top of the same dispatcher
+void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
+    register_initialize(dispatcher, lsp_capabilities());
+    register_shutdown(dispatcher);
     dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+    dispatcher.register_method("exit", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+    // the documents the client opens and changes, and the diagnostics of each of them: the server
+    // writes the notifications of the protocol itself
+    DocumentStore& store = document_store();
+    register_document_methods(dispatcher, store, [&store](String const& uri,
+                                                          Array<Diagnostic> const& diagnostics) {
+        jsonrpc::Value notification;
+        jsonrpc::Object members;
+        members.emplace_back("jsonrpc", jsonrpc::Value("2.0"));
+        members.emplace_back("method", jsonrpc::Value("textDocument/publishDiagnostics"));
+        members.emplace_back("params", DocumentStore::publish_diagnostics_params(uri, diagnostics, store.text(uri)));
+        notification = jsonrpc::Value(std::move(members));
+        write_notification(notification);
+    });
+    register_lsp_language_methods(dispatcher, store);
+}
+
+// the version of the protocol the MCP server implements, answered when the client asks for none
+constexpr char const* mcp_protocol_version = "2025-06-18";
+
+// the MCP methods of the transport itself: `initialize` (the version the client asked for, ours
+// when it asked for none), `tools/list`, `tools/call` and `ping`. The tools are registered on top
+// of the same dispatcher (the tool table is the one of src/mcp/tools.cpp)
+void register_mcp_methods(jsonrpc::Dispatcher& dispatcher, mcp::Workspace& workspace) {
+    dispatcher.register_method("initialize", [](jsonrpc::Value const& params) {
+        jsonrpc::Value version(mcp_protocol_version);
+        if (jsonrpc::Value const* asked = params.find("protocolVersion")) {
+            if (asked->is_string() && !asked->as_string().empty()) {
+                version = jsonrpc::Value(asked->as_string());
+            }
+        }
+
+        jsonrpc::Object server_info;
+        server_info.emplace_back("name", jsonrpc::Value("lython"));
+        server_info.emplace_back("version", jsonrpc::Value(std::string(_HASH)));
+
+        jsonrpc::Object capabilities;
+        capabilities.emplace_back("tools", jsonrpc::Value(jsonrpc::Object{}));
+
+        jsonrpc::Object result;
+        result.emplace_back("protocolVersion", version);
+        result.emplace_back("serverInfo", jsonrpc::Value(std::move(server_info)));
+        result.emplace_back("capabilities", jsonrpc::Value(std::move(capabilities)));
+        return jsonrpc::Value(std::move(result));
+    });
+
+    // the tools of the server: the table of `src/mcp/tools.cpp`, the calls answered by the tools
+    // over the analysis cache of the workspace
+    dispatcher.register_method("tools/list", [](jsonrpc::Value const&) {
+        jsonrpc::Object result;
+        result.emplace_back("tools", jsonrpc::Value(mcp::tool_descriptions()));
+        return jsonrpc::Value(std::move(result));
+    });
+
+    dispatcher.register_method("tools/call", [&workspace](jsonrpc::Value const& params) {
+        return mcp::tool_call(workspace, params);
+    });
+
+    // the MCP `ping` answers an empty object (the LSP `ping` of the base protocol answers null)
+    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(jsonrpc::Object{}); });
 }
 
 }  // namespace
 
-void register_transport_methods(jsonrpc::Dispatcher& dispatcher, jsonrpc::Framing framing) {
+void register_transport_methods(jsonrpc::Dispatcher& dispatcher,
+                                jsonrpc::Framing     framing,
+                                mcp::Workspace*      workspace) {
     if (framing == jsonrpc::Framing::Line) {
-        register_mcp_methods(dispatcher);
+        if (workspace == nullptr) {
+            throw std::invalid_argument("the MCP server needs a workspace");
+        }
+        register_mcp_methods(dispatcher, *workspace);
     } else {
         register_lsp_methods(dispatcher);
     }
@@ -143,9 +236,15 @@ class ProtocolStream
 };
 
 int serve(jsonrpc::Framing framing, jsonrpc::Dispatcher& dispatcher) {
+    // the messages are counted in bytes: stdin reads them as they are
+    os::binary_stdin();
     ProtocolStream stream;
     jsonrpc::Server server(framing, dispatcher);
+    // the notifications the server writes on its own (the diagnostics of a document) go on the
+    // stream of the protocol, framed as the replies are
+    protocol_out = &stream.out();
     server.serve(stream.in(), stream.out());
+    protocol_out = nullptr;
     return 0;
 }
 
@@ -157,9 +256,31 @@ int LspCmd::main(argparse::ArgumentParser const& /*args*/) {
     return serve(jsonrpc::Framing::Header, dispatcher);
 }
 
-int McpCmd::main(argparse::ArgumentParser const& /*args*/) {
+argparse::ArgumentParser* McpCmd::parser() {
+    argparse::ArgumentParser* p = new_parser();
+
+    p->add_argument("--root")  //
+        .help("the directory the server works in")
+        .default_value(std::string("."));
+
+    p->add_argument("--path")  //
+        .help("additional import path")
+        .default_value(std::string(""));
+
+    return p;
+}
+
+int McpCmd::main(argparse::ArgumentParser const& args) {
+    // the directory the tools read and the paths they are confined to
+    std::string root = args.get<std::string>("--root");
+    mcp::Workspace workspace(root);
+
+    // the extra import path of the tools, as `lython lint --path`
+    std::string path = args.get<std::string>("--path");
+    workspace.add_import_path(path);
+
     jsonrpc::Dispatcher dispatcher;
-    register_transport_methods(dispatcher, jsonrpc::Framing::Line);
+    register_transport_methods(dispatcher, jsonrpc::Framing::Line, &workspace);
     return serve(jsonrpc::Framing::Line, dispatcher);
 }
 

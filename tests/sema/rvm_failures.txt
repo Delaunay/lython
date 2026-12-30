@@ -1,7 +1,6 @@
 # The tests/rvm programs on which sema reports errors (SEMA_rvm_programs, tests/sema_test.cpp).
 # Every program listed here gets those errors on purpose: sema reports what python raises at
-# runtime (the programs catch it), an annotation the program violates, or a type of the standard
-# library sema does not know yet (the modules of lib/ are analysed now: docs/sema.rst).
+# runtime (the programs catch it), or an annotation the program violates.
 
 # the program raises the error on purpose (in a try, a lambda given to a checker, ...)
 annotation_exprs      # undefined_object.a: int, n.a: undefined_annotation = 1
@@ -31,17 +30,6 @@ site_exit             # exit(1, 2)
 str_decode            # str(b"x", 1), ...
 type_params           # class Fail[T](Undefined)
 unbound               # UnboundLocalError
-
-# the standard library of the VM (lib/): sema reads its source now, these are the types of the
-# modules it does not know yet (docs/sema.rst)
-collections_module    # deque(iterable): the iterable of a container is not `Tuple[]`
-contextlib_module     # stack.push(): a method of a class of lib/contextlib.py
-dataclasses_module    # field(default=...): the sentinel `MISSING` is not a type
-enum_module           # `auto` | `auto` (R | W in a Flag): the members of an enum are not values
-                      # sema can combine, the operators of lib/enum.py take the member type
-inspect_module        # Parameter(default=...): the sentinel of lib/inspect.py
-itertools_module      # the iterators of lib/itertools.py are not iterable, count(start=...)
-pprint_module         # the types of collections and dataclasses (above)
 
 # the program violates its annotations (python does not check them, lython does)
 annotations           # def f(...) -> None: return n (the return type)

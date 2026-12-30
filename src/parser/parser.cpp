@@ -56,6 +56,12 @@ void Parser::start_code_loc(CommonAttributes* target, Token const& tok) {
     target->col_offset = tok.begin_col();
     target->lineno     = tok.line();
 }
+
+// the ids of the nodes are handed out by their construction (Node, src/ast/nodes.h), every node
+// of a module is made by the parser with parent->new_object<T>() except the module itself
+// (Parser::parse_module numbers it). Nothing else is needed here: a node keeps its id when it is
+// moved to another parent (GCObject::move), when a display is merged into it (parse_strings)
+// or when its location is copied from the one it was written inside of (start_from)
 void Parser::end_code_loc(CommonAttributes* target, Token const& tok) {
     target->end_col_offset = tok.end_col();
     target->end_lineno = tok.line();
@@ -231,8 +237,17 @@ static String without_extension(String const& path) {
 // the module is named after the file it is read from; the importer names the modules it reads
 // itself (ImportLib names them after the name it imported), the embedding names the ones it gives
 Module* Parser::parse_module() {
-    Module* module   = new Module();
+    // the nodes of the module are numbered from 1 (see NodeIds), the module itself included
+    NodeIds::begin();
+    // the module is made with `new`, not with new_object: its id is given to it directly
+    Module* module   = new Module(NodeIds::next());
     module->class_id = meta::type_id<Module>();
+
+    // the sequence is closed whatever happens: the nodes of a module that failed to parse
+    // keep their ids, the ones built after the parse (by the passes) get none
+    struct CloseIds {
+        ~CloseIds() { NodeIds::end(); }
+    } close_ids;
 
     // the module is named after the file it is read from: `a/b.py` is `a.b`, `a/__init__.py` is
     // the package `a` (Module::name / Module::package, the relative imports and `__name__`). A
@@ -4456,6 +4471,8 @@ ExprNode* Parser::parse_strings(Node* parent, int depth) {
 
         for (std::size_t i = 1; i < atoms.size(); i++) {
             parent->remove_child(atoms[i], true);
+            // the literal is freed: it is not a node of the module any more, but it took an id
+            dropped_nodes_count++;
         }
         return result;
     }
@@ -4480,6 +4497,9 @@ ExprNode* Parser::parse_strings(Node* parent, int depth) {
             }
             fstr->values.clear();
             parent->remove_child(atom, true);
+            // the f-string node is freed, its values moved into the JoinedStr: not a node of
+            // the module any more, but it took an id
+            dropped_nodes_count++;
         } else {
             atom->move(joined);
             joined->values.push_back(atom);

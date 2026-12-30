@@ -8,10 +8,7 @@
 #include <sstream>
 #include <utility>
 
-#if BUILD_POSIX
-#  include <fcntl.h>
-#  include <unistd.h>
-#endif
+#include "os/files.h"
 
 namespace lython {
 namespace jsonrpc {
@@ -167,22 +164,20 @@ std::streamsize read_available(std::istream& in, char* buffer, std::streamsize l
     // the stream is cleared before the read: a stream left in a fail state (the eofbit of a
     // previous read, a badbit) would read nothing and end the loop at once
     in.clear();
-#if BUILD_POSIX
-    // the bytes of the pipe: `read` returns after the first of them, and a stream that is not
-    // synchronized with C stdio holds none of them
+    // the bytes of the pipe, read from fd 0 on every system: `read` returns after the first of
+    // them, and a stream that is not synchronized with C stdio holds none of them. std::cin
+    // itself would not do: its `sgetn` waits until `limit` bytes came (Windows), and a client that
+    // waits for the reply of its request before it writes the next one would wait forever
     if (in.rdbuf() == std::cin.rdbuf()) {
-        std::streamsize count = ::read(STDIN_FILENO, buffer, std::size_t(limit));
-        if (count < 0) {
-            // EINTR: the read is tried again; EAGAIN on a descriptor in non blocking mode: nothing
-            // now, and the loop ends rather than spin on it
-            if (errno == EINTR) {
-                return read_available(in, buffer, limit);
-            }
+        std::string bytes;
+        // an error (EAGAIN on a descriptor in non blocking mode): nothing now, and the loop ends
+        // rather than spin on it. files::read tries EINTR again
+        if (lython::files::read(0, std::size_t(limit), bytes) != 0) {
             return 0;
         }
-        return std::streamsize(count);
+        std::copy(bytes.begin(), bytes.end(), buffer);
+        return std::streamsize(bytes.size());
     }
-#endif
     // what the stream serves now: one byte is asked for first, so that a streambuf whose get area
     // is momentarily empty (a stream that serves one piece at a time) still serves the first byte
     // of what it holds, and the rest of the piece is taken with `sgetn` (a string stream serves
@@ -359,13 +354,69 @@ class LineFramer: public Framer
         for (;;) {
             std::size_t end = buffer.find('\n', given);
             if (end == std::string::npos) {
-                // the line is not over: the bytes it holds stay, and the next feed() goes on
-                if (buffer.size() > options.max_line) {
-                    throw FramingError("a line is larger than " + std::to_string(options.max_line) + " bytes");
+                if (discarding) {
+                    // the line is over the cap and its newline has not arrived: its bytes are
+                    // dropped as they come (they are never held, the buffer stays empty) and the
+                    // framer gives out nothing. The line gets its one InvalidRequest when its
+                    // newline arrives, and the bytes it took are counted, so that the session does
+                    // not spin on them
+                    std::size_t taken = buffer.size();
+                    buffer.clear();
+                    return Frame{};
                 }
+                if (buffer.size() - given > options.max_line) {
+                    // the line that is not over yet is over the cap: the bytes it holds are gone
+                    // and the framer goes on dropping the bytes of the same line, up to its
+                    // newline. The framer holds none of them (the cap is a guard, not a policy, and
+                    // a client that sends a huge line must not exhaust the memory of the server),
+                    // but it gives out nothing yet: one line is one message, so the line gets
+                    // exactly one InvalidRequest, given out when its newline arrives. The bytes the
+                    // framer took are counted, so that the session does not spin on them
+                    discarding = true;
+                    // the bytes of the buffer are dropped and counted as given, so the caller does not
+                    // feed them twice; `given` stays the bytes of the buffer the framer holds, so the
+                    // frame the line gives out when its newline arrives counts only its own bytes
+                    std::size_t taken = buffer.size();
+                    buffer.clear();
+                    Frame frame;
+                    // the bytes the framer took: a caller that feeds one read and then drains its
+                    // buffer never feeds them again
+                    frame.consumed = taken;
+                    return frame;
+                }
+                // the bytes it holds stay, and the next feed() goes on
                 buffer.erase(0, given);
                 // every byte given is held: the framer completes no message of this feed()
                 return Frame{};
+            }
+            if (discarding) {
+                // the over-long line is over, with its newline: the framer drops the rest of it
+                // and gives out exactly one frame of it, so that the server answers the line with
+                // an InvalidRequest. The bytes it took are counted, so the session does not spin on
+                // it, and the messages the same read holds behind it are served by the feeds that
+                // follow
+                // the bytes of the line are counted from the start of the buffer: the bytes of the
+                // line the framer dropped as they came are gone from it, and the `given` of this
+                // read counts only the bytes behind them
+                discarding = false;
+                Frame frame;
+                frame.complete = true;
+                frame.too_long = true;
+                frame.consumed = given + end + 1;
+                buffer.erase(0, end + 1);
+                return frame;
+            }
+            if (end - given > options.max_line) {
+                // the line is over the cap and its newline is here: the bytes of it are dropped
+                // without being held and the line gets exactly one InvalidRequest. The messages
+                // the same read holds behind it stay in the buffer and are served by the feeds
+                // that follow, so an over-long line never ends the server
+                buffer.erase(0, end + 1);
+                Frame frame;
+                frame.complete = true;
+                frame.too_long = true;
+                frame.consumed = end + 1;
+                return frame;
             }
             std::string line = buffer.substr(given, end - given);
             if (!line.empty() && line.back() == '\r') {
@@ -390,6 +441,9 @@ class LineFramer: public Framer
   private:
     FramingOptions options;
     std::string buffer;
+    // the line being dropped: it is over the cap, its bytes are dropped as they come and it gets
+    // exactly one `too_long` frame, when its newline arrives
+    bool discarding = false;
 };
 
 }  // namespace
@@ -611,6 +665,27 @@ void Server::serve(std::istream& in, std::ostream& out) {
                 if (!frame.complete) {
                     // the rest of the message arrives with the next read
                     break;
+                }
+                if (frame.too_long) {
+                    // a message the framing cannot hold (a line over the cap): the bytes of it are
+                    // dropped without being held, the client is answered with an InvalidRequest and
+                    // the stream keeps serving -- an over-long line is recoverable in the line
+                    // framing, it is bounded by its own newline. The framer gave out one frame of
+                    // the line and holds none of it, so the messages behind it are served by the
+                    // feeds that follow
+                    log("jsonrpc: a line is larger than " + std::to_string(options.framing.max_line) + " bytes");
+                    Response response;
+                    response.has_error = true;
+                    response.error     = Error::invalid_request("Request too large");
+                    std::string text   = json::dump(Value(response.to_object()), reply_format());
+                    if (!text.empty()) {
+                        out << frame_text(text);
+                        out.flush();
+                    }
+                    // the line is dropped, but the read may hold messages behind it: the framer is
+                    // asked again for what its buffer still holds, and the drain of the next feed()
+                    // goes on with the next read
+                    continue;
                 }
                 if (frame.consumed == 0) {
                     // the framer completed a message and took nothing of its buffer: it would

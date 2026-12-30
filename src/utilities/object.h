@@ -1,6 +1,7 @@
 #ifndef LYTHON_OBJECT_HEADER
 #define LYTHON_OBJECT_HEADER
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -10,6 +11,57 @@
 
 namespace lython {
 
+// The ids of the AST nodes of the module being parsed: they are handed out in the order the
+// nodes are created, a node keeps its id for as long as it lives (moving it to another parent,
+// copying its location, merging a display into another one do not change it) and the ids of one
+// module are 1, 2, ... in creation order: the same source always gives the same ids.
+//
+// The parser opens the sequence for the module it parses (Parser::parse_module) and closes it
+// when it is done with it. A node built outside of a parse gets no id (0), and so does a node
+// built after the parse: a copy of the tree (a TreeWalk pass, `new_from` -> `new_object`) is a
+// new node and is not numbered, nor are the nodes sema and lowering make.
+//
+// The sequence is per thread: two threads parsing at the same time (the VM of several modules,
+// an import during the analysis of another module) each number their own module from 1, so the
+// ids of one source never depend on what another thread does.
+class NodeIds {
+    public:
+    // the next id of the module being parsed, 0 when there is none
+    static uint32 next() {
+        if (depth() == 0) {
+            return 0;
+        }
+        return counter()++;
+    }
+
+    // start numbering the nodes of a new module of this thread. From 1 when no module is being
+    // parsed yet; a nested begin() (a module parsed while another one is being parsed) continues
+    // the counter of the outer one, so the ids of the two modules stay distinct.
+    static void begin() { depth() += 1; }
+
+    // the module being parsed is done with: its nodes keep their ids, the ones built from now on
+    // (by the passes) get no id. The next module of this thread is numbered from 1 again.
+    static void end() {
+        if (depth() > 0) {
+            depth() -= 1;
+            if (depth() == 0) {
+                counter() = 1;
+            }
+        }
+    }
+
+    private:
+    static int& depth() {
+        static thread_local int value = 0;
+        return value;
+    }
+
+    static uint32& counter() {
+        static thread_local uint32 value = 1;
+        return value;
+    }
+};
+
 struct GCObject {
     public:
     template <typename T, typename... Args>
@@ -18,8 +70,8 @@ struct GCObject {
 
         T* obj = GCObject::new_root<T>(args...);
 
-        // a shared object (the builtin types, the declarations of builtins.pyi) is used by
-        // every analysis, from any thread: what is made from it belongs to the current owner
+        // a shared object (the builtin types, the declarations of builtins.pyi) is used by every
+        // analysis, from any thread: what is made from it belongs to the current owner
         if (shared) {
             if (GCObject* owner = shared_owner()) {
                 owner->add_child(obj);
@@ -115,6 +167,27 @@ struct GCObject {
     // mark this object and everything it owns as shared
     void share_recursively();
 
+    GCObject* get_gc_parent() const { return parent; }
+
+    // the root of the tree `obj` belongs to: the object it is owned by, all the way up
+    static GCObject* tree_root(GCObject* obj) {
+        GCObject* root = obj;
+        while (root != nullptr && root->parent != nullptr) {
+            root = root->parent;
+        }
+        return root;
+    }
+
+    // true when `obj` is `tree` or one of the objects it owns
+    static bool owned_by(GCObject const* obj, GCObject const* tree) {
+        for (GCObject const* node = obj; node != nullptr; node = node->parent) {
+            if (node == tree) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     Array<GCObject*> const& get_children() const { return children; }
 
     private:
@@ -128,8 +201,6 @@ struct GCObject {
 
     protected:
     Array<GCObject*> children;
-
-    GCObject* get_gc_parent() const { return parent; }
 
     private:
     GCObject* parent = nullptr;

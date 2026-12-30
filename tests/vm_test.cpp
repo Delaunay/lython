@@ -209,6 +209,109 @@ TEST_CASE("NativeModule") {
     run_vm_testcases("NativeModule", get_test_cases("cases", "NativeModule"));
 }
 
+// a program sema analyses: the module the audit of the ownership starts from
+static Module* analyse_program(String const& code, SemanticAnalyser*& sema,
+                               ImportLib* importsys = ImportLib::instance()) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    sema = new SemanticAnalyser(importsys);
+    sema->exec(mod, 0);
+    for (auto& err: sema->errors) {
+        UNSCOPED_INFO(err->what());
+    }
+    REQUIRE(sema->errors.empty());
+    return mod;
+}
+
+static void report_foreign(Array<String> const& foreign) {
+    std::stringstream shown;
+    for (std::size_t i = 0; i < foreign.size() && i < 20; i++) {
+        shown << "  " << foreign[i] << "\n";
+    }
+    INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
+}
+// The module a native builder makes is owned by the ImportLib that gave it (newmodule): the cache
+// publishes it with add_module, which shares it, and drops it with remove_module. The nodes sema
+// builds for a program that reads it are made under that program (GCObject::new_object /
+// GCObject::shared_owner), not under the AST of the module read: the module can be freed without
+// leaving a type of the program pointing into it. The ImportLib is a private one (the register VM
+// analyses its modules with a cache of its own) so the test can free the native module (with the
+// ImportLib that made it) and read the types of the program afterwards
+TEST_CASE("NativeModule_Ownership") {
+    ImportLib* imported = new ImportLib();
+    imported->add_to_path(test_modules_path());
+
+    NativeModuleBuilder nativemodule("ownership_native_module", *imported);
+    nativemodule
+        .def<&native_add>("add", "a", "b")
+        .klass<Pnt>("Point")
+            .constructor<int, int>({"x", "y"})
+            .def<&Pnt::add>("add", "self", "b")
+        .end();
+
+    Module* mod = nativemodule.get_module();
+    REQUIRE(mod != nullptr);
+    ClassDef* point = cast<ClassDef>(find(mod->body, StringRef("Point")));
+    REQUIRE(point != nullptr);
+
+    // the cache publishes the module the builder made: the program that reads it does not free it
+    REQUIRE(imported->add_module("ownership_native_module", mod));
+    // the builder does not free the module it made: the ImportLib that made it owns it
+    // (ImportLib::newmodule), the cache only publishes it (add_module)
+    CHECK(nativemodule.get_module() == mod);
+
+    // a program that reads the native module: every node sema makes for it is owned by that
+    // program, none of them is made under the AST of the module it read
+    SemanticAnalyser* sema   = nullptr;
+    Module*           reader = analyse_program(String("import ownership_native_module as m\n"
+                                                      "from ownership_native_module import add\n"
+                                                      "p = m.Point(1, 2)\n"
+                                                      "v = p.add(1)\n"
+                                                      "s = add(1.0, 2.0)\n"
+                                                      "xs: list[int] = [1, 2]\n"),
+                                               sema,
+                                               imported);
+
+    Array<String> reader_foreign;
+    sema->audit_ownership(reader, reader_foreign);
+    report_foreign(reader_foreign);
+    CHECK(reader_foreign.empty());
+
+    // the module is dropped from the cache and freed with the ImportLib that made it: the types of
+    // the program are read afterwards, while the program and its analysis are still there (a type
+    // that points into the AST of the native module is a heap-use-after-free under ASan here)
+    for (StringRef bound: {StringRef("add"), StringRef("s")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        UNSCOPED_INFO(bound << " (before the free): " << str(entry->type));
+        CHECK(!GCObject::owned_by(entry->type, mod));
+    }
+
+    REQUIRE(imported->remove_module(StringRef("ownership_native_module")));
+    delete imported;
+    imported = nullptr;
+    mod      = nullptr;
+    sema->importsys = nullptr;
+
+    for (StringRef bound: {StringRef("add"), StringRef("s"), StringRef("xs")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        String shown = str(entry->type);
+        UNSCOPED_INFO(bound << ": " << shown);
+        CHECK(!shown.empty());
+        CHECK(GCObject::tree_root(entry->type) == reader);
+    }
+
+    delete reader;
+    delete sema;
+}
+
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }
 
 TEST_CASE("VM_Bool") { run_vm_testcases("VM_Bool", get_test_cases("vm", "VM_Bool")); }

@@ -42,6 +42,13 @@ static String relative_name(String const& package, String const& name) {
     return name.empty() ? package : package + "." + name;
 }
 
+// a name an import binds: its value is a node of the module read (the Module, the declaration the
+// name refers to), not a type of this analysis (BindingEntry::imported)
+static void bind_import(Bindings& bindings, StringRef const& name, Node* value, TypeExpr* type) {
+    int id = bindings.add(name, value, type);
+    bindings.bindings[id].imported = true;
+}
+
 TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
     // import datetime, time
     // import math as m
@@ -49,25 +56,27 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         String full     = str(name.name);
         auto*  imported = importsys->importfile(name.name);
         Module* mod     = imported != nullptr ? imported->mod : nullptr;
+        // a module being imported (a cycle) exists, its content is unknown
+        bool found = mod != nullptr || imported != nullptr || runtime_module(importsys, full);
 
-        if (mod == nullptr && !runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
+        if (!found && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, ModuleNotFoundError, name.name);
         }
 
         // the name is bound even when the module was not found: its uses are not reported again
         // (a module sema cannot read has an unknown content: it is not a module sema can call)
-        bool missing = mod == nullptr && !runtime_module(importsys, full);
+        bool missing = !found;
         if (name.asname.has_value()) {
-            bindings.add(name.asname.value(), mod, missing ? nullptr : lython::Module_t());
+            bind_import(bindings, name.asname.value(), mod, missing ? nullptr : lython::Module_t());
             continue;
         }
 
         // `import a.b` binds the package `a`
         std::size_t dot = full.find('.');
         if (dot != String::npos) {
-            bindings.add(StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
+            bind_import(bindings, StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
         } else {
-            bindings.add(name.name, mod, missing ? nullptr : lython::Module_t());
+            bind_import(bindings, name.name, mod, missing ? nullptr : lython::Module_t());
         }
     }
     return nullptr;
@@ -127,9 +136,6 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         }
     }
 
-    // the names of a module sema cannot read are bound with an unknown type
-    bind_unknown(n);
-
     // relative import (from . import x, from .m import y): the module is read from the package
     // the module being analysed belongs to (`from .base import VALUE` in pkg.sub reads pkg.base)
     if (n->level.has_value() && n->level.value() > 0) {
@@ -150,9 +156,11 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
             return nullptr;
         }
 
-        ImportLib::ImportedLib* imported = importsys->import(StringRef(full), StringRef(package));
-        if (imported == nullptr || imported->mod == nullptr || imported->in_progress) {
-            if (!runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
+        ImportLib::ImportedLib* imported = importsys->importfile(StringRef(full));
+        if (imported == nullptr || imported->mod == nullptr) {
+            // a module being imported (a cycle) binds its names as unknown, like python's
+            // partially initialised module
+            if (imported == nullptr && !runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
                 SEMA_ERROR(n, ModuleNotFoundError, StringRef(full));
             }
             bind_unknown(n);
@@ -202,8 +210,10 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
     ImportLib::ImportedLib* imported = importsys->importfile(n->module.value());
 
-    if (imported == nullptr || imported->mod == nullptr || imported->in_progress) {
-        if (!runtime_module(importsys, str(n->module.value())) && type_checking_only == 0 && !dynamic_imports) {
+    if (imported == nullptr || imported->mod == nullptr) {
+        // a module being imported (a cycle) binds its names as unknown, like python's partially
+        // initialised module
+        if (imported == nullptr && !runtime_module(importsys, str(n->module.value())) && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
         }
         bind_unknown(n);
@@ -221,7 +231,7 @@ void SemanticAnalyser::bind_unknown(ImportFrom* n) {
             dynamic_names = true;
             continue;
         }
-        bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
+        bind_import(bindings, name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
     }
 }
 
@@ -245,7 +255,9 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
                 if (str(entry.name).rfind("_", 0) == 0) {
                     continue;
                 }
-                bindings.add(entry.name, entry.value, entry.type);
+                // the type of a name of the module read is a node of its AST: bind it of this
+                // analysis, like the names bound below (see read_type)
+                bind_import(bindings, entry.name, entry.value, read_type(entry.type));
             }
             continue;
         }
@@ -254,9 +266,10 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
 
         // a module sema could not read (`from missing_xyz import thing`): its names are unknown,
         // their uses are not reported again (the ModuleNotFoundError is the only error). A module
-        // sema *did* analyse keeps its own errors and its names are checked here too
-        if (imported->sema == nullptr) {
-            bindings.add(bound, nullptr, nullptr);
+        // sema *did* analyse keeps its own errors and its names are checked here too. `Any` is
+        // the marker of builtins.pyi (type_is_any), not the class of lib/typing.py
+        if (imported->sema == nullptr || str(nm) == "Any") {
+            bind_import(bindings, bound, nullptr, nullptr);
             continue;
         }
 
@@ -265,7 +278,7 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
         // name of a native module sema does not read) is unknown
         StmtNode* value = find(imported->mod->body, nm);
         if (value == nullptr) {
-            bindings.add(bound, nullptr, nullptr);
+            bind_import(bindings, bound, nullptr, nullptr);
             continue;
         }
 
@@ -277,7 +290,8 @@ TypeExpr* SemanticAnalyser::bind_imported(ImportLib::ImportedLib* imported, Impo
                 type = entry->type;
             }
         }
-        bindings.add(bound, value, type);
+
+        bind_import(bindings, bound, value, read_type(type));
     }
 
     return nullptr;

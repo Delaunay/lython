@@ -14,6 +14,7 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "sema/sema.h"
+#include "utilities/recursion.h"
 #include "utilities/strings.h"
 #include "dependencies/formatter.h"
 #include "sema/importlib.h"
@@ -33,6 +34,9 @@ ImportLib::~ImportLib() {
     for (auto& item: imported) {
         item.second.sema.reset();
     }
+    // the modules the cache parsed are freed here, with their analyser: a module a caller gave
+    // (add_module) or made (newmodule) stays owned by its caller (the `modules` array frees the
+    // ones this cache made), the cache only drops it
     for (auto& item: imported) {
         if (item.second.owns_mod) {
             delete item.second.mod;
@@ -76,7 +80,7 @@ String internal_getenv(String const& name) {
 // the paths sema looks the modules up in: the PYTHONPATH of the process and the paths given to
 // add_to_path. They are read once, when the cache is made (a thread that adds a path while
 // another one imports does not change what the running lookups see)
-ImportLib::ImportLib(): syspaths(python_paths()) {}
+ImportLib::ImportLib(): syspaths(python_paths()) { being_imported.in_progress = true; }
 
 Array<String> python_paths() {
     String path = internal_getenv("PYTHONPATH");
@@ -227,76 +231,133 @@ ImportLib::ImportedLib* ImportLib::published_import(StringRef const& modulepath)
                : nullptr;
 }
 
+// the modules of the host (lib/) are python, not lython: the types sema inferred for their
+// functions (a parameter has the type of its default, `iterable=()`, a sentinel; a function the
+// type of its first return) are rules of the program analysed, not of the modules it imports. A
+// program reads their annotations only (the arity of the calls is still checked)
+static void forget_inferred_types(Array<StmtNode*>& body, bool methods = false) {
+    for (StmtNode* stmt: body) {
+        if (ClassDef* cls = cast<ClassDef>(stmt)) {
+            forget_inferred_types(cls->body, true);
+            continue;
+        }
+        FunctionDef* def = cast<FunctionDef>(stmt);
+        if (def == nullptr || def->type == nullptr) {
+            continue;
+        }
+        Arrow* arrow = def->type;
+        int    k     = 0;
+        def->args.visit([&](ArgumentIter<false> const& iter) {
+            if (in(iter.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
+                return;
+            }
+            // self keeps its class: the methods are found through it
+            bool self = k == 0 && methods;
+            if (!self && !iter.arg.annotation.has_value() && k < arrow->arg_count()) {
+                arrow->args[k] = nullptr;
+            }
+            k += 1;
+        });
+        if (!def->returns.has_value()) {
+            arrow->returns = nullptr;
+        }
+    }
+}
+
 ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     if (!read_files && !read_host_source) {
         return nullptr;
     }
+    String name = str(modulepath);
 
-    // the module already analysed: the cache owns it, no parsing and no sema. The check is before
-    // the source of the host is read: a module that imports itself (directly or through a cycle)
-    // is read once
+    // the module already imported: the cache owns it, no parsing and no sema. A module being
+    // imported (it imports itself, directly or through a cycle: lib/ has cycles) is returned as
+    // it is, without its module: its names are unknown (python's partially initialised module).
+    // Otherwise the entry is reserved under the lock, before the module is read
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        auto found = imported.find(str(modulepath));
-        if (found != imported.end() && found->second.analysed) {
-            return &found->second;
+        auto found = imported.find(name);
+        if (found != imported.end()) {
+            // the entry of a module being imported is not returned: it is erased when the module
+            // fails, it is written when the module is published (another thread)
+            return found->second.in_progress ? &being_imported : &found->second;
         }
+        imported[name].in_progress = true;
     }
 
-    // the modules the host provides (the standard library of the register VM): its source is read
-    // when the embedding gave it, the module is otherwise one of unknown content
-    if (is_runtime_module(modulepath)) {
-        if (read_source && read_host_source) {
-            ModuleSource source = read_source(str(modulepath));
-            if (!source.code.empty()) {
-                return import_source(modulepath, source.file, source.code);
+    // the reservation is dropped when the module is not published (not found, not analysed)
+    struct Release {
+        ImportLib& self;
+        String     name;
+        bool       published = false;
+        ~Release() {
+            if (!published) {
+                std::lock_guard<std::recursive_mutex> lock(self.mutex);
+                self.imported.erase(name);
             }
         }
-        return nullptr;
-    }
+    } release{*this, name};
 
-    // the files of the import paths are not read
-    if (!read_files) {
-        return nullptr;
-    }
-
-    // the module is not in the cache: it is parsed and analysed here, without the lock (another
-    // thread doing the same imports it again and uses its own module, python's import lock does
-    // the same: sharing one AST between two analyses is not an option). The paths are read under
-    // the lock, the sema of this module can add one (add_to_path).
-    Array<String> paths;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        paths = syspaths;
-    }
-
-    // the module is being imported: an import of it, from inside its own source or from a cycle
-    // (lib/ has cycles), binds its names as unknown (python's partially initialised module) and
-    // reads it again once it is published. The entry is reserved here, under the lock, so two
-    // threads importing it at once do not both parse it
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (imported.count(str(modulepath)) == 0) {
-            imported[str(modulepath)].in_progress = true;
+    Module* mod         = nullptr;
+    bool    host_source = is_runtime_module(modulepath);
+    if (host_source) {
+        // the modules the host provides (the standard library of the register VM): its source is
+        // read when the embedding gave it, the module is otherwise one of unknown content
+        if (!read_source || !read_host_source) {
+            return nullptr;
         }
-    }
+        ModuleSource source = read_source(name);
+        if (source.code.empty()) {
+            return nullptr;
+        }
+        StringBuffer reader(source.code, source.file.empty() ? name : source.file);
+        Lexer        lexer(reader);
+        Parser       parser(lexer);
+        mod = parser.parse_module();
 
-    Module* mod = internal_importfile(modulepath, paths);
-    if (mod == nullptr) {
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        imported.erase(str(modulepath));
-        kwwarn(outlog(), "Could not load file {}", modulepath);
+        // the module is named after the name it is imported as, not after the file of the host
+        // (`from .base import x` inside `json` reads json.base)
+        std::size_t dot = name.find_last_of('.');
+        mod->name       = name;
+        mod->package    = dot != String::npos ? name.substr(0, dot) : String();
+    } else if (read_files) {
+        // the module is parsed and analysed without the lock (sharing one AST between two
+        // analyses is not an option). The paths are read under the lock, the sema of this module
+        // can add one (add_to_path).
+        Array<String> paths;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex);
+            paths = syspaths;
+        }
+        mod = internal_importfile(modulepath, paths);
+        if (mod == nullptr) {
+            kwwarn(outlog(), "Could not load file {}", modulepath);
+            return nullptr;
+        }
+    } else {
         return nullptr;
     }
 
     // Run sema on this module
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    // the errors of the module are its own: the module importing it is not blamed for them
-    sema->rewrite_calls = false;
-    sema->exec(mod, 0);
+    try {
+        sema->exec(mod, 0);
+    } catch (RecursionDepthError const&) {
+        // the analysis of the module did not finish: the module is not published, it is dropped
+        // with its analyser (a module a reader holds is a module whose types can dangle)
+        sema.reset();
+        delete mod;
+        kwwarn(outlog(), "Could not analyse {}", modulepath);
+        return nullptr;
+    }
 
     if (sema->has_errors()) {
+        // the errors of the module are its own: the module importing it is not blamed for them
         sema->errors.clear();
+    }
+
+    if (host_source) {
+        forget_inferred_types(mod->body);
     }
 
     // from now on other analyses read this module: the objects they make from its nodes belong to
@@ -304,114 +365,16 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     // them (attribute_assign, ctor_t), see GCObject::shared
     mod->share_recursively();
 
-    // publish it: the thread that gets there first owns the module, the other one frees its own
-    // (the loser of the race is rare: it means two threads imported the same module at once)
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImportedLib& importedlib = imported[str(modulepath)];
-    if (importedlib.analysed) {
-        // the analyser first: it refers to the nodes of the module
-        sema.reset();
-        delete mod;
-        return &importedlib;
-    }
-
-    importedlib.mod         = mod;
-    importedlib.sema        = std::move(sema);
-    importedlib.owns_mod    = true;
-    importedlib.analysed    = true;
-    importedlib.in_progress = false;
+    ImportedLib& importedlib = imported[name];
+    importedlib.mod          = mod;
+    importedlib.sema         = std::move(sema);
+    // the cache parsed this module: it owns its AST and frees it with itself (~ImportLib)
+    importedlib.owns_mod     = true;
+    importedlib.analysed     = true;
+    importedlib.in_progress  = false;
+    release.published        = true;
     return &importedlib;
-}
-
-ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String const& file,
-                                                 String const& code) {
-    // the module already analysed: the cache owns it, no parsing and no sema
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        auto found = imported.find(str(name));
-        if (found != imported.end() && found->second.analysed) {
-            return &found->second;
-        }
-    }
-
-    // the source is read under the name of the host, the file names it for the diagnostics
-    String name_str = str(name);
-    StringBuffer reader(code, file.empty() ? name_str : String(file.c_str()));
-    Lexer        lexer(reader);
-    Parser       parser(lexer);
-    Module*      mod = parser.parse_module();
-
-    // the name of the module is the name it is imported as: the file of the host names it for
-    // the diagnostics, not for the imports (`from .base import x` inside `json` reads json.base)
-    mod->name    = name_str;
-    mod->package = name_str;
-    std::size_t  dot = mod->package.find_last_of('.');
-    mod->package    = dot != String::npos ? mod->package.substr(0, dot) : String();
-
-    // the module is being imported: an import of it, from inside its own source or from a cycle
-    // (lib/ has cycles), binds its names as unknown (python's partially initialised module) and
-    // reads it again once it is published. The entry is reserved here, under the lock, so two
-    // threads importing it at once do not both parse it
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (imported.count(str(name)) == 0) {
-            imported[str(name)].in_progress = true;
-        }
-    }
-
-    // Run sema on this module
-    std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    // the errors of the module are its own: the module importing it is not blamed for them
-    sema->rewrite_calls = false;
-    sema->exec(mod, 0);
-    if (sema->has_errors()) {
-        sema->errors.clear();
-    }
-
-    // the objects the other analyses make from the nodes of this module belong to their own module
-    mod->share_recursively();
-
-    std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImportedLib& importedlib = imported[str(name)];
-    if (importedlib.analysed) {
-        // the analyser first: it refers to the nodes of the module
-        sema.reset();
-        delete mod;
-        return &importedlib;
-    }
-
-    importedlib.mod         = mod;
-    importedlib.sema        = std::move(sema);
-    importedlib.owns_mod    = true;
-    importedlib.analysed    = true;
-    importedlib.in_progress = false;
-    return &importedlib;
-}
-
-ImportLib::ImportedLib* ImportLib::import(StringRef const& name, StringRef const& package) {
-    if (!read_files && !read_host_source) {
-        return nullptr;
-    }
-    ImportedLib* imported = importfile(name);
-    if (imported != nullptr) {
-        return imported;
-    }
-
-    // a relative import (`from .base import x` inside a package): the module is `package.name`
-    String package_str = str(package);
-    String name_str    = str(name);
-    if (package_str.empty() || name_str.empty()) {
-        return nullptr;
-    }
-
-    String full = package_str + "." + name_str;
-    if (is_runtime_module(StringRef(full)) && read_source && read_host_source) {
-        ModuleSource source = read_source(full);
-        if (!source.code.empty()) {
-            return import_source(StringRef(full), source.file, source.code);
-        }
-    }
-    return importfile(StringRef(full));
 }
 
 Module* ImportLib::internal_importfile(StringRef const& modulepath, Array<String> const& paths) {
@@ -449,22 +412,19 @@ void ImportLib::add_to_path(String const& path) {
     syspaths.push_back(path);
 }
 
-bool ImportLib::is_import_path(String const& path) const {
-    for (String const& dir: syspaths) {
-        if (!dir.empty() && path.compare(0, dir.size() + 1, dir + "/") == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-
 bool ImportLib::add_module(String const& name, Module* module) 
 {
     // the module is analysed here (the caller gives the module): the analyser belongs to the
-    // cache, it is freed with it
+    // cache, it is freed with it (remove_module, ~ImportLib)
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    sema->exec(module, 0);
+    try {
+        sema->exec(module, 0);
+    } catch (RecursionDepthError const&) {
+        // the analysis of the module did not finish: the module is not published, its analyser is
+        // dropped with it (a module a reader holds is a module whose types can dangle)
+        sema.reset();
+        return false;
+    }
 
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if (imported.count(str(name)) != 0) {
@@ -472,17 +432,56 @@ bool ImportLib::add_module(String const& name, Module* module)
         return false;
     }
 
-    ImportedLib& importedlib = imported[str(name)];
+    // from now on every analysis of the process reads the module, from any thread: the objects
+    // they make from its nodes belong to their own module (GCObject::new_object /
+    // GCObject::shared_owner), never to this AST. The module itself stays owned by whoever made
+    // it (ImportLib::newmodule for a native module, the analysis for one it parsed): the cache
+    // publishes it, it does not take it over
+    module->share_recursively();
+
+    ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);
+    // the module is the AST of its caller (it is not freed here, see ~ImportLib)
     importedlib.owns_mod     = false;
     importedlib.analysed     = true;
     return true;
 }
 
 
+// drops a published module: the analyser of the cache is freed with it, and so is the AST when
+// the cache parsed it (owns_mod: the cache owns it, see ~ImportLib). A module a caller published
+// (add_module) or made (newmodule) is not freed here, it stays owned by its caller. The modules
+// that read it keep their types: the module was shared when it was published, so the objects sema
+// made for them from its nodes are owned by them (GCObject::new_object), not by the AST that goes
+// away here
+bool ImportLib::remove_module(StringRef const& name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    auto                                  found = imported.find(str(name));
+    if (found == imported.end() || !found->second.analysed) {
+        return false;
+    }
+
+    ImportedLib lib = std::move(found->second);
+    imported.erase(found);
+
+    // the analyser first: it refers to the nodes of the module
+    lib.sema.reset();
+    if (lib.owns_mod) {
+        // the module the cache parsed: the cache owned its AST (it is not a module of an
+        // analysis, nobody else frees it)
+        delete lib.mod;
+    }
+    lib.mod = nullptr;
+    return true;
+}
+
+
 Module* ImportLib::newmodule(String const& name) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
+    // the ImportLib holds the module it makes (the `modules` array frees it with it): a native
+    // module is published with add_module, which shares it (the objects the analyses make from
+    // its nodes are owned by those analyses, not by this AST) and drops it with remove_module
     modules.emplace_back(std::make_unique<Module>());
     return modules.back().get();
 }

@@ -39,6 +39,203 @@ A program sema rejects on purpose (it tests the runtime errors) is listed in
 ``tests/sema/rvm_failures.txt``.
 
 
+Coverage
+--------
+
+The coverage of the C++ code (which lines of ``src/`` the test suite runs) is measured with gcov:
+``cmake/CodeCoverage.cmake`` adds ``-fprofile-arcs -ftest-coverage`` for GCC, the compiler CI
+uses. A clang build (``-DBUILD_USING_CLANG=ON``) uses clang's source-based coverage instead
+(``-fprofile-instr-generate -fcoverage-mapping``, ``CMakeLists.txt``). The tests job of CI
+configures with ``-DWITH_COVERAGE=ON``, runs gcovr over the build directory and publishes the
+report (``.github/workflows/tests.yml``; the history lives on the gh-pages branch).
+``WITH_COVERAGE`` defaults to ``ON``; pass ``-DWITH_COVERAGE=OFF`` when gcov or gcovr are not
+installed.
+
+The coverage of a python program run by the register VM (``lython rvm --coverage``) is planned,
+not implemented yet: see the note at the top of :doc:`coverage`. Its tests (programs under
+``tests/coverage/`` with expected report files) will be documented here when it lands.
+
+The test runner
+---------------
+
+``lython tests`` runs the tests of lython programs on the register VM: no pytest, no unittest.
+``lython test`` is the same command under a second name.
+
+.. code-block:: text
+
+   lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib] [--json <file>]
+
+Discovery
+^^^^^^^^^
+
+The runner walks the paths given on the command line (the current directory when none is given)
+and collects the files ``test_*.py`` and ``*_test.py``; a hidden directory, ``__pycache__``,
+``build`` and ``node_modules`` are not walked into.
+
+In each file the runner collects the module level functions ``test_*`` and the methods ``test_*``
+of the classes ``Test*`` that have no ``__init__``. The id of a test is ``file::test`` for a
+function and ``file::Class::test`` for a method.
+
+.. code-block:: python
+
+   def setup_module() -> None:      # once, before the tests of the file
+       ...
+
+   def teardown_module() -> None:   # once, after the tests of the file
+       ...
+
+   class TestThing:                 # collected: a Test* class with no __init__
+       def setup(self) -> None: ...     # before each of its tests
+       def teardown(self) -> None: ...  # after each of its tests, even when the test failed
+
+       def test_one(self) -> None:
+           assert 1 + 1 == 2
+
+The tests of a file run in the order they are written.
+
+Assertions
+^^^^^^^^^^
+
+``assert test`` raises ``AssertionError`` with no message, like CPython. ``assert test, msg``
+raises it with ``msg``.
+
+``assert a <op> b`` -- a comparison with no message of its own -- raises an ``AssertionError``
+whose message says what was compared, the way pytest reports it::
+
+   assert 1 == 2         =>  AssertionError: assert 1 == 2
+   assert x is not None  =>  AssertionError: assert None is not None
+   assert ['a'] == ['b'] =>  AssertionError: assert ['a'] == ['b']
+
+The message is ``assert <repr(left)> <op> <repr(right)>``: the operands are the values the test
+already evaluated, so a test with a side effect is not run twice -- ``assert next(it) == 1``
+calls ``next`` once and the failure reports the value it returned. The lowering makes the call
+(``__builtin_assert_fail``, ``src/rvm/exec.cpp``) inside the ``if not <test>:`` of the lowered
+code.
+
+An assertion that keeps no operands -- ``assert f(1)``, a chained comparison, one with a message
+of its own -- raises the ``AssertionError`` python's own way, and the runner takes the message of
+the traceback it already has: the line of the source that was asserted, without its indentation
+(``vm.format_traceback`` gives it). That line is an assertion itself, so it is the message as it
+stands; a line that is not one (a call spread over two lines, say) is prefixed with ``assert``::
+
+   assert f(1)        =>  AssertionError: assert f(1)
+   assert 1 < 3 < 2   =>  AssertionError: assert 1 < 3 < 2
+   assert f(1), 'no'  =>  AssertionError: no
+
+A chained comparison (``assert 1 < 3 < 2``) keeps the operands of no single comparison, so it is
+reported like the assertions above. An ``AssertionError`` the program catches itself is not a
+failure of the test: the test returns and passes.
+
+Outcomes
+^^^^^^^^
+
+Each test file gets its own VM, so the state of one file can not leak into another. A test
+**passes** when it returns, **fails** on an ``AssertionError`` and **errors** on any other
+exception. What the program printed (``print``, ``sys.stdout``, ``sys.stderr``) goes with the
+report of a test that did not pass and is dropped when it passed.
+
+A file the compiler rejects -- a syntax error, or a sema error under ``--strict`` -- is reported
+against the file and its tests are not run; the other files still run.
+
+Options
+^^^^^^^
+
+``-k <substring>``
+    only run the tests whose id contains the substring; repeatable, a test runs when one of the
+    substrings matches. ``-x`` / ``--failfast`` stops at the first test that did not pass.
+    ``-v`` / ``--verbose`` lists each test (``id PASSED``, ``id FAILED``, ``id ERROR``).
+    ``--strict`` makes the sema diagnostics errors: a file sema rejects is not run (as
+    ``lython rvm --strict``). ``--no-stdlib`` runs without the standard library, the VM core
+    only.
+
+``--json <file>``
+    writes the report as a JSON document to the file; stdout keeps the summary and the exit
+    status is the one of the run.
+
+Exit status
+^^^^^^^^^^^
+
+Like pytest: ``0`` every test passed, ``1`` a test failed or errored, ``2`` a path could not be
+read or a file could not be collected, ``5`` no test was found.
+
+.. code-block:: text
+
+   $ lython tests tests/cli/tests/failure -v
+   tests/cli/tests/failure/test_failure.py::test_ok PASSED
+   tests/cli/tests/failure/test_failure.py::test_fails FAILED
+   F   tests/cli/tests/failure/test_failure.py::test_fails
+         AssertionError: assert 1 == 2
+   1 of 2 test(s) did not pass (2 run)
+   $ echo $?
+   1
+
+The JSON report
+^^^^^^^^^^^^^^^
+
+``--json <file>`` writes the report with the same writer as ``lython lint --json``
+(``src/json/json.h``, indented with four spaces). Every member is always written, ``null`` when
+it is not known, like the diagnostics: a consumer can rely on the keys.
+
+.. code-block:: json
+
+   {
+       "exit_code": 1,
+       "collected": 2,
+       "passed": 1,
+       "failed": 1,
+       "errors": 0,
+       "tests": [
+           {
+               "id": "tests/cli/tests/failure/test_failure.py::test_ok",
+               "file": "tests/cli/tests/failure/test_failure.py",
+               "class": null,
+               "name": "test_ok",
+               "kind": "test",
+               "outcome": "passed",
+               "duration": 0.0001,
+               "message": null,
+               "traceback": null,
+               "diagnostics": []
+           },
+           {
+               "id": "tests/cli/tests/failure/test_failure.py::test_fails",
+               "file": "tests/cli/tests/failure/test_failure.py",
+               "class": null,
+               "name": "test_fails",
+               "kind": "test",
+               "outcome": "failed",
+               "duration": 0.0002,
+               "message": "AssertionError: assert 1 == 2",
+               "traceback": "  File \"tests/cli/tests/failure/test_failure.py\", line 7, in test_fails\n    assert 1 == 2\n           ^^^^^^",
+               "diagnostics": []
+           }
+       ]
+   }
+
+``collected`` is the number of tests that ran; ``passed``, ``failed`` and ``errors`` count them
+by outcome. ``outcome`` is ``"passed"``, ``"failed"`` or ``"error"``; ``kind`` is ``"test"``.
+``message`` is the message of the exception of a test that did not pass (``null`` when it
+passed), ``traceback`` the traceback of the failure -- the entries ``vm.format_traceback`` makes,
+the file, the line, the source line and the carets, one entry per line, without the
+``Traceback (most recent call last):`` header -- and ``duration`` the seconds the test took.
+``diagnostics`` is the array of ``diagnostic_json`` records of the file the test comes from
+(``src/diagnostics_json.h``): the sema diagnostics of the file, empty for a file that was
+collected without any.
+
+``tests/cli/tests/check.py`` reads such a report with the ``json`` module and checks its records;
+the ctest ``lython_tests_json`` runs the runner over ``tests/cli/tests/failure`` and that program.
+
+Grammar fuzzer
+--------------
+
+``tests/fuzzer`` generates random python programs from a grammar of the language and asks
+lython what it does with them: ``liblythonfuzz`` (the grammar and the harness,
+``fuzz_harness.h``) generates a program, parses and analyses it, runs it on the register VM
+and saves the failures with their decision path so they can be replayed. The ``fuzzer``
+executable is the manual triage of the generator (``fuzzer module -n 100 -s 1 --check``);
+it is not a ctest. See :doc:`fuzzing` for the rules, the options and the replay path.
+
+
 Round Trips
 -----------
 

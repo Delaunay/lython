@@ -33,14 +33,16 @@
 //                                            // trailing newline is removed
 //
 // Every run makes a new VM: no state is kept between runs, except the files of the session.
-// The VM gets the capabilities of the session (Session.setCapabilities(["clock", ...])); by
-// default everything but the disk (FileRead, FileWrite), the process' stdin / stdout / stderr
-// (Input, Output: print() is captured), sys.argv and os.environ (Environment), threads and the
-// network (no sockets: the portable loop has no I/O). With the Input capability and a handler
-// (Session.setInput, JSPI only) input() and sys.stdin read what the page gives: the VM is
-// suspended while it waits for the line, the prompt goes to the output handler. Without the
-// capability they raise a PermissionError; with the capability but without a handler the input is
-// empty (EOFError): the page never reads the process' stdin (std::cin, window.prompt()).
+// The VM gets the capabilities of the session (Session.setCapabilities(["clock", ...]), the names
+// of ly.capabilities(): the case, the '_' and the '-' do not matter, "FileRead" and "FILE-READ"
+// name file_read); by default everything but the disk (file_read, file_write), the process' stdin /
+// stdout / stderr (input, output: print() is captured), sys.argv and os.environ (environment),
+// threads and the network (no sockets: the portable loop has no I/O). With the input capability
+// and a handler (Session.setInput, JSPI only) input() and sys.stdin read what the page gives:
+// the VM is suspended while it waits for the line, the prompt goes to the output handler.
+// Without the capability they raise a PermissionError; with the capability but without a handler
+// the input is empty (EOFError): the page never reads the process' stdin (std::cin,
+// window.prompt()).
 // The modules are found in the frozen stdlib and in the files of the session (a MemoryFileSystem,
 // "/" is sys.path).
 //
@@ -64,6 +66,7 @@
 #include "logging/logging.h"
 #include "lowering/anf.h"
 #include "parser/parser.h"
+#include "rvm/capabilities.h"
 #include "rvm/compiler.h"
 #include "rvm/library.h"
 #include "rvm/loader.h"
@@ -88,7 +91,9 @@
 #include <cstdlib>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 using emscripten::val;
 
@@ -97,24 +102,10 @@ namespace wasm {
 
 namespace {
 
-struct CapabilityName {
-    const char*     name;
-    rvm::Capability cap;
-};
-
-const CapabilityName capability_names[] = {
-    {"file_read", rvm::Capability::FileRead},
-    {"output", rvm::Capability::Output},
-    {"clock", rvm::Capability::Clock},
-    {"random", rvm::Capability::Random},
-    {"event_loop", rvm::Capability::EventLoop},
-    {"environment", rvm::Capability::Environment},
-    {"exit", rvm::Capability::Exit},
-    {"threads", rvm::Capability::Threads},
-    {"file_write", rvm::Capability::FileWrite},
-    {"input", rvm::Capability::Input},
-    {"network", rvm::Capability::Network},
-};
+// the capabilities and the names they are granted by: the single list of rvm/capabilities.cpp.
+// The JS API prints the snake_case names (ly.capabilities(), Session.capabilities()); granting
+// takes either spelling, rvm::parse_capability ignores the case, the '_' and the '-'
+std::vector<rvm::CapabilityName> const& capability_names() { return rvm::capability_js_names(); }
 
 rvm::Capabilities default_capabilities() {
     return rvm::Capabilities{
@@ -328,21 +319,17 @@ class Session {
         return out;
     }
 
-    // the names of capability_names, unknown names are an error
+    // the names of rvm::capability_names(), unknown names are an error
     void set_capabilities(val names) {
         rvm::Capabilities granted;
         unsigned          n = names["length"].as<unsigned>();
         for (unsigned i = 0; i < n; ++i) {
-            std::string name  = names[i].as<std::string>();
-            bool        found = false;
-            for (CapabilityName const& c: capability_names) {
-                if (name == c.name) {
-                    granted = granted.with(c.cap);
-                    found   = true;
-                }
-            }
-            if (!found) {
-                val::global("Error").new_(std::string("unknown capability: ") + name).throw_();
+            std::string name = names[i].as<std::string>();
+            try {
+                granted = granted.with(rvm::parse_capability(name));
+            } catch (std::invalid_argument const& error) {
+                // the same Error the unknown names raised before: embind takes a std::string
+                val::global("Error").new_(std::string(error.what())).throw_();
             }
         }
         caps = granted;
@@ -350,9 +337,9 @@ class Session {
 
     val capabilities() const {
         val out = val::array();
-        for (CapabilityName const& c: capability_names) {
-            if (caps.has(c.cap)) {
-                out.call<void>("push", std::string(c.name));
+        for (rvm::CapabilityName const& c: capability_names()) {
+            if (caps.has(c.second)) {
+                out.call<void>("push", std::string(c.first));
             }
         }
         return out;
@@ -686,8 +673,8 @@ val disassemble(std::string const& code) {
 
 val capability_list() {
     val out = val::array();
-    for (CapabilityName const& c: capability_names) {
-        out.call<void>("push", std::string(c.name));
+    for (rvm::CapabilityName const& c: capability_names()) {
+        out.call<void>("push", std::string(c.first));
     }
     return out;
 }

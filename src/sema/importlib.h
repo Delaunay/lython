@@ -35,14 +35,16 @@ StmtNode* find(Array<StmtNode*> const& body, StringRef const& name);
 // (runtime_module) and, when it does, the names it binds are unknown.
 //
 // The builtin types and the declarations of builtins.pyi are shared by every analysis (they are
-// read only, see GCObject::shared): the modules of this cache are not.
+// read only, see GCObject::shared): every module this cache publishes is shared too, so the types
+// an analysis makes from its nodes belong to that analysis, never to the AST of the module read.
 class ImportLib 
 {
 public:
     struct ImportedLib {
         Module* mod = nullptr;
         std::unique_ptr<struct SemanticAnalyser> sema;
-        // the module was parsed by importfile (the module of add_module belongs to its caller)
+        // the module was parsed by importfile (the cache owns its AST and frees it, see
+        // ~ImportLib); a module of add_module or newmodule belongs to its caller
         bool owns_mod = false;
         // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
         // has no analyser: its names are unknown)
@@ -58,23 +60,25 @@ public:
     ImportLib(ImportLib&&) = delete;
     ImportLib& operator=(ImportLib&&) = delete;
 
-    // frees the analysers and the modules it parsed
+    // frees the analysers and the modules it parsed (the modules of add_module / newmodule stay
+    // owned by their caller)
     ~ImportLib();
 
-    // the module `modulepath`, read from the import paths and analysed
-    ImportedLib* importfile(StringRef const& modulepath);
+    // drops a published module: the analyser of the cache is freed with it, and so is the AST
+    // when the cache parsed it (owns_mod, the cache owns it: ~ImportLib frees those). A module a
+    // caller published - a native module of the VM, the module of a test - is not freed here, it
+    // stays owned by its builder. The modules that read it keep their types: the module was shared
+    // when it was published, so the objects sema made for them from its nodes are owned by them
+    // (GCObject::new_object), not by the AST that goes away here
+    bool remove_module(StringRef const& name);
 
-    // the module of `name` inside the package `package`: a relative import (`from .base import x`
-    // in pkg.sub reads pkg.base). Null when the module is not found
-    ImportedLib* import(StringRef const& name, StringRef const& package);
+    // the module `modulepath`, read from the source of the host or the import paths and analysed.
+    // A module being imported (a cycle) gives an entry without a module: its names are unknown
+    ImportedLib* importfile(StringRef const& modulepath);
 
     static ImportLib* instance();
 
     void add_to_path(String const& path);
-
-    // true: `path` is a directory of the imports (sys.path). The parser names a module read from
-    // one of them after the name the importer gives it, not after its path
-    bool is_import_path(String const& path) const;
 
     // Note: native module still go through SEMA
     // although it is quite a simple pass because native modules
@@ -124,9 +128,6 @@ private:
 
     Module* internal_importfile(StringRef const& modulepath, Array<String> const& paths);
 
-    // the module `name`, read from the source read_source gives and analysed under `name`
-    ImportedLib* import_source(StringRef const& name, String const& file, String const& code);
-
     // the mutex must be held: the entry of a module that was parsed and analysed (nullptr)
     ImportedLib* published_import(StringRef const& modulepath) const;
 
@@ -137,6 +138,9 @@ private:
     // the source the host gives (rvm::module_source) and from the paths, and the same module read
     // under two names is one module (python: sys.modules is keyed by the name of the import)
     Dict<String, ImportedLib> imported;
+
+    // what importfile gives for a module being imported (in_progress, no module)
+    ImportedLib being_imported;
 
     // the directories of the imports (sys.path)
     Array<String> syspaths;

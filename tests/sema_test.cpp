@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -404,6 +406,685 @@ TEST_CASE("SEMA_Diagnostic_Printer") {
     delete mod;
 }
 
+// The types sema builds for a module belong to that module: every node sema made for the
+// analysis is owned by the module (GCObject::new_object parents them to GCObject::shared_owner).
+// A node owned by another tree (the AST of an imported module, the declarations of builtins.pyi)
+// is a type that points into an AST that can be freed: deleting that module would leave the
+// types of this module dangling.
+static void report_foreign(Array<String> const& foreign) {
+    std::stringstream shown;
+    for (std::size_t i = 0; i < foreign.size() && i < 20; i++) {
+        shown << "  " << foreign[i] << "\n";
+    }
+    INFO(foreign.size() << " nodes sema built are owned by another AST\n" << shown.str());
+}
+
+// the module sema analyses: the one the audit of the ownership starts from
+static Module* analyse_module(String const& code, SemanticAnalyser*& sema,
+                              ImportLib* importsys = nullptr) {
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    sema = new SemanticAnalyser(importsys != nullptr ? importsys : ImportLib::instance());
+    sema->exec(mod, 0);
+    for (auto& err: sema->errors) {
+        UNSCOPED_INFO(err->what());
+    }
+    REQUIRE(sema->errors.empty());
+    return mod;
+}
+
+static Module* analyse_module(String const& code) {
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(code, sema);
+    delete sema;
+    return mod;
+}
+
+// the audit of the ownership of the types sema made for the analysis of `mod`: the analyser is
+// kept, it refers to the nodes of the module (the bindings, the attributes)
+static Array<String> audit(SemanticAnalyser& sema, Module* mod) {
+    Array<String> foreign;
+    sema.audit_ownership(mod, foreign);
+    return foreign;
+}
+
+TEST_CASE("SEMA_Ownership") {
+    // a module the program imports: sema reads its classes and functions to type the calls. The
+    // cache is a singleton, its modules are published once: the file is written under a name of
+    // this process (the sections of a Catch2 test case run the test case again)
+    static String name = fmtstr("sema_ownership_helper_{}", (void*)&builtin_stub());
+    {
+        // the modules of the cache are read from the file: the module of this test is written
+        // under the build directory (the tests run there), under a name of this process
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Helper:\n"
+             << "    def __init__(self, n: int):\n"
+             << "        self.n = n\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.n\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n";
+    }
+    ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    // the audit walks the references of the analysis, not its ownership: a type the walk does not
+    // reach is a type it does not check, so the walk of the annotations of the program is pinned
+    // here (a subscript - list[int], dict[str, int], Iterable[T] - holds its parameter, a type of
+    // the analysis)
+    SECTION("the audit walks the annotations of the program") {
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("xs: list[int] = [1, 2]\n"
+                                            "ys: dict[str, int] = {'a': 1}\n"
+                                            "zs: list[list[int]] = [[1]]\n"
+                                            "ws: tuple[int, ...] = (1,)\n"
+                                            "def f(a: list[int]) -> dict[str, int]:\n"
+                                            "    return {}\n"),
+                        sema);
+        Array<String> walked;
+        Audit         probe(mod, walked);
+        probe.object(mod);
+        // the types of the annotations were walked: the walk did not stop at the subscript
+        // (list[int], dict[str, int], tuple[int, ...]: the parameter of the container is a type
+        // of this module, the audit checks it like the others)
+        for (NodeKind kind: {NodeKind::Subscript, NodeKind::Name, NodeKind::ArrayType,
+                             NodeKind::DictType, NodeKind::TupleType}) {
+            bool seen = false;
+            for (auto const& entry: probe.seen) {
+                if (Node const* node = dynamic_cast<Node const*>(entry.first);
+                    node != nullptr && node->kind == kind) {
+                    seen = true;
+                }
+            }
+            INFO(str(kind));
+            CHECK(seen);
+        }
+        delete sema;
+        delete mod;
+    }
+
+    SECTION("the classes and functions of the program") {
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("class Point:\n"
+                                            "    def __init__(self, x: int, y: int = 0):\n"
+                                            "        self.x = x\n"
+                                            "        self.y = y\n"
+                                            "    def get(self) -> int:\n"
+                                            "        return self.x\n"
+                                            "p = Point(1, 2)\n"
+                                            "q = p.get()\n"
+                                            "r = len([1, 2])\n"
+                                            "s = 'a'.upper()\n"
+                                            "t = range(3)\n"
+                                            "xs: list[int] = [1, 2]\n"
+                                            "def f(a: int) -> int:\n"
+                                            "    return a\n"
+                                            "u = f(1)\n"),
+                        sema);
+        Array<String> foreign = audit(*sema, mod);
+        report_foreign(foreign);
+        CHECK(foreign.empty());
+        delete sema;
+        delete mod;
+    }
+
+    SECTION("the names an import binds") {
+        // `from <the module> import Helper, twice` binds the class and the function of the
+        // imported module: their types (the arrow of the function, the constructor of the class)
+        // are read from that AST, the ones sema makes from them belong to the module that reads
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("from " + str(name) + " import Helper, twice\n"
+                                            "h = Helper(1)\n"
+                                            "v = h.get()\n"
+                                            "w = twice(2)\n"
+                                            "xs: list[int] = [1, 2]\n"
+                                            "ys: dict[str, int] = {'a': 1}\n"),
+                        sema);
+        Array<String> foreign = audit(*sema, mod);
+        for (std::size_t i = 0; i < foreign.size(); i++) {
+            UNSCOPED_INFO(foreign[i]);
+        }
+        CHECK(foreign.empty());
+        delete sema;
+        delete mod;
+    }
+
+    SECTION("the module of the cache is dropped from it, the types of the program stay") {
+        // the module the program read is dropped from the cache (ImportLib::remove_module) and
+        // its analysis is freed: the types of the program are nodes of its own tree, none of
+        // them points into the AST of the module that is gone (under ASan a type that does would
+        // be a heap-use-after-free when the program reads it)
+        static String gone = fmtstr("sema_ownership_gone_{}", (void*)&builtin_stub());
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        {
+            std::ofstream file(folder / (str(gone) + ".py"));
+            file << "class Point:\n"
+                 << "    def __init__(self, x: int, y: int = 0):\n"
+                 << "        self.x = x\n"
+                 << "        self.y = y\n"
+                 << "    def get(self) -> int:\n"
+                 << "        return self.x\n"
+                 << "def twice(x: int) -> int:\n"
+                 << "    return x * 2\n"
+                 << "counted: int = 0\n";
+        }
+        ImportLib& imported = *ImportLib::instance();
+        imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("from " + str(gone) + " import Point, twice, counted\n"
+                                              "p = Point(1, 2)\n"
+                                              "v = p.get()\n"
+                                              "w = twice(2)\n"
+                                              "c: int = counted\n"
+                                              "xs: list[int] = [1, 2]\n"),
+                                       sema);
+        Array<String> foreign = audit(*sema, mod);
+        for (std::size_t i = 0; i < foreign.size(); i++) {
+            UNSCOPED_INFO(foreign[i]);
+        }
+        CHECK(foreign.empty());
+
+        // the module is gone: the cache frees its analysis and its tree
+        REQUIRE(imported.remove_module(String(gone)));
+
+        // the types of the program are read here, after the module they were made from is gone
+        for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("w"), StringRef("c"),
+                               StringRef("xs")}) {
+            BindingEntry const* entry = sema->bindings.find(bound);
+            REQUIRE(entry != nullptr);
+            REQUIRE(entry->type != nullptr);
+            INFO(bound << ": " << meta::type_name(entry->type->class_id));
+            String shown = str(entry->type);
+            UNSCOPED_INFO(bound << ": " << shown);
+            CHECK(GCObject::tree_root(entry->type) == mod);
+        }
+        delete sema;
+        delete mod;
+    }
+
+    SECTION("the type of a class of builtins.pyi is not cached on it") {
+        SemanticAnalyser* sema = nullptr;
+        Module*           mod  = analyse_module(String("r = len([1, 2])\n"
+                                                       "t = range(3)\n"
+                                                       "s = 'a'.upper()\n"),
+                        sema);
+        // the annotations of the stub are subscripts (list[int], dict[str, int], Iterable[T]):
+        // the types sema substitutes for them are made under this module, none of them is owned
+        // by the AST of the stub
+        Array<String> foreign = audit(*sema, mod);
+        report_foreign(foreign);
+        CHECK(foreign.empty());
+
+        // the declarations of the stub are shared by every analysis of the process: the type of
+        // their constructor is not cached on them (it would belong to the module that read them
+        // last, see SemanticAnalyser::build_constructor_type)
+        for (auto const& entry: builtin_stub().class_defs) {
+            ClassDef const* cls = entry.first;
+            INFO(str(entry.second));
+            CHECK(cls->shared);
+            CHECK(cls->ctor_t == nullptr);
+        }
+
+        delete sema;
+        delete mod;
+    }
+}
+
+TEST_CASE("SEMA_Ownership_Star_Import") {
+    // `from m import *` binds the public names of the module the cache read with their types:
+    // the type of a name of that module is a node of its AST, the binding of the analysis that
+    // reads it must not point into it (the module is dropped from the cache, its analysis is
+    // freed). The types are read of the analysis, like the names of `from m import x`
+    static String name = fmtstr("sema_ownership_star_{}", (void*)&builtin_stub());
+    std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+    std::filesystem::create_directories(folder);
+    {
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Helper:\n"
+             << "    def __init__(self, n: int):\n"
+             << "        self.n = n\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.n\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n"
+             << "counted: int = 0\n"
+             << "_private = 'hidden'\n";
+    }
+    ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import *\n"
+                                                   "h = Helper(1)\n"
+                                                   "v = h.get()\n"
+                                                   "w = twice(2)\n"
+                                                   "c: int = counted\n"
+                                                   "xs: list[int] = [1, 2]\n"),
+                                            sema);
+    Array<String> foreign = audit(*sema, mod);
+    for (std::size_t i = 0; i < foreign.size(); i++) {
+        UNSCOPED_INFO(foreign[i]);
+    }
+    CHECK(foreign.empty());
+
+    // the types of the names the star import bound are read of this analysis: the type of a
+    // function and of a variable is a node sema made for the analysis of the module read (an
+    // arrow, the target of the assignment), it is a node of the tree of this analysis, not a node
+    // of the AST of the module (SemanticAnalyser::read_type: its AST can be freed under the
+    // binding, the module is dropped from the cache)
+    for (StringRef bound: {StringRef("twice"), StringRef("counted")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        INFO(bound << ": " << meta::type_name(entry->type->class_id));
+        CHECK(GCObject::tree_root(entry->type) == mod);
+    }
+
+    // the star import bound the names of the module (the public ones, not the private ones)
+    CHECK(sema->bindings.find(StringRef("Helper")) != nullptr);
+    CHECK(sema->bindings.find(StringRef("twice")) != nullptr);
+    CHECK(sema->bindings.find(StringRef("counted")) != nullptr);
+    CHECK(sema->bindings.find(StringRef("_private")) == nullptr);
+
+    delete sema;
+    delete mod;
+}
+
+// the types of the bindings of a program, read after the module it imported was freed: each one
+// is a node of the tree of the program (`mod`), or a static builtin type of src/sema/builtin.cpp
+// (the type of a class is `Type`: no owner, it lives as long as the process). A type that points
+// into the freed AST is a heap-use-after-free under ASan in str(), and its tree_root is neither
+// without ASan
+static void read_types_after_free(SemanticAnalyser& sema, Module* mod,
+                                  std::initializer_list<StringRef> names) {
+    for (StringRef bound: names) {
+        BindingEntry const* entry = sema.bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        String shown = str(entry->type);
+        UNSCOPED_INFO(bound << ": " << shown);
+        CHECK(!shown.empty());
+        bool static_builtin = entry->type->shared && entry->type->get_gc_parent() == nullptr &&
+                              entry->type->kind == NodeKind::BuiltinType;
+        CHECK((GCObject::tree_root(entry->type) == mod || static_builtin));
+    }
+}
+
+TEST_CASE("SEMA_Ownership_Deleted_Module") {
+    // a module the program imports that the cache did not parse (ImportLib::add_module: a native
+    // module of the VM, the module of a test). The cache shares it when it publishes it but does
+    // not take it over: the caller owns its AST, the cache frees only its analyser
+    static String name = fmtstr("sema_ownership_deleted_{}", (void*)&builtin_stub());
+
+    // the module the program reads: its own analysis, the cache publishes it (add_module)
+    StringBuffer readertwo(String("class Point:\n"
+                                  "    def __init__(self, x: int, y: int = 0):\n"
+                                  "        self.x = x\n"
+                                  "        self.y = y\n"
+                                  "    def get(self) -> int:\n"
+                                  "        return self.x\n"
+                                  "def twice(x: int) -> int:\n"
+                                  "    return x * 2\n"));
+    Lexer        lexertwo(readertwo);
+    Parser       parsertwo(lexertwo);
+    Module*      given = parsertwo.parse_module();
+    REQUIRE(!parsertwo.has_errors());
+
+    // the program that reads it: the module is published by add_module, the import binds the
+    // nodes of `given` (the cache reads the files: the module is written under the build
+    // directory, under a name of this process)
+    ImportLib  lib;
+    REQUIRE(lib.add_module(name, given));
+    lib.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+    {
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Point:\n"
+             << "    def __init__(self, x: int, y: int = 0):\n"
+             << "        self.x = x\n"
+             << "        self.y = y\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.x\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n";
+    }
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import Point, twice\n"
+                                                   "p = Point(1, 2)\n"
+                                                   "v = p.get()\n"
+                                                   "w = twice(2)\n"
+                                                   "xs: list[int] = [1, 2]\n"),
+                                        sema,
+                                        &lib);
+
+    Array<String> foreign = audit(*sema, mod);
+    for (std::size_t i = 0; i < foreign.size(); i++) {
+        UNSCOPED_INFO(foreign[i]);
+    }
+    CHECK(foreign.empty());
+
+    // the types of the bindings are read here, while the module the program read is still there:
+    // the ones the import bound are the types sema made for this analysis (a copy of the type of
+    // the module it read, SemanticAnalyser::own_type), none of them is a node of the AST of the
+    // module (a type that points into it is a heap-use-after-free under ASan once it is gone)
+    for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("w"), StringRef("xs"),
+                           StringRef("twice"), StringRef("Point")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        String shown = entry->type != nullptr ? str(entry->type) : String("<none>");
+        UNSCOPED_INFO(bound << ": " << shown);
+        if (entry->type != nullptr) {
+            CHECK(!GCObject::owned_by(entry->type, given));
+        }
+    }
+
+    // the module the program read is dropped from the cache (the cache frees its analyser, the
+    // AST stays owned by the caller above) and the caller frees its AST: the types of the program
+    // are read afterwards, while the program and its analysis are still there (a type that points
+    // into the freed AST is a heap-use-after-free under ASan here)
+    REQUIRE(lib.remove_module(StringRef(name)));
+    delete given;
+    given = nullptr;
+    read_types_after_free(*sema, mod, {StringRef("p"), StringRef("v"), StringRef("w"),
+                                       StringRef("xs"), StringRef("twice"), StringRef("Point")});
+    delete mod;
+    delete sema;
+}
+
+// the types of a program that imports a module the cache parsed: none of them may point into the
+// AST of the module read. The module is dropped from the cache (its analysis is freed) and the
+// types of the program are read: under ASan a type that points into the freed AST is reported
+// where it is read (a `str()` of the type, a diagnostic of the program)
+TEST_CASE("SEMA_Ownership_Cache_Module") {
+    static String name = fmtstr("sema_ownership_cache_{}", (void*)&builtin_stub());
+    std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+    std::filesystem::create_directories(folder);
+    {
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Point:\n"
+             << "    def __init__(self, x: int, y: int = 0):\n"
+             << "        self.x = x\n"
+             << "        self.y = y\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.x\n"
+             << "    def both(self, a: int, b: int) -> int:\n"
+             << "        return a + b\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n"
+             << "counted: int = 0\n";
+    }
+    ImportLib& imported = *ImportLib::instance();
+    imported.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import Point, twice, counted\n"
+                                                   "p = Point(1, 2)\n"
+                                                   "v = p.get()\n"
+                                                   "w = twice(2)\n"
+                                                   "c: int = counted\n"
+                                                   "xs: list[int] = [1, 2]\n"
+                                                   "def add(a: int, b: int) -> int:\n"
+                                                   "    return a + b\n"
+                                                   "t = p.both(1, 2)\n"),
+                                            sema);
+
+    // the audit of the ownership: every type of the program is a node of its own tree, none of
+    // them is a node of the AST of the module the program read
+    Array<String> foreign = audit(*sema, mod);
+    for (std::size_t i = 0; i < foreign.size(); i++) {
+        UNSCOPED_INFO(foreign[i]);
+    }
+    CHECK(foreign.empty());
+
+    // the types of the bindings are read here, before the module goes away: the type of a name
+    // the import bound is a node sema made for this analysis (SemanticAnalyser::read_type), the
+    // type of a class is the class itself (a node sema made for the analysis of the module that
+    // declared it, shared when the cache published that module: it is not copied)
+    for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("w"), StringRef("c"),
+                           StringRef("xs"), StringRef("t"), StringRef("twice")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        String shown = entry->type != nullptr ? str(entry->type) : String("<none>");
+        UNSCOPED_INFO(bound << ": " << shown);
+        if (entry->type != nullptr) {
+            CHECK(GCObject::tree_root(entry->type) == mod);
+        }
+    }
+    // the class an import bound: its type is the class of the module read (a shared node)
+    {
+        BindingEntry const* entry = sema->bindings.find(StringRef("Point"));
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        UNSCOPED_INFO("Point: " << str(entry->type));
+        CHECK(entry->type->shared);
+    }
+
+    // the module is dropped from the cache: its analysis is freed, its AST is freed with it
+    REQUIRE(imported.remove_module(StringRef(name)));
+
+    // the types of the program are read now, after the module they were made from is gone
+    for (StringRef bound: {StringRef("p"), StringRef("v"), StringRef("w"), StringRef("c"),
+                           StringRef("xs"), StringRef("t"), StringRef("twice")}) {
+        BindingEntry const* entry = sema->bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        String shown = entry->type != nullptr ? str(entry->type) : String("<none>");
+        UNSCOPED_INFO(bound << ": " << shown);
+        if (entry->type != nullptr) {
+            CHECK(GCObject::tree_root(entry->type) == mod);
+        }
+    }
+
+    // the diagnostics of the program are printed after the module is gone: the printer reads the
+    // nodes of the module, a diagnostic that points into the AST of the module read is a
+    // heap-use-after-free here
+    {
+        StringBuffer source("from " + str(name) + " import Point, twice\n"
+                            "p = Point(1, 2)\n"
+                            "v = p.get()\n"
+                            "w = twice(2)\n"
+                            "p.nope\n");
+        Lexer        lex(source);
+        Parser       parser(lex);
+        Module*      bad = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+
+        SemanticAnalyser bad_sema;
+        bad_sema.exec(bad, 0);
+        Array<Diagnostic> diagnostics = bad_sema.diagnostics(&lex);
+        CHECK(!diagnostics.empty());
+        bad_sema.show_diagnostic(std::cout, &lex);
+        delete bad;
+    }
+
+    delete sema;
+    delete mod;
+}
+
+// the types of a program that imports a module of another ImportLib (a module the cache of the
+// process did not parse: the register VM analyses every module it compiles with a cache of its
+// own). The module is published by add_module (the cache shares it, it does not take it over),
+// the program reads it and the module is dropped: its types are read afterwards
+TEST_CASE("SEMA_Ownership_Published_Module") {
+    static String name = fmtstr("sema_ownership_published_{}", (void*)&builtin_stub());
+
+    // the module the program reads: the cache publishes it (add_module), its caller owns its AST
+    // (the module is written under the build directory, under a name of this process: the sections
+    // of a Catch2 test case run the test case again)
+    {
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Point:\n"
+             << "    def __init__(self, x: int, y: int = 0):\n"
+             << "        self.x = x\n"
+             << "        self.y = y\n"
+             << "    def get(self) -> int:\n"
+             << "        return self.x\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n";
+    }
+
+    StringBuffer given_source(String("class Point:\n"
+                                     "    def __init__(self, x: int, y: int = 0):\n"
+                                     "        self.x = x\n"
+                                     "        self.y = y\n"
+                                     "    def get(self) -> int:\n"
+                                     "        return self.x\n"
+                                     "def twice(x: int) -> int:\n"
+                                     "    return x * 2\n"));
+    Lexer        given_lex(given_source);
+    Parser       given_par(given_lex);
+    Module*      given = given_par.parse_module();
+    REQUIRE(!given_par.has_errors());
+
+    ImportLib lib;
+    REQUIRE(lib.add_module(name, given));
+    lib.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import Point, twice\n"
+                                                   "p = Point(1, 2)\n"
+                                                   "v = p.get()\n"
+                                                   "w = twice(2)\n"
+                                                   "xs: list[int] = [1, 2]\n"),
+                                            sema,
+                                            &lib);
+    Array<String> foreign = audit(*sema, mod);
+    for (std::size_t i = 0; i < foreign.size(); i++) {
+        UNSCOPED_INFO(foreign[i]);
+    }
+    CHECK(foreign.empty());
+
+    // the module is dropped from the cache (its analyser is freed here, its AST stays owned by
+    // the caller above) and the caller frees its AST: the types of the program are read
+    // afterwards, while the program and its analysis are still there
+    REQUIRE(lib.remove_module(StringRef(name)));
+    delete given;
+    given = nullptr;
+    read_types_after_free(*sema, mod, {StringRef("p"), StringRef("v"), StringRef("w"),
+                                       StringRef("xs"), StringRef("twice"), StringRef("Point")});
+    delete mod;
+    delete sema;
+}
+
+// the audit reports what it must: the ownership tests above only check that nothing is reported,
+// an audit that reports nothing would pass them. Foreign nodes (nodes of the module the program
+// read) are planted into the analysis one at a time, each must be reported, then restored
+TEST_CASE("SEMA_Ownership_Audit_Reports") {
+    static String name = fmtstr("sema_ownership_reports_{}", (void*)&builtin_stub());
+
+    {
+        std::filesystem::path folder = std::filesystem::current_path() / "sema-ownership";
+        std::filesystem::create_directories(folder);
+        std::ofstream file(folder / (str(name) + ".py"));
+        file << "class Point:\n"
+             << "    def __init__(self, x: int):\n"
+             << "        self.x = x\n"
+             << "def twice(x: int) -> int:\n"
+             << "    return x * 2\n";
+    }
+
+    StringBuffer given_source(String("class Point:\n"
+                                     "    def __init__(self, x: int):\n"
+                                     "        self.x = x\n"
+                                     "def twice(x: int) -> int:\n"
+                                     "    return x * 2\n"));
+    Lexer        given_lex(given_source);
+    Parser       given_par(given_lex);
+    Module*      given = given_par.parse_module();
+    REQUIRE(!given_par.has_errors());
+
+    ImportLib lib;
+    REQUIRE(lib.add_module(name, given));
+    lib.add_to_path(String(std::filesystem::current_path().string() + "/sema-ownership"));
+
+    SemanticAnalyser* sema = nullptr;
+    Module*           mod  = analyse_module(String("from " + str(name) + " import Point, twice\n"
+                                                   "p = Point(1)\n"
+                                                   "w = twice(2)\n"),
+                                            sema,
+                                            &lib);
+    CHECK(audit(*sema, mod).empty());
+
+    BindingEntry* point_entry = sema->bindings.find(StringRef("Point"));
+    BindingEntry* twice_entry = sema->bindings.find(StringRef("twice"));
+    BindingEntry* p_entry     = sema->bindings.find(StringRef("p"));
+    BindingEntry* w_entry     = sema->bindings.find(StringRef("w"));
+    REQUIRE(point_entry != nullptr);
+    REQUIRE(twice_entry != nullptr);
+    REQUIRE(p_entry != nullptr);
+    REQUIRE(w_entry != nullptr);
+
+    // the values of the imported names are the declarations of the module read (not reported)
+    CHECK(point_entry->imported);
+    CHECK(twice_entry->imported);
+    CHECK_FALSE(p_entry->imported);
+    ClassDef*    foreign_class = cast<ClassDef>(point_entry->value);
+    FunctionDef* foreign_def   = cast<FunctionDef>(twice_entry->value);
+    REQUIRE(foreign_class != nullptr);
+    REQUIRE(foreign_def != nullptr);
+    REQUIRE(GCObject::tree_root(foreign_def) != mod);
+    REQUIRE(foreign_def->returns.has_value());
+    REQUIRE(foreign_def->type != nullptr);
+    ExprNode* foreign_name  = foreign_def->returns.value();  // `int` of `-> int`, a Name of the module read
+    Arrow*    foreign_arrow = foreign_def->type;
+    REQUIRE(foreign_name->kind == NodeKind::Name);
+
+    // a binding type that is a foreign Name
+    TypeExpr* w_type = w_entry->type;
+    w_entry->type    = foreign_name;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    w_entry->type = w_type;
+
+    // a binding type that is a foreign Arrow
+    TypeExpr* twice_type = twice_entry->type;
+    twice_entry->type    = foreign_arrow;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    twice_entry->type = twice_type;
+
+    // an Arrow of the analysis whose `returns` is a foreign Name
+    Arrow* own_arrow = cast<Arrow>(twice_type);
+    REQUIRE(own_arrow != nullptr);
+    REQUIRE(GCObject::tree_root(own_arrow) == mod);
+    ExprNode* own_returns = own_arrow->returns;
+    own_arrow->returns    = foreign_name;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    own_arrow->returns = own_returns;
+
+    // a ClassType of the analysis whose `def` is the class of the module read: it dangles once
+    // that module is freed (Printer::classtype reads def->name)
+    ClassType* own_class_type = mod->new_object<ClassType>();
+    own_class_type->def       = foreign_class;
+    TypeExpr* p_type          = p_entry->type;
+    p_entry->type             = own_class_type;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    p_entry->type = p_type;
+
+    // the value of a binding no import made (`p = Point(1)`) is walked, a foreign one is reported
+    Node* p_value  = p_entry->value;
+    p_entry->value = foreign_name;
+    CHECK_FALSE(audit(*sema, mod).empty());
+    p_entry->value = p_value;
+
+    // restored: nothing is reported again
+    CHECK(audit(*sema, mod).empty());
+
+    delete mod;
+    delete sema;
+    REQUIRE(lib.remove_module(StringRef(name)));
+    delete given;
+}
+
 TEST_CASE("SEMA_ClassDef_Attribute") {
     run_testcase("sema", "ClassDef_3", get_test_cases("cases", "ClassDef_03"));
 }
@@ -442,9 +1123,14 @@ void write_fuzz_file(String const& name, String const& code) {
 }
 
 // The sema errors of a lowered module (SEMA -> LOWERING -> SEMA)
-static Array<String> lowered_sema_errors(Module* lowered) {
+static Array<String> lowered_sema_errors(Module* lowered, Array<StringRef> const* open_names = nullptr) {
     SemanticAnalyser sema;
     sema.rewrite_calls = false;
+    // the names of the lowering pass (its temporaries) are open: the "one name, one type" rule
+    // does not hold on the lowered tree
+    if (open_names != nullptr) {
+        sema.open_names = *open_names;
+    }
     sema.exec(lowered, 0);
     Array<String> errors;
     for (auto& err: sema.errors) {
@@ -592,7 +1278,7 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
             if (errors.empty()) {
-                Array<String> lowered_errors = lowered_sema_errors(anf_mod);
+                Array<String> lowered_errors = lowered_sema_errors(anf_mod, &anf.temps);
                 INFO("the lowered code has sema errors: " << join("\n", lowered_errors));
                 CHECK(lowered_errors.empty());
             }
@@ -783,6 +1469,10 @@ TEST_CASE("SEMA_RVM_Library_Modules") {
                    "from typing import Optional\n"
                    "print(json.dumps({\"a\": 1}), Path(\".\"), OrderedDict(), Optional[int])\n")
                   .empty());
+        // the names of lib/ have their types: a misuse is reported (an unknown name accepts it)
+        CHECK(here("from textwrap import dedent\ndedent(1, 2, 3)\n") ==
+              std::vector<std::string>{
+                  "TypeError: dedent() takes 1 positional argument but 3 were given"});
         // a name the module does not bind is unknown (python: ImportError, sema: unknown)
         CHECK(here("from json import no_such_name_at_all\nprint(no_such_name_at_all)\n").empty());
         // a module of lib/ that imports the standard library of the VM itself: its own names are
@@ -816,6 +1506,41 @@ TEST_CASE("SEMA_RVM_Library_Modules") {
               std::vector<std::string>{
                   "ImportError: attempted relative import with no known parent package"});
     }
+}
+
+// an import cycle (lib/ has them): a module being imported binds its names as unknown, each module
+// is read once. A module that cannot be read is not left reserved: it is looked up again
+TEST_CASE("SEMA_Import_Cycle") {
+    std::map<std::string, int> reads;
+    ImportLib                  lib;
+    lib.read_files     = false;
+    lib.runtime_module = [](String const& name) { return name.rfind("cyc_", 0) == 0; };
+    lib.read_source    = [&reads](String const& name) {
+        reads[name.c_str()] += 1;
+        ImportLib::ModuleSource source;
+        if (name == "cyc_a") {
+            source.code = "import cyc_b\nA = 1\n";
+        } else if (name == "cyc_b") {
+            source.code = "from cyc_a import A\nB = A\n";
+        }
+        return source;
+    };
+
+    String           code("import cyc_a\nfrom cyc_b import B\n");
+    StringBuffer     reader(code);
+    Lexer            lex(reader);
+    Parser           parser(lex);
+    Module*          mod = parser.parse_module();
+    SemanticAnalyser sema(&lib);
+    sema.exec(mod, 0);
+    CHECK(sema.errors.empty());
+    CHECK(reads["cyc_a"] == 1);
+    CHECK(reads["cyc_b"] == 1);
+    delete mod;
+
+    CHECK(lib.importfile(StringRef("cyc_missing")) == nullptr);
+    CHECK(lib.importfile(StringRef("cyc_missing")) == nullptr);
+    CHECK(reads["cyc_missing"] == 2);
 }
 
 // the logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
@@ -917,6 +1642,30 @@ TEST_CASE("SEMA_Lint_Import_Lib") {
         for (String const& name: before) {
             CHECK(shared->is_imported(name));
         }
+    }
+
+    SECTION("--path: the modules of the program are looked up there") {
+        std::filesystem::path dir = std::filesystem::temp_directory_path() / "lython_lint_path";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "lint_path_helper.py") << "def h(a):\n    return a\n";
+        std::ofstream(dir / "lint_path_main.py") << "from lint_path_helper import h\nh(1, 2)\n";
+        std::string main = (dir / "lint_path_main.py").string();
+        std::string path = dir.string();
+
+        // found: the call is checked against the helper (one error: h takes 1 argument)
+        std::vector<std::string> argv{"lint", "--quiet", "--path", path, main};
+        LinterCmd                cmd;
+        cmd.parser();
+        cmd.args->parse_args(argv);
+        std::ostringstream captured;
+        std::streambuf*    previous = std::cout.rdbuf(captured.rdbuf());
+        int                code     = cmd.main(*cmd.args);
+        std::cout.rdbuf(previous);
+        std::string out = captured.str();
+        CHECK(code == 1);
+        CHECK(out.find("ModuleNotFoundError") == std::string::npos);
+        CHECK(out.find("h() takes 1 positional argument but 2 were given") != std::string::npos);
+        std::filesystem::remove_all(dir);
     }
 
     // the hooks of the other embedding are left as they were
@@ -1072,7 +1821,7 @@ TEST_CASE("SEMA_rvm_programs") {
 
                 ANormalForm   folded_anf;
                 Module*       folded_lowered        = cast<Module>(folded_anf.module(mod, 0));
-                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered, &folded_anf.temps);
                 INFO(name << ": the lowered folded program has " << folded_lowered_errors.size() << " sema errors");
                 CHECK(folded_lowered_errors.empty());
                 delete folded_lowered;
@@ -1083,7 +1832,7 @@ TEST_CASE("SEMA_rvm_programs") {
                 ANormalForm anf;
                 Module*     lowered = cast<Module>(anf.module(mod, 0));
 
-                Array<String>     lowered_errors = lowered_sema_errors(lowered);
+                Array<String>     lowered_errors = lowered_sema_errors(lowered, &anf.temps);
                 std::stringstream shown;
                 for (std::size_t i = 0; i < lowered_errors.size() && i < 20; i++) {
                     shown << "  " << lowered_errors[i] << "\n";
@@ -1113,7 +1862,7 @@ TEST_CASE("SEMA_rvm_programs") {
                 // SEMA -> FOLD -> LOWERING -> SEMA
                 ANormalForm   folded_anf;
                 Module*       folded_lowered = cast<Module>(folded_anf.module(mod, 0));
-                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered, &folded_anf.temps);
                 std::stringstream folded_lowered_shown;
                 for (std::size_t i = 0; i < folded_lowered_errors.size() && i < 20; i++) {
                     folded_lowered_shown << "  " << folded_lowered_errors[i] << "\n";
@@ -1164,7 +1913,7 @@ static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_o
     if (errors.empty()) {
         ANormalForm   anf;
         Module*       lowered        = cast<Module>(anf.module(mod, 0));
-        Array<String> lowered_errors = lowered_sema_errors(lowered);
+        Array<String> lowered_errors = lowered_sema_errors(lowered, &anf.temps);
         for (String const& err: lowered_errors) {
             UNSCOPED_INFO("lowered: " << err);
         }
@@ -1310,16 +2059,8 @@ TEST_CASE("SEMA_Import_Race") {
     std::size_t nthreads = 4;
     std::size_t rounds   = 20;
 
-    // the modules of the register VM: the programs import the standard library of the VM, whose
-    // modules sema reads (the same hook the other tests give the cache)
-    ImportLib::instance()->runtime_module = [](String const& name) {
-        return rvm::provides_module(std::string(name.c_str()));
-    };
-    rvm_read_source();
-
     // a cache of its own, empty: the threads race to import and publish the same modules
     ImportLib lib;
-    lib.runtime_module = ImportLib::instance()->runtime_module;
     std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
     lib.add_to_path(String(folder.string().c_str()));
 
@@ -1351,9 +2092,7 @@ TEST_CASE("SEMA_Import_Race") {
                 SemanticAnalyser sema(&lib);
                 sema.exec(mod, 0);
                 for (auto& err: sema.errors) {
-                    // the thread with the message: the diagnostics of two threads are printed
-                    // together otherwise, and the report of a failure names the thread
-                    errors[t].push_back("thread " + std::to_string(t) + ": " + err->what());
+                    errors[t].push_back(err->what());
                 }
                 modules[t].push_back(mod);
             }
@@ -1387,68 +2126,6 @@ TEST_CASE("SEMA_Soundness") {
         return rvm::provides_module(std::string(name.c_str()));
     };
     rvm_read_source();
-
-    // the modules of the VM's standard library are read by sema (ImportLib::read_source,
-    // rvm::module_source): a module that imports one gets the names it binds. `from enum import
-    // Enum, auto` is checked twice: `enum` is published by the `inspect` analysis (lib/inspect.py
-    // imports it) and the cache is keyed by the name of the module, so the second analysis reads
-    // the module the first one published (SEMA_rvm_programs checks the same on every program)
-    for (int round = 0; round < 2; round++) {
-        String       source("from enum import Enum, auto\n");
-        StringBuffer reader(source);
-        Lexer        lex(reader);
-        Parser       parser(lex);
-        Module*      mod = parser.parse_module();
-        SemanticAnalyser sema;
-        sema.exec(mod, 0);
-        Array<String> errors;
-        for (auto& err: sema.errors) {
-            errors.push_back(err->what());
-        }
-        INFO("round " << round);
-        CHECK(errors.empty());
-        REQUIRE(sema.bindings.find(StringRef("Enum")) != nullptr);
-        // `auto` is the class lib/enum.py binds: it is read from the source the host gave
-        REQUIRE(sema.bindings.find(StringRef("auto")) != nullptr);
-        delete mod;
-    }
-    // the same for a module of lib/ that imports the standard library of the VM itself: `contextlib`
-    // is read from the source the host gave, and the names it imports (`ExitStack`, ...) are its own
-    {
-        String       source("import contextlib\n"
-                            "with contextlib.ExitStack() as stack:\n"
-                            "    stack.callback(print, 'x')\n");
-        StringBuffer reader(source);
-        Lexer        lex(reader);
-        Parser       parser(lex);
-        Module*      mod = parser.parse_module();
-        SemanticAnalyser sema;
-        sema.exec(mod, 0);
-        Array<String> errors;
-        for (auto& err: sema.errors) {
-            errors.push_back(err->what());
-        }
-        CHECK(errors.empty());
-        REQUIRE(sema.bindings.find(StringRef("contextlib")) != nullptr);
-        delete mod;
-    }
-    // the modules the host does not have the source of stay unknown: their names are not reported
-    // and their attributes are unknown
-    {
-        String       source("import sys\nsys.argv\nsys.nope.nope\n");
-        StringBuffer reader(source);
-        Lexer        lex(reader);
-        Parser       parser(lex);
-        Module*      mod = parser.parse_module();
-        SemanticAnalyser sema;
-        sema.exec(mod, 0);
-        Array<String> errors;
-        for (auto& err: sema.errors) {
-            errors.push_back(err->what());
-        }
-        CHECK(errors.empty());
-        delete mod;
-    }
 
     static const SoundnessCase cases[] = {
         // an operand of unknown type gives an unknown result (`path / "a"` is not a str)
@@ -1550,7 +2227,7 @@ TEST_CASE("SEMA_Soundness") {
          "def squares(n: int) -> int:\n"
          "    for i in range(n):\n"
          "        yield i * i\n"
-         "it = squares(3)\n"
+         "it: Any = squares(3)\n"
          "print(next(it), it.send(None), it.__qualname__)\n"
          "d = {'a': 1, 'b': 2}\n"
          "k = d.keys()\n"
@@ -1886,5 +2563,259 @@ TEST_CASE("SEMA_Soundness") {
             CHECK(errors == c.errors);
             CHECK(lowered_ok);
         }
+    }
+}
+
+// one name, one type: the first binding of a name in its scope fixes its type, a later binding
+// of another type is an error (`Any` opts out). The report points at the first declaration.
+TEST_CASE("SEMA_One_Name_One_Type") {
+    auto has = [](std::vector<std::string> const& errors, std::string const& what) {
+        for (std::string const& error: errors) {
+            if (error.find(what) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    SECTION("annotated redeclaration") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("x: i32 = 1\nx: str = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' redeclared as str, was i32 at line 1"));
+    }
+    SECTION("annotated name assigned another type") {
+        bool lowered = true;
+        // a plain assignment does not redeclare the name: it is a value of another type
+        // assigned to it, the message of the inferred names (the line of the first declaration
+        // is in the related location of the record)
+        auto errors  = sema_errors_of("x: i32 = 1\nx = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is i32, it cannot be a str"));
+        // the same for a name annotated with a builtin type of the stubs
+        auto builtin = sema_errors_of("x: i32 = 0\nx = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(builtin.begin(), builtin.end())));
+        REQUIRE(builtin.size() == 1);
+        CHECK(has(builtin, "'x' is i32, it cannot be a str"));
+    }
+    SECTION("unannotated name assigned another type") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("x = 1\nx = \"s\"\n", lowered);
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is i32, it cannot be a str; annotate it Any to allow both"));
+    }
+    SECTION("Any opts out") {
+        bool lowered = true;
+        CHECK(sema_errors_of("x: Any = 1\nx = \"s\"\nx = 1.5\n", lowered).empty());
+        // the marker of the rule under its other spellings
+        CHECK(sema_errors_of("x: Any | str = 1\nx = \"s\"\n", lowered).empty());
+    }
+    SECTION("one report per name") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("t = 0\nt = \"s\"\nt = 1.5\n", lowered);
+        REQUIRE(errors.size() == 1);
+    }
+    SECTION("the scopes are separate") {
+        bool lowered = true;
+        // the rule is per scope: the same name of two functions is reported once per function
+        // (the name of the module is a third one of its own)
+        auto errors  = sema_errors_of("def f():\n    x = 1\n    x = \"s\"\n"
+                                      "def g():\n    x = 1\n    x = \"s\"\n",
+                                      lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 2);
+        CHECK(has(errors, "'x' is i32, it cannot be a str"));
+        // a name reported in one scope does not silence the same name of another one
+        auto nested  = sema_errors_of("def f():\n    x = 1\n    x = \"s\"\n"
+                                      "def g():\n    def h():\n        x = 1\n        x = \"s\"\n",
+                                      lowered);
+        INFO(join("\n", Array<String>(nested.begin(), nested.end())));
+        REQUIRE(nested.size() == 2);
+    }
+    SECTION("the branches do not join") {
+        bool lowered = true;
+        // the branches of an `if` are two bindings of the same name of the same scope and the
+        // rule reports the one that does not match the type of the first (there is no implicit
+        // join of the branches to a union): a name bound before the `if` and again in one of
+        // its branches is reported (the condition is not a constant, the branches are analysed)
+        auto errors  = sema_errors_of("c = True\nif c:\n    x = 1\n    x = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        CHECK(has(errors, "is i32, it cannot be a str"));
+        // the two branches of an `if` bind the same name with two types: the rule reports it,
+        // the branches are not joined to a union
+        auto branches = sema_errors_of("c = True\nif c:\n    y = 1\nelse:\n    y = \"s\"\n",
+                                       lowered);
+        INFO(join("\n", Array<String>(branches.begin(), branches.end())));
+        REQUIRE(branches.size() == 1);
+        CHECK(has(branches, "'y' is i32, it cannot be a str"));
+        // the same inside a function
+        auto local = sema_errors_of("def f(c):\n    if c:\n        y = 1\n    else:\n        y = \"s\"\n",
+                                    lowered);
+        INFO(join("\n", Array<String>(local.begin(), local.end())));
+        REQUIRE(local.size() == 1);
+        CHECK(has(local, "'y' is i32, it cannot be a str"));
+        // the branches of a name declared `Any` hold values of several types
+        CHECK(sema_errors_of("c = True\nif c:\n    y: Any = 1\nelse:\n    y = \"s\"\n", lowered)
+                  .empty());
+    }
+    SECTION("a class attribute keeps its first type") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("class C:\n    x: i32 = 0\n    x = \"s\"\n", lowered);
+        REQUIRE(errors.size() == 1);
+    }
+    SECTION("the same type is not a retype") {
+        bool lowered = true;
+        CHECK(sema_errors_of("class C:\n    x: i32 = 0\n\n    def __init__(self):\n"
+                             "        self.x = 2\n",
+                             lowered)
+                  .empty());
+    }
+    SECTION("a value of the type of the name is not a retype") {
+        bool lowered = true;
+        // a plain assignment of a value the name accepts is not a redeclaration of it, whatever
+        // the annotation of the name is (`x: int = 0` then `x = 2`)
+        CHECK(sema_errors_of("x: int = 0\nx = 2\ny: i32 = 0\ny = 3\n", lowered).empty());
+        // the same for the attributes a method binds on `self`
+        CHECK(sema_errors_of("class N:\n    x: int = 0\n\n    def set(self, v: int):\n"
+                             "        self.x = v\n",
+                             lowered)
+                  .empty());
+        // the attributes a method binds on `self` keep their first type too: the report of the
+        // rule is the only diagnostic of the attribute (its uses are not reported again). The
+        // attribute is reported through the typecheck of the binding of it, the name of it is
+        // the one the report of the rule carries
+        auto self_attr = sema_errors_of("class N:\n\n    def __init__(self):\n"
+                                        "        self.x = 1\n\n    def set(self):\n"
+                                        "        self.x = \"s\"\n\n    def get(self):\n"
+                                        "        return self.x\n",
+                                        lowered);
+        INFO(join("\n", Array<String>(self_attr.begin(), self_attr.end())));
+        REQUIRE(self_attr.size() == 1);
+        CHECK(has(self_attr, "`self.x` of type `i32` is not compatible with"));
+        // a value of another type is still an error: the name is bound with the type of its
+        // first binding, so the report of the rule is the only diagnostic of it (its uses are
+        // not reported again, the name keeps the type of the first binding)
+        auto errors = sema_errors_of("x: int = 0\nx = \"s\"\nprint(x)\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is int, it cannot be a str"));
+        // the same for a name sema infers: the first assignment fixes its type (`i32`), the
+        // second one does not match it and the name keeps the type of the first one
+        auto inferred = sema_errors_of("x = 1\nx = \"s\"\nprint(x)\n", lowered);
+        INFO(join("\n", Array<String>(inferred.begin(), inferred.end())));
+        REQUIRE(inferred.size() == 1);
+        CHECK(has(inferred, "'x' is i32, it cannot be a str"));
+    }
+    SECTION("an unannotated parameter does not fix the type of the name") {
+        bool lowered = true;
+        // the parameter of a function is bound before its body is analysed, but sema does not
+        // know the type of its value: the first binding of the body is its first one sema knows
+        CHECK(sema_errors_of("def f(a):\n    a = \"s\"\n", lowered).empty());
+        // the body binds the name twice: the first body binding (`a = 1`) fixes the type of the
+        // name, the second one (`a = "s"`) is a retype of it
+        auto errors = sema_errors_of("def f(a):\n    a = 1\n    a = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+    }
+    SECTION("an annotated parameter keeps its annotation") {
+        bool lowered = true;
+        // the annotation of the parameter fixes its type: a value of another type is an error,
+        // a plain assignment does not redeclare the name (the message is the one of an inferred
+        // name)
+        auto errors  = sema_errors_of("def f(a: i32):\n    a = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+        // a second annotation of another type redeclares the parameter
+        auto again   = sema_errors_of("def f(a: i32):\n    a: str = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(again.begin(), again.end())));
+        REQUIRE(again.size() == 1);
+        CHECK(has(again, "'a' redeclared as str, was i32"));
+        // a value of the type of the annotation is not a retype of it
+        CHECK(sema_errors_of("def f(a: i32):\n    a = 2\n", lowered).empty());
+    }
+    SECTION("the target of a for does not fix the type of the name") {
+        bool lowered = true;
+        // the loop binds its target again at every step: the binding of the target is not the
+        // first binding sema knows of the name
+        CHECK(sema_errors_of("def f(xs):\n    for x in xs:\n        pass\n    x = \"s\"\n",
+                             lowered)
+                  .empty());
+        // a name bound before the loop keeps its type: the loop is not a retype of it
+        CHECK(sema_errors_of("def f(xs):\n    x = 1\n    for x in xs:\n        pass\n", lowered)
+                  .empty());
+    }
+    SECTION("the code and the related location") {
+        String  code(String("x: i32 = 1\nx: str = \"s\"\n"));
+        StringBuffer reader(code, String("snippet.ly"));
+        Lexer    lex(reader);
+        Parser   parser(lex);
+        Module* mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+        INFO(diagnostics.size());
+        REQUIRE(diagnostics.size() == 1);
+        Diagnostic const& diagnostic = diagnostics[0];
+        CHECK(diagnostic.code == "E-type-redeclared");
+        REQUIRE(diagnostic.related.size() == 1);
+        CHECK(std::string(diagnostic.related[0].message.data(),
+                          diagnostic.related[0].message.size()) == "first declared here");
+        CHECK(diagnostic.related[0].range.lineno == 1);
+        // the related location is the name `x` of the first declaration (`x: i32 = 1`), not
+        // its value `1` (columns 9..10)
+        CHECK(diagnostic.related[0].range.col_offset == 0);
+        CHECK(diagnostic.related[0].range.end_col_offset == 1);
+        // the same for a name sema infers: the first assignment fixes its type, the second one
+        // does not match it, and the related location is the name of the first assignment
+        String  inferred(String("x = 1\nx = \"s\"\n"));
+        StringBuffer reader2(inferred, String("snippet.ly"));
+        Lexer    lex2(reader2);
+        Parser   parser2(lex2);
+        Module* mod2 = parser2.parse_module();
+        REQUIRE(!parser2.has_errors());
+
+        SemanticAnalyser sema2;
+        sema2.exec(mod2, 0);
+        Array<Diagnostic> diagnostics2 = sema2.diagnostics(&lex2);
+        INFO(diagnostics2.size());
+        REQUIRE(diagnostics2.size() == 1);
+        CHECK(std::string(diagnostics2[0].code) == "E-type-incompatible");
+        REQUIRE(diagnostics2[0].related.size() == 1);
+        CHECK(diagnostics2[0].related[0].range.lineno == 1);
+        // the related location is the name `x` of the first assignment (`x = 1`), not its
+        // value `1` (columns 4..5)
+        CHECK(diagnostics2[0].related[0].range.col_offset == 0);
+        CHECK(diagnostics2[0].related[0].range.end_col_offset == 1);
+
+        // an unannotated parameter does not fix the type: the related location is the `a` of
+        // the first body binding (`a = 1`, line 2, column 4), not the parameter; a module name
+        // of the same spelling is another name
+        String  param(String("a = 0\n\ndef f(a):\n    a = 1\n    a = \"s\"\n"));
+        StringBuffer reader3(param, String("snippet.ly"));
+        Lexer    lex3(reader3);
+        Parser   parser3(lex3);
+        Module* mod3 = parser3.parse_module();
+        REQUIRE(!parser3.has_errors());
+
+        SemanticAnalyser sema3;
+        sema3.exec(mod3, 0);
+        Array<Diagnostic> diagnostics3 = sema3.diagnostics(&lex3);
+        INFO(diagnostics3.size());
+        REQUIRE(diagnostics3.size() == 1);
+        CHECK(std::string(diagnostics3[0].code) == "E-type-incompatible");
+        CHECK(diagnostics3[0].range.lineno == 5);
+        REQUIRE(diagnostics3[0].related.size() == 1);
+        CHECK(diagnostics3[0].related[0].range.lineno == 4);
+        CHECK(diagnostics3[0].related[0].range.col_offset == 4);
+        CHECK(diagnostics3[0].related[0].range.end_col_offset == 5);
+        delete mod;
+        delete mod2;
+        delete mod3;
     }
 }
