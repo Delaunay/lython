@@ -185,6 +185,7 @@ ANF::ModRet ANF::module(Module_t* n, int depth) {
         temp_prefix = ss.str();
     }
     unique_count = 0;
+    temps.clear();
 
     rebindable.clear();
     collect_rebindable(n->body, rebindable);
@@ -212,7 +213,9 @@ StringRef ANF::new_temp() {
     StringStream ss;
     ss << temp_prefix << unique_count;
     unique_count += 1;
-    return StringRef(ss.str());
+    StringRef id = StringRef(ss.str());
+    temps.push_back(id);
+    return id;
 }
 
 Name* ANF::store(StringRef id) {

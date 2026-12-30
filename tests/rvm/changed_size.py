@@ -1,4 +1,5 @@
 # changing a dict or a set while iterating it
+from typing import Any
 d = {1: 1, 2: 2}
 try:
     for k in d:
@@ -17,7 +18,7 @@ print(sorted(d.items()))
 
 # the size is recorded when the iterator is created, not at the first next()
 d = {1: 1}
-it = iter(d)
+it: Any = iter(d)
 d[2] = 2
 try:
     next(it)
