@@ -8,6 +8,7 @@ namespace lython {
 namespace os {
 
 void binary_stdio() {}  // POSIX has no text mode
+void binary_stdin() {}
 
 bool isatty(int fd) { return ::isatty(fd) != 0; }
 
