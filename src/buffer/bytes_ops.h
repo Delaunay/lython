@@ -11,9 +11,16 @@
 #include "buffer/buffer.h"
 
 #include <array>
+#include <cctype>
 #include <string>
 #include <string_view>
 #include <vector>
+
+// MSVC's <ctype.h> defines isascii as a macro (__isascii), which breaks ops::isascii: <cctype>
+// is included above so that no later include defines it again (include guard)
+#ifdef isascii
+#    undef isascii
+#endif
 
 namespace lython {
 namespace buffer {
