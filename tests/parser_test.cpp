@@ -510,6 +510,7 @@ TEST_CASE("Parser_Error_SourceLine") {
 
     out = diagnostics("x = [1,\n     2 3]\n");
     INFO(out);
+    REQUIRE(out.find("|     2 3]") != String::npos);
     REQUIRE(out.find("but got int") != String::npos);
 
     // python's IndentationError messages
@@ -2301,24 +2302,23 @@ TEST_CASE("Parser_Python_Messages") {
 // holds the forbidden one (the value of a type alias, the bound of a type parameter, the
 // annotations of a generic), not at the end of the statement
 TEST_CASE("Parser_AnnotationScope_Location") {
-    // the text of the source line the report prints, with the character the caret is under
-    // marked by `|` instead of it: the text before the caret, `|`, the text after the characters
-    // the caret spans
-    auto caret = [](String const& code) -> String {
-        StringBuffer reader(code);
+    // the report of the parser: the source line it prints and the line of its `^`, both after
+    // the `|` of their `    |` prefix, the `^` replaced by `|` (the text before the caret, the
+    // `|`, the text after the characters the caret spans)
+    auto report = [](String const& code) -> std::pair<String, String> {
+        String  text(code);
+        StringBuffer reader(text, String("snippet.ly"));
         Lexer        lex(reader);
         Parser       parser(lex);
-        Module       mod;
-        try {
-            parser.parse_to_module(&mod);
-        } catch (SyntaxError const&) {}
-        REQUIRE(parser.has_errors());
+        Module*      mod = parser.parse_module();
         StringStream ss;
         parser.show_diagnostics(ss);
         String out = ss.str();
+        delete mod;
+        REQUIRE(parser.has_errors());
 
-        // the line of the source and the line of the `^`, both after the `|` of their `    |`
-        // prefix
+        // the two lines of the report that follow each other: the source line and the line of
+        // its `^`, both after the `|` of their `    |` prefix
         String::size_type caret_bar = out.rfind("\n    |");
         REQUIRE(caret_bar != String::npos);
         String::size_type bar = out.rfind("\n    |", caret_bar - 1);
@@ -2326,10 +2326,13 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         String::size_type next = out.find('\n', bar + 5);
         REQUIRE(next != String::npos);
         String source = out.substr(bar + 5, next - bar - 5);
-        // the caret line: after its `|`, the spaces of its indentation and the `^` of the error
         String::size_type caret_end = out.find('\n', caret_bar + 5);
         String          caret_line  = caret_end == String::npos ? out.substr(caret_bar + 5)
                                                                 : out.substr(caret_bar + 5, caret_end - caret_bar - 5);
+        // the `^` of the caret: the text before it, the `|` that marks the column it is under,
+        // the text after the characters it spans. The caret is under the column of the source
+        // line: the caret line carries one space of indentation more than the source line when
+        // that source line starts with a space of its own
         String::size_type mark = caret_line.find('^');
         REQUIRE(mark != String::npos);
         std::size_t end = caret_line.find_first_not_of('^', mark);
@@ -2338,12 +2341,9 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         }
         String before = mark <= source.size() ? source.substr(0, mark) : String();
         String after  = end <= source.size() ? source.substr(end) : String();
-        return before + "|" + after;
+        return {source, before + "|" + after};
     };
-
-    // the caret of the report is under the expression that holds the forbidden one: its column is
-    // the one of the record of the diagnostic (the LSP and `lint --json` report that range), and
-    // it is not at the end of the statement
+    // the record of the diagnostic: what `lython lint --json` and `lython lsp` report
     auto record = [](String const& code) -> DiagnosticRange {
         String  text(code);
         StringBuffer reader(text, String("snippet.ly"));
@@ -2351,40 +2351,60 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         Parser       parser(lex);
         Module*      mod = parser.parse_module();
         Array<Diagnostic> diagnostics = parser.diagnostics();
-        REQUIRE(diagnostics.size() == 1);
-        DiagnosticRange range = diagnostics[0].range;
         delete mod;
-        return range;
+        REQUIRE(diagnostics.size() == 1);
+        return diagnostics[0].range;
     };
-    auto under = [&caret, &record](String const& code) {
-        String          source = caret(code);
+    // the caret of the report is under `code`, and the record of the diagnostic spans it
+    auto under = [&report, &record](String const& code, int line, int col, int end_col) {
+        String          source = report(code).second;
         DiagnosticRange range  = record(code);
         INFO(source);
-        CHECK(range.lineno == 1);
+        CHECK(range.lineno == line);
+        CHECK(range.col_offset == col);
+        CHECK(range.end_col_offset == end_col);
         // the `|` that marks the caret is one column to the right of the column the record
         // reports: the report indents its source line by one space (`    |x = ...`)
         String::size_type mark = source.rfind('|');
         REQUIRE(mark != String::npos);
         CHECK(int(mark) == range.col_offset + 1);
-        // the caret is under the expression that holds the forbidden one: the record spans it,
-        // its end is past its start (`type X = await y`: the `await y` of columns 9 to 16)
-        CHECK(range.end_col_offset > range.col_offset);
     };
 
-    // the value of a type alias: the `await` expression itself
-    under("type X = await y\n");
-    under("type X = f(a := 1)\n");
-    under("type X = [(yield)]\n");
+    // the value of a type alias: the `await` expression itself, not the statement it is in
+    under("type X = await y\n", 1, 9, 16);
+    under("type X = f(a := 1)\n", 1, 11, 12);
+    under("type X = [(yield)]\n", 1, 11, 16);
     // the bound of a type parameter: the expression of the bound
-    under("type X[T: [await x]] = int\n");
-    under("def f[T: [(a := 1)]](): pass\n");
-    // the annotations of a generic definition: the annotation that holds the `:=`
-    under("def f[T](x: (y := 1)): pass\n");
-    under("class C[T](x=(y := 1)): pass\n");
+    under("type X[T: [await x]] = int\n", 1, 11, 18);
+    under("def f[T: [(a := 1)]](): pass\n", 1, 11, 12);
+    // the annotations of a generic definition: the target of the `:=`
+    under("def f[T](x: (y := 1)): pass\n", 1, 13, 14);
+    under("class C[T](x=(y := 1)): pass\n", 1, 14, 15);
 
-    // a node that spans several lines has no single caret: the error stays where the parser
-    // stopped, on the line of the statement
-    CHECK(caret("type X = [\n  (yield)\n]\n").find("^^^^") == String::npos);
+    // the offender of the second line: the report prints its line, the caret is under it
+    {
+        String const code = "type X = [\n  (yield)\n]\n";
+        auto         printed = report(code);
+        CHECK(printed.first.size() < 20);
+        CHECK(printed.second.size() < 20);
+        DiagnosticRange range = record(code);
+        CHECK(range.lineno == 2);
+        CHECK(range.col_offset == 3);
+        CHECK(range.end_col_offset == 8);
+    }
+
+    // an offender that spans several lines has no single caret: the error stays where the parser
+    // stopped, the caret of the token it received (`)` of the last line), not under the offender
+    {
+        String const    code = "type X = (await\n  y)\n";
+        DiagnosticRange range = record(code);
+        CHECK(range.lineno == 2);
+        CHECK(range.col_offset == 4);
+        CHECK(range.end_col_offset == -1);
+        String caret = report(code).second;
+        INFO(caret);
+        CHECK(caret.size() < 20);
+    }
 }
 
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }
