@@ -36,6 +36,22 @@ def local():
     return x
 
 
+def parameter(x):
+    return x
+
+
+def loop():
+    for x in [1, 2]:
+        pass
+    return x
+
+
+def global_x():
+    global x
+    x = 3
+    return x
+
+
 x = 1
 
 

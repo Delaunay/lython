@@ -221,8 +221,23 @@ struct Indexer: comptime::Walk {
     SourceIndex&  index;
     ModuleSource* source;
     String        module;
-    // the enclosing definition of the statement being walked, "<module>" at the top level
+    // the qualified name of the definition being walked ("C.m", "Outer.Inner.im", "<module>"):
+    // the enclosing of a use is that, the key of the symbol table, so the callers and the callees
+    // of a definition join on it
     String enclosing = "<module>";
+    // the body of the function whose scope is being opened: `collect_bound` reads it
+    Array<StmtNode*> pending_body;
+    // the enclosing of the function / class whose body is being walked: the base walk calls
+    // scope_begin() on it, and the enclosing of the uses of its body is that
+    String pending_scope;
+    // the names the scope being walked binds itself, innermost last: a local, a `for` target, an
+    // `as` name. The analyser restores the module level bindings when it leaves a module, so the
+    // binding it has for such a name is the one of the module: the use is left unresolved instead
+    // of pointing at an unrelated global
+    Array<Set<String>> bound;
+    // the names of the innermost scope declared `global`: they name the module level binding, not
+    // a local of the scope
+    Set<String> globals;
     // the func of the calls being visited: the name of one is a Call use, not a Read
     Array<ExprNode*> callees;
 
@@ -239,17 +254,130 @@ struct Indexer: comptime::Walk {
         return source->lines[lineno - 1];
     }
 
+    // the scope binds the name `name` itself (a local, a `for` target, an `as` name)
+    bool binds_self(StringRef const& name) const {
+        String key = str(name);
+        if (globals.count(key) > 0) {
+            return false;
+        }
+        if (bound.empty()) {
+            return false;
+        }
+        return bound.back().count(key) > 0;
+    }
+
+    // a `global` / `nonlocal` name: the base walk calls bind() on it with `declared`, and the
+    // name it declares is the module level binding, not a local of the scope
+    void bind(StringRef const& name, bool declared) override {
+        if (declared) {
+            globals.insert(str(name));
+        }
+    }
+
+    // the body of a function / class starts: the enclosing of its uses is the one `stmt` set
+    void scope_begin(Node*) override {
+        enclosing = pending_scope;
+    }
+
+    // the names `body` binds, without going into a nested function or class (they are scopes of
+    // their own): the target of an assignment, an augmented assignment, an annotation with a
+    // value, a `for`, a `with ... as`, the `as` of an `except`, a `global` / `nonlocal` name.
+    // A comprehension binds its own scope, which is not walked here
+    static void binds_in(Array<StmtNode*> const& body, Set<String>& out) {
+        for (StmtNode* stmt: body) {
+            if (stmt == nullptr) {
+                continue;
+            }
+            switch (stmt->kind) {
+            case NodeKind::Global:
+            case NodeKind::Nonlocal:
+                for (Identifier& name: cast<Global>(stmt)->names) {
+                    out.insert(str(name));
+                }
+                break;
+            case NodeKind::Try: {
+                Try* n = cast<Try>(stmt);
+                binds_in(n->body, out);
+                for (ExceptHandler& handler: n->handlers) {
+                    if (handler.name.has_value()) {
+                        out.insert(str(handler.name.value()));
+                    }
+                    binds_in(handler.body, out);
+                }
+                binds_in(n->orelse, out);
+                binds_in(n->finalbody, out);
+                continue;
+            }
+            case NodeKind::If: {
+                If* n = cast<If>(stmt);
+                binds_in(n->body, out);
+                for (Array<StmtNode*> const& block: n->bodies) {
+                    binds_in(block, out);
+                }
+                binds_in(n->orelse, out);
+                continue;
+            }
+            case NodeKind::While: {
+                While* n = cast<While>(stmt);
+                binds_in(n->body, out);
+                binds_in(n->orelse, out);
+                continue;
+            }
+            case NodeKind::Inline: binds_in(cast<Inline>(stmt)->body, out); continue;
+            default: break;
+            }
+            // the names of the targets: `SourceIndex::bound_names` collects them the same way
+            Array<Node const*> names;
+            if (Assign* assign = cast<Assign>(stmt)) {
+                for (ExprNode* target: assign->targets) {
+                    SourceIndex::bound_names(target, names);
+                }
+            } else if (AugAssign* aug = cast<AugAssign>(stmt)) {
+                SourceIndex::bound_names(aug->target, names);
+            } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
+                if (ann->value != nullptr) {
+                    SourceIndex::bound_names(ann->target, names);
+                }
+            } else if (For* loop = cast<For>(stmt)) {
+                SourceIndex::bound_names(loop->target, names);
+            } else if (With* with = cast<With>(stmt)) {
+                for (WithItem& item: with->items) {
+                    if (item.optional_vars.has_value()) {
+                        SourceIndex::bound_names(item.optional_vars.value(), names);
+                    }
+                }
+            }
+            for (Node const* name: names) {
+                out.insert(str(cast<Name>(name)->id));
+            }
+        }
+    }
+
+    // the names a function binds itself, before its body is walked: the ones its body binds (the
+    // walk does not see the targets of an assignment, a `for`, a `with ... as`)
+    void collect_bound() {
+        Set<String> names;
+        binds_in(pending_body, names);
+        bound.push_back(names);
+        globals = Set<String>();
+        pending_body.clear();
+    }
+
     // the definition a name resolves to: the binding of the module the node belongs to, read
     // directly (`SemanticAnalyser::lookup` would write store_id / load_id). The builtins of
     // builtins.pyi are not in the bindings of the module: they are marked builtin and have no
     // file, the stub is shared by every analysis of the process
     //
-    // `scope` is the enclosing definition of the use ("C.m", "f", "<module>"): the analyser
-    // restores the module level bindings when it leaves a module, so the binding of a name a
-    // scope binds itself is not the definition of the module -- a local of `f` is not the `x` of
-    // the module -- and it is left unresolved
-    Definition resolve(StringRef const& name, String const& scope) {
+    // A name the scope binds itself is not resolved: the analyser restores the module level
+    // bindings when it leaves a module, so the binding it has for a local or a `for` target is
+    // the one of the module -- a local of `f` is not the `x` of the module. The name it binds is
+    // kept, it points at nothing
+    Definition resolve(StringRef const& name) {
         Definition definition;
+        definition.name = str(name);
+        if (binds_self(name)) {
+            return definition;
+        }
         if (source->sema == nullptr) {
             return definition;
         }
@@ -257,7 +385,6 @@ struct Indexer: comptime::Walk {
         if (entry == nullptr || entry->value == nullptr) {
             return definition;
         }
-        definition.name = str(name);
         definition.node = entry->value;
 
         TargetKind kind = definition_kind(entry->value);
@@ -272,12 +399,6 @@ struct Indexer: comptime::Walk {
             if (kind == TargetKind::Unknown) {
                 kind = own.kind;
             }
-        }
-        // a name the scope binds itself is not the definition of the module: the binding of the
-        // analyser is the one of the module (it restores the module level bindings when it leaves
-        // it), and the symbol table has no definition of the name in that scope
-        if (scope != "<module>" && (kind == TargetKind::Unknown || !own.resolved())) {
-            return definition;
         }
         // the name of the builtins of builtins.pyi: the stub is shared by every analysis of the
         // process, the name has no file of its own
@@ -317,6 +438,7 @@ struct Indexer: comptime::Walk {
         use.kind      = kind;
         use.file      = source->file;
         use.module    = module;
+        // the qualified name of the scope the use is in, the key of the symbol table
         use.enclosing = enclosing;
         use.range     = Location::of(node);
         use.node      = node;
@@ -327,7 +449,7 @@ struct Indexer: comptime::Walk {
     // the definition of the callee of a call: the name it is, or the attribute of the receiver
     Definition callee_of(ExprNode* func) {
         if (Name* name = cast<Name>(func)) {
-            Definition definition = resolve(name->id, enclosing);
+            Definition definition = resolve(name->id);
             if (definition.node == nullptr) {
                 // the callee resolves to nothing: it keeps the name it was called by
                 definition.kind = TargetKind::Unknown;
@@ -378,15 +500,11 @@ struct Indexer: comptime::Walk {
                     }
                     // the definition of the method in the symbol table, when the module it is in
                     // is loaded: "C.m", "Outer.Inner.im"
-                    Definition own = method_definition(member);
-                    if (own.resolved()) {
-                        definition.name    = own.name;
-                        definition.file    = own.file;
-                        definition.module  = own.module;
-                        definition.node    = own.node;
-                        definition.builtin = own.builtin;
-                        definition.native  = own.native;
-                    } else if (definition.file.empty()) {
+                    String key = index.symbol_key_of(member);
+                    if (!key.empty()) {
+                        definition.name = key;
+                    }
+                    if (definition.file.empty()) {
                         definition.file   = source->file;
                         definition.module = module;
                     }
@@ -410,22 +528,6 @@ struct Indexer: comptime::Walk {
             return definition;
         }
         return Definition();
-    }
-
-    // the definition of the method `stmt` in the symbol table of the index: "C.m",
-    // "Outer.Inner.m". The walk finds the definition of the method by its node, whatever the
-    // class it is in is called
-    Definition method_definition(Node const* stmt) {
-        Definition found;
-        auto const& table = index.definitions;
-        for (auto const& entry: table) {
-            if (entry.second.node == stmt) {
-                found = entry.second;
-                found.name = entry.first;
-                return found;
-            }
-        }
-        return found;
     }
 
     // the arguments of a call as written (see `call_arguments`)
@@ -469,8 +571,8 @@ struct Indexer: comptime::Walk {
             } else {
                 kind = UseKind::Read;
             }
-            Use            use = use_of(name, kind);
-            use.target           = resolve(name->id, enclosing);
+            Use        use = use_of(name, kind);
+            use.target     = resolve(name->id);
             use.resolved         = use.target.node != nullptr;
             if (use.target.name.empty()) {
                 use.target.name = str(name->id);
@@ -486,8 +588,8 @@ struct Indexer: comptime::Walk {
             } else {
                 kind = attribute->ctx == ExprContext::Load ? UseKind::Read : UseKind::Write;
             }
-            Use            use = use_of(attribute, kind);
-            use.target           = callee_of(attribute);
+            Use        use = use_of(attribute, kind);
+            use.target     = callee_of(attribute);
             use.resolved         = use.target.node != nullptr;
             index.uses_.push_back(use);
             children(slot);
@@ -501,8 +603,8 @@ struct Indexer: comptime::Walk {
             return;
         }
         if (Name* name = cast<Name>(slot)) {
-            Use            use = use_of(name, UseKind::Write);
-            use.target           = resolve(name->id, enclosing);
+            Use        use = use_of(name, UseKind::Write);
+            use.target     = resolve(name->id);
             use.resolved         = use.target.node != nullptr;
             if (use.target.name.empty()) {
                 use.target.name = str(name->id);
@@ -512,8 +614,8 @@ struct Indexer: comptime::Walk {
             return;
         }
         if (Attribute* attribute = cast<Attribute>(slot)) {
-            Use            use = use_of(attribute, UseKind::Write);
-            use.target           = callee_of(attribute);
+            Use        use = use_of(attribute, UseKind::Write);
+            use.target     = callee_of(attribute);
             use.resolved         = use.target.node != nullptr;
             index.uses_.push_back(use);
         }
@@ -549,10 +651,23 @@ struct Indexer: comptime::Walk {
         }
         if (FunctionDef* def = cast<FunctionDef>(stmt)) {
             String previous = enclosing;
-            enclosing             = str(def->name);
+            enclosing         = str(def->name);
             source->enclosing[def] = enclosing;
+            // the names the function binds itself: the ones its body binds (`collect_bound`
+            // collects them before the body is walked, the walk does not see the targets of an
+            // assignment), less the ones it declares `global`
+            pending_body  = def->body;
+            pending_scope = enclosing;
+            collect_bound();
             comptime::Walk::stmt(stmt);
-            enclosing             = previous;
+            pending_scope.clear();
+            Set<String> names = bound.back();
+            for (String const& name: globals) {
+                names.erase(name);
+            }
+            bound.back() = names;
+            bound.pop_back();
+            enclosing = previous;
             return;
         }
         if (ClassDef* def = cast<ClassDef>(stmt)) {
@@ -577,12 +692,20 @@ struct Indexer: comptime::Walk {
                     String outer = enclosing;
                     enclosing    = name + "." + str(method->name);
                     source->enclosing[method] = enclosing;
+                    // the base walk opens the scope of the method with the bare name of it: the
+                    // enclosing of its uses is the qualified one
+                    pending_scope = enclosing;
                     comptime::Walk::stmt(member);
+                    pending_scope.clear();
                     enclosing = outer;
                     continue;
                 }
+                // a member that is not a method: the base walk opens no scope of its own, so the
+                // enclosing of its uses is the class
+                pending_scope = name;
                 source->enclosing[member] = name;
                 comptime::Walk::stmt(member);
+                pending_scope.clear();
             }
             enclosing = previous;
             return;
@@ -1029,40 +1152,38 @@ void SourceIndex::build() {
                 }
                 definition.file   = source->file;
                 definition.module = source->name;
-                // the node the analyser binds the name to: the value of a binding of a scope is
-                // what the name holds (the value of the assignment, the Constant of `x = 1`), not
-                // the node that binds it. A use of the name resolves to the definition of the
-                // symbol table, so the two must be the same node
-                definition.node = value;
-                if (source->sema != nullptr) {
-                    if (BindingEntry const* entry = source->sema->bindings.find(definition.name)) {
-                        if (entry->value != nullptr) {
-                            definition.node = entry->value;
-                        }
-                    }
-                }
+                // the definition of the name is the node that binds it: the FunctionDef /
+                // ClassDef of a definition, the Name of an assignment target -- not the value the
+                // analyser binds the name to (the Constant of `x = 1`), which is where a
+                // go-to-definition would land
+                definition.node = const_cast<Node*>(value);
 
                 if (FunctionDef const* def = cast<FunctionDef>(value)) {
                     definition.kind      = TargetKind::Function;
                     definition.signature = function_signature(const_cast<FunctionDef*>(def));
-                    definition.range     = Location::of(static_cast<Node const*>(def));
                 } else if (ClassDef const* def = cast<ClassDef>(value)) {
                     definition.kind = TargetKind::Class;
-                    definition.range = Location::of(static_cast<Node const*>(def));
                 } else {
-                    definition.kind  = TargetKind::Variable;
-                    definition.range = Location::of(static_cast<Node const*>(value));
+                    definition.kind = TargetKind::Variable;
                 }
-                // the range of the definition is the range of the node it points at: the two are
-                // the same node (see above), so a use of the name has the line of its definition
                 definition.range = Location::of(definition.node);
 
-                definitions[symbol_key(source->name, definition.name)] = definition;
+                String key = symbol_key(source->name, definition.name);
+                definitions[key] = definition;
             }
         }
 
         // the methods of the classes of the module: "C.m", and "Outer.Inner.m" for a nested class
         collect_methods(source, source->mod->body, "");
+    }
+
+    // the table the other way round (the definition node -> its key), rebuilt from scratch: the
+    // walk of collect() looks a definition up by its node, once per method call
+    key_of_node.clear();
+    for (auto const& entry: definitions) {
+        if (entry.second.node != nullptr) {
+            key_of_node[entry.second.node] = entry.first;
+        }
     }
 }
 

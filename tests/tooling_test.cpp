@@ -510,60 +510,108 @@ TEST_CASE("Tooling_Method_Calls") {
     REQUIRE(calls[1]->site.range.lineno == 10);
     REQUIRE(calls[1]->callee.name == "C.m");
 
-    // the nested class: `self.im()` of `Outer.Inner.outer_im` is "Outer.Inner.im"
+    // the nested class: `self.im()` of `Outer.Inner.outer_im` is "Outer.Inner.im". The enclosing
+    // of a use is the qualified name of the scope it is in, the key of the symbol table, so the
+    // callers and the callees of a definition join on it ("C.m"). A function nested in a method
+    // has no key of its own: its enclosing is its bare name ("outer_im")
     REQUIRE(calls[2]->site.enclosing == "outer_im");
     REQUIRE(calls[2]->callee.name == "Outer.Inner.im");
 
-    // a name a scope binds itself is not the definition of the module: the target of its
-    // assignment is a Write of the module level `x` -- the analyser restores the module level
-    // bindings when it leaves a module, so the binding it finds for `x` is the one of the module,
-    // and the symbol table has no definition of the name in that scope. The uses of the module
-    // level `x` are the ones that resolve to its definition in the symbol table
+    // the definition of a module variable is the node that binds it, the Name of the target, not
+    // the value the analyser binds it to (the Constant of `x = 1`): a go-to-definition lands on
+    // the name
     Definition const* x = symbol(index, "x");
     REQUIRE(x != nullptr);
     REQUIRE(x->kind == TargetKind::Variable);
-    REQUIRE(x->range.lineno == 39);
+    REQUIRE(x->range.lineno == 55);
+    REQUIRE(x->range.col_offset == 0);
     REQUIRE(x->file == fixture("methods.py"));
+    REQUIRE(cast<Name>(x->node) != nullptr);
 
-    bool read_of_x = false;
+    // a name a scope binds itself is not the definition of the module: the analyser restores the
+    // module level bindings when it leaves a module, so the binding it has for a local or a `for`
+    // target is the one of the module. Those uses keep their name and point at nothing, instead of
+    // pointing at an unrelated global
     bool local_write = false;
     bool local_read = false;
+    bool parameter_read = false;
+    bool loop_write = false;
+    bool loop_read = false;
+    bool read_of_x = false;
+    bool global_write = false;
+    bool global_read = false;
     for (Use const& use: index.uses()) {
         if (use.target.name != "x") {
             continue;
         }
-        if (use.enclosing == "local") {
-            // `local` binds `x` itself: the write of `x = 2` and the read of `return x`
-            // are both uses of the name in that scope, and both resolve to the definition
-            // of the module (the analyser restores the module level bindings)
-            REQUIRE(use.target.node == x->node);
-            REQUIRE(use.target.kind == TargetKind::Variable);
-            REQUIRE(use.target.range.lineno == 39);
-            REQUIRE(use.target.file == fixture("methods.py"));
-            if (use.range.lineno == 35) {
-                REQUIRE(use.kind == UseKind::Write);
-                local_write = true;
+        if (use.enclosing == "local" || use.enclosing == "loop") {
+            REQUIRE_FALSE(use.resolved);
+            REQUIRE(use.target.node == nullptr);
+            REQUIRE(use.target.kind == TargetKind::Unknown);
+            if (use.enclosing == "local") {
+                if (use.range.lineno == 35) {
+                    REQUIRE(use.kind == UseKind::Write);
+                    local_write = true;
+                } else {
+                    REQUIRE(use.range.lineno == 36);
+                    REQUIRE(use.kind == UseKind::Read);
+                    local_read = true;
+                }
             } else {
-                REQUIRE(use.range.lineno == 36);
-                REQUIRE(use.kind == UseKind::Read);
-                local_read = true;
+                // the `for` target and the read of the loop body
+                if (use.range.lineno == 44) {
+                    REQUIRE(use.kind == UseKind::Write);
+                    loop_write = true;
+                } else {
+                    REQUIRE(use.range.lineno == 46);
+                    REQUIRE(use.kind == UseKind::Read);
+                    loop_read = true;
+                }
             }
+            continue;
+        }
+        // a parameter is the one exception: the base walk binds it while it walks the body, after
+        // the defaults of a call of it were visited, so its use still resolves to the module level
+        // binding of the same name (see docs/tooling.rst)
+        if (use.enclosing == "parameter") {
+            REQUIRE(use.range.lineno == 40);
+            REQUIRE(use.kind == UseKind::Read);
+            REQUIRE(use.resolved);
+            REQUIRE(use.target.node == x->node);
+            parameter_read = true;
             continue;
         }
         // a use of the module level `x`: the definition it resolves to is the one of the symbol
         // table, so the use carries the line of its definition
         REQUIRE(use.resolved);
         REQUIRE(use.target.node == x->node);
-        REQUIRE(use.target.range.lineno == 39);
+        REQUIRE(use.target.range.lineno == 55);
         REQUIRE(use.target.kind == TargetKind::Variable);
         REQUIRE(use.target.file == fixture("methods.py"));
-        if (use.kind == UseKind::Read && use.enclosing == "read_x") {
+        if (use.enclosing == "read_x" && use.kind == UseKind::Read) {
             read_of_x = true;
+        }
+        // a `global` name is the module level binding, not a local of the scope that declares it
+        if (use.enclosing == "global_x") {
+            REQUIRE(use.resolved);
+            REQUIRE(use.target.node == x->node);
+            if (use.kind == UseKind::Write) {
+                global_write = true;
+            } else {
+                REQUIRE(use.range.lineno == 52);
+                REQUIRE(use.kind == UseKind::Read);
+                global_read = true;
+            }
         }
     }
     REQUIRE(local_write);
     REQUIRE(local_read);
+    REQUIRE(parameter_read);
+    REQUIRE(loop_write);
+    REQUIRE(loop_read);
     REQUIRE(read_of_x);
+    REQUIRE(global_write);
+    REQUIRE(global_read);
 
     // a nested function is a scope of its own: the call of `inner` is not resolved, but it keeps
     // the name it was called by

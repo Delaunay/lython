@@ -206,6 +206,12 @@ private:
     // the definition `name` has in the symbol table of the module `source` ("C.m" for a method,
     // the bare name of a module level binding), empty when it is not there
     Definition symbol_of(ModuleSource const* source, String const& name) const;
+    // the key of the symbol table of the definition `node` ("C.m", "f"), empty when the node is
+    // not a definition of the table (built in build(), read by the walk of collect())
+    String symbol_key_of(Node const* node) const {
+        auto entry = key_of_node.find(node);
+        return entry == key_of_node.end() ? String() : entry->second;
+    }
     // the definition `name` has in the module `from` binds the name `receiver` to (`mod.k`): the
     // table of the module the index loaded itself, `node` set only when the name is found
     Definition module_attribute(String const& from, String const& receiver, String const& name) const;
@@ -219,6 +225,9 @@ private:
     Array<Diagnostic>    diagnostics_;
     // the symbol table, keyed by "module.name"
     Dict<String, Definition> definitions;
+    // the same table the other way round: the definition node -> its key. `build()` makes it,
+    // `collect()` reads it (the walk looks a method up by its node, once per method call)
+    Dict<Node const*, String> key_of_node;
     Array<Use>           uses_;
     Array<CallSite>      calls_;
     Array<String>        notes;
