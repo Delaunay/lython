@@ -695,6 +695,26 @@ TEST_CASE("SEMA_Ownership_Star_Import") {
     delete mod;
 }
 
+// the types of the bindings of a program, read after the module it imported was freed: each one
+// is a node of the tree of the program (`mod`), or a static builtin type of src/sema/builtin.cpp
+// (the type of a class is `Type`: no owner, it lives as long as the process). A type that points
+// into the freed AST is a heap-use-after-free under ASan in str(), and its tree_root is neither
+// without ASan
+static void read_types_after_free(SemanticAnalyser& sema, Module* mod,
+                                  std::initializer_list<StringRef> names) {
+    for (StringRef bound: names) {
+        BindingEntry const* entry = sema.bindings.find(bound);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->type != nullptr);
+        String shown = str(entry->type);
+        UNSCOPED_INFO(bound << ": " << shown);
+        CHECK(!shown.empty());
+        bool static_builtin = entry->type->shared && entry->type->get_gc_parent() == nullptr &&
+                              entry->type->kind == NodeKind::BuiltinType;
+        CHECK((GCObject::tree_root(entry->type) == mod || static_builtin));
+    }
+}
+
 TEST_CASE("SEMA_Ownership_Deleted_Module") {
     // a module the program imports that the cache did not parse (ImportLib::add_module: a native
     // module of the VM, the module of a test). The cache shares it when it publishes it but does
@@ -766,14 +786,16 @@ TEST_CASE("SEMA_Ownership_Deleted_Module") {
     }
 
     // the module the program read is dropped from the cache (the cache frees its analyser, the
-    // AST stays owned by the caller above), the module of the program is gone and the AST of the
-    // module the program read is freed: every type of the program is read afterwards, a type that
-    // points into that AST is a heap-use-after-free under ASan here
+    // AST stays owned by the caller above) and the caller frees its AST: the types of the program
+    // are read afterwards, while the program and its analysis are still there (a type that points
+    // into the freed AST is a heap-use-after-free under ASan here)
     REQUIRE(lib.remove_module(StringRef(name)));
-    delete mod;
-    delete sema;
     delete given;
     given = nullptr;
+    read_types_after_free(*sema, mod, {StringRef("p"), StringRef("v"), StringRef("w"),
+                                       StringRef("xs"), StringRef("twice"), StringRef("Point")});
+    delete mod;
+    delete sema;
 }
 
 // the types of a program that imports a module the cache parsed: none of them may point into the
@@ -941,13 +963,15 @@ TEST_CASE("SEMA_Ownership_Published_Module") {
     CHECK(foreign.empty());
 
     // the module is dropped from the cache (its analyser is freed here, its AST stays owned by
-    // the caller above), the module of the program is gone and the AST of the module the program
-    // read is freed: the types of the program are read afterwards
+    // the caller above) and the caller frees its AST: the types of the program are read
+    // afterwards, while the program and its analysis are still there
     REQUIRE(lib.remove_module(StringRef(name)));
-    delete mod;
-    delete sema;
     delete given;
     given = nullptr;
+    read_types_after_free(*sema, mod, {StringRef("p"), StringRef("v"), StringRef("w"),
+                                       StringRef("xs"), StringRef("twice"), StringRef("Point")});
+    delete mod;
+    delete sema;
 }
 
 TEST_CASE("SEMA_ClassDef_Attribute") {

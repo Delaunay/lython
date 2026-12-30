@@ -115,12 +115,6 @@ struct GCObject {
     // mark this object and everything it owns as shared
     void share_recursively();
 
-    // true when `obj` is shared and its tree is not freed under it: every analysis of the
-    // process reads it, from any thread. The types sema makes from a node of such a tree belong
-    // to the module it analyses (GCObject::new_object), so a module can be freed without leaving
-    // a type of another module pointing into its AST (see SemanticAnalyser::audit_ownership)
-    bool shared_tree() const { return shared && GCObject::tree_root(const_cast<GCObject*>(this)) == this; }
-
     GCObject* get_gc_parent() const { return parent; }
 
     // the root of the tree `obj` belongs to: the object it is owned by, all the way up

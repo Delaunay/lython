@@ -6263,13 +6263,30 @@ static bool is_module_tree(GCObject const* obj) {
     return node != nullptr && node->family() == NodeFamily::Module;
 }
 
+// a tree that lives as long as the process: the declarations of builtins.pyi (builtin_stub, never
+// freed) and the static builtin types and constants of src/sema/builtin.cpp (shared roots that are
+// not modules). Any other tree can be freed under a reader: the module the cache parsed
+// (ImportLib::remove_module frees it), a module a caller published (add_module) or made
+// (newmodule) and frees itself. Being shared says the tree is read by several analyses, not that
+// it outlives them, so a shared module is not exempted
+static bool process_tree(GCObject const* root) {
+    return root == builtin_stub().module || (root->shared && !is_module_tree(root));
+}
+
+// the object is a declaration of a module an import bound (the class, the function, the
+// annotated assignment the name refers to): the binding of the import *is* that node, it is a
+// reference to the module read, not a type sema built. It is not reported and not walked (its
+// types belong to that module)
+static bool is_declaration(GCObject const* obj) {
+    Node const* node = dynamic_cast<Node const*>(obj);
+    return node != nullptr && node->family() == NodeFamily::Statement;
+}
+
 // the object is reported: it is a type of the analysis owned by a tree that can be freed under it
-// (`module` is the module the analysis audits). The tree of the analysis is its own, a tree shared
-// by every analysis of the process (the declarations of builtins.pyi, the modules the import cache
-// parsed and published) is read by all of them; any other tree - a module the analysis read and
-// the cache or its caller can free - can be freed under the type
-static bool audit_foreign(GCObject* obj, GCObject* root, GCObject* module) {
-    return root != module && root != nullptr && !root->shared_tree();
+// (`module` is the module the analysis audits): neither the tree of the analysis nor a tree that
+// lives as long as the process (process_tree)
+static bool audit_foreign(GCObject const* root, GCObject const* module) {
+    return root != nullptr && root != module && !process_tree(root);
 }
 
 // The walk of the ownership audit (declared in sema.h, used by the tests to check what it
@@ -6281,9 +6298,12 @@ static bool audit_foreign(GCObject* obj, GCObject* root, GCObject* module) {
 // The walk follows the references of the analysis, not its ownership: the nodes of the tree of
 // the module, the types and the values of its bindings and the maps of the analyser. An object is
 // reported when its tree is neither the module being audited nor a tree shared by every analysis
-// of the process (GCObject::shared_tree: the declarations of builtins.pyi, the modules the import
-// cache parsed and published). A module the analysis read is safe only while it is shared and
-// outlives the reader, which is what shared_tree() says.
+// of the process (process_tree: the declarations of builtins.pyi, the static builtin types). A
+// module the analysis read - the cache's, a published one, a native one - is foreign even though
+// it is shared: the ImportLib or its caller frees it while readers may still hold their types.
+// The declarations an import binds (is_declaration: the ClassDef, FunctionDef, AnnAssign a name
+// refers to, and the value of an imported binding) are references to that module, not types, and
+// are skipped.
 Audit::Audit(Module* module, Array<String>& out): module(module), out(out) {}
 
 // an object of the tree of the analysis: the module itself and the objects made under it
@@ -6299,10 +6319,14 @@ void Audit::object(GCObject* obj) {
     seen[obj] = 1;
     reached.insert(obj);
 
-    // the tree of the object: the module being audited is its own, a shared tree is read by
-    // every analysis of the process, any other tree can be freed under this type
+    // the tree of the object: the module being audited is its own, the builtins live as long as
+    // the process, any other tree (a module an import bound, shared or not) can be freed under
+    // this type
     GCObject* root = GCObject::tree_root(obj);
-    if (audit_foreign(obj, root, module)) {
+    if (audit_foreign(root, module)) {
+        if (is_declaration(obj)) {
+            return;  // a declaration of the module read (an import binds it): not a type
+        }
         out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
                       fmtstr("{}", (void*)root));
         return;  // the objects it refers to belong to that tree
@@ -6315,22 +6339,17 @@ void Audit::object(GCObject* obj) {
 
 // the types and the values of the bindings of the analysis: an object the walk reached is a
 // type of this module (the analysis made it, under the module it analyses), one it did not
-// reach is reported when its tree is not this module and not a shared one
+// reach is reported when its tree is not this module and not a process-lifetime tree (the value
+// of a name an import bound is that module's node: a reference, skipped)
 void Audit::binding(Node* value, TypeExpr* type) {
     for (GCObject* obj: {static_cast<GCObject*>(value), static_cast<GCObject*>(type)}) {
         if (obj == nullptr || reached.count(obj) != 0) {
             continue;
         }
-        if (!own(obj)) {
-            GCObject* root = GCObject::tree_root(obj);
-            // a module the analysis bound (the module of an import) is shared when the cache
-            // published it: it is read by every analysis of the process, a type of this one is
-            // safe only while the module is shared and outlives the reader
-            if (audit_foreign(obj, root, module)) {
-                out.push_back(audit_name(obj) + " is owned by " + audit_name(root) + " at " +
-                              fmtstr("{}", (void*)root));
-                continue;
-            }
+        // the value of a name an import bound is the node of the module read (its declaration,
+        // the value of its assignment): a reference to that module, not a type of this analysis
+        if (obj == value && !own(obj) && audit_foreign(GCObject::tree_root(obj), module)) {
+            continue;
         }
         object(obj);
     }
@@ -6754,7 +6773,8 @@ void Audit::references(Node const* node) {
 
 // Every object sema made for the analysis of `module` is owned by that module (GCObject::new_object
 // parents the objects made under a shared_owner to it). The objects owned by a tree that is
-// neither this module nor a shared one are reported in `out`: they are types of this module that
+// neither this module nor a process-lifetime tree (builtins.pyi, the static builtin types) are
+// reported in `out`: they are types of this module that
 // point into an AST that can be freed.
 void SemanticAnalyser::audit_ownership(Module* module, Array<String>& out) {
     Audit audit(module, out);

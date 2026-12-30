@@ -707,13 +707,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     //
     // The walk follows the references of the analysis, not its ownership: the nodes of the tree
     // of the module, the types and the values of its bindings and the maps of the analyser. An
-    // object is reported when its tree is neither `module`, nor a module an import bound, nor a
-    // tree shared by every analysis of the process (GCObject::shared_tree: the declarations of
-    // builtins.pyi, the modules the import cache parsed, and a module the cache published without
-    // parsing it - ImportLib::add_module: a native module of the VM, a module a test publishes -
-    // which it shares when it publishes it). The types the analyses make from such a module are
-    // owned by those analyses (GCObject::new_object), so dropping the module from the cache
-    // (ImportLib::remove_module) does not leave a type pointing into its AST
+    // object is reported when its tree is neither `module` nor a tree that lives as long as the
+    // process (the declarations of builtins.pyi, the static builtin types of builtin.cpp). A
+    // module an import bound is reported even though it is shared (the cache parsed it, or a
+    // caller published it with ImportLib::add_module or made it with newmodule): it can be freed
+    // while this analysis still holds its types. The declarations an import binds (the value of
+    // an imported name, a statement node of the module read) are references, not types: skipped
     void audit_ownership(Module* module, Array<String>& out);
 };
 

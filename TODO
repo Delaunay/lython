@@ -118,8 +118,10 @@ for: only the intentional runtime errors and the annotation violations (python i
       analysis does not finish - `RecursionDepthError` - is not published, it is dropped with its
       analyser), sema never writes into a shared class (`attribute_assign`, `ctor_t`), and
       `SemanticAnalyser::audit_ownership` walks the references of an analysis and reports the
-      objects whose tree is neither the module being audited nor a tree shared process-wide
-      (`GCObject::shared_tree`; the walk follows every reference a node holds, the annotations of a
+      objects whose tree is neither the module being audited nor a process-lifetime tree (the
+      builtins.pyi stub, the static builtin types): a shared module of the cache is reported too,
+      the declarations an import binds (statement nodes, imported values) are skipped as
+      references (the walk follows every other reference a node holds, the annotations of a
       subscript - `list[int]`, `dict[str, int]`, `Iterable[T]` - and their parameter included).
       Every type sema takes from the AST of a module it does not own is copied of the analysis that
       reads it (`SemanticAnalyser::own_type`): the names an import binds (`from m import x`,
@@ -131,8 +133,8 @@ for: only the intentional runtime errors and the annotation violations (python i
       AST of a module a caller published stays owned by its caller. Tests `SEMA_Ownership`,
       `SEMA_Ownership_Star_Import`, `SEMA_Ownership_Deleted_Module`,
       `SEMA_Ownership_Cache_Module`, `SEMA_Ownership_Published_Module`, `NativeModule_Ownership`:
-      the last ones drop the module the program read and read the types of the program after it is
-      gone. Left:
+      the last four free the module the program read and `str()` the types of the program after it
+      is gone, before the program is freed. Left:
       the cached `ClassDef::ctor_t` itself is dead code (its only writer,
       `SemanticAnalyser::build_constructor_type`, has no caller since the calls moved to the stub,
       a99fb13dc19b), so no test can check a cached constructor type today

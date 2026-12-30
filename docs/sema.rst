@@ -77,18 +77,25 @@ another module pointing into it:
   reference to it is kept).
 
 ``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
-the types and the values of its bindings, the maps of the analyser) and reports the objects whose
-tree is neither the module being audited nor a tree shared by every analysis of the process
-(``GCObject::shared_tree``): a module the analysis read is safe only while it is shared and
-outlives the reader. The walk follows every reference a node holds: the annotations of a subscript
-(``list[int]``, ``dict[str, int]``, ``Iterable[T]``) and their parameter, the arguments and the
-defaults of an arrow, the attributes of a class, the class a ``ClassType`` names. The ownership is
-checked by ``SEMA_Ownership``, ``SEMA_Ownership_Star_Import``,
-``SEMA_Ownership_Deleted_Module``, ``SEMA_Ownership_Cache_Module`` and
-``SEMA_Ownership_Published_Module`` (``tests/sema_test.cpp``) and by ``NativeModule_Ownership``
-(``tests/vm_test.cpp``): the last two drop the module the program read - the cache frees the AST
-of the one it parsed, the caller frees the one it published - and read the types of the program
-afterwards.
+the types and the values of its bindings, the maps of the analyser) and reports every object whose
+tree is neither the module being audited nor a tree that lives as long as the process: the
+declarations of ``builtins.pyi`` (``builtin_stub().module``) and the static builtin types and
+constants of ``src/sema/builtin.cpp``. Being shared does not exempt a module: the modules the cache
+parsed, published (``add_module``) or made (``newmodule``) are shared but can be freed while a
+reader holds its types, so a type that points into one of them is reported. The declarations an
+import binds are not types: the value of an imported name and a statement node of the module read
+(the ``ClassDef``, ``FunctionDef`` or ``AnnAssign`` a name refers to, the class a ``ClassType``
+names) are references to that module and are skipped, not reported and not walked. The walk
+follows every other reference a node holds: the annotations of a subscript (``list[int]``,
+``dict[str, int]``, ``Iterable[T]``) and their parameter, the arguments and the defaults of an
+arrow, the attributes of a class. The ownership is checked by ``SEMA_Ownership``,
+``SEMA_Ownership_Star_Import``, ``SEMA_Ownership_Deleted_Module``, ``SEMA_Ownership_Cache_Module``
+and ``SEMA_Ownership_Published_Module`` (``tests/sema_test.cpp``) and by
+``NativeModule_Ownership`` (``tests/vm_test.cpp``). The last four free the module the program read
+- the cache frees the AST of the one it parsed (``remove_module``), the test frees the one it
+published, the native module is freed with the ``ImportLib`` that made it - and then ``str()`` the
+types of the program's bindings and check they belong to the program, before the program and its
+analyser are freed.
 
 Builtins
 --------
