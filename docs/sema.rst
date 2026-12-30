@@ -214,7 +214,8 @@ binding of another type is an error. This is stricter than python, which rebinds
   ``a = 1`` is not)
 * a name declared with an annotation keeps that annotation: another annotation of a different type
   is a redeclaration of the name (``E-type-redeclared``) and reports the line of the first
-  declaration. A plain assignment is not a redeclaration: it is a value of another type assigned
+  declaration (the report's related location is the name of the first binding in the scope, not
+  its value). A plain assignment is not a redeclaration: it is a value of another type assigned
   to the name (``E-type-incompatible``), whatever the annotation of the name is, and a value the
   name accepts is not reported at all (``x: int = 0`` then ``x = 2``)
 * ``Any`` (``Any``, ``typing.Any``, a union holding one of them) opts out of the rule: the name
@@ -238,7 +239,10 @@ binding of another type is an error. This is stricter than python, which rebinds
   checked apart; the attributes a subclass redefines are its own names
 * the report is the only diagnostic of the name: the uses of it after the second binding are not
   reported again. A name is reported once per scope: the same name of two functions is two names
-  of the rule, and an accumulator loop (``seed = 0`` then ``seed = seed * 3``) is reported once
+  of the rule. A binding that reads the name keeps the rule: ``seed = 0`` then
+  ``seed = seed * 3`` keeps the type and is accepted, ``n = 1`` then ``n = str(n)`` is a retype and
+  is reported, and an accumulator that changes type (``t = ()`` then ``t = (t, i)``) is declared
+  ``t: Any`` (see ``tests/rvm/deep_hash.py``)
 * two instances of classes of the program (``p = P(3)`` then ``p = Pos(-5)``) are not reported:
   sema does not know the whole of a class the program defines (an attribute can be stored
   anywhere) and a subclass relation is not always visible. A class and a type sema does know

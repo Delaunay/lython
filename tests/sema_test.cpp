@@ -1713,14 +1713,12 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         // the parameter of a function is bound before its body is analysed, but sema does not
         // know the type of its value: the first binding of the body is its first one sema knows
         CHECK(sema_errors_of("def f(a):\n    a = \"s\"\n", lowered).empty());
-        // the body binds the name twice: the second binding is checked against the first. The
-        // report of the rule is the only diagnostic of the name sema reports: the annotation of
-        // the second binding is a binding of the name that carries a type of its own, so it is
-        // the report of the rule that carries the name (the two reports are the two records of
-        // the one retype of `a`)
+        // the body binds the name twice: the first body binding (`a = 1`) fixes the type of the
+        // name, the second one (`a = "s"`) is a retype of it
         auto errors = sema_errors_of("def f(a):\n    a = 1\n    a = \"s\"\n", lowered);
         INFO(join("\n", Array<String>(errors.begin(), errors.end())));
-        REQUIRE(errors.empty());
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
     }
     SECTION("an annotated parameter keeps its annotation") {
         bool lowered = true;
@@ -1769,12 +1767,10 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         CHECK(std::string(diagnostic.related[0].message.data(),
                           diagnostic.related[0].message.size()) == "first declared here");
         CHECK(diagnostic.related[0].range.lineno == 1);
-        // the related location is the name of the first declaration of `x` (`x: i32 = 1`): the
-        // node sema kept for it is the target of the statement that binds it, the range of that
-        // node (columns 9..10 of the statement, the annotation `str` of the redeclaration is not
-        // the location the report points at)
-        CHECK(diagnostic.related[0].range.col_offset == 9);
-        CHECK(diagnostic.related[0].range.end_col_offset == 10);
+        // the related location is the name `x` of the first declaration (`x: i32 = 1`), not
+        // its value `1` (columns 9..10)
+        CHECK(diagnostic.related[0].range.col_offset == 0);
+        CHECK(diagnostic.related[0].range.end_col_offset == 1);
         // the same for a name sema infers: the first assignment fixes its type, the second one
         // does not match it, and the related location is the name of the first assignment
         String  inferred(String("x = 1\nx = \"s\"\n"));
@@ -1792,11 +1788,34 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         CHECK(std::string(diagnostics2[0].code) == "E-type-incompatible");
         REQUIRE(diagnostics2[0].related.size() == 1);
         CHECK(diagnostics2[0].related[0].range.lineno == 1);
-        // the related location is the name of the first assignment (`x` of `x = 1`): columns
-        // 4..5, the range of the name sema bound for it
-        CHECK(diagnostics2[0].related[0].range.col_offset == 4);
-        CHECK(diagnostics2[0].related[0].range.end_col_offset == 5);
+        // the related location is the name `x` of the first assignment (`x = 1`), not its
+        // value `1` (columns 4..5)
+        CHECK(diagnostics2[0].related[0].range.col_offset == 0);
+        CHECK(diagnostics2[0].related[0].range.end_col_offset == 1);
+
+        // an unannotated parameter does not fix the type: the related location is the `a` of
+        // the first body binding (`a = 1`, line 2, column 4), not the parameter; a module name
+        // of the same spelling is another name
+        String  param(String("a = 0\n\ndef f(a):\n    a = 1\n    a = \"s\"\n"));
+        StringBuffer reader3(param, String("snippet.ly"));
+        Lexer    lex3(reader3);
+        Parser   parser3(lex3);
+        Module* mod3 = parser3.parse_module();
+        REQUIRE(!parser3.has_errors());
+
+        SemanticAnalyser sema3;
+        sema3.exec(mod3, 0);
+        Array<Diagnostic> diagnostics3 = sema3.diagnostics(&lex3);
+        INFO(diagnostics3.size());
+        REQUIRE(diagnostics3.size() == 1);
+        CHECK(std::string(diagnostics3[0].code) == "E-type-incompatible");
+        CHECK(diagnostics3[0].range.lineno == 5);
+        REQUIRE(diagnostics3[0].related.size() == 1);
+        CHECK(diagnostics3[0].related[0].range.lineno == 4);
+        CHECK(diagnostics3[0].related[0].range.col_offset == 4);
+        CHECK(diagnostics3[0].related[0].range.end_col_offset == 5);
         delete mod;
         delete mod2;
+        delete mod3;
     }
 }

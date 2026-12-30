@@ -16,7 +16,7 @@ try:
 except TypeError as t:
     print(t)
 e5 = ImportError("z")
-e5.name = 3
+e5.name = "3"
 e5.msg = "q"
 print(e5.name, e5.msg, str(e5), e5.args)
 

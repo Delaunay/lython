@@ -146,6 +146,9 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         DeclaredName declared{this, name->id};
         // the binding of the name in its scope before this one (nullptr the first time)
         BindingEntry const* previous = scope_binding(name->id);
+        // the related location of the report of the rule: the target of the first binding of
+        // the name in its scope, kept by every later binding of it (see BindingEntry::declaration)
+        Node* declaration = previous != nullptr ? previous->declaration : target;
         // the target of the statement that binds the name (`x` of `x = 1`) is the declaration of
         // it: the binding entry of a name holds the *value* of its statement, so the report of
         // the rule cannot find the declaration of the name in it afterwards. The first binding
@@ -175,9 +178,13 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
             if (open) {
                 // the binding does not carry a type sema knows (an unannotated parameter, the
                 // target of a `for`): the name stays open, every binding of it is accepted until
-                // one carries a type sema knows
-                mark_open_type(name->id, expr);
-                mark_scope_open(name->id);
+                // one carries a type sema knows. A binding that does carry one (`a = 1` after
+                // `def f(a):`) fixes the type of the name: the next binding is checked against it
+                if (type == nullptr) {
+                    mark_open_type(name->id, expr);
+                    mark_scope_open(name->id);
+                }
+                declaration = target;
                 // the binding that did not fix the type of the name (the parameter of the
                 // signature) is no more the one the mark of the first declaration points at:
                 // the first binding of the body is its first one sema knows
@@ -223,7 +230,8 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // it binds: the related location of the report of the rule is the name of the declaration
         // (`x` of `x: i32 = 1`), never its value (`1` of it)
         add_name(name->id, value, type);
-        bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
+        bindings.bindings[bindings.bindings.size() - 1].annotated   = annotated;
+        bindings.bindings[bindings.bindings.size() - 1].declaration = declaration;
         return true;
     }
 
@@ -359,21 +367,19 @@ Node* SemanticAnalyser::first_binding(StringRef name, Node* binding) {
 }
 
 // The node the report of the "one name, one type" rule points at as the first declaration of
-// `name`: the target of the statement that bound the name the first time (`x` of `x: i32 = 1`),
-// the statement itself when it has no name of its own. The binding entry of a name holds the
-// *value* of the statement that bound it, so the target of that value is the declaration of the
-// name: the marks of the first declaration are the record of the binding that gave the name its
-// type, and the target of a later binding of the name is not the declaration of the name
-// (`def f(a):` then `a = 1` then `a = "s"`: the report points at the `a` of `a = 1`, not at the
-// parameter of the signature)
-Node* SemanticAnalyser::declaration_of(StringRef name, BindingEntry const* previous) const {
+// `name`: the target of the statement that bound the name the first time in its scope (`x` of
+// `x: i32 = 1`), recorded in the binding entry by add_name and carried by every later binding
+// of the name. After a binding that did not fix the type of the name (an unannotated parameter,
+// the target of a `for` sema cannot type) it is the target of the first binding that did
+// (`def f(a):` then `a = 1` then `a = "s"`: the `a` of `a = 1`)
+Node* SemanticAnalyser::declaration_of(StringRef /*name*/, BindingEntry const* previous) const {
     if (previous == nullptr) {
         return nullptr;
     }
-    Node* target = binding_target(previous->value);
-    if (target != nullptr && first_declaration(name, target) != nullptr) {
-        return target;
+    if (previous->declaration != nullptr) {
+        return previous->declaration;
     }
+    // a binding add_name did not make (a parameter of the signature): its value, if any
     return previous->value;
 }
 
