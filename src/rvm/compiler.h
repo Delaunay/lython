@@ -320,6 +320,9 @@ struct Compiler {
     // Statements
     void compile_body(Array<StmtNode*>& body);
     void compile_stmt(StmtNode* stmt);
+    // one statement of a chain of postfix operations (the body of compile_stmt, its recursion
+    // guard): the statements of a chain are compiled by a loop
+    void compile_statement(StmtNode* stmt);
     void compile_if(If* n);
     void compile_while(While* n);
     void compile_for(For* n);

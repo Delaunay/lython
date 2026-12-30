@@ -401,11 +401,19 @@ struct ScopeAnalysis {
         }
         switch (node->kind) {
         case NodeKind::Name: store(name_id(cast<Name>(node)->id)); return;
-        case NodeKind::Attribute: expr(cast<Attribute>(node)->value); return;
-        case NodeKind::Subscript:
-            expr(cast<Subscript>(node)->value);
-            expr(cast<Subscript>(node)->slice);
+        // x.a.b = v, s[i][j] = v: the object of the chain is walked once (see expr)
+        case NodeKind::Attribute: expr(operand(cast<Attribute>(node))); return;
+        case NodeKind::Subscript: {
+            Array<Subscript*> chain;
+            Subscript*        head = cast<Subscript>(node);
+            ExprNode*         base = nullptr;
+            split_chain<Subscript, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Subscript* sub: chain) {
+                expr(sub->slice);
+            }
             return;
+        }
         case NodeKind::Starred: target(cast<Starred>(node)->value); return;
         case NodeKind::TupleExpr:
             for (ExprNode* elt: cast<TupleExpr>(node)->elts) {
@@ -455,7 +463,16 @@ struct ScopeAnalysis {
                     return;
                 }
             }
-            expr(call->func);
+            // f(1)(2)(3): the suffixes of the chain are walked by a loop, the callee the chain
+            // applies to is walked by a single recursive call (utilities/recursion.h)
+            Array<Call*> chain;
+            Call*        head = call;
+            ExprNode*    base = nullptr;
+            split_chain<Call, ExprNode*>(head, chain, base);
+            for (int i = int(chain.size()) - 1; i >= 0; i--) {
+                expr(chain[i]->func);
+            }
+            expr(base);
             for (ExprNode* v: call->args) {
                 expr(v);
             }
@@ -467,11 +484,26 @@ struct ScopeAnalysis {
             }
             return;
         }
-        case NodeKind::Attribute: expr(cast<Attribute>(node)->value); return;
-        case NodeKind::Subscript:
-            expr(cast<Subscript>(node)->value);
-            expr(cast<Subscript>(node)->slice);
+        // x.a.b.c, s[i][j]: as above, the object of the chain is walked once
+        case NodeKind::Attribute: {
+            Array<Attribute*> chain;
+            Attribute*        head = cast<Attribute>(node);
+            ExprNode*         base = nullptr;
+            split_chain<Attribute, ExprNode*>(head, chain, base);
+            expr(base);
             return;
+        }
+        case NodeKind::Subscript: {
+            Array<Subscript*> chain;
+            Subscript*        head = cast<Subscript>(node);
+            ExprNode*         base = nullptr;
+            split_chain<Subscript, ExprNode*>(head, chain, base);
+            expr(base);
+            for (Subscript* sub: chain) {
+                expr(sub->slice);
+            }
+            return;
+        }
         case NodeKind::Starred: expr(cast<Starred>(node)->value); return;
         case NodeKind::ListExpr:
             for (ExprNode* v: cast<ListExpr>(node)->elts) {
@@ -1892,27 +1924,43 @@ void Compiler::compile_body(Array<StmtNode*>& body) {
 void Compiler::store_target(ExprNode* target, int src) {
     switch (target->kind) {
     case NodeKind::Name: store_name(name_id(cast<Name>(target)->id), src); return;
+    // x.a.b = v: the suffixes of the chain are applied by a loop (split_chain, ast/nodes.h)
     case NodeKind::Attribute: {
-        Attribute* attr = cast<Attribute>(target);
-        int        save = fs->freereg;
-        int        obj  = operand(attr->value);
-        int        k    = constant_str(name_id(attr->attr));
-        if (k <= MAXARG_B) {
-            emit_ABC(OpCode::SETATTR, obj, k, src);
-        } else {
-            int name = alloc_reg();
-            emit_ABx(OpCode::LOADK, name, k);
-            emit_ABC(OpCode::SETATTRR, obj, name, src);
+        Array<Attribute*> chain;
+        Attribute*        head = cast<Attribute>(target);
+        ExprNode*         base = nullptr;
+        split_chain<Attribute, ExprNode*>(head, chain, base);
+
+        int save = fs->freereg;
+        int obj  = operand(base);
+        for (Attribute* attr: chain) {
+            int k = constant_str(name_id(attr->attr));
+            if (k <= MAXARG_B) {
+                emit_ABC(OpCode::SETATTR, obj, k, src);
+            } else {
+                int name = alloc_reg();
+                emit_ABx(OpCode::LOADK, name, k);
+                emit_ABC(OpCode::SETATTRR, obj, name, src);
+            }
+            obj = src;
         }
         free_to(save);
         return;
     }
+    // x[i][j] = v: as above
     case NodeKind::Subscript: {
-        Subscript* sub  = cast<Subscript>(target);
-        int        save = fs->freereg;
-        int        obj  = operand(sub->value);
-        int        key  = operand(sub->slice);
-        emit_ABC(OpCode::SETITEM, obj, key, src);
+        Array<Subscript*> chain;
+        Subscript*        head = cast<Subscript>(target);
+        ExprNode*         base = nullptr;
+        split_chain<Subscript, ExprNode*>(head, chain, base);
+
+        int save = fs->freereg;
+        int obj  = operand(base);
+        for (Subscript* sub: chain) {
+            int key = operand(sub->slice);
+            emit_ABC(OpCode::SETITEM, obj, key, src);
+            obj = src;
+        }
         free_to(save);
         return;
     }
@@ -1948,6 +1996,27 @@ Compiler::LocationScope::~LocationScope() {
 }
 
 void Compiler::compile_stmt(StmtNode* stmt) {
+    // the statements a chain of postfix operations is lowered to follow each other (`x.a.b = v`
+    // is a setattr then a getattr, `del x.a.b` a delattr then a getattr, ...): they are compiled
+    // by a loop, a chain of thousands of suffixes is as many statements but the C stack is not
+    // the limit of the pass (utilities/recursion.h)
+    Array<StmtNode*> chain;
+    for (StmtNode* next = stmt; next != nullptr; next = chain_statement(next)) {
+        chain.push_back(next);
+    }
+
+    int save = fs->freereg;
+    for (StmtNode* stmt: chain) {
+        compile_statement(stmt);
+    }
+    // the registers of the chain are freed by its last statement (the value of the chain, or the
+    // object of its last suffix), like a single statement
+    if (chain.empty()) {
+        free_to(save);
+    }
+}
+
+void Compiler::compile_statement(StmtNode* stmt) {
     RecursionScope recursion_scope;
     set_location(*stmt);
     int save = fs->freereg;
@@ -2088,19 +2157,37 @@ void Compiler::compile_stmt(StmtNode* stmt) {
                 }
                 break;
             }
+            // del x.a.b.c: the suffixes of the chain are applied by a loop (split_chain,
+            // ast/nodes.h): the object of the next attribute is the value of the previous one
             case NodeKind::Attribute: {
-                Attribute* attr = cast<Attribute>(target);
-                int        obj  = operand(attr->value);
-                int        name = alloc_reg();
-                emit_ABx(OpCode::LOADK, name, constant_str(name_id(attr->attr)));
-                emit_ABC(OpCode::DELATTR, obj, name, 0);
+                Array<Attribute*> chain;
+                Attribute*        head = cast<Attribute>(target);
+                ExprNode*         base = nullptr;
+                split_chain<Attribute, ExprNode*>(head, chain, base);
+
+                int obj = operand(base);
+                for (Attribute* attr: chain) {
+                    int name = alloc_reg();
+                    emit_ABx(OpCode::LOADK, name, constant_str(name_id(attr->attr)));
+                    emit_ABC(OpCode::DELATTR, obj, name, 0);
+                    obj = alloc_reg();
+                    emit_ABC(OpCode::GETATTR, obj, obj, name);
+                }
                 break;
             }
             case NodeKind::Subscript: {
-                Subscript* sub = cast<Subscript>(target);
-                int        obj = operand(sub->value);
-                int        key = operand(sub->slice);
-                emit_ABC(OpCode::DELITEM, obj, key, 0);
+                Array<Subscript*> chain;
+                Subscript*        head = cast<Subscript>(target);
+                ExprNode*         base = nullptr;
+                split_chain<Subscript, ExprNode*>(head, chain, base);
+
+                int obj = operand(base);
+                for (Subscript* sub: chain) {
+                    int key = operand(sub->slice);
+                    emit_ABC(OpCode::DELITEM, obj, key, 0);
+                    obj = alloc_reg();
+                    emit_ABC(OpCode::GETITEM, obj, obj, key);
+                }
                 break;
             }
             default: fail("unsupported delete target");
@@ -3576,25 +3663,42 @@ void Compiler::compile_expr(ExprNode* expr, int target) {
 
     case NodeKind::DictExpr: compile_dict(expr, target); break;
 
+    // x.a.b.c: the suffixes of the chain are applied by a loop (split_chain, ast/nodes.h), the
+    // object the chain applies to is compiled once
     case NodeKind::Attribute: {
-        Attribute* n   = cast<Attribute>(expr);
-        int        obj = operand(n->value);
-        int        k   = constant_str(name_id(n->attr));
-        if (k <= MAXARG_C) {
-            emit_ABC(OpCode::GETATTR, target, obj, k);
-        } else {
-            int name = alloc_reg();
-            emit_ABx(OpCode::LOADK, name, k);
-            emit_ABC(OpCode::GETATTRR, target, obj, name);
+        Array<Attribute*> chain;
+        Attribute*        head = cast<Attribute>(expr);
+        ExprNode*         base = nullptr;
+        split_chain<Attribute, ExprNode*>(head, chain, base);
+
+        int obj = operand(base);
+        for (Attribute* n: chain) {
+            int k = constant_str(name_id(n->attr));
+            if (k <= MAXARG_C) {
+                emit_ABC(OpCode::GETATTR, target, obj, k);
+            } else {
+                int name = alloc_reg();
+                emit_ABx(OpCode::LOADK, name, k);
+                emit_ABC(OpCode::GETATTRR, target, obj, name);
+            }
+            obj = target;
         }
         break;
     }
 
+    // x[i][j]: as above
     case NodeKind::Subscript: {
-        Subscript* n   = cast<Subscript>(expr);
-        int        obj = operand(n->value);
-        int        key = operand(n->slice);
-        emit_ABC(OpCode::GETITEM, target, obj, key);
+        Array<Subscript*> chain;
+        Subscript*        head = cast<Subscript>(expr);
+        ExprNode*         base = nullptr;
+        split_chain<Subscript, ExprNode*>(head, chain, base);
+
+        int obj = operand(base);
+        for (Subscript* n: chain) {
+            int key = operand(n->slice);
+            emit_ABC(OpCode::GETITEM, target, obj, key);
+            obj = target;
+        }
         break;
     }
 
@@ -4051,51 +4155,9 @@ void Compiler::compile_call(Call* call, int target, bool discard) {
         return;
     }
 
-    // obj.name(...), lowered to __builtin_getattr(obj, "name")(...): a method call, the method
-    // is not bound (SELF / CALLSELF)
-    ExprNode* method_obj = nullptr;
-    int       method_k   = -1;
-    if (Call* lookup = cast<Call>(call->func)) {
-        Name*     fname = cast<Name>(lookup->func);
-        Constant* attr  = lookup->args.size() == 2 ? cast<Constant>(lookup->args[1]) : nullptr;
-        if (fname != nullptr && name_id(fname->id) == "__builtin_getattr" && lookup->keywords.empty() &&
-            lookup->varargs.empty() && lookup->args[0]->kind != NodeKind::Starred && attr != nullptr &&
-            attr->value.is_type<lython::String>()) {
-            lython::String text = attr->value.as<lython::String>();
-            method_obj          = lookup->args[0];
-            method_k            = constant_str(std::string(text.data(), text.size()));
-        }
-    } else if (Attribute* attr = cast<Attribute>(call->func)) {
-        method_obj = attr->value;
-        method_k   = constant_str(name_id(attr->attr));
-    }
-    if (method_obj != nullptr && method_k <= MAXARG_C) {
-        int base = in_place ? target : alloc_reg();
-        alloc_reg(1 + npos + nkw);
-        {
-            LocationScope attr_location(fs, *call->func);
-            int           s   = fs->freereg;
-            int           obj = operand(method_obj);
-            emit_ABC(OpCode::SELF, base, obj, method_k);
-            free_to(s);
-        }
-        for (int i = 0; i < npos; i++) {
-            compile_expr(call->args[std::size_t(i)], base + 2 + i);
-        }
-        for (int i = 0; i < nkw; i++) {
-            compile_expr(call->keywords[std::size_t(i)].value, base + 2 + npos + i);
-        }
-        emit_ABC(OpCode::CALLSELF, base, npos, nkw);
-        if (nkw > 0) {
-            emit(make_Ax(OpCode::EXTRAARG, keyword_names(call)));
-        }
-        if (base != target) {
-            emit_ABC(OpCode::MOVE, target, base, 0);
-        }
-        free_to(save);
-        return;
-    }
-
+    // obj.name(...): the lowering writes it as __builtin_getattr(obj, "name")(obj, ...), the
+    // method is not bound: the object is the first argument of the call and the method is looked
+    // up on it (OpCode::CALL, vm.cpp)
     int base = in_place ? target : alloc_reg();
     alloc_reg(npos + nkw);
 

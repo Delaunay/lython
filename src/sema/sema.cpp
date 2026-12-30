@@ -3568,9 +3568,15 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
 }
 
 TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
-    // Generic type: list[i32], Dict[str, i32], ...
+    return subscript_chain(n, depth);
+}
+
+// a[i][j][k]: the suffixes of the chain are resolved by a loop (split_chain, ast/nodes.h), the
+// object the chain applies to is resolved once. A chain of thousands of subscripts does not
+// recurse once per subscript
+TypeExpr* SemanticAnalyser::subscript_chain(Subscript* n, int depth) {
+    // list[i32], Dict[str, i32]: a generic alias, its parameters are types
     if (generic_kind(bindings, n->value) != GenericKind::None) {
-        // list[1, "a"], list[[int, str]]: a generic alias accepts any parameters at runtime
         bool old_unevaluated   = unevaluated_annotation;
         unevaluated_annotation = true;
         resolve_type(n, depth);
@@ -3578,12 +3584,21 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         return Type_t();
     }
 
-    // a[i] = v (Store), a[i] += v (LoadStore)
-    bool store = expr_context == ExprContext::Store || expr_context == ExprContext::LoadStore;
+    Array<Subscript*> chain;
+    Subscript*        head = n;
+    ExprNode*         base = nullptr;
+    split_chain<Subscript, ExprNode*>(head, chain, base);
 
-    auto* value_t = exec_with_ctx(ExprContext::Load, n->value, depth);
-    auto* slice_t = exec_with_ctx(ExprContext::Load, n->slice, depth);
+    TypeExpr* value_t = exec_with_ctx(ExprContext::Load, base, depth);
+    for (Subscript* node: chain) {
+        check_chain_depth(depth);
+        value_t = subscript_of(value_t, node, depth);
+    }
+    return value_t;
+}
 
+// the type of `node` applied to `value_t`: what subscript() does to a single subscript
+TypeExpr* SemanticAnalyser::subscript_of(TypeExpr* value_t, Subscript* node, int depth) {
     if (value_t == nullptr) {
         return nullptr;
     }
@@ -3593,8 +3608,13 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         return nullptr;
     }
 
+    // a[i] = v (Store), a[i] += v (LoadStore): the context of this subscript
+    bool store = expr_context == ExprContext::Store || expr_context == ExprContext::LoadStore;
+
+    TypeExpr* slice_t = exec_with_ctx(ExprContext::Load, node->slice, depth);
+
     // a namespace given to exec / eval: the code it runs binds anything in it
-    if (Name* name = cast<Name>(n->value)) {
+    if (Name* name = cast<Name>(node->value)) {
         if (contains(namespace_dicts, name->id)) {
             return nullptr;
         }
@@ -3606,14 +3626,14 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     }
 
     auto immutable = [&](String const& type_name) -> TypeExpr* {
-        SEMA_ERROR(n,
+        SEMA_ERROR(node,
                    TypeError,
                    fmt::format("TypeError: '{}' object does not support item assignment", type_name));
         return nullptr;
     };
 
     // Slicing returns the same container
-    bool is_slice = n->slice != nullptr && n->slice->kind == NodeKind::Slice;
+    bool is_slice = node->slice != nullptr && node->slice->kind == NodeKind::Slice;
 
     switch (value_t->kind) {
     case NodeKind::ArrayType: {
@@ -3624,7 +3644,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         // and compares it, only a store is checked (on an annotated dict)
         auto* dict = cast<DictType>(value_t);
         if (store && slice_t != nullptr && dict->key != nullptr) {
-            typecheck(n->slice, slice_t, nullptr, dict->key, LOC);
+            typecheck(node->slice, slice_t, nullptr, dict->key, LOC);
         }
         return dict->value;
     }
@@ -3637,7 +3657,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
             return nullptr;
         }
         // constant index (x[1] or x[-1]), we know which element is accessed
-        ExprNode* index = n->slice;
+        ExprNode* index = node->slice;
         int       sign  = 1;
         if (UnaryOp* unary = cast<UnaryOp>(index)) {
             if (unary->op == UnaryOperator::USub || unary->op == UnaryOperator::UAdd) {
@@ -3651,10 +3671,10 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
                 if (idx < 0) {
                     idx += int(tuple->types.size());
                 }
-                if (idx >= 0 && idx < tuple->types.size()) {
+                if (idx >= 0 && idx < int(tuple->types.size())) {
                     return tuple->types[idx];
                 }
-                SEMA_ERROR(n, IndexError, "tuple index out of range");
+                SEMA_ERROR(node, IndexError, "tuple index out of range");
                 return nullptr;
             }
         }
@@ -3676,7 +3696,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     ClassDef*    cls    = nullptr;
     FunctionDef* getter = nullptr;
 
-    if (expr_context == ExprContext::Store) {
+    if (store) {
         FunctionDef* setter     = nullptr;
         std::tie(cls, setter)   = find_method(value_t, "__setitem__", depth);
         if (cls != nullptr && setter == nullptr) {
@@ -3700,6 +3720,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     }
     return nullptr;
 }
+
 TypeExpr* SemanticAnalyser::starred(Starred* n, int depth) {
     // value should be of an expandable type,
     // *a expands to the elements of a, the container type is forwarded

@@ -736,6 +736,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     TypeExpr* attribute_assign(Attribute* n, int depth, TypeExpr* expected);
 
+    // a[i][j][k]: the suffixes of the chain are resolved by a loop, the object the chain
+    // applies to is resolved once (a chain of thousands of subscripts must not recurse)
+    TypeExpr* subscript_chain(Subscript* n, int depth);
+    // the type of one subscript (`node`) applied to a value of type `value_t`
+    TypeExpr* subscript_of(TypeExpr* value_t, Subscript* node, int depth);
+
     // Convert a type annotation to its canonical type expression
     // i.e `list[i32]` -> `Array[i32]`, `Tuple[i32, f64]` -> `Tuple[i32, f64]`
     // so it can be compared with the deduced types

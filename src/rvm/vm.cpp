@@ -2519,7 +2519,25 @@ VM::Status VM::run(std::size_t base) {
                     PinVector pin_expanded;
                     PinVector pin_kwvalues;
 
-                    if (get_op(i) == OpCode::CALL) {
+                    // obj.m(x): the lowering writes it as __builtin_getattr(obj, "m")(obj, x),
+                    // the callee is the unbound method of the class of the object and the object
+                    // is its first argument (SELF left it undef: the attribute was not a method
+                    // of the object, Compiler::compile_call)
+                    bool unbound = false;
+                    if (get_op(i) == OpCode::CALL && R[a].is_obj() && R[a].o->kind == ObjType::Native &&
+                        R[a].as<Native>()->owner_class != nullptr && R[a].as<Native>()->self.is_undef() &&
+                        get_B(i) > 0 && !R[a + 1].is_undef()) {
+                        Class* cls = R[a + 1].is_obj() ? class_of(R[a + 1]) : nullptr;
+                        if (cls != nullptr) {
+                            // the attribute is the native of the class of the object
+                            TValue* attr = lookup(cls, K[get_C(i)].as<String>());
+                            unbound      = attr != nullptr && attr->o == R[a].o;
+                        }
+                    }
+                    if (unbound) {
+                        args.pos  = &R[a];
+                        args.npos = get_B(i) + 1;
+                    } else if (get_op(i) == OpCode::CALL) {
                         args.pos  = &R[a + 1];
                         args.npos = get_B(i);
                     } else if (get_op(i) == OpCode::CALLKW) {

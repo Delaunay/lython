@@ -113,14 +113,43 @@ struct SetContext: public Traverse {
 
     ExprContext ctx;
 
+    // x.a.b = v, s[i][j] = v: the suffixes of the chain are walked by a loop (split_chain,
+    // nodes.h), the object the chain applies to once. A chain of thousands of suffixes is as many
+    // nodes deep as the input is long, the C stack must not be the limit (utilities/recursion.h)
     virtual void_t attribute(Attribute* n, int depth) override {
-        n->ctx = ctx;
-        return Super::attribute(n, depth);
+        Array<Attribute*> chain;
+        Attribute*        head = n;
+        ExprNode*         base = nullptr;
+        split_chain<Attribute, ExprNode*>(head, chain, base);
+        // the object of the chain: its own context is the context of the chain (the operand of
+        // its innermost suffix), it is visited once
+        if (base != nullptr) {
+            Super::exec(base, depth);
+        }
+        for (Attribute* node: chain) {
+            check_chain_depth(depth);
+            node->ctx = ctx;
+        }
+        return void_t();
     }
 
     virtual void_t subscript(Subscript* n, int depth) override {
-        n->ctx = ctx;
-        return Super::subscript(n, depth);
+        Array<Subscript*> chain;
+        Subscript*        head = n;
+        ExprNode*         base = nullptr;
+        split_chain<Subscript, ExprNode*>(head, chain, base);
+        // as above: the object of the chain once, then the index of each of its subscripts
+        if (base != nullptr) {
+            Super::exec(base, depth);
+        }
+        for (Subscript* node: chain) {
+            check_chain_depth(depth);
+            node->ctx = ctx;
+            if (node->slice != nullptr) {
+                Super::exec(node->slice, depth);
+            }
+        }
+        return void_t();
     }
 
     virtual void_t starred(Starred* n, int depth) override {

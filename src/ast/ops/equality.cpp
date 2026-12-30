@@ -1,6 +1,7 @@
 #include "ast/ops.h"
 #include "ast/visitor.h"
 #include "logging/logging.h"
+#include "utilities/recursion.h"
 
 #include "dependencies/formatter.h"
 
@@ -189,6 +190,10 @@ struct Equality {
         if (a->kind != b->kind) {
             return false;
         }
+        // a postfix chain (`x.a.b...`, `f(1)(2)`, `s[0][1]`) is as many nodes deep as the input
+        // is long: the suffixes are compared by a loop, the C stack must not be the limit
+        // (utilities/recursion.h)
+        check_recursion(depth);
         // clang-format off
         switch (a->kind) {
             #define X(name, _)

@@ -708,6 +708,20 @@ DEEP_INPUT_TEST(lint_cmp cmp 100000 "status=0" lint FILE)
 # parse of 100000 comparisons takes far longer than 120 s, so the limit still catches it
 SET_TESTS_PROPERTIES(lython_deep_lint_cmp PROPERTIES TIMEOUT 120)
 DEEP_INPUT_TEST(rvm_attr_too_deep attr 100000 "${TOO_DEEP}\nstatus=1" rvm --file FILE)
+# `x.a.b.c...` is as many nested Attribute nodes as the input is long (python accepts it, it is
+# not a recursion of its parser): the printer, sema, the folding, the lowering, the compiler and
+# the context / circle passes walk the chain by a loop too, the C stack is not the limit of them
+# either. 100000 suffixes is beyond the stack of a debug build (the printer prints the chain, the
+# lowering copies it): the limit is `max_ast_depth`, and `rvm_attr_too_deep` above is its error
+DEEP_INPUT_TEST(rvm_attr attr 2000 "^1\nstatus=0" rvm --file FILE)
+SET_TESTS_PROPERTIES(lython_deep_rvm_attr PROPERTIES TIMEOUT 60)
+# `fmt` prints the chain: the expected output is the chain itself, it is matched by the test name
+DEEP_INPUT_TEST(fmt_attr attr 2000 "print.x.\nstatus=0" fmt FILE)
+DEEP_INPUT_TEST(lint_attr attr 2000 "status=0" lint FILE)
+# the same for a subscript chain: `1[0][0]...` is a type error at the first suffix, but the chain
+# is walked by a loop (sema, the lowering, the printer) and the C stack is not the limit
+DEEP_INPUT_TEST(rvm_sub sub 2000 "TypeError: 'int' object is not subscriptable\nstatus=1" rvm --file FILE)
+DEEP_INPUT_TEST(fmt_sub sub 2000 "print.x.\nstatus=0" fmt FILE)
 DEEP_INPUT_TEST(fmt_sum sum 100000 "1 . 1\nprint.x.\nstatus=0" fmt FILE)
 DEEP_INPUT_TEST(lint_sum sum 30000 "status=0" lint FILE)
 # the tree evaluator still recurses on the binary operations: beyond max_ast_depth (100000) it
