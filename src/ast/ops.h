@@ -43,6 +43,9 @@ bool has_circle(Pattern const* obj);
 bool has_circle(StmtNode const* obj);
 bool has_circle(ModNode const* obj);
 
+// Cyclomatic (McCabe) complexity of every function of a module: `function_complexity` is
+// declared in src/ast/complexity.h, include it for the records.
+
 StmtNode* getattr(StmtNode* obj, String const& attr, ExprNode*& type);
 bool      hasattr(StmtNode* obj, String const& attr);
 
