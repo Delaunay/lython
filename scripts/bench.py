@@ -11,10 +11,10 @@ the output of CPython (a mismatch is reported). --save writes the lython times t
 --compare <file> adds a column with the times of an earlier --save (before / after a change).
 
 --coverage times every program twice, once with `lython rvm` and once with
-`lython rvm --coverage` (the line and branch coverage of the VM, docs/coverage.rst), and prints
-the ratio of the two medians: what the recording costs while it runs. That is *not* the cost of
-the feature when it is off -- off means one predicted branch per instruction, and it can only be
-measured against a build without the feature:
+`lython rvm --coverage` (the planned line and branch coverage of the VM, docs/coverage.rst; no
+build has it yet, and the flag then exits with 2), and prints the ratio of the two medians: what
+the recording costs while it runs. That is *not* the cost of the feature when it is off, which can
+only be measured against a build without the feature:
 
     git checkout master && cmake ... && ninja lython
     python3 scripts/bench.py --lython build/bin/lython --no-python --save before.json
