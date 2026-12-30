@@ -1,19 +1,10 @@
-Coverage (design, not implemented)
-==================================
+Coverage
+========
 
-.. warning::
-
-   **Not implemented yet.** This page is the design of ticket ``1b830eeef446`` (built-in line and
-   branch coverage in the register VM). No build of lython has ``--coverage``,
-   ``--coverage-report``, ``--cov-include`` / ``--cov-omit`` or ``lython tests --coverage`` today:
-   the commands below fail with ``Unknown argument``, and ``src/rvm/coverage.h`` /
-   ``coverage.cpp`` do not exist. The implementation is ticket ``98907baa0951`` (recording and the
-   text report, then the lcov / json / annotate reports, then the CLI and the threads). When it
-   lands, this page must be checked against its code and rewritten as the reference: until then
-   every name, flag and format here is planned and may change.
-
-The register VM will be able to report which lines of a program ran and which of its branches were
-taken, without gcov and without a python-side tool. Two facts of the current VM make that cheap:
+The register VM reports which lines of a program ran and which of its branches were taken, without
+gcov and without a python-side tool: ``lython rvm --coverage`` and ``lython tests --coverage``
+(``src/rvm/coverage.h``, ``src/rvm/coverage.cpp``, the command line of ``src/cli/commands/rvm.cpp``
+and of ``src/cli/commands/tests.cpp``). Two facts of the VM make that cheap:
 
 * every instruction already carries its source line (``Proto::lines``, filled by
   ``Compiler::emit`` from the location of the statement being compiled);
@@ -22,12 +13,14 @@ taken, without gcov and without a python-side tool. Two facts of the current VM 
   ``JMP`` pair, and the remaining branch points are ``FORITER`` and ``SEND``.
 
 
-Planned command line
+Command line
 --------------------
 
-``argparse`` has no ``--flag=value`` options, so the plan is a boolean ``--coverage`` and a
-separate ``--coverage-report`` (``text`` by default). The report is printed on stdout after the
-program's own output.
+``argparse`` has no ``--flag=value`` options, so ``--coverage`` is a boolean and
+``--coverage-report`` takes the format (``text`` by default). The report is printed on stdout after
+the program's own output. ``--coverage=lcov`` (the spelling of the ticket) is read off the command
+line of the process before the parser sees it (``src/cli/coverage_options.cpp``), so both spellings
+work.
 
 .. code-block:: text
 
@@ -36,9 +29,8 @@ program's own output.
    lython rvm --coverage --coverage-report json     --file prog.py > coverage.json
    lython rvm --coverage --coverage-report annotate --file prog.py > prog.py.annotated
 
-``lython tests`` (an empty command today) is planned as a small runner: every ``.py`` file given
-(or found in the directories given) runs in its own VM, and one report covers all of them. It is
-not meant to be a unittest framework.
+``lython tests`` is a small runner: every ``.py`` file given (or found in the directories given)
+runs in its own VM, and one report covers all of them. It is not meant to be a unittest framework.
 
 .. code-block:: text
 
@@ -46,7 +38,7 @@ not meant to be a unittest framework.
    lython tests --coverage --coverage-report lcov --cov-include 'src/*' prog.py helper.py
 
 
-Planned reports
+Reports
 ---------------
 
 ``text`` (the default)
@@ -58,14 +50,16 @@ Planned reports
       tests/coverage/x.py     24      3      10        2    87%
       TOTAL                   24      3      10        2    87%
 
-   A partial branch is listed as ``line 12: never jumped to 15`` (the line of the test and the
-   line of the side that never ran).
+   A partial branch is listed as ``line 12: never jumped to 15``: the line of the test and the
+   line of the instruction the side that never ran starts with. A side that leaves the block (the
+   exit of a loop, the end of an ``if``) is listed as ``never jumped to exit`` when the line of its
+   target is not known.
 
 ``lcov``
    an LCOV trace file: ``SF:``, ``DA:<line>,<hits>``, ``BRDA:<line>,<block>,<branch>,<taken>``,
    ``LF`` / ``LH`` / ``BRF`` / ``BRH``, ``end_of_record``. The recording is a bitmap (ran or did
-   not run), so the first version writes ``DA:<line>,1`` for a covered line; real hit counts
-   would need a counter per instruction and are not planned.
+   not run), so a covered line is written as ``DA:<line>,1``; real hit counts would need a counter
+   per instruction and are not planned. A side the folding removed is written as ``BRDA:..., -``.
 
 ``json``
    one object per file with ``file``, ``statements``, ``missed``, ``branches``, ``partial``,
@@ -77,7 +71,7 @@ Planned reports
    be annotated too.
 
 
-Planned rules
+Rules
 -------------
 
 Lines
@@ -90,18 +84,19 @@ Lines
    scope.
 
 Branches
-   The compiler records one entry per ``TEST`` / ``FORITER`` / ``SEND`` and the VM records which
-   side ran. A branch is *partial* when one of its two sides never ran. A branch removed by the
-   constant folding (``if False:``) leaves no test in the compiled code: it is at least never
-   reported as missed. Showing it as ``folded`` needs the branches of the module before the
-   folding; the plan calls this the least well-defined requirement and allows "absent, not
-   reported" if the comparison proves unreliable.
+   The compiler records one entry per ``TEST`` / ``FORITER`` / ``SEND`` (``Compiler::add_branch`` /
+   ``close_branch``) and the VM records which side ran (``ProtoCoverage::mark_branch``). A branch
+   is *partial* when one of its two sides never ran. A branch removed by the constant folding
+   (``if False:``) leaves no test in the compiled code: the branches of the source are read before
+   the folding (``scan_coverage_source``, ``VM::coverage_sources``) and a source branch whose line
+   has no compiled branch and whose block is gone from the compiled code is reported as folded,
+   never as missed. A side the compiler emitted no instruction for is never "missed" either.
 
 ``# pragma: no cover``
    read from the comments the parser attaches to statements (``StmtNode::comment``), before the
-   lowering and the folding. A trailing pragma excludes its statement; on a ``def``, a ``class``
-   or an ``if`` it excludes the whole block. Excluded lines count neither as covered nor as
-   missed.
+   lowering and the folding (``scan_pragmas``). A trailing pragma excludes its statement; on a
+   ``def``, a ``class`` or an ``if`` it excludes the whole block. Excluded lines count neither as
+   covered nor as missed.
 
 Files
    By default the report leaves out the standard library (the files under
@@ -120,11 +115,10 @@ Threads and several VMs
 Overhead
 --------
 
-The ticket requires the feature to cost close to nothing when it is off. The plan adds one null
-check per executed instruction (``if (coverage != nullptr)`` after the fetch in ``VM::run``),
-with the marking out of line. **That cost has not been measured**: there is no build with the
-check yet. The pull request of the implementation must quote the measured number, obtained with
-``scripts/bench.py`` as follows, on an optimized build (``-DCMAKE_BUILD_TYPE=RelWithDebInfo``).
+The feature costs close to nothing when it is off: one null check per executed instruction
+(``if (coverage != nullptr)`` after the fetch in ``VM::run``), with the marking out of line.
+Measure it with ``scripts/bench.py`` as follows, on an optimized build
+(``-DCMAKE_BUILD_TYPE=RelWithDebInfo``).
 
 The cost when *off* is a comparison of two binaries: one built from master before the feature,
 one built with it.
@@ -141,9 +135,7 @@ The ``speedup`` column of the second run is the number to quote (repeat it a few
 timings are noisy).
 
 The cost when *on* (what the recording costs while it runs) is one binary run with and without the
-flag: ``scripts/bench.py --coverage`` times each program both ways and prints the ratio. On a build
-without ``lython rvm --coverage`` (every build today) it exits with status 2 and says so instead
-of printing a ratio.
+flag: ``scripts/bench.py --coverage`` times each program both ways and prints the ratio.
 
 .. code-block:: text
 
