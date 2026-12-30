@@ -17,6 +17,7 @@ TARGET_LINK_LIBRARIES(liblythontest Catch2::Catch2 liblython liblogging)
 SET(TEST_LIBRARIES
   Catch2::Catch2
   liblython
+  liblythontooling
   liblogging
   liblythontest
 )
@@ -194,6 +195,9 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage jsonrpc_test)
 ENDIF()
 ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
+
+# the code query library alone (src/tooling): the modules, the symbol table, the call graph
+TEST_MACRO(tooling .)
 
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)

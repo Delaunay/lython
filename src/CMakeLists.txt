@@ -266,6 +266,9 @@ ADD_SUBDIRECTORY(buffer)
 ADD_SUBDIRECTORY(json)
 # JSON-RPC 2.0 over stdio (the transport of `lython lsp` and `lython mcp`), without the VM
 ADD_SUBDIRECTORY(jsonrpc)
+# the code query library (the modules of a program, their symbol table, their call graph),
+# without the VM: liblython links it never (it links liblython), the `lython` executable does
+ADD_SUBDIRECTORY(tooling)
 # Regular expressions (python's re engine), without the VM
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
@@ -324,7 +327,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/tooling.cpp
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
-TARGET_LINK_LIBRARIES(lython liblython liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(lython liblython liblythontooling liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
 
 # cmake --install: <prefix>/bin/lython and its standard library <prefix>/share/lython/lib
 INSTALL(TARGETS lython RUNTIME DESTINATION bin)

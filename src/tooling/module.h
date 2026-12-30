@@ -70,6 +70,7 @@ struct Definition {
     Location   range;   // the range of the definition node
     String     signature;  // "def f(a, b=1)" (the header only), empty for the other kinds
     Node const* node = nullptr;  // the FunctionDef / ClassDef / Name / Module (not owned)
+    Module*     bound = nullptr;  // an `import`: the module sema bound the name to (not owned)
     bool        builtin = false;  // declared by builtins.pyi
     bool        native  = false;  // a module of rvm::native_module_names()
 
@@ -108,7 +109,16 @@ struct ModuleSource {
     String              file;  // the path the lexer was given
     String              name;  // the module name ("mymod", "" for the entry file)
     bool                error = false;  // parsed with syntax errors: the index is partial
+
+    // the enclosing definition of a node ("", "<module>", "C.m", "f"), see `enclosing`
+    Dict<Node const*, String> enclosing;
+    // the text of the source lines that were read (line number - 1), empty when it could not be
+    // read (`line` of a Use)
+    Array<String> lines;
 };
+
+// how deep load_imports follows the imports (python's own limit is 100)
+constexpr int MAX_IMPORT_DEPTH = 100;
 
 // the modules of a program, the symbol table built from them, the uses and the call sites
 struct SourceIndex {
@@ -149,6 +159,14 @@ struct SourceIndex {
     Array<ModuleSource*> const& modules() const { return modules_; }
     ModuleSource*              entry() const { return modules_.empty() ? nullptr : modules_[0]; }
 
+    // the module of `file` (the path the index loaded it from), nullptr when it was not loaded
+    ModuleSource* module_of(String const& file) const;
+    // the module the index loaded under the name `name` (the name an import gives), nullptr when
+    // it was not loaded
+    ModuleSource* module_of_name(String const& name) const;
+    // the module a name is bound to: the module of an `import` that resolved, nullptr otherwise
+    ModuleSource* module_bound_to(String const& name) const;
+
     // the diagnostics of the parser and of sema of every module (not reported, see above)
     Array<Diagnostic> const& diagnostics() const { return diagnostics_; }
 
@@ -157,8 +175,22 @@ struct SourceIndex {
     Array<Definition> find(String const& name) const;
 
 private:
-    struct Impl;
-    Impl* self;
+    // the walk of one module (src/tooling/module.cpp), it records into the index
+    friend struct Indexer;
+    // the definition `name` has in the module sema bound `receiver` to (an imported module);
+    // a free function of the implementation, it reads the table of the index
+    friend Definition module_attribute(SourceIndex const& index, StringRef const& receiver,
+                                       String const& name);
+
+    // the functions of the class bodies of a module, "C.m" in the symbol table
+    void collect_methods(ModuleSource* source, String const& prefix);
+    // the class bodies already walked (a class is walked once)
+    Dict<ClassDef*, bool> visited;
+
+    // the definition `name` has in the symbol table of `source` (empty when it is not there)
+    Definition symbol_of(ModuleSource const* source, String const& name) const;
+    // the definitions of a module (the symbol table filtered by `file`)
+    Array<Definition> find_in(String const& file) const;
 
     Array<ModuleSource*> modules_;
     Array<Diagnostic>    diagnostics_;

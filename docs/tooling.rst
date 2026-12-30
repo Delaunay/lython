@@ -1,0 +1,88 @@
+The code query library
+======================
+
+``src/tooling`` (``module.h`` / ``module.cpp``, the library ``liblythontooling``) answers the
+questions a tool asks about a program: what does this file define, where is this name used, who
+calls this function, what does this function call. It sits on top of ``liblython`` (the lexer, the
+parser, sema, the import library) and, like ``src/jsonrpc``, without the VM and without the
+servers: ``lython lsp`` and ``lython mcp`` are its callers.
+
+The index
+---------
+
+One ``SourceIndex`` is one query. It is built in four steps, each of which may be skipped:
+
+.. code-block:: cpp
+
+   SourceIndex index;
+   ModuleSource* entry = index.load("prog.py");   // parse + analyse one file
+   index.load_imports();                          // load the modules it imports
+   index.build();                                 // the symbol table
+   index.collect();                               // the uses and the call sites
+
+``load`` is exactly what ``ImportLib`` does for an imported module: a ``FileBuffer``, a ``Lexer``,
+a ``Parser`` and a ``SemanticAnalyser``. The diagnostics of the parser and of sema are **collected,
+not reported** (``SourceIndex::diagnostics``): a tool answers on a file with errors too, and
+``ModuleSource::error`` says the index of that module is partial. A file that does not exist makes
+``load`` return ``nullptr``.
+
+``load_imports`` walks the ``import`` / ``from ... import`` statements of every module loaded so
+far and loads the modules they name, the way ``ImportLib`` looks them up (the directory of the
+entry file first, then the import paths). A module that cannot be found, that is provided by the
+runtime, or that is a relative import is recorded as unresolved (``unresolved_notes``) instead of
+being loaded. A visited set and ``MAX_IMPORT_DEPTH`` (python's own limit is 100) keep a cycle or a
+diamond from loading a module twice.
+
+``build`` makes the symbol table out of the bindings of every module, and ``collect`` walks every
+module once and records the uses of the names and the call sites.
+
+The data model
+--------------
+
+``Definition`` is one definition site of a name: what it is bound to
+(``TargetKind::Function`` / ``Class`` / ``Method`` / ``Variable`` / ``Import`` / ``Builtin`` /
+``NativeModule`` / ``Unknown``), the file and the module that define it, its range, and its
+``signature`` -- the header of a ``def`` only (``"def f(a, b = 1)"``), never its body, because the
+signature goes into every result a tool prints.
+
+``Use`` is one reference of a name: its ``UseKind`` (``Read``, ``Write`` -- an assignment target,
+a ``for`` target, a walrus -- ``Call`` -- the ``func`` of a call -- or ``Import``), the file and
+the module it was found in, its range, the source line it is on (``line``), the definition it was
+found in (``enclosing``: ``"<module>"``, ``"f"``, ``"C.m"``), and what it resolves to
+(``target``, ``resolved``).
+
+``CallSite`` is one edge of the call graph: the call as a ``Use`` (``site``), the definition it
+calls (``callee``, resolved or ``TargetKind::Unknown``), the arguments as written
+(``arguments``) and whether they are all known (``variadic``: ``f(*xs)``, ``f(**kw)``).
+
+``symbols()`` is keyed by ``"module.name"`` (``"C.m"`` for a method, ``"f"`` for the entry module);
+``find(name)`` gives every definition of that name.
+
+The ownership rules
+-------------------
+
+* the index owns every ``Module``, ``Lexer``, ``FileBuffer`` and ``SemanticAnalyser`` it made, and
+  frees them in that order (the analysers first: they refer to the nodes). One index per request,
+  never a static.
+* ``ImportLib::instance()`` is a process wide cache with no reset. The index does **not** set its
+  ``runtime_module`` hook (the caller does, like ``lython lint`` does) and never deletes an
+  ``ImportedLib::mod``: it keeps its own copy of what it parsed.
+* the nodes a ``Definition`` or a ``Use`` points at (``node``) belong to the module that defines
+  them: they are not owned by the tool, and they die with the index.
+
+The unresolved notes
+--------------------
+
+``unresolved_notes()`` says, one note per module (``"file: reason"``), why a name could not be
+resolved: a module the runtime provides (``sys``), a module that was not found, a relative import.
+A tool prints them instead of failing: an index of a program whose imports are not all there is
+still the index of the part that is.
+
+Two things the analyser does that the index works around:
+
+* sema has no search path: ``import mod`` of a file next to the entry one is a
+  ``ModuleNotFoundError`` for it. The index loads that module itself and binds the name to it.
+* sema fills in the default values of the call it checked (``f(1)`` of ``def f(a, b=1)`` gains the
+  ``b = 1`` it supplied) and leaves the context of the target of ``alias = f`` as ``Load``. The
+  walk of ``collect`` tells a target from an expression by its position in the tree, so a use is
+  classified by what the source does with it, not by the context sema left on it.

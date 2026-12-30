@@ -16,6 +16,7 @@ Contents:
    stdlib
    testing
    jsonrpc
+   tooling
    complexity
 
 
