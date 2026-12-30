@@ -86,6 +86,7 @@ SET(ADD_HEADERS
     rvm/loop.h
     rvm/capabilities.h
     rvm/limits.h
+    rvm/coverage.h
     rvm/portable.h
 
     # vm/garbage_collector.h
@@ -203,6 +204,7 @@ SET(ADD_SOURCE
     rvm/vm.cpp
     rvm/object.cpp
     rvm/builtins.cpp
+    rvm/coverage.cpp
     rvm/exception_group.cpp
     rvm/sys.cpp
     rvm/exec.cpp
@@ -329,6 +331,7 @@ ENDIF()
 # CLI
 SET(ADD_CLI_SOURCE
     cli/cli.cpp
+    cli/coverage_options.cpp
     cli/commands/code.cpp
     cli/commands/format.cpp
     cli/commands/codegen.cpp

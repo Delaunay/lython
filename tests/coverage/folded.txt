@@ -1,0 +1,3 @@
+Name                      Stmts   Miss Branch Partial   Cover
+tests/coverage/folded.py      4      0      2       0     100%
+TOTAL                         4      0      2       0     100%

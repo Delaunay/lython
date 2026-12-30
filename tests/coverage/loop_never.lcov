@@ -1,0 +1,12 @@
+SF:tests/coverage/loop_never.py
+DA:2,1
+DA:3,1
+DA:4,0
+DA:5,1
+BRDA:3,3,0,0
+BRDA:3,3,1,1
+LF:4
+LH:3
+BRF:2
+BRH:1
+end_of_record
