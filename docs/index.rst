@@ -17,6 +17,7 @@ Contents:
    testing
    fuzzing
    jsonrpc
+   complexity
 
 
 Indices and tables
