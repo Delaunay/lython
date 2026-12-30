@@ -1404,6 +1404,26 @@ TEST_CASE("SEMA_Soundness") {
         REQUIRE(sema.bindings.find(StringRef("auto")) != nullptr);
         delete mod;
     }
+    // the same for a module of lib/ that imports the standard library of the VM itself: `contextlib`
+    // is read from the source the host gave, and the names it imports (`ExitStack`, ...) are its own
+    {
+        String       source("import contextlib\n"
+                            "with contextlib.ExitStack() as stack:\n"
+                            "    stack.callback(print, 'x')\n");
+        StringBuffer reader(source);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<String> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        CHECK(errors.empty());
+        REQUIRE(sema.bindings.find(StringRef("contextlib")) != nullptr);
+        delete mod;
+    }
     // the modules the host does not have the source of stay unknown: their names are not reported
     // and their attributes are unknown
     {
