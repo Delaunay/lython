@@ -23,6 +23,14 @@ namespace lython {
 // a file could not be collected, 5 no test was found (like pytest).
 //
 // `lython test` is the same command under a second name (cli.cpp registers two instances).
+//
+// The coverage (src/rvm/coverage.h): --coverage measures the lines and the branches of the run
+// and prints the report on stdout, after the summary of the tests. Every test file runs in its
+// own VM (as always) and they all share one Coverage, so the report holds the files of every
+// VM merged by line and by branch. --coverage=<report> / --coverage-report <report> pick the
+// format (text, lcov, json, annotate) and --cov-include / --cov-omit the files it shows; they are
+// read off the command line before argparse (cli/commands/rvm.cpp, coverage_options).
+//
 struct TestsCmd: public Command {
     TestsCmd(String name = "tests"): Command(name) {}
 

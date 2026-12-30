@@ -16,6 +16,7 @@
 #include "cli/commands/rvm.h"
 #include "cli/commands/repl.h"
 #include "cli/commands/tooling.h"
+#include "cli/coverage_options.h"
 
 #include "os/terminal.h"
 #include "utilities/metadata.h"
@@ -110,8 +111,40 @@ int main(int argc, const char* argv[]) {
         lython_args.add_subparser(*cmd->parser());
     }
 
+    // the coverage options of the ticket (`--coverage=lcov`, cli/coverage_options.h): argparse
+    // has no option with an `=` value, so the tokens that carry one are taken out of the command
+    // line before the parser sees them. The command reads them off its own argv (Command::argv),
+    // which is the command line the parser was given: the same tokens, in the same order
+    std::vector<std::string> parsed_argv(argv + 1, argv + argc);
+    // the tokens the coverage options take, kept here: the command reads the options off its own
+    // argv (Command::argv), and `--coverage=lcov` must still be on it after the parser saw the
+    // command line without it
+    std::vector<std::string> coverage_tokens;
+    for (std::size_t at = 0; at < parsed_argv.size(); at++) {
+        std::string const& token = parsed_argv[at];
+        if (token == "--coverage" || token == "--coverage-report" || token == "--cov-include" ||
+            token == "--cov-omit") {
+            coverage_tokens.push_back(token);
+            if (at + 1 < parsed_argv.size()) {
+                coverage_tokens.push_back(parsed_argv[at + 1]);
+                at += 1;
+            }
+            continue;
+        }
+        std::size_t const equal = token.find('=');
+        if (equal != std::string::npos && token.compare(0, equal, "--coverage") == 0) {
+            coverage_tokens.push_back(token);
+        }
+    }
+    read_coverage_options(parsed_argv);
+    std::vector<const char*> parsed;
+    parsed.push_back(argv[0]);
+    for (std::string const& token: parsed_argv) {
+        parsed.push_back(token.c_str());
+    }
+
     try {
-        lython_args.parse_args(argc, argv);
+        lython_args.parse_args(int(parsed.size()), parsed.data());
     } catch (const std::runtime_error& err) {
         std::cerr << err.what() << std::endl;
         std::cerr << lython_args;
@@ -126,6 +159,15 @@ int main(int argc, const char* argv[]) {
     // Execute command
     for (Command* cmd: commands) {
         if (lython_args.is_subcommand_used(cmd->name)) {
+            // the command line of the process the parser was given, for the options argparse has
+            // none of (cli/commands/rvm.cpp reads `--coverage=lcov` off it): the `=` spellings
+            // were taken out above, the command reads them off a copy of this argv
+            cmd->argv.assign(parsed.begin() + 1, parsed.end());
+            // the coverage tokens back on the command line of the command (cli.cpp gave the
+            // parser the command line without them): the command reads the options off it
+            for (std::string const& token: coverage_tokens) {
+                cmd->argv.push_back(token);
+            }
             return cmd->exec();
         }
     }
