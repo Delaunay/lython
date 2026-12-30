@@ -42,7 +42,10 @@ std::string errno_message(int err) {
 
 // the path as the tools address it: relative to the root, '/' between its parts
 std::string relative_of(fs::path const& path, fs::path const& root) {
-    fs::path relative = fs::relative(path, root);
+    // lexically_relative, not fs::relative: the latter canonicalises, so it resolves symbolic
+    // links and would report a link under its target (a link out of the root as "../out/o.py",
+    // a link inside it as the file it aliases, listed and merged twice)
+    fs::path relative = path.lexically_relative(root);
     std::string text  = relative.generic_string();
     return text.empty() ? "." : text;
 }
@@ -154,7 +157,9 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
         delete analysis.reader;
         analysis.reader = nullptr;
         analysis.error = std::string("RecursionError: ") + err.what();
-        entry.cached   = true;
+        // not cached: the error of this analysis is the answer of every later call, and analyse()
+        // clears `error` before the cache check, so a cached failure would answer "0 error(s)"
+        entry.cached   = false;
         return;
     } catch (std::exception const& err) {
         delete analysis.lex;
@@ -162,7 +167,7 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
         delete analysis.reader;
         analysis.reader = nullptr;
         analysis.error = std::string("parse error: ") + err.what();
-        entry.cached   = true;
+        entry.cached   = false;
         return;
     }
 
@@ -184,12 +189,12 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     } catch (RecursionDepthError const& err) {
         delete sema;
         analysis.error = std::string("RecursionError: ") + err.what();
-        entry.cached   = true;
+        entry.cached   = false; // as above: a failed analysis is never served from the cache
         return;
     } catch (std::exception const& err) {
         delete sema;
         analysis.error = std::string("semantic error: ") + err.what();
-        entry.cached   = true;
+        entry.cached   = false;
         return;
     }
 

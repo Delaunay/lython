@@ -373,8 +373,8 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         json::Array const& skipped = result.structured.find("skipped")->as_array();
         REQUIRE(skipped.size() == 1);
-        // the file is named as the workspace read it: the target of the link, outside the root
-        REQUIRE(member_text(skipped[0], "file").find("lython_mcp_outside_tool.py") != std::string::npos);
+        // the file is named as the walk found it: the link itself, not the target it resolves to
+        REQUIRE(member_text(skipped[0], "file") == "linked.py");
         REQUIRE(member_text(skipped[0], "error").find("outside the workspace") != std::string::npos);
         // the summary says the walk was incomplete
         REQUIRE(member_text(result.structured, "summary") ==
