@@ -992,6 +992,14 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     if (new_id != -1) {
         ctor   = cast<FunctionDef>(cls->attributes[new_id].stmt);
         is_new = true;
+        // a __new__ of the program returns what it likes (a generator in lib/itertools.py): the
+        // call is an instance of the class only when __new__ says so
+        Name* returns = ctor != nullptr && ctor->type != nullptr ? cast<Name>(ctor->type->returns)
+                                                                 : nullptr;
+        if (ctor != nullptr && stub.method_defs.find(ctor) == stub.method_defs.end() &&
+            (returns == nullptr || returns->id != cls->name)) {
+            result = nullptr;
+        }
     }
     int init_id = cls->get_attribute(StringRef("__init__"));
     if (init_id != -1) {

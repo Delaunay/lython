@@ -5,8 +5,10 @@
 #include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
+#include "logging/logging.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "sema/importlib.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
 
@@ -39,6 +41,16 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    p->add_argument("--verbose")  //
+        .help("show the compiler logs (the imports sema reads, the modules of lib/) on stdout")
+        .default_value(false)
+        .implicit_value(true);
+
+    p->add_argument("--no-logs")  //
+        .help("never show the compiler logs (the default of `lython rvm`)")
+        .default_value(false)
+        .implicit_value(true);
+
     p->add_argument("--json")  //
         .help("print the diagnostics as a JSON document (code, severity, message, range)")
         .default_value(false)
@@ -53,6 +65,16 @@ argparse::ArgumentParser* LinterCmd::parser() {
 }
 
 int LinterCmd::main(argparse::ArgumentParser const& args) {
+    // The logs of the compiler (the tokens the parser traces, the imports sema reads, the modules
+    // of lib/ it analyses) go to stdout, where `lython lint` prints its diagnostics. They are off
+    // by default: a lint reads the modules of the standard library, and their logs are far more
+    // than the diagnostics (--no-logs, or the absence of --verbose: `lython rvm` does the same).
+    // --verbose puts them back on stdout, mixed with the diagnostics
+    bool verbose = args.get<bool>("--verbose");
+    if (!verbose || args.get<bool>("--no-logs")) {
+        outlog().disable_all();
+    }
+
     std::string file = args.get<std::string>("file");
 
     FileBuffer reader(String(file.c_str()));
@@ -69,16 +91,32 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     Array<Diagnostic> diagnostics = parser.diagnostics();
 
     std::string path = args.get<std::string>("--path");
-    if (!path.empty()) {
-        ImportLib::instance()->add_to_path(String(path.c_str()));
-    }
 
-    // the modules of the register VM have no source sema can read
-    ImportLib::instance()->runtime_module = [](String const& name) {
+    // The imports of this analysis are its own: `lython lint` runs one analysis and ends, the hooks
+    // another embedding set on the process wide cache (the wasm API, the tests) are not its
+    // business, and the modules it reads are not kept for a later analysis of the process
+    ImportLib imports;
+    // --path: the directory the modules of the program are looked up in
+    if (!path.empty()) {
+        imports.add_to_path(String(path.c_str()));
+    }
+    // the modules of the register VM: the ones it has the source of are analysed by sema, the
+    // native modules (C++ code) are bound with unknown content
+    imports.runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
+    imports.read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
+    };
 
-    SemanticAnalyser sema;
+    SemanticAnalyser sema(&imports);
     sema.exec(mod, 0);
     for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
         diagnostics.push_back(diagnostic);
