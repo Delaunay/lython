@@ -18,6 +18,7 @@ Contents:
    coverage
    fuzzing
    jsonrpc
+   lsp
    complexity
 
 
