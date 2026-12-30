@@ -588,7 +588,7 @@ SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES APPEND PROPERTY
 ADD_TEST(
   NAME lython_rvm_coverage_omit
   WORKING_DIRECTORY .
-  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\" --cov-omit tests/coverage 2>/dev/null; echo status=$?"
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\" --cov-omit if_else.py 2>/dev/null; echo status=$?"
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
 )
 SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES
