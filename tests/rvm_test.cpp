@@ -1840,6 +1840,38 @@ TEST_CASE("RVM_strict_sema_imports") {
         REQUIRE(out.str() == "3\n");
     }
     {
+        // the live sys.path: the program appends a directory and imports a module of it, and
+        // THAT module imports one of the appended directory. The first import is compiled before
+        // the append runs, the second one after: its sema reads the sys.path the program filled
+        std::filesystem::path const base = std::filesystem::temp_directory_path() / "rvm_strict_live_path";
+        std::filesystem::path const prog = base / "prog";
+        std::filesystem::path const extra = base / "extra";
+        std::filesystem::remove_all(base);
+        std::filesystem::create_directories(prog);
+        std::filesystem::create_directories(extra);
+        {
+            std::ofstream file(prog.string() + "/amod.py");
+            file << "import bmod\ny = bmod.x\n";
+        }
+        {
+            std::ofstream file(extra.string() + "/bmod.py");
+            file << "x = 9\n";
+        }
+        std::string const main = "import sys\n"
+                                 "sys.path.append(\"" + extra.string() + "\")\n"
+                                 "import amod\n"
+                                 "print('live ok', amod.y)\n";
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(main, prog.string() + "/main.py");
+        std::filesystem::remove_all(base);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "live ok 9\n");
+    }
+    {
         // a module of the comptime module is judged after the folding: the post-fold sema answers
         // the imports the same way
         rvm::VM           vm;
