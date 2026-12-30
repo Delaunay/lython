@@ -6,6 +6,7 @@
 //  <div class="a" value={x}>text {expr} <br/></div>
 //
 namespace lython {
+namespace grammar {
 
 Branch* xml_value() {
     return Builder::make("xml_value", [](Builder& self) {
@@ -73,4 +74,5 @@ Branch* xml() {
     });
 }
 
+}  // namespace grammar
 }  // namespace lython
