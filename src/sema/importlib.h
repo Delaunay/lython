@@ -47,6 +47,9 @@ public:
         // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
         // has no analyser: its names are unknown)
         bool analysed = false;
+        // the module is being imported right now: an import of it, from inside its own source or
+        // from a cycle (lib/ has cycles), binds its names as unknown instead of reading it again
+        bool in_progress = false;
     };
 
     ImportLib();

@@ -1046,16 +1046,6 @@ TEST_CASE("SEMA_rvm_programs") {
                              code.str().find("from comptime import") != std::string::npos;
             if (failures.count(name)) {
                 INFO("sema accepts the program now: remove it from tests/sema/rvm_failures.txt");
-                std::vector<std::string> names;
-                for (auto const& e: sema.errors) {
-                    names.push_back(std::string(e->what()));
-                }
-                std::sort(names.begin(), names.end());
-                std::string joined;
-                for (std::size_t i = 0; i < names.size() && i < 30; i++) {
-                    joined += names[i] + "\n";
-                }
-                INFO("DBG " << name << " errors:\n" + joined);
                 CHECK(!sema.errors.empty());
             } else if (!generated) {
                 CHECK(sema.errors.empty());
@@ -1312,8 +1302,16 @@ TEST_CASE("SEMA_Import_Race") {
     std::size_t nthreads = 4;
     std::size_t rounds   = 20;
 
+    // the modules of the register VM: the programs import the standard library of the VM, whose
+    // modules sema reads (the same hook the other tests give the cache)
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    rvm_read_source();
+
     // a cache of its own, empty: the threads race to import and publish the same modules
     ImportLib lib;
+    lib.runtime_module = ImportLib::instance()->runtime_module;
     std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
     lib.add_to_path(String(folder.string().c_str()));
 
@@ -1345,7 +1343,9 @@ TEST_CASE("SEMA_Import_Race") {
                 SemanticAnalyser sema(&lib);
                 sema.exec(mod, 0);
                 for (auto& err: sema.errors) {
-                    errors[t].push_back(err->what());
+                    // the thread with the message: the diagnostics of two threads are printed
+                    // together otherwise, and the report of a failure names the thread
+                    errors[t].push_back("thread " + std::to_string(t) + ": " + err->what());
                 }
                 modules[t].push_back(mod);
             }
@@ -1379,6 +1379,45 @@ TEST_CASE("SEMA_Soundness") {
         return rvm::provides_module(std::string(name.c_str()));
     };
     rvm_read_source();
+
+    // the modules of the VM's standard library are read by sema (ImportLib::read_source,
+    // rvm::module_source): a module that imports one gets the names it binds, and the modules
+    // `lib/` imports between themselves are read too
+    {
+        String       source("from enum import Enum, auto\n");
+        StringBuffer reader(source);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<String> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        CHECK(errors.empty());
+        REQUIRE(sema.bindings.find(StringRef("Enum")) != nullptr);
+        // `auto` is the class lib/enum.py binds: it is read from the source the host gave
+        REQUIRE(sema.bindings.find(StringRef("auto")) != nullptr);
+        delete mod;
+    }
+    // the modules the host does not have the source of stay unknown: their names are not reported
+    // and their attributes are unknown
+    {
+        String       source("import sys\nsys.argv\nsys.nope.nope\n");
+        StringBuffer reader(source);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<String> errors;
+        for (auto& err: sema.errors) {
+            errors.push_back(err->what());
+        }
+        CHECK(errors.empty());
+        delete mod;
+    }
 
     static const SoundnessCase cases[] = {
         // an operand of unknown type gives an unknown result (`path / "a"` is not a str)

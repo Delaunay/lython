@@ -19,16 +19,7 @@ std::size_t stack_remaining() {
     return here > bounds.low ? std::size_t(here - bounds.low) : 0;
 }
 
-bool stack_exhausted() {
-    static thread_local os::StackBounds bounds = os::thread_stack();
-    if (!bounds.known()) {
-        return false;
-    }
-    // a frame below the lowest address of the stack: the stack has run out (the margin above is
-    // what is kept for the error handling)
-    std::uintptr_t here = os::stack_address();
-    return here < bounds.low + stack_margin;
-}
+bool stack_exhausted() { return stack_remaining() < stack_margin; }
 
 void check_recursion(int depth) {
     if (depth > max_ast_depth || stack_exhausted()) {

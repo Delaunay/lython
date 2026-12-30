@@ -33,6 +33,8 @@ struct Signature {
     Array<StringRef> type_params;  // def f[T], and class C[T] for the methods
     bool             method  = false;  // the first parameter (self, cls) is not passed
     bool             builtin = false;  // builtin style messages ("len expected at most 1 argument")
+    // the call takes any number of positional arguments (*args): the extra ones are not an error
+    bool varargs = false;
 };
 
 using Overloads = Array<Signature>;

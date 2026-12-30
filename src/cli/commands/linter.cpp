@@ -91,14 +91,18 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     Array<Diagnostic> diagnostics = parser.diagnostics();
 
     std::string path = args.get<std::string>("--path");
-    if (!path.empty()) {
-        ImportLib::instance()->add_to_path(String(path.c_str()));
-    }
 
     // The imports of this analysis are its own: `lython lint` runs one analysis and ends, the hooks
     // another embedding set on the process wide cache (the wasm API, the tests) are not its
     // business, and the modules it reads are not kept for a later analysis of the process
     ImportLib imports;
+    // --path: the directory the modules of the program are looked up in. It goes to the cache of
+    // the process too: the parser names a module read from one of its directories after the name
+    // the importer gives it (Parser::parse_module, ImportLib::is_import_path)
+    if (!path.empty()) {
+        ImportLib::instance()->add_to_path(String(path.c_str()));
+        imports.add_to_path(String(path.c_str()));
+    }
     // the modules of the register VM: the ones it has the source of are analysed by sema, the
     // native modules (C++ code) are bound with unknown content
     imports.runtime_module = [](String const& name) {

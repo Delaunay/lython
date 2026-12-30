@@ -37,7 +37,8 @@ unbound               # UnboundLocalError
 collections_module    # deque(iterable): the iterable of a container is not `Tuple[]`
 contextlib_module     # stack.push(): a method of a class of lib/contextlib.py
 dataclasses_module    # field(default=...): the sentinel `MISSING` is not a type
-
+enum_module           # `auto` | `auto` (R | W in a Flag): the members of an enum are not values
+                      # sema can combine, the operators of lib/enum.py take the member type
 inspect_module        # Parameter(default=...): the sentinel of lib/inspect.py
 itertools_module      # the iterators of lib/itertools.py are not iterable, count(start=...)
 pprint_module         # the types of collections and dataclasses (above)

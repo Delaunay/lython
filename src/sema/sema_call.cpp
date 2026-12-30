@@ -746,12 +746,16 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
     }
 
     int offset = sig.method ? 1 : 0;  // python counts self in the messages of the methods
-    if (i < npos && !varargs) {
+    // the arguments of a method that takes any number of them (`def push(self, exit, *args)`)
+    // are not counted: the call gives one value and the method takes the rest
+    if (i < npos && !varargs && !sig.varargs) {
         if (sig.builtin) {
             arity(n,
                       fmtstr("TypeError: {} expected at most {}, got {}",
                              sig.name, plural(max_pos, "argument"), npos),
                       "E-type-arity");
+        } else if (sig.varargs) {
+            // `def push(self, exit, *args)`: the extra arguments are taken by *args
         } else if (min_pos == max_pos) {
             arity(n,
                       fmtstr("TypeError: {}() takes {} but {} {} given",
@@ -958,6 +962,8 @@ Signature SemanticAnalyser::user_signature(FunctionDef* def, String const& name,
     if (method && !sig.params.empty()) {
         sig.params[0].type = nullptr;
     }
+    // `def f(x, *args)`: the call takes any number of positional arguments
+    sig.varargs = arrow != nullptr && arrow->defaults.count(StringRef("*")) != 0;
     sig.returns = arrow != nullptr ? arrow->returns : nullptr;
     return sig;
 }

@@ -232,6 +232,17 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
         return nullptr;
     }
 
+    // the module already analysed: the cache owns it, no parsing and no sema. The check is before
+    // the source of the host is read: a module that imports itself (directly or through a cycle)
+    // is read once
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        auto found = imported.find(modulepath);
+        if (found != imported.end() && found->second.analysed) {
+            return &found->second;
+        }
+    }
+
     // the modules the host provides (the standard library of the register VM): its source is read
     // when the embedding gave it, the module is otherwise one of unknown content
     if (is_runtime_module(modulepath)) {
@@ -244,15 +255,6 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
         return nullptr;
     }
 
-    // the module already analysed: the cache owns it, no parsing and no sema
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        auto found = imported.find(modulepath);
-        if (found != imported.end() && found->second.analysed) {
-            return &found->second;
-        }
-    }
-
     // the module is not in the cache: it is parsed and analysed here, without the lock (another
     // thread doing the same imports it again and uses its own module, python's import lock does
     // the same: sharing one AST between two analyses is not an option). The paths are read under
@@ -263,8 +265,21 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
         paths = syspaths;
     }
 
+    // the module is being imported: an import of it, from inside its own source or from a cycle
+    // (lib/ has cycles), binds its names as unknown (python's partially initialised module) and
+    // reads it again once it is published. The entry is reserved here, under the lock, so two
+    // threads importing it at once do not both parse it
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (imported.count(modulepath) == 0) {
+            imported[modulepath].in_progress = true;
+        }
+    }
+
     Module* mod = internal_importfile(modulepath, paths);
     if (mod == nullptr) {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        imported.erase(modulepath);
         kwwarn(outlog(), "Could not load file {}", modulepath);
         return nullptr;
     }
@@ -287,23 +302,33 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     // publish it: the thread that gets there first owns the module, the other one frees its own
     // (the loser of the race is rare: it means two threads imported the same module at once)
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    if (ImportedLib* published = published_import(modulepath)) {
+    ImportedLib& importedlib = imported[modulepath];
+    if (importedlib.analysed) {
         // the analyser first: it refers to the nodes of the module
         sema.reset();
         delete mod;
-        return published;
+        return &importedlib;
     }
 
-    ImportedLib& importedlib = imported[modulepath];
-    importedlib.mod          = mod;
-    importedlib.sema         = std::move(sema);
-    importedlib.owns_mod     = true;
-    importedlib.analysed     = true;
+    importedlib.mod         = mod;
+    importedlib.sema        = std::move(sema);
+    importedlib.owns_mod    = true;
+    importedlib.analysed    = true;
+    importedlib.in_progress = false;
     return &importedlib;
 }
 
 ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String const& file,
                                                  String const& code) {
+    // the module already analysed: the cache owns it, no parsing and no sema
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        auto found = imported.find(name);
+        if (found != imported.end() && found->second.analysed) {
+            return &found->second;
+        }
+    }
+
     // the source is read under the name of the host, the file names it for the diagnostics
     String name_str = str(name);
     StringBuffer reader(code, file.empty() ? name_str : String(file.c_str()));
@@ -318,12 +343,14 @@ ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String c
     std::size_t  dot = mod->package.find_last_of('.');
     mod->package    = dot != String::npos ? mod->package.substr(0, dot) : String();
 
-    // the module already analysed: the cache owns it, no parsing and no sema
+    // the module is being imported: an import of it, from inside its own source or from a cycle
+    // (lib/ has cycles), binds its names as unknown (python's partially initialised module) and
+    // reads it again once it is published. The entry is reserved here, under the lock, so two
+    // threads importing it at once do not both parse it
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (ImportedLib* published = published_import(name)) {
-            delete mod;
-            return published;
+        if (imported.count(name) == 0) {
+            imported[name].in_progress = true;
         }
     }
 
@@ -340,18 +367,19 @@ ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String c
     mod->share_recursively();
 
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    if (ImportedLib* published = published_import(name)) {
+    ImportedLib& importedlib = imported[name];
+    if (importedlib.analysed) {
         // the analyser first: it refers to the nodes of the module
         sema.reset();
         delete mod;
-        return published;
+        return &importedlib;
     }
 
-    ImportedLib& importedlib = imported[name];
-    importedlib.mod          = mod;
-    importedlib.sema         = std::move(sema);
-    importedlib.owns_mod     = true;
-    importedlib.analysed     = true;
+    importedlib.mod         = mod;
+    importedlib.sema        = std::move(sema);
+    importedlib.owns_mod    = true;
+    importedlib.analysed    = true;
+    importedlib.in_progress = false;
     return &importedlib;
 }
 

@@ -151,7 +151,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         }
 
         ImportLib::ImportedLib* imported = importsys->import(StringRef(full), StringRef(package));
-        if (imported == nullptr || imported->mod == nullptr) {
+        if (imported == nullptr || imported->mod == nullptr || imported->in_progress) {
             if (!runtime_module(importsys, full) && type_checking_only == 0 && !dynamic_imports) {
                 SEMA_ERROR(n, ModuleNotFoundError, StringRef(full));
             }
@@ -202,7 +202,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
 
     ImportLib::ImportedLib* imported = importsys->importfile(n->module.value());
 
-    if (imported == nullptr || imported->mod == nullptr) {
+    if (imported == nullptr || imported->mod == nullptr || imported->in_progress) {
         if (!runtime_module(importsys, str(n->module.value())) && type_checking_only == 0 && !dynamic_imports) {
             SEMA_ERROR(n, ModuleNotFoundError, n->module.value());
         }
