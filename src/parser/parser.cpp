@@ -3230,7 +3230,6 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
             expr = parse_dictcomprehension(parser, parent, child, value, kind, depth);
         } else {
             expr = parse_comprehension<Comp>(parser, parent, child, kind, depth);
-            kwerror((parser->parsinglog), "Done {}", str(expr));
         }
     } else if (parser->token().type() == ',' || (kind != ')' && parser->token().type() == kind)) {
         // [a, ...]  or single element [a]  {a: b}

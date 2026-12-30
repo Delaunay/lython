@@ -16,6 +16,7 @@ Contents:
    stdlib
    testing
    jsonrpc
+   complexity
 
 
 Indices and tables
