@@ -1,0 +1,62 @@
+{
+  "files": [
+    {
+      "file": "tests/coverage/never_called.py",
+      "statements": 9,
+      "missed": 4,
+      "branches": 1,
+      "partial": 1,
+      "percent": 55,
+      "lines": [
+        {
+          "lineno": 3,
+          "executed": true
+        },
+        {
+          "lineno": 6,
+          "executed": true
+        },
+        {
+          "lineno": 7,
+          "executed": true
+        },
+        {
+          "lineno": 10,
+          "executed": true
+        },
+        {
+          "lineno": 11,
+          "executed": false
+        },
+        {
+          "lineno": 12,
+          "executed": false
+        },
+        {
+          "lineno": 13,
+          "executed": false
+        },
+        {
+          "lineno": 14,
+          "executed": false
+        },
+        {
+          "lineno": 17,
+          "executed": true
+        }
+      ],
+      "branches": [
+        {
+          "lineno": 12,
+          "ordinal": 0,
+          "kind": 1,
+          "loop": true,
+          "jump": false,
+          "fallthrough": false,
+          "folded_jump": false,
+          "folded_fallthrough": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "files": [
+    {
+      "file": "tests/coverage/loop_never.py",
+      "statements": 4,
+      "missed": 1,
+      "branches": 1,
+      "partial": 1,
+      "percent": 75,
+      "lines": [
+        {
+          "lineno": 2,
+          "executed": true
+        },
+        {
+          "lineno": 3,
+          "executed": true
+        },
+        {
+          "lineno": 4,
+          "executed": false
+        },
+        {
+          "lineno": 5,
+          "executed": true
+        }
+      ],
+      "branches": [
+        {
+          "lineno": 3,
+          "ordinal": 0,
+          "kind": 1,
+          "loop": true,
+          "jump": false,
+          "fallthrough": true,
+          "folded_jump": false,
+          "folded_fallthrough": false
+        }
+      ]
+    }
+  ]
+}

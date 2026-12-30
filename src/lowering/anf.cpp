@@ -2337,7 +2337,7 @@ void ANF::lower_if_chain(If_t* n, int i, int depth) {
                     emit(stmt);
                 }
 
-                If* nested = make_if(elif_test);
+                If* nested = located(make_if(elif_test), n->tests[k]);
                 emit(nested);
                 lower_body(nested->body, n->bodies[k], depth);
 
@@ -2407,7 +2407,7 @@ StmtRet ANF::whilestmt(While_t* n, int depth) {
             emit(stmt);
         }
 
-        If* exit = make_if(make_not(test));
+        If* exit = located(make_if(make_not(test)), n->test);
         emit(exit);
 
         with_body(exit->body, [&]() {
