@@ -3575,6 +3575,43 @@ static void print_expressions(lython::Module* mod, Array<StmtNode*>& body) {
     }
 }
 
+// the modules the VM can import (the same sources as VM::import): the native modules, the frozen
+// ones, the loaders of the standard library and the loaders of the program's search path
+// (VM::path, the directories run_source adds). Sema asks it through ImportLib::runtime_module to
+// know which imports name a module whose content it does not read: an import of a module none of
+// them provides is a ModuleNotFoundError, reported by `lython rvm --strict` like any other
+// diagnostic. The dotted names (`os.path`) and the namespace packages are handled by sema itself
+// (sema_import.cpp `runtime_module`, ImportLib::is_namespace_package).
+static bool vm_provides_module(VM const& vm, std::string const& name) {
+    if (is_native_module(name) || find_frozen(name) != nullptr) {
+        return true;
+    }
+    // the loaders whose capability the VM was not granted never run (VM::import)
+    auto usable = [&](Loader const& loader) { return (loader.required() & ~vm.capabilities.bits) == 0; };
+    ModuleSource source;
+    for (auto const& loader: vm.loaders) {
+        if (!usable(*loader)) {
+            continue;
+        }
+        // the library loaders (FrozenLoader, LibraryLoader) are asked whatever the search path is
+        if (VM::is_library_loader(*loader)) {
+            if (loader->find(name, {}, source)) {
+                return true;
+            }
+            continue;
+        }
+        if (loader->find(name, vm.path, source)) {
+            return true;
+        }
+        std::vector<std::string> portions;
+        loader->namespace_portions(name, vm.path, portions);
+        if (!portions.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::unique_ptr<lython::Module>
 analyse_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error) {
     std::string const& filename = options.filename;
@@ -3675,11 +3712,15 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
     // sema is the only pass that checks them, the lowering and the compiler assume valid code.
     // The other diagnostics (NameError, TypeError, AttributeError, ...) are runtime errors in
     // python, the program still runs (a `try` can expect them): `lython lint` shows them.
-    // The imports are not followed: every module is analysed when it is compiled.
+    // The imports are not followed: every module is analysed when it is compiled. Sema still
+    // knows which of them name a module the VM cannot import at all (vm_provides_module), so that
+    // `--strict` reports the missing ones.
     {
         ImportLib imports;
         imports.read_files     = false;
-        imports.runtime_module = [](lython::String const&) { return true; };
+        imports.runtime_module = [&](lython::String const& name) {
+            return vm_provides_module(vm, std::string(name.data(), name.size()));
+        };
 
         // what sema makes from the shared builtin types belongs to this module
         lython::GCObject* previous_owner = lython::GCObject::shared_owner();
@@ -3796,7 +3837,9 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         if ((folding.generated() || strict_after_fold) && options.mode != CompileMode::Eval) {
             ImportLib imports;
             imports.read_files     = false;
-            imports.runtime_module = [](lython::String const&) { return true; };
+            imports.runtime_module = [&](lython::String const& name) {
+                return vm_provides_module(vm, std::string(name.data(), name.size()));
+            };
 
             lython::GCObject* previous_owner = lython::GCObject::shared_owner();
             lython::GCObject::shared_owner() = mod.get();

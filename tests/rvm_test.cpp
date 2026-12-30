@@ -1642,3 +1642,78 @@ TEST_CASE("RVM_strict_sema") {
         REQUIRE(out.str() == "caught\n");
     }
 }
+
+// VM::strict_sema and the imports: a module the VM cannot import (none of its loaders, VM::path,
+// the native modules, the frozen ones and the library has it) is a ModuleNotFoundError even
+// though its content stays unknown; the modules it can import are silent
+TEST_CASE("RVM_strict_sema_imports") {
+    outlog().disable_all();
+    std::string const missing = "try:\n"
+                                "    import no_such_module_xyz\n"
+                                "except ModuleNotFoundError:\n"
+                                "    print('caught')\n";
+    std::string const provided = "import math, json, collections, os.path\n"
+                                 "from collections import OrderedDict\n"
+                                 "print('ok')\n";
+
+    {
+        // without --strict the diagnostic is a runtime error the program catches
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source(missing, "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "caught\n");
+    }
+    {
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(missing, "strict.py");
+        REQUIRE(!r.ok);
+        REQUIRE(out.str().empty());
+        INFO(r.error);
+        REQUIRE(r.error.find("strict.py:2: ModuleNotFoundError: No module named 'no_such_module_xyz'") !=
+                std::string::npos);
+        REQUIRE(r.error.find("1 error(s) (--strict)") != std::string::npos);
+    }
+    {
+        // `from m import thing`: the module is reported once, the name it binds is not reported
+        // again (its type is unknown)
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("from no_such_module_xyz import thing\nthing()\n", "strict.py");
+        REQUIRE(!r.ok);
+        INFO(r.error);
+        REQUIRE(r.error.find("1 error(s) (--strict)") != std::string::npos);
+    }
+    {
+        // the modules the VM provides: native, library, dotted names
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(provided, "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "ok\n");
+    }
+    {
+        // a module of the program: the loaders of the VM (here a memory file system) find it
+        auto fs = std::make_shared<rvm::MemoryFileSystem>();
+        fs->add("strict_mod.py", "x = 1\n");
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        vm.loaders.push_back(rvm::memory_loader(fs));
+        rvm::RunResult r = vm.run_source("import strict_mod\nprint(strict_mod.x)\n", "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "1\n");
+    }
+}

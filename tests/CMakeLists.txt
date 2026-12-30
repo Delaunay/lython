@@ -436,6 +436,19 @@ SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+# --strict and the imports: a module the VM cannot import (no loader, no directory of the search
+# path, no native or frozen module has it) is a ModuleNotFoundError, reported even though its
+# content stays unknown; without --strict the program catches it and runs
+ADD_TEST(
+  NAME lython_rvm_strict_import
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\"; \"$0\" rvm --strict --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict_import.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES
+  PASS_REGULAR_EXPRESSION "^caught\n[^\n]*strict_import.ly:2: ModuleNotFoundError: No module named 'no_such_module_xyz'\n1 error")
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "caught\n[^\n]*caught")
 # the sandbox flags (rvm/limits.h): --sandbox refuses the modules that touch the OS and captures
 # the output, --allow grants exactly the capabilities it names, --deny takes names out of the whole
 # set, an unknown name is an error. One test per run: ctest matches a PASS_REGULAR_EXPRESSION
