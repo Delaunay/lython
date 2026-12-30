@@ -1,7 +1,8 @@
+from typing import Any
 import re
 
 # the syntax: (pattern, text) searched, the match and its groups
-cases = [
+cases: Any = [
     (r"abc", "xxabcxx"), (r"a.c", "a\nc abc"), (r"a.c", "a\nc"), (r"^abc$", "abc"), (r"^b", "a\nb"),
     (r"a$", "a\n"), (r"a\Z", "a\n"), (r"\Aa", "ba"), (r"a|b|c", "xxc"), (r"(a|ab)(c|bcd)(d*)", "abcd"),
     (r"a*", "aaab"), (r"a+", "baaa"), (r"a?b", "ab"), (r"a{2}", "aaaa"), (r"a{2,}", "aaaaa"),
@@ -138,7 +139,7 @@ re.purge()
 print(re.compile("cached") is re.compile("cached"), re.compile("x", re.I) is re.compile("x", re.I))
 
 # errors: the message, the position, the line and column
-errors = ["a(b", "a)b", "(?P<n>a)(?P<n>b)", "(?P<1n>a)", "(?P=missing)", "(?P", "(?Px)", "*a", "a**", "a{2}{3}",
+errors: Any = ["a(b", "a)b", "(?P<n>a)(?P<n>b)", "(?P<1n>a)", "(?P=missing)", "(?P", "(?Px)", "*a", "a**", "a{2}{3}",
           "[a", "[z-a]", r"[\d-z]", r"\q", r"[\q]", "(?<=a+)b", r"(?<=a*)b", "(?<x)", "(?z)", "(?i", "(?-",
           "(?i-i:a)", "(?L)a", "(?au)a", "a(?i)", r"\1", r"(a)\2", r"(a\1)", "x{2,1}", r"\x4", r"\u12", "(?#abc",
           "(?(2)a|b)", "(?(0)a)", "(?(x)a)", "(a)(?(1)a|b|c)", "abc\n(d", r"\8", "(?", "[]", "(?<", r"\N{x}",

@@ -101,6 +101,9 @@ String protocol_name(TypeExpr* type);
 // (range, generator[T], coroutine[T], dict_keys[T], dict_values[T], dict_items[T], ellipsis):
 // they are not bound as names, the programs see the values, not the classes
 bool is_object_type(String const& name);
+
+// the protocols of the stub (`Iterable`, `Iterator`, `Sized`, `Hashable`)
+bool is_protocol_type(String const& name);
 // the names of the classes sema does not model (type, super, property, staticmethod,
 // classmethod, bytearray, memoryview, slice): they answer every attribute (`__getattr__`)
 bool is_open_class(String const& name);
