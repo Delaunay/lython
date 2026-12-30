@@ -3970,6 +3970,12 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
         path.push_back(dirname(filename));
     }
 
+    // the main module is in sys.modules before its source is compiled (python does the same):
+    // the sema of `--strict` asks the VM what it can import (vm_provides_module) while the
+    // source is compiled, so `import __main__` finds it in the table already
+    Module* module = new_module("__main__");
+    modules->table.set(str("__main__"), TValue::object(module));
+
     std::string error;
     Proto*      proto = compile_source(*this, code, filename, error);
     if (proto == nullptr) {
@@ -3989,7 +3995,6 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
     }
 
     // the globals of python's __main__ (__loader__ is None, python's is a SourceFileLoader)
-    Module* module = new_module("__main__");
     pins.push_back(TValue::object(module));
     Dict* g = module->globals;
     g->table.set(TValue::object(names.__package__), TValue::none());

@@ -341,7 +341,9 @@ the VM answers the imports with what its own loaders can load (the modules alrea
 the native modules, the frozen ones, the library directory and the loaders of the directories of
 ``sys.path`` -- ``VM::search_path``, the list ``prepare_sys`` builds: ``VM::path``, ``LYTHONPATH``,
 the library directory and ``"."``), so the modules of the program are found and the rest is
-reported. A module the program puts on ``sys.path`` at run time is not seen by sema; a program that
+reported. Sema reads ``sys.path`` once the program filled it (a module compiled after a
+``sys.path.append`` is judged against the new list); the directories ``VM::path`` holds before the
+first run are not on ``sys.path`` yet, so a module only they have is reported. A program that
 touches ``sys.path`` / ``sys.modules`` / ``__import__`` makes every import possible and is not
 reported (the soundness rule above).
 

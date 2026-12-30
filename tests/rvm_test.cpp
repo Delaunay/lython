@@ -5,6 +5,7 @@
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
 #include "rvm/vm.h"
+#include "os/env.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1720,29 +1721,34 @@ TEST_CASE("RVM_strict_sema_imports") {
         REQUIRE(out.str() == "1\n");
     }
     {
-        // the current directory is on sys.path (prepare_sys appends "."): a module there is found
-        std::filesystem::path const cwd = std::filesystem::current_path();
-        std::filesystem::path const dir = cwd / "rvm_strict_cwd";
-        std::filesystem::remove_all(dir);
-        std::filesystem::create_directories(dir);
+        // the current directory is on sys.path ("." the importer appends): a module there is
+        // found. The script is in ANOTHER directory, so the only way to find it is "."
+        std::filesystem::path const base = std::filesystem::temp_directory_path() / "rvm_strict_cwd";
+        std::filesystem::path const here = base / "here";
+        std::filesystem::path const other = base / "other";
+        std::filesystem::remove_all(base);
+        std::filesystem::create_directories(here);
+        std::filesystem::create_directories(other);
         {
-            std::ofstream file(dir / "cwdmod.py");
+            std::ofstream file(here.string() + "/cwdmod.py");
             file << "x = 4\n";
         }
-        std::filesystem::current_path(dir);
+        std::filesystem::path const script = other.string() + "/strict.py";
+        std::filesystem::current_path(here);
         rvm::VM           vm;
         std::stringstream out;
         vm.out           = &out;
         vm.strict_sema   = true;
-        rvm::RunResult r = vm.run_source("import cwdmod\nprint(cwdmod.x)\n", "strict.py");
-        std::filesystem::current_path(cwd);
-        std::filesystem::remove_all(dir);
+        rvm::RunResult r = vm.run_source("import cwdmod\nprint(cwdmod.x)\n", script.string());
+        std::filesystem::current_path(std::filesystem::temp_directory_path());
+        std::filesystem::remove_all(base);
         INFO(r.error);
         REQUIRE(r.ok);
         REQUIRE(out.str() == "4\n");
     }
     {
-        // a namespace package (PEP 420): a directory without __init__.py is a module
+        // a namespace package (PEP 420): `import nspkg` is the bare directory without
+        // __init__.py, found by the loader's namespace_portions only
         auto fs = std::make_shared<rvm::MemoryFileSystem>();
         fs->add("/lib/nspkg/m.py", "x = 2\n");
         rvm::VM           vm;
@@ -1751,107 +1757,83 @@ TEST_CASE("RVM_strict_sema_imports") {
         vm.strict_sema   = true;
         vm.loaders.push_back(rvm::memory_loader(fs));
         vm.path.push_back("/lib");  // the directory of the program, on sys.path
-        rvm::RunResult r = vm.run_source("import nspkg.m\nprint(nspkg.m.x)\n", "strict.py");
-        INFO(r.error);
-        REQUIRE(r.ok);
-        REQUIRE(out.str() == "2\n");
+        rvm::RunResult bare = vm.run_source("import nspkg\nprint(nspkg.__path__)\n", "strict.py");
+        INFO(bare.error);
+        REQUIRE(bare.ok);
+        REQUIRE(out.str() == "['/lib/nspkg']\n");
     }
     {
         // a loader the VM was not granted (no FileRead: the disk loaders never run, VM::import
-        // raises ModuleNotFoundError): the module is reported by --strict too
-        rvm::VM           vm{rvm::Capabilities{rvm::Capability::Output}};
-        std::stringstream out;
-        vm.out           = &out;
-        vm.strict_sema   = true;
-        vm.loaders.push_back(std::make_shared<rvm::PathLoader>(std::make_shared<rvm::DiskFileSystem>()));
-        rvm::RunResult r = vm.run_source(missing, "strict.py");
-        REQUIRE(!r.ok);
-        INFO(r.error);
-        REQUIRE(r.error.find("No module named 'no_such_module_xyz'") != std::string::npos);
+        // raises ModuleNotFoundError): a module that IS on the disk is reported by --strict too,
+        // and the same VM with FileRead is silent
+        std::filesystem::path const base = std::filesystem::temp_directory_path() / "rvm_strict_caps";
+        std::filesystem::remove_all(base);
+        std::filesystem::create_directories(base);
+        {
+            std::ofstream file(base.string() + "/capsmod.py");
+            file << "x = 5\n";
+        }
+        std::string const probe = "import capsmod\nprint(capsmod.x)\n";
+        {
+            rvm::VM vm{rvm::Capabilities{rvm::Capability::Output}};  // no FileRead
+            std::stringstream out;
+            vm.out           = &out;
+            vm.strict_sema   = true;
+            vm.loaders.push_back(std::make_shared<rvm::PathLoader>(std::make_shared<rvm::DiskFileSystem>()));
+            vm.path.push_back(base.string());
+            rvm::RunResult strict = vm.run_source(probe, "strict.py");
+            REQUIRE(!strict.ok);
+            INFO(strict.error);
+            REQUIRE(strict.error.find("No module named 'capsmod'") != std::string::npos);
+            REQUIRE(strict.error.find("1 error(s) (--strict)") != std::string::npos);
+        }
+        {
+            rvm::VM vm{rvm::Capabilities{rvm::Capability::Output, rvm::Capability::FileRead}};
+            std::stringstream out;
+            vm.out           = &out;
+            vm.strict_sema   = true;
+            vm.loaders.push_back(std::make_shared<rvm::PathLoader>(std::make_shared<rvm::DiskFileSystem>()));
+            vm.path.push_back(base.string());
+            rvm::RunResult r = vm.run_source(probe, "strict.py");
+            INFO(r.error);
+            REQUIRE(r.ok);
+            REQUIRE(out.str() == "5\n");
+        }
+        std::filesystem::remove_all(base);
     }
     {
-        // a module already in sys.modules (`import __main__`): VM::import answers from the table,
-        // the predicate does the same
+        // a module already in sys.modules: `import __main__` (the module the VM runs is in the
+        // table before its code runs, python does the same) and a module of a first run imported
+        // again by a second one
         rvm::VM           vm;
         std::stringstream out;
         vm.out           = &out;
         vm.strict_sema   = true;
         rvm::RunResult r = vm.run_source("import __main__\nprint('ok')\n", "strict.py");
-        std::cout << "H ok=" << r.ok << "\n";
-        rvm::VM plain;
-        std::stringstream plain_out;
-        plain.out = &plain_out;
-        rvm::RunResult pr = plain.run_source("import __main__\nprint('ok')\n", "strict.py");
-        std::cout << "H plain ok=" << pr.ok << " out=" << plain_out.str() << "\n";
-        std::cout << "H plain find=" << (plain.modules->table.find(plain.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm find now=" << (vm.modules->table.find(vm.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm main_file=" << vm.main_file << " main_source=" << vm.main_source.size() << "\n";
-        std::cout << "H vm modules ptr=" << vm.modules << " sys_module=" << vm.sys_module << "\n";
-        std::cout << "H vm modules keys:";
-        for (rvm::HashTable::Entry const& e: vm.modules->table.entries) {
-            std::cout << " <" << (e.key.is<rvm::String>() ? e.key.as<rvm::String>()->data : "?") << ">";
-        }
-        std::cout << "\n";
-        std::cout << "H vm modules after plain=" << vm.modules << "\n";
-        std::cout << "H vm modules live keys:";
-        for (rvm::HashTable::Entry const& e: vm.modules->table.entries) {
-            std::cout << " <" << (e.key.is<rvm::String>() ? e.key.as<rvm::String>()->data : "?") << ">";
-        }
-        std::cout << "\n";
-        rvm::VM fresh4;
-        std::cout << "H fresh4 find=" << (fresh4.modules->table.find(fresh4.str("__main__")) != nullptr) << "\n";
-        std::cout << "H plain modules ptr=" << plain.modules << " plain keys:";
-        for (rvm::HashTable::Entry const& e: plain.modules->table.entries) {
-            std::cout << " <" << (e.key.is<rvm::String>() ? e.key.as<rvm::String>()->data : "?") << ">";
-        }
-        std::cout << "\n";
-        std::cout << "H plain find again=" << (plain.modules->table.find(plain.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm find third=" << (vm.modules->table.find(vm.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm modules ptr third=" << vm.modules << "\n";
-        std::cout << "H vm modules keys third:";
-        for (rvm::HashTable::Entry const& e: vm.modules->table.entries) {
-            std::cout << " <" << (e.key.is<rvm::String>() ? e.key.as<rvm::String>()->data : "?") << ">";
-        }
-        std::cout << "\n";
-        std::cout << "H vm modules live third=" << (vm.modules->table.find(vm.modules->table.entries[0].key) != nullptr) << "\n";
-        std::cout << "H vm str main=" << vm.str("__main__").is<rvm::String>() << "\n";
-        std::cout << "H vm find by str=" << (vm.modules->table.find(vm.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm modules keys4:";
-        for (rvm::HashTable::Entry const& e: vm.modules->table.entries) {
-            std::cout << " <" << (e.key.is<rvm::String>() ? e.key.as<rvm::String>()->data : "?") << ">";
-        }
-        std::cout << "\n";
-        std::cout << "H vm modules live4=" << (vm.modules->table.find(vm.modules->table.entries[0].key) != nullptr) << "\n";
-        std::cout << "H vm modules sys4=" << (vm.modules->table.find(vm.str("sys")) != nullptr)
-                  << " builtins4=" << (vm.modules->table.find(vm.str("builtins")) != nullptr) << "\n";
-        std::cout << "H vm modules main4=" << (vm.modules->table.find(vm.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm modules set test: ";
-        vm.modules->table.set(vm.str("__main__"), vm.modules->table.entries[0].value);
-        std::cout << (vm.modules->table.find(vm.str("__main__")) != nullptr) << "\n";
-        std::cout << "H vm modules keys5:";
-        for (rvm::HashTable::Entry const& e: vm.modules->table.entries) {
-            std::cout << " <" << (e.key.is<rvm::String>() ? e.key.as<rvm::String>()->data : "?") << ">";
-        }
-        std::cout << "\n";
-        std::cout << "H vm modules live5=" << (vm.modules->table.find(vm.modules->table.entries[0].key) != nullptr) << "\n";
-        std::cout << "H vm modules main5=" << (vm.modules->table.find(vm.str("__main__")) != nullptr) << "\n";
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "ok\n");
+        rvm::RunResult again = vm.run_source("import __main__\nprint('again ok')\n", "strict.py");
+        INFO(again.error);
+        REQUIRE(again.ok);
+        REQUIRE(out.str() == "ok\nagain ok\n");
     }
     {
         // the directories of LYTHONPATH are on sys.path (prepare_sys): a module there is found
-        std::string const dir = std::filesystem::temp_directory_path() / "rvm_strict_sema_path";
+        std::string const dir = (std::filesystem::temp_directory_path() / "rvm_strict_sema_path").string();
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         {
             std::ofstream file(dir + "/lpmod.py");
             file << "x = 3\n";
         }
-        setenv("LYTHONPATH", dir.c_str(), 1);
+        lython::os::setenv("LYTHONPATH", dir);
         rvm::VM           vm;
         std::stringstream out;
         vm.out           = &out;
         vm.strict_sema   = true;
         rvm::RunResult r = vm.run_source("import lpmod\nprint(lpmod.x)\n", "strict.py");
-        unsetenv("LYTHONPATH");
+        lython::os::unsetenv("LYTHONPATH");
         std::filesystem::remove_all(dir);
         INFO(r.error);
         REQUIRE(r.ok);
