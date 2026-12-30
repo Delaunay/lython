@@ -97,6 +97,14 @@ imports resolve against them (``from .base import VALUE`` in ``pkg.sub`` reads `
 ``ImportError`` (``attempted relative import with no known parent package``). The errors of an
 imported module are its own: the module importing it is not blamed for them.
 
+A module that is being imported binds its names as unknown (python's partially initialised
+module): ``lib/`` has import cycles (``enum`` and ``inspect`` read each other) and a module may
+import itself, and the entry of a module is reserved in the cache under its lock before its source
+is read, so two threads importing it at once do not both parse it. The source of the modules the
+host provides (``read_source``) is turned off by ``read_host_source``, the files of the import
+paths by ``read_files``: the compile time sema of the register VM turns both off (every module is
+analysed when it is compiled).
+
 ``lython lint`` brings its own ``ImportLib``: it sets the hooks of the embedding it is (the modules
 of the register VM, ``provides_module`` / ``module_source``) for the analysis it runs and ends, so
 the hooks another embedding set on the process wide cache are not read by it, and the modules it
