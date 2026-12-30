@@ -866,6 +866,7 @@ argparse::ArgumentParser* TestsCmd::parser() {
         .default_value(false)
         .implicit_value(true);
     p->add_argument("--json")
+        .metavar("file")
         .help("write the report as a JSON document to this file (stdout keeps the summary)")
         .default_value(std::string(""));
     return p;
