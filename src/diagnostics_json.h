@@ -22,6 +22,10 @@
 
 namespace lython {
 
+// the four location attributes of a range, null when the node has none (the AST export writes
+// its ranges with it too)
+json::Value range_json(DiagnosticRange const& range);
+
 // one diagnostic as a JSON object
 json::Value diagnostic_json(Diagnostic const& diagnostic);
 

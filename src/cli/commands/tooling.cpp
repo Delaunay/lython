@@ -4,6 +4,7 @@
 #include "json/json.h"
 #include "lsp/lsp.h"
 #include "logging/logging.h"
+#include "mcp/tools.h"
 #include "os/terminal.h"
 #include "revision_data.h"
 #include "sema/importlib.h"
@@ -86,9 +87,9 @@ void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
 constexpr char const* mcp_protocol_version = "2025-06-18";
 
 // the MCP methods of the transport itself: `initialize` (the version the client asked for, ours
-// when it asked for none), `tools/list` and `ping`. The tools are registered on top of the same
-// dispatcher (the tool table is empty until the code tools land)
-void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
+// when it asked for none), `tools/list`, `tools/call` and `ping`. The tools are registered on top
+// of the same dispatcher (the tool table is the one of src/mcp/tools.cpp)
+void register_mcp_methods(jsonrpc::Dispatcher& dispatcher, mcp::Workspace& workspace) {
     dispatcher.register_method("initialize", [](jsonrpc::Value const& params) {
         jsonrpc::Value version(mcp_protocol_version);
         if (jsonrpc::Value const* asked = params.find("protocolVersion")) {
@@ -111,11 +112,16 @@ void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
         return jsonrpc::Value(std::move(result));
     });
 
-    // the tools of the server: an empty table until the code tools land
+    // the tools of the server: the table of `src/mcp/tools.cpp`, the calls answered by the tools
+    // over the analysis cache of the workspace
     dispatcher.register_method("tools/list", [](jsonrpc::Value const&) {
         jsonrpc::Object result;
-        result.emplace_back("tools", jsonrpc::Array());
+        result.emplace_back("tools", jsonrpc::Value(mcp::tool_descriptions()));
         return jsonrpc::Value(std::move(result));
+    });
+
+    dispatcher.register_method("tools/call", [&workspace](jsonrpc::Value const& params) {
+        return mcp::tool_call(workspace, params);
     });
 
     // the MCP `ping` answers an empty object (the LSP `ping` of the base protocol answers null)
@@ -124,9 +130,14 @@ void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
 
 }  // namespace
 
-void register_transport_methods(jsonrpc::Dispatcher& dispatcher, jsonrpc::Framing framing) {
+void register_transport_methods(jsonrpc::Dispatcher& dispatcher,
+                                jsonrpc::Framing     framing,
+                                mcp::Workspace*      workspace) {
     if (framing == jsonrpc::Framing::Line) {
-        register_mcp_methods(dispatcher);
+        if (workspace == nullptr) {
+            throw std::invalid_argument("the MCP server needs a workspace");
+        }
+        register_mcp_methods(dispatcher, *workspace);
     } else {
         register_lsp_methods(dispatcher);
     }
@@ -260,16 +271,16 @@ argparse::ArgumentParser* McpCmd::parser() {
 }
 
 int McpCmd::main(argparse::ArgumentParser const& args) {
+    // the directory the tools read and the paths they are confined to
+    std::string root = args.get<std::string>("--root");
+    mcp::Workspace workspace(root);
+
     // the extra import path of the tools, as `lython lint --path`
     std::string path = args.get<std::string>("--path");
-    if (!path.empty()) {
-        ImportLib::instance()->add_to_path(String(path.c_str()));
-    }
-    // the directory the tools read: the code tools of the next part, the table is empty here
-    (void)args.get<std::string>("--root");
+    workspace.add_import_path(path);
 
     jsonrpc::Dispatcher dispatcher;
-    register_transport_methods(dispatcher, jsonrpc::Framing::Line);
+    register_transport_methods(dispatcher, jsonrpc::Framing::Line, &workspace);
     return serve(jsonrpc::Framing::Line, dispatcher);
 }
 

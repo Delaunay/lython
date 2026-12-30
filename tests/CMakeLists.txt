@@ -17,6 +17,7 @@ TARGET_LINK_LIBRARIES(liblythontest Catch2::Catch2 liblython liblogging)
 SET(TEST_LIBRARIES
   Catch2::Catch2
   liblython
+  liblythontooling
   liblogging
   liblythontest
 )
@@ -45,6 +46,26 @@ ADD_EXECUTABLE(fuzzer
   ${TEST_HEADERS}
 )
 TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
+
+# the seeded differential tests of the fuzzer (tests/fuzz_test.cpp): the programs the grammar
+# writes must pass (the typed rule), must parse (the untyped one), and must survive the whole
+# pipeline. The ctest is `fuzz` and the label is `fuzz` too, so `ctest -L fuzz` runs it alone
+# (`ctest -R fuzz` also matches `lython_fmt_fuzz`, whose name only holds the word, and `ctest -R
+# "^fuzz$"` the new test alone). FUZZ_round_trip is in the binary and fails on master on purpose
+# (two printer bugs the grammar writes hit on most seeds, reported to the project); it is tagged
+# `[!shouldfail]` in the source, so the binary exits 0 while it fails and this ctest turns red the
+# moment the printer is fixed -- that is when the tag comes off.
+ADD_EXECUTABLE(fuzz_test main.cpp fuzz_test.cpp ${TEST_HEADERS})
+TARGET_LINK_LIBRARIES(fuzz_test liblythonfuzz ${TEST_LIBRARIES})
+ADD_DEPENDENCIES(fuzz_test liblython liblogging liblythonfuzz)
+IF(WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage fuzz_test)
+ENDIF()
+ADD_TEST(
+  NAME fuzz
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
+SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
@@ -102,6 +123,7 @@ TEST_MACRO(equality .)
 TEST_MACRO(pool .)
 TEST_MACRO(utilities .)
 TEST_MACRO(attribute .)
+TEST_MACRO(doctest .)
 TEST_MACRO(vm .)
 # every tests/rvm/<name>.py program is three ctests of its own (each ctest has the 60s timeout
 # of CI): rvm.<name>, rvm_gc_stress.<name> and rvm_no_fold.<name> run one section (-c) of
@@ -152,9 +174,15 @@ TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
 TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(rvm_sandbox .)
+# the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
+# (src/mcp/tools). LY_MCP_FIXTURE is the source tree, so the test reads the same fixture
+# (tests/mcp/proj) as the `lython_mcp` ctest
+TEST_MACRO(mcp .)
+TARGET_COMPILE_DEFINITIONS(mcp_test PRIVATE LY_MCP_FIXTURE="${CMAKE_SOURCE_DIR}/tests/mcp")
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
 TEST_MACRO(complexity .)
+TEST_MACRO(ast_json .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 
@@ -214,6 +242,9 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage jsonrpc_test)
 ENDIF()
 ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
+
+# the code query library alone (src/tooling): the modules, the symbol table, the call graph
+TEST_MACRO(tooling .)
 
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
@@ -355,6 +386,10 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 # message of the protocol (no reply). The script ends with a request, so the server only ends
 # (status 0) when the input is closed.
 #
+# The server runs on the fixture of tests/mcp/proj (`--root`): the tools/list reply is the table of
+# the tools and the tools/call replies are the diagnostics of that fixture (three small files: one
+# clean, one that does not parse, one importing a module that is not there).
+#
 # Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
 # pattern of a PASS_REGULAR_EXPRESSION list, so a list of patterns would let a missing or a wrong
 # reply through (a `ping` that answers null passed such a test). The checker compares the whole
@@ -362,9 +397,10 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 ADD_TEST(
   NAME lython_mcp
   WORKING_DIRECTORY .
-  COMMAND sh -c "sh \"$1\" | \"$0\" mcp 2>/dev/null | python3 \"$2\""
+  COMMAND sh -c "sh \"$1\" | \"$0\" mcp --root \"$3\" 2>/dev/null | python3 \"$2\""
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_stdio.sh
     ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_stdio_expected.py
+    ${CMAKE_SOURCE_DIR}/tests/mcp/proj
 )
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # the error marker of the logging system (its brackets are escaped: an unescaped \[E\] is the
@@ -808,6 +844,60 @@ SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
   FAIL_REGULAR_EXPRESSION "KeyError")
 
+# an assert without a message reports the values of the comparison (`assert 1 == 2`), not the
+# operands of a chained one (they are kept only for a single comparison). The expectations are
+# chained with `.*` in the order the tests run: a PASS_REGULAR_EXPRESSION passes on any one of its
+# alternatives, so `a|b` would pass on `b` alone (and on `status=1`)
+ADD_TEST(
+  NAME lython_tests_assert_values
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cd ${CMAKE_CURRENT_BINARY_DIR}; \"$0\" tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/assert_values -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_assert_values PROPERTIES
+  PASS_REGULAR_EXPRESSION "AssertionError: assert 1 == 2.*AssertionError: assert 2 == 5.*AssertionError: assert None is not None.*AssertionError: assert \\['a'\\] == \\['b'\\].*AssertionError: assert 1 < 3 < 2.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "StopIteration|__eq__|__lt__|assert assert")
+
+# the assertions that keep no operands report the line of the source that was asserted, prefixed
+# with `assert` (record_failure, src/cli/commands/tests.cpp): the message of an AssertionError
+# with no message of its own comes from the traceback the runner already has
+ADD_TEST(
+  NAME lython_tests_plain_assert
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cd ${CMAKE_CURRENT_BINARY_DIR}; \"$0\" tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/plain_assert; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_plain_assert PROPERTIES
+  PASS_REGULAR_EXPRESSION "AssertionError: assert truthy\\(0\\).*AssertionError: assert 1 < 3 < 2.*AssertionError: very bad.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "assert assert|AssertionError\n")
+
+# the same report, read back: the message of the plain assertions is in the JSON document too
+# (tests/cli/tests/check.py checks the records of a run over tests/cli/tests/failure)
+ADD_TEST(
+  NAME lython_tests_json_plain_assert
+  WORKING_DIRECTORY .
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/plain_assert --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json > /dev/null; echo status=$?; echo values=$(grep -c 'AssertionError: assert ' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json); echo doubled=$(grep -c 'assert assert' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json); echo bare=$(grep -c '\"message\": \"AssertionError\"' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json)"
+)
+SET_TESTS_PROPERTIES(lython_tests_json_plain_assert PROPERTIES
+  PASS_REGULAR_EXPRESSION "status=1.*values=2.*doubled=0.*bare=0")
+
+# a splice of a test file is expanded into its code: the comptime pass runs on a test file even
+# though its constants are not folded (compile_file sets VM::fold_constants, not CompileOptions::fold)
+LYTHON_TESTS(splice)
+SET_TESTS_PROPERTIES(lython_tests_splice PROPERTIES
+  PASS_REGULAR_EXPRESSION "all tests passed|status=0"
+  FAIL_REGULAR_EXPRESSION "comptime.splice\\(\\) is replaced|test_spliced FAILED|did not pass")
+
+# the report of a run over a file with a sema diagnostic: the records of the diagnostics are in
+# the report (they are made while the module they point into is still there)
+ADD_TEST(
+  NAME lython_tests_json_diagnostics
+  WORKING_DIRECTORY .
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/sema_error --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_diagnostics.json > /dev/null; echo status=$?; echo records=$(grep -c E-name-undefined ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_diagnostics.json)"
+)
+SET_TESTS_PROPERTIES(lython_tests_json_diagnostics PROPERTIES
+  PASS_REGULAR_EXPRESSION "status=1.*records=2")
+
 # any other exception is an error, its type is in the message (python writes KeyError: 'nope')
 LYTHON_TESTS(error -v)
 SET_TESTS_PROPERTIES(lython_tests_error PROPERTIES
@@ -851,6 +941,16 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_test_alias PROPERTIES
   PASS_REGULAR_EXPRESSION "all tests passed.*status=0")
+
+# --json <file>: the report is a JSON document (the same writer as `lython lint --json`), read
+# back by tests/cli/tests/check.py, a lython program that checks its records with the json module
+ADD_TEST(
+  NAME lython_tests_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/failure --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_report.json > /dev/null; echo status=$?; ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython rvm --file ${CMAKE_SOURCE_DIR}/tests/cli/tests/check.py ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_report.json; echo status=$?"
+)
+SET_TESTS_PROPERTIES(lython_tests_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "status=1.*the report is what the runner says it is.*status=0")
 
 IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage lython)
