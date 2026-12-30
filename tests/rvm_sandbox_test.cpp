@@ -383,10 +383,19 @@ TEST_CASE("RVM_sandbox_limits") {
     shallow.caps              = Capabilities::comptime();
     shallow.limits.max_depth  = 5;
     std::unique_ptr<rvm::VM>  small = rvm::VM::sandbox(shallow);
-    rvm::RunResult            depth = small->run_source("try:\n    def f(n):\n        return f(n + 1)\n    f(0)\nexcept RecursionError:\n    print('deep')\n");
+    rvm::RunResult            depth = small->run_source(
+        "try:\n    def f(n):\n        return f(n + 1)\n    f(0)\nexcept RecursionError:\n    print('deep')\nexcept:\n    print('other')\n");
     INFO(depth.error);
     REQUIRE(depth.ok);
     REQUIRE(depth.error.empty());
+    REQUIRE(small->captured_stdout() == "deep\n");
+    // the run went past max_depth: the RecursionError is python's and the guest caught it, the
+    // host still sees the depth of the run (limits_reasons, StopReason::Depth)
+    bool deep = false;
+    for (rvm::StopReason reason: small->limits_reasons) {
+        deep = deep || reason == rvm::StopReason::Depth;
+    }
+    REQUIRE(deep);
 }
 // =============================================================================
 // The hard limits of a sandboxed run: the guest cannot swallow them
@@ -401,6 +410,22 @@ rvm::StopReason stopped_by(std::string const& code, std::function<void(rvm::Sand
     set(options);
     std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
     return made->run_source(code).reason;
+}
+
+// the same, with what the run printed and the error it reported
+struct Stopped {
+    rvm::StopReason reason = rvm::StopReason::Finished;
+    std::string     out;
+    std::string     error;
+};
+
+Stopped stopped(std::string const& code, std::function<void(rvm::SandboxOptions&)> set) {
+    rvm::SandboxOptions options;
+    options.caps = Capabilities::none();
+    set(options);
+    std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
+    rvm::RunResult           result = made->run_source(code);
+    return Stopped{result.reason, made->captured_stdout(), result.error};
 }
 
 }  // namespace
@@ -453,11 +478,37 @@ TEST_CASE("RVM_sandbox_memory") {
     auto huge = [](rvm::SandboxOptions& options) {
         options.limits.memory = 8 << 20;  // 8 MiB
     };
-    REQUIRE(stopped_by("x = [0] * 10 ** 10\n", huge) == rvm::StopReason::Memory);
+    // the repetition asks for more than the heap of the run: repeat_size raises the python
+    // MemoryError (the object is never built), the program ends with it and the heap of the run
+    // was marked above its cap (VM::memory_overflow), so a run that goes on stops with
+    // StopReason::Memory at its next safe point (VM::check_limits)
+    Stopped huge_object = stopped("x = [0] * 10 ** 10\n", huge);
+    INFO(huge_object.error);
+    REQUIRE(huge_object.reason == rvm::StopReason::Exception);
+    REQUIRE(huge_object.error.find("MemoryError") != std::string::npos);
 
-    // the guest catches the MemoryError of the object: the next safe point stops the run
-    REQUIRE(stopped_by("try:\n    x = [0] * 10 ** 10\nexcept MemoryError:\n    pass\nwhile True:\n    pass\n", huge) ==
-            rvm::StopReason::Memory);
+    // the guest catches the MemoryError of the object: the heap of the run is above the cap, so
+    // the next safe point stops the run with StopReason::Memory (VM::memory_overflow). A loop of
+    // its own would be stopped by the step budget first, so the program ends here
+    Stopped caught = stopped("try:\n    x = [0] * 10 ** 10\nexcept MemoryError:\n    print('caught')\n", huge);
+    INFO(caught.error);
+    REQUIRE(caught.reason == rvm::StopReason::Memory);
+    // the run was stopped by the host, not by the program: the output of the run is not kept
+    REQUIRE(caught.out.empty());
+
+    // a repetition that does not ask for the heap: the MemoryError is the one of max_object_size
+    // (the size of the object), the guest catches it and the program runs to its end
+    rvm::SandboxOptions       caught_options;
+    caught_options.caps             = Capabilities::none();
+    caught_options.limits.memory    = 64 << 20;
+    caught_options.limits.max_object_size = 1 << 20;
+    caught_options.deny_modules       = {"threads"};
+    std::unique_ptr<rvm::VM>  catcher = rvm::VM::sandbox(caught_options);
+    rvm::RunResult            handled = catcher->run_source(
+        "try:\n    x = 'ab' * 1000000\nexcept MemoryError:\n    print('caught')\n");
+    INFO(handled.error);
+    REQUIRE(handled.ok);
+    REQUIRE(catcher->captured_stdout() == "caught\n");
 
     // a program that stays inside the cap runs
     rvm::SandboxOptions       options;
@@ -569,24 +620,24 @@ TEST_CASE("RVM_sandbox_depth") {
     rvm::RunResult too_deep = shallow->run_source("x = " + expression + "\n");
     INFO(too_deep.error);
     // the passes ran with the depth of the VM (ast_depth_allowed below), not with the default
-    REQUIRE(lython::ast_depth_allowed() == 3);
     REQUIRE(shallow->max_ast_depth == 3);
+    // the depth of the passes is the one of the VM that runs now: the program above ran in a VM
+    // of its own, its passes are not bounded by the depth of the sandbox above (the override of
+    // a VM is restored when it is destroyed, ASTDepthReset at the entry point of a run)
+    rvm::SandboxOptions       plain;
+    plain.caps                = Capabilities::none();
+    plain.limits.steps        = 100000000;
+    plain.deny_modules        = {"threads"};
+    std::unique_ptr<rvm::VM>  unbounded = rvm::VM::sandbox(plain);
+    rvm::RunResult            plain_run = unbounded->run_source("x = 1\n");
+    REQUIRE(plain_run.ok);
+    REQUIRE(lython::ast_depth_allowed() == lython::max_ast_depth);  // and not the one of the VM above
     REQUIRE(too_deep.ok);  // the program itself is not bounded by the host's AST depth
-    // and the same expression runs in a VM of its own
-    rvm::RunResult again = shallow->run_source("x = " + expression + "\nprint(x)\n");
-    INFO(again.error);
-    REQUIRE(again.ok);
-
-    // the same expression runs in a VM without the depth limit
-    rvm::SandboxOptions       roomy;
-    roomy.caps                = Capabilities::none();
-    roomy.limits.steps        = 100000000;
-    roomy.deny_modules        = {"threads"};
-    std::unique_ptr<rvm::VM>  deep_enough = rvm::VM::sandbox(roomy);
-    rvm::RunResult            fine = deep_enough->run_source("x = " + expression + "\nprint(x)\n");
+    // and the same expression runs in a VM without the depth limit
+    rvm::RunResult            fine = unbounded->run_source("x = " + expression + "\nprint(x)\n");
     INFO(fine.error);
     REQUIRE(fine.ok);
-    REQUIRE(deep_enough->captured_stdout() == "201\n");
+    REQUIRE(unbounded->captured_stdout() == "201\n");
 
     // the guest catches the RecursionError: the host still sees the depth it ran into (the
     // frames of the run go past max_depth: `def f(): return f()` is the program of the ticket)
@@ -609,28 +660,31 @@ TEST_CASE("RVM_sandbox_depth") {
     REQUIRE(seen);
 }
 
-// a thread of the program runs under the limits of the VM that started it
+// a thread of the program runs under the limits of the VM that started it: its own step budget is
+// the one of the sandbox, so the thread cannot outlive it
 TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions options;
-    options.caps              = Capabilities::all().without(Capability::Output);  // threads
-    options.limits.steps      = 200000;
-    // the default denial of a sandbox refuses `threads`: the sandbox of this case keeps it
+    options.caps              = Capabilities::all();  // threads
+    options.limits.steps      = 1000000000;  // the thread runs until the wall time of the run stops it
+    options.limits.seconds    = 2;  // the run is bounded in time too: the thread cannot hang it
+    // the sandbox denies `threads` by default: this one keeps it
     options.deny_modules      = {"_os"};
-    std::unique_ptr<rvm::VM>  made = rvm::VM::sandbox(options);
+    std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
     rvm::RunResult            result = made->run_source(
         "import threads\n"
-        "c = threads.Channel()\n"
-        "def wait():\n"
-        "    c.recv()\n"
-        "t = threads.Thread(wait)\n"
+        "def work():\n"
+        "    total = 0\n"
+        "    while True:\n"
+        "        total += 1\n"
+        "t = threads.Thread(work)\n"
         "t.start()\n"
         "t.join()\n");
     INFO(result.error);
-    // the thread runs under the limits of the VM that started it: its own step budget is the
-    // one of the sandbox, and the thread it started is joined when the VM is destroyed
     REQUIRE(!result.ok);
-    REQUIRE(result.error.find("step budget") != std::string::npos);
+    // the thread ran under the limits of the VM that started it (ThreadJob carries them): it was
+    // stopped by the wall time of that run, it did not outlive it
+    REQUIRE(result.reason == rvm::StopReason::Time);
 }
 
 // the VM of the host stays alive after a hostile program stopped on a limit

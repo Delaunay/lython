@@ -434,6 +434,12 @@ struct VM {
     // warnings module: an evaluation at compile time that warns is left to the program
     bool                     warnings_raise  = false;
     bool                     step_limited    = false;
+    // the budget of the sandbox (SandboxOptions::limits.steps): the steps of a run are spent from
+    // here (run_module), so a VM run twice does not get the budget twice
+    int64_t                  step_budget_total = 0;
+    // the steps left: the budget of the run (run_module), less the work the natives did. A thread
+    // of the program starts from the steps its VM had left (ThreadJob), so the threads of a
+    // program share the budget of the program that started them
     int64_t                  step_budget     = 0;
     // the limits the evaluation ran into (the step budget, max_object_size, max_depth): counted
     // even when the evaluated code catches the exception, the evaluation is not used then

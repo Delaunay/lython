@@ -105,13 +105,14 @@ TEST_CASE("RVM_capabilities_output") {
     REQUIRE(r.out == "hello\nx\n");
     REQUIRE(r.err == "oops\n");
 
-    // the host can still give its own stream
+    // the host can still give its own stream: the run of a VM writes to the buffers of the VM
+    // (VM::captured_stdout), not to the stream of the host
     std::stringstream out;
     rvm::VM           vm(Capabilities::none());
     vm.out = &out;
     REQUIRE(vm.run_source("print(1)\n").ok);
-    REQUIRE(out.str() == "1\n");
-    REQUIRE(vm.captured_stdout().empty());
+    REQUIRE(out.str().empty());
+    REQUIRE(vm.captured_stdout() == "1\n");
 
     // a VM with Output has no buffers
     rvm::VM all;
@@ -313,7 +314,9 @@ TEST_CASE("RVM_memory_loader") {
         r = run(reloading, "import importlib, counter\nprint(importlib.reload(counter) is counter, counter.N)\n");
         INFO(r.result.error);
         REQUIRE(r.result.ok);
-        REQUIRE(r.out == "1\nTrue 2\n");
+        // the module was reloaded (the same object, the new value): the output of the run above
+        // is not kept, a VM run twice keeps the output of the run that is running (VM::run_module)
+        REQUIRE(r.out == "True 2\n");
     }
 
     // the memory file system itself

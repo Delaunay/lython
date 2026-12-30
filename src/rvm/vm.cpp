@@ -189,18 +189,17 @@ void VM::limit_hit(StopReason reason, std::string message) {
 // max_ast_depth of utilities/recursion.h). VM::sandbox sets it for the thread that runs the VM
 // (the passes run there); the destructor of the VM restores the previous one
 thread_local int ast_depth_override = 0;
-// the depth a VM asked for (0: none): the hook below returns it whatever the VM of this thread
-// is, so a VM whose destructor restored the override still bounds the passes that run after it.
-// It is reset by the entry points of a run (run_module): the passes of the next program of the
-// same thread are not bounded by the depth of the previous one
-thread_local int ast_depth_request = 0;
-int ast_depth_accessor() { return ast_depth_request != 0 ? ast_depth_request : ast_depth_override; }
+// the accessor the recursive passes read the limit through (utilities/recursion.h): VM::sandbox
+// installs it, it reads the override of the VM that lives on this thread
+int ast_depth_accessor();
+int (*ast_depth_limit_hook)() = &ast_depth_accessor;
+int ast_depth_accessor() { return ast_depth_override; }
 struct ASTDepthReset {
     ASTDepthReset() {
-        previous = ast_depth_request;
-        ast_depth_request = 0;
+        previous = ast_depth_override;
+        ast_depth_override = 0;
     }
-    ~ASTDepthReset() { ast_depth_request = previous; }
+    ~ASTDepthReset() { ast_depth_override = previous; }
     int previous = 0;
 };
 
@@ -210,15 +209,14 @@ struct ASTDepthOverride {
             return;
         }
         previous           = ast_depth_override;
-        ast_depth_request  = depth;
         ast_depth_override = depth;
     }
     ~ASTDepthOverride() {
         if (previous != 0 || ast_depth_override != 0) {
             ast_depth_override = previous;
         }
-        // the hook stays installed: it reads ast_depth_request (the depth this VM asked for),
-        // which outlives the VM, so the passes that run after it are still bounded
+        // the hook stays installed: it reads the override, which the next VM of the thread sets
+        // for its own passes (or clears, ASTDepthReset at the entry point of a run)
     }
     int previous = 0;
 };
@@ -344,8 +342,13 @@ std::size_t VM::memory_used() const {
     return total;
 }
 
+// the heap is measured here and not at every allocation: the containers of the objects grow
+// without allocating one (a list of 10 ** 10 items included), so the estimate is re-read every
+// memory_check allocations and at the safe points (VM::check_limits). The heap the run may grow
+// to is heap_limit (run_module), not the cap of the host alone: a VM run twice does not get the
+// whole cap twice
 void VM::check_memory() {
-    if (memory_cap != 0 && memory_used() > memory_cap) {
+    if (memory_cap != 0 && memory_used() > heap_limit) {
         memory_exceeded();
     }
     memory_delta = 0;
@@ -378,8 +381,9 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
     // the hard limits of the run (limits.h): every one is off by default, 0 keeps the default
     // of the VM (max_object_size and max_depth keep their compile time defaults)
     if (options.limits.steps > 0) {
-        vm->step_limited    = true;
-        vm->step_budget     = options.limits.steps;
+        vm->step_limited      = true;
+        vm->step_budget_total = options.limits.steps;
+        vm->step_budget       = options.limits.steps;
     }
     if (options.limits.max_object_size > 0) {
         vm->max_object_size = options.limits.max_object_size;
@@ -3568,8 +3572,8 @@ std::string VM::format_uncaught(TValue exc) {
 
 RunResult VM::run_module(Proto* proto, Module* module) {
     ActiveVM active(this);
-    // the AST depth of this run: the one of this VM (VM::max_ast_depth), 0 for the passes of
-    // the next program of the thread (see ASTDepthReset above)
+    // the AST depth of this run: the one of this VM (VM::max_ast_depth), 0 for the passes of the
+    // next program of the thread (see ASTDepthReset above)
     ASTDepthReset ast_depth;
     RunResult     result;
 
@@ -4169,12 +4173,23 @@ Proto* compile_source(VM& vm, std::string const& code, std::string const& filena
 
 RunResult VM::run_source(std::string const& code, std::string const& given_filename) {
     ActiveVM active(this);
+    // the AST depth of this run: the one of this VM (VM::max_ast_depth), 0 for the passes of the
+    // next program of the thread (ASTDepthReset, as in run_module)
+    ASTDepthReset ast_depth;
 
     // lython writes every path with '/' (a path given with '\\' on Windows)
     std::string const filename = given_filename == "<string>" ? given_filename : files::generic_path(given_filename);
 
     if (filename != "<string>" && path.empty()) {
         path.push_back(dirname(filename));
+    }
+
+    // the steps of this run: the budget of the sandbox (step_budget_total, what the VM had when
+    // it was made: a thread of the program runs under the steps its VM had left). The steps are
+    // spent here and not in VM::sandbox, so a VM run twice does not get the budget twice. A VM
+    // whose steps were set by hand (the comptime VM, comptime/fold.cpp) keeps its own
+    if (step_limited) {
+        step_budget = step_budget_total != 0 ? step_budget_total : std::max<int64_t>(step_budget, 0);
     }
 
     std::string error;
@@ -4184,6 +4199,13 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
         result.ok     = false;
         result.error  = error + "\n";
         result.reason = StopReason::Exception;
+        // the program is nested deeper than this VM allows: the host sees the depth of the run
+        // even when the program never ran (the passes stopped it, limits.h StopReason::Depth)
+        if (depth_limited && error.find("maximum recursion depth exceeded") != std::string::npos) {
+            limits_hit += 1;
+            limits_reasons.push_back(StopReason::Depth);
+            result.reason = StopReason::Depth;
+        }
         return result;
     }
 

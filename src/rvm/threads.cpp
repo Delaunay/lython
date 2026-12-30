@@ -222,7 +222,20 @@ std::shared_ptr<T> state_of(VM& vm, TValue self, const char* cls, const char* me
                                  "' object but received '" + vm.type_name(self) + "'");
 }
 
-// waits on `cv` until `ready` (timeout < 0: forever), false when the timeout expired
+// the VM a thread of this thread runs (its limits, its deadline): a thread started by a thread
+// runs under the limits of the VM that started it too
+thread_local VM* running_vm = nullptr;
+
+// the deadline of the waits of the VM running on this thread (VM::wait_deadline): the epoch when
+// this thread runs no VM, or its VM has no wall time limit
+std::chrono::steady_clock::time_point thread_deadline() {
+    VM* vm = running_vm;
+    return vm != nullptr ? vm->wait_deadline() : std::chrono::steady_clock::time_point{};
+}
+
+// waits on `cv` until `ready` (timeout < 0: forever), false when the timeout expired. The wait
+// ends at the deadline of the run of `vm` too (VM::wait_deadline): a blocking wait of a sandbox
+// never outlives the wall time of its run (VM::time_limit)
 template <typename Pred>
 bool wait_until(VM& vm, std::condition_variable& cv, std::unique_lock<std::mutex>& lock, double timeout,
                 Pred ready, const char* what) {
@@ -237,11 +250,52 @@ bool wait_until(VM& vm, std::condition_variable& cv, std::unique_lock<std::mutex
         }
         return false;
     }
+    std::chrono::steady_clock::time_point deadline = vm.wait_deadline();
+    if (timeout < 0 && deadline.time_since_epoch().count() != 0) {
+        timeout = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+    }
     if (timeout < 0) {
         cv.wait(lock, ready);
         return true;
     }
-    return cv.wait_for(lock, std::chrono::duration<double>(timeout), ready);
+    bool done = cv.wait_for(lock, std::chrono::duration<double>(timeout), ready);
+    if (!done && deadline.time_since_epoch().count() != 0 &&
+        std::chrono::steady_clock::now() >= deadline) {
+        // the wall time of the run of this thread is over: the wait ends it
+        vm.check_deadline(deadline);
+    }
+    return done;
+}
+
+// the same wait on the VM of this thread (a native that has no VM of its own: the channel of a
+// thread, the bootstrap of a thread): the deadline of the run of that VM ends the wait too
+bool wait_until_thread(VM& vm, std::condition_variable& cv, std::unique_lock<std::mutex>& lock,
+                       double timeout, std::function<bool()> ready, const char* what) {
+    if (ready()) {
+        return true;
+    }
+    if (!has_threads) {
+        if (timeout < 0) {
+            vm.raise(vm.b.RuntimeError,
+                     std::string(what) + " would block forever: threads are not available in this build");
+        }
+        return false;
+    }
+    std::chrono::steady_clock::time_point deadline = thread_deadline();
+    if (timeout < 0 && deadline.time_since_epoch().count() != 0) {
+        timeout = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+    }
+    if (timeout < 0) {
+        cv.wait(lock, ready);
+        return true;
+    }
+    bool done = cv.wait_for(lock, std::chrono::duration<double>(timeout), ready);
+    if (!done && deadline.time_since_epoch().count() != 0 &&
+        std::chrono::steady_clock::now() >= deadline) {
+        // the wall time of the run of this thread is over: the wait ends it
+        vm.check_deadline(deadline);
+    }
+    return done;
 }
 
 // =============================================================================
@@ -377,7 +431,8 @@ TValue channel_send(VM& vm, TValue bound, CallArgs const& args) {
 // recv: false when the channel is closed and empty (out not set)
 bool channel_take(VM& vm, ChannelState& ch, double timeout, Portable& out) {
     std::unique_lock<std::mutex> lock(ch.mutex);
-    bool ok = wait_until(
+    // the VM of this thread (a thread of a thread: running_vm) ends the wait at its deadline too
+    bool ok = wait_until_thread(
         vm, ch.readable, lock, timeout, [&]() { return ch.can_recv(); }, "recv on an empty channel");
     if (!ok) {
         lock.unlock();
@@ -701,8 +756,10 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         }
 
         running_job      = state.get();
+        running_vm       = &vm;
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
+        running_vm       = nullptr;
 
         {
             std::lock_guard<std::mutex> lock(state->mutex);
