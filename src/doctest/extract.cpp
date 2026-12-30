@@ -94,6 +94,36 @@ int line_indent(String const& line) {
     return int(i);
 }
 
+// the least indentation of the non-blank lines of a block: python's doctest `_min_indent`, the
+// amount a text file block is dedented by before its examples are parsed
+int least_indent(Array<String> const& lines) {
+    int least = -1;
+    for (std::size_t k = 0; k < lines.size(); k++) {
+        String const& line = lines[k];
+        if (strip(line).empty()) {
+            continue;
+        }
+        int const ind = line_indent(line);
+        if (least < 0 || ind < least) {
+            least = ind;
+        }
+    }
+    return least < 0 ? 0 : least;
+}
+
+// the indentation of the first non-blank line of a block: python's doctest `_indent`, the one a
+// docstring that opens with a newline indents its whole body by
+int first_indent(Array<String> const& lines) {
+    for (std::size_t k = 0; k < lines.size(); k++) {
+        String const& line = lines[k];
+        if (strip(line).empty()) {
+            continue;
+        }
+        return line_indent(line);
+    }
+    return 0;
+}
+
 // drop `n` leading characters from one line (a character, not a display column, like python's
 // doctest: a line that is not indented at all is left as it is)
 String strip_indent(String const& line, int n) {
@@ -211,28 +241,14 @@ bool strip_directive(String& line, DoctestDirective& out) {
 // ---------------------------------------------------------------------------
 
 // the `>>>` examples of one block. `lines` are the lines of the block, still indented: the
-// block is dedented by the indentation of its least indented non-blank line (python's doctest
-// `_min_indent`), then every example is dedented by its own `>>>` indentation (`indent`), as
-// CPython's `_parse_example` does (the `want` is stripped of `indent`). `first_line` is the
-// 1-based file line of `lines[0]`. `block_default` is the block level default (`# doctest: +NAME`
-// on its own line before the first `>>>`); an example that writes no directive of its own takes it.
+// block has already been dedented by the caller (the docstring by its own indentation, a text
+// block by the indentation of its first `>>>`), and every example is dedented by its own
+// `>>>` indentation (`indent`), as CPython's `_parse_example` does (the `want` is stripped of
+// `indent`). `first_line` is the 1-based file line of `lines[0]`. `block_default` is the block
+// level default (`# doctest: +NAME` on its own line before the first `>>>`); an example that
+// writes no directive of its own takes it.
 void parse_examples(Array<String> const& lines, int first_line, DoctestDirective const& block_default,
                     Array<DoctestExample>& out) {
-    // the block is dedented by the indentation of its least indented non-blank line
-    int min_indent = -1;
-    for (String const& line: lines) {
-        if (strip(line).empty()) {
-            continue;
-        }
-        int const ind = line_indent(line);
-        if (min_indent < 0 || ind < min_indent) {
-            min_indent = ind;
-        }
-    }
-    if (min_indent < 0) {
-        min_indent = 0;
-    }
-
     std::size_t i = 0;
     while (i < lines.size()) {
         String const& line = lines[i];
@@ -251,11 +267,12 @@ void parse_examples(Array<String> const& lines, int first_line, DoctestDirective
         example.line      = first_line + int(i);
         example.directive = block_default;
 
-        // the indentation of this example: the one of its `>>>` line, relative to the block
-        // (CPython: `indent = min_indent + len(m.group('indent'))`). The example's own lines
-        // (the `>>>` and the `...` continuation) are stripped of it, its expected output keeps
-        // its own indentation (an indented line is the body of a traceback, not the source).
-        int const indent = min_indent + line_indent(line);
+        // the indentation of this example: the one of its `>>>` line (CPython: `indent =
+        // min_indent + len(m.group('indent'))`, on text that is already dedented by
+        // `min_indent`). The example's own lines (the `>>>` and the `...` continuation) are
+        // stripped of it, its expected output keeps its own indentation (an indented line is
+        // the body of a traceback, not the source).
+        int const indent = line_indent(line);
         example.indent   = indent;
 
         // the `>>>` line itself: the prompt and the indentation are dropped, then the
@@ -559,11 +576,11 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                 block.offset   = docstring_offset(tok);
                 block.qualname = qualname;
 
+                Array<String> lines = split_lines(doc);
                 // the block default: a `# doctest: +NAME` on its own line before the first
                 // `>>>`. It is read here (and not in parse_examples) because a docstring whose
                 // text starts with a newline has its body on the line after the token, so the
                 // 1-based line of `lines[0]` is `block.offset` and not `tok.line()`.
-                Array<String> lines = split_lines(doc);
                 for (std::size_t k = 0; k < lines.size(); k++) {
                     String const& line    = lines[k];
                     String const  trimmed = strip(line);
@@ -572,6 +589,16 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                     }
                     if (directive_at(trimmed) != npos) {
                         strip_directive(lines[k], block.module_default);
+                    }
+                }
+                // the body of a docstring that opens with a newline is indented as a whole:
+                // it is dedented by the indentation of its first non-blank line (python's
+                // doctest `_indent`), so an example's `indent` is the indentation of its `>>>`
+                // relative to the docstring itself and not the one in the file
+                int const block_indent = first_indent(lines);
+                if (block_indent > 0) {
+                    for (std::size_t k = 0; k < lines.size(); k++) {
+                        lines[k] = strip_indent(lines[k], block_indent);
                     }
                 }
 
@@ -680,10 +707,16 @@ Array<DoctestBlock> extract_text_doctests(String const& filename, String const& 
         // line at column 0 that is neither a prompt, nor a blank line, nor indented ends it --
         // but only when it follows a blank line (prose between two blocks): a column-0 line
         // that directly follows a prompt or an output line is the expected output of the
-        // example, not prose (python's doctest.testfile)
+        // example, not prose (python's doctest.testfile). An indented line is part of the
+        // block only while no example has started yet (the fence of an indented block, or the
+        // indentation of a `>>>`): once an example is running, an indented line is the body
+        // of a traceback or the output of the example, and a column-0 line after it ends the
+        // block (an indented block that ends at its fence would otherwise swallow the prose
+        // that follows it)
         Array<String> block_lines;
         std::size_t   j            = i;
         bool          after_blank  = true;  // the line before the block is not part of it
+        bool          example_seen = false;  // a `>>>` line has been read
         while (j < lines.size()) {
             String const& bl      = lines[j];
             String const  trimmed = strip(bl);
@@ -691,15 +724,15 @@ Array<DoctestBlock> extract_text_doctests(String const& filename, String const& 
             bool const    indented   = !bl.empty() && (bl[0] == ' ' || bl[0] == '\t');
             bool const    fence_line = trimmed.size() >= 3 &&
                                        (starts_with(trimmed, "```") || starts_with(trimmed, "~~~"));
-            if (indented) {
+            if (prompt) {
+                block_lines.push_back(bl);
+                after_blank = false;
+            } else if (indented && !example_seen) {
                 block_lines.push_back(bl);
                 after_blank = false;
             } else if (trimmed.empty()) {
                 block_lines.push_back(bl);
                 after_blank = true;
-            } else if (prompt) {
-                block_lines.push_back(bl);
-                after_blank = false;
             } else if (fence && fence_line) {
                 // the closing fence is not part of the block
                 fence = false;
@@ -713,7 +746,19 @@ Array<DoctestBlock> extract_text_doctests(String const& filename, String const& 
                 block_lines.push_back(bl);
                 after_blank = false;
             }
+            if (is_prompt(bl, ">>>")) {
+                example_seen = true;
+            }
             j += 1;
+        }
+
+        // the block is dedented by the indentation of its first non-blank line (python's
+        // `_min_indent`), as the docstring path does
+        int const block_indent = least_indent(block_lines);
+        if (block_indent > 0) {
+            for (std::size_t k = 0; k < block_lines.size(); k++) {
+                block_lines[k] = strip_indent(block_lines[k], block_indent);
+            }
         }
 
         // every example is dedented by its own `>>>` indentation (parse_examples)

@@ -319,8 +319,9 @@ TEST_CASE("doctest_md_file") {
     auto const blocks = lython::extract_text_doctests(
         to_string(case_path("blocks.md").string()), read_case("blocks.md"),
         lython::DoctestKind::Markdown);
-    // the fenced ```lython block, the bare fenced block and the one outside any fence
-    REQUIRE(blocks.size() == 3);
+    // the fenced ```lython block, the bare fenced block, the one outside any fence and the
+    // fenced one indented by four
+    REQUIRE(blocks.size() == 4);
     CHECK(blocks[0].examples[0].source == "1 + 1");
     CHECK(blocks[0].examples[0].want == "2");
     CHECK(blocks[0].offset == 6);
@@ -328,6 +329,14 @@ TEST_CASE("doctest_md_file") {
     CHECK(blocks[1].examples[0].want == "6");
     CHECK(blocks[2].examples[0].source == "'a' + 'b'");
     CHECK(blocks[2].examples[0].want == "'ab'");
+
+    // the indented fenced block: dedented by its own indentation, the want keeps the two
+    // columns it has beyond the `>>>` (round-3 bug C)
+    REQUIRE(blocks[3].examples.size() == 1);
+    CHECK(blocks[3].examples[0].source == "print('  x')");
+    CHECK(blocks[3].examples[0].want == "  x");
+    // the block is dedented by its own indentation, so the example's own indent is 0
+    CHECK(blocks[3].examples[0].indent == 0);
 }
 
 TEST_CASE("doctest_text_file_has_no_qualname") {
@@ -352,6 +361,36 @@ TEST_CASE("doctest_indented_output_is_want") {
     REQUIRE(blocks[0].examples.size() == 1);
     CHECK(blocks[0].examples[0].source == "print('  hi')");
     CHECK(blocks[0].examples[0].want == "  hi");
+}
+
+TEST_CASE("doctest_example_indent") {
+    // a docstring that opens with a newline has its whole body indented: the block is dedented
+    // by that indentation (python's `_min_indent`) and an example's `indent` is the indentation
+    // of its `>>>` *relative to the docstring*, not the one in the file (round-3 bug C: the
+    // block indentation was counted twice, which also stripped meaningful spaces from the want)
+    auto const blocks = python_blocks("indent.py");
+    REQUIRE(blocks.size() == 3);
+
+    // the module docstring does not open with a newline, so there is no block-level dedent:
+    // the example's `indent` is its absolute indentation inside the docstring text (4), and
+    // the want line is stripped of that indent, keeping the two columns it has beyond the `>>>`
+    REQUIRE(blocks[0].examples.size() == 1);
+    CHECK(blocks[0].examples[0].indent == 4);
+    CHECK(blocks[0].examples[0].source == "print('  x')");
+    CHECK(blocks[0].examples[0].want == "  x");
+
+    // `outer()`: the `>>>` is at the absolute indentation 6 inside the docstring text, and the
+    // want line keeps the two columns it has beyond the `>>>`
+    REQUIRE(blocks[1].examples.size() == 1);
+    CHECK(blocks[1].examples[0].indent == 6);
+    CHECK(blocks[1].examples[0].source == "print('  x')");
+    CHECK(blocks[1].examples[0].want == "  x");
+
+    // `nested()`: the `>>>` is at the absolute indentation 10 inside the docstring text, and
+    // the want line keeps the two columns it has beyond the `>>>`
+    REQUIRE(blocks[2].examples.size() == 1);
+    CHECK(blocks[2].examples[0].indent == 10);
+    CHECK(blocks[2].examples[0].want == "  x");
 }
 
 TEST_CASE("doctest_traceback_after_continuation") {
