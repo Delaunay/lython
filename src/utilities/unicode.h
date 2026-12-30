@@ -4,6 +4,7 @@
 #include "dtypes.h"
 
 #include <cstdint>
+#include <string>
 
 namespace lython {
 
@@ -13,6 +14,33 @@ namespace lython {
 bool is_xid_start(uint32_t cp);     // `_` is not XID_Start
 bool is_xid_continue(uint32_t cp);  //
 bool is_printable(uint32_t cp);     // str.isprintable
+
+// The character classes and case mappings of python's str methods, from the tables (the same on
+// every system: not the locale of the host)
+enum UnicodeClass : uint8_t
+{
+    UC_Alpha   = 1,   // str.isalpha
+    UC_Upper   = 2,   // str.isupper of the character
+    UC_Lower   = 4,   // str.islower of the character
+    UC_Space   = 8,   // str.isspace
+    UC_Decimal = 16,  // str.isdecimal
+    UC_Digit   = 32,  // str.isdigit
+    UC_Numeric = 64,  // str.isnumeric
+    UC_Cased   = 128, // upper, lower or title case (str.title, str.istitle)
+    UC_Alnum   = UC_Alpha | UC_Decimal | UC_Digit | UC_Numeric,  // str.isalnum
+};
+// the UnicodeClass flags of a character outside ASCII (0 for ASCII: the caller decides)
+uint8_t unicode_class(uint32_t cp);
+
+// the case mapping to one character; the character itself when it has none or maps to several
+uint32_t simple_upper(uint32_t cp);
+uint32_t simple_lower(uint32_t cp);
+uint32_t simple_title(uint32_t cp);
+
+// python's (full) case mapping, appended to `out` as UTF-8: ß -> SS, ŉ -> ʼN
+void upper_utf8(uint32_t cp, std::string& out);
+void lower_utf8(uint32_t cp, std::string& out);
+void title_utf8(uint32_t cp, std::string& out);
 
 // Decode the utf-8 character at text[i] and move i after it,
 // returns false (and moves i by one byte) on a malformed sequence

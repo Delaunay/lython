@@ -2,6 +2,7 @@
 // Object protocol: python semantics for the builtin types and user classes
 //
 
+#include "os/intrinsics.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
 #include "utilities/recursion.h"
@@ -880,8 +881,9 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
         }
         if (vm.max_object_size != 0 && x.bit_length() > 1) {
             // the size of the result before computing it
-            unsigned __int128 bits = (unsigned __int128)(x.bit_length() - 1) * uint64_t(y.to_int64());
-            if (bits / 8 > vm.max_object_size) {
+            uint64_t bits = 0;
+            if (LY_MUL_OVERFLOW(uint64_t(x.bit_length() - 1), uint64_t(y.to_int64()), &bits) ||
+                bits / 8 > vm.max_object_size) {
                 vm.size_exceeded();
             }
         }
@@ -2777,9 +2779,9 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
     int64_t r = 0;
 
     switch (op) {
-    case OpCode::ADD: return __builtin_add_overflow(x, y, &r) ? big() : TValue::integer(r);
-    case OpCode::SUB: return __builtin_sub_overflow(x, y, &r) ? big() : TValue::integer(r);
-    case OpCode::MUL: return __builtin_mul_overflow(x, y, &r) ? big() : TValue::integer(r);
+    case OpCode::ADD: return LY_ADD_OVERFLOW(x, y, &r) ? big() : TValue::integer(r);
+    case OpCode::SUB: return LY_SUB_OVERFLOW(x, y, &r) ? big() : TValue::integer(r);
+    case OpCode::MUL: return LY_MUL_OVERFLOW(x, y, &r) ? big() : TValue::integer(r);
     case OpCode::DIV: {
         if (y == 0) {
             vm.raise(vm.b.ZeroDivisionError, "division by zero");
@@ -2797,7 +2799,7 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
             vm.raise(vm.b.ZeroDivisionError, "integer division or modulo by zero");
         }
         if (y == -1) {
-            return __builtin_sub_overflow(int64_t(0), x, &r) ? big() : TValue::integer(r);
+            return LY_SUB_OVERFLOW(int64_t(0), x, &r) ? big() : TValue::integer(r);
         }
         return TValue::integer(floor_div(x, y));
     case OpCode::MOD:
@@ -2819,11 +2821,11 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
         int64_t base   = x;
         int64_t e      = y;
         while (e > 0) {
-            if ((e & 1) && __builtin_mul_overflow(result, base, &result)) {
+            if ((e & 1) && LY_MUL_OVERFLOW(result, base, &result)) {
                 return big();
             }
             e >>= 1;
-            if (e > 0 && __builtin_mul_overflow(base, base, &base)) {
+            if (e > 0 && LY_MUL_OVERFLOW(base, base, &base)) {
                 return big();
             }
         }
@@ -2836,7 +2838,7 @@ static TValue int_arith(VM& vm, OpCode op, int64_t x, int64_t y, bool both_bool)
         if (x == 0) {
             return TValue::integer(0);
         }
-        if (y < 63 && !__builtin_mul_overflow(x, int64_t(1) << y, &r)) {
+        if (y < 63 && !LY_MUL_OVERFLOW(x, int64_t(1) << y, &r)) {
             return TValue::integer(r);
         }
         return big();
@@ -2891,7 +2893,7 @@ static std::size_t repeat_size(VM& vm, std::size_t unit, int64_t n, std::size_t 
         return 0;
     }
     std::size_t total = 0;
-    if (__builtin_mul_overflow(unit, std::size_t(n), &total) || total > max) {
+    if (LY_MUL_OVERFLOW(unit, std::size_t(n), &total) || total > max) {
         vm.raise(vm.b.MemoryError, "");
     }
     vm.check_size(total);
@@ -3309,7 +3311,7 @@ TValue VM::unary(OpCode op, TValue a) {
     case OpCode::UNM:
         if (a.is_integral()) {
             int64_t r;
-            if (__builtin_sub_overflow(int64_t(0), a.as_int(), &r)) {
+            if (LY_SUB_OVERFLOW(int64_t(0), a.as_int(), &r)) {
                 return make_int(-BigInt(a.as_int()));
             }
             return TValue::integer(r);
