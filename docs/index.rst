@@ -16,6 +16,7 @@ Contents:
    stdlib
    testing
    coverage
+   fuzzing
    jsonrpc
    complexity
 
