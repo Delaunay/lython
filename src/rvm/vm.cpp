@@ -172,13 +172,199 @@ void VM::size_exceeded() {
 void VM::budget_exhausted() {
     step_budget = 0;
     limits_hit += 1;
-    raise(b.RuntimeError, "the compile time evaluation exceeded its step budget");
+    // a limit of the host (VM::sandbox): no python RuntimeError, the guest cannot catch it
+    limits_reasons.push_back(StopReason::Budget);
+    limit_hit(StopReason::Budget, "the program used its whole step budget");
 }
 
 void VM::limit_hit(StopReason reason, std::string message) {
     limits_hit += 1;
+    if (reason != StopReason::Budget) {
+        limits_reasons.push_back(reason);
+    }
     throw LimitError{reason, std::move(message)};
 }
+
+// the AST depth the recursive passes of this thread allow (0: the default of the VM, the
+// max_ast_depth of utilities/recursion.h). VM::sandbox sets it for the thread that runs the VM
+// (the passes run there); the destructor of the VM restores the previous one
+thread_local int ast_depth_override = 0;
+// the depth a VM asked for (0: none): the hook below returns it whatever the VM of this thread
+// is, so a VM whose destructor restored the override still bounds the passes that run after it.
+// It is reset by the entry points of a run (run_module): the passes of the next program of the
+// same thread are not bounded by the depth of the previous one
+thread_local int ast_depth_request = 0;
+int ast_depth_accessor() { return ast_depth_request != 0 ? ast_depth_request : ast_depth_override; }
+struct ASTDepthReset {
+    ASTDepthReset() {
+        previous = ast_depth_request;
+        ast_depth_request = 0;
+    }
+    ~ASTDepthReset() { ast_depth_request = previous; }
+    int previous = 0;
+};
+
+struct ASTDepthOverride {
+    explicit ASTDepthOverride(int depth) {
+        if (depth <= 0) {
+            return;
+        }
+        previous           = ast_depth_override;
+        ast_depth_request  = depth;
+        ast_depth_override = depth;
+    }
+    ~ASTDepthOverride() {
+        if (previous != 0 || ast_depth_override != 0) {
+            ast_depth_override = previous;
+        }
+        // the hook stays installed: it reads ast_depth_request (the depth this VM asked for),
+        // which outlives the VM, so the passes that run after it are still bounded
+    }
+    int previous = 0;
+};
+
+void VM::time_exceeded() {
+    limit_hit(StopReason::Time, "the program used its whole wall time limit");
+}
+
+void VM::memory_exceeded() {
+    limit_hit(StopReason::Memory, "the program used more memory than its limit allows");
+}
+
+void VM::step() {
+    // the natives that do not return to a safe point (sorted, str.join, the repetition, the
+    // BigInt paths, re): the budget only, the clock is read at the safe points
+    if (step_limited && step_budget-- <= 0) {
+        budget_exhausted();
+    }
+}
+
+void VM::work(int64_t n) {
+    if (!step_limited || n <= 0) {
+        return;
+    }
+    step_budget -= n;
+    if (step_budget <= 0) {
+        budget_exhausted();
+    }
+}
+
+void VM::check_limits() {
+    step();
+    // an object above the heap of the sandbox raised a python MemoryError the guest may have
+    // caught: the run stops here anyway (limits.h, StopReason::Memory)
+    if (memory_overflow) {
+        memory_exceeded();
+    }
+    // the heap is measured here and not at every allocation: the containers of the objects grow
+    // without allocating one (a list of 10 ** 10 items included), so the estimate is re-read at
+    // the safe points and after a collect()
+    if (memory_cap != 0 && memory_used() > heap_limit) {
+        memory_exceeded();
+    }
+    // the clock is read last: a run without a wall time limit is never stopped by it
+    if (time_limit != 0 && std::chrono::steady_clock::now() >= run_deadline) {
+        time_exceeded();
+    }
+}
+
+std::chrono::steady_clock::time_point VM::wait_deadline() const {
+    // the wall time of the run (VM::time_limit): the wait ends at the deadline of the run, the
+    // epoch (no deadline) when the VM has none
+    if (time_limit == 0) {
+        return {};
+    }
+    return run_deadline;
+}
+
+void VM::check_deadline(std::chrono::steady_clock::time_point deadline) const {
+    if (time_limit != 0 && std::chrono::steady_clock::now() >= deadline) {
+        const_cast<VM*>(this)->time_exceeded();
+    }
+}
+
+void VM::count_output(std::size_t bytes) {
+    output_written += bytes;
+    if (max_output != 0 && output_written > max_output) {
+        limit_hit(StopReason::Output, "the program wrote more than its output limit allows");
+    }
+}
+
+// The heap of a sandboxed VM (VM::memory_cap): sizeof(T) of every object plus the containers it
+// holds. The estimate is coarse on purpose (the string table, the frames and the pins are not
+// counted, the capacity of a vector is not its size): it is a wall the guest cannot grow past,
+// not an accounting of the allocator.
+// the bytes `obj` holds: sizeof(T) plus the containers it holds (VM::memory_used). The sizeof of
+// the object itself is 64 bytes for every kind (the largest of the VM's own types, an upper
+// bound of the small ones: the estimate is a wall, not an accounting)
+std::size_t VM::obj_size(GCObject* obj) {
+    std::size_t size = 64;
+    switch (obj->kind) {
+    case ObjType::String:
+        size += static_cast<String*>(obj)->data.capacity();
+        break;
+    case ObjType::List:
+        size += static_cast<List*>(obj)->items.size() * sizeof(TValue);
+        break;
+    case ObjType::Tuple:
+        size += static_cast<Tuple*>(obj)->items.size() * sizeof(TValue);
+        break;
+    case ObjType::Dict:
+        size += static_cast<Dict*>(obj)->table.entries.size() * sizeof(HashTable::Entry);
+        break;
+    case ObjType::Set:
+        size += static_cast<Set*>(obj)->table.entries.size() * sizeof(HashTable::Entry);
+        break;
+    case ObjType::Bytes:
+        size += static_cast<Bytes*>(obj)->data.capacity();
+        break;
+    case ObjType::Long:
+        size += static_cast<Long*>(obj)->value.bit_length() / 8 + 8;
+        break;
+    case ObjType::Proto:
+        size += static_cast<Proto*>(obj)->code.size() * sizeof(uint64_t);
+        break;
+    case ObjType::Instance:
+        size += static_cast<Instance*>(obj)->attrs_.entries.size() * sizeof(HashTable::Entry);
+        break;
+    case ObjType::Iterator:
+        size += static_cast<Iterator*>(obj)->subs.size() * sizeof(TValue);
+        break;
+    default:
+        break;
+    }
+    return size;
+}
+
+std::size_t VM::memory_used() const {
+    std::size_t total = 0;
+    for (GCObject* obj = gc_objects; obj != nullptr; obj = obj->gcnext) {
+        total += obj_size(obj);
+    }
+    return total;
+}
+
+void VM::check_memory() {
+    if (memory_cap != 0 && memory_used() > memory_cap) {
+        memory_exceeded();
+    }
+    memory_delta = 0;
+}
+
+// the heap a sandbox may hold: the cap of the host when it set one, else the size of the largest
+// object a native may build (VM::check_size). `[0] * 10 ** 10` then raises the python
+// MemoryError of repeat_size, the guest may catch it, and the next safe point stops the run with
+// StopReason::Memory anyway (the heap the object would have needed is above the cap).
+std::size_t VM::heap_cap() const {
+    if (memory_cap != 0) {
+        return memory_cap;
+    }
+    return max_object_size;
+}
+
+// the heap of a VM the host did not bound (no memory cap, no max_object_size): a program may
+// still not grow the heap without end, so the sandbox keeps a default cap of its own
+constexpr std::size_t default_memory_cap = std::size_t(1) << 30;  // 1 GiB
 
 // the native modules a sandbox refuses (VM::sandbox): their factory is taken out of `builtins`,
 // `import <name>` then finds no module like one that is not there
@@ -189,8 +375,8 @@ void VM::deny_module(std::string const& name) {
 std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
     std::unique_ptr<VM> vm = std::make_unique<VM>(options.caps);
 
-    // the limits that exist today (limits.h): the step budget, the largest object a native
-    // builds and the recursion depth. 0 keeps the default of the VM
+    // the hard limits of the run (limits.h): every one is off by default, 0 keeps the default
+    // of the VM (max_object_size and max_depth keep their compile time defaults)
     if (options.limits.steps > 0) {
         vm->step_limited    = true;
         vm->step_budget     = options.limits.steps;
@@ -199,7 +385,29 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
         vm->max_object_size = options.limits.max_object_size;
     }
     if (options.limits.max_depth > 0) {
-        vm->max_depth = options.limits.max_depth;
+        vm->max_depth     = options.limits.max_depth;
+        vm->depth_limited = true;
+        // the AST of the program is nested no deeper than the VM (the recursive passes read it
+        // through check_recursion / RecursionScope, on the thread of this VM)
+        vm->max_ast_depth = options.limits.max_depth;
+        vm->ast_depth     = std::make_unique<ASTDepthOverride>(options.limits.max_depth);
+        // the recursive AST passes of this thread read the limit through it
+        ast_depth_limit_hook = &ast_depth_accessor;
+    }
+    if (options.limits.memory > 0) {
+        vm->memory_cap = options.limits.memory;
+    }
+    // the heap of the sandbox is bounded even when the host set no cap: the largest object a
+    // native may build (VM::check_size) is the bound of the heap, so a huge repetition stops the
+    // run with StopReason::Memory at the next safe point
+    if (vm->heap_cap() == 0) {
+        vm->memory_cap = default_memory_cap;
+    }
+    if (options.limits.seconds > 0) {
+        vm->time_limit = options.limits.seconds;
+    }
+    if (options.limits.output > 0) {
+        vm->max_output = options.limits.output;
     }
 
     // the modules refused: `_os` and `threads` by default, the only natives that touch the OS
@@ -211,6 +419,9 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
     for (std::string const& name: denied) {
         vm->deny_module(name);
     }
+    // the wall time of the run starts here: a run of this VM measures its deadline from its own
+    // start, never from the start of an earlier run of the same VM
+    vm->run_deadline = {};
     return vm;
 }
 
@@ -822,17 +1033,27 @@ void VM::free_frame(Frame* frame) {
 }
 
 void VM::push_frame(Frame* frame) {
+    recursion_depth += 1;
     if (int(frames.size()) >= max_depth) {
         if (frame->generator == nullptr) {
             free_frame(frame);
         }
         limits_hit += 1;
+        // the depth the run went into: the host sees it even when the guest catches the
+        // RecursionError, and the next safe point stops the run with StopReason::Depth. The
+        // reasons are bounded (limits_reasons), a program that recurses until its budget runs
+        // out raises one RecursionError per frame: the counter counts them all
+        depth_errors += 1;
+        if (depth_errors <= 64) {
+            limits_reasons.push_back(StopReason::Depth);
+        }
         raise(b.RecursionError, "maximum recursion depth exceeded");
     }
     frames.push_back(frame);
 }
 
 void VM::pop_frame() {
+    recursion_depth -= 1;
     Frame* frame = frames.back();
     frames.pop_back();
     if (!frame->object.is_undef()) {
@@ -2103,9 +2324,7 @@ VM::Status VM::run(std::size_t base) {
             RVM_LOAD_FRAME();                  \
         }                                      \
     }                                          \
-    if (step_limited && step_budget-- <= 0) {  \
-        budget_exhausted();                    \
-    }
+    check_limits();
 
             for (;;) {
                 Instruction i = code[frame->pc++];
@@ -3349,7 +3568,10 @@ std::string VM::format_uncaught(TValue exc) {
 
 RunResult VM::run_module(Proto* proto, Module* module) {
     ActiveVM active(this);
-    RunResult result;
+    // the AST depth of this run: the one of this VM (VM::max_ast_depth), 0 for the passes of
+    // the next program of the thread (see ASTDepthReset above)
+    ASTDepthReset ast_depth;
+    RunResult     result;
 
     protos.push_back(proto);
     modules->table.set(str(module->name), TValue::object(module));
@@ -3363,6 +3585,27 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     // the output of this run is counted from here (RunResult::output_bytes): print() and the
     // prompt of input(), the writes of the natives
     std::size_t written = output_written;
+    // the wall time of this run (VM::time_limit): the deadline of the safe points and of the
+    // blocking waits (time.sleep, the event loop) is measured from here
+    run_deadline = time_limit != 0
+                       ? std::chrono::steady_clock::now() +
+                             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                 std::chrono::duration<double>(time_limit))
+                       : std::chrono::steady_clock::time_point{};
+    // the heap of the run starts from what it holds now: a VM run twice does not count the heap
+    // of the first run twice (VM::memory_used, VM::check_limits)
+    std::size_t heap_at_start = memory_cap != 0 ? memory_used() : 0;
+    // the heap the program may grow during this run (VM::check_limits): the cap of the host less
+    // what the VM already holds. A cap the VM is already above is not a run that may grow at all:
+    // the object a native asks for then raises the python MemoryError of check_size, the guest
+    // may catch it, and the next safe point stops the run with StopReason::Memory
+    // (VM::memory_overflow)
+    std::size_t heap_room  = memory_cap != 0 && memory_cap > heap_at_start ? memory_cap - heap_at_start : 0;
+    heap_limit      = heap_at_start + heap_room;
+    memory_overflow = memory_cap != 0 && heap_room == 0;
+    // the object a native asks for is measured against the heap of this run and not against the
+    // cap of the host alone: a VM run twice does not get the whole cap twice
+    heap_check = memory_cap != 0 ? heap_limit : 0;
     try {
         push_frame(frame);
         result.value = run(frames.size() - 1).value;
@@ -4789,6 +5032,9 @@ void VM::collect() {
     gc_threshold = gc_stress > 0 ? alive + gc_stress : std::max<std::size_t>(1 << 16, alive * 2);
     gc_requested = false;
     stats.collections += 1;
+
+    // the heap of a sandboxed VM is measured again after the sweep (VM::memory_cap)
+    check_memory();
 }
 
 // =============================================================================

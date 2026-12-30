@@ -609,6 +609,13 @@ struct ThreadJob {
     std::string                          loop_backend;
     std::size_t                          gc_stress = 0;
     int                                  max_depth = 1000;
+    // the limits of the VM that started the thread: a thread cannot outlive its budget
+    bool     step_limited   = false;
+    int64_t  step_budget    = 0;
+    double   time_limit     = 0;
+    std::size_t memory_cap     = 0;
+    std::size_t max_output     = 0;
+    std::size_t max_object_size = 0;
 };
 
 struct ThreadState: NativeState {
@@ -679,6 +686,13 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         // without the host of the parent (rvm/loop.h): its "host" backend is the default one
         vm.loop_backend = job.loop_backend == "host" ? "" : job.loop_backend;
         vm.max_depth    = job.max_depth;
+        // the limits of the VM that started it: a thread cannot outlive its budget
+        vm.step_limited     = job.step_limited;
+        vm.step_budget      = job.step_budget;
+        vm.time_limit       = job.time_limit;
+        vm.memory_cap       = job.memory_cap;
+        vm.max_output       = job.max_output;
+        vm.max_object_size  = job.max_object_size;
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module
         vm.main_file    = job.main_file.empty() ? "<none>" : job.main_file;
@@ -833,6 +847,12 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.loop_backend = vm.loop_backend;
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
+    job.step_limited     = vm.step_limited;
+    job.step_budget      = vm.step_budget;
+    job.time_limit       = vm.time_limit;
+    job.memory_cap       = vm.memory_cap;
+    job.max_output       = vm.max_output;
+    job.max_object_size  = vm.max_object_size;
 
     if (!name.is_undef() && !name.is_none()) {
         state->name = vm.to_str(name);

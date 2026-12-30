@@ -1169,6 +1169,7 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
     if (src.is<Dict>() || src.is<MappingProxy>()) {
         HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->table();
         for (auto& e: table.entries) {
+            vm.step();
             if (e.alive) {
                 dict->table.set(e.key, e.value);
             }
@@ -1181,6 +1182,7 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
         std::vector<TValue> items = vm.to_vector(keys[0]);
         PinVector           pin(vm, items);
         for (TValue const& k: items) {
+            vm.step();
             Pin    held(vm, {vm.getitem(src, k)});
             TValue value = held[0];
             dict->table.set(k, value);
@@ -1192,6 +1194,7 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
     TValue  item;
     int64_t index = 0;
     while (vm.next(it[0], item)) {
+        vm.step();
         it[1]                    = item;
         std::vector<TValue> pair = vm.to_vector(item);
         PinVector           pin_pair(vm, pair);  // a user __hash__ may collect (DunderGC)
@@ -2065,6 +2068,7 @@ static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool rev
     if (has_key) {
         keys.reserve(items.size());
         for (TValue const& v: items) {
+            vm.step();  // a long sort does not return to a safe point (VM::step)
             TValue k = vm.call_rooted(key, {v});
             keys.push_back(k);
         }
@@ -2077,6 +2081,7 @@ static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool rev
     std::iota(order.begin(), order.end(), 0);
     DunderGC dunder_gc(vm);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        vm.step();
         return reverse ? vm.less(keys[y], keys[x]) : vm.less(keys[x], keys[y]);
     });
 
@@ -3633,6 +3638,7 @@ METHOD(str_join) {
     bool               first = true;
     std::size_t        index = 0;
     for (TValue const& item: vm.to_vector(p[0])) {
+        vm.step();  // "".join(generator): the items are made one by one, no safe point between
         if (!item.is<String>()) {
             vm.raise(vm.b.TypeError, "sequence item " + std::to_string(index) + ": expected str instance, " +
                                          vm.type_name(item) + " found");

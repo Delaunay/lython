@@ -21,8 +21,20 @@ std::size_t stack_remaining() {
 
 bool stack_exhausted() { return stack_remaining() < stack_margin; }
 
+// the AST depth the VM of this thread allows (0: the default, rvm/vm.h VM::max_ast_depth). The
+// VM sets it through a hook (VM::sandbox), so the utilities do not depend on the VM
+int (*ast_depth_limit_hook)() = nullptr;
+
+int ast_depth_limit() { return ast_depth_limit_hook != nullptr ? ast_depth_limit_hook() : 0; }
+
+// the depth allowed by the AST passes: the limit of the VM when it set one
+int ast_depth_allowed() {
+    int limit = ast_depth_limit();
+    return limit > 0 ? limit : max_ast_depth;
+}
+
 void check_recursion(int depth) {
-    if (depth > max_ast_depth || stack_exhausted()) {
+    if (depth > ast_depth_allowed() || stack_exhausted()) {
         throw RecursionDepthError();
     }
 }
@@ -31,7 +43,7 @@ static thread_local int recursion_nesting = 0;
 
 RecursionScope::RecursionScope() {
     recursion_nesting += 1;
-    if (recursion_nesting > max_ast_depth || stack_exhausted()) {
+    if (recursion_nesting > ast_depth_allowed() || stack_exhausted()) {
         recursion_nesting -= 1;
         throw RecursionDepthError();
     }

@@ -283,12 +283,16 @@ TValue textio_writelines(VM& vm, TValue bound, CallArgs const& args) {
     }
     std::vector<TValue> lines = vm.to_vector(args.pos[first]);
     PinVector           pinned(vm, lines);
+    // what the stream wrote (VM::count_output, the output limit of the sandbox)
+    std::size_t written = 0;
     for (TValue const& line: lines) {
         if (!line.is<String>()) {
             vm.raise(vm.b.TypeError, "write() argument must be str, not " + vm.type_name(line));
         }
+        written += line.as<String>()->data.size();
         stream_of(vm, self) << line.as<String>()->data;
     }
+    vm.count_output(written);
     return TValue::none();
 }
 
@@ -312,6 +316,7 @@ TValue buffer_write(VM& vm, TValue bound, CallArgs const& args) {
     bool        is_err = vm.to_str(name) == "<stderr>";
     std::string const& bytes = data.as<Bytes>()->data;
     (is_err ? *vm.err : *vm.out) << bytes;
+    vm.count_output(bytes.size());
     return TValue::integer(int64_t(bytes.size()));
 }
 
@@ -358,6 +363,7 @@ TValue textio_write(VM& vm, TValue bound, CallArgs const& args) {
     }
     String* s = text.as<String>();
     stream_of(vm, self) << s->data;
+    vm.count_output(s->data.size());
     return TValue::integer(int64_t(s->length));
 }
 
@@ -1244,10 +1250,12 @@ TValue VM::sys_attr(const char* name) {
 void VM::write_to(TValue file, std::string const& text) {
     if (file.same(sys_stdout)) {
         *out << text;
+        count_output(text.size());
         return;
     }
     if (file.same(sys_stderr)) {
         *err << text;
+        count_output(text.size());
         return;
     }
     TValue write = getattr(file, intern("write"));

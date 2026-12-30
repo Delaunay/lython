@@ -104,7 +104,10 @@ struct PortableLoop: LoopBackend {
 
     void run_once(bool block, std::vector<int64_t>& fired) override {
         if (vm != nullptr) {
+            // the wall time of the VM (VM::time_limit): the deadline ends the wait
+            vm->check_limits();
             host_wait(block);
+            vm->check_deadline(vm->wait_deadline());
         } else {
             std::unique_lock<std::mutex> lock(inbox_->mutex);
             auto ready = [&]() { return woken || !inbox_->posted.empty(); };
@@ -178,14 +181,26 @@ std::unique_ptr<LoopBackend> make_host_loop(VM& vm) {
 }
 
 void loop_sleep(VM& vm, double seconds) {
+    // the wall time of the VM (VM::time_limit): the sleep ends at the deadline of the run
+    std::chrono::steady_clock::time_point deadline = vm.wait_deadline();
     if (vm.loop_host.host == nullptr) {
-        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        // the deadline caps the sleep: it never sleeps longer than what was asked, and a sleep
+        // that reaches the deadline ends it (check_deadline below raises StopReason::Time)
+        std::chrono::steady_clock::time_point until =
+            std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                   std::chrono::duration<double>(std::max(seconds, 0.0)));
+        if (deadline.time_since_epoch().count() != 0 && deadline < until) {
+            until = deadline;
+        }
+        std::this_thread::sleep_until(until);
+        vm.check_deadline(deadline);
         return;
     }
     // the host may return early (a post for an event loop): sleep() waits the whole time
     double end = clock_seconds() + seconds;
     do {
         wait_on_host(vm, std::max(end - clock_seconds(), 0.0));
+        vm.check_deadline(deadline);
     } while (clock_seconds() < end);
 }
 
@@ -227,7 +242,7 @@ std::vector<std::string> loop_backends(VM const* vm) {
 std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name, VM* vm) {
     std::string chosen = name.empty() ? loop_backends().front() : name;
     if (chosen == "libuv") {
-        return make_libuv_loop();
+        return make_libuv_loop(vm);
     }
     if (chosen == "portable") {
         return make_portable_loop();

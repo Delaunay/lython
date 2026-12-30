@@ -887,6 +887,13 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
                 vm.size_exceeded();
             }
         }
+        // one step of the budget per 512 bits of the result (2 ** 100000 has no safe point)
+        if (x.bit_length() > 1 && y.fits_int64()) {
+            uint64_t bits = 0;
+            if (!LY_MUL_OVERFLOW(uint64_t(x.bit_length()), uint64_t(y.to_int64()), &bits)) {
+                vm.work(std::max<int64_t>(1, int64_t(bits / 512)));
+            }
+        }
         return vm.make_int(x.pow(uint64_t(y.to_int64())));
     }
     case OpCode::SHL:
@@ -903,6 +910,8 @@ static TValue long_arith(VM& vm, OpCode op, BigInt const& x, BigInt const& y) {
         uint64_t n = uint64_t(y.to_int64());
         if (op == OpCode::SHL) {
             vm.check_size(std::size_t(n / 8));
+            // the work of the shift: n bits, one step of the budget per 512 of them
+            vm.work(std::max<int64_t>(1, int64_t(n) / 512));
         }
         return vm.make_int(op == OpCode::SHL ? x.shl(n) : x.shr(n));
     }
@@ -2921,6 +2930,7 @@ static std::vector<TValue> repeat(VM& vm, std::vector<TValue> const& items, int6
     out.reserve(repeat_size(vm, items.size(), n, std::min(out.max_size(), max_repeat_bytes / sizeof(TValue))));
     for (int64_t i = 0; i < n; i++) {
         out.insert(out.end(), items.begin(), items.end());
+        vm.step();  // [0] * 10 ** 10 does not return to a safe point (VM::step)
     }
     return out;
 }
@@ -5691,6 +5701,7 @@ void VM::update_set(Set* so, TValue other) {
         items = to_vector(other);
     }
     for (TValue const& v: items) {
+        step();  // set.update(generator): no safe point between the items
         so->table.set_add(v, int64_t(hash(v)), TValue::none());
     }
 }
@@ -5850,6 +5861,8 @@ std::vector<TValue> VM::to_vector(TValue iterable) {
     Pin                 pin_it(*this, {iter(iterable)});
     TValue              v;
     while (next(pin_it[0], v)) {
+        step();  // the natives that build a container from an iterable do not return to a safe
+                 // point (VM::step): a generator of 10 ** 9 items is bounded by the budget
         out.push_back(v);
     }
     return out;

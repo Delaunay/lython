@@ -269,10 +269,14 @@ TValue re_match(VM& vm, TValue cache, CallArgs const& args) {
 
 // the iteration of findall / finditer / sub / split: fn(captures) for each match (false: stop)
 template <typename Fn>
-void each_match(Subject const& subject, regex::ProgramView program, std::size_t pos, std::size_t end, Fn fn) {
+void each_match(VM& vm, Subject const& subject, regex::ProgramView program, std::size_t pos, std::size_t end,
+                Fn fn) {
     bool            must_advance = false;
     regex::Captures caps;
     while (pos <= end) {
+        // a match is one step of the budget: a scan of a long subject does not return to a safe
+        // point (VM::step), and a catastrophic pattern is bounded by the budget
+        vm.step();
         if (!subject.run(program, pos, end, regex::Mode::Search, must_advance, caps)) {
             return;
         }
@@ -294,7 +298,7 @@ TValue re_scan(VM& vm, TValue cache, CallArgs const& args) {
     bounds(vm, args[2], args[3], subject.size, pos, end);
     int64_t             limit = int_arg(vm, args[4]);
     std::vector<TValue> out;
-    each_match(subject, code.view, pos, end, [&](regex::Captures const& caps) {
+    each_match(vm, subject, code.view, pos, end, [&](regex::Captures const& caps) {
         out.push_back(captures_value(vm, caps, pos, end));
         return limit <= 0 || int64_t(out.size()) < limit;
     });
@@ -315,7 +319,7 @@ TValue re_findall(VM& vm, TValue cache, CallArgs const& args) {
         int64_t a = caps.spans[std::size_t(2 * g)];
         return a < 0 ? subject.empty(vm) : subject.slice(vm, a, caps.spans[std::size_t(2 * g + 1)]);
     };
-    each_match(subject, code.view, pos, end, [&](regex::Captures const& caps) {
+    each_match(vm, subject, code.view, pos, end, [&](regex::Captures const& caps) {
         if (groups == 0) {
             out.push_back(group(caps, 0));
         } else if (groups == 1) {
@@ -344,7 +348,7 @@ TValue re_split(VM& vm, TValue cache, CallArgs const& args) {
     int64_t             last = 0;
     int64_t             n    = 0;
     if (maxsplit >= 0) {
-        each_match(subject, code.view, 0, subject.size, [&](regex::Captures const& caps) {
+        each_match(vm, subject, code.view, 0, subject.size, [&](regex::Captures const& caps) {
             if (maxsplit != 0 && n >= maxsplit) {
                 return false;
             }
@@ -400,7 +404,7 @@ TValue re_sub(VM& vm, TValue cache, CallArgs const& args) {
     int64_t last = 0;
     int64_t n    = 0;
     if (count >= 0) {
-        each_match(subject, code.view, 0, subject.size, [&](regex::Captures const& caps) {
+        each_match(vm, subject, code.view, 0, subject.size, [&](regex::Captures const& caps) {
             append(last, caps.spans[0]);
             for (TValue item: items) {
                 if (item.is_int()) {
