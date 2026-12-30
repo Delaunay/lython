@@ -3310,7 +3310,8 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         push_frame(frame);
         result.value = run(frames.size() - 1).value;
     } catch (ScriptError& err) {
-        result.ok = false;
+        result.ok        = false;
+        result.exception = err.exception;
 
         if (isinstance(err.exception, b.SystemExit)) {
             // python's handle_system_exit: no traceback, the code is the exit status

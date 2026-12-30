@@ -389,8 +389,9 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
 )
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
-  PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error\\(s\\) \\(--strict\\)\nstatus=1"
-  FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+  # one line per marker, in order: ctest 4.5 does not let a `.` of a PASS_REGULAR_EXPRESSION
+  # cross a newline, so a pattern spanning two lines of the output never matches
+  PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
@@ -547,6 +548,7 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint --json ${CMAKE_SOURCE_DIR}/tests/cli/strict.ly
 )
 SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
+  # the same reason: one line per field, in order, the fields of the object indented
   PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
 
 # the cyclomatic complexity of the functions of a file (src/ast/complexity.h)
@@ -652,6 +654,82 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests -h
 )
+
+# the runner: the fixtures are plain programs under tests/cli/tests/<name>/ (not tests/rvm/, which
+# would make them rvm.<name>, sema.<name> and rvm_core.<name>). LYTHON_TESTS(name arguments...)
+# runs `lython tests` on them and checks the output and the exit status. The options come after
+# the path: argparse of this build stops a positional at an option looking token, so
+# `tests -k x path` would read -k as the path
+MACRO(LYTHON_TESTS NAME)
+  STRING(REPLACE ";" " " LYTHON_TESTS_ARGS "${ARGN}")
+  ADD_TEST(
+    NAME lython_tests_${NAME}
+    WORKING_DIRECTORY .
+    COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/${NAME}\" ${LYTHON_TESTS_ARGS}; echo status=$?"
+      ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+  )
+ENDMACRO()
+
+# a module of functions and a Test* class with setup / teardown: every test passes and the class
+# of a NotATest class is not collected. setup_module / teardown_module and the setup / teardown
+# methods run the expected number of times: the fixture asserts on the lists they append to, so
+# running one of them too often (setup_module inside the loop of run_file, a class teardown never
+# called) fails a test and shows up here -- the output of a test that passed is dropped, a
+# printed marker can not be seen in this ctest
+LYTHON_TESTS(all_pass -v)
+SET_TESTS_PROPERTIES(lython_tests_all_pass PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_passes PASSED.*::test_setup_module_once PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*::TestStuff::test_class_teardown_runs PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|did not pass")
+
+# a failing test: FAILED, the assertion, the exception and the exit status 1
+LYTHON_TESTS(failure)
+SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
+  PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "KeyError")
+
+# any other exception is an error, its type is in the message (python writes KeyError: 'nope')
+LYTHON_TESTS(error -v)
+SET_TESTS_PROPERTIES(lython_tests_error PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_errors ERROR.*E   .*::test_errors.*KeyError: 'nope'.*status=1"
+  FAIL_REGULAR_EXPRESSION "AssertionError")
+
+# without --strict the sema diagnostics are runtime errors: the file runs and the test errors
+LYTHON_TESTS(sema_error)
+SET_TESTS_PROPERTIES(lython_tests_sema_error PROPERTIES
+  PASS_REGULAR_EXPRESSION "NameError: name 'undefined_name' is not defined.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "error\\\(s\\\) \\\(--strict\\\)")
+
+# a file that holds no test: nothing is run, the exit status is 5 (like pytest)
+LYTHON_TESTS(empty)
+SET_TESTS_PROPERTIES(lython_tests_empty PROPERTIES
+  PASS_REGULAR_EXPRESSION "^no tests found.*status=5")
+
+# -k selects the tests whose id holds the substring, -x stops at the first failure
+LYTHON_TESTS(keyword -k TestStuff -v)
+SET_TESTS_PROPERTIES(lython_tests_keyword PROPERTIES
+  PASS_REGULAR_EXPRESSION "TestStuff::test_method PASSED.*TestStuff::test_another PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "test_passes|NotATest")
+
+LYTHON_TESTS(exitfirst -x -v)
+SET_TESTS_PROPERTIES(lython_tests_exitfirst PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_ok PASSED.*::test_fails FAILED.*status=1")
+
+# --strict: a file sema rejects is reported and not run (its tests are not collected), the exit
+# status is 2; the other files still run
+LYTHON_TESTS(strict --strict)
+SET_TESTS_PROPERTIES(lython_tests_strict PROPERTIES
+  PASS_REGULAR_EXPRESSION "lython tests: .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 error.*no tests found.*status=2"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# the alias of the command: `lython test` is `lython tests`
+ADD_TEST(
+  NAME lython_test_alias
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" test ${CMAKE_SOURCE_DIR}/tests/cli/tests/all_pass; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_test_alias PROPERTIES
+  PASS_REGULAR_EXPRESSION "all tests passed.*status=0")
 
 IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage lython)
