@@ -17,11 +17,14 @@ def top(z):
 
 
 def use():
-    # `type_of` reads two names of this body: the name of the call (`top`, the symbol it is called
-    # on) and the name passed to it (`v`, whose type is the type of the parameter it is passed to).
-    # An argument that is a literal is a Constant, not a name of the file
+    # `type_of` reads two names of this body: the name of the call (`top`, a use of the function the
+    # module defines, so it has no qualified name) and the name passed to it (`v`, a local of the
+    # function: its type is the type of the parameter it is passed to, and it is not a symbol of the
+    # module). An argument that is a literal is a Constant, not a name of the file; an argument that
+    # is a name is one, and `type_of` answers it
     v: int = 1
     top(v)
+    return 1
 
 
 # the four shapes of python's own signature: the positional only marker, the keyword only one, and

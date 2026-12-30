@@ -113,24 +113,28 @@ same symbol as ``pkg.mod.C.m``, while ``od.C.m`` names none.
 ``type_of``
 ~~~~~~~~~~~
 
-``{"file": "pkg/mod.py", "line": 24, "col": 4}`` gives the type of the name at that position,
+``{"file": "pkg/mod.py", "line": 26, "col": 4}`` gives the type of the name at that position,
 ``{"symbol": "pkg.mod.C.x"}`` the type of one symbol. The position is python's: a 1-based ``line``
 and a 0-based ``col``. The innermost ``Name`` whose range holds the position is the one answered
 for, and its type is the one sema recorded on it::
 
-   {"type":"(None) -> None","qualified_name":"pkg.mod.top","file":"pkg/mod.py",
-    "lineno":24,"col":4,"symbol":"top"}
+   {"type":"(None) -> None","qualified_name":"","file":"pkg/mod.py",
+    "lineno":26,"col":4,"symbol":"top"}
 
-``symbol`` is the name asked for. ``qualified_name`` is the symbol of the file the name is the
-target of, and it is ``""`` when the name is not one: a use of a variable, a local of a function, a
-parameter, a builtin (the ``int`` of an annotation), and the target of an annotated assign, whose
-node is not the one sema bound. The binding is found by the node of the name, never by its text, so
-a local ``x`` inside a function is not the ``x`` of the module that shadows it::
+``symbol`` is the name asked for. ``qualified_name`` is the symbol of the file the name *defines*,
+the one ``outline`` and ``show`` answer for: ``s.x`` for the ``x`` of ``x: str = 'a'`` at module
+level, ``pkg.mod.VALUE`` for the variable ``VALUE = 1`` defines. It is ``""`` when the name defines
+no symbol of the file: a use of a name (the ``top`` of ``top(v)`` above, the ``x`` of ``z = x``), a
+local of a function, a parameter, a builtin (the ``int`` of an annotation), and a name bound by a
+statement the index holds no target for (a ``with ... as``)::
 
-   {"type":"int","qualified_name":"","file":"pkg/mod.py","lineno":24,"col":8,"symbol":"v"}
+   {"type":"int","qualified_name":"","file":"pkg/mod.py","lineno":26,"col":8,"symbol":"v"}
 
-The symbol of a file is asked for by its name (``{"symbol": "pkg.mod.C.x"}``), which is what
-``outline`` and ``show`` answer for.
+The name is matched against the index of the file by the node it is written on, never against the
+``value`` of a binding (which is the value a statement binds, the right hand side of an assign): a
+local ``x`` inside a function is not the ``x`` of the module that shadows it, and the ``x`` of
+``z = x`` is not ``m.z``. The symbol of a file is asked for by its name
+(``{"symbol": "pkg.mod.C.x"}``), which is what ``outline`` and ``show`` answer for.
 
 A type sema does not know is ``"unknown"``. A file that did not parse is an ``isError`` result
 naming the first record of the parser: sema never ran on it, so its names have no type. A ``file``
