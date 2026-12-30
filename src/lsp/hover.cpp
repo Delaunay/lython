@@ -366,10 +366,10 @@ struct NameHit {
     StringRef id;
     // the range of the name in the document (lython: lines from 1, columns in bytes)
     DiagnosticRange range;
-    // the parameters of the definition the hit is about, when the hit is the name of one of them
-    // (the type of a parameter is read from the signature sema bound to the definition)
-    std::vector<Param> const* params = nullptr;
-    int                      param  = -1;
+    // the hit is the name of a parameter of the definition `node`, and the type sema bound to it in
+    // the signature (copied: the parameters the walk read do not outlive name_at)
+    bool      parameter      = false;
+    TypeExpr* parameter_type = nullptr;
 };
 
 // the word of the source of an identifier: the name of a `def` / `class` and the attribute of an
@@ -419,8 +419,7 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
     int     found_width = 0;
     // the definitions the walk read, and their parameters: the parameters are looked for after
     // the walk, so that a definition whose name is found is answered by the definition, not by a
-    // parameter of another definition of the same line. A deque never moves the vectors it holds,
-    // so the pointers the hit keeps stay good
+    // parameter of another definition of the same line
     std::deque<std::pair<Node*, std::vector<Param>>> parameter_sets;
     // the line of the cursor: the words of the source of the definitions and of the attributes are
     // looked for in it
@@ -525,9 +524,9 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 std::size_t const after =
                     std::size_t(std::max(range.col_offset, 0)) + keyword_width(node);
                 DiagnosticRange const word = identifier_range(line, range, name, after);
-                // the cursor is inside the word of the name, and not on its left edge: the name of
-                // `def f` starts after the keyword, and the keyword before it is not the answer
-                if (word.known() && position.col > word.col_offset &&
+                // the cursor is inside the word of the name (its first character included: the
+                // word starts after the keyword, so the keyword is never the answer)
+                if (word.known() && position.col >= word.col_offset &&
                     position.col < word.end_col_offset) {
                     int width = word.end_col_offset - word.col_offset;
                     if (hit.node == nullptr || width < found_width) {
@@ -537,7 +536,8 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                         hit.range   = word;
                         // the name of a definition is the definition: a parameter of the same
                         // word is not looked for again after the walk
-                        hit.param = -1;
+                        hit.parameter      = false;
+                        hit.parameter_type = nullptr;
                     }
                 }
             }
@@ -576,18 +576,18 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 continue;
             }
             DiagnosticRange const word = identifier_range(line, range, param.name, param.from);
-            if (word.known() && position.col > word.col_offset &&
+            if (word.known() && position.col >= word.col_offset &&
                 position.col < word.end_col_offset) {
                 int width = word.end_col_offset - word.col_offset;
                 // the name of a definition is answered by the definition, not by a parameter of
                 // the same word
-                if (hit.param < 0 && (hit.node == nullptr || width < found_width)) {
+                if (!hit.parameter && (hit.node == nullptr || width < found_width)) {
                     hit.node    = definition;
                     found_width = width;
                     hit.id      = param.name;
                     hit.range   = word;
-                    hit.params  = &kept;
-                    hit.param   = i;
+                    hit.parameter      = true;
+                    hit.parameter_type = param.type;
                 }
             }
         }
@@ -617,6 +617,13 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
             type = type_name(attr->resolved->type);
         }
         doc = docstring_of(definition_of(attr->resolved != nullptr ? attr->resolved->stmt : nullptr));
+    } else if (hit.node != nullptr && hit.parameter) {
+        // the name of a parameter of a definition: the type sema bound to it in the signature of
+        // the definition. A parameter is not a name of a scope sema stores a type on, and it is not
+        // bound in the module bindings either: the signature is the only place its type is
+        type = type_name(hit.parameter_type);
+        // (the hit node is the definition the parameter belongs to: this is tested before the
+        // branch of the name of a definition)
     } else if (hit.node != nullptr &&
                (hit.node->kind == NodeKind::FunctionDef || hit.node->kind == NodeKind::ClassDef)) {
         // the name of a definition: the node under the cursor is the definition itself, so the
@@ -650,28 +657,10 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
         } else if (entry != nullptr && entry->type != nullptr) {
             type = type_name(entry->type);
         }
-        std::cout << "HOVER DBG node=" << (void*)hit.node << " kind=" << int(hit.node->kind)
-                  << " id=" << std_string(str(hit.id)) << " bound=" << (void*)bound
-                  << " entry=" << (void*)entry << " entrytype=" << (entry ? (void*)entry->type : nullptr)
-                  << " type='" << type << "' doc=" << (void*)doc << "\n";
-        if (type.empty() && hit.params != nullptr && hit.param >= 0) {
-            type = type_name((*hit.params)[hit.param].type);
-        }
         doc = docstring_of(definition);
-        std::cout << "HOVER DBG2 doc=" << (void*)doc
-                  << " has=" << (doc != nullptr && doc->docstring.size() > 0)
-                  << " text='" << (doc != nullptr ? std_string(doc->docstring) : std_string(String()))
-                  << "'\n";
         if (doc == nullptr && entry != nullptr) {
             doc = builtin_docstring(entry->value);
         }
-        std::cout << "HOVER DBG3 final doc=" << (void*)doc << " type='" << type << "'\n";
-    } else if (hit.node != nullptr && hit.params != nullptr && hit.param >= 0 &&
-               hit.param < int(hit.params->size())) {
-        // the name of a parameter of a definition: the type sema bound to it in the signature of
-        // the definition. A parameter is not a name of a scope sema stores a type on, and it is not
-        // bound in the module bindings either: the signature is the only place its type is
-        type = type_name((*hit.params)[hit.param].type);
     } else if (hit.node != nullptr) {
         // a name: the type sema stored on the node when it resolved it (SemanticAnalyser::name).
         // Looking the name up in the module bindings would answer with the binding of the module
@@ -701,9 +690,6 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
         return jsonrpc::Value();
     }
 
-    // the contents are assembled as a std::string: the lython strings are built with the
-    // allocator of the project, and a stream of that allocator does not print the strings written
-    // into it
     std::string contents;
     if (!type.empty()) {
         contents += "```python\n";
@@ -716,8 +702,6 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
         }
         contents += std_string(doc->docstring);
     }
-    std::cout << "HOVER DBG4 contents='" << contents << "'\n";
-    std::cout << "HOVER DBG5 hit.id='" << std_string(str(hit.id)) << "' range=" << hit.range.lineno << ":" << hit.range.col_offset << "-" << hit.range.end_lineno << ":" << hit.range.end_col_offset << " text='" << document.text << "'\n";
 
     jsonrpc::Object members;
     members.emplace_back("contents", jsonrpc::Value(jsonrpc::Object{

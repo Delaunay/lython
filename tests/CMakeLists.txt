@@ -384,6 +384,7 @@ ADD_TEST(
   COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_document_flow.py ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
 )
 SET_TESTS_PROPERTIES(lython_lsp_document_flow PROPERTIES
+  TIMEOUT 30
   PASS_REGULAR_EXPRESSION "lsp document flow: ok"
   # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
   # CMake, which would match any capital E of the output

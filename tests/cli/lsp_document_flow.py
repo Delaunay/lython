@@ -14,8 +14,10 @@ for the reply of its request before sending the next one must not deadlock the s
 
 import json
 import os
+import select
 import subprocess
 import sys
+import time
 
 URI = "file:///lsp_document_flow.py"
 
@@ -55,34 +57,58 @@ def hover(request_id, line, character):
                        "position": {"line": line, "character": character}}}
 
 
+# how long the client waits for a message of the server before it gives up: a server that never
+# answers (a notification that is not written, a request that is dropped) fails the test instead
+# of hanging it
+DEADLINE = 10.0
+
+
 class Client:
     """The stdio of the server: the messages are written and the replies are read, one at a time."""
 
     def __init__(self, process):
         self.process = process
-        self.out = process.stdout
+        self.fd = process.stdout.fileno()
+        self.buffer = b""
 
     def send(self, message):
         self.process.stdin.write(frame(message))
         self.process.stdin.flush()
 
+    def fail(self, why):
+        """Stop the server and fail the test."""
+        self.process.kill()
+        self.process.wait()
+        print("FAIL %s" % why)
+        print("lsp document flow: FAILED")
+        sys.exit(1)
+
+    def fill(self, size):
+        """Read the stream of the server until the buffer holds `size` bytes, within DEADLINE."""
+        deadline = time.monotonic() + DEADLINE
+        while len(self.buffer) < size:
+            left = deadline - time.monotonic()
+            ready = select.select([self.fd], [], [], max(left, 0))[0] if left > 0 else []
+            if not ready:
+                self.fail("no message of the server within %.0f s" % DEADLINE)
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                self.fail("the server closed the protocol stream")
+            self.buffer += chunk
+
     def read(self):
         """One message of the server: (the method or None, the body as a dict)."""
+        while b"\r\n\r\n" not in self.buffer:
+            self.fill(len(self.buffer) + 1)
+        header, self.buffer = self.buffer.split(b"\r\n\r\n", 1)
         length = None
-        while True:
-            line = self.out.readline()
-            if not line:
-                raise SystemExit("the server closed the protocol stream")
-            line = line.strip()
-            if not line:
-                break
+        for line in header.split(b"\r\n"):
             if line.lower().startswith(b"content-length:"):
                 length = int(line.split(b":")[1])
         if length is None:
-            raise SystemExit("a message of the server has no Content-Length")
-        body = self.out.read(length)
-        if len(body) != length:
-            raise SystemExit("the body of a message of the server is short")
+            self.fail("a message of the server has no Content-Length")
+        self.fill(length)
+        body, self.buffer = self.buffer[:length], self.buffer[length:]
         message = json.loads(body.decode("utf-8"))
         return message.get("method"), message
 

@@ -45,7 +45,7 @@ is written once, in ``src/lsp/positions.cpp``:
   (an emoji) is a surrogate pair, that is two code units. A column never lands inside a pair: the
   code unit of a half pair is the column of the pair;
 * a column past the end of a line is the end of that line: it does not spill onto the next ones;
-* a position outside the document (a line below the first, a line above the last) is refused.
+* a position outside the document (before the first line or after the last) is refused.
 
 The hover
 ---------
@@ -60,12 +60,15 @@ definition, as markdown::
     Say hello.
 
 The word under the cursor is the innermost ``Name`` node that covers it, the attribute of an
-``Attribute`` (``pt.x``), or the name of a ``def`` / ``class`` (which is an identifier of the
-source, not a node of the AST).
+``Attribute`` (``pt.x``), the name of a ``def`` / ``class``, or the name of a parameter on the line
+of its ``def`` (the last two are identifiers of the source, not nodes of the AST: their word is
+looked for in the line, as a whole word after the keyword, so ``def f`` and ``self.s`` find their
+own ``f`` and ``s``).
 
 The type of a name is the one sema stored on the node when it resolved it, so the hover is about
-the scope the name was resolved in: a local, a parameter or a method of the same name as a module
-function shows its own type, not the one of the module. The docstring is the one of the definition
+the scope the name was resolved in: a local, the use of a parameter or a method of the same name
+as a module function shows its own type, not the one of the module. The name of a parameter on
+the line of its ``def`` shows the type the signature of the function gives it. The docstring is the one of the definition
 the name is bound to, and only when that definition has the same type: a local that shadows a
 module function does not show the docstring of the function.
 
@@ -77,6 +80,11 @@ Known limits
 ------------
 
 * a class shows ``Type``, not its name: the type of a class is the type ``Type`` in sema, and the
-  name of the class is not part of it;
+  name of the class is not part of it. A type annotation (the ``int`` of ``x: int``) shows
+  ``Type`` for the same reason;
+* the attribute of an assignment target (the ``x`` of ``self.x = 1``) has no hover: sema does not
+  record the attribute a store resolves to (its loads do: ``return self.x``);
+* the name of a parameter is found only on the line of its ``def``: a parameter written on a line
+  of its own has no hover there (its uses do);
 * the hover of a method shows the signature sema bound to it (its first argument is the class);
 * a name that is not bound (undefined) and a document that was never opened have no hover.

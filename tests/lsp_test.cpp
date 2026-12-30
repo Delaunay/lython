@@ -300,10 +300,19 @@ TEST_CASE("LSP_Hover_Classes") {
 
     // a name of the class body: the attribute of a value, and a parameter of the method
     REQUIRE(hover_value(store, 10, 15) == "```python\nint\n```");
-    // a parameter is a name of the scope of its function: the hover is the type sema stored on
-    // the node, not the binding of the module
-    REQUIRE(hover_value(store, 2, 27) == "```python\nType\n```");
+    // the attribute `x` of `self.x`: the type of the attribute
     REQUIRE(hover_value(store, 6, 20) == "```python\nint\n```");
+    // a use of a parameter is a name of the scope of its function: the hover is the type sema
+    // stored on the node (`dx` of `return self.x + dx`), not the binding of the module
+    REQUIRE(hover_value(store, 6, 24) == "```python\nint\n```");
+    REQUIRE(hover_range(store, 6, 24) == "6:24-6:26");
+    // the name of a parameter on the line of its definition (`x` of `__init__(self, x: int`): the
+    // type sema bound to it in the signature, not the signature of the method
+    REQUIRE(hover_value(store, 2, 23) == "```python\nint\n```");
+    REQUIRE(hover_range(store, 2, 23) == "2:23-2:24");
+    // the annotation `int` of `x: int` is a name of a type: sema types it `Type` (the known limit
+    // of docs/lsp.rst, a class or a type shows `Type`, not its name)
+    REQUIRE(hover_value(store, 2, 27) == "```python\nType\n```");
 
     // a class reference: the class it is an instance of
     REQUIRE(hover_value(store, 14, 6) == "```python\nType\n```\n\nA point.");
@@ -335,6 +344,51 @@ TEST_CASE("LSP_Hover_Scope") {
     // a local of a function that shadows the module function: its own type, not the function
     REQUIRE(hover_value(store, 9, 5) == "```python\ni32\n```");
     REQUIRE(hover_value(store, 10, 12) == "```python\ni32\n```");
+    // a use of a parameter of the method: its own type
+    REQUIRE(hover_value(store, 6, 15) == "```python\nstr\n```");
+}
+
+TEST_CASE("LSP_Hover_Short_Names") {
+    // names of one letter: the first occurrence of the letter on the line is inside the keyword
+    // (`def f`, `class s`) or inside another word (`self.p`, `pt.p`), the hover finds the word
+    DocumentStore store;
+    std::string text = "def f() -> int:\n"            // 0
+                       "    \"\"\"Module f.\"\"\"\n"  // 1
+                       "    return 1\n"                 // 2
+                       "\n"                             // 3
+                       "class s:\n"                     // 4
+                       "    p: int\n"                   // 5
+                       "\n"                             // 6
+                       "    def f(self, a: str) -> str:\n"  // 7
+                       "        q = self.p\n"           // 8
+                       "        return a\n"             // 9
+                       "\n"                             // 10
+                       "def e() -> int:\n"              // 11
+                       "    pt = s()\n"                 // 12
+                       "    return pt.p\n";             // 13
+    store.open(String(URI.c_str()), text, 1);
+
+    // `def f` at module level: its own signature and docstring, on its first character too
+    REQUIRE(hover_value(store, 0, 4) == "```python\nCallable[[], int]\n```\n\nModule f.");
+    REQUIRE(hover_range(store, 0, 4) == "0:4-0:5");
+    // `def e`: the `e` of `def` is not the name
+    REQUIRE(hover_value(store, 11, 4) == "```python\nCallable[[], int]\n```");
+    REQUIRE(hover_range(store, 11, 4) == "11:4-11:5");
+    // `class s`: the `s` of `class` is not the name
+    REQUIRE(hover_value(store, 4, 6) == "```python\nType\n```");
+    REQUIRE(hover_range(store, 4, 6) == "4:6-4:7");
+    // the method `f`: its own signature, not the module function `f`
+    REQUIRE(hover_value(store, 7, 8) == "```python\nCallable[[s, str], str]\n```");
+    REQUIRE(hover_range(store, 7, 8) == "7:8-7:9");
+    // the parameter `a` on the line of the method, and its use
+    REQUIRE(hover_value(store, 7, 16) == "```python\nstr\n```");
+    REQUIRE(hover_range(store, 7, 16) == "7:16-7:17");
+    REQUIRE(hover_value(store, 9, 15) == "```python\nstr\n```");
+    // `self.p` and `pt.p`: the `p` of the attribute, not the `p` of `self` / `pt`
+    REQUIRE(hover_value(store, 8, 17) == "```python\nint\n```");
+    REQUIRE(hover_range(store, 8, 17) == "8:17-8:18");
+    REQUIRE(hover_value(store, 13, 14) == "```python\nint\n```");
+    REQUIRE(hover_range(store, 13, 14) == "13:14-13:15");
 }
 
 TEST_CASE("LSP_Hover_Unicode") {
