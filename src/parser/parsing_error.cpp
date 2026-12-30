@@ -259,7 +259,13 @@ void ParsingErrorPrinter::print(ParsingError const& error) {
     CommonAttributes* srcloc   = get_code_loc(error);
     String            parent   = get_parent(error);
 
+    // the line of the report is the one of the source line print_tok prints: the line of the
+    // node an error points at when it has one (the annotation scope errors), the line of the
+    // token that was received otherwise
     int line = error.received_token.line();
+    if (CommonAttributes const* pointed = pointed_node(error); pointed != nullptr) {
+        line = pointed->lineno;
+    }
 
     firstline() << "File \"" << filename << "\", line " << line << ", in " << parent;
 

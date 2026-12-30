@@ -2302,10 +2302,8 @@ TEST_CASE("Parser_Python_Messages") {
 // holds the forbidden one (the value of a type alias, the bound of a type parameter, the
 // annotations of a generic), not at the end of the statement
 TEST_CASE("Parser_AnnotationScope_Location") {
-    // the report of the parser: the source line it prints and the line of its `^`, both after
-    // the `|` of their `    |` prefix, the `^` replaced by `|` (the text before the caret, the
-    // `|`, the text after the characters the caret spans)
-    auto report = [](String const& code) -> std::pair<String, String> {
+    // the text of the report, and the line of its header (`File "...", line N, in <module>`)
+    auto printed = [](String const& code) -> std::pair<String, int> {
         String  text(code);
         StringBuffer reader(text, String("snippet.ly"));
         Lexer        lex(reader);
@@ -2317,31 +2315,22 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         delete mod;
         REQUIRE(parser.has_errors());
 
-        // the two lines of the report that follow each other: the source line and the line of
-        // its `^`, both after the `|` of their `    |` prefix
-        String::size_type caret_bar = out.rfind("\n    |");
-        REQUIRE(caret_bar != String::npos);
-        String::size_type bar = out.rfind("\n    |", caret_bar - 1);
-        REQUIRE(bar != String::npos);
-        String::size_type next = out.find('\n', bar + 5);
-        REQUIRE(next != String::npos);
-        String source = out.substr(bar + 5, next - bar - 5);
-        String::size_type caret_end = out.find('\n', caret_bar + 5);
-        String          caret_line  = caret_end == String::npos ? out.substr(caret_bar + 5)
-                                                                : out.substr(caret_bar + 5, caret_end - caret_bar - 5);
-        // the `^` of the caret: the text before it, the `|` that marks the column it is under,
-        // the text after the characters it spans. The caret is under the column of the source
-        // line: the caret line carries one space of indentation more than the source line when
-        // that source line starts with a space of its own
-        String::size_type mark = caret_line.find('^');
-        REQUIRE(mark != String::npos);
-        std::size_t end = caret_line.find_first_not_of('^', mark);
-        if (end == String::npos) {
-            end = caret_line.size();
+        // the line of the header, the one of the source line it prints
+        String::size_type at = out.find(", line ");
+        REQUIRE(at != String::npos);
+        String::size_type digits = at + 7;
+        int               line   = 0;
+        for (String::size_type i = digits;; i++) {
+            REQUIRE(i < out.size());
+            char const c = out[i];
+            if (c < '0' || c > '9') {
+                REQUIRE(i > digits);
+                REQUIRE(c == ',');
+                break;
+            }
+            line = line * 10 + (c - '0');
         }
-        String before = mark <= source.size() ? source.substr(0, mark) : String();
-        String after  = end <= source.size() ? source.substr(end) : String();
-        return {source, before + "|" + after};
+        return {out, line};
     };
     // the record of the diagnostic: what `lython lint --json` and `lython lsp` report
     auto record = [](String const& code) -> DiagnosticRange {
@@ -2355,19 +2344,22 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         REQUIRE(diagnostics.size() == 1);
         return diagnostics[0].range;
     };
-    // the caret of the report is under `code`, and the record of the diagnostic spans it
-    auto under = [&report, &record](String const& code, int line, int col, int end_col) {
-        String          source = report(code).second;
+    // the caret of the report is under the record of the diagnostic: the report indents its
+    // source line by one space (`    |x = ...`), so the caret is one column to the right of the
+    // column the record reports
+    auto under = [&printed, &record](String const& code, int line, int col, int end_col) {
+        String          report = printed(code).first;
         DiagnosticRange range  = record(code);
-        INFO(source);
+        INFO(report);
         CHECK(range.lineno == line);
         CHECK(range.col_offset == col);
         CHECK(range.end_col_offset == end_col);
-        // the `|` that marks the caret is one column to the right of the column the record
-        // reports: the report indents its source line by one space (`    |x = ...`)
-        String::size_type mark = source.rfind('|');
+        String::size_type mark = report.find("\n    |");
         REQUIRE(mark != String::npos);
-        CHECK(int(mark) == range.col_offset + 1);
+        // the caret line: the one after the source line, the `^` under the column of the record
+        String::size_type caret = report.find('\n', mark + 5) + 6;
+        REQUIRE(caret < report.size());
+        CHECK(report[caret + col] == '^');
     };
 
     // the value of a type alias: the `await` expression itself, not the statement it is in
@@ -2381,16 +2373,18 @@ TEST_CASE("Parser_AnnotationScope_Location") {
     under("def f[T](x: (y := 1)): pass\n", 1, 13, 14);
     under("class C[T](x=(y := 1)): pass\n", 1, 14, 15);
 
-    // the offender of the second line: the report prints its line, the caret is under it
+    // the offender of the second line: the report prints its line, its header names it too
     {
         String const code = "type X = [\n  (yield)\n]\n";
-        auto         printed = report(code);
-        CHECK(printed.first.size() < 20);
-        CHECK(printed.second.size() < 20);
+        auto         out  = printed(code);
+        // the source line of the offender and the caret under `(yield)`, after their `    |` prefix
+        CHECK(out.first.find("\n    |  (yield)\n") != String::npos);
+        CHECK(out.first.find("\n    |   ^^^^^\n") != String::npos);
         DiagnosticRange range = record(code);
         CHECK(range.lineno == 2);
         CHECK(range.col_offset == 3);
         CHECK(range.end_col_offset == 8);
+        CHECK(out.second == 2);
     }
 
     // an offender that spans several lines has no single caret: the error stays where the parser
@@ -2401,9 +2395,11 @@ TEST_CASE("Parser_AnnotationScope_Location") {
         CHECK(range.lineno == 2);
         CHECK(range.col_offset == 4);
         CHECK(range.end_col_offset == -1);
-        String caret = report(code).second;
-        INFO(caret);
-        CHECK(caret.size() < 20);
+        auto out = printed(code);
+        // the source line of the line the parser stopped on, the caret under its `)`
+        CHECK(out.first.find("\n    |  y)\n") != String::npos);
+        CHECK(out.first.find("\n    |    ^\n") != String::npos);
+        CHECK(out.second == 2);
     }
 }
 
