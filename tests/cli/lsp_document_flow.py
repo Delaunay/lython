@@ -14,9 +14,10 @@ for the reply of its request before sending the next one must not deadlock the s
 
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
+import threading
 import time
 
 URI = "file:///lsp_document_flow.py"
@@ -70,6 +71,17 @@ class Client:
         self.process = process
         self.fd = process.stdout.fileno()
         self.buffer = b""
+        # the stream is read by a thread: select() does not take a pipe on Windows. The thread
+        # puts every chunk it reads in the queue, and b"" once the stream is closed
+        self.chunks = queue.Queue()
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        while True:
+            chunk = os.read(self.fd, 65536)
+            self.chunks.put(chunk)
+            if not chunk:
+                return
 
     def send(self, message):
         self.process.stdin.write(frame(message))
@@ -88,10 +100,12 @@ class Client:
         deadline = time.monotonic() + DEADLINE
         while len(self.buffer) < size:
             left = deadline - time.monotonic()
-            ready = select.select([self.fd], [], [], max(left, 0))[0] if left > 0 else []
-            if not ready:
+            try:
+                chunk = self.chunks.get(timeout=left) if left > 0 else None
+            except queue.Empty:
+                chunk = None
+            if chunk is None:
                 self.fail("no message of the server within %.0f s" % DEADLINE)
-            chunk = os.read(self.fd, 65536)
             if not chunk:
                 self.fail("the server closed the protocol stream")
             self.buffer += chunk
