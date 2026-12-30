@@ -23,6 +23,7 @@
 //
 
 #include "rvm/capabilities.h"
+#include "rvm/coverage.h"
 #include "rvm/limits.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
@@ -60,6 +61,9 @@ struct RunResult {
     StopReason  reason = StopReason::Finished;
     // the bytes written to the output of the VM (stdout + stderr)
     std::size_t output_bytes = 0;
+    // the prototypes the run made (VM::protos holds them): the coverage snapshots them once the
+    // run is over (VM::snapshot_coverage)
+    std::vector<Proto*> protos;
 };
 
 // Interned names used by the runtime
@@ -374,6 +378,17 @@ struct VM {
     // what was written to the buffers of a VM without the Output capability
     std::string captured_stdout() const;
     std::string captured_stderr() const;
+
+    // the line and branch coverage of the run (coverage.h): set before the first run_source, the
+    // compiler then records the branches of the prototypes it makes and the dispatch loop marks
+    // the instructions they run. The reports read it once the program is over
+    std::shared_ptr<Coverage> coverage;
+    // the prototypes of the file `file` this VM holds (VM::protos), and the ones of the runs the
+    // caller passes (`RunResult::protos`: the prototypes of a run that is over are not in
+    // VM::protos any more), are snapshotted into its coverage record by line and by branch: the
+    // record never keeps a Proto*, the prototypes belong to this VM and may be gone when the
+    // report is printed
+    void snapshot_coverage(std::string const& file, std::vector<Proto*> const& made = {});
 
     // Capabilities (capabilities.h): granted when the VM is made
     Capabilities const capabilities;
@@ -798,6 +813,11 @@ struct VM {
     // with FileRead, the memory file systems...
     bool read_source(std::string const& file, std::string& out);
     std::unordered_map<std::string, std::string> sources;
+    // the coverage of the source of each file read before the constant folding (coverage.h):
+    // its branches and the ranges of its `# pragma: no cover` comments, recorded once the code is
+    // compiled (the branches the folding removed are then known) and erased: the source of a file
+    // is read once, a second compilation of it does not add the same branches twice
+    std::unordered_map<std::string, rvm::CoverageSource> coverage_sources;
     // the attributes of an exception that are not in its __dict__ (made when first used)
     ExcState&           exc_state(Instance* exc);
     // exc.args (a tuple) of an exception instance

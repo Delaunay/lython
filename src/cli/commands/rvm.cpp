@@ -1,5 +1,7 @@
 #include "cli/commands/rvm.h"
 
+#include "cli/coverage_options.h"
+
 #include "ast/nodes.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
@@ -7,6 +9,7 @@
 #include "lowering/anf.h"
 #include "parser/parser.h"
 #include "rvm/capabilities.h"
+#include "rvm/coverage.h"
 #include "rvm/compiler.h"
 #include "rvm/limits.h"
 #include "rvm/vm.h"
@@ -155,11 +158,64 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    // the coverage (rvm/coverage.h). `--coverage=lcov` and the globs are read off argv before
+    // argparse (coverage_options above); the two options below are the spellings argparse can
+    // parse, so `lython rvm --file x.py --coverage-report lcov` works too
+    p->add_argument("--coverage")
+        .help("measure the line and branch coverage of the run and print the report on stdout, "
+              "after the output of the program")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("--coverage-report")
+        .help("the format of the report: text (default), lcov, json or annotate")
+        .default_value(std::string(""));
+    p->add_argument("--cov-include")
+        .help("a glob of the files the report shows (repeatable; the standard library and the "
+              "pseudo files are left out unless one of them names a file)")
+        .default_value(std::vector<std::string>{})
+        .append();
+    p->add_argument("--cov-omit")
+        .help("a glob of the files the report leaves out (repeatable)")
+        .default_value(std::vector<std::string>{})
+        .append();
+
     p->add_argument("args").help("the arguments of the program (sys.argv[1:])").remaining();
     return p;
 }
 
 int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
+    // the coverage (cli/coverage_options.h): the `=` spellings are read off the command line of
+    // the process (cli.cpp already took them out of it for the parser), the ones argparse can
+    // parse are merged into them
+    CoverageOptions coverage;
+    // the tokens of the coverage options argparse parsed: the command line of the process is the
+    // one the parser was given (cli.cpp), so an option it parsed is an option the command was
+    // given. They are collected here because `read_coverage_options` takes the `=` spellings out
+    // of the command line before the parser sees them
+    std::vector<std::string> given;
+    try {
+        // a copy: the options are erased from the copy the parser was not given, the command's own
+        // argv keeps them for the next call (the tests runner runs a file per VM)
+        std::vector<std::string> options_argv(argv.begin(), argv.end());
+        coverage = read_coverage_options(options_argv);
+        for (std::size_t at = 0; at < argv.size(); at++) {
+            std::string const& token = argv[at];
+            if (token == "--coverage" || token == "--coverage-report" || token == "--cov-include" ||
+                token == "--cov-omit") {
+                given.push_back(token);
+            }
+        }
+        merge_coverage_args(args, coverage);
+        coverage.format = coverage_format(coverage.format);
+    } catch (std::invalid_argument const& error) {
+        // the same shape as the message the parser gives an option it cannot parse (cli.cpp)
+        std::cerr << error.what() << std::endl;
+        return 1;
+    }
+    if (!given.empty()) {
+        coverage.measure = true;
+    }
+
     std::string file = args.get<std::string>("--file");
     if (!args.get<bool>("--verbose")) {
         outlog().disable_all();
@@ -224,6 +280,11 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
             vm.argv.push_back(arg);
         }
     }
+    // the coverage (rvm/coverage.h): the VM measures the run when the coverage is set before its
+    // first run_source; the report is printed once the program is over
+    if (coverage.measure) {
+        vm.coverage = std::make_shared<rvm::Coverage>();
+    }
 
     if (args.get<bool>("--lowered") || args.get<bool>("--folded")) {
         // SEMA -> FOLD (-> LOWERING): the tree compile_code compiles
@@ -283,6 +344,13 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     if (!result.ok) {
         std::cerr << result.error;
         std::cerr.flush();
+    }
+    // the coverage report (rvm/coverage.h): on stdout, after the output of the program and before
+    // the shutdown, so the report of a run that raised is printed too
+    if (vm.coverage != nullptr) {
+        vm.snapshot_coverage(file, result.protos);
+        rvm::coverage_report(coverage.format, *vm.coverage, vm, std::cout, coverage.include, coverage.omit);
+        std::cout.flush();
     }
     // atexit and the finalizers of the objects left, after the traceback (like python)
     vm.shutdown();
