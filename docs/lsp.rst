@@ -29,8 +29,11 @@ have unsaved changes.
 * ``textDocument/didClose`` forgets it: a request on a document that is not open is answered with
   nothing.
 
-Each analysis publishes ``textDocument/publishDiagnostics`` (``{"uri": ..., "diagnostics": [...]}``,
-the records of :doc:`sema` through ``diagnostics_json``). The notification is written on the
+Each analysis publishes ``textDocument/publishDiagnostics`` (``{"uri": ..., "diagnostics": [...]}``).
+Each record of :doc:`sema` is sent as an LSP ``Diagnostic`` (``lsp_diagnostic_json``): its
+``range`` converted with ``lsp_range`` (0 based lines, UTF-16 columns), a numeric ``severity``
+(1 error, 2 warning, 3 information, 4 hint), its ``code``, ``source: "lython"`` and its
+``message``. The notification is written on the
 protocol stream itself: a notification gets no reply, so ``jsonrpc::Server::write`` (which answers
 the messages of a dispatcher) writes nothing for it.
 

@@ -148,11 +148,14 @@ bool lsp_range(DiagnosticRange const& range, std::string const& text, LspRange& 
         return false;
     }
     // an unknown end is the start (an empty range)
-    if (range.end_lineno < 1 || range.end_col_offset < 0) {
+    if (range.end_col_offset < 0) {
         out.end = out.start;
         return true;
     }
-    return lsp_position({range.end_lineno, range.end_col_offset}, text, out.end);
+    // a range of a token (DiagnosticRange::of(lineno, col, end_col), the parse errors) has an end
+    // column but no end line: it ends on its own line
+    int const end_line = range.end_lineno >= 1 ? range.end_lineno : range.lineno;
+    return lsp_position({end_line, range.end_col_offset}, text, out.end);
 }
 
 bool lython_position(LspPosition const& position, std::string const& text, LythonPosition& out) {

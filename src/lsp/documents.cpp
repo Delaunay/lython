@@ -191,11 +191,40 @@ std::string changed_text(jsonrpc::Value const& params) {
 
 }  // namespace
 
-jsonrpc::Value DocumentStore::publish_diagnostics_params(String const& uri,
-                                                         Array<Diagnostic> const& diagnostics) {
+int lsp_severity(Severity severity) {
+    switch (severity) {
+    case Severity::Error: return 1;
+    case Severity::Warning: return 2;
+    case Severity::Info: return 3;
+    case Severity::Hint: return 4;
+    }
+    return 1;
+}
+
+jsonrpc::Value lsp_diagnostic_json(Diagnostic const& diagnostic, std::string const& text) {
+    jsonrpc::Value range = range_json(diagnostic.range, text);
+    if (range.is_null()) {
+        range = range_json(DiagnosticRange::of(1, 0, 0), text);
+    }
+    jsonrpc::Object members;
+    members.emplace_back("range", std::move(range));
+    members.emplace_back("severity", jsonrpc::Value(lsp_severity(diagnostic.severity)));
+    members.emplace_back("code", jsonrpc::Value(std_string(diagnostic.code)));
+    members.emplace_back("source", jsonrpc::Value("lython"));
+    members.emplace_back("message", jsonrpc::Value(std_string(diagnostic.message)));
+    return jsonrpc::Value(std::move(members));
+}
+
+jsonrpc::Value DocumentStore::publish_diagnostics_params(String const&             uri,
+                                                         Array<Diagnostic> const& diagnostics,
+                                                         std::string const&       text) {
+    jsonrpc::Array lsp_diagnostics;
+    for (Diagnostic const& diagnostic: diagnostics) {
+        lsp_diagnostics.push_back(lsp_diagnostic_json(diagnostic, text));
+    }
     jsonrpc::Object members;
     members.emplace_back("uri", jsonrpc::Value(std_string(uri)));
-    members.emplace_back("diagnostics", jsonrpc::Value(diagnostics_array(diagnostics)));
+    members.emplace_back("diagnostics", jsonrpc::Value(std::move(lsp_diagnostics)));
     return jsonrpc::Value(std::move(members));
 }
 

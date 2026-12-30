@@ -239,6 +239,77 @@ TEST_CASE("LSP_Document_Store") {
     REQUIRE(store.document(String(URI.c_str())) == nullptr);
 }
 
+// the range of an LSP Diagnostic, as "line:character-line:character"
+static std::string diagnostic_range(jsonrpc::Value const& diagnostic) {
+    jsonrpc::Value const* range = diagnostic.find("range");
+    REQUIRE(range != nullptr);
+    REQUIRE(range->is_object());
+    jsonrpc::Value const* start = range->find("start");
+    jsonrpc::Value const* end   = range->find("end");
+    REQUIRE(start != nullptr);
+    REQUIRE(end != nullptr);
+    return std::to_string(start->find("line")->as_int()) + ":" +
+           std::to_string(start->find("character")->as_int()) + "-" +
+           std::to_string(end->find("line")->as_int()) + ":" +
+           std::to_string(end->find("character")->as_int());
+}
+
+TEST_CASE("LSP_Publish_Diagnostics") {
+    DocumentStore store;
+    // an undefined name after non ASCII characters on its line (an "é", 2 bytes and 1 UTF-16
+    // code unit, and a "😀", 4 bytes and 2 code units): `hello` starts at the byte 23 of the
+    // second line, which is the code unit 20
+    std::string text = "x: int = 1\n"
+                       "s: str = \"\xc3\xa9\xf0\x9f\x98\x80\"; y = hello\n";
+    String const uri(URI.c_str());
+    store.open(uri, text, 1);
+
+    jsonrpc::Value params = DocumentStore::publish_diagnostics_params(
+        uri, store.diagnostics(uri), store.text(uri));
+    REQUIRE(params.find("uri")->as_string() == URI);
+    jsonrpc::Value const* diagnostics = params.find("diagnostics");
+    REQUIRE(diagnostics != nullptr);
+    REQUIRE(diagnostics->is_array());
+    REQUIRE(diagnostics->as_array().size() == 1);
+
+    jsonrpc::Value const& diagnostic = diagnostics->as_array()[0];
+    // the LSP range: a 0 based line, UTF-16 columns
+    REQUIRE(diagnostic_range(diagnostic) == "1:20-1:25");
+    REQUIRE(diagnostic.find("severity")->is_int());
+    REQUIRE(diagnostic.find("severity")->as_int() == 1);
+    REQUIRE(diagnostic.find("code")->as_string() == "E-name-undefined");
+    REQUIRE(diagnostic.find("source")->as_string() == "lython");
+    REQUIRE(diagnostic.find("message")->as_string().find("hello") != std::string::npos);
+    // nothing of the lython record is left
+    REQUIRE(diagnostic.find("file") == nullptr);
+    REQUIRE(diagnostic.find("related") == nullptr);
+}
+
+TEST_CASE("LSP_Diagnostic_Severity") {
+    REQUIRE(lsp_severity(Severity::Error) == 1);
+    REQUIRE(lsp_severity(Severity::Warning) == 2);
+    REQUIRE(lsp_severity(Severity::Info) == 3);
+    REQUIRE(lsp_severity(Severity::Hint) == 4);
+
+    std::string text = "a = 1\n";
+    Diagnostic warning;
+    warning.code     = "W-test";
+    warning.severity = Severity::Warning;
+    warning.message  = "a warning";
+    // the range of a token: an end column, no end line (it ends on its own line)
+    warning.range    = DiagnosticRange::of(1, 0, 1);
+    jsonrpc::Value json = lsp_diagnostic_json(warning, text);
+    REQUIRE(json.find("severity")->as_int() == 2);
+    REQUIRE(diagnostic_range(json) == "0:0-0:1");
+
+    // a diagnostic without a location is put at the start of the document
+    Diagnostic nowhere;
+    nowhere.severity = Severity::Hint;
+    json             = lsp_diagnostic_json(nowhere, text);
+    REQUIRE(json.find("severity")->as_int() == 4);
+    REQUIRE(diagnostic_range(json) == "0:0-0:0");
+}
+
 TEST_CASE("LSP_Hover") {
     DocumentStore store;
     std::string text = "def greet(name: str) -> str:\n"

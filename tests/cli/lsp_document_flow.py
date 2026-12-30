@@ -171,6 +171,12 @@ def main():
     ok &= check("didChange published uri", notification.get("params", {}).get("uri"), URI)
     ok &= check("didChange published a diagnostic",
                 [d.get("code") for d in diagnostics], ["E-name-undefined"])
+    # an LSP Diagnostic: 0 based lines, UTF-16 columns, a numeric severity
+    first = diagnostics[0] if diagnostics else {}
+    ok &= check("didChange diagnostic range", first.get("range"),
+                {"start": {"line": 1, "character": 11}, "end": {"line": 1, "character": 16}})
+    ok &= check("didChange diagnostic severity", first.get("severity"), 1)
+    ok &= check("didChange diagnostic source", first.get("source"), "lython")
 
     # hover on the name that is not defined: nothing to show
     client.send(hover(3, 1, 11))

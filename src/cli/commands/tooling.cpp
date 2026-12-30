@@ -65,13 +65,13 @@ void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
     // the documents the client opens and changes, and the diagnostics of each of them: the server
     // writes the notifications of the protocol itself
     DocumentStore& store = document_store();
-    register_document_methods(dispatcher, store, [](String const& uri,
-                                                    Array<Diagnostic> const& diagnostics) {
+    register_document_methods(dispatcher, store, [&store](String const& uri,
+                                                          Array<Diagnostic> const& diagnostics) {
         jsonrpc::Value notification;
         jsonrpc::Object members;
         members.emplace_back("jsonrpc", jsonrpc::Value("2.0"));
         members.emplace_back("method", jsonrpc::Value("textDocument/publishDiagnostics"));
-        members.emplace_back("params", DocumentStore::publish_diagnostics_params(uri, diagnostics));
+        members.emplace_back("params", DocumentStore::publish_diagnostics_params(uri, diagnostics, store.text(uri)));
         notification = jsonrpc::Value(std::move(members));
         write_notification(notification);
     });

@@ -73,6 +73,14 @@ jsonrpc::Value position_json(LspPosition const& position);
 // a range as a JSON object ({"start": ..., "end": ...}), null when the range is unknown
 jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text);
 
+// the LSP severity of a lython severity: 1 error, 2 warning, 3 information, 4 hint
+int lsp_severity(Severity severity);
+
+// a lython diagnostic as an LSP Diagnostic: {"range": {"start", "end"} (0 based lines, UTF-16
+// columns of `text`), "severity": 1..4, "code", "source": "lython", "message"}. A diagnostic
+// without a location is put at the start of the document (an LSP Diagnostic needs a range)
+jsonrpc::Value lsp_diagnostic_json(Diagnostic const& diagnostic, std::string const& text);
+
 // --------------------------------------------------------------------------------------------
 // The documents
 
@@ -127,9 +135,12 @@ class DocumentStore
     std::function<void(String const& uri, Array<Diagnostic> const& diagnostics)> on_diagnostics;
 
     // the parameters of `textDocument/publishDiagnostics` of a document ({"uri": ...,
-    // "diagnostics": [...]}): what a client that wants the notifications itself sends
-    static jsonrpc::Value publish_diagnostics_params(String const& uri,
-                                                     Array<Diagnostic> const& diagnostics);
+    // "diagnostics": [...]}): what a client that wants the notifications itself sends. Each
+    // diagnostic is an LSP Diagnostic (lsp_diagnostic_json); `text` is the text of the document,
+    // the ranges are converted with it
+    static jsonrpc::Value publish_diagnostics_params(String const&             uri,
+                                                     Array<Diagnostic> const& diagnostics,
+                                                     std::string const&       text);
 
   private:
     struct Entry {
