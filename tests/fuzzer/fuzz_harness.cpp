@@ -18,9 +18,21 @@
 #include "sema/sema.h"
 #include "utilities/recursion.h"
 
+#include <cstdio>
 #include <fstream>
 #include <cstdlib>
+#include <filesystem>
 #include <sstream>
+
+// the CPython oracle (python_output) reads the interpreter through a pipe: MSVC names those
+// functions with a leading underscore (windows.yml builds the tests)
+#if defined(_WIN32)
+#define lython_popen _popen
+#define lython_pclose _pclose
+#else
+#define lython_popen popen
+#define lython_pclose pclose
+#endif
 
 namespace lython {
 namespace fuzz {
@@ -366,6 +378,58 @@ Outcome run(Program const& program) {
     outcome.output = String(out.str());
     outcome.error  = String(err.str() + r.error);
     return outcome;
+}
+
+#if defined(_WIN32)
+namespace {
+char const* python_binary = "python";
+}  // namespace
+#else
+namespace {
+char const* python_binary = "python3";
+}  // namespace
+#endif
+
+String python_output(Program const& program) {
+    // the program is written to a temp file of its own (the name carries the rule and the seed:
+    // two runs of the tests do not collide), run with CPython and its output read back
+    std::filesystem::path dir = std::filesystem::temp_directory_path();
+    std::string           name = "lython_fuzz_" + program.rule + "_" + std::to_string(program.seed) + ".py";
+    std::filesystem::path file = dir / name;
+
+    {
+        std::ofstream out(file);
+        if (!out) {
+            return String("");
+        }
+        out << std::string(program.code.data(), program.code.size());
+    }
+
+    std::string command = std::string(python_binary) + " " + file.string() + " 2>&1";
+    FILE*       pipe    = lython_popen(command.c_str(), "r");
+    if (pipe == nullptr) {
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        return String("");
+    }
+
+    std::string output;
+    char        buffer[4096];
+    size_t      got = 0;
+    while ((got = std::fread(buffer, 1, sizeof(buffer), pipe)) > 0) {
+        output.append(buffer, got);
+    }
+    int status = lython_pclose(pipe);
+
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+
+    // a program that raised is not a differential sample: the harness reports "" and the
+    // caller sees that CPython did not print what lython printed
+    if (status != 0) {
+        return String("");
+    }
+    return String(output);
 }
 
 bool save_failure(String const& dir, String const& name, Program const& program, String const& note) {

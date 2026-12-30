@@ -1,0 +1,116 @@
+#pragma once
+
+//
+// The analysis cache of the MCP server: the files of `--root`, read, parsed and analysed on the
+// first use and again whenever they change on the disk.
+//
+//  * `Workspace::file(path)` is the whole pipeline of `lython lint` (read -> Lexer -> Parser ->
+//    SemanticAnalyser) over one file of the root, kept in a cache keyed by the path;
+//  * the cache key is the (mtime, size) pair of `files::stat`: a file edited between two calls is
+//    parsed and analysed again, an untouched one is not read a second time;
+//  * a path is confined to the root: an absolute path and any `..` escaping it are refused (an
+//    analysis with `error` set, never a read outside the root).
+//
+// The modules of the root are analysed here, never through `ImportLib` (its `importfile` keeps one
+// `SemanticAnalyser` per imported module for the life of the process: a server would leak one
+// analyser per import per file). The modules the root's files *import* do go through `ImportLib`,
+// which parses and analyses them once and keeps them: a known, bounded cost.
+//
+// The server is single threaded: the cache has no lock.
+//
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+
+#include "ast/nodes.h"
+#include "diagnostics.h"
+#include "dtypes.h"
+#include "lexer/lexer.h"
+#include "sema/importlib.h"
+#include "sema/sema.h"
+
+namespace lython {
+namespace mcp {
+
+// the analysis of one file of the root: its source, the module the parser made, the analyser sema
+// ran on it (nullptr when the module did not parse: sema assumes a syntactically correct AST) and
+// the records of both (the parser's first, then sema's)
+struct FileAnalysis {
+    // the path as it was addressed: relative to the root, '/' between its parts
+    std::string path;
+    // the cache key: the (mtime, size) pair of the file when it was last read
+    int64_t     mtime_ns = 0;
+    int64_t     size     = 0;
+    // the whole content of the file as it was read
+    std::string source;
+    // owned: the module the parser made (nullptr when the read failed or the parse threw)
+    Module*     mod  = nullptr;
+    // owned: the lexer of the source, kept because the printers and `source_line()` read it
+    Lexer*      lex  = nullptr;
+    // owned: the buffer the lexer reads. `Lexer` keeps `AbstractBuffer&` (src/lexer/lexer.h), so
+    // the buffer outlives the analysis: it is freed after the lexer, before the module
+    StringBuffer* reader = nullptr;
+    // owned: the analyser sema ran on `mod`, nullptr when the module did not parse
+    SemanticAnalyser* sema = nullptr;
+    // the records of the parser first, then the ones of sema
+    Array<Diagnostic> diagnostics;
+    // the module was parsed and sema ran on it (`parsed` false: a parse error, a read error or a
+    // recursion error)
+    bool parsed = false;
+    // a path or a read error, which the tools turn into an isError result
+    std::string error;
+
+    bool ok() const { return error.empty(); }
+};
+
+class Workspace
+{
+  public:
+    // the files of `root` are looked up in the imports of `root` itself, and the modules the
+    // register VM provides without a source (rvm::provides_module) are bound as modules of
+    // unknown content
+    explicit Workspace(std::string root);
+    Workspace(Workspace const&) = delete;
+    Workspace& operator=(Workspace const&) = delete;
+
+    // frees the analysers, the lexers and the modules of every entry (the analyser first: it
+    // refers to the nodes of the module)
+    ~Workspace();
+
+    // the analysis of `path`: read, parsed and analysed on the first use, again when the file
+    // changed on the disk (its mtime or its size). Never throws: a path outside the root, a file
+    // that cannot be read and an input nested too deeply are an analysis with `error` set
+    //
+    // The analysis of a path the workspace refuses is kept as the entry of that path: the second
+    // call answers the same refusal from the cache
+    FileAnalysis const& file(std::string const& path);
+
+    // the root the paths are confined to and looked up in
+    std::string const& root() const { return root_dir; }
+
+    // the extra import path the server was given (`lython mcp --path`)
+    void add_import_path(std::string const& path);
+
+    // the paths of every `.py` / `.ly` file of the root, sorted, as `diagnostics` walks them
+    std::vector<std::string> python_files() const;
+
+  private:
+    struct Entry {
+        FileAnalysis analysis;
+        // the analysis is in the cache (false: a failed path, a file that cannot be read)
+        bool cached = false;
+    };
+
+    // the analysis of `path` as the caller addressed it: the confined path, the cache and the
+    // entry of that path (nullptr when the entry is not in the cache)
+    FileAnalysis const& analyse(std::string const& path, std::string& confined);
+    // read, parse and analyse `confined` into `entry->analysis` (the entry is dropped first)
+    void read_and_analyse(Entry& entry, std::string const& confined);
+
+    std::string root_dir;
+    std::unordered_map<std::string, Entry> entries;
+};
+
+}  // namespace mcp
+}  // namespace lython
