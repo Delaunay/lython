@@ -174,13 +174,16 @@ The seeded tests
 ----------------
 
 ``tests/fuzz_test.cpp`` (the ``fuzz_test`` binary, the ctest ``fuzz``, label ``fuzz``) runs a
-fixed set of seeded programs through the harness. Every case is seeded, so a failure names the
+fixed set of seeded programs through the harness. The ctest is run alone with ``ctest -L fuzz``
+(the label); ``ctest -R fuzz`` also matches ``lython_fmt_fuzz``, whose name only holds the word,
+and ``ctest -R '^fuzz$'`` the new test alone. Every case is seeded, so a failure names the
 rule, the seed, the decision path and the program, and writes it to ``fuzz_failures/`` next to
 the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.path``.
 
 * ``FUZZ_typed_programs`` — seeds 0..100 of ``typed_program`` (``-d 4 -b 120``): the program
   must have no diagnostic at all (that is what ``lython rvm --strict`` would reject), must run,
-  and must print the one line it printed
+  and must print one non-empty line — the same line when the program runs a second time
+  (determinism)
 * ``FUZZ_module_parses`` — seeds 0..7 of ``module``: the grammar must only write valid python, a
   program that does not parse is a generator bug. Every diagnostic the program does get is
   acceptable, a crash is not
@@ -190,8 +193,10 @@ the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.p
   the grammar writes — the two statements of a ``;`` chain come out on one line with two spaces
   (``a;  b``, which the parser reads as one extra statement) and the parentheses of a starred
   call are lost (``(()) * args`` prints as ``() * args``) — so all eight seeds fail. Both are
-  the printer's, both are reported to the project, and the case goes green by itself once they
-  are fixed
+  the printer's, both are reported to the project, so the case is tagged ``[!shouldfail]``:
+  Catch2 runs it and passes it while it fails, and fails it the moment it starts passing, which
+  is when the tag comes off. The ctest ``fuzz`` excludes the case (``fuzz_test "~FUZZ_round_trip"``)
+  so that a failure of the other three is never hidden
 * ``FUZZ_no_crash`` — 60 programs of nine untyped rules (``module``, ``statement``, ``expr``,
   ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern``): the whole pipeline
   (``analyse`` then ``run``), no crash, no hang, no assert; every diagnostic is acceptable
@@ -208,9 +213,11 @@ The CPython oracle
 
    LY_FUZZ_PYTHON=1 ./bin/fuzz_test FUZZ_typed_programs
 
-With the variable set, each typed program is also written to a temp file and run with ``python3``
-(``python`` on Windows), and the line CPython prints is compared with the one lython printed.
-The typed rule is in the common subset of the two languages, so this is the strongest oracle for
-it; the in-tree oracle stays "sema clean + the register VM ran + one deterministic line", because
-CI has no guarantee on which interpreter it has. A program that raises under CPython reports
-``""`` and fails the comparison: the typed programs are not supposed to raise.
+The variable is set when it holds a value that is not empty and not ``0`` (``LY_FUZZ_PYTHON=0``
+stays off). With it set, each typed program is also written to a temp file and run with
+``python3`` (``python`` on Windows), and the line CPython prints is compared with the one lython
+printed. The typed rule is in the common subset of the two languages, so this is the strongest
+oracle for it; the in-tree oracle stays "sema clean + the register VM ran + one non-empty line,
+the same line twice", because CI has no guarantee on which interpreter it has. A program that
+raises under CPython reports ``""`` and fails the comparison: the typed programs are not supposed
+to raise.

@@ -24,6 +24,16 @@
 #include <filesystem>
 #include <sstream>
 
+// the CPython oracle (python_output) reads the interpreter through a pipe: MSVC names those
+// functions with a leading underscore (windows.yml builds the tests)
+#if defined(_WIN32)
+#define lython_popen _popen
+#define lython_pclose _pclose
+#else
+#define lython_popen popen
+#define lython_pclose pclose
+#endif
+
 namespace lython {
 namespace fuzz {
 
@@ -371,9 +381,13 @@ Outcome run(Program const& program) {
 }
 
 #if defined(_WIN32)
+namespace {
 char const* python_binary = "python";
+}  // namespace
 #else
+namespace {
 char const* python_binary = "python3";
+}  // namespace
 #endif
 
 String python_output(Program const& program) {
@@ -392,7 +406,7 @@ String python_output(Program const& program) {
     }
 
     std::string command = std::string(python_binary) + " " + file.string() + " 2>&1";
-    FILE*       pipe    = popen(command.c_str(), "r");
+    FILE*       pipe    = lython_popen(command.c_str(), "r");
     if (pipe == nullptr) {
         std::error_code ec;
         std::filesystem::remove(file, ec);
@@ -405,7 +419,7 @@ String python_output(Program const& program) {
     while ((got = std::fread(buffer, 1, sizeof(buffer), pipe)) > 0) {
         output.append(buffer, got);
     }
-    int status = pclose(pipe);
+    int status = lython_pclose(pipe);
 
     std::error_code ec;
     std::filesystem::remove(file, ec);

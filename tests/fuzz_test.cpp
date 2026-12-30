@@ -24,7 +24,7 @@
 //    that does not parse is a generator bug, not a lython bug. Every diagnostic it does get is
 //    acceptable, a crash is not
 //  * FUZZ_round_trip — print(mod) parses back to the same tree (the invariant of the printer;
-//    it fails today on two printer bugs, see the case)
+//    it fails today on two printer bugs, the case is tagged `[!shouldfail]`, see the case)
 //  * FUZZ_no_crash — the whole pipeline over several untyped rules: no crash, no hang, no
 //    assert; every diagnostic is acceptable
 //
@@ -119,6 +119,32 @@ String first_diagnostic(Outcome const& o) {
     return o.code + String(" line ") + to_string(o.lineno) + String(": ") + o.message;
 }
 
+// what the typed rule promises: the program prints one non-empty line and nothing else. The
+// in-tree oracle cannot know the line CPython would print (CI has no guarantee on the
+// interpreter), but it can check the shape of the output and that running the program twice
+// gives the same line (determinism)
+bool is_one_line(String const& output) {
+    std::string text(output.data(), output.size());
+    if (text.empty()) {
+        return false;
+    }
+    if (text.back() != '\n') {
+        return false;
+    }
+    // no other newline: the trailing one is the last
+    return text.find('\n', 0) == text.size() - 1;
+}
+
+// the optional differential step against CPython: off unless LY_FUZZ_PYTHON holds a value that
+// is not empty and not "0" (LY_FUZZ_PYTHON=0 and LY_FUZZ_PYTHON= both stay off)
+bool with_cpython() {
+    char const* value = std::getenv("LY_FUZZ_PYTHON");
+    if (value == nullptr || value[0] == '\0') {
+        return false;
+    }
+    return std::string(value) != "0";
+}
+
 // parse `program`, print it, parse the text back and compare the two trees: the invariant of
 // the printer (equal() is structural, the locations of the second parse do not matter)
 void round_trip(Program const& program) {
@@ -162,7 +188,7 @@ void round_trip(Program const& program) {
 
 TEST_CASE("FUZZ_typed_programs", "[fuzz]") {
     // the differential step against CPython: off by default, never in CI (it needs python3)
-    bool const with_python = std::getenv("LY_FUZZ_PYTHON") != nullptr;
+    bool const with_python = with_cpython();
 
     for (unsigned seed = 0; seed < TYPED_COUNT; seed++) {
         Program program = fuzz::generate_program(String("typed_program"), seed, TYPED_DEPTH, TYPED_BUDGET);
@@ -182,10 +208,24 @@ TEST_CASE("FUZZ_typed_programs", "[fuzz]") {
             }
             REQUIRE(r.ran);
 
-            // the one line the program prints. The in-tree oracle is the register VM itself:
-            // the rule of part 2 promises the same line as CPython, LY_FUZZ_PYTHON checks it
+            // the one line the program prints. The in-tree oracle is the shape of that output:
+            // one non-empty line, and the same line when the program runs a second time
+            // (determinism). The rule of part 2 promises the same line as CPython; with
+            // LY_FUZZ_PYTHON it is checked against the interpreter itself
             String expected = r.output;
             INFO("output: " + expected);
+
+            if (!is_one_line(expected)) {
+                info(program, save(program, "the program did not print one line, it printed "
+                                                + to_string(int(expected.size())) + " byte(s):\n"
+                                                + expected));
+            }
+            REQUIRE(is_one_line(expected));
+
+            Outcome again = fuzz::run(program);
+            INFO("second run: " + String(again.ran ? "yes" : "no") + ", " + again.output);
+            REQUIRE(again.ran);
+            REQUIRE(again.output == expected);
 
             if (with_python) {
                 String const cpython = fuzz::python_output(program);
@@ -223,15 +263,15 @@ TEST_CASE("FUZZ_module_parses", "[fuzz]") {
     }
 }
 
-TEST_CASE("FUZZ_round_trip", "[fuzz]") {
-    // Known: the printer is not idempotent on two constructs the grammar writes, so all eight
-    // seeds of `module` fail `equal(mod, mod2)` today. The two constructs are the two statements
-    // of a `;` chain printed on one line with two spaces (`a;  b`, which the parser reads as one
-    // extra statement) and the parentheses of a starred call lost (`(()) * args` prints as
-    // `() * args`). Both are the printer's, not the fuzzer's; they are reported to the project
-    // and the case is left here failing on purpose: the failure is what keeps the invariant
-    // visible until the printer is fixed, and it goes green by itself when it is. (The ctest
-    // `fuzz` carries WILL_FAIL until then, see tests/CMakeLists.txt.)
+// Known: the printer is not idempotent on two constructs the grammar writes, so all eight seeds
+// of `module` fail `equal(mod, mod2)` today: the two statements of a `;` chain are printed on one
+// line with two spaces (`a;  b`, which the parser reads as one extra statement) and the
+// parentheses of a starred call are lost (`(()) * args` prints as `() * args`). Both are the
+// printer's, not the fuzzer's; they are reported to the project and the case is tagged
+// `[!shouldfail]`: Catch2 runs it and passes it while it fails, and fails it the moment it starts
+// passing, so the tag is removed once the printer is fixed. The ctest `fuzz` excludes the case
+// (see tests/CMakeLists.txt) so that a failure of the other three is never hidden.
+TEST_CASE("FUZZ_round_trip", "[fuzz][!shouldfail]") {
     for (unsigned seed: ROUND_TRIP_SEEDS) {
         Program program = fuzz::generate_program(String("module"), seed, 10, 250);
 
