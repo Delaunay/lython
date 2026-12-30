@@ -26,16 +26,24 @@ SET(TEST_LIBRARIES
 # TARGET_LINK_LIBRARIES(export ${TEST_LIBRARIES})
   
 
-ADD_EXECUTABLE(fuzzer 
-  fuzzer/libtest_fuzzer.cpp 
-  fuzzer/gr_expression.cpp 
-  fuzzer/gr_statement.cpp 
-  fuzzer/gr_pattern.cpp 
-  fuzzer/gr_mod.cpp 
-  fuzzer/gr_xml.cpp 
+# the grammar fuzzer: the grammar and the harness in a library (the `--check` triage of the
+# generate-then-break tests link it too), the `fuzzer` command line alone in its own file
+ADD_LIBRARY(liblythonfuzz STATIC
+  fuzzer/fuzz_harness.cpp
+  fuzzer/gr_expression.cpp
+  fuzzer/gr_statement.cpp
+  fuzzer/gr_pattern.cpp
+  fuzzer/gr_mod.cpp
+  fuzzer/gr_xml.cpp
+)
+TARGET_LINK_LIBRARIES(liblythonfuzz liblython liblogging)
+TARGET_INCLUDE_DIRECTORIES(liblythonfuzz PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fuzzer)
+
+ADD_EXECUTABLE(fuzzer
+  fuzzer/libtest_fuzzer_main.cpp
   ${TEST_HEADERS}
 )
-TARGET_LINK_LIBRARIES(fuzzer ${TEST_LIBRARIES})
+TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
