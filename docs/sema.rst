@@ -208,9 +208,9 @@ Soundness
 
 Sema never reports an error on code python runs: when it cannot know, the type is unknown (``Any``).
 
-* the modules the register VM provides without a source sema can read (its native modules,
-  ``rvm::is_native_module``: math, ...) and the optional python library are bound with unknown
-  content
+* the native modules of the register VM (``rvm::is_native_module``: math, ...) and the optional
+  python library are bound with unknown content; the modules of its standard library (``lib/``,
+  the frozen modules) are read through ``read_source`` and analysed like any other module
 * an attribute stored anywhere in the module (``o.x = v``, ``setattr(o, "x", v)``) may exist on
   any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned
   later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has

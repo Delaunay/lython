@@ -6,16 +6,13 @@
 #include "rvm/frozen.h"
 #include "rvm/loader.h"
 
+#include "os/process.h"
+
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
 #include <vector>
 
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#elif defined(_WIN32)
-#include <windows.h>
-#endif
 
 namespace lython {
 namespace rvm {
@@ -29,25 +26,6 @@ static std::string existing_dir(fs::path const& dir) {
     }
     fs::path canonical = fs::weakly_canonical(dir, error);
     return (error ? dir : canonical).generic_string();
-}
-
-// the path of the running executable, empty when unknown
-static fs::path executable_path() {
-    std::error_code error;
-#if defined(__linux__)
-    fs::path exe = fs::read_symlink("/proc/self/exe", error);
-    return error ? fs::path() : exe;
-#elif defined(__APPLE__)
-    char     buffer[4096];
-    uint32_t size = sizeof(buffer);
-    return _NSGetExecutablePath(buffer, &size) == 0 ? fs::path(buffer) : fs::path();
-#elif defined(_WIN32)
-    char  buffer[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, buffer, MAX_PATH);
-    return n > 0 && n < MAX_PATH ? fs::path(std::string(buffer, n)) : fs::path();
-#else
-    return fs::path();
-#endif
 }
 
 static std::string find_library_dir() {
@@ -64,7 +42,7 @@ static std::string find_library_dir() {
         }
         return "";
     }
-    fs::path exe = executable_path();
+    fs::path exe = fs::u8path(os::executable_path());
     if (!exe.empty()) {
         fs::path bin = exe.parent_path();
         for (fs::path const& candidate: {bin / "lib", bin / ".." / "share" / "lython" / "lib"}) {

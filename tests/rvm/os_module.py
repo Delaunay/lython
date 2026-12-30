@@ -6,7 +6,8 @@ import errno
 import stat
 import sys
 
-print(os.name, os.sep, repr(os.linesep), os.curdir, os.pardir, os.extsep, os.altsep, os.pathsep, os.devnull)
+# the separator of the lists of paths (PATH): ';' on Windows, where ':' follows a drive
+print(os.name, os.sep, repr(os.linesep), os.curdir, os.pardir, os.extsep, os.altsep, os.pathsep == (';' if sys.platform == 'win32' else ':'), os.devnull)
 print(os.path is sys.modules['os.path'], os.path.__name__, os.SEEK_SET, os.SEEK_CUR, os.SEEK_END)
 
 # pure path functions
