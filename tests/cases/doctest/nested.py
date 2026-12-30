@@ -25,7 +25,7 @@ class Color:
         return self.BLUE
 
 
-# a comment, then a blank line, then the block: the `>>>` of its examples are on lines 24 and 27
+# a comment, then a blank line, then the block: the `>>>` of its examples are on lines 32 and 35
 def lines():
     """The lines of the block.
 

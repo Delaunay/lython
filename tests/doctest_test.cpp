@@ -177,6 +177,9 @@ TEST_CASE("doctest_indentation") {
     REQUIRE(function.size() == 1);
     CHECK(function[0].source == "1 + 1");
     CHECK(function[0].want == "2");
+    // the `>>>` is on file line 16 (extract.py), the block is dedented by its own indentation
+    CHECK(function[0].line == 16);
+    CHECK(function[0].indent == 4);
 
     // the method of `lib/enum.py`: its docstring is indented by six and its `>>>` by eight, so
     // the block is dedented by six and the two lines of the example still line up
@@ -184,12 +187,25 @@ TEST_CASE("doctest_indentation") {
     REQUIRE(method.size() == 1);
     CHECK(method[0].source == "Color.RED");
     CHECK(method[0].want == "<Color.RED: 1>");
+    CHECK(method[0].line == 34);
+    CHECK(method[0].indent == 10);
 
     // the same, indented by eight and ten
     auto const nested = examples_of("nested.py", "Color.method");
     REQUIRE(nested.size() == 1);
     CHECK(nested[0].source == "Color.BLUE");
     CHECK(nested[0].want == "<Color.BLUE: 2>");
+    CHECK(nested[0].line == 22);
+    CHECK(nested[0].indent == 10);
+
+    // the exact shape of lib/enum.py: a module function whose docstring is indented by four and
+    // whose `>>>` is indented by six, the output at the same column as the `>>>`
+    auto const enum_shape = examples_of("enum_shape.py", "color_name");
+    REQUIRE(enum_shape.size() == 1);
+    CHECK(enum_shape[0].source == "Color.RED");
+    CHECK(enum_shape[0].want == "<Color.RED: 1>");
+    CHECK(enum_shape[0].line == 13);
+    CHECK(enum_shape[0].indent == 6);
 }
 
 TEST_CASE("doctest_line_of_example") {
@@ -222,9 +238,12 @@ TEST_CASE("doctest_qualname") {
     CHECK(blocks[1].examples[0].source == "print('class')");
     CHECK(blocks[2].examples[0].source == "print('method')");
 
-    // the name of a nested block is the one of the block that encloses it, `if` included
-    CHECK(qualname_of("if True:\n    \"\"\"\n    >>> print('nested')\n    nested\n    \"\"\"\n")
-          == "<module>");
+    // the name of a block nested in an `if` / a `for` is the one of the block that encloses it:
+    // the identifier of an `if` / a `for` is not part of a qualname
+    CHECK(qualname_of("if True:\n    def f():\n        \"\"\"\n        >>> print('f')\n        f\n        \"\"\"\n")
+          == "f");
+    CHECK(qualname_of("for item in items:\n    def g():\n        \"\"\"\n        >>> print('g')\n        g\n        \"\"\"\n")
+          == "g");
     CHECK(qualname_of("class A:\n    def f(self):\n        \"\"\"\n        >>> print('f')\n        f\n        \"\"\"\n")
           == "A.f");
     CHECK(qualname_of("class A:\n    class B:\n        \"\"\"\n        >>> print('B')\n        B\n        \"\"\"\n")
@@ -276,4 +295,90 @@ TEST_CASE("doctest_text_file_has_no_qualname") {
     REQUIRE_FALSE(blocks.empty());
     CHECK(blocks[0].qualname == "");
     CHECK(blocks[0].filename == to_string(case_path("blocks.md").string()));
+}
+
+TEST_CASE("doctest_indented_output_is_want") {
+    // an indented line after a `>>>` is the expected output, not the source (as CPython):
+    // `>>> print("  hi")` followed by `  hi` gives source `print("  hi")` and want `  hi`
+    std::string const text =
+        "\"\"\"Indented output.\n\n"
+        ">>> print('  hi')\n"
+        "  hi\n"
+        "\"\"\"\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    REQUIRE(blocks.size() == 1);
+    REQUIRE(blocks[0].examples.size() == 1);
+    CHECK(blocks[0].examples[0].source == "print('  hi')");
+    CHECK(blocks[0].examples[0].want == "  hi");
+}
+
+TEST_CASE("doctest_traceback_after_continuation") {
+    // a `...` continuation followed by a Traceback is an expected exception (as CPython):
+    // the traceback is detected from the first expected-output line, not from the `>>>` line
+    std::string const text =
+        "\"\"\"Traceback after a continuation.\n\n"
+        ">>> for x in [1]:\n"
+        "...     int('bad')\n"
+        "Traceback (most recent call last):\n"
+        "  ...\n"
+        "ValueError: bad\n"
+        "\"\"\"\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    REQUIRE(blocks.size() == 1);
+    REQUIRE(blocks[0].examples.size() == 1);
+    CHECK(blocks[0].examples[0].source == "for x in [1]:\n    int('bad')");
+    CHECK(blocks[0].examples[0].expect_exception);
+    CHECK(blocks[0].examples[0].exception_type == "ValueError");
+    CHECK(blocks[0].examples[0].exception_message == "bad");
+}
+
+TEST_CASE("doctest_directive_inside_string") {
+    // a `# doctest:` inside a string literal is not a directive (as CPython's
+    // _OPTION_DIRECTIVE_RE): the source keeps the whole line and the want is not truncated
+    std::string const text =
+        "\"\"\"Directive inside a string.\n\n"
+        ">>> print('# doctest: x')\n"
+        "# doctest: x\n"
+        "\"\"\"\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    REQUIRE(blocks.size() == 1);
+    REQUIRE(blocks[0].examples.size() == 1);
+    CHECK(blocks[0].examples[0].source == "print('# doctest: x')");
+    CHECK(blocks[0].examples[0].want == "# doctest: x");
+}
+
+TEST_CASE("doctest_prose_traceback_is_not_an_example") {
+    // a `Traceback (most recent call last):` line with no `>>>` before it is prose, not the
+    // start of an example (as CPython)
+    std::string const text =
+        "\"\"\"Prose.\n\n"
+        "Traceback (most recent call last):\n"
+        "  File \"x\", line 1\n"
+        "ValueError: bad\n"
+        "\"\"\"\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    CHECK(blocks.empty());
+}
+
+TEST_CASE("doctest_non_docstring_string_is_not_collected") {
+    // a triple-quoted string that is not a docstring (the first statement of a module or of a
+    // `def` / `class` body) is not collected (as CPython's DocTestFinder reads `__doc__`)
+    std::string const text =
+        "def f():\n"
+        "    s = \"\"\"\n"
+        "    >>> 6\n"
+        "    6\n"
+        "    \"\"\"\n"
+        "    return s\n";
+    auto const blocks = lython::extract_python_doctests(to_string("<string>"), to_string(text));
+    CHECK(blocks.empty());
+
+    // a string in an `if` body is not a docstring either
+    std::string const in_if =
+        "if True:\n"
+        "    \"\"\"\n"
+        "    >>> 6\n"
+        "    6\n"
+        "    \"\"\"\n";
+    CHECK(lython::extract_python_doctests(to_string("<string>"), to_string(in_if)).empty());
 }
