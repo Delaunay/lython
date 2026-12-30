@@ -7,6 +7,7 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "ast/ops/treewalk.h"
 #include "diagnostics_json.h"
 #include "jsonrpc/jsonrpc.h"
 #include "lexer/buffer.h"
@@ -15,6 +16,7 @@
 #include "utilities/recursion.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <stdexcept>
 #include <utility>
@@ -395,6 +397,106 @@ std::string signature_of(SymbolEntry const& entry) {
         return klass != nullptr ? class_signature(*klass) : std::string();
     }
     return std::string();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The names of one file, for `type_of`
+
+// the names of one module, in the order the parser wrote them
+//
+// The walk is the AST visitor of the project (`TreeWalk`, src/ast/ops/treewalk.h): it descends
+// into every child of every node, so no statement shape is left out, and it guards the depth
+// (`check_depth` in every entry, src/ast/visitor.h) so an input nested too deeply throws a
+// RecursionDepthError instead of overflowing the stack. The caller catches it and answers an
+// isError result.
+//
+// A `Name` is a leaf (`Name::is_leaf`): the visitor reports it and does not descend into it
+struct NameCollector: public TreeWalk<NameCollector, false, DefaultVisitorTrait> {
+    using Super = TreeWalk<NameCollector, false, DefaultVisitorTrait>;
+    friend Super;
+
+    explicit NameCollector(std::vector<lython::Name*>& out): collected(out) {}
+
+    // the visitor calls `name` (the lowercase of the node kind, src/ast/nodekind.h)
+    ExprRet name(Name_t* node, int depth) {
+        if (node != nullptr) {
+            collected.push_back(node);
+        }
+        return node;
+    }
+
+    std::vector<lython::Name*>& collected;
+};
+
+// the innermost name of `names` whose range holds (line, col): the one whose range is the smallest,
+// a name of a position holds several (the `Name` of a call and the `Name` of its function) and the
+// innermost is the one the position is on
+Name* name_at(std::vector<Name*> const& names, int line, int col) {
+    Name* best = nullptr;
+    int   best_width = 0;
+    for (Name* name: names) {
+        if (name->lineno != line) {
+            continue;
+        }
+        int begin = name->col_offset;
+        // the end of the name is unknown: it holds every column of its line past its start
+        int end = name->end_col_offset.has_value() ? name->end_col_offset.value() : INT_MAX;
+        if (col < begin || col >= end) {
+            continue;
+        }
+        int width = end == INT_MAX ? INT_MAX : end - begin;
+        if (best == nullptr || width < best_width) {
+            best       = name;
+            best_width = width;
+        }
+    }
+    return best;
+}
+
+// the document of one name, as `type_of` writes it. `Name::type` is the type sema recorded on the
+// name itself, so the name is answered under the name it is written as and the qualified name says
+// which symbol it is: the binding of the module that holds it, or the symbol of the index whose
+// name it is (`pkg.mod.C.m`)
+json::Value type_of_name(FileAnalysis const& analysis, Name* name, std::string const& symbol) {
+    std::string const type = text_of(name->type);
+
+    // the qualified name of the symbol the name is: the binding of the module that holds it, or the
+    // symbol of the index whose name it is (`pkg.mod.C.m`). Empty when the name is neither
+    std::string qualified;
+    if (analysis.sema != nullptr) {
+        Bindings& bindings = analysis.sema->bindings;
+        int       start    = analysis.sema->module_start;
+        if (start >= 0 && start < int(bindings.bindings.size())) {
+            for (int i = int(bindings.bindings.size()) - 1; i >= start; i--) {
+                BindingEntry const& entry = bindings.bindings[i];
+                if (entry.forward || !entry.name) {
+                    continue;
+                }
+                if (name_text(entry.name) == symbol) {
+                    qualified = module_name_of(analysis.path) + "." + symbol;
+                    break;
+                }
+            }
+        }
+    }
+    if (qualified.empty()) {
+        SymbolIndex index(analysis);
+        for (SymbolEntry const& entry: index.symbols()) {
+            if (entry.name == symbol) {
+                qualified = entry.qualified_name;
+                break;
+            }
+        }
+    }
+
+    json::Object members;
+    members.emplace_back("type", json::Value(type.empty() ? std::string("unknown") : type));
+    members.emplace_back("qualified_name", json::Value(qualified));
+    members.emplace_back("file", json::Value(analysis.path));
+    members.emplace_back("lineno", name->lineno < 0 ? json::Value() : json::Value(int64_t(name->lineno)));
+    members.emplace_back("col", name->col_offset < 0 ? json::Value() : json::Value(int64_t(name->col_offset)));
+    members.emplace_back("symbol", json::Value(symbol));
+    return json::Value(std::move(members));
 }
 
 // the source lines of a symbol: `lineno..end_lineno` of its file, read from the buffer the lexer
@@ -824,6 +926,18 @@ json::Array tool_descriptions() {
                                    std::move(properties),
                                    json::Array()));
 
+    properties.clear();
+    properties.emplace_back("file", property("string", "the file the name is read from, relative to the workspace"));
+    properties.emplace_back("line", property("integer", "the 1-based line of the name"));
+    properties.emplace_back("col", property("integer", "the 0-based column of the name"));
+    properties.emplace_back("symbol",
+                            property("string", "the qualified name of the symbol whose type is asked for"));
+    out.push_back(tool_description("type_of",
+                                   "the type of one name: the name at a position of a file, or the "
+                                   "type of one of its symbols",
+                                   std::move(properties),
+                                   json::Array()));
+
     return out;
 }
 
@@ -865,6 +979,125 @@ ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params) {
     }
 }
 
+// `type_of(file, line, col | symbol)`: the type of one name of one file.
+//
+// Given a position, the innermost `Name` whose range holds (line, col) and the type sema recorded
+// on it; given a symbol, the type of its binding. A file that did not parse is an isError result:
+// sema never ran on it, so its names have no type (the workspace does not analyse a broken AST).
+ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        std::string symbol;
+        bool        has_file   = get_string(arguments, "file", file);
+        bool        has_symbol = get_string(arguments, "symbol", symbol);
+        if (!has_file && !has_symbol) {
+            throw ToolError("parameter 'file' is required");
+        }
+
+        // the position: python's 1-based line and 0-based column, both required together
+        int  line = -2;
+        int  col  = -2;
+        bool has_position = false;
+        if (json::Value const* asked = arguments.find("line")) {
+            if (!asked->is_int()) {
+                throw ToolError("parameter 'line' must be an integer");
+            }
+            line = int(asked->as_int());
+            json::Value const* column = arguments.find("col");
+            if (column == nullptr) {
+                throw ToolError("parameter 'col' is required with 'line'");
+            }
+            if (!column->is_int()) {
+                throw ToolError("parameter 'col' must be an integer");
+            }
+            col  = int(column->as_int());
+            has_position = true;
+        }
+        if (has_position && line < 1) {
+            throw ToolError("parameter 'line' must be an integer");
+        }
+        if (has_position && col < 0) {
+            throw ToolError("parameter 'col' must be an integer");
+        }
+
+        // the symbol is asked for over the files of the workspace, the way `show` resolves it
+        if (has_symbol && !has_file) {
+            FileAnalysis const* found = nullptr;
+            SymbolEntry const*  entry = workspace.resolve_symbol(symbol, found);
+            if (entry == nullptr) {
+                throw ToolError("unknown symbol: " + symbol);
+            }
+            std::string const type = entry->type.empty() ? std::string("unknown") : entry->type;
+
+            json::Object members;
+            members.emplace_back("type", json::Value(type));
+            members.emplace_back("qualified_name", json::Value(entry->qualified_name));
+            members.emplace_back("file", json::Value(found->path));
+            members.emplace_back("lineno",
+                                 entry->lineno < 0 ? json::Value() : json::Value(int64_t(entry->lineno)));
+            members.emplace_back("col",
+                                 entry->col_offset < 0 ? json::Value()
+                                                       : json::Value(int64_t(entry->col_offset)));
+            members.emplace_back("symbol", json::Value(symbol));
+            return ToolResult{json::Value(std::move(members)), type, false};
+        }
+
+        FileAnalysis const& analysis = workspace.file(file);
+        if (!analysis.ok()) {
+            throw ToolError(analysis.error);
+        }
+        if (!analysis.parsed) {
+            // sema assumes a syntactically correct AST: it never ran on this module, so its names
+            // have no type. The first record of the parser says why
+            std::string message = "the file has syntax errors, its names have no type";
+            if (!analysis.diagnostics.empty()) {
+                message += ": " + std::string(analysis.diagnostics[0].message.data(),
+                                              analysis.diagnostics[0].message.size());
+            }
+            throw ToolError(message);
+        }
+        if (has_position) {
+            std::vector<Name*> names;
+            NameCollector collector(names);
+            collector.exec(analysis.mod, 0);
+            Name* name = name_at(names, line, col);
+            if (name == nullptr) {
+                throw ToolError("no name at that position");
+            }
+            std::string const text = name_text(name->id);
+            json::Value const document = type_of_name(analysis, name, text);
+            std::string const type = document.find("type")->as_string();
+            return ToolResult{document, type, false};
+        }
+
+        // a symbol of one file: the index of it holds the type of every name it defines
+        SymbolIndex index(analysis);
+        SymbolEntry const* entry = index.find(symbol);
+        if (entry == nullptr) {
+            throw ToolError("unknown symbol: " + symbol);
+        }
+        std::string const type = entry->type.empty() ? std::string("unknown") : entry->type;
+
+        json::Object members;
+        members.emplace_back("type", json::Value(type));
+        members.emplace_back("qualified_name", json::Value(entry->qualified_name));
+        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("lineno",
+                             entry->lineno < 0 ? json::Value() : json::Value(int64_t(entry->lineno)));
+        members.emplace_back("col",
+                             entry->col_offset < 0 ? json::Value()
+                                                   : json::Value(int64_t(entry->col_offset)));
+        members.emplace_back("symbol", json::Value(symbol));
+        return ToolResult{json::Value(std::move(members)), type, false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
 json::Value tool_call(Workspace& workspace, json::Value const& params) {
     json::Value const& call = tool_params(params);
 
@@ -888,6 +1121,8 @@ json::Value tool_call(Workspace& workspace, json::Value const& params) {
         result = tool_outline(workspace, given);
     } else if (name == "show") {
         result = tool_show(workspace, given);
+    } else if (name == "type_of") {
+        result = tool_type_of(workspace, given);
     } else {
         result = error_result("unknown tool: " + name);
     }
