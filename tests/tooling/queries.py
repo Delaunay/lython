@@ -1,4 +1,5 @@
 import mod
+import alias
 import sys
 
 
@@ -23,6 +24,7 @@ alias = f
 
 
 def use():
+    # the call of the alias is a call of `f`: the index reads it through the binding
     alias(1)
     obj = C()
     obj.method()
@@ -284,5 +286,66 @@ def late():
     getattr(mod, "f")(1)
     obj = C()
     obj.method()
+    mod.k()
 
+
+def through_alias():
+    # the callee of the call of the alias is `f`, the definition the alias reads
+    alias(2)
+
+
+def deep_1():
+    deep_2()
+
+
+def deep_2():
+    deep_3()
+
+
+def deep_3():
+    deep_4()
+
+
+def deep_4():
+    deep_5()
+
+
+def deep_5():
+    deep_6()
+
+
+def deep_6():
+    deep_7()
+
+
+def deep_7():
+    deep_8()
+
+
+def deep_8():
+    deep_9()
+
+
+def deep_9():
+    deep_10()
+
+
+def deep_10():
+    deep_11()
+
+
+def deep_11():
+    deep_12()
+
+
+def deep_12():
+    deep_13()
+
+
+def deep_13():
+    f()
+
+
+def deep():
+    deep_1()
 

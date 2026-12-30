@@ -809,51 +809,17 @@ ModuleSource* SourceIndex::load(String file, String name) {
     if (source->mod != nullptr) {
         source->sema = new SemanticAnalyser(imports.get());
         try {
-            // the flags of the analysis of the module are read while it runs: sema restores them
-            // when the module is done, so they are collected here by a walk of the module. A
-            // module that writes a name the analysis cannot see (`exec`, `globals`,
-            // `builtins.x = v`, ...) is one the index cannot report unused names of
-            struct KeepAttributes: comptime::Walk {
-                ModuleSource* source = nullptr;
-                // a name the analysis of the module could not see: the module binds names sema
-                // did not resolve (`exec`, a namespace given to it, `builtins.x = v`)
-
-                // a call of one of these writes a name the index cannot see: the module binds a
-                // name sema did not resolve, so nothing of it is reported as unused
-                static bool writes_a_name(String const& func) {
-                    return func == "exec" || func == "eval" || func == "globals" ||
-                           func == "locals";
-                }
-                void expr(ExprNode*& slot) override {
-                    if (Call* call = cast<Call>(slot)) {
-                        String func;
-                        if (Name* name = cast<Name>(call->func)) {
-                            func = str(name->id);
-                        } else if (Attribute* attr = cast<Attribute>(call->func)) {
-                            func = str(attr->attr);
-                        }
-                        if (writes_a_name(func)) {
-                            // a name written through one of these: the module binds a name the
-                            // index cannot see, nothing of it is reported as unused
-                            source->dynamic_names = true;
-                        }
-                    }
-                    if (Attribute* attribute = cast<Attribute>(slot)) {
-                        // builtins.x = v: every module sees x
-                        if (Name* owner = cast<Name>(attribute->value)) {
-                            String name = str(owner->id);
-                            if (name == "builtins" || name == "__builtins__") {
-                                source->dynamic_names = true;
-                            }
-                        }
-                    }
-                    comptime::Walk::expr(slot);
-                }
-            };
             source->sema->exec(source->mod, 0);
-            KeepAttributes keep;
-            keep.source = source;
-            keep.body(source->mod->body);
+            // the flags of the analysis of the module: sema clears `dynamic_names` /
+            // `dynamic_attributes` / `dynamic_imports` when it leaves the module (an imported
+            // module must not mark the module that imported it), so the index reads the copy the
+            // analyser kept (`SemanticAnalyser::module_flags`). A module that writes a name or an
+            // attribute the analysis cannot see (`exec`, `vars(o)`, `setattr(o, name, v)`,
+            // `builtins.x = v`, `from m import *`, ...) is one the index cannot report unused
+            // names of, and the rule is sema's own -- it is not written again here
+            source->dynamic_names      = source->sema->module_flags.dynamic_names;
+            source->dynamic_attributes = source->sema->module_flags.dynamic_attributes;
+            source->dynamic_imports    = source->sema->module_flags.dynamic_imports;
         } catch (...) {
             // a module nested too deeply, an internal error: the index of it stays partial
             source->error = true;

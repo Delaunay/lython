@@ -123,13 +123,17 @@ struct ModuleSource {
     String              name;  // the module name ("mymod", "" for the entry file)
     bool                error = false;  // parsed with syntax errors: the index is partial
     // the module writes names or attributes sema cannot see (`exec`, `globals`, `vars`,
-    // `setattr`, `builtins.x = v`, ...): sema clears those flags when the module is done, so the
-    // index keeps them here, `unused` reads them (the module of the index is analysed once)
+    // `setattr`, `builtins.x = v`, `from m import *`, ...): sema clears those flags when it leaves
+    // the module, so the index keeps the copy the analyser made (`SemanticAnalyser::module_flags`),
+    // `unused` reads them (the module of the index is analysed once)
     bool                dynamic_names      = false;
     bool                dynamic_attributes = false;
     // the analysis of the module left a name it could not resolve: the module binds names the
     // index cannot account for
     bool                unresolved_names = false;
+    // the flags sema kept for the module (`SemanticAnalyser::module_flags`): the module writes a
+    // name or an attribute the analysis cannot see, so nothing of it is reported as unused
+    bool                dynamic_imports = false;
 
     // the text of the source lines that were read (line number - 1), empty when it could not be
     // read (`line` of a Use)
@@ -216,22 +220,24 @@ struct SourceIndex {
     // they were found (the entry module first)
     Array<Definition> find(String const& name) const;
 
+    // the definition of the module level name `name` of the module `source` ("C.m" for a method,
+    // the bare name of a module level binding), empty when it is not there: the queries read it
+    // (the alias of a call, the names of `__all__`)
+    Definition symbol_of(ModuleSource const* source, String const& name) const;
+    // the definition `name` has in the module `from` binds the name `receiver` to (`mod.k`): the
+    // table of the module the index loaded itself, `node` set only when the name is found
+    Definition module_attribute(String const& from, String const& receiver, String const& name) const;
+
 private:
     // the walk of one module (src/tooling/module.cpp), it records into the index
     friend struct Indexer;
 
-    // the definition `name` has in the symbol table of the module `source` ("C.m" for a method,
-    // the bare name of a module level binding), empty when it is not there
-    Definition symbol_of(ModuleSource const* source, String const& name) const;
     // the key of the symbol table of the definition `node` ("C.m", "f"), empty when the node is
     // not a definition of the table (built in build(), read by the walk of collect())
     String symbol_key_of(Node const* node) const {
         auto entry = key_of_node.find(node);
         return entry == key_of_node.end() ? String() : entry->second;
     }
-    // the definition `name` has in the module `from` binds the name `receiver` to (`mod.k`): the
-    // table of the module the index loaded itself, `node` set only when the name is found
-    Definition module_attribute(String const& from, String const& receiver, String const& name) const;
     // the names an assignment target binds: a Name, every element of a tuple / list, the value of
     // a starred target (the symbol table binds all of them)
     static void bound_names(ExprNode* target, Array<Node const*>& out);
