@@ -1295,14 +1295,15 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
 
         // a generator function returns an iterator over what it yields
         if (def->generator && arrow->returns != nullptr && protocol_name(arrow->returns).empty()) {
-            return def->async ? make_iterator(arrow->returns, n)
-                              : make_object_type("generator", arrow->returns, n);
+            TypeExpr* yields = read_result(arrow->returns);
+            return def->async ? make_iterator(yields, n)
+                              : make_object_type("generator", yields, n);
         }
         // a coroutine function returns a coroutine, awaiting it gives the value it returns
         if (def->async && !def->generator) {
-            return make_object_type("coroutine", arrow->returns, n);
+            return make_object_type("coroutine", read_result(arrow->returns), n);
         }
-        return arrow->returns;
+        return read_result(arrow->returns);
     }
 
     // an object with __call__
@@ -1311,7 +1312,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         int call_id = cls->get_attribute(StringRef("__call__"));
         if (call_id != -1) {
             FunctionDef* fun = cast<FunctionDef>(cls->attributes[call_id].stmt);
-            return fun != nullptr && fun->type != nullptr ? fun->type->returns : nullptr;
+            return fun != nullptr && fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
         if (!open_class(cls)) {
             SEMA_ERROR(n,
@@ -1326,7 +1327,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     if (Arrow* arrow = known ? cast<Arrow>(type) : nullptr) {
         // Callable[..., R]: any number of arguments of any type
         if (arrow->variadic) {
-            return arrow->returns;
+            return read_result(arrow->returns);
         }
         // the arrow of a function of the program knows its optional arguments and its
         // keyword only ones (Arrow::defaults, Arrow::kwonly), whether it takes *args and
@@ -1477,11 +1478,11 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             }
             got->args.push_back(actual);
         }
-        got->returns = arrow->returns;
+        got->returns = read_result(arrow->returns);
         if (!compatible(arrow, got)) {
             SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
         }
-        return arrow->returns;
+        return read_result(arrow->returns);
     }
 
     // values that cannot be called: numbers, strings, containers, modules

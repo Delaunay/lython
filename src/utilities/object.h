@@ -70,8 +70,8 @@ struct GCObject {
 
         T* obj = GCObject::new_root<T>(args...);
 
-        // a shared object (the builtin types, the declarations of builtins.pyi) is used by
-        // every analysis, from any thread: what is made from it belongs to the current owner
+        // a shared object (the builtin types, the declarations of builtins.pyi) is used by every
+        // analysis, from any thread: what is made from it belongs to the current owner
         if (shared) {
             if (GCObject* owner = shared_owner()) {
                 owner->add_child(obj);
@@ -167,6 +167,27 @@ struct GCObject {
     // mark this object and everything it owns as shared
     void share_recursively();
 
+    GCObject* get_gc_parent() const { return parent; }
+
+    // the root of the tree `obj` belongs to: the object it is owned by, all the way up
+    static GCObject* tree_root(GCObject* obj) {
+        GCObject* root = obj;
+        while (root != nullptr && root->parent != nullptr) {
+            root = root->parent;
+        }
+        return root;
+    }
+
+    // true when `obj` is `tree` or one of the objects it owns
+    static bool owned_by(GCObject const* obj, GCObject const* tree) {
+        for (GCObject const* node = obj; node != nullptr; node = node->parent) {
+            if (node == tree) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     Array<GCObject*> const& get_children() const { return children; }
 
     private:
@@ -180,8 +201,6 @@ struct GCObject {
 
     protected:
     Array<GCObject*> children;
-
-    GCObject* get_gc_parent() const { return parent; }
 
     private:
     GCObject* parent = nullptr;

@@ -11,11 +11,46 @@
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lython {
+
+// The walk of the ownership audit of an analysis (see SemanticAnalyser::audit_ownership): it
+// follows the references of the analysis - the tree of the module, the types and the values of
+// its bindings, the maps of the analyser - and reports the objects whose tree is neither the
+// module being audited nor a tree shared by every analysis of the process. The tests use it to
+// check what the walk reaches.
+struct Audit {
+    Module*                            module;
+    Array<String>&                     out;
+    std::unordered_map<GCObject*, int> seen;
+    // the objects the walk reached, in the order it reached them
+    std::unordered_set<GCObject*>      reached;
+
+    Audit(Module* module, Array<String>& out);
+
+    bool own(GCObject* obj) const;
+    void object(GCObject* obj);
+    void object(GCObject const* obj);
+    void objects(Array<GCObject*> const& objects);
+    void exprs(Array<ExprNode*> const& exprs);
+    void statements(Array<StmtNode*> const& body);
+    void keywords(Array<Keyword> const& keywords);
+    void arguments(Arguments const& args);
+    void type_params(Array<TypeParam> const& params);
+    void decorators(Array<Decorator> const& decorators);
+    void comprehensions(Array<Comprehension> const& generators);
+    void patterns(Array<Pattern*> const& patterns);
+    void binding(Node* value, TypeExpr* type, bool imported);
+    // the types and the values one node refers to
+    void references(Node const* node);
+};
+
 // #define SEMA_ERROR(exception)      \
 //     kwerror("{}", exception.what()); \
 //     errors.push_back(std::unique_ptr<SemaException>(new exception));
 
-namespace lython {
 
 struct SemaVisitorTrait {
     using StmtRet = TypeExpr*;
@@ -151,6 +186,17 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // object of builtins.pyi: every class inherits from it
     ClassDef* builtin_object = nullptr;
+
+    // the module this analyser analyses (set by SemanticAnalyser::module): the objects sema makes
+    // for the analysis belong to it, even the ones it makes from the nodes of a tree it reads -
+    // the declarations of builtins.pyi, the AST of an imported module (GCObject::new_object).
+    // nullptr until the analysis starts and after it: an analyser that was never run made no
+    // object of its own
+    Module* own = nullptr;
+    // the tree the analysis is reading right now (the module of an import, the module it analyses
+    // at its own level): the objects sema makes are made under it (GCObject::new_object), not
+    // under the tree they refer to
+    GCObject* reading = nullptr;
     // analysing builtins.pyi itself: Any is compatible with every type
     bool stub_mode = false;
 
@@ -231,6 +277,28 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     void   record_ctor_attributes(ClassDef* n, FunctionDef* ctor, int depth);
 
     String generate_function_name(FunctionDef* n);
+
+    // the type sema makes for a name of another module (an import binds it): a node of the tree
+    // of this analysis that refers to `type` (the node of the AST of the module read). The type
+    // of the analysis is owned by its module, not by the AST it reads
+    Name* make_ref(Node* parent, TypeExpr* type);
+
+    // the type sema takes from the AST of a module it does not own: a *copy* of it, made under
+    // the module of this analysis, so that no type of the analysis points into the AST of another
+    // module (see read_type, read_result). The nodes sema made for the analysis of a module are
+    // its own (GCObject::new_object), the static types of builtins.pyi have no owner and no
+    // children, and a type of this analysis is as it is
+    TypeExpr* own_type(TypeExpr* type);
+
+    // the type of a name an import binds: the binding of this analysis must not point into the
+    // AST of the module read (the cache frees its modules, a module a caller published is freed
+    // by its builder): the type is copied of this analysis (own_type)
+    TypeExpr* read_type(TypeExpr* type);
+
+    // the type sema returns from the AST of a module it does not own (the arrow of one of its
+    // functions, the type of one of its attributes, the return type of one of its methods):
+    // copied of this analysis too, so that no type of the analysis points into that AST
+    TypeExpr* read_result(TypeExpr* type);
 
     Arrow* get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offset, ClassDef*& cls);
 
@@ -890,6 +958,22 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 #undef VM
 
 #undef FUNCTION_GEN
+
+    public:
+    // The objects sema made for an analysis of `module` are owned by that module
+    // (GCObject::new_object): a type of this module owned by an AST of another one is a type that
+    // points into an AST that can be freed (the cached ClassDef::ctor_t of a class of
+    // builtins.pyi did). The objects owned by another tree are reported in `out`.
+    //
+    // The walk follows the references of the analysis, not its ownership: the nodes of the tree
+    // of the module, the types and the values of its bindings and the maps of the analyser. An
+    // object is reported when its tree is neither `module` nor a tree that lives as long as the
+    // process (the declarations of builtins.pyi, the static builtin types of builtin.cpp). A
+    // module an import bound is reported even though it is shared (the cache parsed it, or a
+    // caller published it with ImportLib::add_module or made it with newmodule): it can be freed
+    // while this analysis still holds its types. The declarations an import binds (the value of
+    // an imported name, a statement node of the module read) are references, not types: skipped
+    void audit_ownership(Module* module, Array<String>& out);
 };
 
 }  // namespace lython
