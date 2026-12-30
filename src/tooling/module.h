@@ -123,8 +123,6 @@ struct ModuleSource {
     String              name;  // the module name ("mymod", "" for the entry file)
     bool                error = false;  // parsed with syntax errors: the index is partial
 
-    // the enclosing definition of a node ("", "<module>", "C.m", "f"), see `enclosing`
-    Dict<Node const*, String> enclosing;
     // the text of the source lines that were read (line number - 1), empty when it could not be
     // read (`line` of a Use)
     Array<String> lines;

@@ -55,8 +55,9 @@ the module it was found in, its range, the source line it is on (``line``), the 
 found in (``enclosing``), and what it resolves to (``target``, ``resolved``).
 
 ``enclosing`` is the qualified name of the scope the use is in, the key of the symbol table:
-``"<module>"``, ``"f"``, ``"C.m"``, ``"Outer.Inner.im"``. A function nested in a method or in a
-function has no key of its own: its ``enclosing`` is its bare name (``"inner"``, ``"outer_im"``).
+``"<module>"``, ``"f"``, ``"C.m"``, ``"Outer.Inner.im"``. A function nested in a function has no
+key of its own: its ``enclosing`` is its bare name (``"inner"``). A lambda or a comprehension keeps
+the ``enclosing`` of the scope it is in.
 
 ``CallSite`` is one edge of the call graph: the call as a ``Use`` (``site``), the definition it
 calls (``callee``, resolved or ``TargetKind::Unknown``), the arguments **as written**
@@ -105,13 +106,14 @@ Six things the analyser does that the index works around:
   mark the bindings of the module: the table is built from the module level statements instead. A
   name bound inside a function, a class or an ``if`` is not a name of the module and is not in the
   table (the imports nested in them are: they bind their name in the module).
-* the analyser restores the module level bindings when it leaves a module, so the binding it has
-  for a local or a ``for`` target is the one of the module. The walk collects the names a function
-  binds itself (the targets of its body, the ``as`` of an ``except``, a match capture, a
-  ``global`` name) before it walks it and leaves those uses unresolved, instead of sending a
-  go-to-definition to an unrelated global. A parameter is the one exception: the base walk binds it
-  while it walks the body, after the defaults of a call of it were visited, so its use still
-  resolves to the module level binding of the same name.
+* the analyser restores the module level bindings when it leaves a scope, so the binding it has
+  for a local is the one of the module. A first pass collects the scopes of the module (function,
+  lambda, class body, comprehension) and the names each binds -- parameters, targets in any block,
+  walrus targets (in the scope around a comprehension), ``except ... as``, match captures, imports,
+  ``def`` / ``class`` names, ``del``, and the ``global`` / ``nonlocal`` declarations. A use is then
+  resolved by python's rule (a class body is not seen from the scopes nested in it): only a name
+  that is the module level binding is resolved, a local, a parameter, a nonlocal or a class
+  variable is left unresolved instead of sending a go-to-definition to an unrelated global.
 * the value of a binding of a scope is what the name holds (the ``Constant`` of ``x = 1``), not
   the node that binds it. The definition of a module variable is the ``Name`` of its target, so a
   go-to-definition lands on the name and not on its value.

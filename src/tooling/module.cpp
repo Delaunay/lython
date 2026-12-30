@@ -1,6 +1,7 @@
 #include "tooling/module.h"
 
 #include <algorithm>
+#include <deque>
 #include <filesystem>
 
 #include "comptime/walk.h"
@@ -213,6 +214,143 @@ String function_signature(FunctionDef* def) {
 
 }  // namespace
 
+// a scope of python: the module, a function, a lambda, a class body, a comprehension
+struct Scope {
+    Scope const* parent        = nullptr;
+    bool         class_body    = false;
+    bool         comprehension = false;
+    Set<String>  local;     // the names it binds (targets, parameters, def, import, as, del, ...)
+    Set<String>  global;    // the names it declares `global`
+};
+
+// the first pass: the scopes of a module, and the scope each Name is in. A name is local to a
+// scope wherever it is bound in it, so the bindings are collected before any use is resolved
+struct Scopes: comptime::Walk {
+    std::deque<Scope>               all;  // stable addresses
+    Array<Scope*>                   stack;
+    Dict<Node const*, Scope const*> of;
+
+    explicit Scopes(Module* mod) {
+        open(false, false);
+        body(mod->body);
+    }
+
+    void open(bool class_body, bool comprehension) {
+        all.emplace_back();
+        all.back().parent        = stack.empty() ? nullptr : stack.back();
+        all.back().class_body    = class_body;
+        all.back().comprehension = comprehension;
+        stack.push_back(&all.back());
+    }
+    void scope_begin(Node* node) override { open(cast<ClassDef>(node) != nullptr, false); }
+    void scope_end(Node*) override { stack.pop_back(); }
+    void bind(StringRef const& name, bool declared) override {
+        if (!declared) {
+            stack.back()->local.insert(str(name));
+        }
+    }
+    void target(ExprNode*& slot) override {
+        if (Name* name = cast<Name>(slot)) {
+            stack.back()->local.insert(str(name->id));
+            of[name] = stack.back();
+            return;
+        }
+        target_loads(slot);
+    }
+    void stmt(StmtNode* stmt) override {
+        if (Global* decl = cast<Global>(stmt)) {
+            for (Identifier& name: decl->names) {
+                stack.back()->global.insert(str(name));
+            }
+            return;
+        }
+        // the Indexer walks the bases of a class (the base walk does not), in the scope around it
+        if (ClassDef* def = cast<ClassDef>(stmt)) {
+            exprs(def->bases);
+            for (Keyword& keyword: def->keywords) {
+                expr(keyword.value);
+            }
+        }
+        stmt_children(stmt);
+    }
+    void expr(ExprNode*& slot) override {
+        if (slot == nullptr) {
+            return;
+        }
+        if (Name* name = cast<Name>(slot)) {
+            of[name] = stack.back();
+            return;
+        }
+        // a walrus binds in the scope around the comprehensions it is in
+        if (NamedExpr* walrus = cast<NamedExpr>(slot)) {
+            expr(walrus->value);
+            Scope* scope = stack.back();
+            for (int i = int(stack.size()) - 1; i > 0 && scope->comprehension; i--) {
+                scope = stack[i - 1];
+            }
+            if (Name* name = cast<Name>(walrus->target)) {
+                scope->local.insert(str(name->id));
+                of[name] = scope;
+            }
+            return;
+        }
+        Array<Comprehension>* generators = nullptr;
+        switch (slot->kind) {
+        case NodeKind::ListComp: generators = &cast<ListComp>(slot)->generators; break;
+        case NodeKind::SetComp: generators = &cast<SetComp>(slot)->generators; break;
+        case NodeKind::GeneratorExp: generators = &cast<GeneratorExp>(slot)->generators; break;
+        case NodeKind::DictComp: generators = &cast<DictComp>(slot)->generators; break;
+        default: children(slot); return;
+        }
+        // the first iterable is evaluated in the scope around the comprehension
+        if (!generators->empty()) {
+            expr((*generators)[0].iter);
+        }
+        open(false, true);
+        for (std::size_t i = 0; i < generators->size(); i++) {
+            Comprehension& gen = (*generators)[i];
+            if (i > 0) {
+                expr(gen.iter);
+            }
+            target(gen.target);
+            exprs(gen.ifs);
+        }
+        switch (slot->kind) {
+        case NodeKind::ListComp: expr(cast<ListComp>(slot)->elt); break;
+        case NodeKind::SetComp: expr(cast<SetComp>(slot)->elt); break;
+        case NodeKind::GeneratorExp: expr(cast<GeneratorExp>(slot)->elt); break;
+        default:
+            expr(cast<DictComp>(slot)->key);
+            expr(cast<DictComp>(slot)->value);
+        }
+        stack.pop_back();
+    }
+
+    // the Name is the module level binding of its name (python's LEGB rule): it is not bound by
+    // a function, a lambda, a comprehension or the class body it is in (a class body is not seen
+    // from the scopes nested in it), or it is declared `global`
+    bool module_level(Name const* name) const {
+        auto found = of.find(name);
+        if (found == of.end()) {
+            return true;
+        }
+        String id = str(name->id);
+        for (Scope const* scope = found->second; scope != nullptr; scope = scope->parent) {
+            if (scope->parent == nullptr || scope->global.count(id) > 0) {
+                return true;
+            }
+            if (scope->class_body && scope != found->second) {
+                continue;
+            }
+            // a `nonlocal` name is bound by a function around it: a local of that one
+            if (scope->local.count(id) > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
 // the walk that records the uses of the names and the call sites of one module. It is a
 // comptime::Walk (src/comptime/walk.h): it recurses into every node by default, and it tells a
 // target (an assignment, a `for`, a walrus: UseKind::Write) from an expression (UseKind::Read).
@@ -221,28 +359,18 @@ struct Indexer: comptime::Walk {
     SourceIndex&  index;
     ModuleSource* source;
     String        module;
+    Scopes        scopes;
     // the qualified name of the definition being walked ("C.m", "Outer.Inner.im", "<module>"):
     // the enclosing of a use is that, the key of the symbol table, so the callers and the callees
-    // of a definition join on it
+    // of a definition join on it. A lambda keeps the enclosing of its scope
     String enclosing = "<module>";
-    // the body of the function whose scope is being opened: `collect_bound` reads it
-    Array<StmtNode*> pending_body;
-    // the enclosing of the function / class whose body is being walked: the base walk calls
-    // scope_begin() on it, and the enclosing of the uses of its body is that
-    String pending_scope;
-    // the names the scope being walked binds itself, innermost last: a local, a `for` target, an
-    // `as` name. The analyser restores the module level bindings when it leaves a module, so the
-    // binding it has for such a name is the one of the module: the use is left unresolved instead
-    // of pointing at an unrelated global
-    Array<Set<String>> bound;
-    // the names of the innermost scope declared `global`: they name the module level binding, not
-    // a local of the scope
-    Set<String> globals;
+    // the enclosing names of the scopes being walked, and whether each is a class body
+    Array<std::pair<String, bool>> outer;
     // the func of the calls being visited: the name of one is a Call use, not a Read
     Array<ExprNode*> callees;
 
     Indexer(SourceIndex& index, ModuleSource* source):
-        index(index), source(source), module(source->name) {}
+        index(index), source(source), module(source->name), scopes(source->mod) {}
 
     // the text of a source line (1 based), empty when it could not be read
     String line(int lineno) {
@@ -254,113 +382,21 @@ struct Indexer: comptime::Walk {
         return source->lines[lineno - 1];
     }
 
-    // the scope binds the name `name` itself (a local, a `for` target, an `as` name)
-    bool binds_self(StringRef const& name) const {
-        String key = str(name);
-        if (globals.count(key) > 0) {
-            return false;
-        }
-        if (bound.empty()) {
-            return false;
-        }
-        return bound.back().count(key) > 0;
-    }
-
-    // a `global` / `nonlocal` name: the base walk calls bind() on it with `declared`, and the
-    // name it declares is the module level binding, not a local of the scope
-    void bind(StringRef const& name, bool declared) override {
-        if (declared) {
-            globals.insert(str(name));
+    // the body of a function / class starts: its uses are enclosed by its qualified name ("C.m",
+    // "Outer.Inner"); a function nested in a function has no key of its own, its bare name
+    void scope_begin(Node* node) override {
+        bool   in_class = !outer.empty() && outer.back().second;
+        String prefix   = in_class ? enclosing + "." : String();
+        outer.push_back({enclosing, cast<ClassDef>(node) != nullptr});
+        if (FunctionDef* def = cast<FunctionDef>(node)) {
+            enclosing = prefix + str(def->name);
+        } else if (ClassDef* def = cast<ClassDef>(node)) {
+            enclosing = prefix + str(def->name);
         }
     }
-
-    // the body of a function / class starts: the enclosing of its uses is the one `stmt` set
-    void scope_begin(Node*) override {
-        enclosing = pending_scope;
-    }
-
-    // the names `body` binds, without going into a nested function or class (they are scopes of
-    // their own): the target of an assignment, an augmented assignment, an annotation with a
-    // value, a `for`, a `with ... as`, the `as` of an `except`, a `global` / `nonlocal` name.
-    // A comprehension binds its own scope, which is not walked here
-    static void binds_in(Array<StmtNode*> const& body, Set<String>& out) {
-        for (StmtNode* stmt: body) {
-            if (stmt == nullptr) {
-                continue;
-            }
-            switch (stmt->kind) {
-            case NodeKind::Global:
-            case NodeKind::Nonlocal:
-                for (Identifier& name: cast<Global>(stmt)->names) {
-                    out.insert(str(name));
-                }
-                break;
-            case NodeKind::Try: {
-                Try* n = cast<Try>(stmt);
-                binds_in(n->body, out);
-                for (ExceptHandler& handler: n->handlers) {
-                    if (handler.name.has_value()) {
-                        out.insert(str(handler.name.value()));
-                    }
-                    binds_in(handler.body, out);
-                }
-                binds_in(n->orelse, out);
-                binds_in(n->finalbody, out);
-                continue;
-            }
-            case NodeKind::If: {
-                If* n = cast<If>(stmt);
-                binds_in(n->body, out);
-                for (Array<StmtNode*> const& block: n->bodies) {
-                    binds_in(block, out);
-                }
-                binds_in(n->orelse, out);
-                continue;
-            }
-            case NodeKind::While: {
-                While* n = cast<While>(stmt);
-                binds_in(n->body, out);
-                binds_in(n->orelse, out);
-                continue;
-            }
-            case NodeKind::Inline: binds_in(cast<Inline>(stmt)->body, out); continue;
-            default: break;
-            }
-            // the names of the targets: `SourceIndex::bound_names` collects them the same way
-            Array<Node const*> names;
-            if (Assign* assign = cast<Assign>(stmt)) {
-                for (ExprNode* target: assign->targets) {
-                    SourceIndex::bound_names(target, names);
-                }
-            } else if (AugAssign* aug = cast<AugAssign>(stmt)) {
-                SourceIndex::bound_names(aug->target, names);
-            } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
-                if (ann->value != nullptr) {
-                    SourceIndex::bound_names(ann->target, names);
-                }
-            } else if (For* loop = cast<For>(stmt)) {
-                SourceIndex::bound_names(loop->target, names);
-            } else if (With* with = cast<With>(stmt)) {
-                for (WithItem& item: with->items) {
-                    if (item.optional_vars.has_value()) {
-                        SourceIndex::bound_names(item.optional_vars.value(), names);
-                    }
-                }
-            }
-            for (Node const* name: names) {
-                out.insert(str(cast<Name>(name)->id));
-            }
-        }
-    }
-
-    // the names a function binds itself, before its body is walked: the ones its body binds (the
-    // walk does not see the targets of an assignment, a `for`, a `with ... as`)
-    void collect_bound() {
-        Set<String> names;
-        binds_in(pending_body, names);
-        bound.push_back(names);
-        globals = Set<String>();
-        pending_body.clear();
+    void scope_end(Node*) override {
+        enclosing = outer.back().first;
+        outer.pop_back();
     }
 
     // the definition a name resolves to: the binding of the module the node belongs to, read
@@ -368,14 +404,15 @@ struct Indexer: comptime::Walk {
     // builtins.pyi are not in the bindings of the module: they are marked builtin and have no
     // file, the stub is shared by every analysis of the process
     //
-    // A name the scope binds itself is not resolved: the analyser restores the module level
-    // bindings when it leaves a module, so the binding it has for a local or a `for` target is
-    // the one of the module -- a local of `f` is not the `x` of the module. The name it binds is
-    // kept, it points at nothing
-    Definition resolve(StringRef const& name) {
+    // A name that is not the module level binding (a local, a parameter, a nonlocal, a
+    // comprehension variable, see `Scopes::module_level`) is not resolved: the analyser restores
+    // the module level bindings when it leaves a scope, so its binding of the name would be an
+    // unrelated global. The name it binds is kept, it points at nothing
+    Definition resolve(Name const* name_node) {
+        StringRef  name = name_node->id;
         Definition definition;
         definition.name = str(name);
-        if (binds_self(name)) {
+        if (!scopes.module_level(name_node)) {
             return definition;
         }
         if (source->sema == nullptr) {
@@ -449,7 +486,7 @@ struct Indexer: comptime::Walk {
     // the definition of the callee of a call: the name it is, or the attribute of the receiver
     Definition callee_of(ExprNode* func) {
         if (Name* name = cast<Name>(func)) {
-            Definition definition = resolve(name->id);
+            Definition definition = resolve(name);
             if (definition.node == nullptr) {
                 // the callee resolves to nothing: it keeps the name it was called by
                 definition.kind = TargetKind::Unknown;
@@ -572,7 +609,7 @@ struct Indexer: comptime::Walk {
                 kind = UseKind::Read;
             }
             Use        use = use_of(name, kind);
-            use.target     = resolve(name->id);
+            use.target     = resolve(name);
             use.resolved         = use.target.node != nullptr;
             if (use.target.name.empty()) {
                 use.target.name = str(name->id);
@@ -604,7 +641,7 @@ struct Indexer: comptime::Walk {
         }
         if (Name* name = cast<Name>(slot)) {
             Use        use = use_of(name, UseKind::Write);
-            use.target     = resolve(name->id);
+            use.target     = resolve(name);
             use.resolved         = use.target.node != nullptr;
             if (use.target.name.empty()) {
                 use.target.name = str(name->id);
@@ -649,66 +686,13 @@ struct Indexer: comptime::Walk {
         if (stmt == nullptr) {
             return;
         }
-        if (FunctionDef* def = cast<FunctionDef>(stmt)) {
-            String previous = enclosing;
-            enclosing         = str(def->name);
-            source->enclosing[def] = enclosing;
-            // the names the function binds itself: the ones its body binds (`collect_bound`
-            // collects them before the body is walked, the walk does not see the targets of an
-            // assignment), less the ones it declares `global`
-            pending_body  = def->body;
-            pending_scope = enclosing;
-            collect_bound();
-            comptime::Walk::stmt(stmt);
-            pending_scope.clear();
-            Set<String> names = bound.back();
-            for (String const& name: globals) {
-                names.erase(name);
-            }
-            bound.back() = names;
-            bound.pop_back();
-            enclosing = previous;
-            return;
-        }
+        // the bases and the keywords of a class are evaluated in the scope around it (the base
+        // walk does not visit them)
         if (ClassDef* def = cast<ClassDef>(stmt)) {
-            String previous = enclosing;
-            String name     = enclosing == "<module>" ? str(def->name)
-                                                     : enclosing + "." + str(def->name);
-            source->enclosing[def] = name;
-            // the bases, the keywords and the decorators of the class are evaluated in the scope
-            // around it: the enclosing definition of their uses is the one around the class
-            for (Decorator& deco: def->decorator_list) {
-                expr(deco.expr);
-            }
             exprs(def->bases);
             for (Keyword& keyword: def->keywords) {
                 expr(keyword.value);
             }
-            // the members are walked by `stmt` with that prefix, so a nested class gets its own
-            // prefix
-            enclosing = name;
-            for (StmtNode* member: def->body) {
-                if (FunctionDef* method = cast<FunctionDef>(member)) {
-                    String outer = enclosing;
-                    enclosing    = name + "." + str(method->name);
-                    source->enclosing[method] = enclosing;
-                    // the base walk opens the scope of the method with the bare name of it: the
-                    // enclosing of its uses is the qualified one
-                    pending_scope = enclosing;
-                    comptime::Walk::stmt(member);
-                    pending_scope.clear();
-                    enclosing = outer;
-                    continue;
-                }
-                // a member that is not a method: the base walk opens no scope of its own, so the
-                // enclosing of its uses is the class
-                pending_scope = name;
-                source->enclosing[member] = name;
-                comptime::Walk::stmt(member);
-                pending_scope.clear();
-            }
-            enclosing = previous;
-            return;
         }
         if (Import* import = cast<Import>(stmt)) {
             for (Alias const& alias: import->names) {
@@ -743,7 +727,6 @@ struct Indexer: comptime::Walk {
             }
             return;
         }
-        source->enclosing[stmt] = enclosing;
         comptime::Walk::stmt(stmt);
     }
 

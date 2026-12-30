@@ -512,9 +512,8 @@ TEST_CASE("Tooling_Method_Calls") {
 
     // the nested class: `self.im()` of `Outer.Inner.outer_im` is "Outer.Inner.im". The enclosing
     // of a use is the qualified name of the scope it is in, the key of the symbol table, so the
-    // callers and the callees of a definition join on it ("C.m"). A function nested in a method
-    // has no key of its own: its enclosing is its bare name ("outer_im")
-    REQUIRE(calls[2]->site.enclosing == "outer_im");
+    // callers and the callees of a definition join on it ("C.m")
+    REQUIRE(calls[2]->site.enclosing == "Outer.Inner.outer_im");
     REQUIRE(calls[2]->callee.name == "Outer.Inner.im");
 
     // the definition of a module variable is the node that binds it, the Name of the target, not
@@ -528,90 +527,60 @@ TEST_CASE("Tooling_Method_Calls") {
     REQUIRE(x->file == fixture("methods.py"));
     REQUIRE(cast<Name>(x->node) != nullptr);
 
-    // a name a scope binds itself is not the definition of the module: the analyser restores the
-    // module level bindings when it leaves a module, so the binding it has for a local or a `for`
-    // target is the one of the module. Those uses keep their name and point at nothing, instead of
-    // pointing at an unrelated global
-    bool local_write = false;
-    bool local_read = false;
-    bool parameter_read = false;
-    bool loop_write = false;
-    bool loop_read = false;
-    bool read_of_x = false;
-    bool global_write = false;
-    bool global_read = false;
+    // python's scope rules: a name bound anywhere in a function (a parameter, a local, a `for` /
+    // `with` / `except` / walrus target, in any block), a nonlocal, a comprehension or lambda
+    // variable is not the module level `x` and is left unresolved. A `global` name, a default
+    // value (evaluated around the def) and a module level use after a lambda are the module `x`.
+    // A class variable is not seen from its methods (`K.m` reads the module `x`)
+    Set<String> local_scopes = {"local", "parameter", "loop", "outer", "g", "dflt", "for_body",
+                                "with_body", "walrus", "try_body", "if_body", "while_body", "comp",
+                                "comp_walrus", "K", "make_class"};
+    Set<String> global_scopes = {"read_x", "global_x", "glob", "<module>", "K.m"};
+    Set<String> seen;
+    int         squares = 0, squares_resolved = 0;
     for (Use const& use: index.uses()) {
         if (use.target.name != "x") {
             continue;
         }
-        if (use.enclosing == "local" || use.enclosing == "loop") {
-            REQUIRE_FALSE(use.resolved);
+        seen.insert(use.enclosing + ":" + std::to_string(use.range.lineno).c_str());
+        // `[x for x in [x]]`: only the first iterable is evaluated around the comprehension
+        if (use.range.lineno == 132) {
+            squares += 1;
+            squares_resolved += use.resolved ? 1 : 0;
+            continue;
+        }
+        // `lambda x: x` (line 130) binds its own x
+        bool lambda_x = use.range.lineno == 130;
+        bool module_x = global_scopes.count(use.enclosing) > 0 && !lambda_x;
+        INFO(use.enclosing << " line " << use.range.lineno);
+        REQUIRE((module_x || lambda_x || local_scopes.count(use.enclosing) > 0));
+        REQUIRE(use.resolved == module_x);
+        if (module_x) {
+            REQUIRE(use.target.node == x->node);
+            REQUIRE(use.target.range.lineno == 55);
+            REQUIRE(use.target.kind == TargetKind::Variable);
+            REQUIRE(use.target.file == fixture("methods.py"));
+        } else {
             REQUIRE(use.target.node == nullptr);
             REQUIRE(use.target.kind == TargetKind::Unknown);
-            if (use.enclosing == "local") {
-                if (use.range.lineno == 35) {
-                    REQUIRE(use.kind == UseKind::Write);
-                    local_write = true;
-                } else {
-                    REQUIRE(use.range.lineno == 36);
-                    REQUIRE(use.kind == UseKind::Read);
-                    local_read = true;
-                }
-            } else {
-                // the `for` target and the read of the loop body
-                if (use.range.lineno == 44) {
-                    REQUIRE(use.kind == UseKind::Write);
-                    loop_write = true;
-                } else {
-                    REQUIRE(use.range.lineno == 46);
-                    REQUIRE(use.kind == UseKind::Read);
-                    loop_read = true;
-                }
-            }
-            continue;
-        }
-        // a parameter is the one exception: the base walk binds it while it walks the body, after
-        // the defaults of a call of it were visited, so its use still resolves to the module level
-        // binding of the same name (see docs/tooling.rst)
-        if (use.enclosing == "parameter") {
-            REQUIRE(use.range.lineno == 40);
-            REQUIRE(use.kind == UseKind::Read);
-            REQUIRE(use.resolved);
-            REQUIRE(use.target.node == x->node);
-            parameter_read = true;
-            continue;
-        }
-        // a use of the module level `x`: the definition it resolves to is the one of the symbol
-        // table, so the use carries the line of its definition
-        REQUIRE(use.resolved);
-        REQUIRE(use.target.node == x->node);
-        REQUIRE(use.target.range.lineno == 55);
-        REQUIRE(use.target.kind == TargetKind::Variable);
-        REQUIRE(use.target.file == fixture("methods.py"));
-        if (use.enclosing == "read_x" && use.kind == UseKind::Read) {
-            read_of_x = true;
-        }
-        // a `global` name is the module level binding, not a local of the scope that declares it
-        if (use.enclosing == "global_x") {
-            REQUIRE(use.resolved);
-            REQUIRE(use.target.node == x->node);
-            if (use.kind == UseKind::Write) {
-                global_write = true;
-            } else {
-                REQUIRE(use.range.lineno == 52);
-                REQUIRE(use.kind == UseKind::Read);
-                global_read = true;
-            }
         }
     }
-    REQUIRE(local_write);
-    REQUIRE(local_read);
-    REQUIRE(parameter_read);
-    REQUIRE(loop_write);
-    REQUIRE(loop_read);
-    REQUIRE(read_of_x);
-    REQUIRE(global_write);
-    REQUIRE(global_read);
+    // every case of the fixture was seen: the local ones, the `global` ones (read and write), the
+    // default of `dflt` and the read after the lambda (both "<module>")
+    for (char const* expected: {"local:35", "local:36", "parameter:40", "loop:44", "loop:46",
+                                "global_x:51", "global_x:52", "<module>:55", "read_x:59",
+                                "outer:63", "g:67", "g:68", "<module>:73", "dflt:74", "glob:84",
+                                "glob:85", "for_body:90", "for_body:91", "with_body:96",
+                                "with_body:97", "walrus:101", "walrus:103", "try_body:108",
+                                "try_body:111", "if_body:116", "if_body:117", "while_body:122",
+                                "while_body:123", "comp:127", "<module>:130", "<module>:131",
+                                "comp_walrus:136", "comp_walrus:137", "K:141", "K:142",
+                                "K.m:145", "make_class:149", "make_class:151"}) {
+        INFO(expected);
+        REQUIRE(seen.count(expected) > 0);
+    }
+    REQUIRE(squares == 3);
+    REQUIRE(squares_resolved == 1);
 
     // a nested function is a scope of its own: the call of `inner` is not resolved, but it keeps
     // the name it was called by
