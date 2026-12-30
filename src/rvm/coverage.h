@@ -58,6 +58,9 @@ struct ProtoBranch {
     int  pc     = -1;  // the instruction of the branch (TEST, FORITER, SEND)
     int  line   = -1;  // its source line
     int  ordinal = 0;  // the branch among the branches of its line in its prototype, in pc order
+    // what kind of branch it is (SourceKind): the branches of the source of a line and the
+    // compiled ones of that line are the same branch when they are of the same kind
+    int kind = 0;
     // the two sides of the branch: the one the test jumps to (`jump`) and the one it falls
     // through to (`fallthrough`). The compiler knows which instruction is which (close_branch),
     // the VM only sets the bit of the side it took (mark_branch)
@@ -69,6 +72,15 @@ struct ProtoBranch {
     bool folded_fallthrough{false};
     // a loop: the test runs again on every iteration
     bool loop{false};
+    // the jump leaves the loop / leaves an `if` whose test is a constant: the instruction it
+    // lands on is the one after the block, whose line is not known when the branch is closed
+    bool exit_jump{false};
+    // the line of the first instruction of each side of the branch, -1 when it is not known: the
+    // compiler emits no instruction for a side the folding removed, and the target of a jump that
+    // leaves a block is the statement after it, whose line is not known when the branch is closed.
+    // The report prints them: `line 12: never jumped to 15`
+    int target_jump = -1;
+    int target_fallthrough = -1;
 };
 
 // the recording of one prototype (Proto::cov, rvm/value.h): one bit per instruction of
@@ -95,7 +107,17 @@ struct BranchSides {
 // code has none of were removed by the folding (they are reported as folded, never as missed)
 struct SourceBranch {
     int  line = -1;
-    int  kind = 0;  // 0 an if / elif / while, 1 a for, 2 a boolop operand, 3 an ifexp, 4 a match case
+    int  kind = 0;  // a SourceKind
+};
+
+// what kind of branch it is (SourceBranch::kind, ProtoBranch::kind)
+enum SourceKind
+{
+    IfKind,   // the test of an `if`, of an `elif` or of a `while`
+    ForKind,  // the iteration of a `for`
+    AndKind,  // an operand of an `and` / `or` chain
+    TestKind, // the test of a conditional expression
+    CaseKind, // a case of a `match`
 };
 
 struct LineRange {
@@ -176,9 +198,9 @@ struct Coverage {
 //   tests/coverage/x.py          24      3      10        2      87%
 //   TOTAL                        24      3      10        2      87%
 //
-// `missing` is the list of the branches that never ran ("line 12: never jumped to the body",
-// "line 12: never jumped past the test"); a branch the folding removed is not listed: the compiler
-// emitted neither side of it
+// `missing` is the list of the branches that never ran, each naming the line of the target that
+// never ran ("line 12: never jumped to 15"); a branch the folding removed is not listed: the
+// compiler emitted neither side of it
 void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
                    std::vector<std::string> const& include = {}, std::vector<std::string> const& omit = {},
                    bool missing = true);

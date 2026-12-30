@@ -10,8 +10,10 @@
 #include <iomanip>
 #include <map>
 #include <ostream>
+#include <regex>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace lython {
 namespace rvm {
@@ -166,8 +168,11 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
     // the lines the prototypes of the file are on, the ordinals of the branches of each line of
     // each prototype (the same code compiled twice gives the same ordinals), and the ordinals of
     // the folded branches of each line
-    std::set<int>      compiled;
-    std::map<int, int> folded_per_line;
+    std::set<int> compiled;
+    // the kinds of the branches the compiled code has on each line: a source branch of a kind the
+    // line already has is that compiled branch (see below)
+    std::map<int, std::set<int>> compiled_kinds;
+    std::map<int, int>           folded_per_line;
     for (Proto* proto: protos) {
         if (proto == nullptr) {
             continue;
@@ -186,11 +191,19 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
             if (index < 0) {
                 continue;
             }
+            compiled_kinds[line].insert(proto->cov.branches[std::size_t(index)].kind);
             RecordedBranch recorded;
             recorded.branch.pc      = int(pc);
             recorded.branch.line    = line;
             recorded.branch.ordinal = per_line[line]++;
-            recorded.branch.loop    = proto->cov.branches[std::size_t(index)].loop;
+            ProtoBranch const& made = proto->cov.branches[std::size_t(index)];
+            recorded.branch.kind    = made.kind;
+            recorded.branch.loop    = made.loop;
+            recorded.branch.exit_jump = made.exit_jump;
+            // the target lines the compiler read: the report prints them, and the recording of
+            // another prototype of the same branch has the same ones
+            recorded.branch.target_jump        = made.target_jump;
+            recorded.branch.target_fallthrough = made.target_fallthrough;
             recorded.sides.jump     = branch_ran(proto, index, true);
             recorded.sides.fallthrough = branch_ran(proto, index, false);
             out.push_back(std::move(recorded));
@@ -198,34 +211,23 @@ static std::vector<RecordedBranch> record_branches(std::vector<Proto*> const& pr
     }
 
     // the branches of the source of the file the folding removed: a source branch on a line the
-    // compiled code has no instruction on at all is a branch the folding removed with its whole
-    // statement, it is folded and never missed (the compiler does not know it, the statement is
-    // gone before it compiles; the scan of analyse_code, which ran before the folding, does --
-    // coverage.h, VM::coverage_sources). A source branch on a line the compiled code still runs is
-    // that compiled branch: the TEST of an `and` of a test is compiled where the test was, so its
-    // line is the one of the `if` (or of the `return`), not the one of the operand
+    // compiled code has no *branch* on is a branch the folding removed: the statement is gone
+    // before it compiles, so the compiler never emitted its TEST (the scan of analyse_code, which
+    // ran before the folding, does -- coverage.h, VM::coverage_sources).
+    //
+    // A source branch on a line the compiled code still has a branch on is that compiled branch,
+    // except when the operand is on a line of its own: `flag and flag > 0` compiles one TEST on
+    // the line of the `if` for the first operand and one on the line of the second operand, so
+    // the second operand of a longer chain (`a and b and c`, all on one line) is a branch the
+    // compiled code has none of. A source branch of a line that has a compiled branch is dropped
+    // only when its kind is the one the compiled branch is: an `if` and the TEST of its test are
+    // the same branch, an operand of an `and` is not
     for (SourceBranch const& source: source_branches) {
-        if (source.line <= 0 || compiled.count(source.line) != 0) {
+        if (source.line <= 0) {
             continue;
         }
-        // the line holds a compiled branch (an `and` of a test that survived, a `match` case the
-        // lowering kept): that compiled branch is the one reported, not a second one. The line of
-        // the TEST is the line of the statement it belongs to: the TEST of an `and` of a test is
-        // compiled where the test was, so its line is the one of the `if` (or of the `return`), not
-        // the one of the operand
-        bool compiled_branch = false;
-        for (Proto* proto: protos) {
-            if (proto == nullptr) {
-                continue;
-            }
-            for (std::size_t pc = 0; pc < proto->lines.size() && pc < proto->cov.branch_of.size(); pc++) {
-                if (proto->lines[pc] == source.line && proto->cov.branch_of[pc] >= 0) {
-                    compiled_branch = true;
-                    break;
-                }
-            }
-        }
-        if (compiled_branch) {
+        auto kinds = compiled_kinds.find(source.line);
+        if (kinds != compiled_kinds.end() && kinds->second.count(source.kind) != 0) {
             continue;
         }
         RecordedBranch recorded;
@@ -276,9 +278,19 @@ void FileCoverage::snapshot(std::vector<Proto*> const& protos) {
     lines_ran.assign(ran.begin(), ran.end());
 
     // the branches by (line, ordinal): a side that ran in one recording of the branch stays taken
-    std::map<std::pair<int, int>, std::size_t> index_of;
+    //
+    // the keys are the ones of the branches this record already holds: a second VM of the same
+    // file snapshots into the same record, and its branches are the ones of the first one (the
+    // same code, so the same ordinals). Without them every snapshot would append its own branches
+    // and the report would list each branch once per VM
+    std::map<std::tuple<int, int, int>, std::size_t> index_of;
+    for (std::size_t i = 0; i < branches.size(); i++) {
+        // the kind is part of the key: the folded branches of a line are appended after the
+        // compiled ones of that line, so two branches of one line may share an ordinal
+        index_of[std::make_tuple(branches[i].line, branches[i].kind, branches[i].ordinal)] = i;
+    }
     for (RecordedBranch const& recorded: record_branches(protos, source_branches)) {
-        auto key = std::make_pair(recorded.branch.line, recorded.branch.ordinal);
+        auto key = std::make_tuple(recorded.branch.line, recorded.branch.kind, recorded.branch.ordinal);
         auto at  = index_of.find(key);
         if (at != index_of.end()) {
             std::size_t      at_index = at->second;
@@ -286,6 +298,13 @@ void FileCoverage::snapshot(std::vector<Proto*> const& protos) {
             kept.taken_jump         = kept.taken_jump || recorded.branch.taken_jump;
             kept.taken_fallthrough  = kept.taken_fallthrough || recorded.branch.taken_fallthrough;
             kept.loop               = kept.loop || recorded.branch.loop;
+            kept.exit_jump          = kept.exit_jump || recorded.branch.exit_jump;
+            if (kept.target_jump < 0) {
+                kept.target_jump = recorded.branch.target_jump;
+            }
+            if (kept.target_fallthrough < 0) {
+                kept.target_fallthrough = recorded.branch.target_fallthrough;
+            }
             sides[at_index].jump    = sides[at_index].jump || recorded.sides.jump;
             sides[at_index].fallthrough = sides[at_index].fallthrough || recorded.sides.fallthrough;
             continue;
@@ -299,7 +318,7 @@ void FileCoverage::snapshot(std::vector<Proto*> const& protos) {
     std::vector<BranchSides> sorted;
     sorted.reserve(sides.size());
     for (std::size_t i = 0; i < branches.size(); i++) {
-        auto at = index_of.find(std::make_pair(branches[i].line, branches[i].ordinal));
+        auto at = index_of.find(std::make_tuple(branches[i].line, branches[i].kind, branches[i].ordinal));
         sorted.push_back(at == index_of.end() ? BranchSides() : sides[at->second]);
     }
     sides = std::move(sorted);
@@ -344,13 +363,22 @@ static std::vector<bool> missing_sides(ProtoBranch const& branch, BranchSides co
     return out;
 }
 
+// the target of a side of a branch that never ran, as the report prints it: the line of the first
+// instruction of that side (the compiler read it in close_branch). A side whose target line is not
+// known -- the compiler emitted no instruction for it, or the jump leaves the block and lands on
+// the statement after it -- prints nothing (`line 12: never jumped to`)
+static std::string target_text(ProtoBranch const& branch, bool jump_side) {
+    int line = jump_side ? branch.target_jump : branch.target_fallthrough;
+    return line > 0 ? std::to_string(line) : std::string();
+}
+
 std::vector<std::string> FileCoverage::missing_branches() const {
     std::vector<std::string> out;
     std::vector<ProtoBranch> all = all_branches();
     for (std::size_t i = 0; i < all.size(); i++) {
         for (bool side: missing_sides(all[i], sides_of(int(i)))) {
             out.push_back("line " + std::to_string(all[i].line) + ": never jumped " +
-                          (side ? "to the body" : "past the test"));
+                          (side ? "to " : "past ") + target_text(all[i], side));
         }
     }
     return out;
@@ -493,7 +521,7 @@ void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
                     continue;
                 }
                 lines.push_back("  line " + std::to_string(branches[i].line) + ": never jumped " +
-                                (jumped ? "to the body" : "past the test"));
+                                (jumped ? "to " : "past ") + target_text(branches[i], jumped));
             }
         }
         if (!lines.empty()) {
@@ -738,13 +766,15 @@ void scan_branches(Array<StmtNode*> const& body, std::vector<SourceBranch>& out)
 // the `# pragma: no cover` comments of the module: a statement whose comment holds it is
 // excluded, on a `def`, a `class` or a compound statement its whole block is
 void scan_pragmas(Array<StmtNode*> const& body, std::vector<LineRange>& out) {
+    // `# pragma: no cover` and nothing but that: a comment that only mentions the two words is not
+    // a pragma (a `# no cover for pragma:` is not one either)
     auto has_pragma = [](StmtNode* stmt) {
         Comment* comment = stmt->comment;
         if (comment == nullptr || comment->comment.size() == 0) {
             return false;
         }
         std::string text(comment->comment.data(), comment->comment.size());
-        return text.find("pragma:") != std::string::npos && text.find("no cover") != std::string::npos;
+        return std::regex_match(text, std::regex(R"(\s*pragma:\s*no cover\s*)"));
     };
     auto block_end = [](StmtNode* stmt) {
         int end = stmt->end_lineno.has_value() ? stmt->end_lineno.value() : stmt->lineno;

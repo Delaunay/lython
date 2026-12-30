@@ -1,3 +1,3 @@
 Name                      Stmts   Miss Branch Partial   Cover
-tests/coverage/pragma.py      3      1      0       0      66%
-TOTAL                         3      1      0       0      66%
+tests/coverage/pragma.py      4      1      0       0      75%
+TOTAL                         4      1      0       0      75%

@@ -1,4 +1,8 @@
-# the function is never called: its lines and its branches are missed
+# the function is never called: its lines and its branches are missed. The argument of the call is
+# not a constant, so `used()` is not folded away at compile time
+import sys
+
+
 def used():
     return 1
 
@@ -10,4 +14,4 @@ def unused():
     return total
 
 
-print(used())
+print(used(), len(sys.argv))

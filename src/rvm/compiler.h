@@ -367,8 +367,13 @@ struct Compiler {
     // an `if` / `elif` chain is closed when the statement is over: its test is compiled where the
     // `if` was and its jumps are patched at the end
     bool collecting_coverage = false;
-    int  add_branch(int pc, bool loop);
-    void close_branch(int test, int jump, bool loop);
+    int  add_branch(int pc, int kind, bool loop, bool exit_jump = false);
+    void close_branch(int test, int jump, int kind, bool loop, bool exit_jump = false);
+    // the kind of the TEST the compiler is making now (coverage.h): the test of an `if` / `elif`
+    // / `while`, an operand of an `and` / `or` chain or the test of a conditional expression. The
+    // lowering compiles the operands of a chain one after another, so the kind of each one is set
+    // where its test is compiled
+    int branch_kind = 0;
 
     [[noreturn]] void fail(std::string const& message);
 };

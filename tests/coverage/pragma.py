@@ -1,3 +1,8 @@
+# `# pragma: no cover` takes the block out of the report. The argument of the call is not a
+# constant, so `kept()` is not folded away at compile time and its body really runs
+import sys
+
+
 def kept():
     return 1
 
@@ -11,4 +16,4 @@ class Skipped:  # pragma: no cover
         return 3
 
 
-print(kept())
+print(kept(), len(sys.argv))

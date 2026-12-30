@@ -3394,7 +3394,6 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     try {
         push_frame(frame);
         result.value = run(frames.size() - 1).value;
-        result.protos = protos;
     } catch (LimitError const& limit) {
         // a limit of the host stopped the run: no traceback, the guest is not shown where it
         // was stopped, and no python `except` clause could catch it
@@ -3432,8 +3431,10 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         traceback       = TValue::none();
         traceback_frame = nullptr;
         last_exception  = TValue::undef();
-        result.protos   = protos;
     }
+
+    // the prototypes of the run, whatever stopped it (the coverage snapshots them: coverage.h)
+    result.protos = protos;
 
     // should not happen, but keep the stack consistent
     while (frames.size() > depth) {
