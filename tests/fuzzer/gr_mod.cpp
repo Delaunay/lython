@@ -1,6 +1,7 @@
 #include "libtest_fuzzer.h"
 
 namespace lython {
+namespace grammar {
 
 // A python file
 Branch* module() {
@@ -38,4 +39,5 @@ Branch* mod() {
     });
 }
 
+}  // namespace grammar
 }  // namespace lython
