@@ -32,7 +32,7 @@ Lexer / Parser
 * [ ] Type parameters (PEP 695): the defaults of python 3.13 (`type X[T = int]`) are syntax
       errors (like python 3.12). The yield / await / := of a type alias value or a bound are
       rejected by the parser (annotation_scope_error), not by sema (it does not analyse the
-      value): its error points at the end of the statement, not at the expression
+      value)
 
 
 Sema
