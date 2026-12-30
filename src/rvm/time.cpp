@@ -7,6 +7,8 @@
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
+#include "os/clock.h"
+
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -46,11 +48,7 @@ int64_t nanoseconds() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
 
-int64_t process_ns() {
-    timespec ts{};
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-    return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
-}
+int64_t process_ns() { return os::process_cpu_ns(); }
 
 TValue time_time(VM&, TValue, CallArgs const&) {
     return TValue::number(double(nanoseconds<std::chrono::system_clock>()) * 1e-9);
@@ -97,7 +95,7 @@ TValue time_tm(VM& vm, TValue, CallArgs const& args) {
     bool        ok;
     {
         std::lock_guard<std::mutex> lock(tz_mutex());
-        ok = local ? localtime_r(&t, &tm) != nullptr : gmtime_r(&t, &tm) != nullptr;
+        ok = local ? os::localtime(t, tm) : os::gmtime(t, tm);
     }
     if (!ok) {
         vm.raise(vm.b.OverflowError, "timestamp out of range for platform time_t");
@@ -108,9 +106,10 @@ TValue time_tm(VM& vm, TValue, CallArgs const& args) {
         TValue::integer((tm.tm_wday + 6) % 7), TValue::integer(tm.tm_yday + 1), TValue::integer(tm.tm_isdst),
     };
     Pin pin(vm, {});
-    items.push_back(vm.str(tm.tm_zone != nullptr ? tm.tm_zone : "UTC"));
+    // a UTC time is GMT (what glibc puts in tm_zone, the same on every system)
+    items.push_back(vm.str(local ? os::zone_name(tm) : std::string("GMT")));
     pin.add(items.back());
-    items.push_back(TValue::integer(tm.tm_gmtoff));
+    items.push_back(TValue::integer(local ? os::utc_offset(tm, t) : 0));
     return TValue::object(vm.new_tuple(std::move(items)));
 }
 
@@ -200,21 +199,16 @@ TValue module_time_native(VM& vm, TValue, CallArgs const&) {
     def("mktime", time_mktime);
     def("strftime", time_strftime);
 
-    int64_t     zone, daylight;
-    std::string zone_names[2];
+    os::TimeZone zone;
     {
         std::lock_guard<std::mutex> lock(tz_mutex());
-        tzset();
-        zone          = int64_t(::timezone);
-        daylight      = int64_t(::daylight);
-        zone_names[0] = tzname[0];
-        zone_names[1] = tzname[1];
+        zone = os::time_zone();
     }
-    mod->globals->table.set(vm.str("timezone"), TValue::integer(zone));
-    mod->globals->table.set(vm.str("daylight"), TValue::integer(daylight));
-    TValue std_name = vm.str(zone_names[0]);
+    mod->globals->table.set(vm.str("timezone"), TValue::integer(zone.offset));
+    mod->globals->table.set(vm.str("daylight"), TValue::integer(zone.has_daylight));
+    TValue std_name = vm.str(zone.names[0]);
     pin.add(std_name);
-    TValue dst_name = vm.str(zone_names[1]);
+    TValue dst_name = vm.str(zone.names[1]);
     pin.add(dst_name);
     TValue names = TValue::object(vm.new_tuple({std_name, dst_name}));
     pin.add(names);

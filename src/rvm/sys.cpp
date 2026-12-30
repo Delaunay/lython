@@ -10,6 +10,9 @@
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
+#include "os/process.h"
+#include "os/terminal.h"
+
 #include <array>
 #include <cfloat>
 #include <climits>
@@ -18,7 +21,6 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#include <unistd.h>
 
 namespace lython {
 namespace rvm {
@@ -377,10 +379,10 @@ TValue textio_isatty(VM& vm, TValue bound, CallArgs const& args) {
     TValue self  = receiver(vm, bound, args, vm.b.textio, "isatty", first);
     // a VM writing to a stream of its own (tests, embedding) is not a terminal
     if (self.same(vm.sys_stdin)) {
-        return TValue::boolean(vm.input_host == nullptr && vm.in == &std::cin && ::isatty(0) != 0);
+        return TValue::boolean(vm.input_host == nullptr && vm.in == &std::cin && os::isatty(0));
     }
     bool own = self.same(vm.sys_stderr) ? vm.err != &std::cerr : vm.out != &std::cout;
-    return TValue::boolean(!own && ::isatty(self.same(vm.sys_stderr) ? 2 : 1) != 0);
+    return TValue::boolean(!own && os::isatty(self.same(vm.sys_stderr) ? 2 : 1));
 }
 
 TValue textio_writable(VM& vm, TValue bound, CallArgs const& args) {
@@ -1040,7 +1042,7 @@ void VM::init_sys() {
     uint16_t probe = 1;
     g->table.set(str("byteorder"),
                  str(*reinterpret_cast<uint8_t*>(&probe) == 1 ? "little" : "big"));
-    g->table.set(str("platform"), str("linux"));
+    g->table.set(str("platform"), str(os::platform()));
     g->table.set(str("version"), str(VERSION));
     g->table.set(str("hexversion"), TValue::integer(HEXVERSION));
     Tuple* version_info    = new_tuple({TValue::integer(MAJOR),
@@ -1176,16 +1178,13 @@ void VM::prepare_sys() {
             items.push_back(str("."));
         }
     }
-#if defined(__linux__) && !defined(__EMSCRIPTEN__)
     // sys.executable: the interpreter (the host process), it needs the Environment capability
     if (allowed(Capability::Environment)) {
-        char    buffer[4096];
-        ssize_t n = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
-        if (n > 0) {
-            sys_module->globals->table.set(str("executable"), str(std::string(buffer, std::size_t(n))));
+        std::string exe = os::executable_path();
+        if (!exe.empty()) {
+            sys_module->globals->table.set(str("executable"), str(exe));
         }
     }
-#endif
     TValue sys_argv = sys_attr("argv");
     if (sys_argv.is<List>()) {
         // the arguments of the process need the Environment capability

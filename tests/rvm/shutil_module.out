@@ -1,8 +1,8 @@
 True
 alpha
-b.py 0o755
+b.py True
 1234567890.0
-0o755
+True
 SameFileError
 FileNotFoundError True
 100000
