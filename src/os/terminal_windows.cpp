@@ -15,6 +15,8 @@ void binary_stdio() {
     ::_setmode(2, _O_BINARY);
 }
 
+void binary_stdin() { ::_setmode(0, _O_BINARY); }
+
 int terminal_size(int fd, int& columns, int& lines) {
     HANDLE handle = HANDLE(::_get_osfhandle(fd));
     if (handle == INVALID_HANDLE_VALUE) {

@@ -101,6 +101,10 @@ using g::setcomp;
 using g::dictcomp;
 using g::generatorexp;
 using g::xml;
+using g::typed_program;
+using g::typed_statement;
+using g::typed_expr;
+using g::typed_atom;
 
 // the grammar rules of the fuzzer, the names the `fuzzer` command line takes
 struct Rule {
@@ -180,6 +184,11 @@ Rule const rules_table[] = {
     {"generatorexp", generatorexp},
     // lython extension
     {"xml", xml},
+    // typed mode: programs that parse, pass sema --strict and run
+    {"typed_program", typed_program},
+    {"typed_statement", typed_statement},
+    {"typed_expr", typed_expr},
+    {"typed_atom", typed_atom},
 };
 // clang-format on
 

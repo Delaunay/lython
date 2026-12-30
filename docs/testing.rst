@@ -54,6 +54,7 @@ installed.
 The coverage of a python program run by the register VM (``lython rvm --coverage``) is planned,
 not implemented yet: see the note at the top of :doc:`coverage`. Its tests (programs under
 ``tests/coverage/`` with expected report files) will be documented here when it lands.
+
 The test runner
 ---------------
 
@@ -130,6 +131,7 @@ read or a file could not be collected, ``5`` no test was found.
    1 of 2 test(s) did not pass (2 run)
    $ echo $?
    1
+
 Grammar fuzzer
 --------------
 

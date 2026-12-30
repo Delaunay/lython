@@ -40,6 +40,67 @@ not checked, its result is ``R``.
 The fixed width types keep their meaning: they are what the code generators use, ``int`` is what
 python code uses.
 
+Ownership of the nodes
+----------------------
+
+Every AST node is a ``GCObject`` owned by its parent: deleting a module frees its tree. The types
+sema builds for a module belong to that module, so a module can be freed without leaving a type of
+another module pointing into it:
+
+* an object made while an analysis runs (``GCObject::shared_owner`` is the module being analysed)
+  is parented to that module when it is made from a shared node (``GCObject::new_object``);
+* the declarations of ``builtins.pyi`` and every module ``ImportLib`` publishes are shared (they
+  are read by every analysis of the process, from any thread): ``share_recursively`` marks them
+  and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``,
+  ``ImportLib::add_module``);
+* the cache publishes a module but never takes a module it did not parse over: the AST of a
+  module of ``add_module`` or ``newmodule`` stays owned by its caller (a native module: the
+  ``ImportLib`` that made it, ``ImportLib::newmodule``). ``ImportLib::remove_module`` frees the
+  analyser of the module and the AST of the modules it parsed itself (``owns_mod``), and
+  ``~ImportLib`` frees only those too;
+* a module the cache parses is analysed under a guard: when its analysis does not finish
+  (``RecursionDepthError``) it is not published, it is dropped with its analyser instead - a
+  module a reader holds is a module whose types can dangle;
+* sema never writes into a shared class: an attribute of a shared class is not changed
+  (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
+  class is read by several modules, a cache entry would be a type of one of them pointing into the
+  AST of another one;
+* a type sema takes from the AST of a module it does not own is *copied* of the analysis that
+  reads it (``SemanticAnalyser::own_type``): the names an import binds (``from m import x``,
+  ``from m import *``, ``SemanticAnalyser::read_type``), the type of a name of the program
+  (``SemanticAnalyser::name``) and the type sema returns from a call, an attribute or a property
+  (``SemanticAnalyser::read_result``). The copy is structural - the nodes of the type are made
+  again under the module of the analysis and their references are copied too - so ``equal()``
+  still holds between a type of the analysis and the type of the module read, and no type of the
+  analysis points into the AST of another module. A copy is parented to the module of the analysis
+  whatever kind of node it copies (a node sema does not know as a type is not copied, the
+  reference to it is kept).
+
+``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
+the types and the values of its bindings, the maps of the analyser) and reports every object whose
+tree is neither the module being audited nor a tree that lives as long as the process: the
+declarations of ``builtins.pyi`` (``builtin_stub().module``) and the static builtin types and
+constants of ``src/sema/builtin.cpp``. Being shared does not exempt a module: the modules the cache
+parsed, published (``add_module``) or made (``newmodule``) are shared but can be freed while a
+reader holds its types, so a type that points into one of them is reported. Only the value of a
+name an import bound (``BindingEntry::imported``: the ``Module`` of ``import m``, the ``ClassDef``,
+``FunctionDef`` or ``AnnAssign`` of ``from m import x``) is skipped: it is a reference to that
+module, not a type. The value of any other binding is walked, and a ``ClassType`` of the analysis
+whose ``def`` is a class of another module is reported (it dangles once that module is freed). The
+walk follows every other reference a node holds: the annotations of a subscript (``list[int]``,
+``dict[str, int]``, ``Iterable[T]``) and their parameter, the arguments and the defaults of an
+arrow, the attributes of a class. The ownership is checked by ``SEMA_Ownership``,
+``SEMA_Ownership_Star_Import``, ``SEMA_Ownership_Deleted_Module``, ``SEMA_Ownership_Cache_Module``
+and ``SEMA_Ownership_Published_Module`` (``tests/sema_test.cpp``) and by
+``NativeModule_Ownership`` (``tests/vm_test.cpp``). The last four free the module the program read
+- the cache frees the AST of the one it parsed (``remove_module``), the test frees the one it
+published, the native module is freed with the ``ImportLib`` that made it - and then ``str()`` the
+types of the program's bindings and check they belong to the program, before the program and its
+analyser are freed. ``SEMA_Ownership_Audit_Reports`` checks the audit itself: it plants foreign
+nodes into an analysis (a ``Name`` or an ``Arrow`` of the module read as a binding type, as the
+``returns`` of an arrow of the analysis, as the value of an assignment, a ``ClassType`` whose
+``def`` is a class of the module read) and checks each of them is reported.
+
 Builtins
 --------
 

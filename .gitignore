@@ -18,6 +18,9 @@ core
 *.lib
 *.pdb
 
+# the modules the ownership tests write under the build directory (SEMA_Ownership*)
+sema-ownership/
+
 *.depend
 *.layout
 *.save

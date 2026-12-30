@@ -1430,7 +1430,9 @@ static TValue fn_input(VM& vm, TValue, CallArgs const& args) {
     if (a.size() == 1) {
         TValue file = vm.sys_attr("stdout");
         if (file.same(vm.sys_stdout)) {
-            *vm.out << vm.to_str(a[0]);
+            std::string text = vm.to_str(a[0]);
+            *vm.out << text;
+            vm.count_output(text.size());
             vm.out->flush();
         } else if (!file.is_none() && !file.is_undef()) {
             vm.write_to(file, vm.to_str(a[0]));
@@ -1511,6 +1513,7 @@ static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
         line += end;
         std::ostream& stream = file.same(vm.sys_stdout) ? *vm.out : *vm.err;
         stream << line;
+        vm.count_output(line.size());
         if (flush) {
             stream.flush();
         }

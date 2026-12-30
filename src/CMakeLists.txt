@@ -79,6 +79,7 @@ SET(ADD_HEADERS
     rvm/loader.h
     rvm/loop.h
     rvm/capabilities.h
+    rvm/limits.h
     rvm/portable.h
 
     # vm/garbage_collector.h
@@ -206,6 +207,7 @@ SET(ADD_SOURCE
     rvm/library.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/frozen_modules.cpp
     rvm/loader.cpp
+    rvm/capabilities.cpp
     rvm/loop.cpp
     rvm/os.cpp
     rvm/bytes.cpp
