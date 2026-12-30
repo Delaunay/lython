@@ -133,7 +133,10 @@ private:
     // guards the cache and the paths (the parsing and the sema run without it)
     mutable std::recursive_mutex mutex;
 
-    Dict<StringRef, ImportedLib> imported;
+    // keyed by the name of the module: the names of the modules of the standard library come from
+    // the source the host gives (rvm::module_source) and from the paths, and the same module read
+    // under two names is one module (python: sys.modules is keyed by the name of the import)
+    Dict<String, ImportedLib> imported;
 
     // the directories of the imports (sys.path)
     Array<String> syspaths;

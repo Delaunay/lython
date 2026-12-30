@@ -221,7 +221,7 @@ bool ImportLib::is_imported(StringRef const& modulepath) const {
 
 // the mutex must be held
 ImportLib::ImportedLib* ImportLib::published_import(StringRef const& modulepath) const {
-    auto found = imported.find(modulepath);
+    auto found = imported.find(str(modulepath));
     return found != imported.end() && found->second.analysed
                ? const_cast<ImportedLib*>(&found->second)
                : nullptr;
@@ -237,7 +237,7 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     // is read once
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        auto found = imported.find(modulepath);
+        auto found = imported.find(str(modulepath));
         if (found != imported.end() && found->second.analysed) {
             return &found->second;
         }
@@ -276,15 +276,15 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     // threads importing it at once do not both parse it
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (imported.count(modulepath) == 0) {
-            imported[modulepath].in_progress = true;
+        if (imported.count(str(modulepath)) == 0) {
+            imported[str(modulepath)].in_progress = true;
         }
     }
 
     Module* mod = internal_importfile(modulepath, paths);
     if (mod == nullptr) {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        imported.erase(modulepath);
+        imported.erase(str(modulepath));
         kwwarn(outlog(), "Could not load file {}", modulepath);
         return nullptr;
     }
@@ -307,7 +307,7 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     // publish it: the thread that gets there first owns the module, the other one frees its own
     // (the loser of the race is rare: it means two threads imported the same module at once)
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImportedLib& importedlib = imported[modulepath];
+    ImportedLib& importedlib = imported[str(modulepath)];
     if (importedlib.analysed) {
         // the analyser first: it refers to the nodes of the module
         sema.reset();
@@ -328,7 +328,7 @@ ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String c
     // the module already analysed: the cache owns it, no parsing and no sema
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        auto found = imported.find(name);
+        auto found = imported.find(str(name));
         if (found != imported.end() && found->second.analysed) {
             return &found->second;
         }
@@ -354,8 +354,8 @@ ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String c
     // threads importing it at once do not both parse it
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (imported.count(name) == 0) {
-            imported[name].in_progress = true;
+        if (imported.count(str(name)) == 0) {
+            imported[str(name)].in_progress = true;
         }
     }
 
@@ -372,7 +372,7 @@ ImportLib::ImportedLib* ImportLib::import_source(StringRef const& name, String c
     mod->share_recursively();
 
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImportedLib& importedlib = imported[name];
+    ImportedLib& importedlib = imported[str(name)];
     if (importedlib.analysed) {
         // the analyser first: it refers to the nodes of the module
         sema.reset();
@@ -467,12 +467,12 @@ bool ImportLib::add_module(String const& name, Module* module)
     sema->exec(module, 0);
 
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    if (imported.count(name) != 0) {
+    if (imported.count(str(name)) != 0) {
         // the cache holds another module under this name: the one given is dropped
         return false;
     }
 
-    ImportedLib& importedlib = imported[name];
+    ImportedLib& importedlib = imported[str(name)];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);
     importedlib.owns_mod     = false;
