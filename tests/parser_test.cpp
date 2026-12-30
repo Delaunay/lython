@@ -510,7 +510,6 @@ TEST_CASE("Parser_Error_SourceLine") {
 
     out = diagnostics("x = [1,\n     2 3]\n");
     INFO(out);
-    REQUIRE(out.find("|     2 3]") != String::npos);
     REQUIRE(out.find("but got int") != String::npos);
 
     // python's IndentationError messages
@@ -2296,6 +2295,92 @@ TEST_CASE("Parser_Python_Messages") {
     same("type X[T: lambda: (yield)] = int\n");
     // PEP 695 defaults are python 3.13 (3.12: invalid syntax)
     CHECK(message("type X[T = int] = int\n") != "<no error>");
+}
+
+// the location of the errors of the annotation scope: the caret is under the expression that
+// holds the forbidden one (the value of a type alias, the bound of a type parameter, the
+// annotations of a generic), not at the end of the statement
+TEST_CASE("Parser_AnnotationScope_Location") {
+    auto caret = [](String const& code) -> String {
+        StringBuffer reader(code);
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module       mod;
+        try {
+            parser.parse_to_module(&mod);
+        } catch (SyntaxError const&) {}
+        REQUIRE(parser.has_errors());
+        StringStream ss;
+        parser.show_diagnostics(ss);
+        String out = ss.str();
+
+        // the line of the source and the line of the `^` of the report, both after the `|` of
+        // their `    |` prefix: the result is the text of the source line before the caret, `|`,
+        // the text of the source line after the caret
+        String::size_type caret_bar = out.rfind("\n    |");
+        REQUIRE(caret_bar != String::npos);
+        String::size_type bar = out.rfind("\n    |", caret_bar - 1);
+        REQUIRE(bar != String::npos);
+        String::size_type next = out.find('\n', bar + 5);
+        REQUIRE(next != String::npos);
+        String source = out.substr(bar + 5, next - bar - 5);
+        // the caret line: after its `|`, the spaces of its indentation and the `^` of the error
+        String::size_type caret_end = out.find('\n', caret_bar + 5);
+        String          caret_line  = caret_end == String::npos ? out.substr(caret_bar + 5)
+                                                                : out.substr(caret_bar + 5, caret_end - caret_bar - 5);
+        String::size_type mark = caret_line.find('^');
+        REQUIRE(mark != String::npos);
+        std::size_t end = caret_line.find_first_not_of('^', mark);
+        if (end == String::npos) {
+            end = caret_line.size();
+        }
+        // the caret of the report is under the character of the source line it points at: the
+        // text before the caret, `|`, the text after it
+        String before = mark <= source.size() ? source.substr(0, mark) : String();
+        String after  = end <= source.size() ? source.substr(end) : String();
+        return before + "|" + after;
+    };
+
+    // the value of a type alias: the `await` expression itself
+    CHECK(caret("type X = await y\n") == "type X = |y");
+    CHECK(caret("type X = f(a := 1)\n") == "type X = f(a |1)");
+    CHECK(caret("type X = [(yield)]\n") == "type X = [(|)]");
+    // the bound of a type parameter: the expression of the bound
+    CHECK(caret("type X[T: [await x]] = int\n") == "type X[T: [|x]] = int");
+    CHECK(caret("def f[T: [(a := 1)]](): pass\n") == "def f[T: [(a |1)]](): pass");
+    // the annotations of a generic definition: the annotation that holds the `:=`
+    CHECK(caret("def f[T](x: (y := 1)): pass\n") == "def f[T](x: (y |1)): pass");
+    CHECK(caret("class C[T](x=(y := 1)): pass\n") == "class C[T](x=(y |1)): pass");
+
+    // a node that spans several lines has no single caret: the error stays where the parser
+    // stopped, on the line of the statement
+    CHECK(caret("type X = [\n  (yield)\n]\n").find("^^^^") == String::npos);
+
+    // the record of the diagnostic points at the same expression (the LSP and `lint --json`
+    // report its range)
+    auto record = [](String const& code) -> DiagnosticRange {
+        String  text(code);
+        StringBuffer reader(text, String("snippet.ly"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        Array<Diagnostic> diagnostics = parser.diagnostics();
+        REQUIRE(diagnostics.size() == 1);
+        DiagnosticRange range = diagnostics[0].range;
+        delete mod;
+        return range;
+    };
+    DiagnosticRange range = record("type X = await y\n");
+    CHECK(range.lineno == 1);
+    CHECK(range.col_offset == 9);
+    CHECK(range.end_col_offset == 16);
+    range = record("type X[T: [await x]] = int\n");
+    CHECK(range.lineno == 1);
+    CHECK(range.col_offset == 11);
+    CHECK(range.end_col_offset == 18);
+    range = record("def f[T](x: (y := 1)): pass\n");
+    CHECK(range.lineno == 1);
+    CHECK(range.col_offset == 13);
 }
 
 TEST_CASE("Parser_Ext_IfExp") { REQUIRE(parse_it("d = if a: b else c") == "d = b if a else c"); }

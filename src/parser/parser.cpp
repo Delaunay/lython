@@ -2264,7 +2264,175 @@ StmtNode* Parser::parse_global(Node* parent, int depth) {
 // The value of a type alias and the bound of a type parameter are evaluated by a function of
 // their own (see the lowering): like python, they cannot contain a yield, an await or a := (the
 // lambdas are functions of their own, the comprehensions are scopes of their own except for
-// their first iterable). Returns the message of the first one found, empty if none
+// their first iterable)
+
+// the node the error is about: the expression that holds the forbidden one, the forbidden
+// expression itself when it is a leaf (a yield, an await, a `:=`)
+static ExprNode* annotation_scope_offender(ExprNode* expr, char const* where, ExprNode* comp = nullptr) {
+    if (expr == nullptr) {
+        return nullptr;
+    }
+    auto all = [&](Array<ExprNode*> const& exprs, ExprNode* c) -> ExprNode* {
+        for (ExprNode* e: exprs) {
+            ExprNode* found = annotation_scope_offender(e, where, c);
+            if (found != nullptr) {
+                return found;
+            }
+        }
+        return nullptr;
+    };
+    auto opt = [&](Optional<ExprNode*> const& e) -> ExprNode* {
+        return e.has_value() ? annotation_scope_offender(e.value(), where, comp) : nullptr;
+    };
+    // the generators of a comprehension: the first iterable is evaluated by the enclosing scope
+    auto generators = [&](ExprNode* self, Array<Comprehension> const& gens) -> ExprNode* {
+        for (int i = 0; i < int(gens.size()); i++) {
+            if (gens[i].is_async && self->kind != NodeKind::GeneratorExp) {
+                return self;
+            }
+            ExprNode* found = annotation_scope_offender(gens[i].iter, where, i == 0 ? comp : self);
+            if (found == nullptr) {
+                found = annotation_scope_offender(gens[i].target, where, self);
+            }
+            if (found == nullptr) {
+                found = all(gens[i].ifs, self);
+            }
+            if (found != nullptr) {
+                return found;
+            }
+        }
+        return nullptr;
+    };
+
+    switch (expr->kind) {
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom: return comp != nullptr ? nullptr : expr;
+    case NodeKind::Await:
+        // `await x`: the error is the `await` expression itself, python points at the whole
+        // expression (`await y`), not at its value
+        return comp != nullptr ? nullptr : expr;
+    case NodeKind::NamedExpr: {
+        // inside a comprehension the error is the comprehension's own rule, not this `:=`
+        if (comp != nullptr) {
+            return nullptr;
+        }
+        // `(y := 1)`: python points at the `:=`, the assignment expression keeps the range of
+        // the whole expression, so the target is the node the caret is under
+        NamedExpr* n = cast<NamedExpr>(expr);
+        return n->target != nullptr ? n->target : expr;
+    }
+    case NodeKind::Lambda: {
+        // the defaults are evaluated by the enclosing scope, the body is a function
+        Lambda* n = cast<Lambda>(expr);
+        ExprNode* found = all(n->args.defaults, comp);
+        return found != nullptr ? found : all(n->args.kw_defaults, comp);
+    }
+    case NodeKind::ListComp:
+    case NodeKind::SetComp:
+    case NodeKind::GeneratorExp:
+    case NodeKind::DictComp: {
+        Array<Comprehension> gens;
+        ExprNode*            found = nullptr;
+        switch (expr->kind) {
+        case NodeKind::ListComp: gens = cast<ListComp>(expr)->generators; break;
+        case NodeKind::SetComp: gens = cast<SetComp>(expr)->generators; break;
+        case NodeKind::GeneratorExp: gens = cast<GeneratorExp>(expr)->generators; break;
+        case NodeKind::DictComp: gens = cast<DictComp>(expr)->generators; break;
+        default: break;
+        }
+        found = generators(expr, gens);
+        if (found == nullptr) {
+            switch (expr->kind) {
+            case NodeKind::DictComp: {
+                DictComp* n = cast<DictComp>(expr);
+                found       = annotation_scope_offender(n->key, where, expr);
+                if (found == nullptr) {
+                    found = annotation_scope_offender(n->value, where, expr);
+                }
+                break;
+            }
+            default: {
+                // the element of a comprehension: a yield inside it is an error of its own
+                ExprNode* elt = expr->kind == NodeKind::ListComp ? cast<ListComp>(expr)->elt
+                                 : expr->kind == NodeKind::SetComp ? cast<SetComp>(expr)->elt
+                                 : expr->kind == NodeKind::GeneratorExp
+                                     ? cast<GeneratorExp>(expr)->elt
+                                     : nullptr;
+                found = annotation_scope_offender(elt, where, expr);
+                break;
+            }
+            }
+        }
+        return found;
+    }
+    case NodeKind::BoolOp: return all(cast<BoolOp>(expr)->values, comp);
+    case NodeKind::BinOp: {
+        BinOp*  n     = cast<BinOp>(expr);
+        ExprNode* found = annotation_scope_offender(n->left, where, comp);
+        return found != nullptr ? found : annotation_scope_offender(n->right, where, comp);
+    }
+    case NodeKind::UnaryOp: return annotation_scope_offender(cast<UnaryOp>(expr)->operand, where, comp);
+    case NodeKind::IfExp: {
+        IfExp*   n     = cast<IfExp>(expr);
+        ExprNode* found = annotation_scope_offender(n->test, where, comp);
+        if (found == nullptr) {
+            found = annotation_scope_offender(n->body, where, comp);
+        }
+        return found != nullptr ? found : annotation_scope_offender(n->orelse, where, comp);
+    }
+    case NodeKind::DictExpr: {
+        DictExpr* n     = cast<DictExpr>(expr);
+        ExprNode* found = all(n->keys, comp);
+        return found != nullptr ? found : all(n->values, comp);
+    }
+    case NodeKind::SetExpr: return all(cast<SetExpr>(expr)->elts, comp);
+    case NodeKind::ListExpr: return all(cast<ListExpr>(expr)->elts, comp);
+    case NodeKind::TupleExpr: return all(cast<TupleExpr>(expr)->elts, comp);
+    case NodeKind::Compare: {
+        Compare* n     = cast<Compare>(expr);
+        ExprNode* found = annotation_scope_offender(n->left, where, comp);
+        return found != nullptr ? found : all(n->comparators, comp);
+    }
+    case NodeKind::Call: {
+        Call*    n     = cast<Call>(expr);
+        ExprNode* found = annotation_scope_offender(n->func, where, comp);
+        if (found == nullptr) {
+            found = all(n->args, comp);
+        }
+        if (found == nullptr) {
+            found = all(n->varargs, comp);
+        }
+        for (int i = 0; found == nullptr && i < int(n->keywords.size()); i++) {
+            found = annotation_scope_offender(n->keywords[i].value, where, comp);
+        }
+        return found;
+    }
+    case NodeKind::JoinedStr: return all(cast<JoinedStr>(expr)->values, comp);
+    case NodeKind::FormattedValue: {
+        FormattedValue* n     = cast<FormattedValue>(expr);
+        ExprNode*       found = annotation_scope_offender(n->value, where, comp);
+        return found != nullptr ? found : annotation_scope_offender(n->format_spec, where, comp);
+    }
+    case NodeKind::Attribute: return annotation_scope_offender(cast<Attribute>(expr)->value, where, comp);
+    case NodeKind::Subscript: {
+        Subscript* n     = cast<Subscript>(expr);
+        ExprNode*  found = annotation_scope_offender(n->value, where, comp);
+        return found != nullptr ? found : annotation_scope_offender(n->slice, where, comp);
+    }
+    case NodeKind::Starred: return annotation_scope_offender(cast<Starred>(expr)->value, where, comp);
+    case NodeKind::Slice: {
+        Slice*    n     = cast<Slice>(expr);
+        ExprNode* found = opt(n->lower);
+        if (found == nullptr) {
+            found = opt(n->upper);
+        }
+        return found != nullptr ? found : opt(n->step);
+    }
+    default: return nullptr;
+    }
+}
+
+// the message of the first forbidden expression of `expr`, empty if none
 static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode* comp) {
     if (expr == nullptr) {
         return String();
@@ -2431,14 +2599,36 @@ static String annotation_scope_error(ExprNode* expr, char const* where, ExprNode
     }
 }
 
+// the error of an expression the annotation scope rejects: the record points at the offending
+// expression (the caret of the printer and the range of the diagnostic are under it), not at the
+// statement it was found in. A node that spans several lines has no single caret: the error is
+// reported where the parser stopped (the token it received) instead
+static void annotation_scope_throw(Parser& parser,
+                                   String const& message,
+                                   ExprNode* offender,
+                                   Node* stmt,
+                                   lython::CodeLocation const& loc) {
+    ParsingError& error = parser.parser_kwerror(loc, "SyntaxError", message);
+    if (offender != nullptr && offender->lineno > 0 &&
+        (!offender->end_lineno.has_value() || offender->end_lineno.value() == offender->lineno)) {
+        // the record points at the offending expression, the statement is the node it was found
+        // in (the anchor of the diagnostic, the name of the function of the first line)
+        error.offender = offender;
+        add_wip_expr(error, stmt);
+    } else {
+        // a node that spans several lines has no single caret: the error is reported where the
+        // parser stopped, on the line of the statement
+        add_wip_expr(error, stmt);
+    }
+    PARSER_THROW(SyntaxError, error);
+}
+
 // the annotations of `def f[T]`, the bases and keywords of `class C[T]`
 void Parser::generic_definition_error(Node* stmt, Array<ExprNode*> const& exprs) {
     for (ExprNode* expr: exprs) {
         String forbidden = annotation_scope_error(expr, "generic");
         if (!forbidden.empty()) {
-            ParsingError& error = parser_kwerror(LOC, "SyntaxError", forbidden);
-            add_wip_expr(error, stmt);
-            PARSER_THROW(SyntaxError, error);
+            annotation_scope_throw(*this, forbidden, annotation_scope_offender(expr, "generic"), stmt, LOC);
         }
     }
 }
@@ -2466,9 +2656,11 @@ void Parser::parse_type_params(Node* stmt, Array<TypeParam>& type_params, int de
             // the bound is evaluated by a function of its own (see the lowering)
             String forbidden = annotation_scope_error(param.bound, "TypeVar bound");
             if (!forbidden.empty()) {
-                ParsingError& error = parser_kwerror(LOC, "SyntaxError", forbidden);
-                add_wip_expr(error, stmt);
-                PARSER_THROW(SyntaxError, error);
+                annotation_scope_throw(*this,
+                                       forbidden,
+                                       annotation_scope_offender(param.bound, "TypeVar bound"),
+                                       stmt,
+                                       LOC);
             }
         }
         type_params.push_back(param);
@@ -2510,9 +2702,11 @@ StmtNode* Parser::parse_typealias(Node* parent, int depth) {
     // the value is evaluated by a function of its own (see the lowering)
     String forbidden = annotation_scope_error(stmt->value, "type alias");
     if (!forbidden.empty()) {
-        ParsingError& error = parser_kwerror(LOC, "SyntaxError", forbidden);
-        add_wip_expr(error, stmt);
-        PARSER_THROW(SyntaxError, error);
+        annotation_scope_throw(*this,
+                               forbidden,
+                               annotation_scope_offender(stmt->value, "type alias"),
+                               stmt,
+                               LOC);
     }
     end_code_loc(stmt);
     return stmt;
