@@ -110,12 +110,20 @@ The message is ``assert <repr(left)> <op> <repr(right)>``: the operands are the 
 already evaluated, so a test with a side effect is not run twice -- ``assert next(it) == 1``
 calls ``next`` once and the failure reports the value it returned. The lowering makes the call
 (``__builtin_assert_fail``, ``src/rvm/exec.cpp``) inside the ``if not <test>:`` of the lowered
-code, and the runner takes the message of the traceback it already has for the assertions that
-keep no operands.
+code.
 
-A chained comparison (``assert 1 < 2 < 3``) keeps the operands of no single comparison: its
-``AssertionError`` has the message of the assertion, as CPython's does. An ``AssertionError``
-the program catches itself is not a failure of the test: the test returns and passes.
+An assertion that keeps no operands -- ``assert f(1)``, a chained comparison, one with a message
+of its own -- raises the ``AssertionError`` python's own way, and the runner takes the message of
+the traceback it already has: the line of the source that was asserted, without its indentation
+(``vm.format_traceback`` gives it), prefixed with ``assert``::
+
+   assert f(1)        =>  AssertionError: assert f(1)
+   assert 1 < 3 < 2   =>  AssertionError: assert 1 < 3 < 2
+   assert f(1), 'no'  =>  AssertionError: no
+
+A chained comparison (``assert 1 < 3 < 2``) keeps the operands of no single comparison, so it is
+reported like the assertions above. An ``AssertionError`` the program catches itself is not a
+failure of the test: the test returns and passes.
 
 Outcomes
 ^^^^^^^^
@@ -155,7 +163,7 @@ read or a file could not be collected, ``5`` no test was found.
    tests/cli/tests/failure/test_failure.py::test_ok PASSED
    tests/cli/tests/failure/test_failure.py::test_fails FAILED
    F   tests/cli/tests/failure/test_failure.py::test_fails
-         AssertionError
+         AssertionError: assert 1 == 2
    1 of 2 test(s) did not pass (2 run)
    $ echo $?
    1

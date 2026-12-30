@@ -464,8 +464,10 @@ void compile_file(FileRun& run, TestFile const& file, TestOptions const& options
     rvm::CompileOptions compile;
     compile.filename = file.path;
     // the constants of the tests are not folded: `assert 1 == 2` folded to `assert False` has no
-    // operands left for the message the runner reports (ANF::assertstmt)
-    compile.fold = false;
+    // operands left for the message the runner reports (ANF::assertstmt). Only the folding is
+    // off: the comptime pass still runs, the splices of a test file are expanded into its code
+    // (compile_code, vm.cpp "SEMA -> FOLD -> LOWERING")
+    run.vm->fold_constants = false;
     rvm::SyntaxErrorInfo info;
     run.proto = rvm::compile_code(*run.vm, code, compile, info);
     if (run.proto == nullptr) {
@@ -476,6 +478,36 @@ void compile_file(FileRun& run, TestFile const& file, TestOptions const& options
     run.vm->sources[file.path] = code;
     run.module                 = new_test_module(*run.vm, file.module, file.path);
     run.vm->prepare_sys();
+}
+
+// the message of an AssertionError that carries none: `assert <the source line of the assert>`.
+// The lowering keeps the operands of a comparison (`__builtin_assert_fail` makes the message); an
+// assertion of any other shape -- `assert f(1)`, a chained comparison, one with a message --
+// raises an AssertionError python's own way, and the line of the source says what was asserted.
+// The last entry of the traceback is the frame that raised, the assert itself.
+std::string plain_assert_message(rvm::VM& vm) {
+    rvm::TValue tb = vm.traceback;
+    while (tb.is<rvm::Traceback>() && tb.as<rvm::Traceback>()->next.is<rvm::Traceback>()) {
+        tb = tb.as<rvm::Traceback>()->next;
+    }
+    if (!tb.is<rvm::Traceback>()) {
+        return "";
+    }
+    rvm::Traceback* last = tb.as<rvm::Traceback>();
+    std::string     line;
+    if (last->lineno <= 0 || !vm.source_line(last->proto->source, last->lineno, line)) {
+        return "";
+    }
+    // the indentation and the trailing spaces of the line are python's own, not the assertion's
+    std::size_t start = line.find_first_not_of(" \t\f");
+    if (start == std::string::npos) {
+        return "";
+    }
+    line = line.substr(start);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+        line.pop_back();
+    }
+    return "assert " + line;
 }
 
 // the report of a test that did not pass, made while its VM is still there
@@ -562,6 +594,13 @@ rvm::TValue record_failure(rvm::VM& vm, TestResult& result, rvm::ScriptError& er
     // the text of the report: the assertion (or the exception) and its traceback, made here,
     // the VM of the file is gone by the time the reports are printed
     std::string message = vm.format_exception(err.exception);
+    // an assertion with no message of its own: the source line of the assert is the message
+    if (result.outcome == Outcome::Failed && message == "AssertionError") {
+        std::string plain = plain_assert_message(vm);
+        if (!plain.empty()) {
+            message = "AssertionError: " + plain;
+        }
+    }
     result.message      = message;
     std::string text    = message;
     for (std::string const& line: vm.format_traceback(vm.traceback)) {

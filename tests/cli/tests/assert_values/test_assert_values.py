@@ -22,4 +22,4 @@ class TestOperands:
 
     def test_chained_comparison(self) -> None:
         # a chain keeps the operands of no comparison: the message is the assertion itself
-        assert 1 < 2 < 3
+        assert 1 < 3 < 2

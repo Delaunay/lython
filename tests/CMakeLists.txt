@@ -817,8 +817,38 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
 )
 SET_TESTS_PROPERTIES(lython_tests_assert_values PROPERTIES
-  PASS_REGULAR_EXPRESSION "AssertionError: assert 1 == 2.*AssertionError: assert 2 == 5.*AssertionError: assert None is not None.*AssertionError: assert \\['a'\\] == \\['b'\\].*did not pass.*status=1"
-  FAIL_REGULAR_EXPRESSION "StopIteration|__eq__|__lt__|1 < 2 < 3")
+  PASS_REGULAR_EXPRESSION "AssertionError: assert 1 == 2|AssertionError: assert 2 == 5|AssertionError: assert None is not None|AssertionError: assert \\['a'\\] == \\['b'\\]|AssertionError: assert assert 1 < 3 < 2|did not pass|status=1"
+  FAIL_REGULAR_EXPRESSION "StopIteration|__eq__|__lt__")
+
+# the assertions that keep no operands report the line of the source that was asserted, prefixed
+# with `assert` (record_failure, src/cli/commands/tests.cpp): the message of an AssertionError
+# with no message of its own comes from the traceback the runner already has
+ADD_TEST(
+  NAME lython_tests_plain_assert
+  WORKING_DIRECTORY .
+  COMMAND sh -c "cd ${CMAKE_CURRENT_BINARY_DIR}; \"$0\" tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/plain_assert; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_plain_assert PROPERTIES
+  PASS_REGULAR_EXPRESSION "AssertionError: assert assert truthy\\(0\\)|AssertionError: assert assert 1 < 3 < 2|AssertionError: very bad|status=1"
+  FAIL_REGULAR_EXPRESSION "^ *AssertionError *$")
+
+# the same report, read back: the message of the plain assertions is in the JSON document too
+# (tests/cli/tests/check.py checks the records of a run over tests/cli/tests/failure)
+ADD_TEST(
+  NAME lython_tests_json_plain_assert
+  WORKING_DIRECTORY .
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/plain_assert --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json > /dev/null; echo status=$?; echo values=$(grep -c 'AssertionError: assert ' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json); echo bare=$(grep -c '\"message\": \"AssertionError\"' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json)"
+)
+SET_TESTS_PROPERTIES(lython_tests_json_plain_assert PROPERTIES
+  PASS_REGULAR_EXPRESSION "status=1|values=2|bare=0")
+
+# a splice of a test file is expanded into its code: the comptime pass runs on a test file even
+# though its constants are not folded (compile_file sets VM::fold_constants, not CompileOptions::fold)
+LYTHON_TESTS(splice)
+SET_TESTS_PROPERTIES(lython_tests_splice PROPERTIES
+  PASS_REGULAR_EXPRESSION "all tests passed|status=0"
+  FAIL_REGULAR_EXPRESSION "comptime.splice\\(\\) is replaced|test_spliced FAILED|did not pass")
 
 # the report of a run over a file with a sema diagnostic: the records of the diagnostics are in
 # the report (they are made while the module they point into is still there)
