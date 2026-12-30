@@ -1,0 +1,94 @@
+== numbers
+7 3.5 3 -4 1 2 1024 0.5
+31 15 5 1000000 1500.0 (-6+0j) 5.0
+1267650600228229401496703205376 -393530540239137101142 616
+2 7 5 -7 1099511627776 128
+2.67 2 (-4, 3) 1 255 0.001
+2 True False True
+49
+== strings
+LYTHON yth nohtyl lythonlython 6 True
+a-b-c ['a', 'b', '', 'c'] pad **x**
+café A	| raw\n single triple
+'lython'|3.14|0xff|1,234,567|width=8|nested lython
+lython has 6 letters a-b-a
+b'bytes\x00\xff' 98 627974657300ff bytearray(b'abc') b'\xc3\xa9'
+implicit concatenation "quote's" '\xe9' 12 65 a
+== containers
+[0, 1, 2, 3, 4, 5] 5 [1, 2] [0, 2, 4] [5, 4, 3, 2, 1, 0] True
+[10, 11, 2, 3] 1 1 4 [10, 11, 2, 3]
+1 [2, 3] (2, 3) 3 (1, 2, 3, 4) (1, 2, 3, 1, 2, 3)
+{'ada': 36, 'alan': 41, 'grace': 85} 0 ['ada', 'alan', 'grace', 'linus'] 54 True
+{'ada': 36, 'alan': 41, 'grace': 85, 'bob': 1} {'ada': 37, 'alan': 41, 'grace': 85} {'a': 1, 'b': 2}
+['blue', 'green', 'red'] ['red'] ['blue', 'green', 'pink', 'red'] ['blue', 'green']
+True set() () [] {}
+[[0, 1, 2], [3, 4, 5], [6, 7, 8]] [0, 2, 4, 6, 8]
+{'alan': 41, 'grace': 85} {0, 1, 2} 30
+[(1, 'a'), (2, 'b')] [(1, 'x'), (2, 'y')] [1, 2] [1, 2]
+True True 2 c [3, 2, 1, 0] [10, 7, 4, 1]
+== control flow
+1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz 
+total 6
+for-else: no odd number
+popped 3
+popped 2
+positive truthy fallback False
+bit
+negative -4
+int
+str hi
+list starting 1 with 2 more
+user 7
+origin
+something else
+== functions
+hello ada! () []
+hi alan? ('a', 'b') [('depth', 1), ('level', 2)]
+hey grace. () []
+3
+counter 2
+calls 2
+add(2, 3) -> 5
+2432902008176640000 81 ['a', 'bb', 'ccc'] (1, 2)
+wrapper True factorial
+== generators
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89] ['a', 'b', 1, 2]
+accumulated 15
+1 2 done
+generator [0, 1, 4, 9] []
+== classes
+[Rect('rect', area=0.0), Square('square', area=4.0)] 2 cm 2.0
+True True ['Square', 'Rect', 'Shape', 'object']
+Vector(7, 10) Vector(3, 3) [7, 10] 2 10 False {Vector(7, 10)}
+21 ['PluginA', 'PluginB'] 3 left right none
+== exceptions
+finally 2
+result 10.0
+finally 0
+AppError code 42 42
+finally 1
+ValueError bad input caused by ZeroDivisionError
+caught ValueError('quantity must be positive')
+except* KeyError (KeyError('k'),)
+except* TypeError (TypeError('t'),)
+assert: math is broken
+open a
+open b
+using a b
+close b None
+close a None
+open c
+close c KeyError
+after swallowed error
+== async
+async enter
+async exit
+main returned [4, 2, 0, 1, 0]
+== typing
+(2, 1) x Pair {'a': [1]} int | None list[int]
+Pair[T] (T,)
+== builtins
+42 int True True
+{'_quantity': 3, 'note': 'fragile'} True True
+False True 1
+done
