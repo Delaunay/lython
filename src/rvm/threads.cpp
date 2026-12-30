@@ -658,12 +658,7 @@ struct ThreadState: NativeState {
 // held by the VM that started a thread: joins it when the VM is destroyed
 struct ThreadJoiner {
     explicit ThreadJoiner(std::shared_ptr<ThreadState> state): state(std::move(state)) {}
-    ~ThreadJoiner() {
-        // the thread may still be recording into the shared coverage: it is joined first
-        std::unique_lock<std::mutex> lock(state->job.coverage != nullptr ? state->job.coverage->mutex
-                                                                        : state->mutex);
-        state->join_native();
-    }
+    ~ThreadJoiner() { state->join_native(); }
 
     ThreadJoiner(ThreadJoiner const&)            = delete;
     ThreadJoiner& operator=(ThreadJoiner const&) = delete;
@@ -691,12 +686,10 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module
         vm.main_file    = job.main_file.empty() ? "<none>" : job.main_file;
-        // the coverage of the parent: recorded by this thread, read by the parent once joined
-        // (ThreadJoiner takes the mutex below, join takes it too)
-        if (job.coverage != nullptr) {
-            std::lock_guard<std::mutex> lock(job.coverage->mutex);
-            vm.coverage                 = job.coverage;
-        }
+        // the coverage of the parent (coverage.h): this thread records into it, the parent reads
+        // it once the thread is joined. The coverage has its own mutex (Coverage::mutex), which
+        // the recording takes; the joiner does not take it (the thread would wait for itself)
+        vm.coverage = job.coverage;
         if (job.gc_stress > 0) {
             vm.set_gc_stress(job.gc_stress);
         }
@@ -704,6 +697,12 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         running_job      = state.get();
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
+
+        // the coverage (coverage.h): the prototypes this VM made for the main file are read into
+        // the shared record before the VM is destroyed (they are the ones the thread ran)
+        if (!job.main_file.empty() && job.main_file != "<none>") {
+            vm.collect_coverage(job.main_file, result.protos);
+        }
 
         {
             std::lock_guard<std::mutex> lock(state->mutex);

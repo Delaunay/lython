@@ -191,7 +191,8 @@ void FileCoverage::merge(FileCoverage const& other) {
         // either side, so a side that ran stays taken
         found->taken_jump        = found->taken_jump || branch.taken_jump;
         found->taken_fallthrough = found->taken_fallthrough || branch.taken_fallthrough;
-        found->folded            = found->folded || branch.folded;
+        found->folded_jump       = found->folded_jump || branch.folded_jump;
+        found->folded_fallthrough = found->folded_fallthrough || branch.folded_fallthrough;
         found->loop              = found->loop || branch.loop;
     }
     std::stable_sort(merged_branches.begin(), merged_branches.end(), branch_before);
@@ -235,6 +236,9 @@ static bool branch_ran(Proto* proto, int index, bool jump_side) {
     return (cov->taken[bit / 64] >> (bit % 64)) & 1;
 }
 
+// the recording of a branch: the side that ran, read from the prototype of the file
+static bool side_ran(FileCoverage const& file, int pc, bool jump_side);
+
 std::vector<ProtoBranch> FileCoverage::all_branches() const {
     std::vector<ProtoBranch> out;
     std::size_t              index = 0;
@@ -255,30 +259,39 @@ std::vector<ProtoBranch> FileCoverage::all_branches() const {
     }
 
     // the branches of the source that the compiled code has none of: the folding removed them.
-    // A line the compiled code has no instruction on is a line the folding removed entirely (its
-    // `if` was a constant): the branch is folded. A line that still has instructions keeps its
-    // compiled branches: the source scan is a heuristic there (an `and` of a line whose `if` was
-    // folded is not reported twice)
+    // The rule is the one the compiler applies to the side the lowering did not compile
+    // (Compiler::close_branch): a source branch whose line has no instruction at all was folded
+    // away with its whole statement; a source branch on a line the compiled code still runs is a
+    // branch the compiler describes (an `and` of a test that survived, a `match` case), so its
+    // compiled branch is the one reported
     std::set<int> compiled_lines;
-    std::set<int> compiled_statements;
     for (Proto* proto: protos) {
         for (int line: proto->lines) {
             if (line > 0) {
-                compiled_statements.insert(line);
+                compiled_lines.insert(line);
             }
         }
     }
-    for (ProtoBranch const& branch: out) {
-        compiled_lines.insert(branch.line);
-    }
+    // the branches of the source are matched with the compiled ones by line: a line the compiled
+    // code has no instruction on is a line the folding removed entirely
+    std::vector<SourceBranch> folded;
     for (SourceBranch const& source: source_branches) {
-        if (compiled_lines.count(source.line) != 0 || compiled_statements.count(source.line) == 0) {
+        if (compiled_lines.count(source.line) != 0) {
             continue;
         }
+        SourceBranch copy = source;
+        // the folding removed the whole statement: neither side of its branch was compiled
+        copy.folded_jump        = true;
+        copy.folded_fallthrough = true;
+        folded.push_back(copy);
+    }
+    std::stable_sort(folded.begin(), folded.end(), source_before);
+    for (SourceBranch const& source: folded) {
         ProtoBranch branch;
-        branch.line   = source.line;
-        branch.pc     = source.line;  // sorted with the compiled ones by line
-        branch.folded = true;
+        branch.line              = source.line;
+        branch.pc                = source.line;  // sorted with the compiled ones by line
+        branch.folded_jump       = source.folded_jump;
+        branch.folded_fallthrough = source.folded_fallthrough;
         out.push_back(branch);
     }
     std::stable_sort(out.begin(), out.end(), branch_before);
@@ -313,15 +326,11 @@ bool FileCoverage::line_ran(int line) const {
     return false;
 }
 
-// the two sides of a branch: the ones that never ran, in the order of the source
+// the two sides of a branch: the ones that never ran, in the order of the source. A side the
+// folding removed is not "missed": the compiler emitted neither side of it
 static std::vector<bool> missing_sides(ProtoBranch const& branch) {
     std::vector<bool> out;
-    if (branch.folded) {
-        return out;
-    }
-    if (branch.taken_jump && branch.taken_jump == branch.taken_fallthrough) {
-        // the sides of the branch are unknown (a branch the compiler did not describe): it ran,
-        // so it is not partial
+    if (branch.folded_jump && branch.folded_fallthrough) {
         return out;
     }
     if (!branch.taken_jump) {
@@ -333,11 +342,27 @@ static std::vector<bool> missing_sides(ProtoBranch const& branch) {
     return out;
 }
 
+// the recording of a branch: the side that ran, read from the prototype of the file
+static bool side_ran(FileCoverage const& file, int pc, bool jump_side) {
+    for (Proto* proto: file.protos) {
+        ProtoCoverage const* cov = coverage_of(proto);
+        if (cov == nullptr || pc < 0 || pc >= int(cov->branch_of.size())) {
+            continue;
+        }
+        int index = cov->branch_of[std::size_t(pc)];
+        if (index < 0) {
+            continue;
+        }
+        return branch_ran(proto, index, jump_side);
+    }
+    return false;
+}
+
 std::vector<std::string> FileCoverage::missing_branches() const {
     std::vector<std::string> out;
     for (ProtoBranch const& branch: all_branches()) {
-        if (branch.folded) {
-            out.push_back("line " + std::to_string(branch.line) + ": folded away");
+        // the folded-away sides of a branch left no code at all: they are not "missed"
+        if (branch.folded_jump && branch.folded_fallthrough) {
             continue;
         }
         for (bool side: missing_sides(branch)) {
@@ -525,10 +550,6 @@ void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
         }
         std::vector<std::string> lines;
         for (ProtoBranch const& branch: branches) {
-            if (branch.folded) {
-                lines.push_back("  line " + std::to_string(branch.line) + ": folded away");
-                continue;
-            }
             for (bool side: missing_sides(branch)) {
                 lines.push_back("  line " + std::to_string(branch.line) + ": never jumped " +
                                 (side ? "to the body" : "past the test"));
@@ -578,12 +599,10 @@ void coverage_lcov(Coverage const& coverage, VM& vm, std::ostream& out,
             for (int side = 0; side < 2; side++) {
                 bool jumped = side == 0;
                 bool taken  = jumped ? branch.taken_jump : branch.taken_fallthrough;
-                // a folded branch has no compiled code: its two sides are both never taken
-                bool known = branch.folded || branch.taken_jump != branch.taken_fallthrough;
+                // a side the folding removed has no compiled code: it is never taken
                 branch_found += 1;
-                branch_hit += known && taken ? 1 : 0;
-                out << "BRDA:" << branch.line << ",0," << number << ","
-                    << (known ? std::to_string(taken ? 1 : 0) : "-") << "\n";
+                branch_hit += taken ? 1 : 0;
+                out << "BRDA:" << branch.line << ",0," << number << "," << (taken ? 1 : 0) << "\n";
             }
         }
         out << "LF:" << lines.size() << "\n";
@@ -612,7 +631,8 @@ void coverage_json(Coverage const& coverage, VM& vm, std::ostream& out,
             members.emplace_back("line", json::Value(branch.line));
             members.emplace_back("jump", json::Value(branch.taken_jump ? 1 : 0));
             members.emplace_back("fallthrough", json::Value(branch.taken_fallthrough ? 1 : 0));
-            members.emplace_back("folded", json::Value(branch.folded));
+            members.emplace_back("folded_jump", json::Value(branch.folded_jump));
+            members.emplace_back("folded_fallthrough", json::Value(branch.folded_fallthrough));
             branch_json.push_back(json::Value(std::move(members)));
         }
 
@@ -701,15 +721,22 @@ void collect_coverage(VM& vm, std::string const& file, std::vector<Proto*> const
     record.lines.erase(std::unique(record.lines.begin(), record.lines.end()), record.lines.end());
 }
 
-void collect_file_coverage(VM& vm, std::string const& file) {
+void collect_file_coverage(VM& vm, std::string const& file, std::vector<Proto*> const& made) {
     if (vm.coverage == nullptr) {
         return;
     }
     FileCoverage& record = vm.coverage->for_file(file);
-    // the prototypes the record does not read yet: the ones this VM compiled for the file (the
-    // threads recompile the main module in their own VM, their protos are not in VM::protos of
-    // the parent)
+    // the prototypes the record does not read yet: the ones `made` (the prototypes of a run that
+    // is over, threads.cpp), then the ones this VM still holds for the file (the threads recompile
+    // the main module in their own VM, their protos are not in VM::protos of the parent)
+    std::vector<Proto*> roots;
+    for (Proto* proto: made) {
+        roots.push_back(proto);
+    }
     for (Proto* module: vm.protos) {
+        roots.push_back(module);
+    }
+    for (Proto* module: roots) {
         if (module == nullptr || module->source.find(file) == std::string::npos) {
             continue;
         }

@@ -1458,7 +1458,8 @@ void Compiler::close_branch(int test, int jump, bool loop) {
     // the jump side: the instruction after the JMP (FORITER / SEND: the one after the test)
     int after = jump >= 0 ? jump + 1 : test + 2;
     if (after < int(proto->code.size())) {
-        branch.taken_jump = proto->lines[std::size_t(after)] > 0;
+        branch.taken_jump  = proto->lines[std::size_t(after)] > 0;
+        branch.folded_jump = proto->lines[std::size_t(after)] <= 0;
     }
     // the fallthrough side: the instruction the test falls through to (the block it guards). The
     // lowering may have moved it after the jump of an enclosing statement (the `and` of a test:
@@ -1469,7 +1470,7 @@ void Compiler::close_branch(int test, int jump, bool loop) {
         fallthrough += 1 + get_sBx(proto->code[std::size_t(fallthrough)]);
     }
     if (fallthrough < int(proto->code.size())) {
-        branch.folded = proto->lines[std::size_t(fallthrough)] <= 0;
+        branch.folded_fallthrough = proto->lines[std::size_t(fallthrough)] <= 0;
     }
 }
 

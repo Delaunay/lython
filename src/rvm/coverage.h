@@ -62,14 +62,17 @@ struct VM;
 struct ProtoBranch {
     int  pc     = -1;  // the instruction of the branch (TEST, FORITER, SEND)
     int  line   = -1;  // its source line
-    // which side of the branch ran: `taken_jump` is the side the test jumps to, `taken_fallthrough`
-    // the one it falls through to. The compiler knows which is which (close_branch); the VM only
-    // sets the bit of the side it took (mark_branch), so a branch whose sides are unknown stays
-    // partial
+    // the two sides of the branch: the one the test jumps to (`jump`) and the one it falls through
+    // to (`fallthrough`). The compiler knows which instruction is which (close_branch); the VM
+    // only sets the bit of the side it took (mark_branch), so a side that never ran is the one
+    // the branch never jumped to
     bool taken_jump{false};
     bool taken_fallthrough{false};
-    bool folded{false};
-    bool loop{false};  // a loop: the test runs again on every iteration
+    // the side the folding removed: the block is a constant, the compiler emits neither side
+    bool folded_jump{false};
+    bool folded_fallthrough{false};
+    // a loop: the test runs again on every iteration
+    bool loop{false};
 };
 
 // the recording of one prototype (Proto::cov, rvm/value.h): one bit per instruction of
@@ -93,6 +96,9 @@ struct ProtoCoverage {
 struct SourceBranch {
     int  line = -1;
     int  kind = 0;  // 0 an if / while, 1 a for, 2 a boolop, 3 an ifexp, 4 a match
+    // the folded away sides of the branch, filled by FileCoverage::all_branches
+    bool folded_jump{false};
+    bool folded_fallthrough{false};
 };
 
 struct LineRange {
@@ -124,8 +130,9 @@ struct FileCoverage {
     // the line is excluded by a pragma
     bool is_excluded(int line) const;
 
-    // the branches of the file with their recording merged (the branches of the source without a
-    // compiled branch are marked folded), sorted by line then pc
+    // the branches of the file with their recording merged, sorted by line then pc: the compiled
+    // ones, then the ones of the source the folding removed (a source branch whose line has no
+    // instruction at all, FileCoverage::all_branches)
     std::vector<ProtoBranch> all_branches() const;
     // the lines of the file (executable, pragma excluded), sorted
     std::vector<int> all_lines() const;
@@ -232,10 +239,10 @@ void scan_coverage_source(VM& vm, std::string const& file, lython::Module* mod, 
 // code is compiled (compile_code): a branch the compiled code has none of was folded away
 void record_coverage_source(VM& vm, std::string const& file, CoverageSource const& source);
 
-// the prototypes of the file `file` the VM holds (VM::protos): the ones whose recording is not
-// read yet are added to its record. Called before a report, the prototypes of a file are made by
-// its VM (the threads recompile the main module in their own)
-void collect_file_coverage(VM& vm, std::string const& file);
+// the prototypes of the file `file` the VM holds (VM::protos) and the ones `made` (the prototypes
+// of a run that is over) add to its record. Called before a report of a run several VMs shared:
+// the prototypes of a file are made by its VM (the threads recompile the main module in their own)
+void collect_file_coverage(VM& vm, std::string const& file, std::vector<Proto*> const& made);
 
 }  // namespace rvm
 }  // namespace lython

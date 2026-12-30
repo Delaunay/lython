@@ -2437,12 +2437,14 @@ VM::Status VM::run(std::size_t base) {
                     TValue v      = R[a];
                     bool   truth  = v.type == VType::Bool ? v.b : truthy(v);
                     if (coverage != nullptr) {
-                        // the side that ran: the jump (frame->pc) or the fallthrough (pc + 2)
-                        p->cov.mark_branch(frame->pc - 1);
+                        // the side that ran (coverage.h): the jump skips the instruction after the
+                        // test, the fallthrough runs it
                         if (truth != (get_C(i) != 0)) {
                             frame->pc += 1;
+                            p->cov.mark_branch(frame->pc - 2, true);
+                        } else {
+                            p->cov.mark_branch(frame->pc - 1, false);
                         }
-                        p->cov.mark(frame->pc);
                     } else if (truth != (get_C(i) != 0)) {
                         frame->pc += 1;
                     }
@@ -2759,13 +2761,12 @@ VM::Status VM::run(std::size_t base) {
                         R[get_B(i)] = value;
                         frame->pc += 1;  // skip the exit jump
                         if (coverage != nullptr) {
-                            p->cov.mark_branch(frame->pc - 2);
-                            p->cov.mark(frame->pc);
+                            // the body ran: the test jumps to the exit, the fallthrough to the body
+                            p->cov.mark_branch(frame->pc - 2, true);
                         }
                     } else if (coverage != nullptr) {
-                        // the loop is over: the instruction after the exit jump ran
-                        p->cov.mark_branch(frame->pc - 2);
-                        p->cov.mark(frame->pc);
+                        // the loop is over: the jump ran, the body never did
+                        p->cov.mark_branch(frame->pc - 1, false);
                     }
                     break;
                 }
@@ -2781,10 +2782,11 @@ VM::Status VM::run(std::size_t base) {
                     R[a]           = value;
                     if (yielded) {
                         frame->pc += 1;  // skip the exit jump
-                    }
-                    if (coverage != nullptr) {
-                        p->cov.mark_branch(frame->pc - (yielded ? 2 : 1));
-                        p->cov.mark(frame->pc);
+                        if (coverage != nullptr) {
+                            p->cov.mark_branch(frame->pc - 2, true);
+                        }
+                    } else if (coverage != nullptr) {
+                        p->cov.mark_branch(frame->pc - 1, false);
                     }
                     break;
                 }
@@ -3320,6 +3322,8 @@ std::string VM::format_uncaught(TValue exc) {
 RunResult VM::run_module(Proto* proto, Module* module) {
     ActiveVM active(this);
     RunResult result;
+    // the prototypes of the run, for the coverage (coverage.h)
+    result.protos = protos;
 
     protos.push_back(proto);
     modules->table.set(str(module->name), TValue::object(module));
@@ -3332,7 +3336,8 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     std::size_t depth = frames.size();
     try {
         push_frame(frame);
-        result.value = run(frames.size() - 1).value;
+        result.value  = run(frames.size() - 1).value;
+        result.protos = protos;
     } catch (ScriptError& err) {
         result.ok = false;
 
@@ -3358,6 +3363,7 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         traceback       = TValue::none();
         traceback_frame = nullptr;
         last_exception  = TValue::undef();
+        result.protos   = protos;
     }
 
     // should not happen, but keep the stack consistent

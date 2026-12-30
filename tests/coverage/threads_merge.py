@@ -1,4 +1,5 @@
-# a thread runs in its own VM: the report holds the lines of both VMs (threads.cpp)
+# a thread runs in its own VM: the report holds the lines of both VMs (threads.cpp, the merge is
+# by source line). The expected output is the program's own (tests/rvm_coverage_test.cpp)
 import threads
 
 
@@ -9,8 +10,7 @@ def worker(n):
 
 
 def main():
-    t = threads.spawn(worker, 2)
-    return t.join()
+    return threads.spawn(worker, 2).join()
 
 
 print(main())

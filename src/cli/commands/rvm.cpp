@@ -151,6 +151,7 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     std::cout.flush();
 
     if (vm.coverage != nullptr) {
+        vm.collect_coverage(file, result.protos);
         std::vector<std::string> include = args.get<std::vector<std::string>>("--cov-include");
         std::vector<std::string> omit    = args.get<std::vector<std::string>>("--cov-omit");
         switch (rvm::coverage_report_kind(args.get<std::string>("--coverage-report"))) {

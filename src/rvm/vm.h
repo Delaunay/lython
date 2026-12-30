@@ -50,6 +50,9 @@ struct RunResult {
     // the message to print (str(code) when the code is not an int or None)
     bool        exited    = false;
     int         exit_code = 0;
+    // the prototypes the run made (VM::protos holds them): the coverage reads them after the run
+    // (coverage.h), the threads of the VM read theirs the same way (threads.cpp)
+    std::vector<Proto*> protos;
 };
 
 // Interned names used by the runtime
@@ -422,10 +425,12 @@ struct VM {
     // the instructions they run. The threads of the VM share it (threads.cpp ThreadJob::coverage)
     std::shared_ptr<Coverage> coverage;
     // the prototypes of the file `file` this VM holds are added to its coverage record: call it
-    // before a report of a run several VMs shared (a thread recompiles the main module)
-    void collect_coverage(std::string const& file) {
+    // before a report of a run several VMs shared (a thread recompiles the main module). The
+    // prototypes of `result` (the run the caller just made, threads.cpp) are read first: a module
+    // imported during the run is not in VM::protos any more once it is over
+    void collect_coverage(std::string const& file, std::vector<Proto*> const& result = {}) {
         if (coverage != nullptr) {
-            rvm::collect_file_coverage(*this, file);
+            rvm::collect_file_coverage(*this, file, result);
         }
     }
     // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as

@@ -105,7 +105,7 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         }
         // the prototypes of the file this VM compiled are read into the shared record (the
         // threads recompile the main module in their own VM)
-        vm.collect_coverage(file);
+        vm.collect_coverage(file, result.protos);
         vm.shutdown();
     }
 
