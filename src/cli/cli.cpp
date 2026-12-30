@@ -16,6 +16,7 @@
 #include "cli/commands/rvm.h"
 #include "cli/commands/repl.h"
 #include "cli/commands/tooling.h"
+#include "cli/coverage_options.h"
 
 #include "os/terminal.h"
 #include "utilities/metadata.h"
@@ -110,8 +111,20 @@ int main(int argc, const char* argv[]) {
         lython_args.add_subparser(*cmd->parser());
     }
 
+    // the coverage options of the ticket (`--coverage=lcov`, cli/coverage_options.h): argparse
+    // has no option with an `=` value, so the tokens that carry one are taken out of the command
+    // line before the parser sees them. They are kept in the argv of the command that runs
+    // (Command::argv), so the command reads the options itself
+    std::vector<std::string> coverage_argv(argv + 1, argv + argc);
+    read_coverage_options(coverage_argv);
+    std::vector<const char*> parsed;
+    parsed.push_back(argv[0]);
+    for (std::string const& token: coverage_argv) {
+        parsed.push_back(token.c_str());
+    }
+
     try {
-        lython_args.parse_args(argc, argv);
+        lython_args.parse_args(int(parsed.size()), parsed.data());
     } catch (const std::runtime_error& err) {
         std::cerr << err.what() << std::endl;
         std::cerr << lython_args;
@@ -126,6 +139,9 @@ int main(int argc, const char* argv[]) {
     // Execute command
     for (Command* cmd: commands) {
         if (lython_args.is_subcommand_used(cmd->name)) {
+            // the command line of the process, for the options argparse has none of
+            // (cli/commands/rvm.cpp reads `--coverage=lcov` off it)
+            cmd->argv.assign(argv + 1, argv + argc);
             return cmd->exec();
         }
     }

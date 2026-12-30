@@ -66,6 +66,34 @@ bool any_glob(std::vector<std::string> const& globs, std::string const& name) {
         if (glob_match(glob, name)) {
             return true;
         }
+        // a pattern with no `*` is a path or a directory: `tests/coverage/x.py` and
+        // `tests/coverage` match the file and everything under it, like the --cov-include /
+        // --cov-omit globs of the other coverage tools read
+        if (glob.find('*') == std::string::npos && glob.find('?') == std::string::npos) {
+            if (name == glob) {
+                return true;
+            }
+            std::string prefix = glob;
+            if (prefix.empty() || prefix.back() != '/') {
+                prefix += '/';
+            }
+            if (name.rfind(prefix, 0) == 0) {
+                return true;
+            }
+        }
+        // the record holds the path the program ran under, which is not always the one the
+        // command line names (`lython rvm --file /tmp/x.py` records `/tmp/x.py`, a ctest runs
+        // from the build directory): a pattern with no `*` that matched nothing is matched
+        // against the file again with its directory taken out, so `--cov-omit tests/coverage`
+        // and `--cov-include if_else.py` work whatever the path of the record is. A pattern with
+        // a `*` is matched against the whole name only: `tests/coverage/*` is the directory of
+        // the record, not its last component
+        if (glob.find('*') == std::string::npos && glob.find('?') == std::string::npos) {
+            std::size_t slash = name.find_last_of('/');
+            if (slash != std::string::npos && glob_match(glob, name.substr(slash + 1))) {
+                return true;
+            }
+        }
     }
     return false;
 }

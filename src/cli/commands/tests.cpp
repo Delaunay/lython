@@ -2,12 +2,14 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "cli/coverage_options.h"
 #include "diagnostics.h"
 #include "diagnostics_json.h"
 #include "json/json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
+#include "rvm/coverage.h"
 #include "rvm/compiler.h"
 #include "rvm/library.h"
 #include "rvm/vm.h"
@@ -43,6 +45,12 @@ struct TestOptions {
     bool no_stdlib = false;             // --no-stdlib: the VM core only
     // --json <file>: the report as a JSON document, written to the file
     std::string json_path;
+    // --coverage (cli/coverage_options.h): the lines and the branches of the run, reported once
+    // every test file ran. Every file runs in its own VM and they share one Coverage
+    bool                     coverage_measure = false;
+    std::string              coverage_format  = "text";
+    std::vector<std::string> coverage_include;
+    std::vector<std::string> coverage_omit;
 };
 
 // the exit statuses of the runner (like pytest)
@@ -422,6 +430,9 @@ struct FileRun {
     std::unique_ptr<rvm::VM> vm;
     rvm::Proto*              proto  = nullptr;
     rvm::Module*             module = nullptr;
+    // the prototypes the run of the file made: the coverage of the runner snapshots them once
+    // the file is over (rvm/coverage.h), the VM of the file is gone by then
+    std::vector<rvm::Proto*> protos;
     // the output of the program (print, sys.stdout, sys.stderr): shown for a test that did not
     // pass (the runner captures it, like pytest does)
     std::stringstream out;
@@ -628,11 +639,13 @@ rvm::TValue record_failure(rvm::VM& vm, TestResult& result, rvm::ScriptError& er
     return err.exception;
 }
 
-// the tests of one file, run in order; `reports` holds the text of the tests that did not pass
+// the tests of one file, run in order; `reports` holds the text of the tests that did not pass.
+// `coverage` is the Coverage the runner shares with every other file (null: no measurement)
 void run_file(TestFile const& file, TestOptions const& options, std::vector<TestResult>& results,
-              std::vector<std::string>& reports, bool& stop) {
+              std::vector<std::string>& reports, bool& stop, std::shared_ptr<rvm::Coverage> coverage = nullptr) {
     FileRun run;
     compile_file(run, file, options);
+    run.vm->coverage = coverage;
     if (run.broken) {
         // the file could not be compiled: every test of it errors, the other files still run
         for (FoundTest const& test: file.tests) {
@@ -787,6 +800,18 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
             teardown_error("teardown_module", err);
         }
     }
+    // the coverage of the runner (rvm/coverage.h): every prototype the file made -- the module
+    // body and the tests the runner called -- is snapshotted into the shared coverage here, the
+    // VM of the file is gone at the end of this function
+    if (vm.coverage != nullptr) {
+        run.protos = body.protos;
+        for (rvm::Proto* proto: vm.protos) {
+            if (proto != nullptr && proto->source.find(file.path) != std::string::npos) {
+                run.protos.push_back(proto);
+            }
+        }
+        vm.snapshot_coverage(file.path, run.protos);
+    }
     vm.shutdown();
 }
 
@@ -919,6 +944,24 @@ argparse::ArgumentParser* TestsCmd::parser() {
         .metavar("file")
         .help("write the report as a JSON document to this file (stdout keeps the summary)")
         .default_value(std::string(""));
+    // the coverage (rvm/coverage.h, cli/coverage_options.h): the `=` spellings of the ticket are
+    // read off the command line of the process, the options below are the ones argparse parses
+    p->add_argument("--coverage")
+        .help("measure the line and branch coverage of the run and print the report on stdout, "
+              "after the summary of the tests")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("--coverage-report")
+        .help("the format of the report: text (default), lcov, json or annotate")
+        .default_value(std::string(""));
+    p->add_argument("--cov-include")
+        .help("a glob of the files the report shows (repeatable)")
+        .default_value(std::vector<std::string>{})
+        .append();
+    p->add_argument("--cov-omit")
+        .help("a glob of the files the report leaves out (repeatable)")
+        .default_value(std::vector<std::string>{})
+        .append();
     return p;
 }
 
@@ -946,6 +989,22 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     options.strict   = args.get<bool>("--strict");
     options.no_stdlib = args.get<bool>("--no-stdlib");
     options.json_path = args.get<std::string>("--json");
+
+    // the coverage (cli/coverage_options.h): the `=` spellings of the ticket are read off the
+    // command line (cli.cpp took them out of it before the parser saw them), the options argparse
+    // parsed are merged into them
+    CoverageOptions coverage;
+    try {
+        coverage = read_coverage_options(argv);
+        merge_coverage_args(args, coverage);
+        options.coverage_measure = coverage.measure;
+        options.coverage_format  = coverage_format(coverage.format);
+        options.coverage_include = coverage.include;
+        options.coverage_omit    = coverage.omit;
+    } catch (std::invalid_argument const& error) {
+        std::cerr << "lython " << name << ": " << error.what() << "\n";
+        return ExitStatus::Usage;
+    }
 
     // the parser and sema log what they do (the traces of the C++ tests turn them on): the
     // runner is quiet, its output is the report of the tests
@@ -978,6 +1037,9 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     std::vector<TestResult> results;
     std::vector<std::string> reports;
     bool                     stop = false;
+    // the coverage of the run (rvm/coverage.h): one Coverage shared by the VM of every test file,
+    // so the report holds the files of all of them merged by line and by branch
+    auto measured = options.coverage_measure ? std::make_shared<rvm::Coverage>() : nullptr;
     for (TestFile& file: collected) {
         if (file.broken) {
             continue;
@@ -992,7 +1054,7 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
             continue;
         }
         file.tests = tests;
-        run_file(file, options, results, reports, stop);
+        run_file(file, options, results, reports, stop, measured);
         if (stop) {
             break;
         }
@@ -1042,6 +1104,15 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     std::cout << (failed == 0 ? "all tests passed" : std::to_string(failed) + " of " +
                                           std::to_string(results.size()) + " test(s) did not pass")
               << " (" << results.size() << " run)\n";
+    // the coverage report (rvm/coverage.h): on stdout, after the summary of the tests. The VMs of
+    // the files are gone, the records are the snapshots run_file took. The report reads the
+    // source of a file through a VM (the loaders of one, coverage.h), so one is made here for the
+    // report alone: it reads the files of the run off the disk
+    if (measured != nullptr) {
+        rvm::VM report_vm;
+        rvm::coverage_report(options.coverage_format, *measured, report_vm, std::cout,
+                             options.coverage_include, options.coverage_omit);
+    }
     return status;
 }
 

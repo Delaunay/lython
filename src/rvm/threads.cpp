@@ -609,6 +609,11 @@ struct ThreadJob {
     std::string                          loop_backend;
     std::size_t                          gc_stress = 0;
     int                                  max_depth = 1000;
+    // the coverage of the parent (rvm/coverage.h): the thread records into it too, so the report
+    // of the run holds the lines of the main VM and the ones of the thread. The child recompiles
+    // the main module (`__mp_main__`), so the two recordings merge by line and by branch, not by
+    // prototype (FileCoverage::snapshot)
+    std::shared_ptr<Coverage> coverage;
 };
 
 struct ThreadState: NativeState {
@@ -680,6 +685,7 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.loop_backend = job.loop_backend == "host" ? "" : job.loop_backend;
         vm.max_depth    = job.max_depth;
         vm.main_source  = job.main_source;
+        vm.coverage     = job.coverage;
         // not the bootstrap below: a thread of this thread finds the same main module
         vm.main_file    = job.main_file.empty() ? "<none>" : job.main_file;
         if (job.gc_stress > 0) {
@@ -689,6 +695,16 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         running_job      = state.get();
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
+
+        // the coverage of the thread (rvm/coverage.h): the VM of the thread is gone at the end of
+        // this function, so its prototypes are snapshotted into the coverage of the parent here.
+        // The thread ran the main module as `__mp_main__`, under the file name of the parent (or
+        // `<thread source>` for a source= thread), so the snapshot merges into the record of that
+        // file: the two recordings are of the same lines and FileCoverage::snapshot merges them
+        // by line and by branch
+        if (vm.coverage != nullptr && !job.main_file.empty()) {
+            vm.snapshot_coverage(job.main_file, result.protos);
+        }
 
         {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -833,6 +849,7 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.loop_backend = vm.loop_backend;
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
+    job.coverage     = vm.coverage;
 
     if (!name.is_undef() && !name.is_none()) {
         state->name = vm.to_str(name);

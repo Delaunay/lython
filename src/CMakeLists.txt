@@ -329,6 +329,7 @@ ENDIF()
 # CLI
 SET(ADD_CLI_SOURCE
     cli/cli.cpp
+    cli/coverage_options.cpp
     cli/commands/code.cpp
     cli/commands/format.cpp
     cli/commands/codegen.cpp
