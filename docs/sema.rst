@@ -40,6 +40,67 @@ not checked, its result is ``R``.
 The fixed width types keep their meaning: they are what the code generators use, ``int`` is what
 python code uses.
 
+Ownership of the nodes
+----------------------
+
+Every AST node is a ``GCObject`` owned by its parent: deleting a module frees its tree. The types
+sema builds for a module belong to that module, so a module can be freed without leaving a type of
+another module pointing into it:
+
+* an object made while an analysis runs (``GCObject::shared_owner`` is the module being analysed)
+  is parented to that module when it is made from a shared node (``GCObject::new_object``);
+* the declarations of ``builtins.pyi`` and every module ``ImportLib`` publishes are shared (they
+  are read by every analysis of the process, from any thread): ``share_recursively`` marks them
+  and their tree when they are published (``builtin_stub.cpp``, ``ImportLib::importfile``,
+  ``ImportLib::add_module``);
+* the cache publishes a module but never takes a module it did not parse over: the AST of a
+  module of ``add_module`` or ``newmodule`` stays owned by its caller (a native module: the
+  ``ImportLib`` that made it, ``ImportLib::newmodule``). ``ImportLib::remove_module`` frees the
+  analyser of the module and the AST of the modules it parsed itself (``owns_mod``), and
+  ``~ImportLib`` frees only those too;
+* a module the cache parses is analysed under a guard: when its analysis does not finish
+  (``RecursionDepthError``) it is not published, it is dropped with its analyser instead - a
+  module a reader holds is a module whose types can dangle;
+* sema never writes into a shared class: an attribute of a shared class is not changed
+  (``attribute_assign``) and its constructor type is not cached on it (``ClassDef::ctor_t``). The
+  class is read by several modules, a cache entry would be a type of one of them pointing into the
+  AST of another one;
+* a type sema takes from the AST of a module it does not own is *copied* of the analysis that
+  reads it (``SemanticAnalyser::own_type``): the names an import binds (``from m import x``,
+  ``from m import *``, ``SemanticAnalyser::read_type``), the type of a name of the program
+  (``SemanticAnalyser::name``) and the type sema returns from a call, an attribute or a property
+  (``SemanticAnalyser::read_result``). The copy is structural - the nodes of the type are made
+  again under the module of the analysis and their references are copied too - so ``equal()``
+  still holds between a type of the analysis and the type of the module read, and no type of the
+  analysis points into the AST of another module. A copy is parented to the module of the analysis
+  whatever kind of node it copies (a node sema does not know as a type is not copied, the
+  reference to it is kept).
+
+``SemanticAnalyser::audit_ownership`` walks the references of an analysis (the tree of the module,
+the types and the values of its bindings, the maps of the analyser) and reports every object whose
+tree is neither the module being audited nor a tree that lives as long as the process: the
+declarations of ``builtins.pyi`` (``builtin_stub().module``) and the static builtin types and
+constants of ``src/sema/builtin.cpp``. Being shared does not exempt a module: the modules the cache
+parsed, published (``add_module``) or made (``newmodule``) are shared but can be freed while a
+reader holds its types, so a type that points into one of them is reported. Only the value of a
+name an import bound (``BindingEntry::imported``: the ``Module`` of ``import m``, the ``ClassDef``,
+``FunctionDef`` or ``AnnAssign`` of ``from m import x``) is skipped: it is a reference to that
+module, not a type. The value of any other binding is walked, and a ``ClassType`` of the analysis
+whose ``def`` is a class of another module is reported (it dangles once that module is freed). The
+walk follows every other reference a node holds: the annotations of a subscript (``list[int]``,
+``dict[str, int]``, ``Iterable[T]``) and their parameter, the arguments and the defaults of an
+arrow, the attributes of a class. The ownership is checked by ``SEMA_Ownership``,
+``SEMA_Ownership_Star_Import``, ``SEMA_Ownership_Deleted_Module``, ``SEMA_Ownership_Cache_Module``
+and ``SEMA_Ownership_Published_Module`` (``tests/sema_test.cpp``) and by
+``NativeModule_Ownership`` (``tests/vm_test.cpp``). The last four free the module the program read
+- the cache frees the AST of the one it parsed (``remove_module``), the test frees the one it
+published, the native module is freed with the ``ImportLib`` that made it - and then ``str()`` the
+types of the program's bindings and check they belong to the program, before the program and its
+analyser are freed. ``SEMA_Ownership_Audit_Reports`` checks the audit itself: it plants foreign
+nodes into an analysis (a ``Name`` or an ``Arrow`` of the module read as a binding type, as the
+``returns`` of an arrow of the analysis, as the value of an assignment, a ``ClassType`` whose
+``def`` is a class of the module read) and checks each of them is reported.
+
 Builtins
 --------
 
@@ -185,13 +246,71 @@ Sema never reports an error on code python runs: when it cannot know, the type i
 * ``sys.modules``, ``sys.meta_path``, ``sys.path`` or ``builtins.__import__ = hook`` make every
   import possible; so does ``if TYPE_CHECKING:``
 * the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
-* an unknown operand gives an unknown result; a variable assigned values of different types
-  without annotation is unknown afterwards
+* an unknown operand gives an unknown result
+
+Differences from python
+-----------------------
+
+One name, one type
+~~~~~~~~~~~~~~~~~~
+
+A variable has exactly one type in its scope: the type of its *first* binding fixes it, a later
+binding of another type is an error. This is stricter than python, which rebinds a name freely.
+
+.. code-block:: python
+
+   x: int = 1
+   x: str = "s"   # TypeError: 'x' redeclared as str, was int at line 1
+   x = "s"        # TypeError: 'x' is i32, it cannot be a str; annotate it Any to allow both
+   y = 1
+   y = "s"        # TypeError: 'y' is i32, it cannot be a str; annotate it Any to allow both
+
+* an unannotated name takes the type of its first binding in its scope (module, function, class
+  body); the second one is checked against it like any other assignment
+* a binding whose type sema does not know does not fix the name: the parameter of a function
+  without an annotation (the value of the call is not known where the signature is analysed),
+  the target of a ``for`` (the loop binds it again at every step) and the temporaries of the
+  lowering pass. Such a name stays open: every binding of it is accepted until one carries a type
+  sema knows, and that binding is its first one (``def f(a): a = 1`` then ``a = "s"`` is an error,
+  ``a = 1`` is not)
+* a name declared with an annotation keeps that annotation: another annotation of a different type
+  is a redeclaration of the name (``E-type-redeclared``) and reports the line of the first
+  declaration (the report's related location is the name of the first binding in the scope, not
+  its value). A plain assignment is not a redeclaration: it is a value of another type assigned
+  to the name (``E-type-incompatible``), whatever the annotation of the name is, and a value the
+  name accepts is not reported at all (``x: int = 0`` then ``x = 2``)
+* ``Any`` (``Any``, ``typing.Any``, a union holding one of them) opts out of the rule: the name
+  holds values of several types and every later binding is accepted. ``Any`` is a marker of
+  ``builtins.pyi``: it is written in an annotation, it is not a name of a program
+
+   .. code-block:: python
+
+      from typing import Any
+      x: Any = 1
+      x = "s"        # ok
+
+* the branches do not join: a name bound twice in the same scope with two types is the error above,
+  there is no implicit union of the two bindings. ``if c: x = 1 else: x = "s"`` binds ``x`` twice
+  in the scope of the module (or of the function) and the second binding is checked against the
+  first; a name bound before the ``if`` and again in one of its branches is reported the same way
+  (the condition is not a constant, both branches are analysed)
+* the attributes of a class body and the attributes a method binds on ``self`` are the names of
+  the class: the first binding of the name fixes its type, a later one of another type is an
+  error. ``self.x`` of a method and the ``x`` of the class body are two names of the class,
+  checked apart; the attributes a subclass redefines are its own names
+* the report is the only diagnostic of the name: the uses of it after the second binding are not
+  reported again. A name is reported once per scope: the same name of two functions is two names
+  of the rule. A binding that reads the name keeps the rule: ``seed = 0`` then
+  ``seed = seed * 3`` keeps the type and is accepted, ``n = 1`` then ``n = str(n)`` is a retype and
+  is reported, and an accumulator that changes type (``t = ()`` then ``t = (t, i)``) is declared
+  ``t: Any`` (see ``tests/rvm/deep_hash.py``)
+* two instances of classes of the program (``p = P(3)`` then ``p = Pos(-5)``) are not reported:
+  sema does not know the whole of a class the program defines (an attribute can be stored
+  anywhere) and a subclass relation is not always visible. A class and a type sema does know
+  (``p = P()`` then ``p = 1``) is a retype of the name and is reported
 
 An annotation is checked against the value written with it (``x: f32 = 2.0`` is an error), as a type
-checker would (python ignores them). It does not restrict what comes later: an annotated variable
-that is assigned another value, or a ``+=`` whose result does not fit, is unknown afterwards (python
-ignores it too). The element type of an annotated container is still checked
+checker would (python ignores them). The element type of an annotated container is still checked
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
@@ -241,7 +360,10 @@ related locations that explain it.
 module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
 through ``src/json`` for the language server, the MCP server and the wasm bundle
 (``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
-document of the module). ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
+document of the module). The related locations of a record (the line of the first declaration of a
+name the "one name, one type" rule reports, ``"first declared here"``) are in the JSON record
+only: the text printers print the message, which carries that line too.
+``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
 ``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /
 ``has_blocking``): a warning is reported and does not stop the program (``lython lint --strict``
 fails on the warnings too, nothing emits one yet).
@@ -255,6 +377,7 @@ error                                       code
 ``NameError``                               ``E-name-undefined``
 ``AttributeError``                          ``E-attr-undefined``
 ``TypeError``                               ``E-type-incompatible``
+``TypeError`` (name redeclared)              ``E-type-redeclared``
 ``TypeError`` (not callable)                ``E-type-not-callable``
 ``TypeError`` (wrong number of arguments)   ``E-type-arity``
 ``UnsupportedOperand``                      ``E-type-unsupported-operand``

@@ -14,6 +14,7 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "sema/sema.h"
+#include "utilities/recursion.h"
 #include "utilities/strings.h"
 #include "dependencies/formatter.h"
 #include "sema/importlib.h"
@@ -33,6 +34,9 @@ ImportLib::~ImportLib() {
     for (auto& item: imported) {
         item.second.sema.reset();
     }
+    // the modules the cache parsed are freed here, with their analyser: a module a caller gave
+    // (add_module) or made (newmodule) stays owned by its caller (the `modules` array frees the
+    // ones this cache made), the cache only drops it
     for (auto& item: imported) {
         if (item.second.owns_mod) {
             delete item.second.mod;
@@ -259,7 +263,16 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
 
     // Run sema on this module
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    sema->exec(mod, 0);
+    try {
+        sema->exec(mod, 0);
+    } catch (RecursionDepthError const&) {
+        // the analysis of the module did not finish: the module is not published, it is dropped
+        // with its analyser (a module a reader holds is a module whose types can dangle)
+        sema.reset();
+        delete mod;
+        kwwarn(outlog(), "Could not analyse {}", modulepath);
+        return nullptr;
+    }
 
     if (sema->has_errors()) {
         // FIXME
@@ -283,6 +296,7 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     ImportedLib& importedlib = imported[modulepath];
     importedlib.mod          = mod;
     importedlib.sema         = std::move(sema);
+    // the cache parsed this module: it owns its AST and frees it with itself (~ImportLib)
     importedlib.owns_mod     = true;
     importedlib.analysed     = true;
     return &importedlib;
@@ -320,9 +334,16 @@ void ImportLib::add_to_path(String const& path) {
 bool ImportLib::add_module(String const& name, Module* module) 
 {
     // the module is analysed here (the caller gives the module): the analyser belongs to the
-    // cache, it is freed with it
+    // cache, it is freed with it (remove_module, ~ImportLib)
     std::unique_ptr<SemanticAnalyser> sema(new SemanticAnalyser(this));
-    sema->exec(module, 0);
+    try {
+        sema->exec(module, 0);
+    } catch (RecursionDepthError const&) {
+        // the analysis of the module did not finish: the module is not published, its analyser is
+        // dropped with it (a module a reader holds is a module whose types can dangle)
+        sema.reset();
+        return false;
+    }
 
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if (imported.count(name) != 0) {
@@ -330,17 +351,56 @@ bool ImportLib::add_module(String const& name, Module* module)
         return false;
     }
 
+    // from now on every analysis of the process reads the module, from any thread: the objects
+    // they make from its nodes belong to their own module (GCObject::new_object /
+    // GCObject::shared_owner), never to this AST. The module itself stays owned by whoever made
+    // it (ImportLib::newmodule for a native module, the analysis for one it parsed): the cache
+    // publishes it, it does not take it over
+    module->share_recursively();
+
     ImportedLib& importedlib = imported[name];
     importedlib.mod          = module;
     importedlib.sema         = std::move(sema);
+    // the module is the AST of its caller (it is not freed here, see ~ImportLib)
     importedlib.owns_mod     = false;
     importedlib.analysed     = true;
     return true;
 }
 
 
+// drops a published module: the analyser of the cache is freed with it, and so is the AST when
+// the cache parsed it (owns_mod: the cache owns it, see ~ImportLib). A module a caller published
+// (add_module) or made (newmodule) is not freed here, it stays owned by its caller. The modules
+// that read it keep their types: the module was shared when it was published, so the objects sema
+// made for them from its nodes are owned by them (GCObject::new_object), not by the AST that goes
+// away here
+bool ImportLib::remove_module(StringRef const& name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    auto                                  found = imported.find(name);
+    if (found == imported.end() || !found->second.analysed) {
+        return false;
+    }
+
+    ImportedLib lib = std::move(found->second);
+    imported.erase(found);
+
+    // the analyser first: it refers to the nodes of the module
+    lib.sema.reset();
+    if (lib.owns_mod) {
+        // the module the cache parsed: the cache owned its AST (it is not a module of an
+        // analysis, nobody else frees it)
+        delete lib.mod;
+    }
+    lib.mod = nullptr;
+    return true;
+}
+
+
 Module* ImportLib::newmodule(String const& name) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
+    // the ImportLib holds the module it makes (the `modules` array frees it with it): a native
+    // module is published with add_module, which shares it (the objects the analyses make from
+    // its nodes are owned by those analyses, not by this AST) and drops it with remove_module
     modules.emplace_back(std::make_unique<Module>());
     return modules.back().get();
 }

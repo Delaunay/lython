@@ -85,6 +85,8 @@ TEST_CASE("Tooling_Symbol_Table") {
     REQUIRE(index.modules()[1]->name == "mod");
     REQUIRE(index.modules()[1]->file == fixture("mod.py"));
 
+    // the table is keyed by "module.name": the entry module is the empty one, so its names are
+    // the bare ones
     auto f = symbol(index, "f");
     REQUIRE(f != nullptr);
     REQUIRE(f->kind == TargetKind::Function);
@@ -126,8 +128,8 @@ TEST_CASE("Tooling_Symbol_Table") {
     REQUIRE(apply->kind == TargetKind::Function);
     REQUIRE(apply->signature == "def apply(fn, x)");
 
-    // the imported module has its own symbol table, in its own file
-    auto k = symbol(index, "k");
+    // the imported module has its own symbol table, under its own name, in its own file
+    auto k = symbol(index, "mod.k");
     REQUIRE(k != nullptr);
     REQUIRE(k->kind == TargetKind::Function);
     REQUIRE(k->file == fixture("mod.py"));
@@ -137,6 +139,11 @@ TEST_CASE("Tooling_Symbol_Table") {
     REQUIRE(index.find("f").size() == 1);
     REQUIRE(index.find("f")[0].name == "f");
     REQUIRE(index.find("no_such_name").empty());
+
+    // a second build() rebuilds the same table (the methods are not lost)
+    index.build();
+    REQUIRE(symbol(index, "C.m") != nullptr);
+    REQUIRE(symbol(index, "mod.k") != nullptr);
 }
 
 TEST_CASE("Tooling_Uses") {
@@ -170,7 +177,8 @@ TEST_CASE("Tooling_Uses") {
     REQUIRE(f[1].enclosing == "C.m");
     REQUIRE(f[1].range.lineno == 19);
 
-    REQUIRE(f[2].kind == UseKind::Write);
+    // `alias = f`: f is read, the target of the assignment is written
+    REQUIRE(f[2].kind == UseKind::Read);
     REQUIRE(f[2].enclosing == "<module>");
     REQUIRE(f[2].range.lineno == 22);
 
@@ -198,10 +206,40 @@ TEST_CASE("Tooling_Uses") {
     REQUIRE(rec_uses.size() >= 1);
 
     // `apply` is called with its callback: the callback itself is a parameter, it has no
-    // definition to resolve to
+    // definition to resolve to, but its name is there
     auto apply_uses = uses_of(index, "apply");
     REQUIRE(apply_uses.size() == 1);
     REQUIRE(apply_uses[0].kind == UseKind::Call);
+
+    // a tuple target writes both of its names, a chained assignment writes both of its targets
+    SourceIndex shapes;
+    shapes.load(fixture("shapes.py"));
+    shapes.build();
+    shapes.collect();
+    for (String const& name: {"a", "b", "c", "d"}) {
+        bool saw_write = false;
+        for (Use const& use: shapes.uses()) {
+            if (use.target.name == name && use.kind == UseKind::Write &&
+                use.range.lineno >= 27 && use.range.lineno <= 28) {
+                saw_write = true;
+            }
+        }
+        REQUIRE(saw_write);
+    }
+
+    // the names of the module are in the table, every target of an assignment included
+    for (String const& name: {"a", "b", "c", "d"}) {
+        REQUIRE(symbol(shapes, name) != nullptr);
+        REQUIRE(symbol(shapes, name)->kind == TargetKind::Variable);
+    }
+
+    // a name that resolves to nothing keeps its own name (a parameter, a local)
+    for (Use const& use: index.uses()) {
+        if (use.kind == UseKind::Import) {
+            continue;
+        }
+        REQUIRE_FALSE(use.target.name.empty());
+    }
 }
 
 TEST_CASE("Tooling_Call_Graph") {
@@ -222,9 +260,9 @@ TEST_CASE("Tooling_Call_Graph") {
     REQUIRE(first.site.line == "    f(1)");
     REQUIRE(first.callee.name == "f");
     REQUIRE(first.callee.kind == TargetKind::Function);
-    // the analyser fills in the default values of the call it checked: `f(1)` of
-    // `def f(a, b=1)` carries the `b=1` it supplied
-    REQUIRE(first.arguments == "(1, 1)");
+    // the arguments are the ones as written: the analyser fills in the default values of the call
+    // it checked (`f(1)` of `def f(a, b=1)` carries the `b=1` it supplied)
+    REQUIRE(first.arguments == "(1)");
     REQUIRE_FALSE(first.variadic);
 
     // `mod.k()`: the callee is the definition of the imported module
@@ -233,7 +271,11 @@ TEST_CASE("Tooling_Call_Graph") {
         if (call.callee.name == "k" && call.callee.module == "mod") {
             found_mod_k = true;
             REQUIRE(call.callee.file == fixture("mod.py"));
+            REQUIRE(call.callee.kind == TargetKind::Function);
             REQUIRE(call.site.enclosing == "<module>");
+            REQUIRE(call.arguments == "()");
+            // the callee of `mod.k()` is the definition of k of the module
+            REQUIRE(call.callee.module == "mod");
         }
     }
     REQUIRE(found_mod_k);
@@ -278,6 +320,12 @@ TEST_CASE("Tooling_Imports") {
 
     REQUIRE(has_note(index.unresolved_notes(), "provided by the runtime"));
 
+    // the notes are the same however many times load_imports is called: a module already walked
+    // is not walked again
+    index.load_imports();
+    REQUIRE(index.unresolved_notes().size() == 1);
+    REQUIRE(index.modules().size() == 2);
+
     // the imports are uses of their own
     bool import_use = false;
     for (Use const& use: index.uses()) {
@@ -287,6 +335,113 @@ TEST_CASE("Tooling_Imports") {
         }
     }
     REQUIRE(import_use);
+}
+
+TEST_CASE("Tooling_Multiple_Modules") {
+    RuntimeModules runtime;
+
+    // two modules that define the same name keep both definitions: the table is keyed by
+    // "module.name", the entry module is the empty one
+    SourceIndex index;
+    index.load(fixture("shadow.py"));
+    index.load_imports();
+    index.build();
+    index.collect();
+
+    REQUIRE(index.modules().size() == 2);
+
+    auto own = symbol(index, "f");
+    auto other = symbol(index, "shadowed.f");
+    REQUIRE(own != nullptr);
+    REQUIRE(other != nullptr);
+    REQUIRE(own->file == fixture("shadow.py"));
+    REQUIRE(other->file == fixture("shadowed.py"));
+
+    // `import shadowed` and `import shadowed as sh` bind the same module, under two names
+    REQUIRE(index.module_bound_to("shadowed") != nullptr);
+    REQUIRE(index.module_bound_to("sh") != nullptr);
+    REQUIRE(index.module_bound_to("sh")->file == fixture("shadowed.py"));
+
+    // the attribute of the alias resolves through the module the index loaded
+    bool alias_call = false;
+    for (CallSite const& call: index.calls()) {
+        if (call.site.enclosing == "<module>" && call.callee.name == "g" &&
+            call.callee.module == "shadowed") {
+            alias_call = true;
+            REQUIRE(call.callee.kind == TargetKind::Function);
+            REQUIRE(call.callee.file == fixture("shadowed.py"));
+        }
+    }
+    REQUIRE(alias_call);
+
+    // a name the module does not have is not resolved: the call of it keeps its own name and no
+    // definition (the receiver of it is the module)
+    bool missing = false;
+    for (CallSite const& call: index.calls()) {
+        if (call.site.range.lineno == 11) {
+            missing = true;
+            REQUIRE_FALSE(call.callee.resolved());
+            REQUIRE(call.callee.name == "nope");
+            REQUIRE(call.callee.kind == TargetKind::Unknown);
+            REQUIRE(call.site.enclosing == "<module>");
+        }
+    }
+    REQUIRE(missing);
+}
+
+TEST_CASE("Tooling_Nested_Shape") {
+    RuntimeModules runtime;
+
+    SourceIndex index;
+    index.load(fixture("shapes.py"));
+    index.load_imports();
+    index.build();
+    index.collect();
+
+    // a nested class: its methods are "Outer.Inner.im", the base of a class is a use of the class
+    REQUIRE(symbol(index, "Outer.Inner.im") != nullptr);
+    REQUIRE(symbol(index, "D.dm") != nullptr);
+    REQUIRE(symbol(index, "D")->kind == TargetKind::Class);
+
+    // every target of an assignment and every element of a tuple target is bound
+    REQUIRE(symbol(index, "a") != nullptr);
+    REQUIRE(symbol(index, "b") != nullptr);
+    REQUIRE(symbol(index, "c") != nullptr);
+    REQUIRE(symbol(index, "d") != nullptr);
+
+    // the imports nested in an `if` and in a `try` are followed and bound
+    REQUIRE(symbol(index, "late") != nullptr);
+    REQUIRE(symbol(index, "in_try") != nullptr);
+
+    // `from shadowed import g as helper` binds helper
+    REQUIRE(symbol(index, "helper") != nullptr);
+
+    // the base of `class D(Outer)` is a use of the class, in the scope around the class
+    bool base_use = false;
+    for (Use const& use: index.uses()) {
+        if (use.target.name == "Outer" && use.range.lineno == 22) {
+            base_use = true;
+            REQUIRE(use.kind == UseKind::Read);
+            REQUIRE(use.enclosing == "<module>");
+            REQUIRE(use.resolved);
+            REQUIRE(use.target.kind == TargetKind::Class);
+        }
+    }
+    REQUIRE(base_use);
+
+    // the relative import, the missing module and the native one are notes
+    REQUIRE(has_note(index.unresolved_notes(), "relative import"));
+    REQUIRE(has_note(index.unresolved_notes(), "nosuchmod"));
+    REQUIRE(has_note(index.unresolved_notes(), "provided by the runtime"));
+
+    // the import of a relative module is a use of the name it binds
+    bool relative_use = false;
+    for (Use const& use: index.uses()) {
+        if (use.kind == UseKind::Import && use.target.name == "rel") {
+            relative_use = true;
+        }
+    }
+    REQUIRE(relative_use);
 }
 
 TEST_CASE("Tooling_Syntax_Error") {

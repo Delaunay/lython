@@ -302,6 +302,61 @@ std::string notification(std::string method) {
     return "{\"jsonrpc\":\"2.0\",\"method\":\"" + method + "\"}";
 }
 
+// one over-long line (64 bytes over a cap of 16), read in pieces of `chunk` bytes, and one request
+// behind it. The bytes of the line are dropped as they grow (they are never held), but they are one
+// message: the framer keeps no state that would take the rest of the line for a new one, so the
+// line gets exactly one -32600 and the request its reply, and nothing else
+std::vector<std::string> over_long_line(Dispatcher& dispatcher, std::size_t chunk,
+                                        FramingOptions const& options,
+                                        std::vector<std::string>* logs) {
+    std::string wire = std::string(256, 'x') + "\n" + request("echo", "1") + "\n";
+    return replies_chunked(Framing::Line, wire, dispatcher, chunk, logs, options);
+}
+
+// the replies of one over-long line read in pieces of `chunk` bytes: exactly one InvalidRequest
+// (the tail of the line is not a message of its own, so there is no -32700 for it), the reply of
+// the request behind it, and one reason on the log, never one per piece of the line
+void check_one_invalid_request(Dispatcher& dispatcher, std::size_t chunk,
+                               std::vector<std::string>& logs) {
+    // the cap is over the length of the request the framer answers behind the over-long line, so
+    // the request is a message of the protocol and not a second over-long line
+    FramingOptions options;
+    options.max_line = 128;
+    std::vector<std::string> messages = over_long_line(dispatcher, chunk, options, &logs);
+    std::size_t too_large = 0;
+    std::size_t answered = 0;
+    std::size_t parse_error = 0;
+    for (auto const& message : messages) {
+        Value reply = json::parse(message);
+        if (reply.is_object() && reply.find("error") != nullptr) {
+            Value const& error = *reply.find("error");
+            if (error.is_object() && error.find("code") != nullptr) {
+                int64_t code = error.find("code")->as_int();
+                if (code == -32600) {
+                    ++too_large;
+                } else if (code == -32700) {
+                    ++parse_error;
+                } else {
+                    FAIL_CHECK("an error of another code: " << message);
+                }
+            } else {
+                FAIL_CHECK("an error without a code: " << message);
+            }
+        } else {
+            CHECK(message == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+            ++answered;
+        }
+    }
+    // one InvalidRequest for the line, one reply for the request behind it and no parse error for
+    // its tail, whatever the size of the reads
+    CHECK(too_large == 1);
+    CHECK(answered == 1);
+    CHECK(parse_error == 0);
+    // one reason on the log, never one per piece of the line
+    CHECK(logs.size() == 1);
+    CHECK(logs[0].find("jsonrpc") != std::string::npos);
+}
+
 }  // namespace
 
 TEST_CASE("Jsonrpc_dispatch") {
@@ -690,26 +745,61 @@ TEST_CASE("Jsonrpc_line_framing") {
         CHECK(logs[0].find("jsonrpc") != std::string::npos);
     }
 
-    SECTION("a line over the limit stops the stream") {
-        FramingOptions options;
-        options.max_line = 16;
+    SECTION("a line over the limit is one InvalidRequest and the stream keeps serving") {
+        // the cap is a guard, not a policy: an over-long line never ends the server. The bytes of
+        // the line are dropped (they are never held), the client is answered with one -32600 and
+        // the messages of the same stream are answered as usual
         std::vector<std::string> logs;
-        // the line never ends: the bytes read grow past the limit
-        auto messages = replies(Framing::Line, std::string(64, 'x'), dispatcher, options, &logs);
-        CHECK(messages.empty());
-        REQUIRE(logs.size() == 1);
-        CHECK(logs[0].find("line") != std::string::npos);
+        // the stream is read in pieces of 3 bytes: the framer sees the bytes of the line grow past
+        // the cap and drops them as they come, and the line is bounded by its own newline, so the
+        // stream keeps serving
+        check_one_invalid_request(dispatcher, 3, logs);
     }
 
-    SECTION("a line over the limit is a framing error of the transport") {
-        // the same stream read in pieces: the framer sees the bytes grow and stops the stream
-        FramingOptions options;
-        options.max_line = 16;
+    SECTION("an over-long line split over reads is one InvalidRequest") {
+        // the line is larger than the cap and its newline arrives late: the framer drops the bytes
+        // as they grow (it holds none of them) and answers the line with one -32600, not one per
+        // piece. The stream keeps serving: a line is bounded by its own newline
         std::vector<std::string> logs;
-        auto messages = replies_chunked(Framing::Line, std::string(64, 'x'), dispatcher, 3, &logs, options);
-        CHECK(messages.empty());
-        REQUIRE(logs.size() == 1);
-        CHECK(logs[0].find("line") != std::string::npos);
+        check_one_invalid_request(dispatcher, 7, logs);
+    }
+
+    SECTION("an over-long line in one read is one InvalidRequest") {
+        // the whole line arrives with one read: it is dropped without being held and answered with
+        // one -32600, and the request behind it is answered
+        std::vector<std::string> logs;
+        check_one_invalid_request(dispatcher, 2048, logs);
+    }
+
+    SECTION("two over-long lines are two InvalidRequests") {
+        // the framer goes back to reading lines after the one it dropped: every over-long line gets
+        // its own InvalidRequest, and the request behind both is answered
+        // the cap is over the length of the request the framer answers behind the two over-long
+        // lines, so the three lines are the only messages of the stream: two InvalidRequests and
+        // the reply of the request
+        FramingOptions options;
+        options.max_line = 128;
+        std::vector<std::string> logs;
+        std::string wire = std::string(256, 'x') + "\n" + std::string(256, 'y') + "\n" + request("echo", "1") + "\n";
+        auto messages = replies_chunked(Framing::Line, wire, dispatcher, 3, &logs, options);
+        std::size_t too_large = 0;
+        std::size_t answered = 0;
+        for (auto const& message : messages) {
+            Value reply = json::parse(message);
+            Value const* error = reply.is_object() ? reply.find("error") : nullptr;
+            if (error != nullptr && error->is_object()) {
+                Value const* code = error->find("code");
+                if (code != nullptr && code->is_int() && code->as_int() == -32600) {
+                    ++too_large;
+                    continue;
+                }
+            }
+            CHECK(message == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+            ++answered;
+        }
+        CHECK(too_large == 2);
+        CHECK(answered == 1);
+        CHECK(logs.size() == 2);
     }
 
     SECTION("the replies end with a newline") {

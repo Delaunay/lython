@@ -1,7 +1,6 @@
 #include "tooling/module.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <filesystem>
 
 #include "comptime/walk.h"
@@ -9,23 +8,31 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "sema/builtin_stub.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
 namespace lython {
 namespace tooling {
 
-// the arguments of a call as written, for CallSite::arguments (defined below)
-String call_arguments(Call* call);
-// the definition `name` has in the module sema bound `receiver` to (an imported module), it reads
-// the table of the index (defined below)
-Definition module_attribute(SourceIndex const& index, StringRef const& receiver, String const& name);
-
 namespace {
+
+// the key of the symbol table: "module.name", the bare name of the entry module
+String symbol_key(String const& module, String const& name) {
+    return module.empty() ? name : module + "." + name;
+}
 
 // a module the runtime provides without a source the index could read: a native module
 // (`import sys`), a frozen one, or a module of the standard library directory
 bool is_runtime_module(String const& name) { return rvm::provides_module(name.c_str()); }
+
+// the directory the modules are looked up in: the directory of the entry file (python: the
+// directory of the script), then the import paths
+String entry_directory(SourceIndex const& index) {
+    String entry_file = index.modules().empty() ? String() : index.modules()[0]->file;
+    std::size_t slash = entry_file.find_last_of("/\\");
+    return slash == String::npos ? String() : entry_file.substr(0, slash);
+}
 
 // the file a module is looked up in, the way ImportLib does it (the directory of the entry file
 // first, then the import paths): empty when there is no such file
@@ -76,6 +83,48 @@ StringRef binding_name(Node const* node) {
         return name->id;
     }
     return StringRef();
+}
+
+// the arguments of a call as written: the source text of the call minus its callee. The analyser
+// fills in the default values of the call it checked (`f(1)` of `def f(a, b=1)` gains `b = 1`),
+// so the arguments are read from the source, not from the tree
+String call_arguments(ModuleSource const* source, Call* call) {
+    if (source->text.empty() || call->lineno < 1 || int(source->lines.size()) < call->lineno) {
+        return String();
+    }
+    String const& written_line = source->lines[call->lineno - 1];
+
+    auto column = [&](int col) -> int {
+        // the columns are byte columns of the line
+        if (col < 0) {
+            return -1;
+        }
+        return col > int(written_line.size()) ? int(written_line.size()) : col;
+    };
+
+    int begin = column(call->col_offset);
+    int end   = call->end_col_offset.has_value() ? column(call->end_col_offset.value()) : -1;
+    if (begin < 0 || end < 0 || end <= begin) {
+        return String();
+    }
+    String written = written_line.substr(begin, end - begin);
+
+    // the callee: the name, or the whole receiver of an attribute (`mod.k(...)`)
+    // the callee, written as it is: the name, or the whole attribute (`mod.k`)
+    String callee;
+    if (Name* name = cast<Name>(call->func)) {
+        callee = str(name->id);
+    } else if (Attribute* attribute = cast<Attribute>(call->func)) {
+        callee = str(attribute->value) + "." + str(attribute->attr);
+    }
+    if (callee.empty()) {
+        return written;
+    }
+    std::size_t at = written.find(callee.c_str());
+    if (at == String::npos) {
+        return written;
+    }
+    return written.substr(at + callee.size());
 }
 
 // "def f(a, b=1, *args, c, **kw)": the header of a FunctionDef, without its body
@@ -150,13 +199,9 @@ struct Indexer: comptime::Walk {
     String enclosing = "<module>";
     // the func of the calls being visited: the name of one is a Call use, not a Read
     Array<ExprNode*> callees;
-    // the arguments of the calls being visited: their context is the value sema supplied
-    Array<ExprNode*> arguments;
-    // the statements walked so far, in order: a name of one is a Call use when it is the func of
-    // the call that statement is (the walk visits the func after the call itself)
-    Array<StmtNode*> seen;
-    // the expressions walked so far, in order: a walrus is seen before its target
-    Array<ExprNode*> seen_exprs;
+    // the statements being walked, innermost last: a name of one of them that is an assignment,
+    // an annotation, a `for`, an augmented assignment, a `with` or a `del` target is a Write use
+    Array<StmtNode*> stack;
 
     Indexer(SourceIndex& index, ModuleSource* source):
         index(index), source(source), module(source->name) {}
@@ -172,7 +217,9 @@ struct Indexer: comptime::Walk {
     }
 
     // the definition a name resolves to: the binding of the module the node belongs to, read
-    // directly (`SemanticAnalyser::lookup` would write store_id / load_id)
+    // directly (`SemanticAnalyser::lookup` would write store_id / load_id). The builtins of
+    // builtins.pyi are not in the bindings of the module: they are marked builtin and have no
+    // file, the stub is shared by every analysis of the process
     Definition resolve(StringRef const& name) {
         Definition definition;
         if (source->sema == nullptr) {
@@ -182,15 +229,27 @@ struct Indexer: comptime::Walk {
         if (entry == nullptr || entry->value == nullptr) {
             return definition;
         }
-
         definition.name = str(name);
         definition.node = entry->value;
+
         if (FunctionDef* def = cast<FunctionDef>(entry->value)) {
+            if (is_builtin(def)) {
+                definition.kind      = TargetKind::Builtin;
+                definition.builtin   = true;
+                definition.signature = function_signature(def);
+                definition.range     = Location::of(static_cast<Node const*>(def));
+                return definition;
+            }
             definition.kind      = TargetKind::Function;
             definition.signature = function_signature(def);
             definition.range     = Location::of(static_cast<Node const*>(def));
         } else if (ClassDef* def = cast<ClassDef>(entry->value)) {
-            definition.kind  = TargetKind::Class;
+            if (is_builtin(def)) {
+                definition.kind    = TargetKind::Builtin;
+                definition.builtin = true;
+            } else {
+                definition.kind = TargetKind::Class;
+            }
             definition.range = Location::of(static_cast<Node const*>(def));
         } else if (Name* target = cast<Name>(entry->value)) {
             definition.kind  = TargetKind::Variable;
@@ -215,6 +274,13 @@ struct Indexer: comptime::Walk {
         return definition;
     }
 
+    // the node is a declaration of builtins.pyi (the stub is shared by every analysis)
+    static bool is_builtin(Node const* node) {
+        BuiltinStub const& stub = builtin_stub();
+        return (cast<FunctionDef>(node) != nullptr && stub.function_defs.count(cast<FunctionDef>(node)) > 0) ||
+               (cast<ClassDef>(node) != nullptr && stub.class_defs.count(cast<ClassDef>(node)) > 0);
+    }
+
     Use use_of(Node const* node, UseKind kind) {
         Use        use;
         use.kind      = kind;
@@ -234,42 +300,74 @@ struct Indexer: comptime::Walk {
         }
         if (Attribute* attribute = cast<Attribute>(func)) {
             Definition definition;
+            // the name of the attribute: it is the name a tool looks up even when nothing
+            // resolves it
             definition.name = str(attribute->attr);
             definition.node = attribute;
-            if (attribute->resolved != nullptr && attribute->resolved->stmt != nullptr) {
-                definition.kind  = TargetKind::Method;
-                definition.range = Location::of(static_cast<Node const*>(attribute->resolved->stmt));
-                if (FunctionDef* def = cast<FunctionDef>(attribute->resolved->stmt)) {
-                    definition.signature = function_signature(def);
+
+            // `mod.k`: the name of the module the receiver is bound to, looked up in the table of
+            // that module -- the module the index loaded itself, never the modules of the process
+            // wide ImportLib cache. It comes first: sema resolves `mod.k` of an imported module
+            // to the definition of that module, and a name of a module is not an attribute of the
+            // object sema typed the receiver as
+            if (Name* receiver = cast<Name>(attribute->value)) {
+                Definition found =
+                    index.module_attribute(module, str(receiver->id), str(attribute->attr));
+                // the name is not in the module: it is not resolved, whatever sema made of the
+                // attribute (a module has no attributes of its own)
+                if (found.name.empty() || found.node == nullptr ||
+                    found.kind == TargetKind::Unknown) {
+                    definition.node = nullptr;
+                    return definition;
                 }
+                return found;
+            }
+
+            // an attribute sema resolved: a method when the definition is a function
+            if (attribute->resolved != nullptr && attribute->resolved->stmt != nullptr) {
+                Node const* stmt = attribute->resolved->stmt;
+                if (FunctionDef const* def = cast<FunctionDef>(stmt)) {
+                    definition.kind      = TargetKind::Method;
+                    definition.range     = Location::of(static_cast<Node const*>(stmt));
+                    definition.signature = function_signature(const_cast<FunctionDef*>(def));
+                    if (is_builtin(stmt)) {
+                        definition.kind    = TargetKind::Builtin;
+                        definition.builtin = true;
+                    }
+                    return definition;
+                }
+                if (ClassDef const* def = cast<ClassDef>(stmt)) {
+                    definition.kind    = is_builtin(stmt) ? TargetKind::Builtin : TargetKind::Class;
+                    definition.builtin = is_builtin(stmt);
+                    definition.range   = Location::of(static_cast<Node const*>(stmt));
+                    return definition;
+                }
+                // a data attribute of the class: it is read, it is not a method
+                definition.kind  = TargetKind::Unknown;
+                definition.range = Location::of(static_cast<Node const*>(stmt));
                 return definition;
             }
-            // `mod.k`: the name of the module of the receiver, looked up in the table of the
-            // module sema bound it to (the module of the process wide ImportLib cache: its own
-            // bindings, read only)
-            if (Name* receiver = cast<Name>(attribute->value)) {
-                Definition found = module_attribute(index, receiver->id, str(attribute->attr));
-                if (found.node != nullptr) {
-                    return found;
-                }
-            }
+
+            // nothing resolved the attribute: it keeps its name, it points at nothing
+            definition.node = nullptr;
             definition.kind = TargetKind::Unknown;
             return definition;
         }
         return Definition();
     }
 
+    // the arguments of a call as written (see `call_arguments`)
+    String arguments_of(Call* call) { return call_arguments(source, call); }
+
     void expr(ExprNode*& slot) override {
         if (slot == nullptr) {
             return;
         }
-        seen_exprs.push_back(slot);
         if (Call* call = cast<Call>(slot)) {
             CallSite site;
             site.site      = use_of(call, UseKind::Call);
             site.callee    = callee_of(call->func);
-            // the arguments as written
-            site.arguments = call_arguments(call);
+            site.arguments = arguments_of(call);
             site.variadic  = !call->varargs.empty() ||
                              std::any_of(call->keywords.begin(),
                                          call->keywords.end(),
@@ -280,11 +378,7 @@ struct Indexer: comptime::Walk {
             ExprNode* func = call->func;
             expr(func);
             callees.pop_back();
-            for (ExprNode* argument: call->args) {
-                arguments.push_back(argument);
-            }
             exprs(call->args);
-            arguments.resize(arguments.size() - call->args.size());
             for (Keyword& keyword: call->keywords) {
                 expr(keyword.value);
             }
@@ -301,19 +395,15 @@ struct Indexer: comptime::Walk {
                 kind = UseKind::Call;
             } else if (is_target(slot)) {
                 kind = UseKind::Write;
-            } else if (name->ctx == ExprContext::Store) {
-                kind = UseKind::Write;
-            } else if (is_argument(slot)) {
-                kind = UseKind::Read;
-            } else if (!seen_exprs.empty() && seen_exprs.back() == slot) {
-                // the target of an assignment: the walk visits the value before the targets
-                kind = UseKind::Write;
             } else {
                 kind = UseKind::Read;
             }
             Use            use = use_of(name, kind);
             use.target           = resolve(name->id);
             use.resolved         = use.target.node != nullptr;
+            if (use.target.name.empty()) {
+                use.target.name = str(name->id);
+            }
             index.uses_.push_back(use);
             children(slot);
             return;
@@ -345,6 +435,9 @@ struct Indexer: comptime::Walk {
             Use            use = use_of(name, UseKind::Write);
             use.target           = resolve(name->id);
             use.resolved         = use.target.node != nullptr;
+            if (use.target.name.empty()) {
+                use.target.name = str(name->id);
+            }
             index.uses_.push_back(use);
             children(slot);
             return;
@@ -355,6 +448,29 @@ struct Indexer: comptime::Walk {
             use.resolved         = use.target.node != nullptr;
             index.uses_.push_back(use);
         }
+        // a tuple / list target, a starred target and a subscript target bind (or load) the names
+        // inside them: they are targets too
+        if (TupleExpr* tuple = cast<TupleExpr>(slot)) {
+            for (ExprNode*& elt: tuple->elts) {
+                target(elt);
+            }
+            return;
+        }
+        if (ListExpr* list = cast<ListExpr>(slot)) {
+            for (ExprNode*& elt: list->elts) {
+                target(elt);
+            }
+            return;
+        }
+        if (Starred* starred = cast<Starred>(slot)) {
+            target(starred->value);
+            return;
+        }
+        if (Subscript* subscript = cast<Subscript>(slot)) {
+            expr(subscript->value);
+            expr(subscript->slice);
+            return;
+        }
         children(slot);
     }
 
@@ -362,9 +478,8 @@ struct Indexer: comptime::Walk {
         if (stmt == nullptr) {
             return;
         }
-        // the statements walked so far: the walk visits the value of an assignment before its
-        // targets, the func of a call before its arguments
-        seen.push_back(stmt);
+        stack.push_back(stmt);
+        WalkStatement pushed(*this, stmt);
         if (FunctionDef* def = cast<FunctionDef>(stmt)) {
             String previous = enclosing;
             enclosing             = str(def->name);
@@ -378,8 +493,16 @@ struct Indexer: comptime::Walk {
             String name     = enclosing == "<module>" ? str(def->name)
                                                      : enclosing + "." + str(def->name);
             source->enclosing[def] = name;
-            // the uses of the body are "C.m": the walk visits the body before the name of the
-            // class itself, so the name of the class is joined to the one of the method
+            // the bases, the keywords and the decorators of the class are evaluated in the scope
+            // around it: the enclosing definition of their uses is the one around the class
+            for (Decorator& deco: def->decorator_list) {
+                expr(deco.expr);
+            }
+            exprs(def->bases);
+            for (Keyword& keyword: def->keywords) {
+                expr(keyword.value);
+            }
+            // the members are walked by `stmt`, so a nested class gets its own prefix
             enclosing = name;
             for (StmtNode* member: def->body) {
                 if (FunctionDef* method = cast<FunctionDef>(member)) {
@@ -410,31 +533,44 @@ struct Indexer: comptime::Walk {
             return;
         }
         if (ImportFrom* from = cast<ImportFrom>(stmt)) {
-            Use              use = use_of(from, UseKind::Import);
-            use.target.kind      = TargetKind::Import;
-            use.target.name      = from->module.has_value() ? str(from->module.value()) : String();
-            use.target.file      = source->file;
-            use.target.module    = module;
-            use.target.range     = Location::of(static_cast<Node const*>(from));
-            use.target.node      = from;
-            index.uses_.push_back(use);
+            // the names the statement binds: `from m import k as j` binds j, `from . import x`
+            // binds x (the module of a relative import is its own prefix)
+            String module = from->module.has_value() ? str(from->module.value())
+                                                     : (from->level.has_value()
+                                                            ? String(from->level.value(), '.')
+                                                            : String());
+            for (Alias const& alias: from->names) {
+                Use              use = use_of(from, UseKind::Import);
+                use.target.kind      = TargetKind::Import;
+                use.target.name      = alias.asname.has_value() ? str(alias.asname.value())
+                                                                : str(alias.name);
+                use.target.file      = source->file;
+                use.target.module    = module;
+                use.target.range     = Location::of(static_cast<Node const*>(from));
+                use.target.node      = from;
+                index.uses_.push_back(use);
+            }
             return;
         }
         source->enclosing[stmt] = enclosing;
         comptime::Walk::stmt(stmt);
     }
 
-    // the slot is an argument of a call being visited: the analyser leaves the `Load` context of
-    // the argument of a call it checked as the value it supplied for a default (`f(1)` of
-    // `def f(a, b=1)` gains the `b=1`), so the context of an argument is not its use
-    bool is_argument(ExprNode* slot) {
-        for (ExprNode* argument: arguments) {
-            if (argument == slot) {
-                return true;
+    // pops the statement off the stack of the statements being walked
+    struct WalkStatement {
+        Indexer&        indexer;
+        StmtNode*       stmt;
+        WalkStatement(Indexer& indexer, StmtNode* stmt): indexer(indexer), stmt(stmt) {}
+        ~WalkStatement() {
+            auto& stack = indexer.stack;
+            for (std::size_t i = stack.size(); i-- > 0;) {
+                if (stack[i] == stmt) {
+                    stack.erase(stack.begin() + i);
+                    return;
+                }
             }
         }
-        return false;
-    }
+    };
 
     // the slot is the func of a call being visited: the name of one is a Call use
     bool is_call_target(ExprNode* slot) {
@@ -446,154 +582,61 @@ struct Indexer: comptime::Walk {
         return false;
     }
 
-    // the slot is the target of an assignment, an annotation, a `for`, a walrus or a `with`: the
-    // walk visits the value of those before the target, and the analyser does not set the context
-    // of the target of a plain assignment, so the walk decides
+    // the slot is the target of an assignment, an annotation, a `for`, an augmented assignment,
+    // a `with`, a `del` or a walrus: the walk visits the value of those before the target, and
+    // the analyser does not set the context of the target of a plain assignment, so the walk
+    // decides
     bool is_target(ExprNode* slot) {
-        for (ExprNode* value: seen_exprs) {
-            if (NamedExpr* walrus = cast<NamedExpr>(value)) {
-                if (walrus->target == slot) {
-                    return true;
-                }
-            }
-        }
-        for (StmtNode* stmt: seen) {
-            if (Assign* assign = cast<Assign>(stmt)) {
-                for (ExprNode*& t: assign->targets) {
-                    if (t == slot) {
-                        return true;
-                    }
-                }
-            } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
-                if (ann->target == slot) {
-                    return true;
-                }
-            } else if (For* loop = cast<For>(stmt)) {
-                if (loop->target == slot) {
-                    return true;
-                }
-            } else if (AugAssign* aug = cast<AugAssign>(stmt)) {
-                if (aug->target == slot) {
-                    return true;
-                }
+        for (StmtNode* stmt: stack) {
+            if (is_target_in(stmt, slot)) {
+                return true;
             }
         }
         return false;
     }
 
-    // the target of an assignment: the walk visits the value of the statement before its targets
-    void record_target(ExprNode* slot) {
-        if (Name* name = cast<Name>(slot)) {
-            Use            use = use_of(name, UseKind::Write);
-            use.target           = resolve(name->id);
-            use.resolved         = use.target.node != nullptr;
-            index.uses_.push_back(use);
-            return;
+    bool is_target_in(StmtNode* stmt, ExprNode* slot) {
+        if (stmt == nullptr) {
+            return false;
         }
-        if (Attribute* attribute = cast<Attribute>(slot)) {
-            Use            use = use_of(attribute, UseKind::Write);
-            use.target           = callee_of(attribute);
-            use.resolved         = use.target.node != nullptr;
-            index.uses_.push_back(use);
-            return;
-        }
-        if (TupleExpr* tuple = cast<TupleExpr>(slot)) {
-            for (ExprNode*& elt: tuple->elts) {
-                record_target(elt);
+        switch (stmt->kind) {
+        case NodeKind::Assign: {
+            Assign* assign = cast<Assign>(stmt);
+            for (ExprNode*& t: assign->targets) {
+                if (t == slot) {
+                    return true;
+                }
             }
-            return;
+            return false;
         }
-        if (ListExpr* list = cast<ListExpr>(slot)) {
-            for (ExprNode*& elt: list->elts) {
-                record_target(elt);
+        case NodeKind::AnnAssign: return cast<AnnAssign>(stmt)->target == slot;
+        case NodeKind::AugAssign: return cast<AugAssign>(stmt)->target == slot;
+        case NodeKind::For: return cast<For>(stmt)->target == slot;
+        case NodeKind::With: {
+            for (WithItem& item: cast<With>(stmt)->items) {
+                if (item.optional_vars.has_value() && item.optional_vars.value() == slot) {
+                    return true;
+                }
             }
-            return;
+            return false;
         }
-        if (Starred* starred = cast<Starred>(slot)) {
-            record_target(starred->value);
-            return;
+        case NodeKind::Delete: {
+            for (ExprNode*& t: cast<Delete>(stmt)->targets) {
+                if (t == slot) {
+                    return true;
+                }
+            }
+            return false;
         }
-        if (Subscript* subscript = cast<Subscript>(slot)) {
-            record_target(subscript->value);
-            return;
+        case NodeKind::NamedExpr: {
+            // a walrus is an expression: it is found in the expressions of the statement
+            return false;
         }
-        if (Attribute* attribute = cast<Attribute>(slot)) {
-            record_target(attribute->value);
-            return;
+        default: break;
         }
+        return false;
     }
 };
-
-// the definition of `name` in the module sema bound `receiver` to: the bindings of that module
-// (the ImportLib cache holds them, the index reads them without writing), the file of the module
-// the index loaded from when it loaded it
-Definition module_attribute(SourceIndex const& index, StringRef const& receiver, String const& name) {
-    Definition definition;
-
-    auto entry = index.definitions.find(str(receiver));
-    if (entry == index.definitions.end() || entry->second.bound == nullptr) {
-        return definition;
-    }
-    Module* mod = entry->second.bound;
-
-    // the module sema bound the name to
-    ModuleSource* loaded = nullptr;
-    for (ModuleSource* source: index.modules()) {
-        if (source->mod == mod) {
-            loaded = source;
-            break;
-        }
-    }
-
-    definition.name   = name;
-    definition.module = loaded != nullptr ? loaded->name : str(receiver);
-    definition.file   = loaded != nullptr ? loaded->file : entry->second.file;
-    definition.node   = mod;
-
-    ImportLib::ImportedLib* imported = ImportLib::instance()->importfile(receiver);
-    if (imported == nullptr || imported->sema == nullptr) {
-        return definition;
-    }
-    BindingEntry const* binding = imported->sema->bindings.find(StringRef(name));
-    if (binding == nullptr || binding->value == nullptr) {
-        return definition;
-    }
-
-    if (FunctionDef* def = cast<FunctionDef>(binding->value)) {
-        definition.kind      = TargetKind::Function;
-        definition.signature = function_signature(def);
-        definition.range     = Location::of(static_cast<Node const*>(def));
-    } else if (ClassDef* def = cast<ClassDef>(binding->value)) {
-        definition.kind  = TargetKind::Class;
-        definition.range = Location::of(static_cast<Node const*>(def));
-    } else {
-        definition.kind = TargetKind::Unknown;
-    }
-    return definition;
-}
-
-
-
-
-String call_arguments(Call* call) {
-    Array<String> parts;
-    for (ExprNode* arg: call->args) {
-        parts.push_back(str(arg));
-    }
-    for (Keyword const& keyword: call->keywords) {
-        // a keyword without a name is `**kw`: it is written, it is part of the call site
-        parts.push_back((keyword.arg ? str(keyword.arg) : String("**")) + " = " +
-                        str(keyword.value));
-    }
-    String text = "(";
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        if (i) {
-            text += ", ";
-        }
-        text += parts[i];
-    }
-    return text + ")";
-}
 
 Location Location::of(CommonAttributes const* node) {
     Location        location;
@@ -607,7 +650,7 @@ Location Location::of(CommonAttributes const* node) {
 
 Location Location::of(Node const* node) { return of(DiagnosticRange::attributes(node)); }
 
-SourceIndex::SourceIndex() {}
+SourceIndex::SourceIndex(): imports(std::make_unique<ImportLib>()) {}
 
 SourceIndex::~SourceIndex() {
     // the analysers first: they refer to the nodes of the modules
@@ -615,10 +658,14 @@ SourceIndex::~SourceIndex() {
         delete source->sema;
         source->sema = nullptr;
     }
+    // the import library of the index goes first: it holds the modules it parsed, and those are
+    // the ModuleSource objects freed below (it does not free them: the index owns them)
+    imports.reset();
     for (ModuleSource* source: modules_) {
         delete source->mod;
         delete source->lex;
         delete source->buf;
+        delete source;
     }
     modules_.clear();
 }
@@ -646,7 +693,7 @@ ModuleSource* SourceIndex::load(String file, String name) {
     source->error = source->mod == nullptr || !parser.get_errors().empty();
 
     if (source->mod != nullptr) {
-        source->sema = new SemanticAnalyser(ImportLib::instance());
+        source->sema = new SemanticAnalyser(imports.get());
         try {
             source->sema->exec(source->mod, 0);
         } catch (...) {
@@ -660,10 +707,11 @@ ModuleSource* SourceIndex::load(String file, String name) {
             source->error = true;
         }
 
-        // the text of every line of the file: `Use::line` reads it without lexing the file again.
-        // The lexer keeps only the lines it consumed, and its buffer does not expose the ones
-        // after the last statement, so the source is read once more here, the way the lexer reads
-        // it (the same buffer: a file that cannot be read here could not be parsed either)
+        // the text of every line of the file: `Use::line` and `CallSite::arguments` read it
+        // without lexing the file again, and the arguments as written are the source text of the
+        // call (the analyser fills in the defaults of the call it checked). The lexer keeps only
+        // the lines it consumed, so the source is read once more here, the way the lexer reads it
+        // (the same file: one that could not be read here could not be parsed either)
         String code;
         {
             std::FILE* f = std::fopen(file.c_str(), "rb");
@@ -676,21 +724,19 @@ ModuleSource* SourceIndex::load(String file, String name) {
                 std::fclose(f);
             }
         }
-        code = universal_newlines(code);
-        String line;
-        for (std::size_t i = 0; i < code.size(); i++) {
-            if (code[i] == '\n') {
+        source->text = universal_newlines(code);
+        String       line;
+        for (std::size_t i = 0; i < source->text.size(); i++) {
+            if (source->text[i] == '\n') {
                 source->lines.push_back(line);
                 line.clear();
             } else {
-                line.push_back(code[i]);
+                line.push_back(source->text[i]);
             }
         }
         if (!line.empty()) {
             source->lines.push_back(line);
         }
-
-
     }
 
     modules_.push_back(source);
@@ -717,8 +763,8 @@ ModuleSource* SourceIndex::module_of_name(String const& name) const {
     return nullptr;
 }
 
-ModuleSource* SourceIndex::module_bound_to(String const& name) const {
-    auto entry = definitions.find(name);
+ModuleSource* SourceIndex::module_bound_to(String const& name, String const& from) const {
+    auto entry = definitions.find(symbol_key(from, name));
     if (entry == definitions.end() || entry->second.kind != TargetKind::Import) {
         return nullptr;
     }
@@ -737,10 +783,17 @@ ModuleSource* SourceIndex::module_bound_to(String const& name) const {
 }
 
 bool SourceIndex::load_imports() {
-    // the directory of the entry module is looked up first (python: the directory of the script)
-    String entry_file = modules_.empty() ? String() : modules_[0]->file;
-    std::size_t slash = entry_file.find_last_of("/\\");
-    String entry_dir  = slash == String::npos ? String() : entry_file.substr(0, slash);
+    // the notes recorded by the calls of load_imports so far: a module already walked is not
+    // walked again, so a second call records the same notes and no more
+    notes.erase(std::remove_if(notes.begin(),
+                               notes.end(),
+                               [this](String const& note) {
+                                   return std::find(import_notes.begin(), import_notes.end(), note) !=
+                                          import_notes.end();
+                               }),
+                notes.end());
+
+    String entry_dir = entry_directory(*this);
 
     // the modules already loaded, by the file they were loaded from
     Dict<String, ModuleSource*> loaded;
@@ -751,18 +804,22 @@ bool SourceIndex::load_imports() {
     Dict<String, bool> skipped;
 
     bool   complete = true;
-    // the modules to walk, in the order they were found: a cycle or a diamond loads a module once
-    Array<ModuleSource*> queue = modules_;
-    std::size_t          head  = 0;
-    int                  depth = 0;
+    // the modules to walk, with the depth of the import they were loaded by: a cycle or a diamond
+    // loads a module once, an import deeper than MAX_IMPORT_DEPTH is not followed
+    Array<std::pair<ModuleSource*, int>> queue;
+    for (ModuleSource* source: modules_) {
+        queue.push_back({source, 0});
+    }
+    std::size_t head = 0;
 
-    while (head < queue.size() && depth < MAX_IMPORT_DEPTH) {
-        ModuleSource* source = queue[head++];
+    while (head < queue.size()) {
+        ModuleSource* source = queue[head++].first;
+        int           depth  = queue[head - 1].second;
         if (source->mod == nullptr) {
             continue;
         }
 
-        Array<ModuleSource*> next;
+        Array<std::pair<ModuleSource*, int>> next;
 
         auto record = [&](String const& module) {
             if (skipped.find(module) != skipped.end()) {
@@ -770,7 +827,9 @@ bool SourceIndex::load_imports() {
             }
             if (is_runtime_module(module)) {
                 skipped[module] = true;
-                notes.push_back(source->file + ": `" + module + "` is provided by the runtime (no source)");
+                String note     = source->file + ": `" + module + "` is provided by the runtime (no source)";
+                notes.push_back(note);
+                import_notes.push_back(note);
                 return;
             }
 
@@ -779,22 +838,50 @@ bool SourceIndex::load_imports() {
                 if (path.empty()) {
                     skipped[module] = true;
                     complete        = false;
-                    notes.push_back(source->file + ": `" + module + "` was not found");
+                    String note     = source->file + ": `" + module + "` was not found";
+                    notes.push_back(note);
+                    import_notes.push_back(note);
                 }
+                return;
+            }
+            if (depth >= MAX_IMPORT_DEPTH) {
+                skipped[module] = true;
+                complete        = false;
+                String note     = source->file + ": `" + module + "` is imported too deeply";
+                notes.push_back(note);
+                import_notes.push_back(note);
                 return;
             }
             ModuleSource* imported = load(path, module);
             if (imported == nullptr) {
                 skipped[module] = true;
                 complete        = false;
-                notes.push_back(source->file + ": `" + module + "` was not found");
+                String note     = source->file + ": `" + module + "` was not found";
+                notes.push_back(note);
+                import_notes.push_back(note);
                 return;
             }
             loaded[path] = imported;
-            next.push_back(imported);
+            next.push_back({imported, depth + 1});
         };
 
-        for (StmtNode* stmt: source->mod->body) {
+        // the imports of every statement of the module: the ones inside an `if`, a `try` or a
+        // function are followed too
+        struct FindImports: comptime::Walk {
+            Array<StmtNode*> found;
+            void stmt(StmtNode* stmt) override {
+                if (Import* import = cast<Import>(stmt)) {
+                    found.push_back(import);
+                } else if (ImportFrom* from = cast<ImportFrom>(stmt)) {
+                    found.push_back(from);
+                }
+                comptime::Walk::stmt(stmt);
+            }
+        };
+        FindImports found;
+        found.body(source->mod->body);
+
+        for (StmtNode* stmt: found.found) {
             if (Import* import = cast<Import>(stmt)) {
                 for (Alias const& alias: import->names) {
                     record(str(alias.name));
@@ -803,7 +890,9 @@ bool SourceIndex::load_imports() {
                 if (from->level.has_value() && from->level.value() > 0) {
                     // a relative import: sema does not resolve it either
                     complete = false;
-                    notes.push_back(source->file + ": the relative import was not resolved");
+                    String note = source->file + ": the relative import was not resolved";
+                    notes.push_back(note);
+                    import_notes.push_back(note);
                     continue;
                 }
                 if (!from->module.has_value()) {
@@ -813,10 +902,9 @@ bool SourceIndex::load_imports() {
             }
         }
 
-        for (ModuleSource* imported: next) {
+        for (auto const& imported: next) {
             queue.push_back(imported);
         }
-        depth += 1;
     }
 
     return complete;
@@ -831,9 +919,24 @@ void SourceIndex::build() {
         }
         Bindings& bindings = const_cast<Bindings&>(source->sema->bindings);
 
-        // the imports: the module they bind (or the names they bind), in the order of `bindings`
-        // (the declarations of builtins.pyi come first, they are not the names of the module)
-        for (StmtNode* stmt: source->mod->body) {
+        // the imports: the module they bind (or the names they bind), in the order of the source.
+        // The ones nested in an `if`, a `try` or a function are bound too: they bind their name
+        // in the module
+        struct FindImports: comptime::Walk {
+            Array<StmtNode*> found;
+            void stmt(StmtNode* stmt) override {
+                if (Import* import = cast<Import>(stmt)) {
+                    found.push_back(import);
+                } else if (ImportFrom* from = cast<ImportFrom>(stmt)) {
+                    found.push_back(from);
+                }
+                comptime::Walk::stmt(stmt);
+            }
+        };
+        FindImports found;
+        found.body(source->mod->body);
+
+        for (StmtNode* stmt: found.found) {
             if (Import* import = cast<Import>(stmt)) {
                 for (Alias const& alias: import->names) {
                     String full  = str(alias.name);
@@ -850,16 +953,25 @@ void SourceIndex::build() {
                                                         : const_cast<Node*>(
                                                               static_cast<Node const*>(stmt));
                     // the module the index loaded under that name: sema has no search path, `import
-                    // mod` of a file next to the entry one is a ModuleNotFoundError for it
+                    // mod` of a file next to the entry one is a ModuleNotFoundError for it. The
+                    // file is the one the index looked the module up in, so an attribute of the
+                    // module resolves even when sema bound the name to another module
                     ModuleSource* loaded = module_of_name(full);
                     definition.bound     = loaded != nullptr ? loaded->mod : nullptr;
+                    if (loaded == nullptr) {
+                        String path = resolve_module(full, entry_directory(*this));
+                        loaded      = module_of(path.empty() ? full : path);
+                    }
+                    if (loaded != nullptr) {
+                        definition.file = loaded->file;
+                    }
                     // a module the runtime provides has no source the index could read: it is a
                     // native module, the others are imports of a module with a file
                     definition.native  = is_runtime_module(full);
                     definition.kind    = definition.native ? TargetKind::NativeModule
                                                            : TargetKind::Import;
                     definition.builtin = definition.native;
-                    definitions[bound] = definition;
+                    definitions[symbol_key(source->name, bound)] = definition;
                 }
             } else if (ImportFrom* from = cast<ImportFrom>(stmt)) {
                 if (!from->module.has_value()) {
@@ -881,7 +993,7 @@ void SourceIndex::build() {
                     definition.bound   = imported != nullptr ? imported->mod : nullptr;
                     definition.native  = is_runtime_module(module);
                     definition.builtin = definition.native;
-                    definitions[bound] = definition;
+                    definitions[symbol_key(source->name, bound)] = definition;
                 }
             }
         }
@@ -890,73 +1002,100 @@ void SourceIndex::build() {
         // module at `module_start` (the bindings before it are the builtin types and the
         // declarations of builtins.pyi, not the names of this module), but it restores that mark
         // when it leaves the module, so the names of the module are the ones its own statements
-        // bind: the module level bindings of the source, in the order of the source
+        // bind: the module level bindings of the source, in the order of the source. A name bound
+        // inside a function, a class or an `if` is not a name of the module and is not in the
+        // table
         for (StmtNode* stmt: source->mod->body) {
             // the definition of a name is the node that binds it: the FunctionDef / ClassDef of a
-            // definition, the Name of an assignment target, the statement of an import
-            Node const* value = nullptr;
+            // definition, the Name of an assignment target. Every target of an assignment and
+            // every element of a tuple / list / starred target is bound
+            Array<Node const*> values;
             if (FunctionDef* def = cast<FunctionDef>(stmt)) {
-                value = def;
+                values.push_back(def);
             } else if (ClassDef* def = cast<ClassDef>(stmt)) {
-                value = def;
+                values.push_back(def);
             } else if (Assign* assign = cast<Assign>(stmt)) {
-                if (!assign->targets.empty()) {
-                    value = assign->targets[0];
+                for (ExprNode* target: assign->targets) {
+                    bound_names(target, values);
                 }
             } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
-                value = ann->target;
-            } else if (cast<Import>(stmt) != nullptr || cast<ImportFrom>(stmt) != nullptr) {
-                value = stmt;
+                bound_names(ann->target, values);
             }
-            if (value == nullptr) {
-                continue;
+            // the imports are handled by the loop above
+
+            for (Node const* value: values) {
+                Definition definition;
+                definition.name   = str(binding_name(value));
+                if (definition.name.empty()) {
+                    continue;
+                }
+                definition.file   = source->file;
+                definition.module = source->name;
+                definition.node   = value;
+
+                if (FunctionDef const* def = cast<FunctionDef>(value)) {
+                    definition.kind      = TargetKind::Function;
+                    definition.signature = function_signature(const_cast<FunctionDef*>(def));
+                    definition.range     = Location::of(static_cast<Node const*>(def));
+                } else if (ClassDef const* def = cast<ClassDef>(value)) {
+                    definition.kind = TargetKind::Class;
+                    definition.range = Location::of(static_cast<Node const*>(def));
+                } else {
+                    definition.kind  = TargetKind::Variable;
+                    definition.range = Location::of(static_cast<Node const*>(value));
+                }
+
+                definitions[symbol_key(source->name, definition.name)] = definition;
             }
-
-            Definition definition;
-            definition.name   = str(binding_name(value));
-            definition.file   = source->file;
-            definition.module = source->name;
-            definition.node   = value;
-
-            if (FunctionDef const* def = cast<FunctionDef>(value)) {
-                definition.kind      = TargetKind::Function;
-                definition.signature = function_signature(const_cast<FunctionDef*>(def));
-                definition.range     = Location::of(static_cast<Node const*>(def));
-            } else if (ClassDef const* def = cast<ClassDef>(value)) {
-                definition.kind  = TargetKind::Class;
-                definition.range = Location::of(static_cast<Node const*>(def));
-            } else if (Name const* target = cast<Name>(value)) {
-                definition.kind  = TargetKind::Variable;
-                definition.range = Location::of(static_cast<Node const*>(target));
-            } else if (cast<Module>(value) != nullptr) {
-                definition.kind = TargetKind::Import;
-            } else {
-                definition.kind = TargetKind::Unknown;
-            }
-
-            definitions[definition.name] = definition;
         }
 
-        // the methods of the classes of the module: "C.m"
-        collect_methods(source, "");
+        // the methods of the classes of the module: "C.m", and "Outer.Inner.m" for a nested class
+        collect_methods(source, source->mod->body, "");
     }
 }
 
-// the functions of a class body are methods: "C.m" in the symbol table of the module
-void SourceIndex::collect_methods(ModuleSource* source, String const& prefix) {
+// the names an assignment target binds: the name of a Name, every element of a tuple / list, the
+// value of a starred target
+void SourceIndex::bound_names(ExprNode* target, Array<Node const*>& out) {
+    if (target == nullptr) {
+        return;
+    }
+    if (Name const* name = cast<Name>(target)) {
+        out.push_back(name);
+        return;
+    }
+    if (TupleExpr const* tuple = cast<TupleExpr>(target)) {
+        for (ExprNode* elt: tuple->elts) {
+            bound_names(elt, out);
+        }
+        return;
+    }
+    if (ListExpr const* list = cast<ListExpr>(target)) {
+        for (ExprNode* elt: list->elts) {
+            bound_names(elt, out);
+        }
+        return;
+    }
+    if (Starred const* starred = cast<Starred>(target)) {
+        bound_names(starred->value, out);
+        return;
+    }
+    if (Subscript const* subscript = cast<Subscript>(target)) {
+        bound_names(subscript->value, out);
+    }
+}
+
+// the functions of a class body are methods: "C.m" in the symbol table of the module, recursing
+// into the body of the class so a nested class is "Outer.Inner.m"
+void SourceIndex::collect_methods(ModuleSource* source, Array<StmtNode*> const& body,
+                                  String const& prefix) {
     if (source->mod == nullptr || source->sema == nullptr) {
         return;
     }
 
-    for (StmtNode* stmt: source->mod->body) {
+    for (StmtNode* stmt: body) {
         if (ClassDef* cls = cast<ClassDef>(stmt)) {
             String name = prefix.empty() ? str(cls->name) : prefix + "." + str(cls->name);
-            // a class whose name is already in the table is the same class (sema can hold it in
-            // its own body): walking it again would not end
-            if (visited.find(cls) != visited.end()) {
-                continue;
-            }
-            visited[cls] = true;
             for (StmtNode* member: cls->body) {
                 if (FunctionDef* def = cast<FunctionDef>(member)) {
                     Definition definition;
@@ -967,10 +1106,10 @@ void SourceIndex::collect_methods(ModuleSource* source, String const& prefix) {
                     definition.range     = Location::of(static_cast<Node const*>(def));
                     definition.signature = function_signature(def);
                     definition.node      = def;
-                    definitions[definition.name] = definition;
+                    definitions[symbol_key(source->name, definition.name)] = definition;
                 }
             }
-            collect_methods(source, name);
+            collect_methods(source, cls->body, name);
         }
     }
 }
@@ -991,30 +1130,51 @@ void SourceIndex::collect() {
 Array<String> SourceIndex::unresolved_notes() const { return notes; }
 
 Definition SourceIndex::symbol_of(ModuleSource const* source, String const& name) const {
-    for (auto const& entry: definitions) {
-        if (entry.second.name == name && entry.second.file == source->file) {
-            return entry.second;
-        }
-    }
-    return Definition();
+    auto entry = definitions.find(symbol_key(source->name, name));
+    return entry == definitions.end() ? Definition() : entry->second;
 }
 
-Array<Definition> SourceIndex::find_in(String const& file) const {
+Array<Definition> SourceIndex::find(String const& name) const {
     Array<Definition> found;
     for (auto const& entry: definitions) {
-        if (entry.second.file == file) {
+        if (entry.second.name == name) {
             found.push_back(entry.second);
         }
     }
     return found;
 }
 
-Array<Definition> SourceIndex::find(String const& name) const {
-    Array<Definition> found;
-    auto              entry = definitions.find(name);
-    if (entry != definitions.end()) {
-        found.push_back(entry->second);
+// the definition `name` has in the module `from` binds the name `receiver` to: the table of the
+// module the index loaded itself (never the modules of the process wide ImportLib cache). The
+// `node` of the definition is set only when the name is found
+Definition SourceIndex::module_attribute(String const& from, String const& receiver,
+                                         String const& name) const {
+    Definition definition;
+    definition.name = name;
+
+    ModuleSource* loaded = module_of(receiver);
+    if (loaded == nullptr) {
+        // the name sema bound the receiver to: the module the index loaded under it
+        // (`import shadowed as sh`: sema binds sh, the index loaded shadowed.py). The file of the
+        // definition is the file of the module sema bound the name to, when the index loaded it
+        auto entry = definitions.find(symbol_key(from, receiver));
+        if (entry == definitions.end() || entry->second.kind != TargetKind::Import) {
+            return definition;
+        }
+        loaded = module_of(entry->second.file);
+        if (loaded == nullptr) {
+            loaded = module_of_name(entry->second.name.empty() ? receiver : entry->second.name);
+        }
     }
+    if (loaded == nullptr) {
+        return definition;
+    }
+
+    Definition found = symbol_of(loaded, name);
+    if (found.node == nullptr) {
+        return definition;
+    }
+    found.name = name;
     return found;
 }
 

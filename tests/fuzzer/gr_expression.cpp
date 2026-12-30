@@ -7,6 +7,7 @@
 // operators are restricted to `operand()`: atoms or a parenthesized expression.
 //
 namespace lython {
+namespace grammar {
 
 Branch* expr() {
     return Builder::make("expr", [](Builder& self) {
@@ -563,4 +564,5 @@ Branch* compop() {
     });
 }
 
+}  // namespace grammar
 }  // namespace lython

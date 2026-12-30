@@ -32,6 +32,9 @@ function check(name, condition, detail) {
     }
 }
 
+// the names the JS API prints back: the snake_case spelling of rvm/capabilities.cpp
+// (capability_js_names()). Granting takes the CamelCase names of the command line too: the case,
+// the '_' and the '-' do not matter (parse_capability, checked below)
 const caps = ly.capabilities();
 check("api_capabilities", caps.includes("file_read") && caps.includes("output"), caps);
 
@@ -110,6 +113,14 @@ r = await s.run("import counter, importlib\nprint(importlib.reload(counter).N)\n
 check("api_run_reload", r.ok && r.stdout === "1\n", JSON.stringify(r));
 
 check("api_session_capabilities", !s.capabilities().includes("file_read"), s.capabilities());
+// a capability is granted by any of its spellings: the name the command line uses, the snake_case
+// name the JS API prints back, a dash instead of the '_'
+s.setCapabilities(["FileRead"]);
+check("api_capability_name_cli", s.capabilities().includes("file_read"), s.capabilities());
+s.setCapabilities(["file_read"]);
+check("api_capability_name_snake", s.capabilities().includes("file_read"), s.capabilities());
+s.setCapabilities(["file-read"]);
+check("api_capability_name_dash", s.capabilities().includes("file_read"), s.capabilities());
 let threw = false;
 try {
     s.setCapabilities(["no_such_capability"]);

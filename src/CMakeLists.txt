@@ -76,6 +76,7 @@ SET(ADD_HEADERS
     rvm/loader.h
     rvm/loop.h
     rvm/capabilities.h
+    rvm/limits.h
     rvm/portable.h
 
     # vm/garbage_collector.h
@@ -202,6 +203,7 @@ SET(ADD_SOURCE
     rvm/library.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/frozen_modules.cpp
     rvm/loader.cpp
+    rvm/capabilities.cpp
     rvm/loop.cpp
     rvm/os.cpp
     rvm/bytes.cpp
@@ -273,6 +275,9 @@ ADD_SUBDIRECTORY(tooling)
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
 ADD_SUBDIRECTORY(os)
+# the language server protocol of `lython lsp` (the positions, the documents, the hover), on top
+# of the VM-free libraries and of sema
+ADD_SUBDIRECTORY(lsp)
 
 # the builtin declarations of sema (sema/builtins.pyi, a core file: it describes the builtins of
 # the VM, not the optional python library) compiled into the binary
@@ -327,7 +332,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/tooling.cpp
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
-TARGET_LINK_LIBRARIES(lython liblython liblythontooling liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(lython liblython liblython_lsp liblythontooling liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
 
 # cmake --install: <prefix>/bin/lython and its standard library <prefix>/share/lython/lib
 INSTALL(TARGETS lython RUNTIME DESTINATION bin)

@@ -34,6 +34,13 @@ static bool runtime_module(ImportLib* importsys, String const& name) {
     return dot != String::npos && importsys->is_runtime_module(StringRef(name.substr(0, dot)));
 }
 
+// a name an import binds: its value is a node of the module read (the Module, the declaration the
+// name refers to), not a type of this analysis (BindingEntry::imported)
+static void bind_import(Bindings& bindings, StringRef const& name, Node* value, TypeExpr* type) {
+    int id = bindings.add(name, value, type);
+    bindings.bindings[id].imported = true;
+}
+
 TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
     // import datetime, time
     // import math as m
@@ -50,16 +57,16 @@ TypeExpr* SemanticAnalyser::import(Import* n, int depth) {
         // (a module sema cannot read has an unknown content: it is not a module sema can call)
         bool missing = mod == nullptr && !runtime_module(importsys, full);
         if (name.asname.has_value()) {
-            bindings.add(name.asname.value(), mod, missing ? nullptr : lython::Module_t());
+            bind_import(bindings, name.asname.value(), mod, missing ? nullptr : lython::Module_t());
             continue;
         }
 
         // `import a.b` binds the package `a`
         std::size_t dot = full.find('.');
         if (dot != String::npos) {
-            bindings.add(StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
+            bind_import(bindings, StringRef(full.substr(0, dot)), nullptr, lython::Module_t());
         } else {
-            bindings.add(name.name, mod, missing ? nullptr : lython::Module_t());
+            bind_import(bindings, name.name, mod, missing ? nullptr : lython::Module_t());
         }
     }
     return nullptr;
@@ -127,7 +134,10 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
                 dynamic_names = true;
                 continue;
             }
-            bindings.add(name.asname.has_value() ? name.asname.value() : name.name, nullptr, nullptr);
+            bind_import(bindings,
+                        name.asname.has_value() ? name.asname.value() : name.name,
+                        nullptr,
+                        nullptr);
         }
     };
 
@@ -203,7 +213,9 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
                 if (str(entry.name).rfind("_", 0) == 0) {
                     continue;
                 }
-                bindings.add(entry.name, entry.value, entry.type);
+                // the type of a name of the module read is a node of its AST: bind it of this
+                // analysis, like the names bound below (see read_type)
+                bind_import(bindings, entry.name, entry.value, read_type(entry.type));
             }
             continue;
         }
@@ -214,7 +226,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         // their uses are not reported again (the ModuleNotFoundError is the only error). A module
         // sema *did* analyse keeps its own errors and its names are checked here too
         if (imported->sema == nullptr) {
-            bindings.add(bound, nullptr, nullptr);
+            bind_import(bindings, bound, nullptr, nullptr);
             continue;
         }
 
@@ -223,7 +235,7 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
         // is unknown
         StmtNode* value = find(imported->mod->body, nm);
         if (value == nullptr) {
-            bindings.add(bound, nullptr, nullptr);
+            bind_import(bindings, bound, nullptr, nullptr);
             continue;
         }
 
@@ -235,7 +247,8 @@ TypeExpr* SemanticAnalyser::importfrom(ImportFrom* n, int depth) {
                 type = entry->type;
             }
         }
-        bindings.add(bound, value, type);
+
+        bind_import(bindings, bound, value, read_type(type));
     }
 
     return nullptr;

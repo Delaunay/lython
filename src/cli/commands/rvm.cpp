@@ -6,16 +6,78 @@
 #include "logging/logging.h"
 #include "lowering/anf.h"
 #include "parser/parser.h"
+#include "rvm/capabilities.h"
 #include "rvm/compiler.h"
+#include "rvm/limits.h"
 #include "rvm/vm.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 namespace lython {
+
+namespace {
+
+// a comma separated list of names ('' is nothing, 'all' is the whole set); the spaces around a
+// name are not part of it
+std::vector<std::string> split_list(std::string const& text) {
+    std::vector<std::string> items;
+    if (text.empty()) {
+        return items;
+    }
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        std::size_t end = text.find(',', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::string item = text.substr(start, end - start);
+        std::size_t first = item.find_first_not_of(" \t");
+        std::size_t last  = item.find_last_not_of(" \t");
+        if (first != std::string::npos) {
+            items.push_back(item.substr(first, last - first + 1));
+        }
+        start = end + 1;
+    }
+    return items;
+}
+
+// 'all' in a list of names: every capability (--allow=all) or none of them (--deny=all)
+bool is_all(std::vector<std::string> const& items) {
+    return std::any_of(items.begin(), items.end(),
+                       [](std::string const& item) { return item == "all" || item == "ALL"; });
+}
+
+// the capabilities of a list of names: 'all' is the whole set, an unknown name is an error
+rvm::Capabilities parse_capabilities(std::vector<std::string> const& items) {
+    rvm::Capabilities caps;
+    for (std::string const& item: items) {
+        caps = item == "all" || item == "ALL" ? rvm::Capabilities::all()
+                                              : caps.with(rvm::parse_capability(item));
+    }
+    return caps;
+}
+
+// the number of a limit flag: anything but a number is an error of the command line
+std::int64_t parse_number(std::string const& text, char const* flag) {
+    if (text.empty()) {
+        return 0;
+    }
+    char*  end   = nullptr;
+    double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') {
+        throw std::invalid_argument(std::string(flag) + " expects a number: " + text);
+    }
+    return static_cast<std::int64_t>(value);
+}
+
+}  // namespace
 
 RegisterVMCmd::RegisterVMCmd(): Command("rvm") {}
 
@@ -52,6 +114,47 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .help("run without the standard library: the VM core only")
         .default_value(false)
         .implicit_value(true);
+
+    // the sandbox (rvm/limits.h): what the program may do, and how far it may go. The limits are
+    // read as text: a default of a different type than the one the caller asks for is a
+    // std::bad_any_cast, so the numbers are parsed here and 0 means "no limit"
+    p->add_argument("--sandbox")
+        .help("run the program in a sandbox: no capability, the modules that touch the OS refused "
+              "(_os, threads)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("--allow")
+        .help("comma separated list of the capabilities granted (FileRead,Output,Clock,Random,"
+              "EventLoop,Environment,Exit,Threads,FileWrite,Input,Network), or 'all'; implies "
+              "--sandbox")
+        .default_value(std::string(""));
+    p->add_argument("--deny")
+        .help("comma separated list of the capabilities refused ('all' refuses every one); implies "
+              "--sandbox")
+        .default_value(std::string(""));
+    p->add_argument("--root")
+        .help("the directory FileRead / FileWrite are scoped to")
+        .default_value(std::string(""));
+    p->add_argument("--steps")
+        .help("the safe points (calls, backward jumps) the program may take (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--memory")
+        .help("the bytes of the VM heap the program may use (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--time")
+        .help("the wall time of the run in seconds (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--max-output")
+        .help("the bytes the program may write to its output (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--max-depth")
+        .help("the recursion depth the program may reach (0: the default of the VM)")
+        .default_value(std::string("0"));
+    p->add_argument("--stop-reason")
+        .help("print 'stopped: <reason>' on stderr when the run did not finish")
+        .default_value(false)
+        .implicit_value(true);
+
     p->add_argument("args").help("the arguments of the program (sys.argv[1:])").remaining();
     return p;
 }
@@ -60,6 +163,39 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     std::string file = args.get<std::string>("--file");
     if (!args.get<bool>("--verbose")) {
         outlog().disable_all();
+    }
+
+    // the sandbox (rvm/limits.h): --sandbox, --allow and --deny are the three ways to say what
+    // the program may do. Without any of them the VM keeps every capability, like before the
+    // sandbox flags existed (every existing ctest stays byte identical)
+    bool sandbox = args.get<bool>("--sandbox") || !args.get<std::string>("--allow").empty() ||
+                   !args.get<std::string>("--deny").empty();
+    rvm::SandboxOptions options;
+    try {
+        if (sandbox) {
+            std::vector<std::string> allow = split_list(args.get<std::string>("--allow"));
+            std::vector<std::string> deny  = split_list(args.get<std::string>("--deny"));
+            // granted, then every refused name taken out of it: 'all' in --allow is the whole
+            // set, 'all' in --deny nothing at all
+            rvm::Capabilities granted = parse_capabilities(allow);
+            if (is_all(deny)) {
+                granted = rvm::Capabilities::none();
+            } else {
+                for (std::string const& name: deny) {
+                    granted = granted.without(rvm::parse_capability(name));
+                }
+            }
+            options.caps = granted;
+            options.root = args.get<std::string>("--root");
+            options.limits.steps      = parse_number(args.get<std::string>("--steps"), "--steps");
+            options.limits.memory     = parse_number(args.get<std::string>("--memory"), "--memory");
+            options.limits.seconds    = parse_number(args.get<std::string>("--time"), "--time");
+            options.limits.output     = parse_number(args.get<std::string>("--max-output"), "--max-output");
+            options.limits.max_depth  = parse_number(args.get<std::string>("--max-depth"), "--max-depth");
+        }
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
     }
 
     std::ifstream input(file);
@@ -71,7 +207,8 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     buffer << input.rdbuf();
     std::string code = buffer.str();
 
-    rvm::VM vm;
+    std::unique_ptr<rvm::VM> made = sandbox ? rvm::VM::sandbox(options) : std::make_unique<rvm::VM>();
+    rvm::VM&                 vm   = *made;
     vm.fold_constants = !args.get<bool>("--no-fold");
     vm.strict_sema  = args.get<bool>("--strict");
     vm.trace        = args.get<bool>("--trace");
@@ -134,6 +271,13 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
                   << "objects:      " << vm.object_count() << "\n"
                   << "folded:       " << vm.stats.folded << " (" << vm.stats.fold_evaluations << " evaluations, "
                   << vm.stats.fold_vms << " vms, " << vm.stats.fold_seconds * 1000 << " ms)\n";
+        // why the run stopped (rvm/limits.h)
+        std::cerr << "stopped:      " << rvm::stop_reason_name(result.reason) << "\n";
+    }
+
+    // --stop-reason: one line on stderr, only when the run did not finish
+    if (args.get<bool>("--stop-reason") && result.reason != rvm::StopReason::Finished) {
+        std::cerr << "stopped: " << rvm::stop_reason_name(result.reason) << "\n";
     }
 
     if (!result.ok) {
