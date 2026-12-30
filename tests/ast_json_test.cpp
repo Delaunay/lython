@@ -59,23 +59,34 @@ bool parser_leftover(Node* node, std::map<uint32, Node*> const& nodes) {
         Expr* expr = cast<Expr>(stmt);
         return expr != nullptr && cast<Constant>(expr->value) != nullptr;
     };
+    // the statements the AST keeps of a module, of a def or of a class: a literal statement that
+    // is one of them is a statement of the AST, not a docstring the parser took out of the body
+    auto in_body = [](Node const* parent, Node* stmt) {
+        if (Module const* mod = cast<Module>(parent)) {
+            return std::find(mod->body.begin(), mod->body.end(), stmt) != mod->body.end();
+        }
+        if (FunctionDef const* def = cast<FunctionDef>(parent)) {
+            return std::find(def->body.begin(), def->body.end(), stmt) != def->body.end();
+        }
+        if (ClassDef const* cls = cast<ClassDef>(parent)) {
+            return std::find(cls->body.begin(), cls->body.end(), stmt) != cls->body.end();
+        }
+        return false;
+    };
     // the statement of a docstring: the parser erased it from the body, so its parent is the
-    // module, the def or the class it documents
-    auto docstring_of = [literal](Node* stmt) {
+    // module, the def or the class it documents, and the statement is not in that body
+    auto docstring_of = [literal, in_body](Node* stmt) {
         if (!literal(stmt)) {
             return false;
         }
         Node* parent = dynamic_cast<Node*>(stmt->get_gc_parent());
-        if (Module const* mod = cast<Module>(parent)) {
-            return mod->docstring.has_value();
-        }
-        if (FunctionDef const* def = cast<FunctionDef>(parent)) {
-            return def->docstring.has_value();
-        }
-        if (ClassDef const* cls = cast<ClassDef>(parent)) {
-            return cls->docstring.has_value();
-        }
-        return false;
+        bool  documents =
+            (cast<Module>(parent) != nullptr && cast<Module>(parent)->docstring.has_value())
+            || (cast<FunctionDef>(parent) != nullptr
+                && cast<FunctionDef>(parent)->docstring.has_value())
+            || (cast<ClassDef>(parent) != nullptr
+                && cast<ClassDef>(parent)->docstring.has_value());
+        return documents && !in_body(parent, stmt);
     };
     if (node->kind == NodeKind::Inline) {
         return true;
@@ -86,7 +97,7 @@ bool parser_leftover(Node* node, std::map<uint32, Node*> const& nodes) {
         return true;
     }
     for (auto const& [id, other]: nodes) {
-        if (literal(other) && cast<Expr>(other)->value == node) {
+        if (docstring_of(other) && cast<Expr>(other)->value == node) {
             return true;
         }
     }
