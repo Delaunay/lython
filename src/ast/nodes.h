@@ -880,6 +880,15 @@ struct Module: public ModNode {
 
     struct FunctionDef* __init__ = nullptr;
 
+    // the name the module is imported as and the package of a relative import (`from .m import x`
+    // inside a package: the module of the package), empty for the code given to exec / eval /
+    // compile. The parser names a module after the file it reads it from, ImportLib names the
+    // modules the host provides and the register VM names the ones it creates; sema resolves the
+    // relative imports against them (`__name__` / `__package__` are the declarations of
+    // builtins.pyi, the VM binds them)
+    String name;
+    String package;
+
     Module(): ModNode(NodeKind::Module) {}
     // the module of Parser::parse_module: it is made with `new`, its id is given to it
     explicit Module(uint32 node_id): ModNode(NodeKind::Module, node_id) {}

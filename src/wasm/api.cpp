@@ -607,9 +607,20 @@ val lowered(std::string const& code) {
 // The VM does not need it, a program with errors can still run
 val sema(std::string const& code) {
     quiet();
-    // the modules of the VM have no source sema can read
+    // the modules of the VM: the ones it has the source of are analysed by sema, the native
+    // modules (C++ code) are bound with unknown content
     ImportLib::instance()->runtime_module = [](lython::String const& name) {
         return (LY_WASM_JSPI && name == "js") || rvm::provides_module(std::string(name.c_str()));
+    };
+    ImportLib::instance()->read_source = [](lython::String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = lython::String(code.c_str());
+            source.file = lython::String(file.c_str());
+        }
+        return source;
     };
 
     // the lexer is kept: the errors show its source lines
