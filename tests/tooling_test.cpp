@@ -468,3 +468,113 @@ TEST_CASE("Tooling_Missing_File") {
     REQUIRE(index.modules().empty());
     REQUIRE(index.entry() == nullptr);
 }
+TEST_CASE("Tooling_Method_Calls") {
+    RuntimeModules runtime;
+
+    SourceIndex index;
+    index.load(fixture("methods.py"));
+    index.load_imports();
+    index.build();
+    index.collect();
+
+    // the calls of the methods of the fixture, in the order they were found
+    Array<CallSite const*> calls;
+    for (CallSite const& call: index.calls()) {
+        if (call.site.range.lineno == 6 || call.site.range.lineno == 10 ||
+            call.site.range.lineno == 20) {
+            calls.push_back(&call);
+        }
+    }
+    REQUIRE(calls.size() == 3);
+
+    // a call of a method through a Name receiver (`self.m()` inside `C.n`, `c.m()`) resolves to
+    // the definition of the method: the module path of the attribute is taken only when the
+    // receiver is bound to a module by an import, otherwise the attribute sema resolved is used
+    for (CallSite const* call: calls) {
+        REQUIRE(call->callee.kind == TargetKind::Method);
+        REQUIRE(call->callee.resolved());
+        REQUIRE(call->callee.file == fixture("methods.py"));
+        REQUIRE(call->callee.module == "");
+        // the callee is the definition of the method in the symbol table: "C.m",
+        // "Outer.Inner.im"
+        REQUIRE(index.symbols().count(call->callee.name) > 0);
+        REQUIRE(index.symbols().at(call->callee.name).range.lineno == call->callee.range.lineno);
+    }
+
+    // `self.m()` inside `C.n`
+    REQUIRE(calls[0]->site.enclosing == "C.n");
+    REQUIRE(calls[0]->site.range.lineno == 6);
+    REQUIRE(calls[0]->callee.name == "C.m");
+    // `c.m()` at the module level
+    REQUIRE(calls[1]->site.enclosing == "<module>");
+    REQUIRE(calls[1]->site.range.lineno == 10);
+    REQUIRE(calls[1]->callee.name == "C.m");
+
+    // the nested class: `self.im()` of `Outer.Inner.outer_im` is "Outer.Inner.im"
+    REQUIRE(calls[2]->site.enclosing == "outer_im");
+    REQUIRE(calls[2]->callee.name == "Outer.Inner.im");
+
+    // a name a scope binds itself is not the definition of the module: the target of its
+    // assignment is a Write of the module level `x` -- the analyser restores the module level
+    // bindings when it leaves a module, so the binding it finds for `x` is the one of the module,
+    // and the symbol table has no definition of the name in that scope. The uses of the module
+    // level `x` are the ones that resolve to its definition in the symbol table
+    Definition const* x = symbol(index, "x");
+    REQUIRE(x != nullptr);
+    REQUIRE(x->kind == TargetKind::Variable);
+    REQUIRE(x->range.lineno == 39);
+    REQUIRE(x->file == fixture("methods.py"));
+
+    bool read_of_x = false;
+    bool local_write = false;
+    bool local_read = false;
+    for (Use const& use: index.uses()) {
+        if (use.target.name != "x") {
+            continue;
+        }
+        if (use.enclosing == "local") {
+            // `local` binds `x` itself: the write of `x = 2` and the read of `return x`
+            // are both uses of the name in that scope, and both resolve to the definition
+            // of the module (the analyser restores the module level bindings)
+            REQUIRE(use.target.node == x->node);
+            REQUIRE(use.target.kind == TargetKind::Variable);
+            REQUIRE(use.target.range.lineno == 39);
+            REQUIRE(use.target.file == fixture("methods.py"));
+            if (use.range.lineno == 35) {
+                REQUIRE(use.kind == UseKind::Write);
+                local_write = true;
+            } else {
+                REQUIRE(use.range.lineno == 36);
+                REQUIRE(use.kind == UseKind::Read);
+                local_read = true;
+            }
+            continue;
+        }
+        // a use of the module level `x`: the definition it resolves to is the one of the symbol
+        // table, so the use carries the line of its definition
+        REQUIRE(use.resolved);
+        REQUIRE(use.target.node == x->node);
+        REQUIRE(use.target.range.lineno == 39);
+        REQUIRE(use.target.kind == TargetKind::Variable);
+        REQUIRE(use.target.file == fixture("methods.py"));
+        if (use.kind == UseKind::Read && use.enclosing == "read_x") {
+            read_of_x = true;
+        }
+    }
+    REQUIRE(local_write);
+    REQUIRE(local_read);
+    REQUIRE(read_of_x);
+
+    // a nested function is a scope of its own: the call of `inner` is not resolved, but it keeps
+    // the name it was called by
+    bool inner_call = false;
+    for (CallSite const& call: index.calls()) {
+        if (call.site.enclosing == "km") {
+            inner_call = true;
+            REQUIRE_FALSE(call.callee.resolved());
+            REQUIRE(call.callee.name == "inner");
+            REQUIRE(call.callee.kind == TargetKind::Unknown);
+        }
+    }
+    REQUIRE(inner_call);
+}

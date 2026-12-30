@@ -36,7 +36,7 @@ String entry_directory(SourceIndex const& index) {
 
 // the file a module is looked up in, the way ImportLib does it (the directory of the entry file
 // first, then the import paths): empty when there is no such file
-String resolve_module(String const& module, String const& entry_dir) {
+String resolve_module(SourceIndex const& index, String const& module, String const& entry_dir) {
     namespace fs = std::filesystem;
 
     auto in = [&](String const& dir) -> String {
@@ -62,7 +62,9 @@ String resolve_module(String const& module, String const& entry_dir) {
     if (!found.empty()) {
         return found;
     }
-    for (String const& path: ImportLib::instance()->paths()) {
+    // the import paths of the index's own import library (not the cache: it has its own, see
+    // `SourceIndex::SourceIndex`)
+    for (String const& path: index.import_paths()) {
         found = in(path);
         if (!found.empty()) {
             return found;
@@ -83,6 +85,30 @@ StringRef binding_name(Node const* node) {
         return name->id;
     }
     return StringRef();
+}
+
+// the node is a declaration of builtins.pyi (the stub is shared by every analysis)
+bool is_builtin_stub(Node const* node) {
+    BuiltinStub const& stub = builtin_stub();
+    return (cast<FunctionDef>(node) != nullptr && stub.function_defs.count(cast<FunctionDef>(node)) > 0) ||
+           (cast<ClassDef>(node) != nullptr && stub.class_defs.count(cast<ClassDef>(node)) > 0);
+}
+
+// the kind of the definition node a binding holds: a definition of the module, or a plain name
+TargetKind definition_kind(Node const* node) {
+    if (FunctionDef const* def = cast<FunctionDef>(node)) {
+        return is_builtin_stub(def) ? TargetKind::Builtin : TargetKind::Function;
+    }
+    if (ClassDef const* def = cast<ClassDef>(node)) {
+        return is_builtin_stub(def) ? TargetKind::Builtin : TargetKind::Class;
+    }
+    if (Name const* name = cast<Name>(node)) {
+        return TargetKind::Variable;
+    }
+    if (Module const* mod = cast<Module>(node)) {
+        return TargetKind::Import;
+    }
+    return TargetKind::Unknown;
 }
 
 // the arguments of a call as written: the source text of the call minus its callee. The analyser
@@ -199,9 +225,6 @@ struct Indexer: comptime::Walk {
     String enclosing = "<module>";
     // the func of the calls being visited: the name of one is a Call use, not a Read
     Array<ExprNode*> callees;
-    // the statements being walked, innermost last: a name of one of them that is an assignment,
-    // an annotation, a `for`, an augmented assignment, a `with` or a `del` target is a Write use
-    Array<StmtNode*> stack;
 
     Indexer(SourceIndex& index, ModuleSource* source):
         index(index), source(source), module(source->name) {}
@@ -220,7 +243,12 @@ struct Indexer: comptime::Walk {
     // directly (`SemanticAnalyser::lookup` would write store_id / load_id). The builtins of
     // builtins.pyi are not in the bindings of the module: they are marked builtin and have no
     // file, the stub is shared by every analysis of the process
-    Definition resolve(StringRef const& name) {
+    //
+    // `scope` is the enclosing definition of the use ("C.m", "f", "<module>"): the analyser
+    // restores the module level bindings when it leaves a module, so the binding of a name a
+    // scope binds itself is not the definition of the module -- a local of `f` is not the `x` of
+    // the module -- and it is left unresolved
+    Definition resolve(StringRef const& name, String const& scope) {
         Definition definition;
         if (source->sema == nullptr) {
             return definition;
@@ -232,30 +260,41 @@ struct Indexer: comptime::Walk {
         definition.name = str(name);
         definition.node = entry->value;
 
-        if (FunctionDef* def = cast<FunctionDef>(entry->value)) {
-            if (is_builtin(def)) {
-                definition.kind      = TargetKind::Builtin;
-                definition.builtin   = true;
-                definition.signature = function_signature(def);
-                definition.range     = Location::of(static_cast<Node const*>(def));
-                return definition;
+        TargetKind kind = definition_kind(entry->value);
+
+        // the definition of the name is the node that binds it: the one of the symbol table of
+        // the module, when the name is one of its own. The value of a binding of a scope is what
+        // the name holds (the value of the assignment, the Constant of `x = 1`), not the node
+        // that binds it
+        Definition own = index.symbol_of(source, str(name));
+        if (own.resolved()) {
+            definition.node = const_cast<Node*>(own.node);
+            if (kind == TargetKind::Unknown) {
+                kind = own.kind;
             }
-            definition.kind      = TargetKind::Function;
-            definition.signature = function_signature(def);
-            definition.range     = Location::of(static_cast<Node const*>(def));
-        } else if (ClassDef* def = cast<ClassDef>(entry->value)) {
-            if (is_builtin(def)) {
-                definition.kind    = TargetKind::Builtin;
-                definition.builtin = true;
-            } else {
-                definition.kind = TargetKind::Class;
-            }
-            definition.range = Location::of(static_cast<Node const*>(def));
-        } else if (Name* target = cast<Name>(entry->value)) {
-            definition.kind  = TargetKind::Variable;
-            definition.range = Location::of(static_cast<Node const*>(target));
-        } else if (Module* mod = cast<Module>(entry->value)) {
-            definition.kind = TargetKind::Import;
+        }
+        // a name the scope binds itself is not the definition of the module: the binding of the
+        // analyser is the one of the module (it restores the module level bindings when it leaves
+        // it), and the symbol table has no definition of the name in that scope
+        if (scope != "<module>" && (kind == TargetKind::Unknown || !own.resolved())) {
+            return definition;
+        }
+        // the name of the builtins of builtins.pyi: the stub is shared by every analysis of the
+        // process, the name has no file of its own
+        if (is_builtin_stub(definition.node)) {
+            kind        = TargetKind::Builtin;
+            definition.builtin = true;
+            definition.file    = String();
+            definition.module  = String();
+        }
+        definition.kind = kind;
+        if (kind == TargetKind::Builtin) {
+            definition.builtin = true;
+        }
+        if (FunctionDef const* def = cast<FunctionDef>(definition.node)) {
+            definition.signature = function_signature(const_cast<FunctionDef*>(def));
+        }
+        if (Module const* mod = cast<Module>(entry->value)) {
             // the module the index loaded from its file, when it loaded it
             for (ModuleSource* other: index.modules()) {
                 if (other->mod == mod) {
@@ -264,21 +303,13 @@ struct Indexer: comptime::Walk {
                     break;
                 }
             }
-        } else {
-            definition.kind = TargetKind::Unknown;
         }
+        definition.range = Location::of(definition.node);
         if (definition.file.empty()) {
             definition.file   = source->file;
             definition.module = module;
         }
         return definition;
-    }
-
-    // the node is a declaration of builtins.pyi (the stub is shared by every analysis)
-    static bool is_builtin(Node const* node) {
-        BuiltinStub const& stub = builtin_stub();
-        return (cast<FunctionDef>(node) != nullptr && stub.function_defs.count(cast<FunctionDef>(node)) > 0) ||
-               (cast<ClassDef>(node) != nullptr && stub.class_defs.count(cast<ClassDef>(node)) > 0);
     }
 
     Use use_of(Node const* node, UseKind kind) {
@@ -296,7 +327,15 @@ struct Indexer: comptime::Walk {
     // the definition of the callee of a call: the name it is, or the attribute of the receiver
     Definition callee_of(ExprNode* func) {
         if (Name* name = cast<Name>(func)) {
-            return resolve(name->id);
+            Definition definition = resolve(name->id, enclosing);
+            if (definition.node == nullptr) {
+                // the callee resolves to nothing: it keeps the name it was called by
+                definition.kind = TargetKind::Unknown;
+                if (definition.name.empty()) {
+                    definition.name = str(name->id);
+                }
+            }
+            return definition;
         }
         if (Attribute* attribute = cast<Attribute>(func)) {
             Definition definition;
@@ -305,46 +344,63 @@ struct Indexer: comptime::Walk {
             definition.name = str(attribute->attr);
             definition.node = attribute;
 
-            // `mod.k`: the name of the module the receiver is bound to, looked up in the table of
-            // that module -- the module the index loaded itself, never the modules of the process
-            // wide ImportLib cache. It comes first: sema resolves `mod.k` of an imported module
-            // to the definition of that module, and a name of a module is not an attribute of the
-            // object sema typed the receiver as
+            // `mod.k`, where the receiver is a name bound to a module by an import: the name is
+            // looked up in the table of the module the index loaded itself, never in the modules of
+            // the process wide ImportLib cache. It comes first: sema resolves `mod.k` of an
+            // imported module to the definition of that module, and a name of a module is not an
+            // attribute of the object sema typed the receiver as
             if (Name* receiver = cast<Name>(attribute->value)) {
-                Definition found =
-                    index.module_attribute(module, str(receiver->id), str(attribute->attr));
-                // the name is not in the module: it is not resolved, whatever sema made of the
-                // attribute (a module has no attributes of its own)
-                if (found.name.empty() || found.node == nullptr ||
-                    found.kind == TargetKind::Unknown) {
-                    definition.node = nullptr;
-                    return definition;
+                Definition bound = index.symbol_of(source, str(receiver->id));
+                if (bound.kind == TargetKind::Import || bound.kind == TargetKind::NativeModule) {
+                    Definition found =
+                        index.module_attribute(module, str(receiver->id), str(attribute->attr));
+                    // the name is not in the module: it is not resolved, whatever sema made of the
+                    // attribute (a module has no attributes of its own)
+                    if (found.node == nullptr || found.kind == TargetKind::Unknown) {
+                        definition.node  = nullptr;
+                        definition.kind  = TargetKind::Unknown;
+                        return definition;
+                    }
+                    return found;
                 }
-                return found;
             }
 
             // an attribute sema resolved: a method when the definition is a function
             if (attribute->resolved != nullptr && attribute->resolved->stmt != nullptr) {
-                Node const* stmt = attribute->resolved->stmt;
-                if (FunctionDef const* def = cast<FunctionDef>(stmt)) {
+                Node const* member = attribute->resolved->stmt;
+                if (FunctionDef const* def = cast<FunctionDef>(member)) {
                     definition.kind      = TargetKind::Method;
-                    definition.range     = Location::of(static_cast<Node const*>(stmt));
+                    definition.range     = Location::of(member);
                     definition.signature = function_signature(const_cast<FunctionDef*>(def));
-                    if (is_builtin(stmt)) {
+                    if (is_builtin_stub(member)) {
                         definition.kind    = TargetKind::Builtin;
                         definition.builtin = true;
                     }
+                    // the definition of the method in the symbol table, when the module it is in
+                    // is loaded: "C.m", "Outer.Inner.im"
+                    Definition own = method_definition(member);
+                    if (own.resolved()) {
+                        definition.name    = own.name;
+                        definition.file    = own.file;
+                        definition.module  = own.module;
+                        definition.node    = own.node;
+                        definition.builtin = own.builtin;
+                        definition.native  = own.native;
+                    } else if (definition.file.empty()) {
+                        definition.file   = source->file;
+                        definition.module = module;
+                    }
                     return definition;
                 }
-                if (ClassDef const* def = cast<ClassDef>(stmt)) {
-                    definition.kind    = is_builtin(stmt) ? TargetKind::Builtin : TargetKind::Class;
-                    definition.builtin = is_builtin(stmt);
-                    definition.range   = Location::of(static_cast<Node const*>(stmt));
+                if (ClassDef const* def = cast<ClassDef>(member)) {
+                    definition.kind    = is_builtin_stub(member) ? TargetKind::Builtin : TargetKind::Class;
+                    definition.builtin = is_builtin_stub(member);
+                    definition.range   = Location::of(member);
                     return definition;
                 }
                 // a data attribute of the class: it is read, it is not a method
                 definition.kind  = TargetKind::Unknown;
-                definition.range = Location::of(static_cast<Node const*>(stmt));
+                definition.range = Location::of(member);
                 return definition;
             }
 
@@ -354,6 +410,22 @@ struct Indexer: comptime::Walk {
             return definition;
         }
         return Definition();
+    }
+
+    // the definition of the method `stmt` in the symbol table of the index: "C.m",
+    // "Outer.Inner.m". The walk finds the definition of the method by its node, whatever the
+    // class it is in is called
+    Definition method_definition(Node const* stmt) {
+        Definition found;
+        auto const& table = index.definitions;
+        for (auto const& entry: table) {
+            if (entry.second.node == stmt) {
+                found = entry.second;
+                found.name = entry.first;
+                return found;
+            }
+        }
+        return found;
     }
 
     // the arguments of a call as written (see `call_arguments`)
@@ -388,18 +460,17 @@ struct Indexer: comptime::Walk {
         if (Name* name = cast<Name>(slot)) {
             // the context sema leaves on a name is not its use: it stores the value it supplied
             // for a default into the argument of a call it checked, and it leaves the target of
-            // `alias = f` as `Load` (it binds the name instead of storing to it). The walk tells
-            // them apart by their position in the tree
+            // `alias = f` as `Load` (it binds the name instead of storing to it). A name is read
+            // or it is the func of a call: the targets are told apart by `target`, which the walk
+            // calls for every assignment, `for`, `with`, annotation and walrus target
             UseKind kind;
             if (is_call_target(slot)) {
                 kind = UseKind::Call;
-            } else if (is_target(slot)) {
-                kind = UseKind::Write;
             } else {
                 kind = UseKind::Read;
             }
             Use            use = use_of(name, kind);
-            use.target           = resolve(name->id);
+            use.target           = resolve(name->id, enclosing);
             use.resolved         = use.target.node != nullptr;
             if (use.target.name.empty()) {
                 use.target.name = str(name->id);
@@ -412,8 +483,6 @@ struct Indexer: comptime::Walk {
             UseKind kind;
             if (is_call_target(slot)) {
                 kind = UseKind::Call;
-            } else if (is_target(slot)) {
-                kind = UseKind::Write;
             } else {
                 kind = attribute->ctx == ExprContext::Load ? UseKind::Read : UseKind::Write;
             }
@@ -433,7 +502,7 @@ struct Indexer: comptime::Walk {
         }
         if (Name* name = cast<Name>(slot)) {
             Use            use = use_of(name, UseKind::Write);
-            use.target           = resolve(name->id);
+            use.target           = resolve(name->id, enclosing);
             use.resolved         = use.target.node != nullptr;
             if (use.target.name.empty()) {
                 use.target.name = str(name->id);
@@ -478,8 +547,6 @@ struct Indexer: comptime::Walk {
         if (stmt == nullptr) {
             return;
         }
-        stack.push_back(stmt);
-        WalkStatement pushed(*this, stmt);
         if (FunctionDef* def = cast<FunctionDef>(stmt)) {
             String previous = enclosing;
             enclosing             = str(def->name);
@@ -502,7 +569,8 @@ struct Indexer: comptime::Walk {
             for (Keyword& keyword: def->keywords) {
                 expr(keyword.value);
             }
-            // the members are walked by `stmt`, so a nested class gets its own prefix
+            // the members are walked by `stmt` with that prefix, so a nested class gets its own
+            // prefix
             enclosing = name;
             for (StmtNode* member: def->body) {
                 if (FunctionDef* method = cast<FunctionDef>(member)) {
@@ -556,22 +624,6 @@ struct Indexer: comptime::Walk {
         comptime::Walk::stmt(stmt);
     }
 
-    // pops the statement off the stack of the statements being walked
-    struct WalkStatement {
-        Indexer&        indexer;
-        StmtNode*       stmt;
-        WalkStatement(Indexer& indexer, StmtNode* stmt): indexer(indexer), stmt(stmt) {}
-        ~WalkStatement() {
-            auto& stack = indexer.stack;
-            for (std::size_t i = stack.size(); i-- > 0;) {
-                if (stack[i] == stmt) {
-                    stack.erase(stack.begin() + i);
-                    return;
-                }
-            }
-        }
-    };
-
     // the slot is the func of a call being visited: the name of one is a Call use
     bool is_call_target(ExprNode* slot) {
         for (ExprNode* callee: callees) {
@@ -582,60 +634,6 @@ struct Indexer: comptime::Walk {
         return false;
     }
 
-    // the slot is the target of an assignment, an annotation, a `for`, an augmented assignment,
-    // a `with`, a `del` or a walrus: the walk visits the value of those before the target, and
-    // the analyser does not set the context of the target of a plain assignment, so the walk
-    // decides
-    bool is_target(ExprNode* slot) {
-        for (StmtNode* stmt: stack) {
-            if (is_target_in(stmt, slot)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool is_target_in(StmtNode* stmt, ExprNode* slot) {
-        if (stmt == nullptr) {
-            return false;
-        }
-        switch (stmt->kind) {
-        case NodeKind::Assign: {
-            Assign* assign = cast<Assign>(stmt);
-            for (ExprNode*& t: assign->targets) {
-                if (t == slot) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        case NodeKind::AnnAssign: return cast<AnnAssign>(stmt)->target == slot;
-        case NodeKind::AugAssign: return cast<AugAssign>(stmt)->target == slot;
-        case NodeKind::For: return cast<For>(stmt)->target == slot;
-        case NodeKind::With: {
-            for (WithItem& item: cast<With>(stmt)->items) {
-                if (item.optional_vars.has_value() && item.optional_vars.value() == slot) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        case NodeKind::Delete: {
-            for (ExprNode*& t: cast<Delete>(stmt)->targets) {
-                if (t == slot) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        case NodeKind::NamedExpr: {
-            // a walrus is an expression: it is found in the expressions of the statement
-            return false;
-        }
-        default: break;
-        }
-        return false;
-    }
 };
 
 Location Location::of(CommonAttributes const* node) {
@@ -833,7 +831,7 @@ bool SourceIndex::load_imports() {
                 return;
             }
 
-            String path = resolve_module(module, entry_dir);
+            String path = resolve_module(*this, module, entry_dir);
             if (path.empty() || loaded.find(path) != loaded.end()) {
                 if (path.empty()) {
                     skipped[module] = true;
@@ -959,7 +957,7 @@ void SourceIndex::build() {
                     ModuleSource* loaded = module_of_name(full);
                     definition.bound     = loaded != nullptr ? loaded->mod : nullptr;
                     if (loaded == nullptr) {
-                        String path = resolve_module(full, entry_directory(*this));
+                        String path = resolve_module(*this, full, entry_directory(*this));
                         loaded      = module_of(path.empty() ? full : path);
                     }
                     if (loaded != nullptr) {
@@ -1031,7 +1029,18 @@ void SourceIndex::build() {
                 }
                 definition.file   = source->file;
                 definition.module = source->name;
-                definition.node   = value;
+                // the node the analyser binds the name to: the value of a binding of a scope is
+                // what the name holds (the value of the assignment, the Constant of `x = 1`), not
+                // the node that binds it. A use of the name resolves to the definition of the
+                // symbol table, so the two must be the same node
+                definition.node = value;
+                if (source->sema != nullptr) {
+                    if (BindingEntry const* entry = source->sema->bindings.find(definition.name)) {
+                        if (entry->value != nullptr) {
+                            definition.node = entry->value;
+                        }
+                    }
+                }
 
                 if (FunctionDef const* def = cast<FunctionDef>(value)) {
                     definition.kind      = TargetKind::Function;
@@ -1044,6 +1053,9 @@ void SourceIndex::build() {
                     definition.kind  = TargetKind::Variable;
                     definition.range = Location::of(static_cast<Node const*>(value));
                 }
+                // the range of the definition is the range of the node it points at: the two are
+                // the same node (see above), so a use of the name has the line of its definition
+                definition.range = Location::of(definition.node);
 
                 definitions[symbol_key(source->name, definition.name)] = definition;
             }

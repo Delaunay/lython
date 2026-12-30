@@ -188,6 +188,10 @@ struct SourceIndex {
     // the module of an `import` that resolved, nullptr otherwise
     ModuleSource* module_bound_to(String const& name, String const& from = "") const;
 
+    // the import paths the modules are looked up in: the ones of the index's own import library
+    // (the PYTHONPATH of the process and what `add_to_path` added), not the ones of the cache
+    Array<String> import_paths() const { return imports->paths(); }
+
     // the diagnostics of the parser and of sema of every module (not reported, see above)
     Array<Diagnostic> const& diagnostics() const { return diagnostics_; }
 
