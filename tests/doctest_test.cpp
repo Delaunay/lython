@@ -743,6 +743,53 @@ TEST_CASE("doctest_run_ellipsis_pieces") {
     CHECK(result.failed() == 0);
 }
 
+TEST_CASE("doctest_run_ellipsis_rejected") {
+    // the wildcards match only what the prefix and the suffix leave between them, and a want
+    // without a wildcard must be equal to the actual output (python's _ellipsis_match)
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    lython::DoctestBlock block = run_block("ellipsis_rejected");
+    REQUIRE(block.examples.size() == 6);
+    for (lython::DoctestExample const& example: block.examples) {
+        CHECK(example.directive.ellipsis);
+    }
+    CHECK(block.examples[0].want == "aa...aa");
+    CHECK(block.examples[1].want == "ab");
+    CHECK(block.examples[2].want == "a");
+    CHECK(block.examples[3].want == "a...xy...y");
+    CHECK(block.examples[4].want == "a...d");
+    CHECK(block.examples[5].want == "a...q...c");
+
+    // every one of them fails: the prefix and the suffix may not overlap each other (aa...aa vs
+    // aaa), a want with no wildcard is compared as it is (ab vs abab, a vs aba), a middle piece
+    // may not run into the suffix (a...xy...y vs axy), the pieces must be there (a...d vs abc) and
+    // they are found left to right, so a piece that is not there fails (a...q...c vs axxbyyc)
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.attempted == 6);
+    CHECK(result.failed() == 6);
+    for (lython::DoctestFailure const& failure: result.failures) {
+        CHECK(failure.kind == lython::DoctestFailure::Kind::Output);
+    }
+}
+
+TEST_CASE("doctest_run_ellipsis_four_dots") {
+    // `a....b`: python splits the expected output on `...` (str.split), so the pieces are `a` and
+    // `.b` and the example must write `a`, anything, then `.b`
+    QuietVM quiet;
+    rvm::VM& vm = quiet.vm;
+
+    lython::DoctestBlock block = run_block("ellipsis_four_dots");
+    REQUIRE(block.examples.size() == 1);
+    CHECK(block.examples[0].want == "a....b");
+
+    lython::DoctestResult const result = lython::run_doctest_block(vm, block, nullptr);
+    INFO(describe(result));
+    CHECK(result.attempted == 1);
+    CHECK(result.failed() == 0);
+}
+
 TEST_CASE("doctest_run_ellipsis_and_whitespace") {
     // +ELLIPSIS together with +NORMALIZE_WHITESPACE: the two texts are normalised first and the
     // wildcards are matched after (python's doctest does the same)
@@ -872,15 +919,15 @@ TEST_CASE("doctest_run_file") {
     }
     INFO(failed);
     // the module docstring (4), add (1), loop (1), ellipsis (1), ellipsis_middle (3),
-    // ellipsis_and_spacing (1), spaced (1), raises (1), wrong_exception (1),
-    // unexpected_exception (1), raises_after_output (1), broken (1) and skipped (1, not
-    // attempted)
-    CHECK(result.attempted == 17);
+    // ellipsis_rejected (6), ellipsis_four_dots (1), ellipsis_and_spacing (1), spaced (1),
+    // raises (1), wrong_exception (1), unexpected_exception (1), raises_after_output (1),
+    // broken (1) and skipped (1, not attempted)
+    CHECK(result.attempted == 24);
     // the `+SKIP` one is not attempted
     CHECK(result.skipped == 1);
-    // wrong_exception (the ZeroDivisionError), unexpected_exception, raises_after_output and
-    // broken (the syntax error)
-    CHECK(result.failed() == 4);
+    // wrong_exception (the ZeroDivisionError), unexpected_exception, raises_after_output,
+    // broken (the syntax error) and the six examples of ellipsis_rejected
+    CHECK(result.failed() == 10);
 }
 
 TEST_CASE("doctest_collect_a_directory") {

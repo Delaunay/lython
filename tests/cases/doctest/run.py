@@ -124,3 +124,35 @@ def broken():
     >>> 1 +
     2
     """
+
+def ellipsis_rejected():
+    """Wildcards that do not match: the expected output must not be relaxed into something the
+    example did not write.
+
+    >>> print('aaa')  # doctest: +ELLIPSIS
+    aa...aa
+
+    >>> print('abab')  # doctest: +ELLIPSIS
+    ab
+
+    >>> print('aba')  # doctest: +ELLIPSIS
+    a
+
+    >>> print('axy')  # doctest: +ELLIPSIS
+    a...xy...y
+
+    >>> print('abc')  # doctest: +ELLIPSIS
+    a...d
+
+    >>> print('axxbyyc')  # doctest: +ELLIPSIS
+    a...q...c
+    """
+
+
+def ellipsis_four_dots():
+    """A run of four dots is a wildcard and a dot: python splits `a....b` into the pieces `a` and
+    `.b`, so the example must write `a` then anything then `.b`.
+
+    >>> print('ax.b')  # doctest: +ELLIPSIS
+    a....b
+    """

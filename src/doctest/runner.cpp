@@ -122,28 +122,34 @@ std::string normalize_whitespace(std::string const& text) {
     return out;
 }
 
-// +ELLIPSIS: `...` of the expected output matches any text. Ported from python's
-// `doctest.OutputChecker._ellipsis_match`: the expected output is split on the wildcards, the
-// first piece must be a prefix of the actual one, the last a suffix, and the pieces between two
-// wildcards are found left to right (`[1, ..., 4]` matches `[1, 2, 3, 4]`, `a...b...c` matches
-// `axxbyyc`). The prefix and the suffix must not overlap the text the wildcards matched.
-// A run of dots longer than three is not a wildcard.
+// +ELLIPSIS: `...` of the expected output matches any text. A port of python's
+// `doctest.OutputChecker._ellipsis_match`: the expected output is split on the wildcards, the way
+// `"a....b".split("...")` does — the pieces of `a....b` are `a`, the empty one and `b`, so a
+// run of four dots is one wildcard and one dot, not a longer wildcard — the first piece must be
+// a prefix of the actual one, the last one a suffix, and the pieces between two wildcards are
+// found left to right (`[1, ..., 4]` matches `[1, 2, 3, 4]`, `a...b...c` matches `axxbyyc`).
+// The wildcards match only what the prefix and the suffix leave between them: they may not run
+// into the suffix (`a...xy...y` does not match `axy`) and they may not overlap each other
+// (`aa...aa` does not match `aaa`). Without a wildcard the two texts must be equal.
 bool ellipsis_match(std::string const& want, std::string const& got) {
-    // the pieces of `want` around its wildcards
+    // the pieces of `want` around its wildcards: python's `want.split('...')`
+    static std::string const wildcard = "...";
     std::vector<std::string> pieces;
-    std::string              current;
-    std::size_t              k = 0;
-    while (k < want.size()) {
-        if (want.compare(k, 3, "...") == 0 && (k + 3 >= want.size() || want[k + 3] != '.')) {
-            pieces.push_back(current);
-            current.clear();
-            k += 3;
-            continue;
+    std::size_t              from = 0;
+    while (true) {
+        std::size_t const at = want.find(wildcard, from);
+        if (at == npos) {
+            pieces.push_back(want.substr(from));
+            break;
         }
-        current.push_back(want[k]);
-        k += 1;
+        pieces.push_back(want.substr(from, at - from));
+        from = at + wildcard.size();
     }
-    pieces.push_back(current);
+
+    // a single piece is no wildcard at all: the texts must be equal
+    if (pieces.size() == 1) {
+        return want == got;
+    }
 
     // the first piece is a prefix, the last one a suffix, the wildcards between them match
     // whatever is left, from left to right
@@ -154,14 +160,19 @@ bool ellipsis_match(std::string const& want, std::string const& got) {
         got.compare(got.size() - suffix.size(), suffix.size(), suffix) != 0) {
         return false;
     }
-    std::size_t start = prefix.size();
-    std::size_t end   = got.size() - suffix.size();
+    std::size_t const start = prefix.size();
+    std::size_t const end   = got.size() - suffix.size();
+    if (start > end) {
+        // the prefix and the suffix leave nothing between them
+        return false;
+    }
+    std::size_t pos = start;
     for (std::size_t i = 1; i + 1 < pieces.size(); i++) {
-        std::size_t const found = got.find(pieces[i], start);
-        if (found == npos || found > end) {
+        std::size_t const found = got.find(pieces[i], pos);
+        if (found == npos || found + pieces[i].size() > end) {
             return false;
         }
-        start = found + pieces[i].size();
+        pos = found + pieces[i].size();
     }
     return true;
 }
