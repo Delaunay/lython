@@ -115,11 +115,11 @@ int main(int argc, const char* argv[]) {
     // has no option with an `=` value, so the tokens that carry one are taken out of the command
     // line before the parser sees them. They are kept in the argv of the command that runs
     // (Command::argv), so the command reads the options itself
-    std::vector<std::string> coverage_argv(argv + 1, argv + argc);
-    read_coverage_options(coverage_argv);
+    std::vector<std::string> parsed_argv(argv + 1, argv + argc);
+    read_coverage_options(parsed_argv);
     std::vector<const char*> parsed;
     parsed.push_back(argv[0]);
-    for (std::string const& token: coverage_argv) {
+    for (std::string const& token: parsed_argv) {
         parsed.push_back(token.c_str());
     }
 

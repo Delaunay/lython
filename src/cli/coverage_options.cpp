@@ -2,7 +2,6 @@
 
 #include <argparse/argparse.hpp>
 
-#include <algorithm>
 #include <stdexcept>
 
 namespace lython {
@@ -28,8 +27,8 @@ CoverageOptions read_coverage_options(std::vector<std::string>& argv) {
     CoverageOptions options;
     // the tokens the command takes: every one of them is erased, so the parser never sees the
     // `=` spellings of the ticket (`lython tests --coverage=lcov` would otherwise read `lcov`
-    // as a second positional of the command)
-    std::vector<std::string> taken;
+    // as a second positional of the command). The parser is given the argv they were taken out
+    // of (cli.cpp), the command reads them off its own copy (Command::argv)
     for (std::size_t at = 0; at < argv.size();) {
         std::string const& token = argv[at];
         std::string        value;
@@ -41,15 +40,12 @@ CoverageOptions read_coverage_options(std::vector<std::string>& argv) {
             continue;
         }
         if (token == "--coverage") {
-            taken.push_back(argv[at]);
             argv.erase(argv.begin() + static_cast<std::ptrdiff_t>(at));
             options.measure = true;
             continue;
         }
         if (token == "--coverage-report" || token == "--cov-include" || token == "--cov-omit") {
             take_pair(argv, at, token, value);
-            taken.push_back(token);
-            taken.push_back(value);
             if (token == "--coverage-report") {
                 options.measure = true;
                 options.format  = value;
@@ -64,7 +60,6 @@ CoverageOptions read_coverage_options(std::vector<std::string>& argv) {
         if (equal != std::string::npos && token.compare(0, equal, "--coverage") == 0) {
             // `--coverage=lcov`: the option and its value are one token, the parser never sees it
             value = token.substr(equal + 1);
-            taken.push_back(token);
             argv.erase(argv.begin() + static_cast<std::ptrdiff_t>(at));
             options.measure = true;
             options.format  = value;
@@ -77,23 +72,16 @@ CoverageOptions read_coverage_options(std::vector<std::string>& argv) {
             continue;
         }
         if (token.compare(0, COV_INCLUDE, "--cov-include=") == 0) {
-            taken.push_back(token);
             options.include.push_back(token.substr(COV_INCLUDE));
             argv.erase(argv.begin() + static_cast<std::ptrdiff_t>(at));
             continue;
         }
         if (token.compare(0, COV_OMIT, "--cov-omit=") == 0) {
-            taken.push_back(token);
             options.omit.push_back(token.substr(COV_OMIT));
             argv.erase(argv.begin() + static_cast<std::ptrdiff_t>(at));
             continue;
         }
         at += 1;
-    }
-    // the tokens the command must not see: erased from the copy it keeps (Command::argv), so the
-    // command itself can read them and the parser is not given them
-    for (std::string const& token: taken) {
-        argv.erase(std::remove(argv.begin(), argv.end(), token), argv.end());
     }
     return options;
 }

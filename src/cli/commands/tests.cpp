@@ -995,14 +995,18 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     // parsed are merged into them
     CoverageOptions coverage;
     try {
-        coverage = read_coverage_options(argv);
+        // a copy: the options are erased from the copy the parser was not given, the command's own
+        // argv keeps them (cli.cpp)
+        std::vector<std::string> options_argv(argv.begin(), argv.end());
+        coverage = read_coverage_options(options_argv);
         merge_coverage_args(args, coverage);
         options.coverage_measure = coverage.measure;
         options.coverage_format  = coverage_format(coverage.format);
         options.coverage_include = coverage.include;
         options.coverage_omit    = coverage.omit;
     } catch (std::invalid_argument const& error) {
-        std::cerr << "lython " << name << ": " << error.what() << "\n";
+        // the same shape as the message the parser gives an option it cannot parse (cli.cpp)
+        std::cerr << error.what() << std::endl;
         return ExitStatus::Usage;
     }
 

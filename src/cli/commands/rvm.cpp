@@ -189,11 +189,15 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     // parse are merged into them
     CoverageOptions coverage;
     try {
-        coverage = read_coverage_options(argv);
+        // a copy: the options are erased from the copy the parser was not given, the command's own
+        // argv keeps them for the next call (the tests runner runs a file per VM)
+        std::vector<std::string> options_argv(argv.begin(), argv.end());
+        coverage = read_coverage_options(options_argv);
         merge_coverage_args(args, coverage);
         coverage.format = coverage_format(coverage.format);
     } catch (std::invalid_argument const& error) {
-        std::cerr << error.what() << "\n";
+        // the same shape as the message the parser gives an option it cannot parse (cli.cpp)
+        std::cerr << error.what() << std::endl;
         return 1;
     }
 
