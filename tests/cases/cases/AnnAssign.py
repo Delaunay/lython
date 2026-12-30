@@ -127,9 +127,20 @@ x: (y := int) = 1
 # >> error:: SyntaxError: named expression cannot be used within an annotation
 
 
-# > sema: the annotation is the type of its own value, it does not restrict the next assignments (python ignores it: `match: int = 6; match = [1]` runs, the variable is unknown afterwards)
+# > sema: one name, one type: the annotation fixes the type of the name, a later value of another type is an error (`Any` opts out)
 # >> code
 match: int = 6
+match = [1, 2, 3]
+match = {"a": 1}
+match = lambda x: x * 2
+match = 7
+# <<
+
+# >> error:: TypeError: 'match' is int, it cannot be a Array[i32]; annotate it Any to allow both
+
+# > sema: a name declared `Any` holds values of several types (the escape hatch of the rule)
+# >> code
+match: Any = 6
 match = [1, 2, 3]
 match[0] = "a"
 match = {"a": 1}

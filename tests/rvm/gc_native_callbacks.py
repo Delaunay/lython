@@ -1,5 +1,6 @@
 # collections inside the callbacks of native code: the values the natives hold (the keys
 # computed so far, the best key, the items of an iterable, the total of sum()) must survive
+from typing import Any
 N = 10000
 
 
@@ -9,7 +10,7 @@ def gen(n):
 
 
 # sorted / list.sort: every key is a new list, the keys made before a collection are kept
-s = sorted(range(N), key=lambda x: [-x, str(x)])
+s: Any = sorted(range(N), key=lambda x: [-x, str(x)])
 print(len(s), s[:3], s[-3:])
 words = [str(i) for i in range(N)]
 words.sort(key=lambda w: (len(w), [w[::-1]]), reverse=True)
@@ -39,7 +40,7 @@ print(len(",".join(p[1] for p in gen(N))))
 print(sum(map(lambda p: len(p[1]), gen(N))))
 print(list(map(lambda a, b: [a[0] + b[0]], gen(N), gen(N)))[-1])
 print(len(list(filter(lambda p: [p] and p[0] % 2, gen(N)))))
-last = None
+last: Any = None
 for t in zip(gen(N), gen(N), map(lambda p: [p], gen(N))):
     last = t
 print(last)
@@ -89,7 +90,7 @@ class Key:
 
 M = 3000
 keys = [Key((i * 7919) % M) for i in range(M)]
-s = sorted(keys)
+s: Any = sorted(keys)
 print(s[:2], s[-2:])
 print(min(keys), max(keys, key=lambda k: Key(-k.v)))
 print(len(set(keys)), len(set(keys + keys)), len(frozenset(k for k in keys)))

@@ -441,9 +441,14 @@ void write_fuzz_file(String const& name, String const& code) {
 }
 
 // The sema errors of a lowered module (SEMA -> LOWERING -> SEMA)
-static Array<String> lowered_sema_errors(Module* lowered) {
+static Array<String> lowered_sema_errors(Module* lowered, Array<StringRef> const* open_names = nullptr) {
     SemanticAnalyser sema;
     sema.rewrite_calls = false;
+    // the names of the lowering pass (its temporaries) are open: the "one name, one type" rule
+    // does not hold on the lowered tree
+    if (open_names != nullptr) {
+        sema.open_names = *open_names;
+    }
     sema.exec(lowered, 0);
     Array<String> errors;
     for (auto& err: sema.errors) {
@@ -591,7 +596,7 @@ void run_testcase(String const& folder, String const& name, Array<TestCase> case
 
             // SEMA -> LOWERING -> SEMA: the lowering of a valid program is valid
             if (errors.empty()) {
-                Array<String> lowered_errors = lowered_sema_errors(anf_mod);
+                Array<String> lowered_errors = lowered_sema_errors(anf_mod, &anf.temps);
                 INFO("the lowered code has sema errors: " << join("\n", lowered_errors));
                 CHECK(lowered_errors.empty());
             }
@@ -817,7 +822,7 @@ TEST_CASE("SEMA_rvm_programs") {
 
                 ANormalForm   folded_anf;
                 Module*       folded_lowered        = cast<Module>(folded_anf.module(mod, 0));
-                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered, &folded_anf.temps);
                 INFO(name << ": the lowered folded program has " << folded_lowered_errors.size() << " sema errors");
                 CHECK(folded_lowered_errors.empty());
                 delete folded_lowered;
@@ -828,7 +833,7 @@ TEST_CASE("SEMA_rvm_programs") {
                 ANormalForm anf;
                 Module*     lowered = cast<Module>(anf.module(mod, 0));
 
-                Array<String>     lowered_errors = lowered_sema_errors(lowered);
+                Array<String>     lowered_errors = lowered_sema_errors(lowered, &anf.temps);
                 std::stringstream shown;
                 for (std::size_t i = 0; i < lowered_errors.size() && i < 20; i++) {
                     shown << "  " << lowered_errors[i] << "\n";
@@ -858,7 +863,7 @@ TEST_CASE("SEMA_rvm_programs") {
                 // SEMA -> FOLD -> LOWERING -> SEMA
                 ANormalForm   folded_anf;
                 Module*       folded_lowered = cast<Module>(folded_anf.module(mod, 0));
-                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered);
+                Array<String> folded_lowered_errors = lowered_sema_errors(folded_lowered, &folded_anf.temps);
                 std::stringstream folded_lowered_shown;
                 for (std::size_t i = 0; i < folded_lowered_errors.size() && i < 20; i++) {
                     folded_lowered_shown << "  " << folded_lowered_errors[i] << "\n";
@@ -909,7 +914,7 @@ static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_o
     if (errors.empty()) {
         ANormalForm   anf;
         Module*       lowered        = cast<Module>(anf.module(mod, 0));
-        Array<String> lowered_errors = lowered_sema_errors(lowered);
+        Array<String> lowered_errors = lowered_sema_errors(lowered, &anf.temps);
         for (String const& err: lowered_errors) {
             UNSCOPED_INFO("lowered: " << err);
         }
@@ -1222,7 +1227,7 @@ TEST_CASE("SEMA_Soundness") {
          "def squares(n: int) -> int:\n"
          "    for i in range(n):\n"
          "        yield i * i\n"
-         "it = squares(3)\n"
+         "it: Any = squares(3)\n"
          "print(next(it), it.send(None), it.__qualname__)\n"
          "d = {'a': 1, 'b': 2}\n"
          "k = d.keys()\n"
@@ -1558,5 +1563,259 @@ TEST_CASE("SEMA_Soundness") {
             CHECK(errors == c.errors);
             CHECK(lowered_ok);
         }
+    }
+}
+
+// one name, one type: the first binding of a name in its scope fixes its type, a later binding
+// of another type is an error (`Any` opts out). The report points at the first declaration.
+TEST_CASE("SEMA_One_Name_One_Type") {
+    auto has = [](std::vector<std::string> const& errors, std::string const& what) {
+        for (std::string const& error: errors) {
+            if (error.find(what) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    SECTION("annotated redeclaration") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("x: i32 = 1\nx: str = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' redeclared as str, was i32 at line 1"));
+    }
+    SECTION("annotated name assigned another type") {
+        bool lowered = true;
+        // a plain assignment does not redeclare the name: it is a value of another type
+        // assigned to it, the message of the inferred names (the line of the first declaration
+        // is in the related location of the record)
+        auto errors  = sema_errors_of("x: i32 = 1\nx = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is i32, it cannot be a str"));
+        // the same for a name annotated with a builtin type of the stubs
+        auto builtin = sema_errors_of("x: i32 = 0\nx = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(builtin.begin(), builtin.end())));
+        REQUIRE(builtin.size() == 1);
+        CHECK(has(builtin, "'x' is i32, it cannot be a str"));
+    }
+    SECTION("unannotated name assigned another type") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("x = 1\nx = \"s\"\n", lowered);
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is i32, it cannot be a str; annotate it Any to allow both"));
+    }
+    SECTION("Any opts out") {
+        bool lowered = true;
+        CHECK(sema_errors_of("x: Any = 1\nx = \"s\"\nx = 1.5\n", lowered).empty());
+        // the marker of the rule under its other spellings
+        CHECK(sema_errors_of("x: Any | str = 1\nx = \"s\"\n", lowered).empty());
+    }
+    SECTION("one report per name") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("t = 0\nt = \"s\"\nt = 1.5\n", lowered);
+        REQUIRE(errors.size() == 1);
+    }
+    SECTION("the scopes are separate") {
+        bool lowered = true;
+        // the rule is per scope: the same name of two functions is reported once per function
+        // (the name of the module is a third one of its own)
+        auto errors  = sema_errors_of("def f():\n    x = 1\n    x = \"s\"\n"
+                                      "def g():\n    x = 1\n    x = \"s\"\n",
+                                      lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 2);
+        CHECK(has(errors, "'x' is i32, it cannot be a str"));
+        // a name reported in one scope does not silence the same name of another one
+        auto nested  = sema_errors_of("def f():\n    x = 1\n    x = \"s\"\n"
+                                      "def g():\n    def h():\n        x = 1\n        x = \"s\"\n",
+                                      lowered);
+        INFO(join("\n", Array<String>(nested.begin(), nested.end())));
+        REQUIRE(nested.size() == 2);
+    }
+    SECTION("the branches do not join") {
+        bool lowered = true;
+        // the branches of an `if` are two bindings of the same name of the same scope and the
+        // rule reports the one that does not match the type of the first (there is no implicit
+        // join of the branches to a union): a name bound before the `if` and again in one of
+        // its branches is reported (the condition is not a constant, the branches are analysed)
+        auto errors  = sema_errors_of("c = True\nif c:\n    x = 1\n    x = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        CHECK(has(errors, "is i32, it cannot be a str"));
+        // the two branches of an `if` bind the same name with two types: the rule reports it,
+        // the branches are not joined to a union
+        auto branches = sema_errors_of("c = True\nif c:\n    y = 1\nelse:\n    y = \"s\"\n",
+                                       lowered);
+        INFO(join("\n", Array<String>(branches.begin(), branches.end())));
+        REQUIRE(branches.size() == 1);
+        CHECK(has(branches, "'y' is i32, it cannot be a str"));
+        // the same inside a function
+        auto local = sema_errors_of("def f(c):\n    if c:\n        y = 1\n    else:\n        y = \"s\"\n",
+                                    lowered);
+        INFO(join("\n", Array<String>(local.begin(), local.end())));
+        REQUIRE(local.size() == 1);
+        CHECK(has(local, "'y' is i32, it cannot be a str"));
+        // the branches of a name declared `Any` hold values of several types
+        CHECK(sema_errors_of("c = True\nif c:\n    y: Any = 1\nelse:\n    y = \"s\"\n", lowered)
+                  .empty());
+    }
+    SECTION("a class attribute keeps its first type") {
+        bool lowered = true;
+        auto errors  = sema_errors_of("class C:\n    x: i32 = 0\n    x = \"s\"\n", lowered);
+        REQUIRE(errors.size() == 1);
+    }
+    SECTION("the same type is not a retype") {
+        bool lowered = true;
+        CHECK(sema_errors_of("class C:\n    x: i32 = 0\n\n    def __init__(self):\n"
+                             "        self.x = 2\n",
+                             lowered)
+                  .empty());
+    }
+    SECTION("a value of the type of the name is not a retype") {
+        bool lowered = true;
+        // a plain assignment of a value the name accepts is not a redeclaration of it, whatever
+        // the annotation of the name is (`x: int = 0` then `x = 2`)
+        CHECK(sema_errors_of("x: int = 0\nx = 2\ny: i32 = 0\ny = 3\n", lowered).empty());
+        // the same for the attributes a method binds on `self`
+        CHECK(sema_errors_of("class N:\n    x: int = 0\n\n    def set(self, v: int):\n"
+                             "        self.x = v\n",
+                             lowered)
+                  .empty());
+        // the attributes a method binds on `self` keep their first type too: the report of the
+        // rule is the only diagnostic of the attribute (its uses are not reported again). The
+        // attribute is reported through the typecheck of the binding of it, the name of it is
+        // the one the report of the rule carries
+        auto self_attr = sema_errors_of("class N:\n\n    def __init__(self):\n"
+                                        "        self.x = 1\n\n    def set(self):\n"
+                                        "        self.x = \"s\"\n\n    def get(self):\n"
+                                        "        return self.x\n",
+                                        lowered);
+        INFO(join("\n", Array<String>(self_attr.begin(), self_attr.end())));
+        REQUIRE(self_attr.size() == 1);
+        CHECK(has(self_attr, "`self.x` of type `i32` is not compatible with"));
+        // a value of another type is still an error: the name is bound with the type of its
+        // first binding, so the report of the rule is the only diagnostic of it (its uses are
+        // not reported again, the name keeps the type of the first binding)
+        auto errors = sema_errors_of("x: int = 0\nx = \"s\"\nprint(x)\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'x' is int, it cannot be a str"));
+        // the same for a name sema infers: the first assignment fixes its type (`i32`), the
+        // second one does not match it and the name keeps the type of the first one
+        auto inferred = sema_errors_of("x = 1\nx = \"s\"\nprint(x)\n", lowered);
+        INFO(join("\n", Array<String>(inferred.begin(), inferred.end())));
+        REQUIRE(inferred.size() == 1);
+        CHECK(has(inferred, "'x' is i32, it cannot be a str"));
+    }
+    SECTION("an unannotated parameter does not fix the type of the name") {
+        bool lowered = true;
+        // the parameter of a function is bound before its body is analysed, but sema does not
+        // know the type of its value: the first binding of the body is its first one sema knows
+        CHECK(sema_errors_of("def f(a):\n    a = \"s\"\n", lowered).empty());
+        // the body binds the name twice: the first body binding (`a = 1`) fixes the type of the
+        // name, the second one (`a = "s"`) is a retype of it
+        auto errors = sema_errors_of("def f(a):\n    a = 1\n    a = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+    }
+    SECTION("an annotated parameter keeps its annotation") {
+        bool lowered = true;
+        // the annotation of the parameter fixes its type: a value of another type is an error,
+        // a plain assignment does not redeclare the name (the message is the one of an inferred
+        // name)
+        auto errors  = sema_errors_of("def f(a: i32):\n    a = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(errors.begin(), errors.end())));
+        REQUIRE(errors.size() == 1);
+        CHECK(has(errors, "'a' is i32, it cannot be a str"));
+        // a second annotation of another type redeclares the parameter
+        auto again   = sema_errors_of("def f(a: i32):\n    a: str = \"s\"\n", lowered);
+        INFO(join("\n", Array<String>(again.begin(), again.end())));
+        REQUIRE(again.size() == 1);
+        CHECK(has(again, "'a' redeclared as str, was i32"));
+        // a value of the type of the annotation is not a retype of it
+        CHECK(sema_errors_of("def f(a: i32):\n    a = 2\n", lowered).empty());
+    }
+    SECTION("the target of a for does not fix the type of the name") {
+        bool lowered = true;
+        // the loop binds its target again at every step: the binding of the target is not the
+        // first binding sema knows of the name
+        CHECK(sema_errors_of("def f(xs):\n    for x in xs:\n        pass\n    x = \"s\"\n",
+                             lowered)
+                  .empty());
+        // a name bound before the loop keeps its type: the loop is not a retype of it
+        CHECK(sema_errors_of("def f(xs):\n    x = 1\n    for x in xs:\n        pass\n", lowered)
+                  .empty());
+    }
+    SECTION("the code and the related location") {
+        String  code(String("x: i32 = 1\nx: str = \"s\"\n"));
+        StringBuffer reader(code, String("snippet.ly"));
+        Lexer    lex(reader);
+        Parser   parser(lex);
+        Module* mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+
+        SemanticAnalyser sema;
+        sema.exec(mod, 0);
+        Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+        INFO(diagnostics.size());
+        REQUIRE(diagnostics.size() == 1);
+        Diagnostic const& diagnostic = diagnostics[0];
+        CHECK(diagnostic.code == "E-type-redeclared");
+        REQUIRE(diagnostic.related.size() == 1);
+        CHECK(std::string(diagnostic.related[0].message.data(),
+                          diagnostic.related[0].message.size()) == "first declared here");
+        CHECK(diagnostic.related[0].range.lineno == 1);
+        // the related location is the name `x` of the first declaration (`x: i32 = 1`), not
+        // its value `1` (columns 9..10)
+        CHECK(diagnostic.related[0].range.col_offset == 0);
+        CHECK(diagnostic.related[0].range.end_col_offset == 1);
+        // the same for a name sema infers: the first assignment fixes its type, the second one
+        // does not match it, and the related location is the name of the first assignment
+        String  inferred(String("x = 1\nx = \"s\"\n"));
+        StringBuffer reader2(inferred, String("snippet.ly"));
+        Lexer    lex2(reader2);
+        Parser   parser2(lex2);
+        Module* mod2 = parser2.parse_module();
+        REQUIRE(!parser2.has_errors());
+
+        SemanticAnalyser sema2;
+        sema2.exec(mod2, 0);
+        Array<Diagnostic> diagnostics2 = sema2.diagnostics(&lex2);
+        INFO(diagnostics2.size());
+        REQUIRE(diagnostics2.size() == 1);
+        CHECK(std::string(diagnostics2[0].code) == "E-type-incompatible");
+        REQUIRE(diagnostics2[0].related.size() == 1);
+        CHECK(diagnostics2[0].related[0].range.lineno == 1);
+        // the related location is the name `x` of the first assignment (`x = 1`), not its
+        // value `1` (columns 4..5)
+        CHECK(diagnostics2[0].related[0].range.col_offset == 0);
+        CHECK(diagnostics2[0].related[0].range.end_col_offset == 1);
+
+        // an unannotated parameter does not fix the type: the related location is the `a` of
+        // the first body binding (`a = 1`, line 2, column 4), not the parameter; a module name
+        // of the same spelling is another name
+        String  param(String("a = 0\n\ndef f(a):\n    a = 1\n    a = \"s\"\n"));
+        StringBuffer reader3(param, String("snippet.ly"));
+        Lexer    lex3(reader3);
+        Parser   parser3(lex3);
+        Module* mod3 = parser3.parse_module();
+        REQUIRE(!parser3.has_errors());
+
+        SemanticAnalyser sema3;
+        sema3.exec(mod3, 0);
+        Array<Diagnostic> diagnostics3 = sema3.diagnostics(&lex3);
+        INFO(diagnostics3.size());
+        REQUIRE(diagnostics3.size() == 1);
+        CHECK(std::string(diagnostics3[0].code) == "E-type-incompatible");
+        CHECK(diagnostics3[0].range.lineno == 5);
+        REQUIRE(diagnostics3[0].related.size() == 1);
+        CHECK(diagnostics3[0].related[0].range.lineno == 4);
+        CHECK(diagnostics3[0].related[0].range.col_offset == 4);
+        CHECK(diagnostics3[0].related[0].range.end_col_offset == 5);
+        delete mod;
+        delete mod2;
+        delete mod3;
     }
 }
