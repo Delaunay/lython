@@ -1858,9 +1858,12 @@ TEST_CASE("RVM_strict_sema_imports") {
             file << "x = 9\n";
         }
         std::string const main = "import sys\n"
-                                 "sys.path.append(\"" + extra.string() + "\")\n"
+                                 "sys.path.append(\"" + extra.generic_string() + "\")\n"
                                  "import amod\n"
                                  "print('live ok', amod.y)\n";
+        // the path is inside a python string literal: a native windows path ("C:\\Users\\...")
+        // would be a lexer error (\U escape), so the source carries the generic form
+        REQUIRE(main.find('\\') == std::string::npos);
         rvm::VM           vm;
         std::stringstream out;
         vm.out           = &out;
