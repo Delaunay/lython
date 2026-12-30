@@ -475,6 +475,9 @@ struct VM {
     // the deadline of the run (VM::time_exceeded), 0 when there is no time limit: the wall time
     // the run started at plus time_limit. Set by run_module (the entry point of a run)
     std::chrono::steady_clock::time_point run_deadline;
+    // the deadline of the blocking waits: the deadline of the run that is running now. A VM run
+    // twice does not wait until the deadline of the run before it (VM::wait_deadline)
+    std::chrono::steady_clock::time_point waits_deadline;
     // true when max_depth was set by a limit (VM::sandbox): its RecursionError is then also
     // recorded as StopReason::Depth, the host sees it even when the guest catches it
     bool     depth_limited = false;

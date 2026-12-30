@@ -269,12 +269,12 @@ void VM::check_limits() {
 }
 
 std::chrono::steady_clock::time_point VM::wait_deadline() const {
-    // the wall time of the run (VM::time_limit): the wait ends at the deadline of the run, the
-    // epoch (no deadline) when the VM has none
+    // the wall time of the run (VM::time_limit): the wait ends at the deadline of the run that is
+    // running now, the epoch (no deadline) when the VM has none
     if (time_limit == 0) {
         return {};
     }
-    return run_deadline;
+    return waits_deadline;
 }
 
 void VM::check_deadline(std::chrono::steady_clock::time_point deadline) const {
@@ -3592,6 +3592,9 @@ RunResult VM::run_module(Proto* proto, Module* module) {
                              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                  std::chrono::duration<double>(time_limit))
                        : std::chrono::steady_clock::time_point{};
+    // the deadline of the waits is the one of this run: a VM run twice does not wait until the
+    // deadline of the run before it (VM::wait_deadline, loop_sleep)
+    waits_deadline = run_deadline;
     // the heap of the run starts from what it holds now: a VM run twice does not count the heap
     // of the first run twice (VM::memory_used, VM::check_limits)
     std::size_t heap_at_start = memory_cap != 0 ? memory_used() : 0;
