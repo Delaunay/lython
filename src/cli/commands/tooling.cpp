@@ -1,6 +1,9 @@
 #include "cli/commands/tooling.h"
 
 #include "logging/logging.h"
+#include "revision_data.h"
+#include "sema/importlib.h"
+#include "utilities/strings.h"
 
 #include <cstdio>
 #include <iostream>
@@ -33,11 +36,44 @@ void register_lsp_methods(jsonrpc::Dispatcher& dispatcher) {
     dispatcher.register_method("exit", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
 }
 
-// the MCP methods of the transport itself: `initialize` and `ping`. The tools and the resources
-// are registered on top of the same dispatcher
+// the version of the protocol the MCP server implements, answered when the client asks for none
+constexpr char const* mcp_protocol_version = "2025-06-18";
+
+// the MCP methods of the transport itself: `initialize` (the version the client asked for, ours
+// when it asked for none), `tools/list` and `ping`. The tools are registered on top of the same
+// dispatcher (the tool table is empty until the code tools land)
 void register_mcp_methods(jsonrpc::Dispatcher& dispatcher) {
-    register_initialize(dispatcher, jsonrpc::Value(jsonrpc::Object{{"tools", jsonrpc::Value(jsonrpc::Object{})}}));
-    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(); });
+    dispatcher.register_method("initialize", [](jsonrpc::Value const& params) {
+        jsonrpc::Value version(mcp_protocol_version);
+        if (jsonrpc::Value const* asked = params.find("protocolVersion")) {
+            if (asked->is_string() && !asked->as_string().empty()) {
+                version = jsonrpc::Value(asked->as_string());
+            }
+        }
+
+        jsonrpc::Object server_info;
+        server_info.emplace_back("name", jsonrpc::Value("lython"));
+        server_info.emplace_back("version", jsonrpc::Value(std::string(_HASH)));
+
+        jsonrpc::Object capabilities;
+        capabilities.emplace_back("tools", jsonrpc::Value(jsonrpc::Object{}));
+
+        jsonrpc::Object result;
+        result.emplace_back("protocolVersion", version);
+        result.emplace_back("serverInfo", jsonrpc::Value(std::move(server_info)));
+        result.emplace_back("capabilities", jsonrpc::Value(std::move(capabilities)));
+        return jsonrpc::Value(std::move(result));
+    });
+
+    // the tools of the server: an empty table until the code tools land
+    dispatcher.register_method("tools/list", [](jsonrpc::Value const&) {
+        jsonrpc::Object result;
+        result.emplace_back("tools", jsonrpc::Array());
+        return jsonrpc::Value(std::move(result));
+    });
+
+    // the MCP `ping` answers an empty object (the LSP `ping` of the base protocol answers null)
+    dispatcher.register_method("ping", [](jsonrpc::Value const&) { return jsonrpc::Value(jsonrpc::Object{}); });
 }
 
 }  // namespace
@@ -157,7 +193,29 @@ int LspCmd::main(argparse::ArgumentParser const& /*args*/) {
     return serve(jsonrpc::Framing::Header, dispatcher);
 }
 
-int McpCmd::main(argparse::ArgumentParser const& /*args*/) {
+argparse::ArgumentParser* McpCmd::parser() {
+    argparse::ArgumentParser* p = new_parser();
+
+    p->add_argument("--root")  //
+        .help("the directory the server works in")
+        .default_value(std::string("."));
+
+    p->add_argument("--path")  //
+        .help("additional import path")
+        .default_value(std::string(""));
+
+    return p;
+}
+
+int McpCmd::main(argparse::ArgumentParser const& args) {
+    // the extra import path of the tools, as `lython lint --path`
+    std::string path = args.get<std::string>("--path");
+    if (!path.empty()) {
+        ImportLib::instance()->add_to_path(String(path.c_str()));
+    }
+    // the directory the tools read: the code tools of the next part, the table is empty here
+    (void)args.get<std::string>("--root");
+
     jsonrpc::Dispatcher dispatcher;
     register_transport_methods(dispatcher, jsonrpc::Framing::Line);
     return serve(jsonrpc::Framing::Line, dispatcher);
