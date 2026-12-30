@@ -1,5 +1,6 @@
 # sequence * count: the count is an int or has __index__, the other errors are
 # "can't multiply sequence by non-int", a *= b and ** have their own messages
+from typing import Any
 
 
 class I:
@@ -56,7 +57,7 @@ for k in range(4):
                 print(name(a), '*', name(b), '=', a * b)
             except TypeError as e:
                 print(name(a), '*', name(b), 'TypeError', e)
-            x = a
+            x: Any = a  # the sequence is repeated by a value of any type (`x *= b`)
             try:
                 x *= b
                 print(name(a), '*=', name(b), '=', x)
@@ -73,7 +74,7 @@ for v in [Big(), Bad(), 2 ** 100, J(2), True, -1]:
                 elif form == 1:
                     print(v * s)
                 else:
-                    x = s
+                    x: Any = s  # the same: the count is of any type (`x *= v`)
                     x *= v
                     print(x)
             except (TypeError, OverflowError) as e:

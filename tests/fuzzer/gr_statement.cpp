@@ -1,6 +1,7 @@
 #include "libtest_fuzzer.h"
 
 namespace lython {
+namespace grammar {
 
 Branch* simple_stmt() {
     return Builder::make("simple_stmt", [](Builder& self) {
@@ -461,4 +462,5 @@ Branch* continue_() {
     });
 }
 
+}  // namespace grammar
 }  // namespace lython

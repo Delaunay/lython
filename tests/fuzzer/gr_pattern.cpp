@@ -4,6 +4,7 @@
 // Match statement patterns
 //
 namespace lython {
+namespace grammar {
 
 Branch* number();
 Branch* float_();
@@ -161,4 +162,5 @@ Branch* match_or() {
     });
 }
 
+}  // namespace grammar
 }  // namespace lython

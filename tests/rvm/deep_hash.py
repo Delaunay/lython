@@ -1,3 +1,5 @@
+from typing import Any
+
 # the hash of a frozenset is computed once (from the hashes kept in its slots): nested
 # frozensets are not hashed again; nested tuples are hashed without a depth limit (python
 # does not check it)
@@ -8,7 +10,9 @@ print(hash(f) == hash(f), len(f))
 s = {f}
 print(f in s)
 
-t = ()
+# the tuple grows at every step: `t` holds values of several types, it is declared Any
+# (the "one name, one type" rule)
+t: Any = ()
 for i in range(50000):
     t = (t, i)
 print(hash(t) == hash(t))
