@@ -1000,6 +1000,10 @@ struct ClassDef: public StmtNode {
     Optional<Docstring> docstring;
     int                 type_id = -1;
 
+    // The type of the constructor sema built (SemanticAnalyser::build_constructor_type). It is
+    // cached only for a class of the module sema analysed: a class of builtins.pyi is shared by
+    // every analysis of the process, caching on it a type made under one of them would leave the
+    // type pointing into the AST of a module that can be freed
     Arrow* ctor_t = nullptr;
 
     // LOWERING: the variable the class is stored in when it is not `name` (class C[T])

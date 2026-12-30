@@ -150,6 +150,7 @@ TEST_MACRO(rvm_threads . "~[parts]")
 TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
 TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
 TEST_MACRO(rvm_capabilities .)
+TEST_MACRO(rvm_sandbox .)
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
 TEST_MACRO(complexity .)
@@ -432,6 +433,83 @@ SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
   # one line per marker, in order: ctest 4.5 does not let a `.` of a PASS_REGULAR_EXPRESSION
   # cross a newline, so a pattern spanning two lines of the output never matches
   PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
+SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+# the sandbox flags (rvm/limits.h): --sandbox refuses the modules that touch the OS and captures
+# the output, --allow grants exactly the capabilities it names, --deny takes names out of the whole
+# set, an unknown name is an error. One test per run: ctest matches a PASS_REGULAR_EXPRESSION
+# against the whole output of the test, so two patterns of one test are one pattern
+ADD_TEST(
+  NAME lython_rvm_sandbox
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --sandbox --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sandbox PROPERTIES
+  # no capability: print() goes to the buffer of the VM (nothing on stdout), open() is refused
+  PASS_REGULAR_EXPRESSION "^status=0")
+ADD_TEST(
+  NAME lython_rvm_sandbox_allow
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --allow=FileRead,Output --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sandbox_allow PROPERTIES
+  # the sandbox refuses the modules that touch the OS: the io module needs _os, open() is refused
+  PASS_REGULAR_EXPRESSION "^hello.120.refused: No module named '_os'.status=0")
+ADD_TEST(
+  NAME lython_rvm_sandbox_deny
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --deny=Output --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sandbox_deny PROPERTIES
+  # --deny=Output takes the Output capability out of the whole set: the program runs (status 0)
+  # and print() goes to the buffer of the VM, so nothing reaches stdout
+  PASS_REGULAR_EXPRESSION "^status=0")
+SET_TESTS_PROPERTIES(lython_rvm_sandbox_deny PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "^hello")
+ADD_TEST(
+  NAME lython_rvm_sandbox_unknown
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --allow=Syscall --file \"$1\" 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_sandbox_unknown PROPERTIES
+  PASS_REGULAR_EXPRESSION "^unknown capability: Syscall.status=1")
+# --stop-reason: one line on stderr when the run did not finish
+ADD_TEST(
+  NAME lython_rvm_stop_reason
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --stop-reason --file \"$1\" 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/uncaught.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason PROPERTIES
+  # the traceback is between the two lines: the reason is matched on its own, and a run that
+  # finished must not print one at all
+  PASS_REGULAR_EXPRESSION "stopped: exception")
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "stopped: finished")
+# sys.exit(): the run stopped on an exit, its code is the status of the process
+ADD_TEST(
+  NAME lython_rvm_stop_reason_exit
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --stop-reason --file \"$1\" 5 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sys_exit.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason_exit PROPERTIES
+  PASS_REGULAR_EXPRESSION "finally.stopped: exit.status=5")
+# a program that ran to its end: no 'stopped:' line at all
+ADD_TEST(
+  NAME lython_rvm_stop_reason_finished
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --stop-reason --file \"$1\" 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/sandbox.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES
+  PASS_REGULAR_EXPRESSION "^hello.120.read: root:.status=0")
+SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "stopped:")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
