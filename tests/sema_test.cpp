@@ -1391,8 +1391,8 @@ TEST_CASE("SEMA_Soundness") {
     // the modules of the VM's standard library are read by sema (ImportLib::read_source,
     // rvm::module_source): a module that imports one gets the names it binds. `from enum import
     // Enum, auto` is checked twice: `enum` is published by the `inspect` analysis (lib/inspect.py
-    // imports it), and whether that import resolves to lib/enum.py depends on the hash table seed
-    // of the process, so the module is not always in the cache
+    // imports it) and the cache is keyed by the name of the module, so the second analysis reads
+    // the module the first one published (SEMA_rvm_programs checks the same on every program)
     for (int round = 0; round < 2; round++) {
         String       source("from enum import Enum, auto\n");
         StringBuffer reader(source);
