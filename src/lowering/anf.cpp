@@ -1443,14 +1443,27 @@ ExprRet ANF::call(Call_t* n, int depth) {
     ExprNode*    base = nullptr;
     split_chain<Call, ExprNode*>(head, chain, base);
 
+    // the object of the method of a suffix of the chain (`a.m(1).b(2)`: the `a` of `.m`), the
+    // chain is walked from the innermost suffix to the outermost one
+    Array<ExprNode*> objects;
+    objects.reserve(chain.size());
+    for (Call_t* node: chain) {
+        Attribute* method = cast<Attribute>(node->func);
+        objects.push_back(method == nullptr ? nullptr : method->value);
+    }
+
     // the callee of the innermost call of the chain (`base` is it now)
     ExprNode* value = atom(base, depth);
-    return lower_chain(chain, value, depth,
-                       [&](Call_t* node, ExprNode* func) { return lower_call(node, depth, func); });
+    int       index = int(chain.size()) - 1;
+    return lower_chain(chain, value, depth, [&](Call_t* node, ExprNode* func) {
+        ExprNode* object = objects[std::size_t(index--)];
+        return lower_call(node, depth, func, object);
+    });
 }
 
-// obj.m(a, b)  =>  __builtin_getattr(obj, "m")(a, b), `callee` is the lowered `n->func`
-ExprNode* ANF::lower_call(Call_t* n, int depth, ExprNode* func) {
+// obj.m(a, b)  =>  __builtin_getattr(obj, "m")(a, b), `callee` is the lowered `n->func` and
+// `object` the object the method is looked up on (nullptr: the call is not a method call)
+ExprNode* ANF::lower_call(Call_t* n, int depth, ExprNode* func, ExprNode* object) {
     Attribute* method = cast<Attribute>(n->func);
 
     Array<ExprNode*> exprs;
@@ -1501,6 +1514,11 @@ ExprNode* ANF::lower_call(Call_t* n, int depth, ExprNode* func) {
     }
 
     int k = 1;
+    // the object the method is looked up on is the first argument of the call: the VM calls the
+    // unbound method with it (OpCode::CALL, vm.cpp)
+    if (method != nullptr) {
+        new_call->args.push_back(object != nullptr ? object : func);
+    }
     for (int i = 0; i < n->args.size(); i++, k++) {
         new_call->args.push_back(ops[k]);
     }
