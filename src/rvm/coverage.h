@@ -205,6 +205,24 @@ void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
                    std::vector<std::string> const& include = {}, std::vector<std::string> const& omit = {},
                    bool missing = true);
 
+// the reports of the other formats, all of them reading the same records as coverage_text:
+//
+//   * `lcov`: an LCOV tracefile, one record per file (`SF:`, `DA:`, `BRDA:`, `LF`, `LH`, `BRF`,
+//     `BRH`, `end_of_record`). A `DA` line holds 1: the bitmap of a line says whether one of its
+//     instructions ran, the hits are not counted (coverage.h, the header note). A `BRDA` holds
+//     the number of times the side ran, which is 1 or 0 for the same reason; a branch the
+//     folding removed is `-` (no data: lcov reads it as "not covered", it is not one of ours)
+//   * `json`: one object per file (`file`, `statements`, `missed`, `branches`, `partial`,
+//     `percent`, `lines[]`, `branches[]`), the whole document dumped with json::dump
+//   * `annotate`: the source of each file with the coverage.py prefixes: `>>>>>> ` a line that
+//     ran, `!!!!! ` a line that did not, `????? ` an excluded one. The source is read through
+//     VM::read_source, so a frozen module is annotated too
+//
+// `format` is the name of the report (`text`, `lcov`, `json`, `annotate`); an unknown name writes
+// the text report.
+void coverage_report(std::string const& format, Coverage const& coverage, VM& vm, std::ostream& out,
+                     std::vector<std::string> const& include = {}, std::vector<std::string> const& omit = {});
+
 // ---------------------------------------------------------------------------
 // the compile time side (called by compiler.cpp and vm.cpp)
 // ---------------------------------------------------------------------------

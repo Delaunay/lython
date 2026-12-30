@@ -1,0 +1,31 @@
+{
+  "files": [
+    {
+      "file": "tests/coverage/pragma.py",
+      "statements": 4,
+      "missed": 1,
+      "branches": 0,
+      "partial": 0,
+      "percent": 75,
+      "lines": [
+        {
+          "lineno": 3,
+          "executed": true
+        },
+        {
+          "lineno": 6,
+          "executed": true
+        },
+        {
+          "lineno": 7,
+          "executed": false
+        },
+        {
+          "lineno": 19,
+          "executed": true
+        }
+      ],
+      "branches": []
+    }
+  ]
+}

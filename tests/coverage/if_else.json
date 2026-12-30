@@ -1,0 +1,50 @@
+{
+  "files": [
+    {
+      "file": "tests/coverage/if_else.py",
+      "statements": 6,
+      "missed": 1,
+      "branches": 1,
+      "partial": 1,
+      "percent": 83,
+      "lines": [
+        {
+          "lineno": 4,
+          "executed": true
+        },
+        {
+          "lineno": 7,
+          "executed": true
+        },
+        {
+          "lineno": 8,
+          "executed": true
+        },
+        {
+          "lineno": 9,
+          "executed": true
+        },
+        {
+          "lineno": 10,
+          "executed": false
+        },
+        {
+          "lineno": 17,
+          "executed": true
+        }
+      ],
+      "branches": [
+        {
+          "lineno": 8,
+          "ordinal": 0,
+          "kind": 0,
+          "loop": false,
+          "jump": true,
+          "fallthrough": false,
+          "folded_jump": false,
+          "folded_fallthrough": false
+        }
+      ]
+    }
+  ]
+}

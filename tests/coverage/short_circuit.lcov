@@ -1,0 +1,16 @@
+SF:tests/coverage/short_circuit.py
+DA:3,1
+DA:6,1
+DA:7,1
+DA:8,0
+DA:9,1
+DA:12,1
+BRDA:7,7,0,0
+BRDA:7,7,1,1
+BRDA:7,7,0,0
+BRDA:7,7,1,1
+LF:6
+LH:5
+BRF:4
+BRH:2
+end_of_record

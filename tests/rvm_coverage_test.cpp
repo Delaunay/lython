@@ -55,8 +55,9 @@ std::string trim_lines(std::string const& text) {
     return joined;
 }
 
-// the text report of one program: one VM, its own coverage, the report of that run only
-std::string report_of(std::string const& name, std::size_t argc = 1) {
+// the report of one program in one of the formats (`text`, `lcov`, `json`, `annotate`): one VM,
+// its own coverage, the report of that run only
+std::string report_of(std::string const& name, std::string const& format, std::size_t argc = 1) {
     // the path the program runs under: the one the expected report holds, relative to the source
     // tree (the report shows the path of the run, and a ctest runs from the build directory)
     std::string const path    = "tests/coverage/" + name + ".py";
@@ -80,7 +81,7 @@ std::string report_of(std::string const& name, std::size_t argc = 1) {
 
     std::ostringstream out;
     if (result.ok) {
-        rvm::coverage_text(*vm.coverage, vm, out, std::vector<std::string>{path}, {});
+        rvm::coverage_report(format, *vm.coverage, vm, out, std::vector<std::string>{path}, {});
     }
     vm.shutdown();
 
@@ -91,9 +92,19 @@ std::string report_of(std::string const& name, std::size_t argc = 1) {
     return trim_lines(out.str());
 }
 
+// the text report of one program (the format of the ticket)
+std::string report_of(std::string const& name, std::size_t argc = 1) {
+    return report_of(name, "text", argc);
+}
+
 // the report of the run is the expected file
 std::string expected_of(std::string const& name) {
     return trim_lines(read_file(coverage_folder / (name + ".txt")));
+}
+
+// the expected file of a report of another format (`<name>.lcov`, `<name>.json`, ...)
+std::string expected_file_of(std::string const& name, std::string const& format) {
+    return trim_lines(read_file(coverage_folder / (name + "." + format)));
 }
 
 }  // namespace
@@ -225,4 +236,36 @@ TEST_CASE("RVM_coverage_merge") {
     }
     REQUIRE(ifs == 1u);
     REQUIRE(file->partial_count() == 1u);
+}
+
+// ---------------------------------------------------------------------------
+// the other reports: the same programs, each compared with its own expected file
+// ---------------------------------------------------------------------------
+
+// the programs of the text report, each in the three other formats. `folded` and `pragma` are
+// the two whose records hold something the other reports show differently: a branch the folding
+// removed (`-` in the LCOV, `folded_jump` in the JSON, `????? ` in the annotated source) and the
+// lines a `# pragma: no cover` excludes (no `DA` line at all, `????? ` when annotated)
+TEST_CASE("RVM_coverage_lcov") {
+    for (std::string const& name: {"if_else", "loop_never", "short_circuit", "never_called",
+                                   "folded", "pragma"}) {
+        INFO(name);
+        REQUIRE(report_of(name, "lcov", 2) == expected_file_of(name, "lcov"));
+    }
+}
+
+TEST_CASE("RVM_coverage_json") {
+    for (std::string const& name: {"if_else", "loop_never", "short_circuit", "never_called",
+                                   "folded", "pragma"}) {
+        INFO(name);
+        REQUIRE(report_of(name, "json", 2) == expected_file_of(name, "json"));
+    }
+}
+
+TEST_CASE("RVM_coverage_annotate") {
+    for (std::string const& name: {"if_else", "loop_never", "short_circuit", "never_called",
+                                   "folded", "pragma"}) {
+        INFO(name);
+        REQUIRE(report_of(name, "annotate", 2) == expected_file_of(name, "annotate"));
+    }
 }

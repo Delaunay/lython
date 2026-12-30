@@ -1,6 +1,7 @@
 #include "rvm/coverage.h"
 
 #include "ast/nodes.h"
+#include "json/json.h"
 #include "rvm/library.h"
 #include "rvm/value.h"
 #include "rvm/vm.h"
@@ -451,6 +452,15 @@ std::vector<FileCoverage*> Coverage::reported(std::vector<std::string> const& in
 }
 
 std::string Coverage::read_source(VM& vm, std::string const& file) const {
+    // the source the VM compiled (VM::sources, analyse_code): the program that ran under this
+    // path, whatever the loaders of the VM can read now (a ctest runs from the build directory,
+    // the relative path of the record is not one the loaders resolve)
+    auto found = vm.sources.find(file);
+    if (found != vm.sources.end() && !found->second.empty()) {
+        return found->second;
+    }
+    // else the loaders (VM::read_source): the disk with FileRead, the frozen modules, the memory
+    // file systems of a sandbox
     std::string text;
     if (vm.read_source(file, text)) {
         return text;
@@ -542,6 +552,161 @@ void coverage_text(Coverage const& coverage, VM& vm, std::ostream& out,
         for (std::string const& line: lines) {
             out << line << "\n";
         }
+    }
+}
+
+// the LCOV tracefile (coverage.h): one record per file.
+//
+//   SF:<file>            the source file of the record
+//   DA:<line>,<hits>     the line ran (1) or not (0); the hits are not counted (coverage.h)
+//   BRDA:<line>,<block>,<branch>,<taken>
+//                        one side of a branch: 1 when it ran, 0 when it did not, `-` when the
+//                        folding removed it (lcov reads `-` as "no data", not as "missed")
+//   LF / LH              the lines found and the ones hit
+//   BRF / BRH            the branches found and the ones hit
+//   end_of_record
+void coverage_lcov(Coverage const& coverage, std::ostream& out, std::vector<FileCoverage*> const& files) {
+    for (FileCoverage* file: files) {
+        std::vector<ProtoBranch> branches = file->all_branches();
+        std::vector<int>         lines    = file->all_lines();
+        out << "SF:" << file->file << "\n";
+        for (int line: lines) {
+            out << "DA:" << line << "," << (file->line_ran(line) ? 1 : 0) << "\n";
+        }
+        // the branches of a line are numbered from 0, in the order of the record (line then
+        // ordinal): the block of a branch is its line, lcov only needs the pair to tell the
+        // sides of one branch apart
+        for (std::size_t i = 0; i < branches.size(); i++) {
+            BranchSides const sides = file->sides_of(int(i));
+            for (std::size_t side = 0; side < 2; side++) {
+                bool const jumped = side == 0;
+                out << "BRDA:" << branches[i].line << "," << branches[i].line << "," << side << ",";
+                if (jumped ? branches[i].folded_jump : branches[i].folded_fallthrough) {
+                    out << "-";
+                } else {
+                    out << (jumped ? sides.jump : sides.fallthrough) ? 1 : 0;
+                }
+                out << "\n";
+            }
+        }
+        std::size_t found = 0, hit = 0;
+        for (int line: lines) {
+            found += 1;
+            hit += file->line_ran(line) ? 1 : 0;
+        }
+        // the branches lcov finds: the sides of every branch, the ones the folding removed not
+        // counted (they are not of the file). A side that ran is hit
+        std::size_t branches_found = 0, branches_hit = 0;
+        for (std::size_t i = 0; i < branches.size(); i++) {
+            BranchSides const sides = file->sides_of(int(i));
+            for (std::size_t side = 0; side < 2; side++) {
+                bool const jumped = side == 0;
+                if (jumped ? branches[i].folded_jump : branches[i].folded_fallthrough) {
+                    continue;
+                }
+                branches_found += 1;
+                branches_hit += (jumped ? sides.jump : sides.fallthrough) ? 1 : 0;
+            }
+        }
+        out << "LF:" << found << "\n"
+            << "LH:" << hit << "\n"
+            << "BRF:" << branches_found << "\n"
+            << "BRH:" << branches_hit << "\n"
+            << "end_of_record\n";
+    }
+}
+
+// the JSON document of the coverage (coverage.h): one object per file, dumped with json::dump
+json::Value file_json(FileCoverage const& file) {
+    std::vector<ProtoBranch> branches = file.all_branches();
+    json::Object             members;
+    members.emplace_back("file", json::Value(file.file));
+    members.emplace_back("statements", json::Value(int64_t(file.statements())));
+    members.emplace_back("missed", json::Value(int64_t(file.missed())));
+    members.emplace_back("branches", json::Value(int64_t(file.branch_count())));
+    members.emplace_back("partial", json::Value(int64_t(file.partial_count())));
+    members.emplace_back("percent", json::Value(int64_t(file.percent())));
+
+    json::Array lines;
+    for (int line: file.all_lines()) {
+        json::Object line_members;
+        line_members.emplace_back("lineno", json::Value(int64_t(line)));
+        line_members.emplace_back("executed", json::Value(file.line_ran(line)));
+        lines.push_back(json::Value(std::move(line_members)));
+    }
+    members.emplace_back("lines", json::Value(std::move(lines)));
+
+    json::Array branch_json;
+    for (std::size_t i = 0; i < branches.size(); i++) {
+        BranchSides const sides = file.sides_of(int(i));
+        json::Object      branch_members;
+        branch_members.emplace_back("lineno", json::Value(int64_t(branches[i].line)));
+        branch_members.emplace_back("ordinal", json::Value(int64_t(branches[i].ordinal)));
+        branch_members.emplace_back("kind", json::Value(int64_t(branches[i].kind)));
+        branch_members.emplace_back("loop", json::Value(branches[i].loop));
+        branch_members.emplace_back("jump", json::Value(sides.jump));
+        branch_members.emplace_back("fallthrough", json::Value(sides.fallthrough));
+        branch_members.emplace_back("folded_jump", json::Value(branches[i].folded_jump));
+        branch_members.emplace_back("folded_fallthrough", json::Value(branches[i].folded_fallthrough));
+        branch_json.push_back(json::Value(std::move(branch_members)));
+    }
+    members.emplace_back("branches", json::Value(std::move(branch_json)));
+    return json::Value(std::move(members));
+}
+
+void coverage_json(Coverage const& coverage, std::ostream& out, std::vector<FileCoverage*> const& files) {
+    json::Array  files_json;
+    for (FileCoverage* file: files) {
+        files_json.push_back(file_json(*file));
+    }
+    json::Object document;
+    document.emplace_back("files", json::Value(std::move(files_json)));
+    json::Format format;
+    format.pretty = true;
+    format.indent = "  ";
+    out << json::dump(json::Value(std::move(document)), format) << "\n";
+}
+
+// the source with the coverage.py prefixes (coverage.h): `>>>>>> ` ran, `!!!!! ` did not,
+// `????? ` excluded by a pragma or not executable. The source is read through the loaders of the
+// VM, so a frozen module is annotated too
+void coverage_annotate(Coverage const& coverage, VM& vm, std::ostream& out,
+                       std::vector<FileCoverage*> const& files) {
+    for (FileCoverage* file: files) {
+        std::string source = coverage.read_source(vm, file->file);
+        if (source.empty()) {
+            continue;
+        }
+        std::istringstream in(source);
+        int                line = 0;
+        out << "# " << file->file << "\n";
+        for (std::string text; std::getline(in, text);) {
+            line += 1;
+            if (line == 1 && !text.empty() && text.back() == '\r') {
+                text.pop_back();
+            }
+            char const* mark = "       ";
+            if (file->is_excluded(line)) {
+                mark = "????? ";
+            } else if (std::binary_search(begin(file->lines), end(file->lines), line)) {
+                mark = file->line_ran(line) ? ">>>>>> " : "!!!!! ";
+            }
+            out << mark << text << "\n";
+        }
+    }
+}
+
+void coverage_report(std::string const& format, Coverage const& coverage, VM& vm, std::ostream& out,
+                     std::vector<std::string> const& include, std::vector<std::string> const& omit) {
+    std::vector<FileCoverage*> files = coverage.reported(include, omit);
+    if (format == "lcov") {
+        coverage_lcov(coverage, out, files);
+    } else if (format == "json") {
+        coverage_json(coverage, out, files);
+    } else if (format == "annotate") {
+        coverage_annotate(coverage, vm, out, files);
+    } else {
+        coverage_text(coverage, vm, out, include, omit);
     }
 }
 
