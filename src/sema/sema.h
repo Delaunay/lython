@@ -830,6 +830,18 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the module changes the importer (sys.modules, sys.meta_path, sys.path_hooks, sys.path):
     // a module sema does not find can exist, ModuleNotFoundError is not reported
     bool             dynamic_imports = false;
+    // the flags of the module the analyser analysed last, kept when the module is done: the
+    // `RestoreAttributes` guard of `module()` clears `dynamic_names` / `dynamic_attributes` /
+    // `dynamic_imports` when it leaves the module (an imported module must not mark the module
+    // that imported it), so a caller that reads the flags after `exec` cannot tell whether the
+    // module wrote a name it could not see. `module_flags` is that copy, made before they are
+    // cleared (src/tooling/module.cpp reads it)
+    struct ModuleFlags {
+        bool dynamic_names      = false;
+        bool dynamic_attributes = false;
+        bool dynamic_imports    = false;
+    };
+    ModuleFlags module_flags;
     // the default values of the methods, evaluated by the class body (their types)
     Dict<ExprNode*, TypeExpr*> class_defaults;
     // the class of the methods (the private parameter names are mangled)

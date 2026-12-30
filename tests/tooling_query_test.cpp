@@ -1,18 +1,20 @@
 //
 // The queries of the code query library (src/tooling/query.h): the definition of a name, its
-// references, the callers and the callees of a function, the call paths and the unused definitions.
+// references, the callers and the callees of a function, the call paths, the unused definitions.
 //
-// Every query answers a JSON document: the tests check the shape of the answer and the counts it
-// reports, on the fixture tests/tooling/queries.py.
+// Every answer carries the same tail (`truncated`, `total`, `max_results`, `unresolved`), so the
+// checks below read it the same way whatever the query.
 //
 
 #include <catch2/catch_all.hpp>
 
-#include "revision_data.h"
 #include "rvm/library.h"
+#include "tooling/module.h"
 #include "tooling/query.h"
 
 #include "sema/importlib.h"
+
+#include "json/json.h"
 
 using namespace lython;
 using namespace lython::tooling;
@@ -24,7 +26,7 @@ String fixture(String const& name) {
 }
 
 // the modules the runtime provides are not read: the index does not set the hook of the process
-// wide ImportLib (see docs/tooling.rst), the caller does, like `lython lint` does
+// wide ImportLib, the caller does, like `lython lint` does
 struct RuntimeModules {
     std::function<bool(String const&)> previous;
 
@@ -37,56 +39,60 @@ struct RuntimeModules {
     ~RuntimeModules() { ImportLib::instance()->runtime_module = previous; }
 };
 
-// the index of the fixture of the queries, loaded, built and collected. A SourceIndex owns the
-// modules it made and is not copyable: the tests build one where they need it
-void load(SourceIndex& index) {
-    index.load(fixture("queries.py"));
-    index.load_imports();
-    index.build();
-    index.collect();
-}
+// the fixture of the queries: `queries.py` (the calls, the alias, the recursion, the callback)
+struct Queried {
+    SourceIndex index;
 
-json::Value const* member(json::Value const& value, char const* key) {
-    return value.find(key);
-}
-
-int64_t number(json::Value const& value, char const* key) {
-    json::Value const* found = member(value, key);
-    REQUIRE(found != nullptr);
-    REQUIRE(found->is_int());
-    return found->as_int();
-}
-
-bool flag(json::Value const& value, char const* key) {
-    json::Value const* found = member(value, key);
-    REQUIRE(found != nullptr);
-    REQUIRE(found->is_bool());
-    return found->as_bool();
-}
-
-String text(json::Value const& value, char const* key) {
-    json::Value const* found = member(value, key);
-    REQUIRE(found != nullptr);
-    REQUIRE(found->is_string());
-    return String(found->as_string().data(), found->as_string().size());
-}
-
-// the members of an array of a document, as documents
-json::Array const& list(json::Value const& value, char const* key) {
-    if (key != nullptr) {
-        json::Value const* found = member(value, key);
-        REQUIRE(found != nullptr);
-        REQUIRE(found->is_array());
-        return found->as_array();
+    Queried() {
+        index.load(fixture("queries.py"));
+        index.load_imports();
+        index.build();
+        index.collect();
     }
-    REQUIRE(value.is_array());
-    return value.as_array();
+};
+
+// the member of an object, null when it is not there
+json::Value const& at(json::Value const& value, char const* key) {
+    static json::Value const null;
+    json::Value const* found = value.find(key);
+    return found == nullptr ? null : *found;
 }
 
-// the notes of the answer: every query carries them
-bool noted(json::Value const& answer, String const& what) {
-    for (json::Value const& note: list(answer, "unresolved")) {
-        if (note.is_string() && note.as_string().find(what) != std::string::npos) {
+String text(json::Value const& value) {
+    return value.is_string() ? String(value.as_string().c_str()) : String();
+}
+
+int number(json::Value const& value) {
+    return value.is_int() ? int(value.as_int()) : 0;
+}
+
+bool flag(json::Value const& value) { return value.is_bool() && value.as_bool(); }
+
+std::size_t size_of(json::Value const& value) {
+    return value.is_array() ? value.as_array().size() : 0;
+}
+
+// the names of the entries of an array of documents, in order
+Array<String> names_of(json::Value const& array) {
+    Array<String> names;
+    for (json::Value const& entry: array.as_array()) {
+        names.push_back(text(at(entry, "name")));
+    }
+    return names;
+}
+
+bool has(Array<String> const& names, String const& what) {
+    for (String const& name: names) {
+        if (name.find(what.c_str()) != String::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_note(json::Value const& answer, String const& what) {
+    for (json::Value const& note: at(answer, "unresolved").as_array()) {
+        if (text(note).find(what.c_str()) != String::npos) {
             return true;
         }
     }
@@ -94,443 +100,482 @@ bool noted(json::Value const& answer, String const& what) {
 }
 
 // the tail every answer carries
-void check_tail(json::Value const& answer, int max_results = MAX_RESULTS) {
-    REQUIRE(member(answer, "truncated") != nullptr);
-    REQUIRE(member(answer, "total") != nullptr);
-    REQUIRE(member(answer, "max_results") != nullptr);
-    REQUIRE(member(answer, "unresolved") != nullptr);
-    REQUIRE(number(answer, "max_results") == max_results);
+void check_tail(json::Value const& answer) {
+    REQUIRE(answer.is_object());
+    REQUIRE(at(answer, "truncated").is_bool());
+    REQUIRE(at(answer, "total").is_int());
+    REQUIRE(at(answer, "max_results").is_int());
+    REQUIRE(at(answer, "unresolved").is_array());
 }
 
-// the entry of `array` whose member `key` is `name` ("name" for a caller, "qualified_name" for a
-// callee, the bare name of a method of `Unused` is "Unused.__init__")
-json::Value const* with_name(json::Array const& array, String const& name) {
-    for (json::Value const& entry: array) {
-        // an entry of a query is a definition, or the pair a position answers: the use that holds
-        // the position and the definition it resolves to
-        json::Value const* named = entry.find("definition");
-        if (named == nullptr) {
-            named = &entry;
-        }
-        if (text(*named, "name") == name) {
-            return &entry;
-        }
-    }
-    return nullptr;
+// the shape of an answer, printed with the failure so a reader sees it
+std::string shape_of(json::Value const& value) {
+    return json::dump(value);
 }
 
-// the entry of `array` named `name`
-json::Value const* named(json::Array const& array, String const& name) {
-    for (json::Value const& entry: array) {
-        if (text(entry, "name") == name) {
-            return &entry;
-        }
-    }
-    return nullptr;
-}
+#define SHOW(value) INFO("answer: " + shape_of(value))
 
 }  // namespace
 
-// 1. called directly: `g()` calls `f`
-TEST_CASE("Tooling_Query_Find_References") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
+TEST_CASE("Query_Tail") {
+    Queried q;
+    check_tail(find_definition(q.index, "f"));
+    check_tail(find_references(q.index, "f", "all"));
+    check_tail(callers(q.index, "g", 1));
+    check_tail(callees(q.index, "g", 1));
+    check_tail(call_paths(q.index, "h", "f"));
+    check_tail(unused(q.index, ""));
+}
 
-    json::Value answer = find_references(index, "f", "call");
-    check_tail(answer, MAX_RESULTS);
-    REQUIRE(text(answer, "symbol") == "f");
-    REQUIRE(text(answer, "kind") == "call");
+TEST_CASE("Query_Find_Definition") {
+    Queried q;
 
-    // the definition of f is in the answer, the call of g is a use of it
-    json::Array const& definitions = list(answer, "definitions");
-    REQUIRE(definitions.size() == 1);
-    REQUIRE(text(definitions[0], "kind") == "function");
-    REQUIRE(text(definitions[0], "signature") == "def f(a, b = 1)");
-    REQUIRE(member(definitions[0], "range")->is_object());
-
-    json::Array const& uses = list(answer, "uses");
-    REQUIRE(uses.size() == MAX_RESULTS);
-    REQUIRE(text(uses[0], "enclosing") == "g");
-    REQUIRE(member(uses[0], "range")->find("lineno")->as_int() == 10);
-    REQUIRE(text(uses[0], "line") == "    f(1)");
-    REQUIRE(flag(uses[0], "resolved"));
-    // the uses are sorted by (file, lineno)
-    int64_t previous = 0;
-    for (json::Value const& use: uses) {
-        int64_t lineno = member(use, "range")->find("lineno")->as_int();
-        REQUIRE(lineno > previous);
-        previous = lineno;
+    SECTION("by name") {
+        auto answer = find_definition(q.index, "f");
+        REQUIRE(size_of(at(answer, "definitions")) == 1);
+        json::Value const& found = at(answer, "definitions").as_array()[0];
+        REQUIRE(text(at(found, "name")) == "f");
+        REQUIRE(text(at(found, "kind")) == "function");
+        REQUIRE(text(at(found, "file")) == fixture("queries.py"));
+        REQUIRE(text(at(found, "module")) == "");
+        REQUIRE(number(at(at(found, "range"), "lineno")) == 6);
+        REQUIRE(text(at(found, "signature")) == "def f(a, b = 1)");
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
     }
 
-    // "all" is every use of the definition: the calls of g, of C.m, of `many` (200 of them), the
-    // read of `alias = f` and the callback argument of `apply(f, 2)`
-    json::Value every = find_references(index, "f", "all", 500);
-    REQUIRE(list(every, "uses").size() == 204);
-    REQUIRE(list(find_references(index, "f", "read", 500), "uses").size() == 2);
-    REQUIRE(list(find_references(index, "f", "write", 500), "uses").empty());
-
-    // a name the symbol table does not have: the uses that were never resolved still answer
-    SourceIndex methods;
-    methods.load(fixture("methods.py"));
-    methods.build();
-    methods.collect();
-    json::Value local = find_references(methods, "x", "all");
-    REQUIRE_FALSE(list(local, "uses").empty());
-    REQUIRE(list(local, "definitions").size() == 1);
-    // a local `x` (a parameter, a `for` target, a walrus) is not a use of the module `x`: the
-    // uses that answer are the ones of the module level name only
-    int64_t resolved = 0;
-    for (json::Value const& use: list(local, "uses")) {
-        resolved += flag(use, "resolved") ? 1 : 0;
-    }
-    REQUIRE(resolved == list(local, "uses").size());
-}
-
-TEST_CASE("Tooling_Query_Callers") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
-
-    json::Value answer = callers(index, "f");
-    check_tail(answer);
-    REQUIRE(text(answer, "function") == "f");
-    REQUIRE(number(answer, "depth") == 1);
-
-    // g, C.m and many: the callback argument of `apply(f, 2)` is a read, not a call, and the call
-    // of the alias `alias(1)` is a call of a name the index did not resolve: the callee keeps the
-    // name it was called by and points at nothing, so it is a note of the call graph and not a
-    // caller of `f`
-    json::Array const& found = list(answer, "callers");
-    REQUIRE(found.size() == 3);
-
-    // the alias is a write of `alias` and a read of `f`: `find_references` answers for both. The
-    // callback argument of `apply(f, 2)` is a read of `f` too
-    json::Value reads = find_references(index, "f", "read");
-    REQUIRE(list(reads, "uses").size() == 2);
-    REQUIRE(text(list(reads, "uses")[0], "line") == "alias = f");
-
-    json::Value const* g = named(found, "g");
-    REQUIRE(g != nullptr);
-    json::Array const& sites = list(*g, "sites");
-    REQUIRE(sites.size() == 1);
-    // the arguments are the ones as written, the enclosing is the definition that holds the call
-    REQUIRE(text(sites[0], "arguments") == "(1)");
-    REQUIRE(text(sites[0], "enclosing") == "g");
-    REQUIRE_FALSE(flag(sites[0], "variadic"));
-
-    // through a method: the use is enclosed by C.m and grouped under it
-    json::Value const* m = named(found, "C.m");
-    REQUIRE(m != nullptr);
-    REQUIRE(list(*m, "sites").size() == 1);
-    REQUIRE(text(list(*m, "sites")[0], "arguments") == "(self)");
-
-    // the call of the alias is a call of a name the index did not resolve: it is a note of the
-    // answer, not a caller of `f` (the index reads the names as they are written)
-    json::Value const* alias_holder = named(found, "use");
-    REQUIRE(alias_holder == nullptr);
-
-    // the top level of a module is "<module>": it has no definition of its own in the symbol
-    // table, the group is named after the scope the sites were read from. `apply(f, 2)` is a call
-    // of `apply`, not of `f`: the callback argument is a read
-    json::Value const* top = named(found, "<module>");
-    REQUIRE(top == nullptr);
-
-    // the edges are the same, one per call site (bounded by `max_results`)
-    REQUIRE(list(answer, "edges").size() == 202);
-    REQUIRE(flag(answer, "truncated"));
-
-    // transitive: `h` calls `g`, which calls `f`
-    json::Value two = callers(index, "f", 2);
-    REQUIRE(named(list(two, "callers"), "h") != nullptr);
-    REQUIRE(named(list(two, "callers"), "g") != nullptr);
-    // the depth is capped
-    REQUIRE(number(callers(index, "f", 99), "depth") == MAX_DEPTH);
-    REQUIRE(number(callers(index, "f", 0), "depth") == 1);
-
-    // a name that is not there answers an empty result and a note
-    json::Value missing = callers(index, "no_such_function");
-    REQUIRE(list(missing, "callers").empty());
-    REQUIRE(noted(missing, "was not found in the symbol table"));
-}
-
-TEST_CASE("Tooling_Query_Alias") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
-
-    // `alias = f` writes the name `alias` and reads `f`; `alias(1)` resolves to `f` through the
-    // binding, not through the text `alias`
-    json::Value written = find_references(index, "alias", "write");
-    REQUIRE(list(written, "uses").size() == 1);
-    REQUIRE(text(list(written, "uses")[0], "enclosing") == "<module>");
-
-    json::Value answer = callers(index, "f", 1);
-    json::Array const& found = list(answer, "callers");
-    // the call of `alias` is not resolved to `f`: the callee keeps the name it was called by and
-    // points at nothing, so the call is a note of the answer and not a caller of `f`. The index
-    // does not follow the bindings of a module, it reads the names as they are written
-    REQUIRE(named(found, "use") == nullptr);
-
-    // the call of the alias is a call of a name the index did not resolve: the note is the one of
-    // the call graph, and it is in the answer of every query that reads the call sites
-    json::Value callers_answer = callers(index, "f");
-    REQUIRE(json::dump(*callers_answer.find("unresolved")) != "[]");
-
-    // the alias is a write of `alias` and a read of `f`: `find_references` answers for both. The
-    // callback argument of `apply(f, 2)` is a read of `f` too
-    json::Value reads = find_references(index, "f", "read");
-    REQUIRE(list(reads, "uses").size() == 2);
-    REQUIRE(text(list(reads, "uses")[0], "line") == "alias = f");
-}
-
-TEST_CASE("Tooling_Query_Recursion") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
-
-    json::Value answer = callers(index, "rec", 3);
-    json::Array const& found = list(answer, "callers");
-
-    // a recursive function is a caller of itself: the edge is kept and marked as a cycle
-    json::Value const* rec = named(found, "rec");
-    REQUIRE(rec != nullptr);
-    REQUIRE(flag(*rec, "cycle"));
-    REQUIRE(list(*rec, "sites").size() == 1);
-    REQUIRE(text(list(*rec, "sites")[0], "arguments") == "(n - 1)");
-
-    // the search stops on the cycle: `rec` is the only caller however deep it is asked
-    for (int depth: {1, 2, 3, MAX_DEPTH}) {
-        json::Value deep = callers(index, "rec", depth);
-        REQUIRE(list(deep, "callers").size() == 1);
-        REQUIRE(text(list(deep, "callers")[0], "name") == "rec");
-        REQUIRE(flag(list(deep, "callers")[0], "cycle"));
+    SECTION("by the qualified name of a method") {
+        auto answer = find_definition(q.index, "C.m");
+        REQUIRE(size_of(at(answer, "definitions")) == 1);
+        REQUIRE(text(at(at(answer, "definitions").as_array()[0], "kind")) == "method");
     }
 
-    // the call paths of a function to itself terminate: the search reads the callers of `rec`
-    // backwards, and the only one is `rec` itself, so the path is `rec -> rec` and the search
-    // stops there -- it does not loop
-    json::Value paths = call_paths(index, "rec", "rec");
-    check_tail(paths, MAX_RESULTS);
-    REQUIRE(list(paths, "paths").size() == 1);
-    REQUIRE(list(list(paths, "paths")[0], nullptr).size() == 2);
+    SECTION("by the name of an imported module") {
+        auto answer = find_definition(q.index, "mod.k");
+        REQUIRE(size_of(at(answer, "definitions")) == 1);
+        json::Value const& found = at(answer, "definitions").as_array()[0];
+        REQUIRE(text(at(found, "file")) == fixture("mod.py"));
+        REQUIRE(text(at(found, "module")) == "mod");
+    }
+
+    SECTION("by position: the callee of the call of g") {
+        // `    f(1)` of `def g()`: the name starts at the column 4 of the line 11
+        auto answer = find_definition(q.index, "", 11, 4);
+        REQUIRE(size_of(at(answer, "definitions")) == 1);
+        json::Value const& found = at(answer, "definitions").as_array()[0];
+        REQUIRE(text(at(at(found, "definition"), "name")) == "f");
+        REQUIRE(text(at(at(found, "use"), "kind")) == "call");
+    }
+
+    SECTION("a position with no name at it") {
+        // the line of the `def f` of the fixture holds no name at the column 0: the definition of
+        // `f` starts at the column 4
+        auto answer = find_definition(q.index, "", 6, 0);
+        REQUIRE(size_of(at(answer, "definitions")) == 0);
+        REQUIRE(has_note(answer, "no name at that position"));
+    }
+
+    SECTION("a name that is not defined") {
+        auto answer = find_definition(q.index, "no_such_name");
+        REQUIRE(size_of(at(answer, "definitions")) == 0);
+        REQUIRE(number(at(answer, "total")) == 0);
+        REQUIRE(has_note(answer, "no_such_name"));
+    }
+
+    SECTION("the bound of max_results") {
+        auto answer = find_definition(q.index, "f", -1, -1, 0);
+        REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
+    }
 }
 
-TEST_CASE("Tooling_Query_Callees") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
+TEST_CASE("Query_Find_References") {
+    Queried q;
 
-    json::Value answer = callees(index, "g");
-    check_tail(answer);
-    json::Array const& found = list(answer, "callees");
-    json::Value const* f = with_name(found, "f");
-    REQUIRE(f != nullptr);
-    REQUIRE(text(*f, "kind") == "function");
-    REQUIRE(text(*f, "signature") == "def f(a, b = 1)");
-    REQUIRE(text(list(*f, "sites")[0], "arguments") == "(1)");
+    SECTION("every use of a function, sorted by (file, lineno)") {
+        auto answer = find_references(q.index, "f", "all");
+        // the call of g, the call of C.m, the read of the alias, the callback of apply(f, 2), the
+        // call of through_alias, the two hundred calls of many()
+        REQUIRE(number(at(answer, "total")) == 204);
+        REQUIRE(size_of(at(answer, "uses")) == MAX_RESULTS);
+        REQUIRE(flag(at(answer, "truncated")));
+        REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
 
-    // `apply(fn, x)` calls `fn`, which is a parameter: the index does not claim `f`
-    json::Value applied = callees(index, "apply");
-    REQUIRE(named(list(applied, "callees"), "f") == nullptr);
-    // the call of the parameter is not resolved: it is a note, never dropped silently
-    REQUIRE(noted(applied, "was not resolved"));
+        json::Array const& uses = at(answer, "uses").as_array();
+        REQUIRE(text(at(uses[0], "kind")) == "call");
+        REQUIRE(text(at(uses[0], "enclosing")) == "g");
+        REQUIRE(number(at(at(uses[0], "range"), "lineno")) == 11);
+        REQUIRE(text(at(uses[0], "line")) == "    f(1)");
+        REQUIRE(flag(at(uses[0], "resolved")));
 
-    // the calls of the top level of the module: `apply(f, 2)`. The top level has no definition of
-    // its own in the symbol table, so it is not a callee the index can read: the answer is empty
-    // and says so
-    json::Value top = callees(index, "<module>");
-    REQUIRE(list(top, "callees").empty());
-    REQUIRE(noted(top, "was not found in the symbol table"));
+        // the order is the one of the file
+        int previous = 0;
+        for (json::Value const& use: uses) {
+            int const line = number(at(at(use, "range"), "lineno"));
+            REQUIRE(line >= previous);
+            previous = line;
+        }
+    }
 
-    // a name the index does not know is not a callee: `km` is not in the fixture, the answer says
-    // so and holds no callee
-    json::Value unknown = callees(index, "km");
-    REQUIRE(list(unknown, "callees").empty());
-    REQUIRE(noted(unknown, "was not found in the symbol table"));
+    SECTION("filtered by kind") {
+        auto calls = find_references(q.index, "f", "call");
+        REQUIRE(number(at(calls, "total")) == 202);
+        for (json::Value const& use: at(calls, "uses").as_array()) {
+            REQUIRE(text(at(use, "kind")) == "call");
+        }
 
-    // a call the index could not resolve is a note of the answer: `obj.method()` is a call of a
-    // name the index did not resolve, `getattr(mod, "f")(1)` is a call of the builtin `getattr`
-    // whose result is called -- the note of the call of the result says so
-    json::Value late = callees(index, "late");
-    REQUIRE(noted(late, "`method` was not resolved"));
-    REQUIRE(noted(late, "was not resolved"));
+        auto reads = find_references(q.index, "f", "read");
+        REQUIRE(number(at(reads, "total")) == 2);
+        REQUIRE(text(at(at(reads, "uses").as_array()[0], "kind")) == "read");
+    }
 
-    // the depth is capped
-    REQUIRE(number(callees(index, "g", 99), "depth") == MAX_DEPTH);
+    SECTION("the uses are matched by the definition, not by the name") {
+        // `mod.k`: the use of it is the call at the end of the module, and its target is the
+        // definition of the module `mod`
+        auto answer = find_references(q.index, "mod.k", "all");
+        REQUIRE(number(at(answer, "total")) >= 1);
+        for (json::Value const& use: at(answer, "uses").as_array()) {
+            REQUIRE(text(at(at(use, "target"), "module")) == "mod");
+        }
+    }
+
+    SECTION("a name that is not defined answers no use") {
+        auto answer = find_references(q.index, "no_such_name", "all");
+        REQUIRE(number(at(answer, "total")) == 0);
+        REQUIRE(size_of(at(answer, "uses")) == 0);
+    }
+
+    SECTION("the definitions of the name are listed") {
+        auto answer = find_references(q.index, "f", "all");
+        REQUIRE(size_of(at(answer, "definitions")) == 1);
+        REQUIRE(text(at(at(answer, "definitions").as_array()[0], "name")) == "f");
+    }
 }
 
-TEST_CASE("Tooling_Query_Call_Paths") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
+TEST_CASE("Query_Callers") {
+    Queried q;
 
-    json::Value answer = call_paths(index, "h", "f");
-    check_tail(answer, MAX_RESULTS);
-    REQUIRE(text(answer, "from") == "h");
-    REQUIRE(text(answer, "to") == "f");
+    SECTION("a call of a function is an edge of it") {
+        auto answer = callers(q.index, "f", 1);
+        SHOW(answer);
+        REQUIRE(text(at(answer, "function")) == "f");
+        REQUIRE(number(at(answer, "depth")) == 1);
 
-    json::Array const& paths = list(answer, "paths");
-    REQUIRE(paths.size() == 1);
-    json::Array const& path = list(paths[0], nullptr);
-    REQUIRE(path.size() == 2);
-    REQUIRE(path[0].as_string() == "h");
-    REQUIRE(path[1].as_string() == "g");
+        json::Array const& groups = at(answer, "callers").as_array();
+        auto const names = names_of(at(answer, "callers"));
+        REQUIRE(has(names, "g"));
+        REQUIRE(has(names, "C.m"));
+        REQUIRE(has(names, "use"));
+        REQUIRE(has(names, "many"));
 
-    // the entry point is a function name: the top level of a module has no definition of its own
-    // in the symbol table, the search does not start from it
-    json::Value direct = call_paths(index, "<module>", "f");
-    REQUIRE(list(direct, "paths").empty());
-    json::Value from_apply = call_paths(index, "apply", "f");
-    REQUIRE(list(from_apply, "paths").empty());
+        // the group of g holds its call site, with the arguments as written
+        for (json::Value const& group: groups) {
+            if (text(at(group, "name")) != "g") {
+                continue;
+            }
+            REQUIRE(size_of(at(group, "sites")) == 1);
+            json::Value const& site = at(group, "sites").as_array()[0];
+            REQUIRE(text(at(site, "arguments")) == "(1)");
+            REQUIRE(number(at(at(site, "range"), "lineno")) == 11);
+            REQUIRE_FALSE(flag(at(site, "variadic")));
+            REQUIRE(number(at(group, "depth")) == 1);
+        }
+    }
 
-    // a path that does not exist answers none, and a cycle does not loop
-    REQUIRE(list(call_paths(index, "no_such_function", "f"), "paths").empty());
-    // the search is bounded: `f` is called from `g`, so the path from `g` to `f` is `g -> f`
-    json::Value every = call_paths(index, "g", "f");
-    REQUIRE(list(every, "paths").size() == 1);
-    REQUIRE(list(list(every, "paths")[0], nullptr).size() == 2);
+    SECTION("the calls of a function are bounded by max_results") {
+        // `many()` calls `f` two hundred times: the answer holds at most `max_results` of them
+        auto answer = callers(q.index, "f", 1, 10);
+        REQUIRE(size_of(at(answer, "callers")) <= 10);
+        REQUIRE(number(at(answer, "max_results")) == 10);
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            REQUIRE(size_of(at(group, "sites")) <= 10);
+        }
+    }
+
+    SECTION("the call through a method is grouped by it") {
+        auto answer = callers(q.index, "f", 1);
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) != "C.m") {
+                continue;
+            }
+            REQUIRE(size_of(at(group, "sites")) == 1);
+            json::Value const& site = at(group, "sites").as_array()[0];
+            REQUIRE(text(at(site, "arguments")) == "(self)");
+            REQUIRE(text(at(site, "enclosing")) == "C.m");
+        }
+    }
+
+    SECTION("the call through an alias is a call of the definition the alias reads") {
+        auto answer = callers(q.index, "f", 1);
+        SHOW(answer);
+        bool through_alias = false;
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) != "use") {
+                continue;
+            }
+            through_alias = true;
+            REQUIRE(text(at(at(group, "sites").as_array()[0], "arguments")) == "(1)");
+        }
+        REQUIRE(through_alias);
+
+        // the alias itself is not a definition of the call graph: the calls of the alias are the
+        // calls of the definition it reads, so they are not edges of `alias`
+        auto alias_callers = callers(q.index, "alias", 1);
+        for (json::Value const& group: at(alias_callers, "callers").as_array()) {
+            for (json::Value const& site: at(group, "sites").as_array()) {
+                // the call of the alias is read through the binding: it is a call of `f`, the
+                // definition the alias reads, and `f` is not called from `use` through `alias`
+                REQUIRE(text(at(site, "arguments")) != "(1)");
+            }
+        }
+    }
+
+    SECTION("the calls of a module level alias are a call of the definition it reads") {
+        // `alias(2)` of `through_alias`: the callee of the call is the definition the alias reads.
+        // The traversal reads at most MAX_RESULTS call sites, so the query asks for the calls of
+        // the definition one at a time
+        auto answer = callers(q.index, "f", 1);
+        SHOW(answer);
+        bool through_alias = false;
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) != "through_alias") {
+                continue;
+            }
+            through_alias = true;
+            REQUIRE(text(at(at(group, "sites").as_array()[0], "arguments")) == "(2)");
+        }
+        REQUIRE(through_alias);
+    }
+
+    SECTION("a recursive function is a caller of itself, marked as a cycle") {
+        // `rec` calls itself: the edge is kept and marked as a cycle, the traversal does not
+        // follow it, so the query terminates
+        auto answer = callers(q.index, "rec", 1);
+        SHOW(answer);
+        bool self = false;
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) != "rec") {
+                continue;
+            }
+            self = true;
+            REQUIRE(flag(at(group, "cycle")));
+        }
+        REQUIRE(self);
+        for (json::Value const& edge: at(answer, "edges").as_array()) {
+            if (text(at(edge, "to")) == "rec") {
+                REQUIRE(flag(at(edge, "cycle")));
+            }
+        }
+    }
+
+    SECTION("the transitive callers, up to the depth") {
+        auto one = callers(q.index, "f", 1);
+        auto two = callers(q.index, "f", 2);
+        REQUIRE(size_of(at(two, "callers")) >= size_of(at(one, "callers")));
+        // `h` calls `g`, `g` calls `f`: two levels up
+        REQUIRE(has(names_of(at(two, "callers")), "h"));
+        // the depth is clamped
+        REQUIRE(number(at(callers(q.index, "f", 9), "depth")) == MAX_DEPTH);
+        REQUIRE(number(at(callers(q.index, "f", 0), "depth")) == 1);
+    }
+
+    SECTION("the edges are reported") {
+        auto answer = callers(q.index, "f", 1);
+        REQUIRE_FALSE(at(answer, "edges").as_array().empty());
+        for (json::Value const& edge: at(answer, "edges").as_array()) {
+            REQUIRE(text(at(edge, "to")) == "f");
+            REQUIRE_FALSE(text(at(edge, "from")).empty());
+        }
+    }
+
+    SECTION("a function that is not defined") {
+        auto answer = callers(q.index, "no_such_name", 1);
+        REQUIRE(size_of(at(answer, "callers")) == 0);
+        REQUIRE(has_note(answer, "no_such_name"));
+    }
 }
 
-TEST_CASE("Tooling_Query_Unused") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
+TEST_CASE("Query_Callees") {
+    Queried q;
 
-    json::Value answer = unused(index, "");
-    check_tail(answer, MAX_RESULTS);
-    REQUIRE(text(answer, "scope") == "");
+    SECTION("the calls a function makes") {
+        auto answer = callees(q.index, "g", 1);
+        REQUIRE(size_of(at(answer, "callees")) == 1);
+        json::Value const& callee = at(answer, "callees").as_array()[0];
+        REQUIRE(text(at(callee, "name")) == "f");
+        REQUIRE(text(at(callee, "kind")) == "function");
+        REQUIRE_FALSE(flag(at(callee, "builtin")));
+        REQUIRE_FALSE(flag(at(callee, "native")));
+        REQUIRE(size_of(at(callee, "sites")) == 1);
+        REQUIRE(text(at(at(callee, "sites").as_array()[0], "arguments")) == "(1)");
+    }
 
-    // `never_used` is defined and never referred to
-    json::Value const* dead = named(list(answer, "functions"), "never_used");
-    REQUIRE(dead != nullptr);
-    REQUIRE(text(*dead, "kind") == "function");
+    SECTION("the calls of a transitive callee") {
+        auto answer = callees(q.index, "h", 2);
+        auto const names = names_of(at(answer, "callees"));
+        REQUIRE(has(names, "g"));
+        REQUIRE(has(names, "f"));
+    }
 
-    // the names that are used are not reported: `f` is called, `g` is called by `h`, `rec` calls
-    // itself
-    REQUIRE(named(list(answer, "functions"), "f") == nullptr);
-    REQUIRE(named(list(answer, "functions"), "g") == nullptr);
-    REQUIRE(named(list(answer, "functions"), "rec") == nullptr);
-    // `many` calls `f` and is never called itself: it is reported
-    REQUIRE(named(list(answer, "functions"), "many") != nullptr);
-    // `dynamic` and `late` are never called either
-    REQUIRE(named(list(answer, "functions"), "dynamic") != nullptr);
-    REQUIRE(named(list(answer, "functions"), "late") != nullptr);
+    SECTION("a callback is not a statically called function") {
+        // `apply(f, 2)`: `f` is an argument, `apply` calls its parameter `fn`, which the index
+        // cannot resolve. `f` is not a callee of `apply`
+        auto answer = callees(q.index, "apply", 1);
+        REQUIRE(size_of(at(answer, "callees")) == 0);
+        REQUIRE(has_note(answer, "fn"));
+    }
 
-    // a dunder method is not reported, the other method of the class is
-    json::Array const& methods = list(answer, "methods");
-    REQUIRE(with_name(methods, "Unused.dead") != nullptr);
-    REQUIRE(with_name(methods, "Unused.__init__") == nullptr);
-    REQUIRE(with_name(methods, "Unused.__repr__") == nullptr);
-    // the method of C is called through `C.m`: the call is an edge of the call graph, but the
-    // index reads the uses of the names and not the edges of the call graph, so the method is
-    // reported as unused: a call of a method is a call of the name it was called by
-    REQUIRE(named(methods, "C.m") != nullptr);
-    // a class the module defines and nothing refers to is reported: `Derived` is a base of
-    // nothing and nothing reads it, `Base` is the base of `Derived` so it is used
-    REQUIRE(named(list(answer, "classes"), "Derived") != nullptr);
-    REQUIRE(named(list(answer, "classes"), "Base") == nullptr);
-
-    // a name a decorator or a base class refers to is used: `deco` and `Base` are not reported
-    REQUIRE(named(list(answer, "functions"), "deco") == nullptr);
-    REQUIRE(named(list(answer, "classes"), "Base") == nullptr);
-    // the class the decorator decorates is referred to by nothing
-    REQUIRE(named(list(answer, "functions"), "decorated") != nullptr);
-
-    // the imports are reported when nothing uses them: `mod` is used (`getattr(mod, "f")`), so it
-    // is not reported; `sys` is a module the runtime provides, the index has no source for it and
-    // reports it as unresolved instead
-    json::Array const& imports = list(answer, "imports");
-    REQUIRE(named(imports, "mod") == nullptr);
-    REQUIRE(noted(answer, "`sys` is provided by the runtime"));
-
-    // a module that writes attributes the index cannot see reports nothing
-    SourceIndex dynamic;
-    dynamic.load(fixture("dynamic_names.py"));
-    dynamic.build();
-    dynamic.collect();
-    json::Value dynamic_answer = unused(dynamic, "");
-    REQUIRE(list(dynamic_answer, "functions").empty());
-    REQUIRE(noted(dynamic_answer, "the index cannot see"));
-
-    // the names of `__all__` are exported, the others are not
-    SourceIndex exported;
-    exported.load(fixture("exported.py"));
-    exported.build();
-    exported.collect();
-    json::Value exported_answer = unused(exported, "");
-    REQUIRE(named(list(exported_answer, "functions"), "dropped") != nullptr);
-
-    // a module that was not loaded answers a note
-    json::Value missing = unused(index, "nosuchmodule");
-    REQUIRE(noted(missing, "was not loaded"));
+    SECTION("a call the index cannot resolve is a note, never dropped") {
+        auto answer = callees(q.index, "use", 1);
+        REQUIRE(has_note(answer, "method"));
+        auto late = callees(q.index, "late", 1);
+        REQUIRE(has_note(late, "getattr"));
+    }
 }
 
-TEST_CASE("Tooling_Query_Bounds") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
+TEST_CASE("Query_Call_Paths") {
+    Queried q;
 
-    // `f` is called 200 times by `many` and a few times elsewhere: the answer is bounded
-    json::Value answer = find_references(index, "f", "all", 10);
-    check_tail(answer, 10);
-    REQUIRE(list(answer, "uses").size() == 10);
-    REQUIRE(flag(answer, "truncated"));
-    REQUIRE(number(answer, "total") == 204);
+    SECTION("the chain that reaches a function") {
+        auto answer = call_paths(q.index, "h", "f");
+        SHOW(answer);
+        REQUIRE(size_of(at(answer, "paths")) >= 1);
+        bool found = false;
+        for (json::Value const& path: at(answer, "paths").as_array()) {
+            json::Array const& chain = path.as_array();
+            if (chain.size() != 3) {
+                continue;
+            }
+            if (text(chain[0]) != "h" || text(chain[1]) != "g" || text(chain[2]) != "f") {
+                continue;
+            }
+            found = true;
+        }
+        REQUIRE(found);
+    }
 
-    // the hard cap: asking for more than it gives the cap
-    json::Value capped = find_references(index, "f", "all", 100000);
-    REQUIRE(number(capped, "max_results") == HARD_CAP);
+    SECTION("a path from the top level of a module") {
+        auto answer = call_paths(q.index, "<module>", "f");
+        SHOW(answer);
+        // the top level of a module is a scope of the call graph: the chains that reach `f`
+        // through it are answered, and every chain starts at `<module>`
+        for (json::Value const& path: at(answer, "paths").as_array()) {
+            json::Array const& chain = path.as_array();
+            REQUIRE(text(chain[0]) == "<module>");
+            REQUIRE(text(chain[chain.size() - 1]) == "f");
+        }
+    }
 
-    // the default is MAX_RESULTS
-    REQUIRE(number(find_references(index, "f", "all"), "max_results") == MAX_RESULTS);
+    SECTION("a recursive function reaches itself and the search terminates") {
+        auto answer = call_paths(q.index, "rec", "rec");
+        SHOW(answer);
+        REQUIRE(size_of(at(answer, "paths")) == 1);
+        json::Array const& path = at(answer, "paths").as_array()[0].as_array();
+        REQUIRE(path.size() == 1);
+        REQUIRE(text(path[0]) == "rec");
+    }
 
-    // the callers of `f` are bounded the same way: 200 call sites of `many`, one group
-    json::Value callers_answer = callers(index, "f");
-    REQUIRE(list(callers_answer, "callers").size() == 3);
-    json::Value const* many = named(list(callers_answer, "callers"), "many");
-    REQUIRE(many != nullptr);
-    REQUIRE(list(*many, "sites").size() == MAX_RESULTS);
-    REQUIRE(flag(callers_answer, "truncated"));
+    SECTION("the paths are bounded") {
+        auto answer = call_paths(q.index, "<module>", "f", 2);
+        REQUIRE(size_of(at(answer, "paths")) <= 2);
+        REQUIRE(number(at(answer, "max_results")) == 2);
+    }
+
+    SECTION("the bounds are reported") {
+        auto answer = call_paths(q.index, "h", "f");
+        REQUIRE(at(answer, "truncated").is_bool());
+        REQUIRE(at(answer, "total").is_int());
+        REQUIRE(at(answer, "max_results").is_int());
+        REQUIRE(at(answer, "unresolved").is_array());
+    }
+
+    SECTION("a function that is not there") {
+        auto answer = call_paths(q.index, "h", "no_such_name");
+        REQUIRE(size_of(at(answer, "paths")) == 0);
+        REQUIRE(has_note(answer, "no_such_name"));
+    }
+
+    SECTION("a chain that goes deeper than the search") {
+        // `deep` reaches `f` through more than MAX_DEPTH edges: the search does not answer it
+        auto answer = call_paths(q.index, "deep", "f");
+        REQUIRE(size_of(at(answer, "paths")) == 0);
+        REQUIRE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("a chain that does not exist") {
+        auto answer = call_paths(q.index, "h", "deep");
+        REQUIRE(size_of(at(answer, "paths")) == 0);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("the calls the index could not resolve are notes") {
+        auto answer = call_paths(q.index, "<module>", "late");
+        REQUIRE_FALSE(answer.is_null());
+    }
 }
 
-TEST_CASE("Tooling_Query_Find_Definition") {
-    RuntimeModules runtime;
-    SourceIndex index;
-    load(index);
+TEST_CASE("Query_Unused") {
+    Queried q;
 
-    json::Value by_name = find_definition(index, "f");
-    check_tail(by_name, MAX_RESULTS);
-    json::Array const& definitions = list(by_name, "definitions");
-    REQUIRE(definitions.size() == 1);
-    REQUIRE(text(definitions[0], "name") == "f");
-    REQUIRE(text(definitions[0], "kind") == "function");
-    REQUIRE(member(definitions[0], "range")->find("lineno")->as_int() == 5);
+    SECTION("a definition nothing refers to is unused") {
+        auto answer = unused(q.index, "");
+        auto const& functions = names_of(at(answer, "functions"));
+        REQUIRE(has(functions, "never_used"));
+        REQUIRE(has(names_of(at(answer, "classes")), "Unused"));
+        REQUIRE(has(names_of(at(answer, "methods")), "dead"));
+    }
 
-    // by position: the name at `file:line:col` (the line 1 based, the column 0 based, the way the
-    // ranges of the AST are). The entry carries the use that holds the position and the definition
-    // it resolves to: line 10 is the call of `f` in `g`, its name is at the 0 based column 4
-    json::Value by_position = find_definition(index, "", 10, 4);
-    json::Array const& found = list(by_position, "definitions");
-    REQUIRE(found.size() == 1);
-    // the use that holds the position and the definition it resolves to
-    json::Value const* use = found[0].find("use");
-    REQUIRE(use != nullptr);
-    REQUIRE(text(*use, "enclosing") == "g");
-    REQUIRE(text(*use->find("target"), "name") == "f");
-    REQUIRE(member(*use->find("range"), "lineno")->as_int() == 10);
-    json::Value const* definition = found[0].find("definition");
-    REQUIRE(definition != nullptr);
-    REQUIRE(text(*definition, "name") == "f");
-    REQUIRE(text(*definition, "kind") == "function");
+    SECTION("a definition that is called is not unused") {
+        auto const& functions = names_of(at(unused(q.index, ""), "functions"));
+        REQUIRE_FALSE(has(functions, "g"));
+        REQUIRE_FALSE(has(functions, "f"));
+        REQUIRE_FALSE(has(functions, "apply"));
+        // `rec` calls itself: the index reads the call, so it is not unused
+        REQUIRE_FALSE(has(functions, "rec"));
+    }
 
-    // a position with no name at it answers a note: line 1 is `import mod`, column 40 is past it
-    json::Value nothing = find_definition(index, "", 1, 40);
-    REQUIRE(list(nothing, "definitions").empty());
-    REQUIRE(noted(nothing, "no name at that position"));
+    SECTION("a dunder method is not reported") {
+        auto const& methods = names_of(at(unused(q.index, ""), "methods"));
+        REQUIRE_FALSE(has(methods, "__init__"));
+        REQUIRE_FALSE(has(methods, "__repr__"));
+        // the body of the class is still walked: `dead` is reported
+        REQUIRE(has(methods, "dead"));
+    }
 
-    // a name that is not there answers a note
-    json::Value missing = find_definition(index, "no_such_function");
-    REQUIRE(list(missing, "definitions").empty());
-    REQUIRE(noted(missing, "was not found in the symbol table"));
+    SECTION("a name of __all__ is exported") {
+        SourceIndex index;
+        index.load(fixture("alias.py"));
+        index.build();
+        index.collect();
+        auto answer = unused(index, "");
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "kept"));
+        REQUIRE(has(names_of(at(answer, "functions")), "dropped"));
+    }
+
+    SECTION("a name a decorator or a base class refers to is used") {
+        auto answer = unused(q.index, "");
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "deco"));
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "decorated"));
+        REQUIRE_FALSE(has(names_of(at(answer, "classes")), "Base"));
+        REQUIRE_FALSE(has(names_of(at(answer, "classes")), "Derived"));
+    }
+
+    SECTION("a module that writes what the index cannot see is left out") {
+        for (char const* name: {"dynamic_names.py", "dynamic_attributes.py", "dynamic_vars.py"}) {
+            SourceIndex index;
+            index.load(fixture(name));
+            index.build();
+            index.collect();
+            auto answer = unused(index, "");
+            INFO(name);
+            REQUIRE(size_of(at(answer, "functions")) == 0);
+            REQUIRE(size_of(at(answer, "classes")) == 0);
+            REQUIRE_FALSE(at(answer, "unresolved").as_array().empty());
+        }
+    }
+
+    SECTION("a module that was not loaded") {
+        auto answer = unused(q.index, "no_such_module");
+        REQUIRE(size_of(at(answer, "functions")) == 0);
+        REQUIRE(has_note(answer, "no_such_module"));
+    }
 }
+

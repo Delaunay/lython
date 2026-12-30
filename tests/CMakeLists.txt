@@ -257,11 +257,17 @@ IF(UNIX AND WITH_COVERAGE)
 ENDIF()
 ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
 
+# The tooling queries: they need the index, the analyser that built it and the JSON of the
+# results the MCP tools return.
+ADD_EXECUTABLE(tooling_query_test tooling_query_test.cpp)
+TARGET_LINK_LIBRARIES(tooling_query_test liblythontooling liblogging Catch2::Catch2WithMain)
+add_test(NAME tooling_query COMMAND tooling_query_test)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage tooling_query_test)
+ENDIF()
+
 # the code query library alone (src/tooling): the modules, the symbol table, the call graph
 TEST_MACRO(tooling .)
-# the queries of that library (src/tooling/query.h): the definition of a name, its references, the
-# callers and the callees of a function, the call paths, the unused definitions
-TEST_MACRO(tooling_query .)
 
 # the regular expression engine alone (src/regex), without the VM
 ADD_EXECUTABLE(regex_test standalone_main.cpp regex_test.cpp)
