@@ -619,7 +619,19 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py
 )
 SET_TESTS_PROPERTIES(lython_complexity_json PROPERTIES
-  PASS_REGULAR_EXPRESSION "\\{\"name\": \"complexity\\.everything\", \"file\": \"[^\\\"]*\", \"lineno\": 160, \"complexity\": 6, \"statements\": 6, \"depth\": 8, \"rank\": \"B\"")
+  PASS_REGULAR_EXPRESSION "\\{\"name\": \"complexity\\.everything\", \"file\": \"[^\\\"]*\", \"lineno\": 160, \"complexity\": 6, \"statements\": 6, \"depth\": 4, \"rank\": \"B\"")
+
+# the output of --json is one JSON array and nothing else: it starts with `[`, ends with `]`,
+# holds the records separated by a single comma, and parses. A ctest cannot run a JSON parser
+# portably, so the shape is checked with a script: `,,` (two records written one after the other,
+# the bug this guards against) and the leading and trailing brackets are what is looked at
+ADD_TEST(
+  NAME lython_complexity_json_array
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython complexity --json ${CMAKE_SOURCE_DIR}/tests/cases/complexity/complexity.py 2>/dev/null | grep -v stdout > '${CMAKE_CURRENT_BINARY_DIR}/complexity.json'; test \$(head -c 1 '${CMAKE_CURRENT_BINARY_DIR}/complexity.json') = '[' -a \$(tail -c 2 '${CMAKE_CURRENT_BINARY_DIR}/complexity.json' | head -c 1) = ']' -a \$(grep -c ',,' '${CMAKE_CURRENT_BINARY_DIR}/complexity.json') -eq 0"
+)
+SET_TESTS_PROPERTIES(lython_complexity_json_array PROPERTIES WILL_FAIL FALSE)
 
 ADD_TEST(
   NAME lython_profile

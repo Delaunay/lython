@@ -221,14 +221,15 @@ TEST_CASE("Complexity_Elif_Length") {
     // the statements of the body: the `if`, the `return` of each `elif`, the `return` of the
     // `else` (an `elif` is not a statement of its own)
     CHECK(records[0].statements == 5);
-    // the `return`s of the blocks of the `if` / `elif` chain are four blocks deep
-    CHECK(records[0].depth == 4);
+    // the `return`s of the blocks of the `if` / `elif` chain are two blocks deep: the body of the
+    // function is 1, the body of the `if` is 2 (an `elif` is written at the depth of its `if`)
+    CHECK(records[0].depth == 2);
 }
 
-// the depth grows with the nesting: every block statement is walked at the depth of the block
-// it is written in, not at a fixed one. The depth counts the blocks of the parser too (a block
-// of a function is one deeper than the function), so what is checked here is that a block nested
-// in another one is deeper than one that is not
+// the depth is counted from the function itself: the statements of its body are at depth 1 and
+// the body of every block statement is one deeper. It does not depend on the visitor's own
+// recursion depth, and not on where the function is written (a method, a nested function and the
+// same function of a module have the same depth for the same body)
 TEST_CASE("Complexity_Depth") {
     Array<FunctionComplexity> records = parse_complexity(
         "def three_blocks():\n"
@@ -257,16 +258,45 @@ TEST_CASE("Complexity_Depth") {
         "def no_block():\n"
         "    return 1\n");
 
-    // three blocks inside the body: deeper than one block, and deeper than a body with no block
+    // three blocks inside the body: 1 + 3
     CHECK(complexity_of(records, "three_blocks") == 4);
-    CHECK(record_of(records, "three_blocks")->depth == 8);
+    CHECK(record_of(records, "three_blocks")->depth == 4);
     // the same for a `for` in a `while` in an `if`
-    CHECK(record_of(records, "blocks_of_kinds")->depth == 8);
+    CHECK(record_of(records, "blocks_of_kinds")->depth == 4);
     // a `with` and a `try` are blocks too
-    CHECK(record_of(records, "with_and_try")->depth == 6);
+    CHECK(record_of(records, "with_and_try")->depth == 3);
     // one block: the statement of its body is one deeper than the body of the function
-    CHECK(record_of(records, "flat")->depth == 4);
-    CHECK(record_of(records, "no_block")->depth == 2);
+    CHECK(record_of(records, "flat")->depth == 2);
+    // no block at all: the body of the function is depth 1
+    CHECK(record_of(records, "no_block")->depth == 1);
+}
+
+// the depth of the same body does not depend on where the function is written: a method of a
+// class, a nested function and a function of the module all get the same number
+TEST_CASE("Complexity_Depth_Is_Relative_To_The_Function") {
+    Array<FunctionComplexity> records = parse_complexity(
+        "def plain():\n"
+        "    if a:\n"
+        "        return 1\n"
+        "\n"
+        "class C:\n"
+        "    def method(self):\n"
+        "        if a:\n"
+        "            return 1\n"
+        "\n"
+        "def outer():\n"
+        "    def inner():\n"
+        "        if a:\n"
+        "            return 1\n"
+        "\n"
+        "top = lambda: (lambda: 1)");
+
+    CHECK(record_of(records, "plain")->depth == 2);
+    CHECK(record_of(records, "C.method")->depth == 2);
+    CHECK(record_of(records, "outer.inner")->depth == 2);
+    // a lambda has no block of its own: its body is at depth 1, like the body of a function
+    CHECK(record_of(records, "<lambda>")->depth == 1);
+    CHECK(record_of(records, "<lambda>.<lambda>")->depth == 1);
 }
 
 TEST_CASE("Complexity_Loops") {

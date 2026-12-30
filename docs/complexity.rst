@@ -24,14 +24,16 @@ of a class of that file is ``copy.Class.method``). The second column is the file
 the function, ``path/to/file.py:160``::
 
     Function                    File                                   Rank  Cplx  Stmts Depth
-    complexity.everything       tests/cases/complexity/complexity.py:160  B     6      6      8
-    complexity.if_elif_else     tests/cases/complexity/complexity.py:18   A     4      5      4
-    complexity.C.method         tests/cases/complexity/complexity.py:171  A     2      2      5
+    complexity.everything       tests/cases/complexity/complexity.py:160  B     6      6      4
+    complexity.if_elif_else     tests/cases/complexity/complexity.py:18   A     4      5      2
+    complexity.C.method         tests/cases/complexity/complexity.py:171  A     2      2      2
 
 ``Stmts`` is the length of the function (the number of statements of its body, the docstring and
-the comment lines of the body do not count) and ``Depth`` its maximum nesting depth: a statement
-of the body of a function of the module is at depth 2 (the body of the function is one block
-deep), a statement of a block inside it is one deeper.
+the comment lines of the body do not count) and ``Depth`` its maximum nesting depth, counted from
+the function itself: the statements of the body are at depth 1, the body of an ``if`` / ``for`` /
+``while`` / ``try`` / ``with`` / ``match`` written in them at depth 2, and so on. The number does
+not depend on where the function is written (the same body has the same depth in a module, in a
+class or in another function) and not on the recursion depth of the visitor.
 
 The rank follows radon's:
 
@@ -144,12 +146,24 @@ Where the numbers differ from radon's and mccabe's
 Checked against radon
 ---------------------
 
-The numbers below are radon's (radon 6.0.1, ``radon cc -a -n A --json``) and the ones
-``lython complexity --json`` gives for the same file. Every function and method of
-``lib/copy.py``, ``lib/functools.py`` and ``lib/contextlib.py`` was compared: 142 functions and
-methods, 141 with the same number, the one difference being ``copy._deepcopy_tuple``::
+The numbers below are radon's (radon 6.0.1, ``radon cc -a -n A --json``, matched with
+``lython complexity --json`` by file and line) for the three files of the standard library that
+use the most control flow: ``lib/copy.py``, ``lib/functools.py`` and ``lib/contextlib.py``.
 
-    lib/copy.py::_deepcopy_tuple   radon 6 (B)   lython 5 (A)
+radon reports 118 functions and methods there (41 functions, 77 methods, and 25 classes whose
+complexity is the maximum of their members, which lython does not report). Every one of the 118
+is found by ``lython complexity`` at the same line, and 112 have the same number. The six that
+differ all come from the one rule listed above, the ``else:`` of a loop and of a ``try`` being 0
+for lython and +1 for radon::
+
+    lib/copy.py:72         copy._deepcopy_tuple                            radon 6 (B)  lython 5 (A)
+    lib/functools.py:13    functools.update_wrapper                        radon 6 (B)  lython 5 (A)
+    lib/contextlib.py:120  contextlib._GeneratorContextManager.__exit__    radon 12 (C) lython 11 (C)
+    lib/contextlib.py:192  contextlib._AsyncGeneratorContextManager.__aexit__ radon 12 (C) lython 11 (C)
+    lib/contextlib.py:361  contextlib._BaseExitStack.push                  radon 3 (A)  lython 2 (A)
+    lib/contextlib.py:491  contextlib.AsyncExitStack.push_async_exit       radon 3 (A)  lython 2 (A)
+
+``copy._deepcopy_tuple`` (``lib/copy.py:72``)::
 
     def _deepcopy_tuple(x, memo):
         y = [deepcopy(a, memo) for a in x]      # 1: the comprehension
@@ -165,7 +179,20 @@ methods, 141 with the same number, the one difference being ``copy._deepcopy_tup
             y = x
         return y
 
-The same rule (the ``else:`` of a loop and of a ``try`` is not a decision) is the only one that
-makes the two tools differ on these three files; the other differences are the ones listed above
-(``assert``, ``match``, a ``lambda`` folded into its function) and none of the functions of these
-files uses them.
+``functools.update_wrapper`` (``lib/functools.py:13``) has two ``else:`` clauses of a ``try``
+(one of them nested in the body of a ``for``), ``_BaseExitStack.push`` and
+``AsyncExitStack.push_async_exit`` one each, and the two ``__exit__`` / ``__aexit__`` of
+``contextlib`` two each: every one of them is one point less in lython than in radon, and no
+other construct of these six functions differs.
+
+``lython complexity`` gives 151 records for these three files, 33 more than radon's 118: they are
+the ones radon does not report at all, a nested ``def`` (``functools.wraps.decorator``,
+``contextlib.ExitStack.__exit__._fix_exception_context``), a nested ``class`` (``cmp_to_key.K``)
+and a ``lambda`` (``functools._CacheInfo.<lambda>``, ``functools.lru_cache.<lambda>``). All of
+them have complexity 1 except ``functools.singledispatch.register`` (10),
+``functools._lru_cache_wrapper.wrapper`` (4) and ``contextlib.ExitStack.__exit__._fix_exception_context``
+(5).
+
+The other differences listed above (``assert``, ``match``, a ``lambda`` folded into its function)
+do not show up on these three files: none of their functions uses ``match``, and the ``lambda``
+of ``functools`` has no decision of its own to be folded.
