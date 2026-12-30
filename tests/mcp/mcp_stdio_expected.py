@@ -85,15 +85,15 @@ OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
            '"file":"pkg/mod.py","functions":[{"name":"top","qualified_name":"pkg.mod.top",'
            '"lineno":15,"end_lineno":16,"col_offset":0,"signature":"(z)",'
            '"type":"(None) -> None"},{"name":"use","qualified_name":"pkg.mod.use",'
-           '"lineno":19,"end_lineno":22,"col_offset":0,"signature":"()",'
+           '"lineno":19,"end_lineno":24,"col_offset":0,"signature":"()",'
            '"type":"() -> None"},{"name":"posonly","qualified_name":"pkg.mod.posonly",'
-           '"lineno":27,"end_lineno":28,"col_offset":0,"signature":"(a, /, b)",'
+           '"lineno":29,"end_lineno":30,"col_offset":0,"signature":"(a, /, b)",'
            '"type":"(None, None) -> None"},{"name":"only","qualified_name":"pkg.mod.only",'
-           '"lineno":31,"end_lineno":32,"col_offset":0,"signature":"(a, /)",'
+           '"lineno":33,"end_lineno":34,"col_offset":0,"signature":"(a, /)",'
            '"type":"(None) -> None"},{"name":"kwonly","qualified_name":"pkg.mod.kwonly",'
-           '"lineno":35,"end_lineno":36,"col_offset":0,"signature":"(*, b)",'
+           '"lineno":37,"end_lineno":38,"col_offset":0,"signature":"(*, b)",'
            '"type":"(None) -> None"},{"name":"both","qualified_name":"pkg.mod.both",'
-           '"lineno":39,"end_lineno":40,"col_offset":0,"signature":"(a, /, *, b)",'
+           '"lineno":41,"end_lineno":42,"col_offset":0,"signature":"(a, /, *, b)",'
            '"type":"(None, None) -> None"}],'
            '"methods":[{"name":"m","qualified_name":"pkg.mod.C.m","lineno":7,'
            '"end_lineno":8,"col_offset":4,'
@@ -104,8 +104,8 @@ OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
            '"type":"(Inner) -> None"}],'
            '"module":"pkg.mod","variables":[{"name":"x","qualified_name":"pkg.mod.C.x",'
            '"lineno":5,"end_lineno":5,"col_offset":4,"signature":"","type":"i32"},'
-           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":43,'
-           '"end_lineno":43,"col_offset":0,"signature":"","type":"i32"}]}')
+           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":45,'
+           '"end_lineno":45,"col_offset":0,"signature":"","type":"i32"}]}')
 
 # the source of one symbol, the lines `lineno..end_lineno` of its file sliced out of the buffer
 SHOW = ('{"end_lineno":8,"file":"pkg/mod.py","lineno":7,'
@@ -116,13 +116,17 @@ SHOW = ('{"end_lineno":8,"file":"pkg/mod.py","lineno":7,'
 ONE = ('{"diagnostics":[' + SYNTAX + '],'
        '"file":"syntax.py","parsed":false,"summary":"1 error(s), 0 warning(s)"}')
 
-# the type of one name, as `type_of` writes it: the name of the call at line 22 col 4 (`top(...)`,
-# the argument of a call is a Constant, it is not a name of the file), the type of one symbol of the
-# module, and the isError result of a position outside every name
-TYPE_OF_POSITION = ('{"type":"(None) -> None","qualified_name":"pkg.mod.top",'
-                    '"file":"pkg/mod.py","lineno":22,"col":4,"symbol":"top"}')
+# the type of one name, as `type_of` writes it: the name of the call at line 24 col 4 (`top(v)`,
+# the symbol it is called on - a use, so it has no qualified name), the type of one symbol of the
+# module, the name passed to that call (`v`, a local of the function: its type is the type of the
+# parameter it is passed to, and it has no qualified name either), and the isError result of a
+# position outside every name
+TYPE_OF_POSITION = ('{"type":"(None) -> None","qualified_name":"","file":"pkg/mod.py",'
+                    '"lineno":24,"col":4,"symbol":"top"}')
 TYPE_OF_SYMBOL = ('{"type":"i32","qualified_name":"pkg.mod.C.x","file":"pkg/mod.py",'
                   '"lineno":5,"col":4,"symbol":"pkg.mod.C.x"}')
+TYPE_OF_ARGUMENT = ('{"type":"int","qualified_name":"","file":"pkg/mod.py",'
+                    '"lineno":24,"col":8,"symbol":"v"}')
 TYPE_OF_NO_NAME = ('{"message":"no name at that position"}')
 
 EXPECTED = [
@@ -145,6 +149,8 @@ EXPECTED = [
     '"isError":false,"structuredContent":' + TYPE_OF_POSITION + '}}',
     '{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"i32"}],'
     '"isError":false,"structuredContent":' + TYPE_OF_SYMBOL + '}}',
+    '{"jsonrpc":"2.0","id":15,"result":{"content":[{"type":"text","text":"int"}],'
+    '"isError":false,"structuredContent":' + TYPE_OF_ARGUMENT + '}}',
     '{"jsonrpc":"2.0","id":14,"result":{"content":[{"type":"text","text":"no name at that '
     'position"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"path is outside the '

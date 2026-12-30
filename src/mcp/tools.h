@@ -23,7 +23,8 @@
 //    symbol, the type of its binding
 //        {"type", "qualified_name", "file", "lineno", "col", "symbol"}
 //    `qualified_name` is the symbol the name resolves to, `symbol` the name asked for; a type sema
-//    does not know is `"unknown"`
+//    does not know is `"unknown"`, and a name that is not the binding of the module (a local, a
+//    builtin) is answered with an empty `qualified_name`
 //
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
@@ -167,6 +168,13 @@ ToolResult tool_show(Workspace& workspace, json::Value const& params);
 
 // `type_of`: the type of the name at a position of a file, or of one of its symbols
 ToolResult tool_type_of(Workspace& workspace, json::Value const& params);
+
+// the innermost name of `names` whose range holds (line, col): python's 1-based line, 0-based
+// column, the end of a range exclusive. A name whose `end_col_offset` is not known holds every
+// column of its line past its start; the name of the smallest range wins, so a position a name
+// holds twice (the name of a call and the name of its function) answers the innermost one.
+// nullptr when no name holds the position
+Name* name_at(std::vector<Name*> const& names, int line, int col);
 
 }  // namespace mcp
 }  // namespace lython

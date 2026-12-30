@@ -428,61 +428,72 @@ struct NameCollector: public TreeWalk<NameCollector, false, DefaultVisitorTrait>
     std::vector<lython::Name*>& collected;
 };
 
-// the innermost name of `names` whose range holds (line, col): the one whose range is the smallest,
-// a name of a position holds several (the `Name` of a call and the `Name` of its function) and the
-// innermost is the one the position is on
-Name* name_at(std::vector<Name*> const& names, int line, int col) {
-    Name* best = nullptr;
-    int   best_width = 0;
-    for (Name* name: names) {
-        if (name->lineno != line) {
-            continue;
-        }
-        int begin = name->col_offset;
-        // the end of the name is unknown: it holds every column of its line past its start
-        int end = name->end_col_offset.has_value() ? name->end_col_offset.value() : INT_MAX;
-        if (col < begin || col >= end) {
-            continue;
-        }
-        int width = end == INT_MAX ? INT_MAX : end - begin;
-        if (best == nullptr || width < best_width) {
-            best       = name;
-            best_width = width;
-        }
+// whether `value` and `name` are written at the same place: the target sema bound is not always the
+// very node of the AST (the target of an annotated assign is a copy of the name), so the two are
+// compared by where they are written. The location of a node is its `CommonAttributes` (nodes.h:38)
+bool written_at(Node* value, Name* name) {
+    if (value == nullptr || name == nullptr) {
+        return false;
     }
-    return best;
+    int value_line = -2;
+    int value_col  = -2;
+    if (ExprNode* expr = cast<ExprNode>(value)) {
+        value_line = expr->lineno;
+        value_col  = expr->col_offset;
+    } else if (StmtNode* stmt = cast<StmtNode>(value)) {
+        value_line = stmt->lineno;
+        value_col  = stmt->col_offset;
+    } else {
+        return false;
+    }
+    return value_line == name->lineno && value_col == name->col_offset;
 }
 
 // the document of one name, as `type_of` writes it. `Name::type` is the type sema recorded on the
 // name itself, so the name is answered under the name it is written as and the qualified name says
-// which symbol it is: the binding of the module that holds it, or the symbol of the index whose
-// name it is (`pkg.mod.C.m`)
+// which symbol it is
 json::Value type_of_name(FileAnalysis const& analysis, Name* name, std::string const& symbol) {
     std::string const type = text_of(name->type);
 
-    // the qualified name of the symbol the name is: the binding of the module that holds it, or the
-    // symbol of the index whose name it is (`pkg.mod.C.m`). Empty when the name is neither
+    // the qualified name of the symbol the name is, empty when the name is not one of the API of
+    // the file
+    //
+    // The binding of the name is found by its *node*, not by its text: a local `x` inside a
+    // function shadows the `x` of the module, and the text of both is the same. The binding whose
+    // `value` is the node sema bound for that name is the one it is (`Bindings::add` binds the
+    // target of the statement, sema.cpp `add_name`; the target of an annotated assign is a copy of
+    // the name, so the two are compared by where they are written). A name that is not that node is
+    // not a symbol of the file: a use of a module variable, a local, a parameter, a builtin (`int`
+    // of an annotation) - the answer is "" for it, never the name of a same spelled symbol of
+    // another scope. The symbol of a file is asked for by its name (`{"symbol": "pkg.mod.C.x"}`)
     std::string qualified;
     if (analysis.sema != nullptr) {
         Bindings& bindings = analysis.sema->bindings;
-        int       start    = analysis.sema->module_start;
-        if (start >= 0 && start < int(bindings.bindings.size())) {
-            for (int i = int(bindings.bindings.size()) - 1; i >= start; i--) {
-                BindingEntry const& entry = bindings.bindings[i];
-                if (entry.forward || !entry.name) {
-                    continue;
-                }
-                if (name_text(entry.name) == symbol) {
-                    qualified = module_name_of(analysis.path) + "." + symbol;
-                    break;
-                }
+        int const last = int(bindings.bindings.size()) - 1;
+        for (int i = last; i >= 0; i--) {
+            BindingEntry const& entry = bindings.bindings[i];
+            // the forward references are not the bindings of a use: their value is the definition
+            // itself, bound before the body was analysed
+            if (entry.forward || !entry.name || entry.value == nullptr) {
+                continue;
             }
+            // the binding is the one of the name when its value *is* the name, or when the name is
+            // the target it was made of (the target of an annotated assign is a copy of the name,
+            // so the two are compared by where they are written)
+            if (entry.value != name && !written_at(entry.value, name)) {
+                continue;
+            }
+            qualified = module_name_of(analysis.path) + "." + name_text(entry.name);
+            break;
         }
     }
+    // a name that is not the target of a binding but the definition the index holds: the name of a
+    // class or of a function, whose entry is the definition itself. The entry is written where the
+    // definition is written, which is where its name is
     if (qualified.empty()) {
         SymbolIndex index(analysis);
         for (SymbolEntry const& entry: index.symbols()) {
-            if (entry.name == symbol) {
+            if (entry.name == symbol && written_at(entry.node, name)) {
                 qualified = entry.qualified_name;
                 break;
             }
@@ -523,6 +534,37 @@ std::string source_of(FileAnalysis const& analysis, SymbolEntry const& entry) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------------------------
+// The names of one file, for `type_of`
+
+// the innermost name of `names` whose range holds (line, col): the one whose range is the smallest,
+// a name of a position holds several (the `Name` of a call and the `Name` of its function) and the
+// innermost is the one the position is on
+//
+// It is defined here, out of the anonymous namespace above, because its declaration is in
+// mcp/tools.h: tests/mcp_test.cpp reads two synthetic names through it
+Name* name_at(std::vector<Name*> const& names, int line, int col) {
+    Name* best = nullptr;
+    int   best_width = 0;
+    for (Name* name: names) {
+        if (name->lineno != line) {
+            continue;
+        }
+        int begin = name->col_offset;
+        // the end of the name is unknown: it holds every column of its line past its start
+        int end = name->end_col_offset.has_value() ? name->end_col_offset.value() : INT_MAX;
+        if (col < begin || col >= end) {
+            continue;
+        }
+        int width = end == INT_MAX ? INT_MAX : end - begin;
+        if (best == nullptr || width < best_width) {
+            best       = name;
+            best_width = width;
+        }
+    }
+    return best;
+}
 
 // ---------------------------------------------------------------------------------------------
 // SymbolIndex
@@ -1070,6 +1112,10 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
             json::Value const document = type_of_name(analysis, name, text);
             std::string const type = document.find("type")->as_string();
             return ToolResult{document, type, false};
+        }
+        if (!has_symbol) {
+            // a file without a position and without a symbol: there is no name to answer for
+            throw ToolError("give 'line'/'col' or 'symbol'");
         }
 
         // a symbol of one file: the index of it holds the type of every name it defines
