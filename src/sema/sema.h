@@ -260,6 +260,266 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // or a function whose arguments and return type are compatible
     bool compatible(TypeExpr* expected, TypeExpr* actual, int depth = 0);
 
+    // `Any` (or a union holding it): the name is not checked against its type any more, it
+    // opts out of the "one name, one type" rule. An unknown type (nullptr) is not `Any`.
+    static bool type_is_any(TypeExpr* type);
+
+    // the annotation `x: Any` written in the source (`Any`, `typing.Any`, `int | Any`): the
+    // name opts out of the rule, its type is the marker itself (`Any` is not a name of a program)
+    static bool annotation_is_any(ExprNode* annotation);
+
+    // a type holding a type parameter of the enclosing class or function (`list[T]`, `dict[K, V]`)
+    bool holds_type_param(TypeExpr* type);
+
+    // a type sema does not know the content of (`Iterator[]`, `dict_keys[T]`, `list[]`)
+    bool unknown_type(TypeExpr* type);
+
+    // an instance of a class of the program (sema does not know its whole content)
+    bool is_class_type(TypeExpr* type);
+
+    // the names the "one name, one type" rule reported in the scope now analysed, one entry per
+    // scope: a name of one function is not the name of another one, so the report of the rule is
+    // made once per scope and name
+    Array<Array<StringRef>> scope_reported;
+
+    // the report of the rule is made once per name of the scope now analysed (an accumulator
+    // loop binds its name again at every step, the errors do not cascade)
+    bool name_reported(StringRef name) const;
+    void mark_reported(StringRef name);
+
+    // the names of the scope now analysed the rule did not hold for yet (their bindings are
+    // accepted, see scope_open_names)
+    Array<Array<StringRef>> scope_open_names;
+    bool                    scope_open(StringRef name) const;
+    void                    mark_scope_open(StringRef name);
+
+    // the bindings the "one name, one type" rule accepted without a report: the value of a
+    // binding is unknown to sema (an unannotated parameter, the target of a `for`, a name bound
+    // by a statement it does not walk), so the binding does not fix the type of the name and the
+    // next binding of it is its first one sema knows. Keyed by the name and the binding node
+    Dict<StringRef, Dict<Node*, bool>> open_types;
+
+    // the names the "one name, one type" rule does not hold for: the names of the lowering pass
+    // (its temporaries are bound with the values of the expressions it evaluates, the rule does
+    // not hold on the lowered tree). The lowering registers them, the analyser of the lowered
+    // tree accepts every binding of them
+    Array<StringRef> open_names;
+
+    // the binding does not fix the type of the name (see open_types)
+    void mark_open_type(StringRef name, Node* binding) {
+        if (binding != nullptr) {
+            open_types[name][binding] = true;
+        }
+    }
+
+    // the binding that did not fix the type of the name (an unannotated parameter of the
+    // signature): the marks are dropped when the scope of the function that binds them is left
+    Dict<StringRef, Node*> open_bindings;
+
+    void mark_open_binding(StringRef name, Node* binding) {
+        if (binding != nullptr) {
+            open_bindings[name] = binding;
+        }
+    }
+
+    // the binding that did not fix the type of the name (the parameter of the signature): the
+    // first binding of the body is its first one sema knows, the mark of the first declaration
+    // does not point at the parameter any more. See add_name
+    bool open_binding(StringRef name) const {
+        auto it = open_bindings.find(name);
+        return it != open_bindings.end() && it->second != nullptr;
+    }
+
+    // the marks of the open bindings of the scope now analysed are dropped when it is left
+    struct OpenBindingScope {
+        SemanticAnalyser*    sema;
+        Dict<StringRef, Node*> saved;
+        OpenBindingScope(SemanticAnalyser* sema, Dict<StringRef, Node*> saved)
+            : sema(sema), saved(saved) {}
+        ~OpenBindingScope() { sema->open_bindings = saved; }
+    };
+
+    // the marks of the bindings that did not fix the type of a name of the scope now analysed
+    // (the parameters of its signature): they are dropped when the scope is left, the name of
+    // another function is another name
+    OpenBindingScope open_bindings_scope() { return OpenBindingScope{this, open_bindings}; }
+
+    // the binding fixes the type of the name: a later binding of it is checked against it even
+    // when the type of the binding sema bound was not a type of its own (an annotation that did
+    // not resolve, a value sema could not type). See add_name
+    Dict<StringRef, bool> type_known;
+
+    void mark_type_known(StringRef name) { type_known[name] = true; }
+
+    bool type_known_name(StringRef name) const {
+        auto it = type_known.find(name);
+        return it != type_known.end() && it->second;
+    }
+
+    // the name is declared (`global x`, `nonlocal x`) in the binding now analysed: the binding
+    // of the declaration is not a binding of its own, the type of the name is the one of its
+    // first binding in the scope it is declared for. See add_name
+    Dict<StringRef, bool> declared_names;
+
+    void mark_declared_name(StringRef name) { declared_names[name] = true; }
+
+    bool declared_name(StringRef name) const {
+        auto it = declared_names.find(name);
+        return it != declared_names.end() && it->second;
+    }
+
+    // the mark is kept only while the binding of the name is analysed: the name is a
+    // declaration of the scope that declared it, not of the scopes it is looked up in
+    struct DeclaredName {
+        SemanticAnalyser*    sema;
+        StringRef            name;
+        bool                 saved;
+        DeclaredName(SemanticAnalyser* sema, StringRef name)
+            : sema(sema), name(name), saved(sema->declared_name(name)) {
+            sema->mark_declared_name(name);
+        }
+        ~DeclaredName() { sema->declared_names[name] = saved; }
+    };
+
+    // the scope of the function now analysed: the parameters annotated in its signature fix
+    // their type, the names of the scope are dropped when the returned guard is destroyed
+    struct DeclaredParameters {
+        SemanticAnalyser* sema;
+        Dict<StringRef, bool> saved;
+        ~DeclaredParameters() { sema->type_known = saved; }
+    };
+
+    DeclaredParameters declared_parameters(Array<StringRef> const& names) {
+        Dict<StringRef, bool> saved = type_known;
+        for (StringRef name: names) {
+            mark_type_known(name);
+        }
+        return DeclaredParameters{this, saved};
+    }
+
+    // the node sema bound for the *first* binding of `name` in its scope (the target of it, the
+    // declaration of it for a `global x` or for an attribute of a class body): the related
+    // location of the report of the rule. The binding entry of a name is replaced by every
+    // binding of it, so the node of the first one is kept here
+    Dict<StringRef, Node*> first_declarations;
+
+    void mark_first_declaration(StringRef name, Node* binding) {
+        if (binding != nullptr && first_declarations.find(name) == first_declarations.end()) {
+            first_declarations[name] = binding;
+        }
+    }
+
+    // the marks of the first declaration of a name: the binding entry of a name is replaced by
+    // every binding of it, so the marks are the only record of the statement that bound the
+    // name the first time. The marks are dropped when the scope of the name is left
+    struct FirstDeclarationScope {
+        SemanticAnalyser* sema;
+        StringRef         name;
+        Node*             saved;
+        bool              had;
+        FirstDeclarationScope(SemanticAnalyser* sema, StringRef name)
+            : sema(sema), name(name) {
+            auto it = sema->first_declarations.find(name);
+            had = it != sema->first_declarations.end();
+            if (had) {
+                saved = it->second;
+            }
+        }
+        ~FirstDeclarationScope() {
+            if (had) {
+                sema->first_declarations[name] = saved;
+            } else {
+                sema->first_declarations.erase(name);
+            }
+        }
+    };
+
+    // the marks of the first declaration of `name` are dropped: the binding entry of a name is
+    // replaced by every binding of it, so the marks are the only record of the statement that
+    // bound the name the first time, and the target of a later binding of the name is not the
+    // declaration of the name (`def f(a):` then `a = 1` then `a = "s"`: the report points at the
+    // `a` of `a = 1`, not at the parameter of the signature)
+    void drop_first_declarations(StringRef name) { first_declarations.erase(name); }
+
+    // the target of the statement that binds a name (the `Name` of `x = 1`, the `Attribute` of
+    // `self.x = 1`, the `Target` of `for x in ...`): the related location of the report of the
+    // rule is the name of the first declaration, not the value it binds. nullptr when the
+    // statement has no target of its own
+    static Node* binding_target(Node* binding);
+    Node*        first_binding(StringRef name, Node* binding);
+
+    Node* first_declaration(StringRef name, Node* binding) const {
+        auto it = first_declarations.find(name);
+        if (it == first_declarations.end() || it->second == nullptr) {
+            return nullptr;
+        }
+        return it->second == binding ? binding : nullptr;
+    }
+
+    // the node sema bound for the statement that binds `name` in its scope (the target of it
+    // when the statement has one of its own): the related location of the report of the rule.
+    // The binding entry of a name holds the *value* of its statement, so the node of the
+    // declaration is looked up in the marks of the first declaration
+    Node* declaration_of(StringRef name, BindingEntry const* previous) const;
+
+    // the binding was accepted without a report: the name does not keep its type
+    bool open_type(StringRef name, Node* binding) const {
+        if (binding == nullptr) {
+            return false;
+        }
+        auto it = open_types.find(name);
+        return it != open_types.end() && it->second.find(binding) != it->second.end();
+    }
+
+    // a name is bound a second time in its scope with a type that does not match the one its
+    // first binding gave it: an error, unless the name is `Any`. `annotated` is the annotation
+    // of an `x: T` statement (the name is redeclared), false for a plain assignment.
+    void check_one_type(ExprNode* target, ExprNode* value, TypeExpr* type, bool annotated,
+                        int depth = 0);
+
+    // the same for the attributes of a class body: `x` is the attribute of `cls` the statement
+    // binds (its first binding in the body gives it its type), `annotated` is the annotation of
+    // an `x: T` statement
+    void check_one_attribute_type(ClassDef* cls, StringRef name, ExprNode* value, TypeExpr* type,
+                                  bool annotated, ExprNode* target = nullptr);
+
+    // the attributes `self.x = ...` of a method (a ctor or a `__new__`) give the class: the
+    // first binding of the name fixes its type, a later binding of another type is an error
+    // (`Any` opts out). The types are kept in `ctor_attributes`, the bindings of the method
+    // scope are dropped when it returns
+    void check_method_attribute(ClassDef* cls, StringRef name, ExprNode* value, TypeExpr* type,
+                                bool annotated, ExprNode* target);
+
+    // the report itself: `old_t` is the type the first binding of `name` gave it, `first` the
+    // statement that made it, `type` the type this binding gives it
+    // `new_t` the type this binding gives it: the report replaces it by `new_t`, the value sema
+    // binds for the uses of the name is the type of the binding the rule was reported on
+    void report_retype(ExprNode* target, ExprNode* value, StringRef name, TypeExpr* old_t,
+                       Node* first, bool was_annotated, TypeExpr*& new_t, bool annotated,
+                       int depth = 0);
+
+    // the binding `add_name` is making now comes from an `x: T` annotation of its own statement
+    // (the name is redeclared, not just assigned); annassign sets it around its add_name. A
+    // plain assignment (`x = v`) leaves it false: the annotation of the name, when it has one,
+    // is not a new declaration of it
+    bool binding_annotated = false;
+
+    // the binding `add_name` is making now binds the target of a `for` (the elements of the
+    // iterable): the binding does not fix the type of the name, the next one is its first one
+    // sema knows. forstmt sets it around its bind_target
+    bool binding_for_target = false;
+
+    // the types the methods of a class bound on `self` (`self.x = ...`): the class keeps them
+    // but the method scope does not (its bindings are dropped on return), so the "one name, one
+    // type" check of the attributes of a method needs its own record. Keyed by the class name
+    // and the attribute name
+    struct AttributeType {
+        TypeExpr* type;
+        Node*     stmt;
+        bool      annotated;
+    };
+    Dict<StringRef, Dict<StringRef, AttributeType>> ctor_attributes;
+
     ClassDef* find_class(ExprNode* ref);
 
     TypeExpr* builtin_binop_type(Node* n, BinaryOperator op, TypeExpr* lhs_t, TypeExpr* rhs_t);

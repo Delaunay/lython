@@ -108,6 +108,12 @@ BindingEntry* SemanticAnalyser::declared_binding(StringRef name) {
 
 bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type) {
     auto* name = cast<Name>(expr);
+    // the binding comes from an `x: T` annotation: the name is redeclared, not just assigned
+    bool annotated = binding_annotated;
+    // the node the report of the rule points at as the target of this binding (`x` of
+    // `x: i32 = 1`): the binding entry of a name holds the *value* of its statement, the target
+    // of it is the declaration of the name and nothing else
+    Node* target = binding_target(expr);
 
     if (name != nullptr && !scope_declarations.empty()) {
         scope_declarations[scope_declarations.size() - 1].assigned.push_back(name->id);
@@ -117,6 +123,9 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     if (name != nullptr) {
         if (BindingEntry* entry = declared_binding(name->id)) {
             name->ctx = ExprContext::Store;
+            // the declaration of the name (`global x`): the related location of the report of
+            // the rule when the name is bound again with another type
+            mark_first_declaration(name->id, name);
             if (entry->type == nullptr) {
                 entry->type = type;
             } else if (type != nullptr) {
@@ -128,27 +137,407 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
     }
 
     if (name != nullptr) {
-        // x: i32 = 1; x = "s" is python: the annotation documents the first assignment, it does
-        // not restrict the next ones (a type checker would report it, python does not). The
-        // variable has no single type afterwards, it is unknown (not in class bodies, whose names
-        // are attributes, nor for comprehension variables)
-        bool annotated = false;
-        if (BindingEntry const* previous = scope_binding(name->id)) {
-            annotated = previous->annotated;
-            if (type != nullptr &&
-                (previous->type == nullptr || !compatible(previous->type, type))) {
-                type = nullptr;
+        // one name, one type: the declaration of a name (`global x`, `nonlocal x`) is not a
+        // binding of its own, the type of the name is the one of its first binding in the scope
+        // it is declared for. The declaration is the related location of the report of the rule
+        // when the name is bound again with another type, it does not retype the name. The mark
+        // is kept only while the binding of it is analysed: the name is a declaration of the
+        // scope that declared it, not of the scopes it is looked up in
+        DeclaredName declared{this, name->id};
+        // the binding of the name in its scope before this one (nullptr the first time)
+        BindingEntry const* previous = scope_binding(name->id);
+        // the related location of the report of the rule: the target of the first binding of
+        // the name in its scope, kept by every later binding of it (see BindingEntry::declaration)
+        Node* declaration = previous != nullptr ? previous->declaration : target;
+        // the target of the statement that binds the name (`x` of `x = 1`) is the declaration of
+        // it: the binding entry of a name holds the *value* of its statement, so the report of
+        // the rule cannot find the declaration of the name in it afterwards. The first binding
+        // of the name in its scope keeps its target as the declaration the report points at
+        if (previous == nullptr && target != nullptr) {
+            mark_first_declaration(name->id, target);
+        }
+        // one name, one type: the first binding of the name in its scope fixes its type, a
+        // later binding of another type is an error (`Any` opts out, see check_one_type). The
+        // name keeps the type of its first binding (the report is the only diagnostic of the
+        // name, the uses of it are not reported again)
+        if (previous != nullptr) {
+            // the declaration of a name is not a binding of its own: the type of the name is the
+            // one of its first binding in the scope it is declared for, the declaration is not a
+            // retype of it. The name keeps the type of that binding (`global x` of a function
+            // that binds `x` with a value of another type is a retype of the name, reported
+            // where the binding is)
+            if (declared_name(name->id) && scope_open(name->id)) {
+                type = previous->type;
+            }
+            // the previous binding is not a binding sema knows the type of (an unannotated
+            // parameter, the target of a `for`, ...): it did not fix the type of the name, this
+            // binding is its first one sema knows and it is not a retype of it
+            bool open = contains(open_names, name->id) ||
+                        (previous->type == nullptr && !type_known_name(name->id)) ||
+                        binding_for_target || open_type(name->id, previous->value);
+            if (open) {
+                // the binding does not carry a type sema knows (an unannotated parameter, the
+                // target of a `for`): the name stays open, every binding of it is accepted until
+                // one carries a type sema knows. A binding that does carry one (`a = 1` after
+                // `def f(a):`) fixes the type of the name: the next binding is checked against it
+                if (type == nullptr) {
+                    mark_open_type(name->id, expr);
+                    mark_scope_open(name->id);
+                }
+                declaration = target;
+                // the binding that did not fix the type of the name (the parameter of the
+                // signature) is no more the one the mark of the first declaration points at:
+                // the first binding of the body is its first one sema knows
+                if (open_binding(name->id)) {
+                    drop_first_declarations(name->id);
+                }
+                // the first binding of the body is the first one sema knows of the name: it is
+                // the declaration the report points at from now on
+                if (target != nullptr) {
+                    mark_first_declaration(name->id, target);
+                }
+            } else if (scope_open(name->id)) {
+                // the previous binding of the name did not fix its type (an unannotated
+                // parameter, the target of a `for`) or the rule was already reported for it in
+                // this scope: this binding is not a retype of the name, the name keeps the type
+                // of its first binding sema knows
+                type = previous->type;
+            } else {
+                // the report is about the binding that carries an annotation of its own: a plain
+                // assignment does not redeclare the name, it is checked against its type
+                check_one_type(expr, value, type, annotated);
+            }
+            // the name keeps the type of its first binding: the report of the rule is the only
+            // diagnostic of the name, its later uses are not reported again (a class of the
+            // program is such a type: `p = P(3)` then `p = "s"` reports the retype and the
+            // program keeps working with the `p` of its first binding)
+            if (type != nullptr && previous->type != nullptr &&
+                !compatible(previous->type, type) &&
+                // an instance of a class of the program is a type sema knows only through the
+                // statements of its own body (`p = P(3)` then `p = Pos(-5)`): the rule does not
+                // report it (see report_retype), so the name is bound with the value of the
+                // binding and the uses of it are checked against that value
+                !(is_class_type(previous->type) && is_class_type(type))) {
+                // the name keeps the type of its first binding: the report of the rule is the
+                // only diagnostic of it, the uses of the name are not reported again
+                type = previous->type;
             }
         }
 
         name->ctx      = ExprContext::Store;
         name->type     = type;
+        // the binding entry keeps the node of the first declaration of the name, not the value
+        // it binds: the related location of the report of the rule is the name of the declaration
+        // (`x` of `x: i32 = 1`), never its value (`1` of it)
         add_name(name->id, value, type);
-        bindings.bindings[bindings.bindings.size() - 1].annotated = annotated;
+        bindings.bindings[bindings.bindings.size() - 1].annotated   = annotated;
+        bindings.bindings[bindings.bindings.size() - 1].declaration = declaration;
         return true;
     }
 
     return false;
+}
+
+// the annotation `x: Any`: the name holds values of several types and opts out of the "one
+// name, one type" rule. `Any` is a marker of builtins.pyi (it is not bound as a name of a
+// program), so the annotation is its own node: the `Name` `Any`, `typing.Any` or
+// `typing_extensions.Any`, or a union holding one of them
+bool SemanticAnalyser::annotation_is_any(ExprNode* annotation) {
+    if (annotation == nullptr) {
+        return false;
+    }
+    if (Name* name = cast<Name>(annotation)) {
+        return str(name->id) == "Any";
+    }
+    if (Attribute* attr = cast<Attribute>(annotation)) {
+        return str(attr->attr) == "Any";
+    }
+    // a subscript of the marker (`Any[int]`): the container of it is the marker
+    if (Subscript* sub = cast<Subscript>(annotation)) {
+        return annotation_is_any(sub->value);
+    }
+    if (BinOp* op = cast<BinOp>(annotation)) {
+        if (op->op == BinaryOperator::BitOr) {
+            return annotation_is_any(op->left) || annotation_is_any(op->right);
+        }
+    }
+    return false;
+}
+
+// `Any` is a marker of builtins.pyi: it is not bound as a name of a program, so the annotation
+// `x: Any` is the `Name` node itself (an unknown type, `Any`), not the class of the stub
+bool SemanticAnalyser::type_is_any(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (Name* name = cast<Name>(type)) {
+        return str(name->id) == "Any";
+    }
+    if (Attribute* attr = cast<Attribute>(type)) {
+        return str(attr->attr) == "Any";
+    }
+    // a subscript of the marker (`Any[int]`)
+    if (Subscript* sub = cast<Subscript>(type)) {
+        return type_is_any(sub->value);
+    }
+    // a union holding Any: every member may be it
+    if (is_union(type)) {
+        Array<TypeExpr*> members;
+        union_members(type, members);
+        for (TypeExpr* member: members) {
+            if (type_is_any(member)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void SemanticAnalyser::check_one_type(ExprNode*     target,
+                                     ExprNode*     value,
+                                     TypeExpr*     type,
+                                     bool          annotated,
+                                     int           depth) {
+    Name* name = cast<Name>(target);
+    if (name == nullptr) {
+        return;
+    }
+    // the names of a class body are the attributes of the class, the other scopes bind them
+    if (block_kind() == CodeBlock::Class) {
+        if (ClassDef* cls = cast<ClassDef>(current_block()->node)) {
+            check_one_attribute_type(cls, name->id, value, type, annotated, target);
+        }
+        return;
+    }
+    if (BindingEntry const* previous = scope_binding(name->id)) {
+        // the statement that bound the name the first time is the related location of the report
+        report_retype(target, value, name->id, previous->type, declaration_of(name->id, previous),
+                      previous->annotated, type, annotated, depth);
+    }
+}
+
+// The target of the statement that binds a name: the related location of the report of the
+// "one name, one type" rule is the name of the declaration (`x` of `x: i32 = 1`), never the
+// value it binds (`1` of it). The statement of a binding is a `Name`, an `Attribute`
+// (`self.x`), a `TupleExpr` (`x, y = ...`) or the name of a `for` target; anything else (a
+// subscript, a call, ...) has no name of its own and is the fallback
+Node* SemanticAnalyser::binding_target(Node* binding) {
+    if (binding == nullptr) {
+        return nullptr;
+    }
+    switch (binding->kind) {
+    case NodeKind::Name:
+    case NodeKind::Attribute:
+        return binding;
+    case NodeKind::TupleExpr: {
+        TupleExpr* tup = cast<TupleExpr>(binding);
+        if (tup != nullptr && !tup->elts.empty()) {
+            return binding_target(tup->elts[0]);
+        }
+        return binding;
+    }
+    default:
+        return nullptr;
+    }
+}
+
+// The node the report of the "one name, one type" rule points at as the first declaration of
+// `name`: the target of the statement that bound it the first time (`x` of `x: i32 = 1`,
+// `self.x` of `self.x = 1`), the statement itself when it has no name of its own, and `nullptr`
+// when the first binding is not known here. The binding entry of a name holds the *value* of
+// the statement that bound it, so the target of that value is looked up in the marks of
+// mark_first_declaration (the target of the binding of a name is marked there too)
+Node* SemanticAnalyser::first_binding(StringRef name, Node* binding) {
+    // the target of the binding wins over the binding itself: the binding entry of a name holds
+    // the *value* of its statement, and the value is marked as a declaration too (the statements
+    // that have no target of their own), but the report points at the name of the declaration
+    Node* target = binding_target(binding);
+    if (target != nullptr && first_declaration(name, target) != nullptr) {
+        return target;
+    }
+    // the binding itself: the statements that have no target of their own (the value of a `for`,
+    // the name of a `global`) are marked as declarations of the name
+    if (first_declaration(name, binding) != nullptr) {
+        return binding;
+    }
+    // the fallback is the binding itself, never the target of it: the target of a binding is
+    // the declaration the report points at only when that binding gave the name its type, a
+    // later binding of the name is not the declaration of the name
+    return binding;
+}
+
+// The node the report of the "one name, one type" rule points at as the first declaration of
+// `name`: the target of the statement that bound the name the first time in its scope (`x` of
+// `x: i32 = 1`), recorded in the binding entry by add_name and carried by every later binding
+// of the name. After a binding that did not fix the type of the name (an unannotated parameter,
+// the target of a `for` sema cannot type) it is the target of the first binding that did
+// (`def f(a):` then `a = 1` then `a = "s"`: the `a` of `a = 1`)
+Node* SemanticAnalyser::declaration_of(StringRef /*name*/, BindingEntry const* previous) const {
+    if (previous == nullptr) {
+        return nullptr;
+    }
+    if (previous->declaration != nullptr) {
+        return previous->declaration;
+    }
+    // a binding add_name did not make (a parameter of the signature): its value, if any
+    return previous->value;
+}
+
+// The attributes of a class body: the name is not bound in the bindings of the class, it is
+// the attribute of the class the statement binds
+void SemanticAnalyser::check_one_attribute_type(ClassDef* cls, StringRef name, ExprNode* value,
+                                                TypeExpr* type, bool annotated,
+                                                ExprNode* target) {
+    int id = cls != nullptr ? cls->get_attribute(name) : -1;
+    if (id >= 0 && !cls->attributes[id].inherited) {
+        // the statement that gave the attribute its type is the related location of the report
+        // (see mark_first_declaration); the target of the binding is the fallback
+        Node* first = first_binding(name, cls->attributes[id].stmt);
+        if (first == nullptr) {
+            first = binding_target(cls->attributes[id].stmt);
+        }
+        report_retype(target, value, name, cls->attributes[id].type, first,
+                      cls->attributes[id].annotated, type, annotated);
+    }
+}
+
+// The attributes a method binds on `self` (`self.x = ...`): the class keeps them, the method
+// scope does not (its bindings are dropped on return), so the types of the attributes of the
+// class seen so far are remembered here. `self.x` of one method is not the same name as the
+// `x` of the class body: the two are checked apart, a subclass method sees the attributes of
+// its own class only (the inherited ones are skipped).
+void SemanticAnalyser::check_method_attribute(ClassDef* cls, StringRef name, ExprNode* value,
+                                              TypeExpr* type, bool annotated, ExprNode* target) {
+    if (cls == nullptr) {
+        return;
+    }
+    // the method binds a local name of its own (`self`, the parameters): it is not the
+    // attribute of the class
+    if (scope_binding(name) != nullptr) {
+        return;
+    }
+    auto& seen = ctor_attributes[cls->name];
+    auto  it   = seen.find(name);
+    if (it != seen.end()) {
+        // the statement that gave the attribute its type is the related location of the report;
+        // the target of that statement (`self.x`) is the fallback
+        Node* first = first_binding(name, it->second.stmt);
+        if (first == nullptr) {
+            first = binding_target(it->second.stmt);
+        }
+        report_retype(target, value, name, it->second.type, first, it->second.annotated, type,
+                      annotated);
+        return;
+    }
+    // the attribute of the class itself (`self.x` of a method, `x` of the class body)
+    int id = cls->get_attribute(name);
+    if (id >= 0 && !cls->attributes[id].inherited) {
+        // an attribute declared `Any` opts out of the rule: the first binding of it in a method
+        // does not report against the `Any` of the class body
+        if (type_is_any(cls->attributes[id].type)) {
+            return;
+        }
+        Node* first = first_binding(name, cls->attributes[id].stmt);
+        if (first == nullptr) {
+            first = binding_target(cls->attributes[id].stmt);
+        }
+        report_retype(target, value, name, cls->attributes[id].type, first,
+                      cls->attributes[id].annotated, type, annotated);
+    }
+    // a binding whose type sema could not compute does not fix the type of the attribute: the
+    // next binding of it is the first one sema knows
+    if (type == nullptr) {
+        return;
+    }
+    AttributeType seen_type{type, target, annotated};
+    seen[name] = seen_type;
+}
+
+// `type` binds `name` again in its scope: the report of the rule, unless the name opts out
+// (`Any`) or the type does not match the rule at all (see the checks below)
+void SemanticAnalyser::report_retype(ExprNode*     target,
+                                     ExprNode*     value,
+                                     StringRef     name,
+                                     TypeExpr*     old_t,
+                                     Node*         first,
+                                     bool          was_annotated,
+                                     TypeExpr*&    new_t,
+                                     bool          annotated,
+                                     int           depth) {
+    if (old_t == nullptr || new_t == nullptr) {
+        return;
+    }
+    // `Any` on either side opts out: the name holds values of several types
+    if (type_is_any(old_t) || type_is_any(new_t)) {
+        return;
+    }
+    // `x: int = 1` then `x: str = "s"`: a second annotation of another type redeclares the
+    // name. A plain assignment (`x = "s"`) does not redeclare it: it is a value of another type
+    // assigned to the name, whatever the annotation of the name is
+    bool redeclared = annotated;
+    // the same type (`x: i32 = 0` of a class body then `self.x = 2` of a method, `x: int = 0`
+    // then `x = 2`): not a retype of the name, a plain assignment of it is never reported
+    if (equal(old_t, new_t) || compatible(old_t, new_t, depth)) {
+        return;
+    }
+    // the type parameters of a generic class are unknown types: `d: dict[str, T]` then
+    // `d[k] = [...]` binds T to the value, it is not another type of the name
+    if (holds_type_param(old_t) || holds_type_param(new_t)) {
+        return;
+    }
+    // the same for the types sema cannot know the content of (`dict_keys[T]`, `Iterator[]`,
+    // the object types of builtins.pyi): they are not types the name was declared with
+    if (unknown_type(old_t) || unknown_type(new_t)) {
+        return;
+    }
+    // two instances of classes of the program: sema does not know the whole of them (the
+    // attributes can be stored anywhere) and a subclass relation is not always visible, so the
+    // retype is not reported (`p = P(3)` then `p = Pos(-5)`). A class and a type sema does know
+    // (`p = P()` then `p = 1`) is a retype of the name and is reported
+    if (is_class_type(old_t) && is_class_type(new_t)) {
+        return;
+    }
+    // an accumulator loop (`seed = 0` then `seed = <the value it counts>`) keeps its first type
+    // and reports it once, at the binding that does not match it: one report per name of the
+    // scope now analysed (the names of two functions are two names)
+    if (name_reported(name)) {
+        return;
+    }
+    mark_reported(name);
+    // the name is reported: a later binding of it in the same scope is not reported again
+    mark_scope_open(name);
+    // the report is made once per name of the scope, the binding it is made for is the last one
+    // sema sees of the name: the type of the name is the one of the binding the rule was
+    // reported on, the value sema binds for the uses of the name is that type
+    TypeExpr* reported = new_t;
+    new_t              = old_t;
+    // the statement that binds the name the second time (the report is anchored on it); the
+    // first declaration of the name is the related location of the record
+    SEMA_ERROR(target, RedeclaredName, name, old_t, reported, first, redeclared);
+}
+
+// The report of the rule is made once per name of the scope now analysed: the names of two
+// functions are two names, so the list of the reported names belongs to the scope
+bool SemanticAnalyser::name_reported(StringRef name) const {
+    return !scope_reported.empty() && contains(scope_reported[scope_reported.size() - 1], name);
+}
+
+void SemanticAnalyser::mark_reported(StringRef name) {
+    if (!scope_reported.empty()) {
+        scope_reported[scope_reported.size() - 1].push_back(name);
+    }
+}
+
+// a name the "one name, one type" rule did not hold for in the scope now analysed (an
+// unannotated parameter, the target of a `for`): see scope_open_names
+bool SemanticAnalyser::scope_open(StringRef name) const {
+    return !scope_open_names.empty() && contains(scope_open_names[scope_open_names.size() - 1], name);
+}
+
+void SemanticAnalyser::mark_scope_open(StringRef name) {
+    if (!scope_open_names.empty()) {
+        scope_open_names[scope_open_names.size() - 1].push_back(name);
+    }
 }
 
 // The binding of `name` in the current function or module scope (nullptr in class bodies,
@@ -190,6 +579,12 @@ bool SemanticAnalyser::typecheck(
     }
 
     auto match = compatible(lhs_t, rhs_t);
+
+    // `Any` on either side: the name holds values of several types, the value is not checked
+    // against it (`x: Any = 1`, `x = "s"` of a name declared `Any`)
+    if (type_is_any(lhs_t) || type_is_any(rhs_t)) {
+        return true;
+    }
 
     if (!match) {
         SEMA_ERROR(lhs, TypeError, lhs, lhs_t, rhs, rhs_t, loc);
@@ -236,6 +631,87 @@ static GenericKind generic_kind(Bindings& bindings, ExprNode* expr) {
         return GenericKind::Callable;
     }
     return GenericKind::None;
+}
+
+// the type parameters of the class or the function a type was written in: the generics are
+// erased, a parameter is an unknown type, not a type of a value (`d: dict[str, T]` then
+// `d[k] = [...]` binds T, it does not retype `d`). The parameters are the names bound with a
+// `type_param` binding in the current scope (the ones of the enclosing def / class).
+bool SemanticAnalyser::holds_type_param(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    auto is_param = [&](ExprNode* node) {
+        Name* name = cast<Name>(node);
+        return name != nullptr && bindings.find(name->id) != nullptr &&
+               bindings.find(name->id)->type_param;
+    };
+    switch (type->kind) {
+    case NodeKind::Name: return is_param(type);
+    case NodeKind::Subscript: {
+        Subscript* sub = cast<Subscript>(type);
+        return is_param(sub->value) || holds_type_param(sub->slice);
+    }
+    case NodeKind::ArrayType: return holds_type_param(cast<ArrayType>(type)->value);
+    case NodeKind::SetType: return holds_type_param(cast<SetType>(type)->value);
+    case NodeKind::DictType: {
+        DictType* dict = cast<DictType>(type);
+        return holds_type_param(dict->key) || holds_type_param(dict->value);
+    }
+    case NodeKind::TupleType: {
+        TupleType* tuple = cast<TupleType>(type);
+        for (TypeExpr* elt: tuple->types) {
+            if (holds_type_param(elt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default: return false;
+    }
+}
+
+// a type sema does not know the content of: an object type of builtins.pyi whose parameter is
+// unknown (`Iterator[]`, `dict_keys[T]`, `generator[]`), a subscript of a generic alias whose
+// parameters were not resolved, a container of an unknown element
+bool SemanticAnalyser::unknown_type(TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (Subscript* sub = cast<Subscript>(type)) {
+        Name* name = cast<Name>(sub->value);
+        if (name != nullptr && !protocol_name(name).empty() &&
+            (is_protocol_type(str(name->id)) || is_object_type(str(name->id)))) {
+            // the type sema does not know the content of (an `async def` without a return
+            // annotation gives `coroutine[None]`, a coroutine of an unknown value)
+            return sub->slice == nullptr || unknown_type(sub->slice);
+        }
+        return generic_kind(bindings, sub->value) != GenericKind::None;
+    }
+    if (ArrayType* array = cast<ArrayType>(type)) {
+        return array->value == nullptr;
+    }
+    if (SetType* set = cast<SetType>(type)) {
+        return set->value == nullptr;
+    }
+    if (DictType* dict = cast<DictType>(type)) {
+        return dict->key == nullptr || dict->value == nullptr;
+    }
+    if (TupleType* tuple = cast<TupleType>(type)) {
+        for (TypeExpr* elt: tuple->types) {
+            if (unknown_type(elt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// an instance of a class of the program: sema does not know its whole content (an attribute can
+// be stored anywhere), its names are not types the "one name, one type" rule can hold to
+bool SemanticAnalyser::is_class_type(TypeExpr* type) {
+    return type != nullptr && find_class(type) != nullptr;
 }
 
 TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
@@ -537,6 +1013,17 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         return;
     }
 
+    // the target of the statement that binds a name is the declaration of it: the binding entry
+    // of a name holds the *value* of its statement, so the report of the "one name, one type"
+    // rule cannot find the declaration of the name in it afterwards. The target of a binding of
+    // a name is recorded here, `add_name` drops the marks of the name when it binds it (the mark
+    // of the first declaration is the record of the binding that gave the name its type)
+    if (Node* name_target = binding_target(target); name_target != nullptr) {
+        if (Name* name = cast<Name>(name_target); name != nullptr) {
+            mark_first_declaration(name->id, name_target);
+        }
+    }
+
     switch (target->kind) {
     case NodeKind::Name: {
         add_name(target, value, type);
@@ -626,7 +1113,8 @@ void SemanticAnalyser::bind_target(ExprNode* target, ExprNode* value, TypeExpr* 
         return;
     }
     case NodeKind::Attribute: {
-        auto* attr_t = attribute_assign(cast<Attribute>(target), depth, type);
+        Attribute* attr = cast<Attribute>(target);
+        auto*      attr_t = attribute_assign(attr, depth, type);
         if (attr_t != nullptr && type != nullptr) {
             typecheck(target, attr_t, value, type, LOC);
         }
@@ -938,6 +1426,12 @@ TypeExpr* SemanticAnalyser::binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_
         return nullptr;
     }
 
+    // `Any` on one side: the value holds values of several types, the operation is not checked
+    // (the result is `Any` too)
+    if (type_is_any(lhs_t) || type_is_any(rhs_t)) {
+        return lhs_t != nullptr ? lhs_t : rhs_t;
+    }
+
     // User defined types: lhs.__add__(rhs), then rhs.__radd__(lhs)
     if (find_class(lhs_t) != nullptr || find_class(rhs_t) != nullptr) {
         bool found    = false;
@@ -1143,6 +1637,8 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     // (it can use the module names bound later), loops around it cannot be broken from it
     Scope    scope(bindings);
     PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+    PopGuard fscope_reported(scope_reported, Array<StringRef>());
+    PopGuard fscope_open(scope_open_names, Array<StringRef>());
     PopGuard ctx(semactx, SemaContext());
     PopGuard returns(return_types, Array<TypeExpr*>());
     PopGuard loops(loop_depth, 0);
@@ -3480,6 +3976,11 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
             if (arrow != nullptr) {
                 arrow->defaults[StringRef(iter.kind == ArgumentKind::VarArg ? "*" : "**")] = true;
             }
+            // an unannotated `*args` / `**kwargs` does not fix the type of the name: the
+            // elements of the value are unknown
+            if (arg_t == nullptr && !iter.arg.annotation.has_value()) {
+                mark_open_type(iter.arg.arg, nullptr);
+            }
             return;
         }
 
@@ -3516,6 +4017,17 @@ void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* de
         add_name(iter.arg.arg, nullptr, arg_t);
         if (ann_v) {
             bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+            // the annotation of the parameter fixes its type: a later binding of it in the
+            // signature of the function is checked against it
+            mark_type_known(iter.arg.arg);
+        }
+        // an unannotated parameter does not fix the type of the name: the value of the call is
+        // not known here, the next binding of it is its first one sema knows
+        if (arg_t == nullptr && !iter.arg.annotation.has_value()) {
+            mark_open_type(iter.arg.arg, nullptr);
+            // the parameter of the signature is the binding that did not fix the type of the
+            // name: the first binding of the body is its first one sema knows
+            mark_open_binding(iter.arg.arg, arrow);
         }
 
         if (arrow != nullptr) {
@@ -3971,6 +4483,8 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
         PopGuard nested_stmt(nested, (StmtNode*)n);
         Scope    scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fscope_reported(scope_reported, Array<StringRef>());
+        PopGuard fscope_open(scope_open_names, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
 
         // the arguments with the types of the signature
@@ -3984,6 +4498,11 @@ void SemanticAnalyser::deferred_functiondefs(int depth) {
             bindings.add(fun_type->names[i], nullptr, fun_type->args[i]);
             bindings.bindings[bindings.bindings.size() - 1].annotated = contains(annotated, fun_type->names[i]);
         }
+        // the parameters annotated in the signature fix their type (see add_arguments)
+        auto declared_guard = declared_parameters(annotated);
+        // the parameters that did not fix the type of their name are the names of this scope
+        auto open_guard = open_bindings_scope();
+        (void)open_guard;
 
         functiondef_body(n, fun_type, fun_type->returns, depth);
     }
@@ -4108,7 +4627,21 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         // Enter function context
         Scope scope(bindings);
         PopGuard fscope(function_scopes, int(bindings.bindings.size()));
+        PopGuard fscope_reported(scope_reported, Array<StringRef>());
+        PopGuard fscope_open(scope_open_names, Array<StringRef>());
         PopGuard fdecl(scope_declarations, ScopeDeclarations());
+        // the parameters annotated in the signature of the function fix their type: the body
+        // binds them again and the binding of the body is checked against the annotation
+        Array<StringRef> declared;
+        n->args.visit([&](ArgumentIter<false> const& iter) {
+            if (iter.arg.annotation.has_value()) {
+                declared.push_back(iter.arg.arg);
+            }
+        });
+        auto declared_guard = declared_parameters(declared);
+        // the parameters that did not fix the type of their name are the names of this scope
+        auto open_guard = open_bindings_scope();
+        (void)open_guard;
 
         // def f[T](x: T): the type parameters are names of the function scope
         // TODO: they are bound as types without being a TypeVar (no generic arrow types)
@@ -4224,6 +4757,10 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
 
         ExprNode* value   = nullptr;
         TypeExpr* value_t = nullptr;
+        // the statement is `x: Any = ...`: the attribute opts out of the "one name, one type" rule
+        bool class_any = false;
+        // the statement carries an annotation of its own (`x: int = 1`)
+        bool annotated = false;
 
         switch (stmt->kind) {
         case NodeKind::FunctionDef: {
@@ -4264,6 +4801,9 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
                 target_t = resolve_type(ann->annotation, depth);
                 target_t = is_type(target_t, depth, LOC, false) ? target_t : nullptr;
             }
+            // `x: Any` opts out of the rule: the attribute holds values of several types
+            class_any   = annotation_is_any(ann->annotation);
+            annotated   = !class_any;
             break;
         }
         case NodeKind::Pass: continue;
@@ -4318,16 +4858,43 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             }
         }
 
+        // one name, one type: the attribute keeps the type of its first binding in the class
+        // body, a later binding of another type is an error (`Any` opts out). The check is on
+        // the attribute of the class: the names of the body are not bound in its bindings
+        if (!class_any) {
+            check_one_attribute_type(n, name->id, value,
+                                     target_t != nullptr ? target_t : value_t, annotated, name);
+        }
+
         // if both types are available do a type check
         if (target_t != nullptr && value_t != nullptr) {
             typecheck(target, target_t, value, value_t, LOC);
         }
 
-        // insert attribute using the annotation first
-        n->insert_attribute(name->id, stmt, target_t != nullptr ? target_t : value_t);
-
+        // insert attribute using the annotation first. An `Any` annotation is the marker of the
+        // rule, not a type sema knows: the attribute is stored as `Any`, so a later binding of
+        // it is not reported (a `self.x = ...` of a method sees it)
+        n->insert_attribute(name->id, stmt,
+                            class_any ? cast<Name>(target)->type : target_t != nullptr ? target_t
+                                                                                      : value_t);
+        if (target_t != nullptr) {
+            n->annotate_attribute(name->id);
+        }
+        // the target of the statement that gave the attribute its type: the related location of
+        // the report of the rule when the attribute is bound again (a class body is not a scope
+        // of the bindings: the first binding is looked up in the attributes of the class). The
+        // record is kept only for the statement that gave the attribute its type: a later
+        // binding does not move the first declaration of the name
+        if (int first_id = n->get_attribute(name->id); first_id >= 0 &&
+            !n->attributes[first_id].inherited && n->attributes[first_id].stmt == stmt) {
+            mark_first_declaration(name->id, name);
+        }
+        // the statement of the attribute: the record the class looks up when it binds it again
+        mark_first_declaration(name->id, stmt);
         // the next statements of the class body see it (not the methods)
-        bindings.add(name->id, nullptr, target_t != nullptr ? target_t : value_t);
+        bindings.add(name->id, nullptr,
+                     class_any ? cast<Name>(target)->type
+                               : target_t != nullptr ? target_t : value_t);
     }
 }
 
@@ -4352,6 +4919,7 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
         ExprNode* attr_expr = nullptr;
         ExprNode* value     = nullptr;
         TypeExpr* type      = nullptr;
+        bool      attr_annot = false;
 
         switch (stmt->kind) {
         case NodeKind::Assign: {
@@ -4364,7 +4932,14 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
             auto* ann = cast<AnnAssign>(stmt);
             attr_expr = ann->target;
             value     = ann->value.has_value() ? ann->value.value() : nullptr;
-            type      = resolve_type(ann->annotation, depth);
+            // `self.x: Any` opts out of the rule: the attribute holds values of several types
+            // (the marker is not a name of the program, it is not resolved)
+            attr_annot = true;
+            if (annotation_is_any(ann->annotation)) {
+                type = ann->annotation;
+            } else {
+                type = resolve_type(ann->annotation, depth);
+            }
             break;
         }
         default: break;
@@ -4405,6 +4980,27 @@ void SemanticAnalyser::record_ctor_attributes(ClassDef* n, FunctionDef* ctor, in
                 type = nullptr;
             }
         }
+
+        // one name, one type: the attribute keeps the type of its first binding, a later binding
+        // of another type is an error (`Any` opts out). The attributes a method binds on `self`
+        // are checked apart from the names of the class body: the method scope is dropped when
+        // it returns, the class keeps the attribute (see check_method_attribute)
+        check_method_attribute(n, attr->attr, value, type, attr_annot, attr_expr);
+        // the statement that gave the attribute its type: the related location of the report
+        // (the target of it, `self.x`, is the fallback when the attribute was not bound by this
+        // statement: the record of the first declaration is looked up by the attribute name).
+        // The record is kept only for the statement that gave the attribute its type: the
+        // statements that bind the attribute again (the `self.x = ...` of a method) do not move
+        // the first declaration of the name, the report keeps pointing at the class body
+        if (int first_id = n->get_attribute(attr->attr); first_id >= 0 &&
+            !n->attributes[first_id].inherited && n->attributes[first_id].stmt == stmt) {
+            mark_first_declaration(attr->attr, attr_expr);
+            mark_first_declaration(attr->attr, stmt);
+        }
+        // the marks of the first declaration of the attribute are dropped: the attribute keeps
+        // the type of its first binding in the class, the statements that bind it again (the
+        // `self.x = ...` of a method) are not the declaration of the name the report points at
+        drop_first_declarations(attr->attr);
 
         n->insert_attribute(attr->attr, stmt, type);
     }
@@ -4636,6 +5232,12 @@ TypeExpr* SemanticAnalyser::augassign(AugAssign* n, int depth) {
         return type;
     }
 
+    // `Any` on one side: the value holds values of several types, the operation is not checked
+    // (the result is `Any` too)
+    if (type_is_any(expected_type) || type_is_any(type)) {
+        return expected_type != nullptr ? expected_type : type;
+    }
+
     // User defined types: a += b calls a.__iadd__(b), then falls back to a = a + b
     if (find_class(expected_type) != nullptr || find_class(type) != nullptr) {
         bool   found    = false;
@@ -4738,10 +5340,27 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
             decl.annotated.push_back(name->id);
         }
     }
+    // the target of an annotated statement is the declaration of the name: `x: i32 = 1` binds
+    // the name `x` with the value `1`, and the report of the "one name, one type" rule points
+    // at the target of the statement that gave the name its type (`x` of `x: i32 = 1`)
+    if (Node* name_target = binding_target(n->target); name_target != nullptr) {
+        if (Name* name = cast<Name>(name_target); name != nullptr) {
+            mark_first_declaration(name->id, name_target);
+        }
+    }
     // the annotation of a local variable is never evaluated
     TypeExpr* constraint = nullptr;
     bool      ann_valid  = false;
-    if (!value_annotation(n->annotation, block_kind() != CodeBlock::Function, depth)) {
+    // `x: Any` opts out of the "one name, one type" rule: the annotation is the marker itself,
+    // not a name of the program (it is not bound, `is_type` would report a NameError)
+    bool any_annotation = annotation_is_any(n->annotation);
+    if (any_annotation) {
+        // the marker of the rule, whatever the annotation says (`Any`, `typing.Any`, `int | Any`)
+        // the annotation is not resolved: `Any` is not a name of the program, resolving it
+        // would report that it is not defined
+        constraint = n->annotation;
+        ann_valid  = true;
+    } else if (!value_annotation(n->annotation, block_kind() != CodeBlock::Function, depth)) {
         bool old_unevaluated   = unevaluated_annotation;
         unevaluated_annotation = block_kind() == CodeBlock::Function;
         constraint             = resolve_type(n->annotation, depth);
@@ -4765,7 +5384,7 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
         constraint = nullptr;
     }
 
-    if (constraint != nullptr && value_t != nullptr) {
+    if (constraint != nullptr && value_t != nullptr && !any_annotation) {
         // if we were able to deduce a type from the expression
         // make sure it matches the annotation constraint
         typecheck(n->target,   // a
@@ -4789,14 +5408,34 @@ TypeExpr* SemanticAnalyser::annassign(AnnAssign* n, int depth) {
     }
 
     if (n->target->kind == NodeKind::Name) {
-        add_name(n->target, value, constraint);
-        if (constraint != nullptr && !bindings.bindings.empty() &&
+        bool old_annotated = binding_annotated;
+        // the binding comes from an annotation of its own statement: the name is redeclared by
+        // it, whatever the annotation resolved to (`x: int = 0` then `x = "s"` is a value of
+        // another type assigned to the name, `x: int = 0` then `x: str = "s"` redeclares it)
+        binding_annotated = true;
+        // an `Any` annotation is not a type sema knows: the name is bound with the marker itself,
+        // the next bindings of it are not checked (type_is_any opts them out)
+        add_name(n->target, value, any_annotation ? n->annotation : constraint);
+        binding_annotated = old_annotated;
+        // the annotation of the name is a binding sema knows: the next binding of the name is
+        // checked against it (a binding whose type sema could not compute does not fix the type
+        // of the name, see add_name)
+        if (constraint != nullptr || any_annotation) {
+            if (Name* target_name = cast<Name>(n->target)) {
+                mark_type_known(target_name->id);
+            }
+        }
+        // the marker of the rule is written in the binding of the name: a later binding of it is
+        // not checked against it (type_is_any opts them out)
+        if (any_annotation && !bindings.bindings.empty() &&
             bindings.bindings[bindings.bindings.size() - 1].name == cast<Name>(n->target)->id) {
-            bindings.bindings[bindings.bindings.size() - 1].annotated = true;
+            bindings.bindings[bindings.bindings.size() - 1].type = n->annotation;
         }
     } else if (n->target->kind == NodeKind::Attribute) {
         // if it is an attribute make sure to update its type
-        auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth, constraint);
+        // `x: Any` opts out of the rule: the attribute holds values of several types
+        auto* attr_t = attribute_assign(cast<Attribute>(n->target), depth,
+                                        any_annotation ? n->annotation : constraint);
 
         // if attr has no type it will be added
         // if attr has a type then we need to check that the assignment type
@@ -4823,8 +5462,13 @@ TypeExpr* SemanticAnalyser::forstmt(For* n, int depth) {
     // type could be an object with a __iter__ + __next__
     auto* iter_t = exec(n->iter, depth);
 
-    // The target receives the elements of the iterable
+    // The target receives the elements of the iterable. The target of a `for` is a binding of
+    // the name: it does not fix the type of the name (the loop binds it again at every step),
+    // the next binding of it is its first one sema knows
+    bool old_for_target = binding_for_target;
+    binding_for_target  = true;
     bind_target(n->target, nullptr, iterated_type(n->iter, iter_t, depth), depth);
+    binding_for_target = old_for_target;
 
     loop_depth[loop_depth.size() - 1] += 1;
     auto return_t1 = exec<TypeExpr*>(n->body, depth);
@@ -4867,6 +5511,14 @@ TypeExpr* SemanticAnalyser::ifstmt(If* n, int depth) {
     for (int i = 0; i < n->tests.size(); i++) {
         exec(n->tests[i], depth);
         exec<TypeExpr*>(n->bodies[i], depth);
+    }
+
+    // the `else` of the chain: the branches are two bindings of the same name of the same
+    // scope, the "one name, one type" rule checks the second one against the first (there is no
+    // implicit join of the branches to a union). An `elif` is an `If` of its own, walked the
+    // same way
+    for (StmtNode* stmt: n->orelse) {
+        exec(stmt, depth);
     }
 
     return oneof(types);
@@ -5792,6 +6444,11 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     // (restored at the end: imported modules are analysed on the way)
     int old_module_start = module_start;
     module_start         = int(bindings.bindings.size());
+
+    // the "one name, one type" rule reports a name once per scope: the module is a scope of its
+    // own (the names of the functions of the module are reported in theirs)
+    PopGuard module_reported(scope_reported, Array<StringRef>());
+    PopGuard module_open(scope_open_names, Array<StringRef>());
 
     // the types made from the builtin types and builtins.pyi belong to this module
     struct OwnerGuard {

@@ -136,6 +136,11 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // names declared global or nonlocal somewhere in the module: a call can rebind them
     Array<StringRef> rebindable;
 
+    // the temporaries this pass generated: the "one name, one type" rule of sema does not hold
+    // on the lowered tree (the pass binds its temporaries with the values of the expressions it
+    // evaluates), so the names of the pass are open (see SemanticAnalyser::open_types)
+    Array<StringRef> temps;
+
     // `from __future__ import annotations`: the annotations are strings, never evaluated
     bool future_annotations = false;
 
