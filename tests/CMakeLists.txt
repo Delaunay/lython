@@ -35,6 +35,7 @@ ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/gr_pattern.cpp
   fuzzer/gr_mod.cpp
   fuzzer/gr_xml.cpp
+  fuzzer/gr_typed.cpp
 )
 TARGET_LINK_LIBRARIES(liblythonfuzz liblython liblogging)
 TARGET_INCLUDE_DIRECTORIES(liblythonfuzz PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fuzzer)
