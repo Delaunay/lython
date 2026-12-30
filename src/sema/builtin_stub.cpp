@@ -69,6 +69,10 @@ static bool is_protocol(StringView name) {
     return false;
 }
 
+bool is_protocol_type(String const& name) {
+    return is_protocol(name);
+}
+
 String protocol_name(TypeExpr* type) {
     if (Subscript* sub = cast<Subscript>(type)) {
         type = sub->value;

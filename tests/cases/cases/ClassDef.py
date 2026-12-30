@@ -87,6 +87,7 @@ class A:
 class B(A):
     pass
 class C(A):
+    # `x` of `C` is another name of the class, not a redeclaration of the `x` of `A`
     x: str = "c"
 class D(B, C):
     pass
