@@ -155,6 +155,7 @@ TEST_MACRO(rvm_sandbox .)
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
 TEST_MACRO(complexity .)
+TEST_MACRO(ast_json .)
 TEST_MACRO(garbage .)
 TEST_MACRO(array stdlib)
 
