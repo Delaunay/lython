@@ -16,12 +16,23 @@ Array<String> python_paths();
 
 StmtNode* find(Array<StmtNode*> const& body, StringRef const& name);
 
-// Manages the imported modules: it looks them up, parses them and caches the result.
+// Where the imports of a module are read: it looks them up, parses them and caches the result.
 //
 // One instance per analysis is enough (the register VM makes one for every module it compiles,
 // it never reads files); ImportLib::instance() is a process wide cache shared by the analyses
 // that do not bring their own (lython lint, the wasm API, the tree evaluator). The cache is
 // guarded by a mutex: two threads analysing at the same time do not share a module.
+//
+// A module is looked up in this order:
+//
+//   1. the modules the embedding added (add_module: the native modules of the VM, a test module)
+//   2. the modules already imported under this name
+//   3. the source of the host (`read_source`: the modules of the standard library of the register
+//      VM, its frozen modules), the file name it gives names the module
+//   4. the directories of the import paths (sys.path): `a/b.py`, `a/b/__init__.py`
+//
+// What none of them finds is a module sema does not read: the embedding says whether it exists
+// (runtime_module) and, when it does, the names it binds are unknown.
 //
 // The builtin types and the declarations of builtins.pyi are shared by every analysis (they are
 // read only, see GCObject::shared): every module this cache publishes is shared too, so the types
@@ -38,6 +49,9 @@ public:
         // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
         // has no analyser: its names are unknown)
         bool analysed = false;
+        // the module is being imported right now: an import of it, from inside its own source or
+        // from a cycle (lib/ has cycles), binds its names as unknown instead of reading it again
+        bool in_progress = false;
     };
 
     ImportLib();
@@ -58,6 +72,8 @@ public:
     // (GCObject::new_object), not by the AST that goes away here
     bool remove_module(StringRef const& name);
 
+    // the module `modulepath`, read from the source of the host or the import paths and analysed.
+    // A module being imported (a cycle) gives an entry without a module: its names are unknown
     ImportedLib* importfile(StringRef const& modulepath);
 
     static ImportLib* instance();
@@ -71,8 +87,17 @@ public:
 
     Module* newmodule(String const& name);
 
-    // Modules provided by the runtime without a source sema can read (the native and frozen
-    // modules of the register VM): an import binds them as modules of unknown content.
+    // the source of a module the host provides (the standard library of the register VM: lib/,
+    // its frozen modules), an empty code: none. Set by the embedding, after runtime_module
+    struct ModuleSource {
+        String code;
+        String file;  // the name the diagnostics of the module show (its path, `<frozen json>`)
+    };
+    std::function<ModuleSource(String const&)> read_source;
+
+    // Modules provided by the runtime (the native and frozen modules of the register VM, the
+    // modules of its standard library): an import is not a ModuleNotFoundError, the names they
+    // bind are unknown to sema unless read_source reads their source.
     // Set by the embedding (sema does not depend on a backend), unset: none
     std::function<bool(String const&)> runtime_module;
 
@@ -92,6 +117,11 @@ public:
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;
 
+    // the source of the modules the host provides (read_source): the modules of the standard
+    // library of the register VM, its frozen modules. Read with read_files: the source of a
+    // module the host gives is not a file of the import paths, it is what the VM runs
+    bool read_host_source = true;
+
 private:
 
     String lookup_module(StringRef const& module_path, Array<String> const& paths);
@@ -104,8 +134,15 @@ private:
     // guards the cache and the paths (the parsing and the sema run without it)
     mutable std::recursive_mutex mutex;
 
-    Dict<StringRef, ImportedLib> imported;
+    // keyed by the name of the module: the names of the modules of the standard library come from
+    // the source the host gives (rvm::module_source) and from the paths, and the same module read
+    // under two names is one module (python: sys.modules is keyed by the name of the import)
+    Dict<String, ImportedLib> imported;
 
+    // what importfile gives for a module being imported (in_progress, no module)
+    ImportedLib being_imported;
+
+    // the directories of the imports (sys.path)
     Array<String> syspaths;
 
     Array<UniquePtr<Module>> modules;
