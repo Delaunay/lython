@@ -4,20 +4,31 @@
 
 namespace lython {
 
-// Run python files with the register VM and report their coverage
+// Run the tests of lython programs: no pytest, no unittest, the register VM.
 //
-//   lython tests [--coverage[=text|lcov|json|annotate]] [--cov-include GLOB] [--cov-omit GLOB]
-//                [files or directories...]
+//   lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib]
 //
-// Each file runs in its own rvm::VM, all of them share one coverage: the report is the merged one.
-// The files are the ones given, or every `.py` of the directories given (not recursive). This is
-// a runner, not a unittest framework: a file is a program, its output is the program's output.
+// Discovery walks the paths given (default: the current directory) and collects the files
+// `test_*.py` and `*_test.py`, then, in each of them, the module level functions `test_*` and
+// the methods `test_*` of the classes `Test*` that have no `__init__`. `setup_module` /
+// `teardown_module` and the `setup` / `teardown` methods of a class are run around the tests
+// they belong to.
 //
+// Each test file gets its own VM, so the state of one file can not leak into another. A test
+// passes when it returns, fails on an AssertionError and errors on any other exception. A
+// file the compiler rejects (a syntax error, a sema error with --strict) is reported against
+// the file and the other files still run.
+//
+// Exit status: 0 every test passed, 1 a test failed or errored, 2 a path could not be read or
+// a file could not be collected, 5 no test was found (like pytest).
+//
+// `lython test` is the same command under a second name (cli.cpp registers two instances).
 struct TestsCmd: public Command {
     TestsCmd(String name = "tests"): Command(name) {}
 
     virtual argparse::ArgumentParser* parser();
-    virtual int                       main(argparse::ArgumentParser const& args);
+
+    virtual int main(argparse::ArgumentParser const& args);
 };
 
 }  // namespace lython

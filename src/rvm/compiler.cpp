@@ -1417,7 +1417,9 @@ static void compute_temp_liveness(Proto* proto) {
 // Coverage (coverage.h): the branches of the prototypes made while VM::coverage is set
 // -----------------------------------------------------------------------------
 
-// the branch of the instruction `pc`: the index of its record in Proto::cov::branches
+// the branch of the instruction `pc`: the index of its record in Proto::cov::branches. The
+// ordinal that tells the branch apart in the coverage (its line, its place among the branches of
+// that line in this prototype, in pc order) is filled here too
 int Compiler::add_branch(int pc, bool loop) {
     Proto* proto = fs->proto;
     ProtoCoverage& cov = proto->cov;
@@ -1454,6 +1456,16 @@ void Compiler::close_branch(int test, int jump, bool loop) {
     // the line of the test: the one the TEST is on (the block it guards may have moved fs->line)
     branch.line = proto->lines[std::size_t(test)];
     branch.loop = loop;
+    // the ordinal: the branch among the branches of its line in this prototype, in pc order
+    branch.ordinal = 0;
+    for (std::size_t k = 0; k < cov.branches.size(); k++) {
+        if (k == std::size_t(index)) {
+            continue;
+        }
+        if (cov.branches[k].line == branch.line && cov.branches[k].pc < branch.pc) {
+            branch.ordinal += 1;
+        }
+    }
 
     // the jump side: the instruction after the JMP (FORITER / SEND: the one after the test)
     int after = jump >= 0 ? jump + 1 : test + 2;
@@ -1480,11 +1492,12 @@ void Compiler::close_function(FuncState& state) {
     proto->positions.resize(proto->code.size(), Position::no_position);
     proto->live.resize(proto->code.size(), uint16_t(std::min(proto->maxstack, 65535)));
     compute_temp_liveness(proto);
-    // the coverage: one bit per instruction and per branch, the pc -> branch table
+    // the coverage: one bit per instruction, two bits per branch (the side that ran), the
+    // pc -> branch table
     if (vm.coverage != nullptr) {
         ProtoCoverage& cov = proto->cov;
         cov.executed.resize((proto->code.size() + 63) / 64, 0);
-        cov.taken.resize((cov.branches.size() + 63) / 64, 0);
+        cov.taken.resize((2 * cov.branches.size() + 63) / 64, 0);
         if (int(cov.branch_of.size()) < proto->code.size()) {
             cov.branch_of.resize(proto->code.size(), -1);
         }

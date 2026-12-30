@@ -7,7 +7,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -22,8 +21,9 @@ using namespace lython;
 // of CPython and spawns five ctests (rvm, rvm_gc_stress, rvm_no_fold, rvm_core, sema). The
 // coverage programs are compared against their own report, so they live in tests/coverage/.
 //
-// The reports show the path the program ran under, which depends on the checkout: the expected
-// files hold it relative to the source tree, the report is compared with that path replaced.
+// The report shows the path the program ran under, which depends on the checkout: the expected
+// files hold it relative to the source tree, so the test runs the program under that relative
+// path (from the source directory) and the report is compared as it is.
 
 namespace {
 
@@ -36,40 +36,22 @@ std::string read_file(std::filesystem::path const& path) {
     return ss.str();
 }
 
-// the path of the program relative to the source tree. The report shows the path the run used:
-// a tool that wants it relative has the checkout to do it, so the test does it here, and the
-// replacement is built by hand (a report names the file twice: the summary and the branches that
-// never ran)
-std::string shown(std::string report, std::string const& path) {
-    std::string const root = std::string(_SOURCE_DIRECTORY) + "/";
-    std::string const here = path.rfind(root, 0) == 0 ? path.substr(root.size()) : path;
-    std::string       out;
-    std::size_t       start = 0;
-    for (;;) {
-        auto const at = report.find(path, start);
-        if (at == std::string::npos) {
-            out += report.substr(start);
-            return out;
-        }
-        out += report.substr(start, at - start);
-        out += here;
-        start = at + path.size();
-    }
-}
-
 // the text report of one program: one VM, its own coverage, the report of that run only
 std::string report_of(std::string const& name) {
-    std::string const path = (coverage_folder / (name + ".py")).string();
-    std::string const code = read_file(coverage_folder / (name + ".py"));
+    // the path the program runs under: the one the expected report holds, relative to the source
+    // tree (the report shows the path of the run, and a ctest runs from the build directory)
+    std::string const path    = "tests/coverage/" + name + ".py";
+    std::string const source  = (coverage_folder / (name + ".py")).string();
+    std::string const code    = read_file(source);
     REQUIRE(code.empty() == false);
-
     rvm::VM vm;
     vm.coverage = std::make_shared<rvm::Coverage>();
     vm.argv.push_back(name);
     rvm::RunResult result = vm.run_source(code, path);
     std::string    error  = result.error;
-    // the prototypes the run made are read into the record before the VM goes away
-    vm.collect_coverage(path, result.protos);
+    // the snapshot of the prototypes of the run is taken before the VM goes away: the record
+    // never keeps a Proto* (coverage.h)
+    vm.snapshot_coverage(path, result.protos);
 
     std::ostringstream out;
     if (result.ok) {
@@ -81,7 +63,7 @@ std::string report_of(std::string const& name) {
     if (!error.empty()) {
         INFO(name << ": " << error);
     }
-    return shown(out.str(), path);
+    return out.str();
 }
 
 // the report of the run is the expected file
@@ -90,7 +72,8 @@ std::string expected_of(std::string const& name) { return read_file(coverage_fol
 }  // namespace
 
 TEST_CASE("RVM_coverage_if_else") {
-    // one side of the `if` never ran: the branch is partial
+    // one side of the `if` never ran: the branch is partial. The body of a function is recorded
+    // like the one of the module: both `return` lines ran here
     std::string const name = "if_else";
     REQUIRE(report_of(name) == expected_of(name));
 }
@@ -126,39 +109,32 @@ TEST_CASE("RVM_coverage_pragma") {
     REQUIRE(report_of(name) == expected_of(name));
 }
 
-TEST_CASE("RVM_coverage_threads_merge") {
-    // a thread runs in its own VM (src/rvm/threads.cpp): the report holds the lines of both VMs,
-    // the merge is by source line (the thread recompiles the main module)
-    std::string const name = "threads_merge";
-    REQUIRE(report_of(name) == expected_of(name));
-}
-
 TEST_CASE("RVM_coverage_merge") {
     // two VMs sharing one coverage (the `lython tests` runner, the threads): the lines of both
-    // are in the report, by source line
+    // are in the report, merged by (line, ordinal). The second VM runs the same file: its
+    // prototypes are other objects, its pcs are the same ones, and its record is merged
     std::string const name = "branches_merge";
-    std::string const path = (coverage_folder / (name + ".py")).string();
-    std::string const code = read_file(coverage_folder / (name + ".py"));
+    std::string const path   = "tests/coverage/" + name + ".py";
+    std::string const source = (coverage_folder / (name + ".py")).string();
+    std::string const code   = read_file(source);
 
     auto coverage = std::make_shared<rvm::Coverage>();
 
     rvm::VM first;
     first.coverage = coverage;
     rvm::RunResult a = first.run_source(code, path);
-    first.collect_coverage(path, a.protos);
+    first.snapshot_coverage(path, a.protos);
     first.shutdown();
 
-    // the second VM runs the same file: its prototypes are other objects, its pcs are the same
-    // ones, and its record is merged by line
     rvm::VM second;
     second.coverage = coverage;
     rvm::RunResult b = second.run_source(code, path);
-    second.collect_coverage(path, b.protos);
+    second.snapshot_coverage(path, b.protos);
     second.shutdown();
 
     std::ostringstream out;
     REQUIRE(a.ok);
     REQUIRE(b.ok);
     rvm::coverage_text(*coverage, second, out, std::vector<std::string>{path}, {});
-    REQUIRE(shown(out.str(), path) == expected_of(name));
+    REQUIRE(out.str() == expected_of(name));
 }

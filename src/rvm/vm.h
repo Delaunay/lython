@@ -24,6 +24,7 @@
 
 #include "rvm/capabilities.h"
 #include "rvm/coverage.h"
+#include "rvm/limits.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
 #include "rvm/opcodes.h"
@@ -46,12 +47,21 @@ struct RunResult {
     bool        ok = true;
     std::string error;  // formatted traceback if the program raised
     TValue      value;
+    // the exception the program raised (undef when it did not): what a caller that reports the
+    // error itself needs (its type, its message). `error` is the text, this is the value.
+    TValue exception;
     // the program raised SystemExit (sys.exit): the exit status of the process, `error` is
     // the message to print (str(code) when the code is not an int or None)
     bool        exited    = false;
     int         exit_code = 0;
-    // the prototypes the run made (VM::protos holds them): the coverage reads them after the run
-    // (coverage.h), the threads of the VM read theirs the same way (threads.cpp)
+    // why the run stopped (limits.h): Finished when it ran to its end, Exit on a SystemExit,
+    // Exception on an exception the program did not catch, and the reason of the host when a
+    // limit (Budget, Memory, Time, Output, Depth) stopped it
+    StopReason  reason = StopReason::Finished;
+    // the bytes written to the output of the VM (stdout + stderr)
+    std::size_t output_bytes = 0;
+    // the prototypes the run made (VM::protos holds them): the coverage snapshots them once the
+    // run is over (VM::snapshot_coverage)
     std::vector<Proto*> protos;
 };
 
@@ -303,6 +313,14 @@ struct VM {
     VM(VM const&)            = delete;
     VM& operator=(VM const&) = delete;
 
+    // A VM made for a program the host does not trust (limits.h): the capabilities of
+    // `options.caps`, the limits of `options.limits`, the native modules of `options.deny_modules`
+    // refused (`import <name>`: a ModuleNotFoundError) and, when `options.root` is not empty,
+    // FileRead / FileWrite scoped to that directory. A sandbox denies `_os` and `threads` by
+    // default: they are the only natives that touch the OS besides the capability gated ones.
+    // The VM is made here and moved into the caller (a VM is not copyable)
+    static std::unique_ptr<VM> sandbox(SandboxOptions const& options);
+
     // Execution
     // ---------
 
@@ -334,6 +352,15 @@ struct VM {
     // the method `name` of the type of v bound to v (python's special method lookup)
     bool   type_method(TValue v, String* name, TValue& method);
 
+    // the bytes written to the output of the VM since the last run (run_source / run_module):
+    // the output of a run is counted from here, a VM whose host writes to VM::out is counted too
+    std::size_t output_written = 0;
+    // counts `bytes` written to the output of the VM (print(), the prompt of input()); the
+    // writes of a stream (sys.stdout.write, os.write) are counted by the output limit
+    void count_output(std::size_t bytes) {
+        output_written += bytes;
+    }
+
     // Configuration
     // -------------
     // print() output: std::cout, or a buffer of the VM without the Output capability
@@ -353,14 +380,16 @@ struct VM {
     std::string captured_stdout() const;
     std::string captured_stderr() const;
 
-    // the bytes written to the output of the VM since the last run (run_source / run_module):
-    // the output of a run is counted from here, a VM whose host writes to VM::out is counted too
-    std::size_t output_written = 0;
-    // counts `bytes` written to the output of the VM (print(), the prompt of input()); the
-    // writes of a stream (sys.stdout.write, os.write) are counted by the output limit
-    void count_output(std::size_t bytes) {
-        output_written += bytes;
-    }
+    // the line and branch coverage of the run (coverage.h): set before the first run_source, the
+    // compiler then records the branches of the prototypes it makes and the dispatch loop marks
+    // the instructions they run. The reports read it once the program is over
+    std::shared_ptr<Coverage> coverage;
+    // the prototypes of the file `file` this VM holds (VM::protos), and the ones of the runs the
+    // caller passes (`RunResult::protos`: the prototypes of a run that is over are not in
+    // VM::protos any more), are snapshotted into its coverage record by line and by branch: the
+    // record never keeps a Proto*, the prototypes belong to this VM and may be gone when the
+    // report is printed
+    void snapshot_coverage(std::string const& file, std::vector<Proto*> const& made = {});
 
     // Capabilities (capabilities.h): granted when the VM is made
     Capabilities const capabilities;
@@ -426,22 +455,13 @@ struct VM {
     }
     [[noreturn]] void size_exceeded();
     [[noreturn]] void budget_exhausted();
+    // a limit of the host stopped the run (limits.h): a LimitError, a C++ exception carrying no
+    // TValue, that no python `except` clause can catch. The unwinder passes it through every
+    // frame; run_module records its `reason` and returns ok = false with one line of error
+    [[noreturn]] void limit_hit(StopReason reason, std::string message);
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;
     bool                     trace     = false;  // print executed instructions
-    // the line and branch coverage of the run (coverage.h): set before the first run_source, the
-    // compiler then records the branches of the prototypes it makes and the dispatch loop marks
-    // the instructions they run. The threads of the VM share it (threads.cpp ThreadJob::coverage)
-    std::shared_ptr<Coverage> coverage;
-    // the prototypes of the file `file` this VM holds are added to its coverage record: call it
-    // before a report of a run several VMs shared (a thread recompiles the main module). The
-    // prototypes of `result` (the run the caller just made, threads.cpp) are read first: a module
-    // imported during the run is not in VM::protos any more once it is over
-    void collect_coverage(std::string const& file, std::vector<Proto*> const& result = {}) {
-        if (coverage != nullptr) {
-            rvm::collect_file_coverage(*this, file, result);
-        }
-    }
     // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as
     // possible), to find the objects that are not rooted. Set from the LYTHON_GC_STRESS
     // environment variable when it holds a number
@@ -689,7 +709,8 @@ struct VM {
     std::unordered_map<std::string, std::string> sources;
     // the coverage of the source of each file read before the constant folding (coverage.h):
     // its branches and the ranges of its `# pragma: no cover` comments, recorded once the code is
-    // compiled (the branches the folding removed are then known)
+    // compiled (the branches the folding removed are then known) and erased: the source of a file
+    // is read once, a second compilation of it does not add the same branches twice
     std::unordered_map<std::string, rvm::CoverageSource> coverage_sources;
     // the attributes of an exception that are not in its __dict__ (made when first used)
     ExcState&           exc_state(Instance* exc);
@@ -713,6 +734,10 @@ struct VM {
     Builtins b;
     Names    names;
     Dict*    builtins = nullptr;
+    // the native modules refused by the sandbox (VM::sandbox): their factory is taken out of
+    // `builtins`, so `import <name>` raises a ModuleNotFoundError like a module that is not there
+    void deny_module(std::string const& name);
+
     Dict*    modules  = nullptr;  // sys.modules
     // the event loop of this VM (rvm/loop.h, null until _loop is imported) and the name of its
     // backend ("libuv", "portable", "host"; "": the default one), chosen before the first import;

@@ -609,10 +609,6 @@ struct ThreadJob {
     std::string                          loop_backend;
     std::size_t                          gc_stress = 0;
     int                                  max_depth = 1000;
-    // the coverage of the parent (coverage.h): the thread records into it, the merge is by source
-    // line (the child recompiles the main module, its pcs are not the ones of the parent). The
-    // coverage has its own mutex (Coverage::mutex): the child records into it from its own thread
-    std::shared_ptr<Coverage> coverage;
 };
 
 struct ThreadState: NativeState {
@@ -686,26 +682,13 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module
         vm.main_file    = job.main_file.empty() ? "<none>" : job.main_file;
-        // the coverage of the parent (coverage.h): this thread records into it, the parent reads
-        // it once the thread is joined. The coverage has its own mutex (Coverage::mutex), which
-        // the recording takes; the joiner does not take it (the thread would wait for itself)
-        vm.coverage = job.coverage;
         if (job.gc_stress > 0) {
             vm.set_gc_stress(job.gc_stress);
         }
 
         running_job      = state.get();
-        // the bootstrap is not the main module of this VM: the target of a nested thread is found
-        // in __mp_main__ (the MainLoader above), which this run imports, not in the bootstrap
-        // itself (vm.cpp, run_source: a `<thread>` file never becomes VM::main_file)
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
-
-        // the coverage (coverage.h): the prototypes this VM made for the main file are read into
-        // the shared record before the VM is destroyed (they are the ones the thread ran)
-        if (!job.main_file.empty() && job.main_file != "<none>") {
-            vm.collect_coverage(job.main_file, result.protos);
-        }
 
         {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -835,18 +818,8 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
         job.main_source = source.as<String>()->data;
         job.main_file   = "<thread source>";
     } else {
-        // the main module of the parent: the code the parent runs is the one a nested thread
-        // imports as __mp_main__ (vm.cpp, run_source: the bootstrap of a thread is not the main
-        // module of its VM). A VM that did not run the main module (an embedder, a test) has no
-        // main_source: the target of a thread is then found by name in the library only
-        if (!vm.main_source.empty()) {
-            job.main_source = vm.main_source;
-            job.main_file   = vm.main_file;
-        } else if (!vm.main_file.empty()) {
-            // the main module is on the disk: the new VM reads it through the loaders of the
-            // parent (its path, its frozen modules)
-            job.main_file = vm.main_file;
-        }
+        job.main_source = vm.main_source;
+        job.main_file   = vm.main_file;
     }
     if (job.module == "__mp_main__" && job.main_source.empty()) {
         vm.raise(vm.b.ValueError, "cannot run '" + job.qualname +
@@ -860,7 +833,6 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.loop_backend = vm.loop_backend;
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
-    job.coverage     = vm.coverage;
 
     if (!name.is_undef() && !name.is_none()) {
         state->name = vm.to_str(name);

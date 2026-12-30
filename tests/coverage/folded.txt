@@ -1,8 +1,5 @@
-Name                       Stmts   Miss   Branch   Partial   Cover
-tests/coverage/folded.py       8      4        2         2      50%
-TOTAL                          8      4        2         2      50%
+Name                      Stmts   Miss Branch Partial   Cover
+tests/coverage/folded.py      6      1      1       1      83%
+TOTAL                         6      1      1       1      83%
 tests/coverage/folded.py:
-  line 3: never jumped to the body
-  line 3: never jumped past the test
-  line 10: never jumped to the body
-  line 10: never jumped past the test
+  line 7: never jumped to the body

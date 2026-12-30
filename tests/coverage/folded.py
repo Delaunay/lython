@@ -1,14 +1,12 @@
-# the branches the constant folding removes: they are folded, never missed
-def answer(flag):
-    if flag:  # folded away: the test is a constant, the compiler emits neither side
-        return "yes"
-    else:
-        return "no"
+# the branches the constant folding removes leave no TEST in the compiled code: they are folded,
+# never missed
+DEBUG = False
 
 
-def pick(value):
-    return "big" if value > 10 else "small"  # folded away too: a constant test
+def answer():
+    if DEBUG:
+        return "debug"
+    return "answer"
 
 
-print(answer(True))
-print(pick(1))
+print(answer())

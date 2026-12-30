@@ -6,20 +6,78 @@
 #include "logging/logging.h"
 #include "lowering/anf.h"
 #include "parser/parser.h"
+#include "rvm/capabilities.h"
 #include "rvm/compiler.h"
-#include "rvm/coverage.h"
+#include "rvm/limits.h"
 #include "rvm/vm.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#include <string>
-#include <vector>
+#include <stdexcept>
 
 namespace lython {
+
+namespace {
+
+// a comma separated list of names ('' is nothing, 'all' is the whole set); the spaces around a
+// name are not part of it
+std::vector<std::string> split_list(std::string const& text) {
+    std::vector<std::string> items;
+    if (text.empty()) {
+        return items;
+    }
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        std::size_t end = text.find(',', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::string item = text.substr(start, end - start);
+        std::size_t first = item.find_first_not_of(" \t");
+        std::size_t last  = item.find_last_not_of(" \t");
+        if (first != std::string::npos) {
+            items.push_back(item.substr(first, last - first + 1));
+        }
+        start = end + 1;
+    }
+    return items;
+}
+
+// 'all' in a list of names: every capability (--allow=all) or none of them (--deny=all)
+bool is_all(std::vector<std::string> const& items) {
+    return std::any_of(items.begin(), items.end(),
+                       [](std::string const& item) { return item == "all" || item == "ALL"; });
+}
+
+// the capabilities of a list of names: 'all' is the whole set, an unknown name is an error
+rvm::Capabilities parse_capabilities(std::vector<std::string> const& items) {
+    rvm::Capabilities caps;
+    for (std::string const& item: items) {
+        caps = item == "all" || item == "ALL" ? rvm::Capabilities::all()
+                                              : caps.with(rvm::parse_capability(item));
+    }
+    return caps;
+}
+
+// the number of a limit flag: anything but a number is an error of the command line
+std::int64_t parse_number(std::string const& text, char const* flag) {
+    if (text.empty()) {
+        return 0;
+    }
+    char*  end   = nullptr;
+    double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') {
+        throw std::invalid_argument(std::string(flag) + " expects a number: " + text);
+    }
+    return static_cast<std::int64_t>(value);
+}
+
+}  // namespace
 
 RegisterVMCmd::RegisterVMCmd(): Command("rvm") {}
 
@@ -43,22 +101,6 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .default_value(false)
         .implicit_value(true);
     p->add_argument("--stats").help("print execution statistics").default_value(false).implicit_value(true);
-    p->add_argument("--coverage")
-        .help("measure the line and branch coverage of the program (and of the modules it "
-              "imports, except the standard library)")
-        .default_value(false)
-        .implicit_value(true);
-    p->add_argument("--coverage-report")
-        .help("the coverage report: text (default), lcov, json or annotate")
-        .default_value(std::string("text"));
-    p->add_argument("--cov-include")
-        .help("only the files matching this glob (repeatable)")
-        .nargs(1)
-        .default_value(std::vector<std::string>{});
-    p->add_argument("--cov-omit")
-        .help("skip the files matching this glob (repeatable)")
-        .nargs(1)
-        .default_value(std::vector<std::string>{});
     p->add_argument("--trace").help("trace executed instructions").default_value(false).implicit_value(true);
     p->add_argument("--verbose").help("show the compiler logs").default_value(false).implicit_value(true);
     p->add_argument("--loop")
@@ -72,62 +114,88 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .help("run without the standard library: the VM core only")
         .default_value(false)
         .implicit_value(true);
+
+    // the sandbox (rvm/limits.h): what the program may do, and how far it may go. The limits are
+    // read as text: a default of a different type than the one the caller asks for is a
+    // std::bad_any_cast, so the numbers are parsed here and 0 means "no limit"
+    p->add_argument("--sandbox")
+        .help("run the program in a sandbox: no capability, the modules that touch the OS refused "
+              "(_os, threads)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("--allow")
+        .help("comma separated list of the capabilities granted (FileRead,Output,Clock,Random,"
+              "EventLoop,Environment,Exit,Threads,FileWrite,Input,Network), or 'all'; implies "
+              "--sandbox")
+        .default_value(std::string(""));
+    p->add_argument("--deny")
+        .help("comma separated list of the capabilities refused ('all' refuses every one); implies "
+              "--sandbox")
+        .default_value(std::string(""));
+    p->add_argument("--root")
+        .help("the directory FileRead / FileWrite are scoped to")
+        .default_value(std::string(""));
+    p->add_argument("--steps")
+        .help("the safe points (calls, backward jumps) the program may take (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--memory")
+        .help("the bytes of the VM heap the program may use (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--time")
+        .help("the wall time of the run in seconds (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--max-output")
+        .help("the bytes the program may write to its output (0: no limit)")
+        .default_value(std::string("0"));
+    p->add_argument("--max-depth")
+        .help("the recursion depth the program may reach (0: the default of the VM)")
+        .default_value(std::string("0"));
+    p->add_argument("--stop-reason")
+        .help("print 'stopped: <reason>' on stderr when the run did not finish")
+        .default_value(false)
+        .implicit_value(true);
+
     p->add_argument("args").help("the arguments of the program (sys.argv[1:])").remaining();
     return p;
-}
-
-namespace {
-
-// argparse has no option with its value after an `=`, and the ticket spells the report that way
-// (`lython rvm --coverage=lcov`). The `=` forms are taken out of argv before the parser sees it:
-//   --coverage[=<report>]   --coverage-report[=<report>]
-//   --cov-include=<glob>    --cov-omit=<glob>     (each repeatable)
-// A `--coverage` with no `=` keeps its implicit true. An unknown `--coverage=<name>` is left to
-// argparse, which rejects it.
-std::vector<std::string> coverage_argv(std::vector<std::string> argv) {
-    std::vector<std::string> out;
-    for (std::string const& arg: argv) {
-        if (arg.rfind("--coverage=", 0) == 0) {
-            std::string value = arg.substr(std::string("--coverage=").size());
-            out.push_back("--coverage");
-            if (rvm::coverage_report_kind(value) == rvm::CoverageReport::Text && value != "text") {
-                continue;  // an unknown name is the text report, the default: say nothing
-            }
-            out.push_back("--coverage-report");
-            out.push_back(value);
-            continue;
-        }
-        if (arg.rfind("--coverage-report=", 0) == 0) {
-            out.push_back("--coverage-report");
-            out.push_back(arg.substr(std::string("--coverage-report=").size()));
-            continue;
-        }
-        if (arg.rfind("--cov-include=", 0) == 0) {
-            out.push_back("--cov-include");
-            out.push_back(arg.substr(std::string("--cov-include=").size()));
-            continue;
-        }
-        if (arg.rfind("--cov-omit=", 0) == 0) {
-            out.push_back("--cov-omit");
-            out.push_back(arg.substr(std::string("--cov-omit=").size()));
-            continue;
-        }
-        out.push_back(arg);
-    }
-    return out;
-}
-
-}  // namespace
-
-// the arguments of the command line, the `--coverage=<report>` spelling of the ticket included
-int RegisterVMCmd::main(std::vector<std::string> const& argv) {
-    return main(coverage_argv(argv));
 }
 
 int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     std::string file = args.get<std::string>("--file");
     if (!args.get<bool>("--verbose")) {
         outlog().disable_all();
+    }
+
+    // the sandbox (rvm/limits.h): --sandbox, --allow and --deny are the three ways to say what
+    // the program may do. Without any of them the VM keeps every capability, like before the
+    // sandbox flags existed (every existing ctest stays byte identical)
+    bool sandbox = args.get<bool>("--sandbox") || !args.get<std::string>("--allow").empty() ||
+                   !args.get<std::string>("--deny").empty();
+    rvm::SandboxOptions options;
+    try {
+        if (sandbox) {
+            std::vector<std::string> allow = split_list(args.get<std::string>("--allow"));
+            std::vector<std::string> deny  = split_list(args.get<std::string>("--deny"));
+            // granted, then every refused name taken out of it: 'all' in --allow is the whole
+            // set, 'all' in --deny nothing at all
+            rvm::Capabilities granted = parse_capabilities(allow);
+            if (is_all(deny)) {
+                granted = rvm::Capabilities::none();
+            } else {
+                for (std::string const& name: deny) {
+                    granted = granted.without(rvm::parse_capability(name));
+                }
+            }
+            options.caps = granted;
+            options.root = args.get<std::string>("--root");
+            options.limits.steps      = parse_number(args.get<std::string>("--steps"), "--steps");
+            options.limits.memory     = parse_number(args.get<std::string>("--memory"), "--memory");
+            options.limits.seconds    = parse_number(args.get<std::string>("--time"), "--time");
+            options.limits.output     = parse_number(args.get<std::string>("--max-output"), "--max-output");
+            options.limits.max_depth  = parse_number(args.get<std::string>("--max-depth"), "--max-depth");
+        }
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
     }
 
     std::ifstream input(file);
@@ -139,7 +207,8 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     buffer << input.rdbuf();
     std::string code = buffer.str();
 
-    rvm::VM vm;
+    std::unique_ptr<rvm::VM> made = sandbox ? rvm::VM::sandbox(options) : std::make_unique<rvm::VM>();
+    rvm::VM&                 vm   = *made;
     vm.fold_constants = !args.get<bool>("--no-fold");
     vm.strict_sema  = args.get<bool>("--strict");
     vm.trace        = args.get<bool>("--trace");
@@ -192,35 +261,8 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         return 0;
     }
 
-    // the coverage (coverage.h): the VM records the lines and the branches of the program and of
-    // the modules it imports (the standard library is left out of the reports by default)
-    if (args.get<bool>("--coverage")) {
-        vm.coverage = std::make_shared<rvm::Coverage>();
-    }
-
     rvm::RunResult result = vm.run_source(code, file);
     std::cout.flush();
-
-    if (vm.coverage != nullptr) {
-        vm.collect_coverage(file, result.protos);
-        std::vector<std::string> include = args.get<std::vector<std::string>>("--cov-include");
-        std::vector<std::string> omit    = args.get<std::vector<std::string>>("--cov-omit");
-        switch (rvm::coverage_report_kind(args.get<std::string>("--coverage-report"))) {
-        case rvm::CoverageReport::Lcov:
-            rvm::coverage_lcov(*vm.coverage, vm, std::cout, include, omit);
-            break;
-        case rvm::CoverageReport::Json:
-            rvm::coverage_json(*vm.coverage, vm, std::cout, include, omit);
-            break;
-        case rvm::CoverageReport::Annotate:
-            rvm::coverage_annotate(*vm.coverage, vm, std::cout, include, omit);
-            break;
-        case rvm::CoverageReport::Text:
-            rvm::coverage_text(*vm.coverage, vm, std::cout, include, omit);
-            break;
-        }
-        std::cout.flush();
-    }
 
     if (args.get<bool>("--stats")) {
         std::cerr << "instructions: " << vm.stats.instructions << "\n"
@@ -229,6 +271,13 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
                   << "objects:      " << vm.object_count() << "\n"
                   << "folded:       " << vm.stats.folded << " (" << vm.stats.fold_evaluations << " evaluations, "
                   << vm.stats.fold_vms << " vms, " << vm.stats.fold_seconds * 1000 << " ms)\n";
+        // why the run stopped (rvm/limits.h)
+        std::cerr << "stopped:      " << rvm::stop_reason_name(result.reason) << "\n";
+    }
+
+    // --stop-reason: one line on stderr, only when the run did not finish
+    if (args.get<bool>("--stop-reason") && result.reason != rvm::StopReason::Finished) {
+        std::cerr << "stopped: " << rvm::stop_reason_name(result.reason) << "\n";
     }
 
     if (!result.ok) {

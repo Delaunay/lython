@@ -14,7 +14,6 @@
 // value made at compile time would be shared by every evaluation of the expression.
 
 #include "ast/nodes.h"
-#include "rvm/coverage.h"
 #include "rvm/value.h"
 
 namespace lython {

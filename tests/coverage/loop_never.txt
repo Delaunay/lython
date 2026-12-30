@@ -1,5 +1,5 @@
-Name                           Stmts   Miss   Branch   Partial   Cover
-tests/coverage/loop_never.py       4      1        1         1      75%
-TOTAL                              4      1        1         1      75%
+Name                          Stmts   Miss Branch Partial   Cover
+tests/coverage/loop_never.py      4      1      1       1      75%
+TOTAL                             4      1      1       1      75%
 tests/coverage/loop_never.py:
   line 3: never jumped to the body

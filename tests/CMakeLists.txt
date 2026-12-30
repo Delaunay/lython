@@ -154,7 +154,6 @@ TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part
 # tests/coverage/, not under tests/rvm/ (every tests/rvm/*.py is compared against CPython and
 # spawns five ctests)
 TEST_MACRO(rvm_coverage .)
-
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(rvm_sandbox .)
 TEST_MACRO(meta .)
@@ -879,5 +878,3 @@ SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm_threads.RVM_concurrent_vms_gc_stress.part2 rvm_threads.RVM_concurrent_vms_gc_stress.part3
   rvm_threads.RVM_concurrent_vms_gc_stress.part4
   APPEND PROPERTY LABELS threads)
-
-

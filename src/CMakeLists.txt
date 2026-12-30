@@ -76,6 +76,7 @@ SET(ADD_HEADERS
     rvm/loader.h
     rvm/loop.h
     rvm/capabilities.h
+    rvm/limits.h
     rvm/coverage.h
     rvm/portable.h
 
@@ -148,8 +149,8 @@ SET(ADD_SOURCE
     ast/ops/equality.cpp
     ast/ops/attribute.cpp
     ast/ops/print.cpp
-    ast/ops/complexity.cpp
     ast/ops/circle.cpp
+    ast/ops/complexity.cpp
     builtin/operators.cpp
     codegen/cpp/cpp_gen.cpp
     codegen/clang/clang_gen.cpp

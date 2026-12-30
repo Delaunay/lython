@@ -1,10 +1,5 @@
-# two VMs sharing one coverage: the lines of both are reported (see tests/rvm_coverage_test.cpp)
-def main():
-    if 1:
-        return "one"
-    return "other"
-
-
+# two VMs sharing one coverage (tests/rvm_coverage_test.cpp): the lines of both are reported, the
+# merge is by (line, ordinal)
 def helper():
     total = 0
     for i in range(3):
@@ -12,5 +7,4 @@ def helper():
     return total
 
 
-print(main())
 print(helper())

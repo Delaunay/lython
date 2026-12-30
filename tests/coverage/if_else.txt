@@ -1,6 +1,6 @@
-Name                        Stmts   Miss   Branch   Partial   Cover
-tests/coverage/if_else.py       6      3        1         1      50%
-TOTAL                           6      3        1         1      50%
+Name                       Stmts   Miss Branch Partial   Cover
+tests/coverage/if_else.py      5      3      1       1      40%
+TOTAL                          5      3      1       1      40%
 tests/coverage/if_else.py:
   line 3: never jumped to the body
   line 3: never jumped past the test

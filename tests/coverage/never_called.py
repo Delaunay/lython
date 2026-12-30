@@ -1,4 +1,4 @@
-# the function is never called: its lines are missed
+# the function is never called: its lines and its branches are missed
 def used():
     return 1
 
