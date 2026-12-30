@@ -58,6 +58,12 @@ const char* capability_name(Capability cap);
 typedef std::pair<const char*, Capability> CapabilityName;
 std::vector<CapabilityName> const& capability_names();
 
+// the same capabilities under the names the wasm JS API prints back (ly.capabilities(),
+// Session.capabilities()): snake_case, "file_read", "event_loop", ... -- the names of the JS API
+// before the capability names were shared with the command line. Granting takes either spelling
+// (parse_capability below), printing takes these.
+std::vector<CapabilityName> const& capability_js_names();
+
 // the capability of the name (`FileRead`, `file_read`, `file-read`: the case, the '_' and the
 // '-' do not matter); std::invalid_argument when there is none
 Capability parse_capability(std::string const& name);

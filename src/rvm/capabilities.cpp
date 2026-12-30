@@ -48,6 +48,26 @@ std::vector<std::pair<const char*, Capability>> const& capability_names() {
     return names;
 }
 
+// the names the wasm JS API prints back (ly.capabilities(), Session.capabilities()): the same
+// list as capability_names(), in snake_case, the spelling the JS API had before the names were
+// shared with the command line. Granting accepts both (parse_capability).
+std::vector<std::pair<const char*, Capability>> const& capability_js_names() {
+    static std::vector<std::pair<const char*, Capability>> const names = {
+        {"file_read", Capability::FileRead},
+        {"output", Capability::Output},
+        {"clock", Capability::Clock},
+        {"random", Capability::Random},
+        {"event_loop", Capability::EventLoop},
+        {"environment", Capability::Environment},
+        {"exit", Capability::Exit},
+        {"threads", Capability::Threads},
+        {"file_write", Capability::FileWrite},
+        {"input", Capability::Input},
+        {"network", Capability::Network},
+    };
+    return names;
+}
+
 namespace {
 
 // the name without its case, its '_' and its '-'

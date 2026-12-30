@@ -33,16 +33,16 @@
 //                                            // trailing newline is removed
 //
 // Every run makes a new VM: no state is kept between runs, except the files of the session.
-// The VM gets the capabilities of the session (Session.setCapabilities(["Clock", ...]), the names
-// of ly.capabilities(): the case, the '_' and the '-' do not matter, "file_read" and "File-Read"
-// name FileRead); by
-// default everything but the disk (FileRead, FileWrite), the process' stdin / stdout / stderr
-// (Input, Output: print() is captured), sys.argv and os.environ (Environment), threads and the
-// network (no sockets: the portable loop has no I/O). With the Input capability and a handler
-// (Session.setInput, JSPI only) input() and sys.stdin read what the page gives: the VM is
-// suspended while it waits for the line, the prompt goes to the output handler. Without the
-// capability they raise a PermissionError; with the capability but without a handler the input is
-// empty (EOFError): the page never reads the process' stdin (std::cin, window.prompt()).
+// The VM gets the capabilities of the session (Session.setCapabilities(["clock", ...]), the names
+// of ly.capabilities(): the case, the '_' and the '-' do not matter, "FileRead" and "FILE-READ"
+// name file_read); by default everything but the disk (file_read, file_write), the process' stdin /
+// stdout / stderr (input, output: print() is captured), sys.argv and os.environ (environment),
+// threads and the network (no sockets: the portable loop has no I/O). With the input capability
+// and a handler (Session.setInput, JSPI only) input() and sys.stdin read what the page gives:
+// the VM is suspended while it waits for the line, the prompt goes to the output handler.
+// Without the capability they raise a PermissionError; with the capability but without a handler
+// the input is empty (EOFError): the page never reads the process' stdin (std::cin,
+// window.prompt()).
 // The modules are found in the frozen stdlib and in the files of the session (a MemoryFileSystem,
 // "/" is sys.path).
 //
@@ -102,8 +102,10 @@ namespace wasm {
 
 namespace {
 
-// the capabilities and the names they are granted by: the single list of rvm/capabilities.cpp
-std::vector<rvm::CapabilityName> const& capability_names() { return rvm::capability_names(); }
+// the capabilities and the names they are granted by: the single list of rvm/capabilities.cpp.
+// The JS API prints the snake_case names (ly.capabilities(), Session.capabilities()); granting
+// takes either spelling, rvm::parse_capability ignores the case, the '_' and the '-'
+std::vector<rvm::CapabilityName> const& capability_names() { return rvm::capability_js_names(); }
 
 rvm::Capabilities default_capabilities() {
     return rvm::Capabilities{

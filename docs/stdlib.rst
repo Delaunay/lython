@@ -126,6 +126,11 @@ The command line reaches it with ``lython rvm``:
   "no limit"
 * ``--stop-reason``: ``stopped: <reason>`` on stderr when the run did not finish
 
+The wasm JS API keeps the snake_case spelling of the capability names it prints back
+(``ly.capabilities()``, ``Session.capabilities()``: ``file_read``, ``event_loop``, ..., the names
+of ``rvm::capability_js_names()``); granting takes either spelling, ``parse_capability`` ignores
+the case, the ``_`` and the ``-``.
+
 ``RunResult::reason`` says why a run stopped (``StopReason``: ``finished``, ``exit``, ``exception``,
 ``budget``, ``memory``, ``time``, ``output``, ``depth``, ``internal``) and ``RunResult::output_bytes``
 how much the program wrote (``print()`` and the prompt of ``input()``; the writes of a stream are

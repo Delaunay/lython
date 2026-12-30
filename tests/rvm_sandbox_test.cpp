@@ -111,6 +111,32 @@ TEST_CASE("RVM_sandbox_capability_names") {
     REQUIRE(std::string(rvm::capability_name(Capability::Network)) == "network");
 }
 
+// the names the wasm JS API prints back (ly.capabilities(), Session.capabilities()): the same
+// capabilities as the list above, in snake_case, the spelling of the JS API
+TEST_CASE("RVM_sandbox_capability_js_names") {
+    outlog().disable_all();
+    std::vector<rvm::CapabilityName> const& js = rvm::capability_js_names();
+    std::vector<rvm::CapabilityName> const& names = rvm::capability_names();
+    REQUIRE(js.size() == names.size());
+    REQUIRE(js.size() == 11);
+
+    // the same capabilities, in the same order, under a name parse_capability resolves
+    for (std::size_t i = 0; i < js.size(); ++i) {
+        REQUIRE(js[i].second == names[i].second);
+        REQUIRE(rvm::parse_capability(js[i].first) == js[i].second);
+        REQUIRE(rvm::parse_capability(names[i].first) == js[i].second);
+    }
+
+    // the names the JS API and its tests use
+    std::vector<std::string> const spelled = {
+        "file_read", "output", "clock", "random", "event_loop", "environment", "exit", "threads",
+        "file_write", "input", "network",
+    };
+    for (std::size_t i = 0; i < spelled.size(); ++i) {
+        REQUIRE(std::string(js[i].first) == spelled[i]);
+    }
+}
+
 // --allow=FileRead,Output grants exactly those
 TEST_CASE("RVM_sandbox_allow") {
     outlog().disable_all();
