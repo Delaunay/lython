@@ -115,7 +115,8 @@ code.
 An assertion that keeps no operands -- ``assert f(1)``, a chained comparison, one with a message
 of its own -- raises the ``AssertionError`` python's own way, and the runner takes the message of
 the traceback it already has: the line of the source that was asserted, without its indentation
-(``vm.format_traceback`` gives it), prefixed with ``assert``::
+(``vm.format_traceback`` gives it). That line is an assertion itself, so it is the message as it
+stands; a line that is not one (a call spread over two lines, say) is prefixed with ``assert``::
 
    assert f(1)        =>  AssertionError: assert f(1)
    assert 1 < 3 < 2   =>  AssertionError: assert 1 < 3 < 2

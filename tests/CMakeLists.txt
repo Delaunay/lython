@@ -809,7 +809,9 @@ SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   FAIL_REGULAR_EXPRESSION "KeyError")
 
 # an assert without a message reports the values of the comparison (`assert 1 == 2`), not the
-# operands of a chained one (they are kept only for a single comparison)
+# operands of a chained one (they are kept only for a single comparison). The expectations are
+# chained with `.*` in the order the tests run: a PASS_REGULAR_EXPRESSION passes on any one of its
+# alternatives, so `a|b` would pass on `b` alone (and on `status=1`)
 ADD_TEST(
   NAME lython_tests_assert_values
   WORKING_DIRECTORY .
@@ -817,8 +819,8 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
 )
 SET_TESTS_PROPERTIES(lython_tests_assert_values PROPERTIES
-  PASS_REGULAR_EXPRESSION "AssertionError: assert 1 == 2|AssertionError: assert 2 == 5|AssertionError: assert None is not None|AssertionError: assert \\['a'\\] == \\['b'\\]|AssertionError: assert assert 1 < 3 < 2|did not pass|status=1"
-  FAIL_REGULAR_EXPRESSION "StopIteration|__eq__|__lt__")
+  PASS_REGULAR_EXPRESSION "AssertionError: assert 1 == 2.*AssertionError: assert 2 == 5.*AssertionError: assert None is not None.*AssertionError: assert \\['a'\\] == \\['b'\\].*AssertionError: assert 1 < 3 < 2.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "StopIteration|__eq__|__lt__|assert assert")
 
 # the assertions that keep no operands report the line of the source that was asserted, prefixed
 # with `assert` (record_failure, src/cli/commands/tests.cpp): the message of an AssertionError
@@ -830,18 +832,18 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
 )
 SET_TESTS_PROPERTIES(lython_tests_plain_assert PROPERTIES
-  PASS_REGULAR_EXPRESSION "AssertionError: assert assert truthy\\(0\\)|AssertionError: assert assert 1 < 3 < 2|AssertionError: very bad|status=1"
-  FAIL_REGULAR_EXPRESSION "^ *AssertionError *$")
+  PASS_REGULAR_EXPRESSION "AssertionError: assert truthy\\(0\\).*AssertionError: assert 1 < 3 < 2.*AssertionError: very bad.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "assert assert|AssertionError\n")
 
 # the same report, read back: the message of the plain assertions is in the JSON document too
 # (tests/cli/tests/check.py checks the records of a run over tests/cli/tests/failure)
 ADD_TEST(
   NAME lython_tests_json_plain_assert
   WORKING_DIRECTORY .
-  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/plain_assert --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json > /dev/null; echo status=$?; echo values=$(grep -c 'AssertionError: assert ' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json); echo bare=$(grep -c '\"message\": \"AssertionError\"' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json)"
+  COMMAND sh -c "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/plain_assert --json ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json > /dev/null; echo status=$?; echo values=$(grep -c 'AssertionError: assert ' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json); echo doubled=$(grep -c 'assert assert' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json); echo bare=$(grep -c '\"message\": \"AssertionError\"' ${CMAKE_CURRENT_BINARY_DIR}/lython_tests_plain.json)"
 )
 SET_TESTS_PROPERTIES(lython_tests_json_plain_assert PROPERTIES
-  PASS_REGULAR_EXPRESSION "status=1|values=2|bare=0")
+  PASS_REGULAR_EXPRESSION "status=1.*values=2.*doubled=0.*bare=0")
 
 # a splice of a test file is expanded into its code: the comptime pass runs on a test file even
 # though its constants are not folded (compile_file sets VM::fold_constants, not CompileOptions::fold)

@@ -1,6 +1,6 @@
 # The assertions that keep no operands (an assertion of no comparison shape, a chained
 # comparison): the AssertionError has no message of its own, and the runner reports the line of
-# the source that was asserted (`assert <the source line>`).
+# the source that was asserted (`assert <the source line>`, without its indentation).
 
 def truthy(x: object) -> bool:
     return bool(x)
