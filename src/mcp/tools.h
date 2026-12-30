@@ -18,6 +18,13 @@
 //  * `show(symbol)`: the source of one definition, the lines `lineno..end_lineno` of its file
 //        {"qualified_name", "file", "lineno", "end_lineno", "source"}
 //
+//  * `type_of(file, line, col | symbol)`: the type of one name. Given a position, the innermost
+//    `Name` of the file whose range holds (line, col) and the type sema recorded on it; given a
+//    symbol, the type of its binding
+//        {"type", "qualified_name", "file", "lineno", "col", "symbol"}
+//    `qualified_name` is the symbol the name resolves to, `symbol` the name asked for; a type sema
+//    does not know is `"unknown"`
+//
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
 // the same symbol as `pkg.mod.C.m`.
@@ -157,6 +164,9 @@ ToolResult tool_outline(Workspace& workspace, json::Value const& params);
 
 // `show`: the source lines of one symbol, matched on its trailing segments
 ToolResult tool_show(Workspace& workspace, json::Value const& params);
+
+// `type_of`: the type of the name at a position of a file, or of one of its symbols
+ToolResult tool_type_of(Workspace& workspace, json::Value const& params);
 
 }  // namespace mcp
 }  // namespace lython

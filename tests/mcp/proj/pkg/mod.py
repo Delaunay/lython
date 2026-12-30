@@ -16,6 +16,12 @@ def top(z):
     return z
 
 
+def use():
+    # the name of a call: `type_of` answers the type of the symbol it is called on out of this
+    # position (the argument of a call is a Constant, it is not a name of the file)
+    top("text")
+
+
 # the four shapes of python's own signature: the positional only marker, the keyword only one, and
 # the two together (`outline` writes them as their own elements of the signature)
 def posonly(a, /, b):

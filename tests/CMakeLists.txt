@@ -704,6 +704,19 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
 
+# the help of the MCP server: its two options, --root (the directory the tools read, the cwd by
+# default) and --path (an extra import path)
+ADD_TEST(
+  NAME lython_mcp_help
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython mcp -h
+)
+SET_TESTS_PROPERTIES(lython_mcp_help PROPERTIES
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  PASS_REGULAR_EXPRESSION "--root[^\n]*the directory the server works in"
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+
 # the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
 # severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
 ADD_TEST(

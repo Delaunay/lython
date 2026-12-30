@@ -410,8 +410,11 @@ related locations that explain it.
 module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
 through ``src/json`` for the language server, the MCP server and the wasm bundle
 (``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
-document of the module). The related locations of a record (the line of the first declaration of a
-name the "one name, one type" rule reports, ``"first declared here"``) are in the JSON record
+document of the module). ``diagnostics_array`` (the same header) is the one that serializes a list
+of records: ``lython mcp`` ships it through its ``diagnostics`` tool, the language server through
+its ``textDocument/publishDiagnostics`` notification and the wasm bundle through
+``ly.sema(code).diagnostics``. The related locations of a record (the line of the first declaration
+of a name the "one name, one type" rule reports, ``"first declared here"``) are in the JSON record
 only: the text printers print the message, which carries that line too.
 ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
 ``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /
