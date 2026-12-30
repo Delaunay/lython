@@ -57,9 +57,41 @@ struct Matcher {
     std::vector<int64_t> counts;
     std::vector<int64_t> lastpos;
     std::vector<Entry>   stack;
-
+    // the work of the match (regex::Budget): the steps the host lets this match take. The
+    // backtracking has no safe point of its own, so the counter is read every 64 instructions
+    // (a match of a pattern that is not catastrophic never comes near it). The matcher spends the
+    // budget itself (rvm/re.cpp does not charge it again)
+    Budget* budget = nullptr;
+    int64_t steps  = 0;
     Matcher(int32_t const* code, CharT const* text, int64_t end, Unicode const& unicode):
         code(code), text(text), end(end), unicode(unicode) {}
+
+    // one instruction: false when the work of the match is over (Budget::exhausted)
+    bool tick() {
+        if (budget == nullptr) {
+            return true;
+        }
+        if (++steps >= 64) {
+            steps = 0;
+            if (budget->steps <= 0) {
+                // the work of the match is over: a match that spent the budget of the run stops it
+                // at its next safe point, a match that spent the bound of a VM without budget does
+                // not match (rvm/re.cpp)
+                budget->exhausted = true;
+                return false;
+            }
+            // the matcher spends the budget of the host itself: the run is not charged again
+            // (rvm/re.cpp). The work of a tick is the 64 instructions of the run() loop it counts,
+            // charged to the budget of the run when the match is over (rvm/re.cpp, VM::work)
+            budget->steps -= 1;
+            budget->work += 64;
+        } else if (budget->exhausted) {
+            // the work of the match is over: no other start is tried (a search of a long subject
+            // tries one attempt per position)
+            return false;
+        }
+        return true;
+    }
 
     uint32_t lower(uint32_t c, bool uni) const { return c < 0x80 ? ascii_lower(c) : uni ? unicode.lower(c) : c; }
     uint32_t upper(uint32_t c, bool uni) const { return c < 0x80 ? ascii_upper(c) : uni ? unicode.upper(c) : c; }
@@ -219,6 +251,9 @@ struct Matcher {
     bool run(int32_t pc, int64_t pos, int64_t& out) {
         std::size_t const base = stack.size();
         for (;;) {
+            if (!tick()) {
+                return false;
+            }
             int32_t const* op = code + pc;
             switch (op[0]) {
             case OP_MATCH:
@@ -328,6 +363,10 @@ struct Matcher {
                         if (count >= avail || !single(item, uint32_t(text[pos + count]))) {
                             goto fail;
                         }
+                        // the work of a long repeat is charged too: `(a+)*` of a long subject
+                        if ((count & 1023) == 1023 && !tick()) {
+                            return false;
+                        }
                         count += 1;
                     }
                     if (count < limit) {
@@ -339,7 +378,14 @@ struct Matcher {
                 }
                 int64_t count = 0;
                 while (count < limit && single(item, uint32_t(text[pos + count]))) {
+                    // the work of a long repeat is charged too: `(a+)*` of a long subject
+                    if ((count & 1023) == 1023 && !tick()) {
+                        return false;
+                    }
                     count += 1;
+                }
+                if (!tick()) {
+                    return false;
                 }
                 if (count < int64_t(min)) {
                     goto fail;
@@ -375,6 +421,9 @@ struct Matcher {
                 uint32_t max   = uint32_t(op[3]);
                 int32_t  exit  = op[5];
                 int32_t  body  = pc + 6;
+                if (!tick()) {
+                    return false;
+                }
                 if (c < int64_t(min)) {
                     pc = body;
                 } else if (lastpos[std::size_t(r)] == pos || (max != MAXREPEAT && c >= int64_t(max))) {
@@ -510,11 +559,12 @@ struct Matcher {
 
 template <typename CharT>
 bool match_text(ProgramView program, CharT const* text, std::size_t end, std::size_t pos, Mode mode, bool must_advance,
-                Captures& out, Unicode const& unicode) {
+                Captures& out, Unicode const& unicode, Budget* budget) {
     if (pos > end) {
         return false;
     }
     Matcher<CharT> m(program.words, text, int64_t(end), unicode);
+    m.budget       = budget;
     m.fullmatch    = mode == Mode::FullMatch;
     m.must_advance = must_advance;
     m.search_start = int64_t(pos);
@@ -530,6 +580,10 @@ bool match_text(ProgramView program, CharT const* text, std::size_t end, std::si
         return m.attempt(int64_t(pos), out);
     }
     for (std::size_t start = pos; start <= end; start++) {
+        // the work of the match is over: no other start is tried (regex::Budget)
+        if (budget != nullptr && budget->exhausted) {
+            return false;
+        }
         if (first[0] == OP_CHAR) {
             // the first character is a literal: jump to its next occurrence
             uint32_t c = uint32_t(first[1]);
@@ -553,12 +607,22 @@ bool match_text(ProgramView program, CharT const* text, std::size_t end, std::si
 
 bool match(ProgramView program, uint8_t const* text, std::size_t end, std::size_t pos, Mode mode, bool must_advance,
            Captures& out, Unicode const& unicode) {
-    return detail::match_text(program, text, end, pos, mode, must_advance, out, unicode);
+    return detail::match_text(program, text, end, pos, mode, must_advance, out, unicode, nullptr);
 }
 
 bool match(ProgramView program, char32_t const* text, std::size_t end, std::size_t pos, Mode mode, bool must_advance,
            Captures& out, Unicode const& unicode) {
-    return detail::match_text(program, text, end, pos, mode, must_advance, out, unicode);
+    return detail::match_text(program, text, end, pos, mode, must_advance, out, unicode, nullptr);
+}
+
+bool match(ProgramView program, uint8_t const* text, std::size_t end, std::size_t pos, Mode mode, bool must_advance,
+           Captures& out, Unicode const& unicode, Budget& budget) {
+    return detail::match_text(program, text, end, pos, mode, must_advance, out, unicode, &budget);
+}
+
+bool match(ProgramView program, char32_t const* text, std::size_t end, std::size_t pos, Mode mode, bool must_advance,
+           Captures& out, Unicode const& unicode, Budget& budget) {
+    return detail::match_text(program, text, end, pos, mode, must_advance, out, unicode, &budget);
 }
 
 }  // namespace regex

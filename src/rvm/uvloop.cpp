@@ -411,13 +411,19 @@ struct UVLoop: LoopBackend {
         fired = &out;
         if (block) {
             // UV_RUN_ONCE also returns without any event (to run the close callbacks of the
-            // stopped timers...): it runs again until a timer fires, a post or a wakeup
+            // stopped timers...): it runs again until a timer fires, a post or a wakeup. The
+            // deadline of the run ends the wait: without it, a program whose events are all in
+            // the future would spin here until the host stops it
             std::size_t before = out.size();
             uv_ref(reinterpret_cast<uv_handle_t*>(&wake));
             while (true) {
                 uv_run(&loop, UV_RUN_ONCE);
                 std::lock_guard<std::mutex> lock(inbox_->mutex);
                 if (out.size() != before || !inbox_->posted.empty() || woken) {
+                    break;
+                }
+                if (deadline.time_since_epoch().count() != 0 &&
+                    std::chrono::steady_clock::now() >= deadline) {
                     break;
                 }
             }
@@ -780,7 +786,7 @@ std::unique_ptr<LoopBackend> make_libuv_loop(VM* vm) { return std::make_unique<U
 
 #else
 
-std::unique_ptr<LoopBackend> make_libuv_loop() { return nullptr; }
+std::unique_ptr<LoopBackend> make_libuv_loop(VM*) { return nullptr; }
 
 #endif
 

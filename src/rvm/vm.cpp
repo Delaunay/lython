@@ -288,6 +288,29 @@ void VM::count_output(std::size_t bytes) {
     }
 }
 
+bool VM::may_write(std::size_t bytes) const {
+    // a VM without an output limit writes whatever it is asked to
+    if (max_output == 0) {
+        return true;
+    }
+    if (output_written + bytes > max_output) {
+        // the write is refused: the run stops at the next safe point with StopReason::Output, the
+        // bytes over the limit are not written
+        const_cast<VM*>(this)->limit_hit(
+            StopReason::Output, "the program wrote more than its output limit allows");
+        return false;
+    }
+    return true;
+}
+
+// the steps the run has left (VM::step, VM::work): what a native charges its own work to
+int64_t VM::steps_remaining() const {
+    if (steps_left != nullptr) {
+        return std::max<int64_t>(steps_left->load(std::memory_order_relaxed), 0);
+    }
+    return std::max<int64_t>(step_budget, 0);
+}
+
 // The heap of a sandboxed VM (VM::memory_cap): sizeof(T) of every object plus the containers it
 // holds. The estimate is coarse on purpose (the string table, the frames and the pins are not
 // counted, the capacity of a vector is not its size): it is a wall the guest cannot grow past,

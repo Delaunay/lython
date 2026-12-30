@@ -469,6 +469,18 @@ TEST_CASE("RVM_sandbox_budget") {
         "def key(x):\n    return -x\nsorted(range(300000), key=key)\n");
     REQUIRE(!sorted.ok);
     REQUIRE(sorted.reason == rvm::StopReason::Budget);
+
+    // the same, with a key that is a native (no python call, so no safe point of its own): the
+    // sort charges its own work to the budget (VM::step in the key loop and in the comparator)
+    rvm::SandboxOptions       native_key;
+    native_key.caps           = Capabilities::none();
+    native_key.limits.steps   = 20000;
+    native_key.deny_modules   = {"threads"};
+    std::unique_ptr<rvm::VM>  native = rvm::VM::sandbox(native_key);
+    rvm::RunResult            keyed = native->run_source("sorted(range(300000), key=str)\n");
+    INFO(keyed.error);
+    REQUIRE(!keyed.ok);
+    REQUIRE(keyed.reason == rvm::StopReason::Budget);
 }
 
 // the memory of the heap: a huge object is a python MemoryError the guest may catch, the heap
@@ -520,6 +532,25 @@ TEST_CASE("RVM_sandbox_memory") {
     INFO(result.error);
     REQUIRE(result.ok);
     REQUIRE(made->captured_stdout() == "20000\n");
+}
+
+// a huge repetition of a string: the size of the result is charged to the heap before the
+// gigabyte is allocated, so the run stops with a MemoryError instead of spending ten seconds
+// building it (VM::check_size, VM::work)
+TEST_CASE("RVM_sandbox_memory_repeat") {
+    outlog().disable_all();
+    rvm::SandboxOptions        options;
+    options.caps               = Capabilities::none();
+    options.limits.memory      = 8 << 20;  // 8 MiB
+    options.deny_modules       = {"threads"};
+    std::unique_ptr<rvm::VM>   made = rvm::VM::sandbox(options);
+    auto                       start = std::chrono::steady_clock::now();
+    rvm::RunResult             result = made->run_source("x = 'x' * 10 ** 9\nprint(len(x))\n");
+    double                     elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    INFO(result.error);
+    REQUIRE(!result.ok);
+    REQUIRE(result.error.find("MemoryError") != std::string::npos);
+    REQUIRE(elapsed < 5);  // the gigabyte was never built
 }
 
 // the wall time: time.sleep(10) with a limit of 0.2 seconds stops at the deadline
@@ -588,6 +619,21 @@ TEST_CASE("RVM_sandbox_output") {
         options.limits.steps  = 100000000;
     };
     REQUIRE(stopped_by("while True:\n    print('x' * 1000)\n", noisy) == rvm::StopReason::Output);
+
+    // one write of more than the whole output: it is refused before it happens, so the program
+    // does not write its 100 MB and then report the limit (VM::may_write)
+    rvm::SandboxOptions        once;
+    once.caps                  = Capabilities::none();
+    once.limits.output         = 100000;
+    once.limits.steps          = 100000000;
+    once.deny_modules          = {"threads"};
+    std::unique_ptr<rvm::VM>   quiet = rvm::VM::sandbox(once);
+    rvm::RunResult             big = quiet->run_source("print('x' * 10 ** 8)\n");
+    INFO(big.error);
+    REQUIRE(!big.ok);
+    REQUIRE(big.reason == rvm::StopReason::Output);
+    // the write was refused: nothing reached the stream of the run
+    REQUIRE(quiet->captured_stdout().empty());
 
     // a program that stays inside its output runs
     rvm::SandboxOptions       options;
@@ -708,4 +754,75 @@ TEST_CASE("RVM_sandbox_survives") {
     INFO(result.error);
     REQUIRE(result.ok);
     REQUIRE(fresh->captured_stdout() == "still here\n");
+}
+
+// a limit that stopped the run does not throw out of the finalizers of the program: a `__del__`
+// that loops is not run again at the end of the program (VM::shutdown, VM::limits_off)
+TEST_CASE("RVM_sandbox_finalizer") {
+    outlog().disable_all();
+    rvm::SandboxOptions options;
+    options.caps            = Capabilities::none();
+    options.limits.steps    = 100000;
+    options.deny_modules    = {"threads"};
+    std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
+    rvm::RunResult            result = made->run_source(
+        "class D:\n"
+        "    def __del__(self):\n"
+        "        while True:\n"
+        "            pass\n"
+        "d = D()\n"
+        "while True:\n"
+        "    pass\n");
+    INFO(result.error);
+    REQUIRE(!result.ok);
+    REQUIRE(result.reason == rvm::StopReason::Budget);
+    // the VM is destroyed here: the finalizer of `d` runs at the end of the program, and the
+    // limits are off for it (a `__del__` that loops would take the host down with it)
+}
+
+// a catastrophic regular expression: the matcher has no safe point of its own, so the work of a
+// match is charged to the budget of the run (regex::Budget, rvm/re.cpp)
+TEST_CASE("RVM_sandbox_regex") {
+    outlog().disable_all();
+    rvm::SandboxOptions        options;
+    options.caps               = Capabilities::none();
+    options.limits.steps       = 1000000;
+    options.deny_modules       = {"threads"};
+    std::unique_ptr<rvm::VM>   made = rvm::VM::sandbox(options);
+    rvm::RunResult             result = made->run_source(
+        "import re\n"
+        "re.findall('(a+)+b', 'a' * 40)\n");
+    INFO(result.error);
+    REQUIRE(!result.ok);
+    REQUIRE(result.reason == rvm::StopReason::Budget);
+
+    // a pattern that is not catastrophic still matches inside its budget
+    rvm::SandboxOptions        plain;
+    plain.caps                 = Capabilities::none();
+    plain.limits.steps         = 100000000;
+    plain.deny_modules         = {"threads"};
+    std::unique_ptr<rvm::VM>   fine = rvm::VM::sandbox(plain);
+    rvm::RunResult             matched = fine->run_source("import re\nprint(re.match('(a+)+b', 'a' * 20 + 'b').group())\n");
+    INFO(matched.error);
+    REQUIRE(matched.ok);
+    REQUIRE(fine->captured_stdout() == std::string(20, 'a') + "b\n");
+}
+
+// a VM without limits: a catastrophic pattern is bounded by the work bound of the matcher, not
+// stopped (it does not match), and a pattern that is not catastrophic still matches
+TEST_CASE("RVM_sandbox_regex_unlimited") {
+    outlog().disable_all();
+    rvm::SandboxOptions        options;
+    options.caps               = Capabilities::none();
+    options.deny_modules       = {"threads"};
+    std::unique_ptr<rvm::VM>   made = rvm::VM::sandbox(options);
+    auto                       start = std::chrono::steady_clock::now();
+    rvm::RunResult             result = made->run_source(
+        "import re\n"
+        "print(re.match('(a+)+b', 'a' * 20 + 'b').group())\n");
+    double                     elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(made->captured_stdout() == std::string(20, 'a') + "b\n");
+    REQUIRE(elapsed < 10);
 }

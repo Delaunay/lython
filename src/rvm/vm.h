@@ -359,6 +359,10 @@ struct VM {
     // counts `bytes` written to the output of the VM (print(), the prompt of input(), the
     // writes of a stream) and stops the run over max_output (VM::count_output)
     void count_output(std::size_t bytes);
+    // refuses the write before it happens: a sandbox with max_output gets at most max_output
+    // bytes, a `print("x" * 10 ** 8)` does not write its 100 MB and then report the limit.
+    // Returns false when the run must stop (StopReason::Output), true when `bytes` may be written
+    bool may_write(std::size_t bytes) const;
 
     // Configuration
     // -------------
@@ -496,6 +500,12 @@ struct VM {
     // the deadline of the run (VM::time_exceeded), 0 when there is no time limit: the wall time
     // the run started at plus time_limit. Set by run_module (the entry point of a run)
     std::chrono::steady_clock::time_point run_deadline;
+    // the steps of the run (step_budget) shared with the threads it started (ThreadJob): the
+    // threads of a program spend the budget of that program, they do not get one of their own
+    std::shared_ptr<std::atomic<int64_t>> steps_left;
+    // the steps left, read through the counter above (VM::steps_remaining): the natives that
+    // bound their own work (the regex matcher, rvm/re.cpp) charge it to the budget
+    int64_t steps_remaining() const;
     // the deadline of the blocking waits: the deadline of the run that is running now. A VM run
     // twice does not wait until the deadline of the run before it (VM::wait_deadline)
     std::chrono::steady_clock::time_point waits_deadline;
@@ -547,6 +557,16 @@ struct VM {
     // the heap a native may build an object in (VM::check_size): heap_limit of the run when the
     // host set a cap, 0 when it did not (then only max_object_size bounds the object)
     std::size_t heap_check = 0;
+    // the bytes the objects allocated since the heap was last measured (VM::obj_size): the heap
+    // is measured again when it grew by memory_check, not at every allocation and not at every
+    // safe point (a full walk of the heap at a safe point is what made a sandbox 50x slower)
+    std::size_t heap_allocated = 0;
+    // the bytes the collector freed since the heap was last measured (VM::collect): the heap is
+    // measured again when it shrank by that much, so a program that frees its objects is measured
+    std::size_t heap_freed = 0;
+    // a limit stopped the run and the host is done with it (VM::shutdown, ~VM): the finalizers
+    // and the atexit functions of a program that used its whole budget are not limited
+    bool limits_off = false;
     // an object above the heap of the sandbox asked for more than the cap allows: the python
     // MemoryError it raised may be caught by the guest, the next safe point stops the run anyway
     // (VM::check_limits)
@@ -575,13 +595,14 @@ struct VM {
         obj->gcnext = gc_objects;
         gc_objects  = obj;
         gc_count += 1;
-        // the heap of a sandboxed VM is capped: the estimate is the one of VM::memory_used. A
-        // container grows without allocating an object (a list of 10 ** 10 items), so the heap is
-        // measured again every memory_check allocations, or as soon as it grew by that much
+        // the heap of a sandboxed VM is capped: the estimate is the one of VM::memory_used. The
+        // bytes of the new object are charged to the heap, and the heap is measured again only
+        // when it grew by memory_check (a container grows without allocating an object: a list of
+        // 10 ** 10 items included, so the size of the object asked for is charged at once)
         if (memory_cap != 0) {
-            memory_delta += obj_size(obj);
-            if (obj_size(obj) > memory_cap || (gc_count % memory_check) == 0 ||
-                memory_delta >= memory_check) {
+            std::size_t size = obj_size(obj);
+            heap_allocated += size;
+            if (size > memory_cap || heap_allocated >= memory_check) {
                 check_memory();
             }
         }

@@ -152,6 +152,9 @@ void VM::run_finalizers() {
                     }
                 } catch (ScriptError& e) {
                     write_unraisable(e.exception, o);
+                } catch (LimitError const&) {
+                    // the limits are off for the end of the program (VM::shutdown): a finalizer
+                    // that runs into one is not reported, the program is over
                 }
                 continue;
             }
@@ -167,6 +170,9 @@ void VM::run_finalizers() {
                 call_rooted(pin[1], CallArgs());
             } catch (ScriptError& e) {
                 write_unraisable(e.exception, fn);
+            } catch (LimitError const&) {
+                // the limits are off for the end of the program (VM::shutdown): a `__del__` that
+                // runs into one is not reported, the program is over
             }
         }
         // the callbacks of the references to the same object: the last made first (python)
@@ -175,6 +181,8 @@ void VM::run_finalizers() {
                 call_rooted(callbacks[i], {callbacks[i + 1]});
             } catch (ScriptError& e) {
                 write_unraisable(e.exception, callbacks[i]);
+            } catch (LimitError const&) {
+                // the limits are off for the end of the program (VM::shutdown)
             }
         }
     }
@@ -215,6 +223,8 @@ static void run_atexit(VM& vm) {
             vm.call_kwargs(fn, t->items[1].as<Tuple>()->items, kwargs);
         } catch (ScriptError& e) {
             vm.write_unraisable(e.exception, fn, "Exception ignored in atexit callback");
+        } catch (LimitError const&) {
+            // the limits are off for the end of the program (VM::shutdown): nothing to report
         }
     }
     vm.atexit_handlers->items.clear();
@@ -228,6 +238,11 @@ void VM::shutdown() {
     if (!frames.empty() || nogc > 0) {
         return;  // destroyed while it runs (by its host): no python code
     }
+    // the atexit functions and the finalizers are python code of a program that is over: a limit
+    // that stopped its run must not throw out of them (a `__del__` that loops would take the host
+    // down with it). The limits are off for the rest of this VM (run_source turns them on again
+    // for the next program of the same VM)
+    limits_off = true;
     VM* previous = current_vm();
     current_vm() = this;
     struct Restore {

@@ -44,6 +44,19 @@ struct Subject {
 
     bool run(regex::ProgramView program, std::size_t pos, std::size_t end, regex::Mode mode, bool must_advance,
              regex::Captures& out) const {
+        return run(program, pos, end, mode, must_advance, out, nullptr);
+    }
+
+    // the same under the work budget of the run (VM::step: a catastrophic pattern explores more
+    // paths than there are atoms in the universe, and the matcher has no safe point of its own)
+    bool run(regex::ProgramView program, std::size_t pos, std::size_t end, regex::Mode mode, bool must_advance,
+             regex::Captures& out, regex::Budget* budget) const {
+        if (budget != nullptr && budget->steps > 0) {
+            if (wide != nullptr) {
+                return regex::match(program, wide, end, pos, mode, must_advance, out, vm_unicode, *budget);
+            }
+            return regex::match(program, narrow, end, pos, mode, must_advance, out, vm_unicode, *budget);
+        }
         if (wide != nullptr) {
             return regex::match(program, wide, end, pos, mode, must_advance, out, vm_unicode);
         }
@@ -250,6 +263,24 @@ TValue re_compile(VM& vm, TValue, CallArgs const& args) {
                                         TValue::integer(compiled.groups), name_tuple}));
 }
 
+// the work the match may take: the steps the budget of the run still has (VM::step). The matcher
+// spends them itself (rvm/regex.h), so the run is not charged again. A run with no budget of its
+// own gets a bound of its own: a catastrophic pattern is unbounded work. The bound is a work
+// bound, not a budget: a match that spends it does not match, and the run goes on
+constexpr int64_t regex_default_steps = 100000000;
+
+// the work the match may take, and whether the run is charged for it: a run with a budget of its
+// own spends it (the matcher stops at 0 and the run stops at its next safe point), a run without
+// one gets the bound above and goes on with the match that did not match
+regex::Budget match_budget(VM& vm, bool& charged) {
+    if (vm.step_limited) {
+        charged = true;
+        return regex::Budget{vm.steps_remaining(), false};
+    }
+    charged = false;
+    return regex::Budget{regex_default_steps, false};
+}
+
 TValue re_match(VM& vm, TValue cache, CallArgs const& args) {
     count_args(vm, args, 6, "match");
     Code code;
@@ -261,7 +292,12 @@ TValue re_match(VM& vm, TValue cache, CallArgs const& args) {
     int64_t     mode = int_arg(vm, args[4]);
     regex::Mode m    = mode == 0 ? regex::Mode::Match : mode == 1 ? regex::Mode::Search : regex::Mode::FullMatch;
     regex::Captures caps;
-    if (!subject.run(code.view, pos, end, m, vm.truthy(args[5]), caps)) {
+    bool            charged = false;
+    regex::Budget   budget  = match_budget(vm, charged);
+    if (!subject.run(code.view, pos, end, m, vm.truthy(args[5]), caps, &budget)) {
+        if (budget.exhausted && charged) {
+            vm.work(budget.work);  // the run stops at its next safe point (VM::step)
+        }
         return TValue::none();
     }
     return captures_value(vm, caps, pos, end);
@@ -273,11 +309,19 @@ void each_match(VM& vm, Subject const& subject, regex::ProgramView program, std:
                 Fn fn) {
     bool            must_advance = false;
     regex::Captures caps;
+    bool            charged = false;
+    regex::Budget   budget  = match_budget(vm, charged);
     while (pos <= end) {
         // a match is one step of the budget: a scan of a long subject does not return to a safe
         // point (VM::step), and a catastrophic pattern is bounded by the budget
         vm.step();
-        if (!subject.run(program, pos, end, regex::Mode::Search, must_advance, caps)) {
+        if (!subject.run(program, pos, end, regex::Mode::Search, must_advance, caps, &budget)) {
+            // the work of the match is over: the instructions it ran are charged to the budget of
+            // the run (a match that spent it stops the run at its next safe point, a match that
+            // spent the bound of a VM without budget simply does not match)
+            if (charged) {
+                vm.work(budget.work);
+            }
             return;
         }
         if (!fn(caps)) {

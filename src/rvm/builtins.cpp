@@ -1434,6 +1434,8 @@ static TValue fn_input(VM& vm, TValue, CallArgs const& args) {
         TValue file = vm.sys_attr("stdout");
         if (file.same(vm.sys_stdout)) {
             std::string text = vm.to_str(a[0]);
+            // the output limit is checked before the write (VM::may_write)
+            vm.may_write(text.size());
             *vm.out << text;
             vm.count_output(text.size());
             vm.out->flush();
@@ -1515,6 +1517,9 @@ static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
         }
         line += end;
         std::ostream& stream = file.same(vm.sys_stdout) ? *vm.out : *vm.err;
+        // the output limit is checked before the write: a `print("x" * 10 ** 8)` of a sandbox
+        // does not write its 100 MB before the limit is reported (VM::may_write)
+        vm.may_write(line.size());
         stream << line;
         vm.count_output(line.size());
         if (flush) {

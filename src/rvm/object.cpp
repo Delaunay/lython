@@ -2916,6 +2916,9 @@ static std::string repeat(VM& vm, std::string const& s, int64_t n) {
         return out;
     }
     out.reserve(total);  // fails right away instead of growing until it does
+    // one step of the budget per copy of the unit: `"x" * 10 ** 9` does not return to a safe
+    // point (VM::step), and the size of the result is already charged by repeat_size
+    vm.work(std::max<int64_t>(1, n / 4096));
     for (int64_t i = 0; i < n; i++) {
         out += s;
     }

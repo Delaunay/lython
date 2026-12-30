@@ -201,7 +201,7 @@ std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name, VM* vm =
 
 // the backends (uvloop.cpp, loop.cpp); make_libuv_loop is null without libuv
 std::unique_ptr<LoopBackend> make_libuv_loop(VM* vm = nullptr);
-std::unique_ptr<LoopBackend> make_portable_loop();
+std::unique_ptr<LoopBackend> make_portable_loop(VM* vm = nullptr);
 std::unique_ptr<LoopBackend> make_host_loop(VM& vm);
 
 }  // namespace rvm
