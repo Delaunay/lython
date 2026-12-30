@@ -63,6 +63,15 @@ def multi():
     """
 
 
+def directive_on_continuation():
+    """A directive on a `...` line (CPython's _find_options scans every source line).
+
+    >>> print(1,
+    ...       2)  # doctest: +ELLIPSIS
+    1 2
+    """
+
+
 def raises():
     """An expected exception, with its message.
 

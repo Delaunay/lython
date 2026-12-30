@@ -72,6 +72,48 @@ TEST_CASE("doctest_multiline_example") {
     CHECK(ex[0].want == "0\n1\n2");
 }
 
+TEST_CASE("doctest_directive_on_continuation") {
+    // a `# doctest:` on a `...` line is a directive of the example and is not part of its
+    // source (CPython's _find_options scans every source line)
+    auto const ex = examples_of("extract.py", "directive_on_continuation");
+    REQUIRE(ex.size() == 1);
+    CHECK(ex[0].source == "print(1,\n      2)");
+    CHECK(ex[0].want == "1 2");
+    CHECK(ex[0].directive.ellipsis);
+}
+
+TEST_CASE("doctest_annotated_def") {
+    // a `def` with an annotated parameter keeps its docstring: the `:` of the annotation is
+    // inside brackets, only the `:` at depth 0 ends the header (round-2 bug B)
+    CHECK(qualname_of("def f(x: int) -> int:\n    \"\"\"\n    >>> 1\n    1\n    \"\"\"\n") == "f");
+    CHECK(qualname_of("class C:\n    def m(self, a: int):\n        \"\"\"\n        >>> 2\n        2\n        \"\"\"\n") == "C.m");
+    CHECK(qualname_of("def g(k=lambda v: v):\n    \"\"\"\n    >>> 3\n    3\n    \"\"\"\n") == "g");
+}
+
+TEST_CASE("doctest_async_def") {
+    // an `async def` is a function: its frame opens at the `async`, not at the end of the
+    // keyword (round-2 bug A)
+    CHECK(qualname_of("async def am():\n    \"\"\"\n    >>> 1\n    1\n    \"\"\"\n") == "am");
+    CHECK(qualname_of("class A:\n    async def m(self):\n        \"\"\"\n        >>> 2\n        2\n        \"\"\"\n") == "A.m");
+}
+
+TEST_CASE("doctest_class_method_qualname") {
+    // a class with two methods: the qualname of the second one is the class and the method
+    // (round-2 bug A: the class frame was dropped by the first method's dedent)
+    CHECK(qualname_of("class A:\n    def a(self):\n        return 1\n\n    def b(self):\n        \"\"\"\n        >>> 1\n        1\n        \"\"\"\n")
+          == "A.b");
+}
+
+TEST_CASE("doctest_spaced_directive") {
+    // `#   doctest:   +ELLIPSIS` is a directive (CPython's regex is `#\s*doctest:\s*`)
+    auto const blocks = lython::extract_python_doctests(
+        to_string("<string>"),
+        to_string("def f():\n    \"\"\"\n    >>> print(1)  #   doctest:   +ELLIPSIS\n    1\n    \"\"\"\n"));
+    REQUIRE(blocks.size() == 1);
+    REQUIRE(blocks[0].examples.size() == 1);
+    CHECK(blocks[0].examples[0].directive.ellipsis);
+}
+
 TEST_CASE("doctest_no_examples_no_block") {
     // a docstring without a `>>>` gives no block
     std::string const text =

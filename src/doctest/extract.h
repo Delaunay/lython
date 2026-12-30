@@ -12,9 +12,10 @@
 // expected output state machine, `<BLANKLINE>`, the `Traceback (most recent call last):` form
 // of an expected exception, the `# doctest: +DIRECTIVE` comments and the block defaults.
 //
-// A `DoctestBlock` is one docstring (or one region of a text file): its examples share an
-// indentation (the one of the first `>>>`, stripped from every line) and a `qualname`
-// ("<module>", "mod.Class.method") that names the example in a test id.
+// A `DoctestBlock` is one docstring (or one region of a text file): its examples share a
+// `qualname` ("<module>", "mod.Class.method") that names the example in a test id. Each example
+// is dedented by its own `>>>` indentation (python's doctest uses each example's own
+// indentation, not the one of the block).
 //
 
 #include "dtypes.h"
@@ -78,8 +79,7 @@ struct DoctestBlock {
 };
 
 // The `>>>` examples of the docstrings of a python source text: a triple-quoted string that
-// starts a block (a module, a function, a class, an `if`), as python's doctest.testsource
-// collects them
+// starts a block (a module, a function, a class), as python's doctest collects them
 Array<DoctestBlock> extract_python_doctests(String const& filename, String const& text);
 
 // The `>>>` blocks of a .rst / .md file: a `>>>` starts a block, a line at column 0 that is
