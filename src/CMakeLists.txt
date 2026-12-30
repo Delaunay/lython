@@ -54,12 +54,19 @@ SET(ADD_HEADERS
     codegen/clang/clang_gen.h
     codegen/llvm/llvm_gen.h
     codegen/llvm/llvm_jit.h
+    # the doctest extraction (the `>>>` examples of docstrings and docs)
+    doctest/extract.h
+
     lexer/lexer.h
     lexer/buffer.h
     lexer/token.h
     lexer/unlex.h
     lexer/literals.h
     lowering/lowering.h
+
+    # the MCP server: the analysis cache of `--root` and its tools
+    mcp/workspace.h
+    mcp/tools.h
     parser/parser.h
     parser/parsing_error.h
     parser/format_spec.h
@@ -159,6 +166,7 @@ SET(ADD_SOURCE
     codegen/llvm/llvm_jit.cpp
     codegen/llvm/llvm_emit.cpp
     dependencies/xx_hash.cpp
+    doctest/extract.cpp
     lexer/lexer.cpp
     lexer/buffer.cpp
     lexer/token.cpp
@@ -171,6 +179,8 @@ SET(ADD_SOURCE
     comptime/fold.cpp
     comptime/reify.cpp
     comptime/builders.cpp
+    mcp/workspace.cpp
+    mcp/tools.cpp
     parser/parser.cpp
     parser/parser_ext.cpp
     parser/parser_xml.cpp
@@ -270,6 +280,9 @@ ADD_SUBDIRECTORY(buffer)
 ADD_SUBDIRECTORY(json)
 # JSON-RPC 2.0 over stdio (the transport of `lython lsp` and `lython mcp`), without the VM
 ADD_SUBDIRECTORY(jsonrpc)
+# the code query library (the modules of a program, their symbol table, their call graph),
+# without the VM: liblython links it never (it links liblython), the `lython` executable does
+ADD_SUBDIRECTORY(tooling)
 # Regular expressions (python's re engine), without the VM
 ADD_SUBDIRECTORY(regex)
 # the file system and the environment of the host, without the VM
@@ -331,7 +344,7 @@ SET(ADD_CLI_SOURCE
     cli/commands/tooling.cpp
 )
 ADD_EXECUTABLE(lython ${ADD_CLI_SOURCE})
-TARGET_LINK_LIBRARIES(lython liblython liblython_lsp liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
+TARGET_LINK_LIBRARIES(lython liblython liblython_lsp liblythontooling liblogging argparse::argparse ${LIBRARIES} ${LLVM_LIRARIES})
 
 # cmake --install: <prefix>/bin/lython and its standard library <prefix>/share/lython/lib
 INSTALL(TARGETS lython RUNTIME DESTINATION bin)

@@ -19,6 +19,7 @@ Contents:
    fuzzing
    jsonrpc
    ast
+   tooling
    lsp
    complexity
 
