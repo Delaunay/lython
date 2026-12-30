@@ -397,6 +397,10 @@ struct VM {
     // the initial sys.path (the importer then uses sys.path), run_source adds the directory
     // of the script; "." is added after them
     std::vector<std::string> path;
+    // the directories the importer searches, in order: the live sys.path once prepare_sys filled
+    // it (the program may have changed it), else the list prepare_sys will build (VM::path,
+    // LYTHONPATH with the Environment capability, the library directory, ".")
+    std::vector<std::string> search_path();
     // sys.argv, run_source makes it [filename] when it is empty
     std::vector<std::string> argv;
     // the source and the file of the main module (the first run_source): the threads (threads.cpp)

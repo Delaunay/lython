@@ -1144,38 +1144,67 @@ void VM::init_sys() {
     modules->table.set(str("builtins"), obj(builtins_module));
 }
 
+// the directories the importer searches, in order. Once prepare_sys filled sys.path the live
+// list is the answer (the program may have appended a directory of its own); before it, the list
+// prepare_sys will build. The same list serves prepare_sys and the sema of `--strict`
+// (vm_provides_module), so the two cannot drift.
+std::vector<std::string> VM::search_path() {
+    std::vector<std::string> dirs;
+    if (sys_ready && sys_module != nullptr) {
+        // the live sys.path: its str items ('' is the current directory, like VM::import)
+        TValue sys_path;
+        if (TValue* v = sys_module->globals->table.find(str("path"))) {
+            sys_path = *v;
+        }
+        if (sys_path.is<List>()) {
+            for (TValue const& dir: sys_path.as<List>()->items) {
+                if (dir.is<String>()) {
+                    std::string const& text = dir.as<String>()->data;
+                    dirs.push_back(text.empty() ? "." : text);
+                }
+            }
+        }
+        return dirs;
+    }
+    dirs.insert(dirs.end(), path.begin(), path.end());
+    // LYTHONPATH: the directories of the modules of the user, like PYTHONPATH
+    char const* extra = allowed(Capability::Environment) ? std::getenv("LYTHONPATH") : nullptr;
+    if (extra != nullptr) {
+        std::string dirs_env = extra;
+        std::size_t start    = 0;
+        while (start <= dirs_env.size()) {
+            std::size_t end = std::min(dirs_env.find(':', start), dirs_env.size());
+            if (end > start) {
+                dirs.push_back(dirs_env.substr(start, end - start));
+            }
+            start = end + 1;
+        }
+    }
+    // the standard library, where CPython's sits: after the script and LYTHONPATH (the importer
+    // searches the directories before it first); a thread has it in `path`
+    std::string const& library = library_dir();
+    if (!library.empty() && std::find(dirs.begin(), dirs.end(), library) == dirs.end()) {
+        dirs.push_back(library);
+    }
+    if (std::find(dirs.begin(), dirs.end(), ".") == dirs.end()) {
+        dirs.push_back(".");
+    }
+    return dirs;
+}
+
 void VM::prepare_sys() {
     if (sys_ready) {
         return;
     }
-    sys_ready       = true;
-    TValue sys_path = sys_attr("path");
+    // the directories of the search path first (search_path reads the live sys.path once
+    // sys_ready is set), then the list itself
+    std::vector<std::string> dirs = search_path();
+    sys_ready                = true;
+    TValue                   sys_path = sys_attr("path");
     if (sys_path.is<List>()) {
         std::vector<TValue>& items = sys_path.as<List>()->items;
-        for (std::string const& dir: path) {
+        for (std::string const& dir: dirs) {
             items.push_back(str(dir));
-        }
-        // LYTHONPATH: the directories of the modules of the user, like PYTHONPATH
-        char const* extra = allowed(Capability::Environment) ? std::getenv("LYTHONPATH") : nullptr;
-        if (extra != nullptr) {
-            std::string dirs = extra;
-            std::size_t start = 0;
-            while (start <= dirs.size()) {
-                std::size_t end = std::min(dirs.find(':', start), dirs.size());
-                if (end > start) {
-                    items.push_back(str(dirs.substr(start, end - start)));
-                }
-                start = end + 1;
-            }
-        }
-        // the standard library, where CPython's sits: after the script and LYTHONPATH (the
-        // importer searches the directories before it first); a thread has it in `path`
-        std::string const& library = library_dir();
-        if (!library.empty() && std::find(path.begin(), path.end(), library) == path.end()) {
-            items.push_back(str(library));
-        }
-        if (std::find(path.begin(), path.end(), ".") == path.end()) {
-            items.push_back(str("."));
         }
     }
     // sys.executable: the interpreter (the host process), it needs the Environment capability

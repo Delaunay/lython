@@ -337,11 +337,13 @@ value written with it and the variable keeps the annotated type, so ``x: i32 = "
 its files (not in the standard library, nor in the code given to exec / eval / compile). An import
 of a module the VM cannot import is such an error (``ModuleNotFoundError``,
 ``E-import-module-not-found``) even though the content of the module it does find stays unknown:
-the VM answers the imports with what its own loaders can load (the native modules, the frozen
-ones, the library directory and the loaders of the program's search path, ``VM::path``), so the
-modules of the program are found and the rest is reported. A module the program puts on ``sys.path``
-at run time is not seen by sema; a program that touches ``sys.path`` / ``sys.modules`` /
-``__import__`` makes every import possible and is not reported (the soundness rule above).
+the VM answers the imports with what its own loaders can load (the modules already in ``sys.modules``,
+the native modules, the frozen ones, the library directory and the loaders of the directories of
+``sys.path`` -- ``VM::search_path``, the list ``prepare_sys`` builds: ``VM::path``, ``LYTHONPATH``,
+the library directory and ``"."``), so the modules of the program are found and the rest is
+reported. A module the program puts on ``sys.path`` at run time is not seen by sema; a program that
+touches ``sys.path`` / ``sys.modules`` / ``__import__`` makes every import possible and is not
+reported (the soundness rule above).
 
 Measuring
 ---------

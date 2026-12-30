@@ -3575,20 +3575,31 @@ static void print_expressions(lython::Module* mod, Array<StmtNode*>& body) {
     }
 }
 
-// the modules the VM can import (the same sources as VM::import): the native modules, the frozen
-// ones, the loaders of the standard library and the loaders of the program's search path
-// (VM::path, the directories run_source adds). Sema asks it through ImportLib::runtime_module to
-// know which imports name a module whose content it does not read: an import of a module none of
-// them provides is a ModuleNotFoundError, reported by `lython rvm --strict` like any other
-// diagnostic. The dotted names (`os.path`) and the namespace packages are handled by sema itself
-// (sema_import.cpp `runtime_module`, ImportLib::is_namespace_package).
-static bool vm_provides_module(VM const& vm, std::string const& name) {
-    if (is_native_module(name) || find_frozen(name) != nullptr) {
+// the modules the VM can import (the same sources as VM::import): the modules already in
+// sys.modules, the native modules, the frozen ones, the loaders of the standard library and the
+// loaders of the directories the importer searches (VM::search_path: sys.path once prepare_sys
+// filled it, else the list prepare_sys builds -- VM::path, LYTHONPATH, the library, "."). Sema
+// asks it through ImportLib::runtime_module to know which imports name a module whose content it
+// does not read: an import of a module none of them provides is a ModuleNotFoundError, reported by
+// `lython rvm --strict` like any other diagnostic. The dotted names (`os.path`) and the namespace
+// packages are handled by sema itself (sema_import.cpp `runtime_module`).
+static bool vm_provides_module(VM& vm, std::string const& name) {
+    // a module already imported is there whatever the loaders say (VM::import checks it first)
+    if (vm.modules != nullptr && vm.modules->table.find(vm.str(name)) != nullptr) {
+        return true;
+    }
+    // the native modules: the factory of the module in the builtins dict, like VM::import (a host
+    // can add one that is not in rvm::native_module_names)
+    if (vm.builtins != nullptr && vm.builtins->table.find(vm.str("__native_module_" + name)) != nullptr) {
+        return true;
+    }
+    if (find_frozen(name) != nullptr) {
         return true;
     }
     // the loaders whose capability the VM was not granted never run (VM::import)
     auto usable = [&](Loader const& loader) { return (loader.required() & ~vm.capabilities.bits) == 0; };
-    ModuleSource source;
+    std::vector<std::string> dirs = vm.search_path();
+    ModuleSource             source;
     for (auto const& loader: vm.loaders) {
         if (!usable(*loader)) {
             continue;
@@ -3600,11 +3611,12 @@ static bool vm_provides_module(VM const& vm, std::string const& name) {
             }
             continue;
         }
-        if (loader->find(name, vm.path, source)) {
+        if (loader->find(name, dirs, source)) {
             return true;
         }
+        // a namespace package (PEP 420): a directory without __init__.py is a module too
         std::vector<std::string> portions;
-        loader->namespace_portions(name, vm.path, portions);
+        loader->namespace_portions(name, dirs, portions);
         if (!portions.empty()) {
             return true;
         }
