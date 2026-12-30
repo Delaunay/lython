@@ -1,0 +1,9 @@
+Name                            Stmts   Miss Branch Partial   Cover
+tests/coverage/branch_lines.py     18      5      5       5      72%
+TOTAL                              18      5      5       5      72%
+tests/coverage/branch_lines.py:
+  line 8: never jumped to 9
+  line 14: never jumped to 15
+  line 16: never jumped to 17
+  line 22: never jumped to 23
+  line 24: never jumped to 26

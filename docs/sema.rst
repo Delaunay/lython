@@ -138,6 +138,46 @@ satisfies a protocol when its type has the methods of the protocol. ``Any`` is n
 The calls of the functions and classes of the program go through the same matching (python's
 messages: ``f() missing 1 required positional argument: 'a'``).
 
+Imports
+-------
+
+The imports are followed: the module an ``import`` names is read and analysed (once, the analysers
+are kept), so ``from m import x`` binds ``x`` with the value and the type ``m`` gives it, and
+``import m`` binds the module ``m`` (its attributes are checked when ``m`` is read). The modules
+are looked up in this order: the modules the embedding added (the native modules of the VM, a test
+module), the modules already imported under this name, the source of the host (``read_source``: the
+standard library of the register VM, its frozen modules), the directories of the import paths
+(``sys.path``). What none of them finds is a module sema does not read: the embedding says whether
+it exists (``runtime_module``) and, when it does, the names it binds are unknown (a native module:
+``import math`` then ``math.sqrt(4)`` is not checked).
+
+The module being analysed knows its own name (``Module::name``, the file the parser read it from,
+the name the host gives a module it provides) and its package (``Module::package``): the relative
+imports resolve against them (``from .base import VALUE`` in ``pkg.sub`` reads ``pkg.base``,
+``from ..base import x`` goes up one package) and a relative import outside a package is an
+``ImportError`` (``attempted relative import with no known parent package``). The errors of an
+imported module are its own: the module importing it is not blamed for them.
+
+A module that is being imported binds its names as unknown (python's partially initialised
+module): ``lib/`` has import cycles (``enum`` and ``inspect`` read each other) and a module may
+import itself, and the entry of a module is reserved in the cache under its lock before its source
+is read, so two threads importing it at once do not both parse it (the second one binds its
+names as unknown). A module that could not be read or analysed is not left reserved. The source of the modules the
+host provides (``read_source``) is turned off by ``read_host_source``, the files of the import
+paths by ``read_files``: the compile time sema of the register VM turns both off (every module is
+analysed when it is compiled).
+
+``lython lint`` brings its own ``ImportLib``: it sets the hooks of the embedding it is (the modules
+of the register VM, ``provides_module`` / ``module_source``) for the analysis it runs and ends, so
+the hooks another embedding set on the process wide cache are not read by it, and the modules it
+analysed are not left in that cache for a later analysis.
+
+The logs of the compiler (the tokens the parser traces, the imports sema reads, the modules of
+``lib/`` it analyses) go to stdout, where ``lython lint`` prints its diagnostics: they are not
+mixed unless ``lython lint --verbose`` (``lython rvm`` does the same: its logs are off unless
+``--verbose``). ``lython lint --no-logs`` keeps them off even with ``--verbose``: a lint of a
+program importing the standard library logs far more than it reports.
+
 ``Callable[[A, B], R]`` is an arrow: a call through such a value (a parameter, a variable bound to
 a function, a lambda) is checked by name — the number of positional arguments, the keyword ones
 (a name that is not one of them goes to ``**kwargs``, ``f() got an unexpected keyword argument
@@ -151,14 +191,19 @@ the type describes gives its arguments by position).
 Decorators
 ----------
 
-``@a @b def f`` is ``f = a(b(f))``: each decorator must be callable with one argument. A decorator
-sema does not know (a name it cannot resolve, a class, a callable object) makes the decorated
-value unknown: its calls are not checked. The decorators that keep the function as it is
-(``staticmethod``, ``classmethod``, ``property``, ``cached_property``, ``abstractmethod``,
+``@a @b def f`` is ``f = a(b(f))``: each decorator is applied to the value it decorates. A
+decorator sema does not know (a name it cannot resolve, a class, a callable object) makes the
+decorated value unknown: its calls are not checked. A decorator called with arguments
+(``@deco(...)``, ``@dataclass(order=True)``, ``@lru_cache(maxsize=None)``) is a factory: sema does
+not check the call and takes the result as an unknown type, so the decorated value is unknown too
+(the modules of ``lib/`` are analysed by sema and their decorators take more than the value).
+A decorator that is a function with no required argument besides the one it decorates
+(``def deco(cls=None)``) is a factory as well: its result is unknown. The decorators that keep
+the function as it is (``staticmethod``, ``classmethod``, ``property``, ``cached_property``, ``abstractmethod``,
 ``overload``, ``override``, ``final``, ``setter`` / ``getter`` / ``deleter``, ``wraps``) are a
 fixed list of names (``transparent_decorators`` in ``src/sema/sema.cpp``), not declarations of
 ``builtins.pyi``: the name keeps the arrow of the function it decorates. A decorator that is a
-function of the program is checked against the decorated value: its argument is a
+function of the program taking the decorated value is checked against it: its argument is a
 ``Callable[[A], R]``, so its arguments and its return type are compared
 (``TypeError: decorator deco expects (i32) -> i32, got (str) -> str``).
 
@@ -167,19 +212,17 @@ Threads
 
 The analyses of a process run on their own: each one has its ``SemanticAnalyser``, its bindings
 and its module. The register VM never shares them (``rvm::compile_code`` makes an ``ImportLib``
-per module and does not read the imports from the disk), ``lython lint``, the wasm API and the
-tree evaluator use the process wide cache of ``ImportLib::instance()``.
+per module and does not read the imports from the disk), ``lython lint`` makes one for the analysis
+it runs, the wasm API and the tree evaluator use the process wide cache of ``ImportLib::instance()``.
 
-That cache is guarded by a mutex: two threads importing the same module at the same time each
-parse and analyse it (python's import lock does the same) and use their own copy, so no module
-is ever shared between two analyses. The module that is published (the first one) is marked
-shared: the types the other analyses make from its nodes belong to their own module. The types
-and the declarations of ``builtins.pyi`` are
-shared by every analysis and are read only: sema never writes into them (the type it caches on
-a class, ``ctor_t``, belongs to the module being analysed). A class of an imported module is
-shared too, so a store on it (``c.x = 1``, on the class or on one of its instances) is accepted
-but its type is not recorded on the class: ``c.x`` keeps the type the class declares, unknown
-when the class does not declare it.
+That cache is guarded by a mutex: the first thread importing a module reserves it, parses and
+analyses it, a thread importing it meanwhile binds its names as unknown (see Imports). The module
+that is published is marked shared: the types the other analyses make from its nodes belong to their own module. The types and
+the declarations of ``builtins.pyi`` are shared by every analysis and are read only: sema never
+writes into them (the type it caches on a class, ``ctor_t``, belongs to the module being analysed).
+A class of an imported module is shared too, so a store on it (``c.x = 1``, on the class or on one
+of its instances) is accepted but its type is not recorded on the class: ``c.x`` keeps the type
+the class declares, unknown when the class does not declare it.
 
 The functions
 -------------
@@ -188,7 +231,7 @@ The type of a function is its arrow. An annotated function is checked against it
 body that reaches the end without returning is ``TypeError: missing return statement in f
 (declared to return `i32`)``. A path ends when it returns, raises, loops forever, or calls a
 function that never returns (``exit(1)``, ``quit()``: the calls of the builtins, ``sys.exit`` is
-not known because the modules of the register VM are bound with unknown content).
+not known because the native modules of the register VM are bound with unknown content).
 
 An unannotated function deduces its return type from the values it returns: the first type
 returned, or a base class of the types returned when they are not the same. ``None`` added by a
@@ -234,8 +277,15 @@ Soundness
 
 Sema never reports an error on code python runs: when it cannot know, the type is unknown (``Any``).
 
-* the modules the register VM provides (``rvm::provides_module``: json, pathlib, typing, ...)
-  and the optional python library are bound with unknown content
+* the native modules of the register VM (``rvm::is_native_module``: math, ...) and the optional
+  python library are bound with unknown content; the modules of its standard library (``lib/``,
+  the frozen modules) are read through ``read_source`` and analysed like any other module. They
+  are python, not lython: a program reads the annotations of their functions only (a parameter
+  without annotation takes any value, the return type of a function without annotation is
+  unknown), the values the body of a class with a metaclass binds are unknown (``R = auto()`` in
+  an ``Enum``), an annotation ``C[X]`` of a class defining ``__class_getitem__`` is unknown
+  (``InitVar[int]``), a ``__new__`` that does not say it returns its class gives an unknown value
+  (the classes of ``lib/itertools.py``) and ``from typing import Any`` is the marker ``Any``
 * an attribute stored anywhere in the module (``o.x = v``, ``setattr(o, "x", v)``) may exist on
   any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned
   later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has

@@ -106,23 +106,9 @@ class Parser {
         return stmt;
     }
 
-    Module* parse_module() {
-        // lookup the module
-        // the nodes of the module are numbered from 1 (see NodeIds), the module itself included
-        NodeIds::begin();
-        // the module is made with `new`, not with new_object: its id is given to it directly
-        Module* module = new Module(NodeIds::next());
-        module->class_id = meta::type_id<Module>();
-
-        // the sequence is closed whatever happens: the nodes of a module that failed to parse
-        // keep their ids, the ones built after the parse (by the passes) get none
-        struct CloseIds {
-            ~CloseIds() { NodeIds::end(); }
-        } close_ids;
-
-        parse_to_module(module);
-        return module;
-    }
+    // the module is named after the file it is read from: `a/b.py` is `a.b`, `a/__init__.py` is
+    // the package `a` (Module::name / Module::package, the relative imports and `__name__`)
+    Module* parse_module();
 
     Token  parse_body(Node* parent, Array<StmtNode*>& out, int depth);
     Token  parse_except_handler(Try* parent, Array<ExceptHandler>& out, int depth);

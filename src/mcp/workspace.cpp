@@ -3,7 +3,6 @@
 
 #include "mcp/workspace.h"
 
-#include "lexer/buffer.h"
 #include "logging/logging.h"
 #include "os/files.h"
 #include "parser/parser.h"
@@ -100,6 +99,7 @@ std::vector<std::string> Workspace::python_files() const {
 // (the records point into its source lines) and the module last (ImportLib::~ImportLib does the
 // same, src/sema/importlib.cpp)
 static void free_analysis(FileAnalysis& analysis) {
+    analysis.indexed = false;
     delete analysis.sema;
     analysis.sema = nullptr;
     delete analysis.lex;
@@ -116,6 +116,9 @@ static void free_analysis(FileAnalysis& analysis) {
 void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     FileAnalysis& analysis = entry.analysis;
     free_analysis(analysis);
+    // the index of the analysis that was freed goes with it: the workspace never holds the index
+    // of a module that is gone
+    indexes.erase(&analysis);
     analysis.error.clear();
 
     // the cache key: the file as it is now
@@ -276,10 +279,60 @@ FileAnalysis const& Workspace::analyse(std::string const& path, std::string& con
     return entry.analysis;
 }
 
+// the index of `path`: built on the first use, kept beside the analysis it was built from and
+// rebuilt whenever that analysis is redone
+SymbolIndex const& Workspace::symbol_index(std::string const& path) {
+    FileAnalysis const& analysis = file(path);
+    if (analysis.indexed) {
+        auto found = indexes.find(&analysis);
+        if (found != indexes.end()) {
+            return *found->second;
+        }
+    }
+
+    auto built      = std::make_unique<SymbolIndex>(analysis);
+    SymbolIndex* index = built.get();
+    indexes[&analysis] = std::move(built);
+
+    // the analysis is const: `indexed` is the one flag of it the cache turns on (the analysis was
+    // not changed, only marked as indexed)
+    const_cast<FileAnalysis&>(analysis).indexed = true;
+    return *index;
+}
+
+// the symbol of `name` over the files of the workspace.
+//
+// The qualified names of the index are the ones `outline` reports (`pkg/mod.py` gives `pkg.mod.C`
+// and `pkg.mod.C.m`), so a symbol is asked for under the name it was reported under. A name is
+// also matched on its trailing segments, so the bare `C.m` and the module qualified `mod.C.m` find
+// the same symbol. The files are walked in the order `python_files` gives them (sorted), so a name
+// two files hold resolves to the first one, and the answer says which file it came from
+SymbolEntry const* Workspace::resolve_symbol(std::string const& name,
+                                            FileAnalysis const*& analysis) {
+    std::vector<std::string> paths = python_files();
+    for (std::string const& path: paths) {
+        // the analysis of the path: the name of the parameter `file` (the file the answer comes
+        // from) is written out, it shadows the analysis of the workspace
+        FileAnalysis const& found = this->file(path);
+        if (!found.ok()) {
+            continue;
+        }
+        SymbolIndex const& built = symbol_index(path);
+        if (SymbolEntry const* entry = built.find(name)) {
+            // the analysis the symbol was found in: the caller reads the source out of it, the
+            // workspace is not asked for the file again
+            analysis = &found;
+            return entry;
+        }
+    }
+    return nullptr;
+}
+
 Workspace::~Workspace() {
     // every entry is freed the way `read_and_analyse` frees it: the analyser first (it refers to
     // the nodes of the module), then the lexer, then the buffer it reads, then the module
     for (auto& item: entries) {
+        indexes.erase(&item.second.analysis);
         free_analysis(item.second.analysis);
     }
 }

@@ -81,7 +81,7 @@ TARGET_LINK_LIBRARIES(docgen liblython liblogging)
 # Add your test to CMAKE
 # to run all tests run 'make test'
 MACRO(TEST_MACRO NAME PATH)
-  ADD_EXECUTABLE(${NAME}_test main.cpp ${PATH}/${NAME}_test.cpp ${TEST_HEADERS})
+  ADD_EXECUTABLE(${NAME}_test main.cpp ${PATH}/${NAME}_test.cpp ${TEST_HEADERS} ${EXTRA})
   TARGET_LINK_LIBRARIES(${NAME}_test ${TEST_LIBRARIES})
   ADD_DEPENDENCIES(${NAME}_test liblython liblogging liblythontest)
 
@@ -114,7 +114,14 @@ ENDMACRO(TEST_PARTS)
 TEST_MACRO(logging .)
 TEST_MACRO(trie .)
 # sema over every tests/rvm program is a ctest of its own: sema.<name> (SEMA_rvm_programs)
+# `lython lint` (src/cli/commands/linter.cpp) is a command of the CLI, not of liblython: the test
+# that runs it (SEMA_Lint_Logs) compiles its source and links argparse (the `lython` executable
+# does the same, src/CMakeLists.txt)
+FIND_PACKAGE(argparse REQUIRED)
+SET(EXTRA "${CMAKE_SOURCE_DIR}/src/cli/commands/linter.cpp")
 TEST_MACRO(sema . "~SEMA_rvm_programs")
+SET(EXTRA "")
+TARGET_LINK_LIBRARIES(sema_test argparse::argparse)
 TEST_MACRO(anf .)
 TEST_MACRO(comptime .)
 TEST_MACRO(lexer .)
@@ -172,6 +179,13 @@ TEST_MACRO(rvm_library . "~RVM_programs_without_library")
 TEST_MACRO(rvm_threads . "~[parts]")
 TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
 TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
+# the line and branch coverage of the register VM (src/rvm/coverage.h): the programs are under
+# tests/coverage/, not under tests/rvm/ (every tests/rvm/*.py is compared against CPython and
+# spawns five ctests)
+TEST_MACRO(rvm_coverage . "~RVM_coverage_concurrent")
+ADD_TEST(NAME rvm_coverage.concurrent WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_coverage_test RVM_coverage_concurrent)
+SET_TESTS_PROPERTIES(rvm_coverage.concurrent PROPERTIES LABELS threads)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(rvm_sandbox .)
 # the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
@@ -578,6 +592,51 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_rvm_sys_exit PROPERTIES
   PASS_REGULAR_EXPRESSION "argv \\['3', 'x', '-y'\\]\nfinally\nstatus=3"
   FAIL_REGULAR_EXPRESSION "not reached")
+# the coverage of `lython rvm` (src/rvm/coverage.h): the programs are under tests/coverage/ (the
+# rvm_coverage ctest compares their reports), run here through the command line. `--coverage=lcov`
+# is the spelling of the ticket: argparse has no option with an `=` value, the command reads it
+# off the command line of the process (src/cli/coverage_options.cpp)
+ADD_TEST(
+  NAME lython_rvm_coverage
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage=lcov --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES
+  PASS_REGULAR_EXPRESSION "SF:[^\n]*tests/coverage/if_else.py\nDA:4,1\nDA:7,1\nDA:8,1\nDA:9,0\nDA:10,1\nDA:15,1\nBRDA:8,8,0,0\nBRDA:8,8,1,1\nLF:6\nLH:5\nBRF:2\nBRH:1\nend_of_record\nstatus=0")
+SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Name .*Stmts")
+# --cov-omit takes a file out of the report: nothing to report, only the output of the program
+# and the status of the run (the shell echoes the command line, which holds the glob)
+ADD_TEST(
+  NAME lython_rvm_coverage_omit
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\" --cov-omit if_else.py 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES
+  PASS_REGULAR_EXPRESSION "^not positive\nstatus=0")
+SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Stmts")
+ADD_TEST(
+  NAME lython_rvm_coverage_include
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\" --cov-include 'tests/coverage/if_else.py' --cov-omit 'lib/*'; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage_include PROPERTIES
+  PASS_REGULAR_EXPRESSION "Name .*Stmts.*Miss.*Branch.*Partial.*Cover")
+# the report of a run that starts a thread holds the lines of both VMs (src/rvm/threads.cpp: the
+# job carries the Coverage of the parent, the child snapshots into it when it is over)
+ADD_TEST(
+  NAME lython_rvm_coverage_threads
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/threads_merge.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage_threads PROPERTIES
+  PASS_REGULAR_EXPRESSION "tests/coverage/threads_merge.py *[0-9]+ *[0-9]+ *[0-9]+ *[0-9]+ *[0-9]+%")
+SET_TESTS_PROPERTIES(lython_rvm_coverage_threads PROPERTIES LABELS threads)
 # print(file=sys.stderr) and sys.stderr.write write to stderr
 ADD_TEST(
   NAME lython_rvm_sys_stderr
@@ -850,6 +909,29 @@ LYTHON_TESTS(all_pass -v)
 SET_TESTS_PROPERTIES(lython_tests_all_pass PROPERTIES
   PASS_REGULAR_EXPRESSION "::test_passes PASSED.*::test_setup_module_once PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*::TestStuff::test_class_teardown_runs PASSED.*all tests passed.*status=0"
   FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|did not pass")
+
+# the coverage of `lython tests` (src/rvm/coverage.h): every test file runs in its own VM and
+# they share one Coverage, so the report of the run holds the files of all of them. One test per
+# run: ctest matches a PASS_REGULAR_EXPRESSION against the whole output of the test
+ADD_TEST(
+  NAME lython_tests_coverage
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/all_pass\" --coverage; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_coverage PROPERTIES
+  PASS_REGULAR_EXPRESSION "all tests passed.*Name .*Stmts.*Miss.*Branch.*Partial.*Cover.*TOTAL.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+# the same run as an LCOV tracefile: one record per test file
+ADD_TEST(
+  NAME lython_tests_coverage_lcov
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/all_pass\" --coverage=lcov; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_coverage_lcov PROPERTIES
+  # one record per test file: the lines of the file and the summary of the record
+  PASS_REGULAR_EXPRESSION "SF:[^\n]*test_all_pass.py\nDA:6,0\nDA:7,0\nDA:10,0\nDA:11,0\nDA:14,0\nDA:15,0\nDA:18,0\nDA:19,0\nDA:22,0\nDA:24,0\nDA:27,0\nDA:29,0\nDA:32,0\nDA:33,0\nDA:34,0\nDA:36,0\nDA:37,0\nDA:39,0\nDA:40,0\nDA:42,0\nDA:43,0\nDA:45,0\nDA:47,0\nDA:50,0\nDA:51,0\nDA:52,0\nLF:26\nLH:0\nBRF:0\nBRH:0\nend_of_record\nstatus=0")
 
 # a failing test: FAILED, the assertion, the exception and the exit status 1
 LYTHON_TESTS(failure)

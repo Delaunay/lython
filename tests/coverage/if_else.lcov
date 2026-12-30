@@ -1,0 +1,14 @@
+SF:tests/coverage/if_else.py
+DA:4,1
+DA:7,1
+DA:8,1
+DA:9,1
+DA:10,0
+DA:15,1
+BRDA:8,8,0,1
+BRDA:8,8,1,0
+LF:6
+LH:5
+BRF:2
+BRH:1
+end_of_record
