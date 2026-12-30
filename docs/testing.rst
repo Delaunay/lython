@@ -63,7 +63,7 @@ The test runner
 
 .. code-block:: text
 
-   lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib]
+   lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib] [--json <file>]
 
 Discovery
 ^^^^^^^^^
@@ -93,6 +93,39 @@ function and ``file::Class::test`` for a method.
 
 The tests of a file run in the order they are written.
 
+Assertions
+^^^^^^^^^^
+
+``assert test`` raises ``AssertionError`` with no message, like CPython. ``assert test, msg``
+raises it with ``msg``.
+
+``assert a <op> b`` -- a comparison with no message of its own -- raises an ``AssertionError``
+whose message says what was compared, the way pytest reports it::
+
+   assert 1 == 2         =>  AssertionError: assert 1 == 2
+   assert x is not None  =>  AssertionError: assert None is not None
+   assert ['a'] == ['b'] =>  AssertionError: assert ['a'] == ['b']
+
+The message is ``assert <repr(left)> <op> <repr(right)>``: the operands are the values the test
+already evaluated, so a test with a side effect is not run twice -- ``assert next(it) == 1``
+calls ``next`` once and the failure reports the value it returned. The lowering makes the call
+(``__builtin_assert_fail``, ``src/rvm/exec.cpp``) inside the ``if not <test>:`` of the lowered
+code.
+
+An assertion that keeps no operands -- ``assert f(1)``, a chained comparison, one with a message
+of its own -- raises the ``AssertionError`` python's own way, and the runner takes the message of
+the traceback it already has: the line of the source that was asserted, without its indentation
+(``vm.format_traceback`` gives it). That line is an assertion itself, so it is the message as it
+stands; a line that is not one (a call spread over two lines, say) is prefixed with ``assert``::
+
+   assert f(1)        =>  AssertionError: assert f(1)
+   assert 1 < 3 < 2   =>  AssertionError: assert 1 < 3 < 2
+   assert f(1), 'no'  =>  AssertionError: no
+
+A chained comparison (``assert 1 < 3 < 2``) keeps the operands of no single comparison, so it is
+reported like the assertions above. An ``AssertionError`` the program catches itself is not a
+failure of the test: the test returns and passes.
+
 Outcomes
 ^^^^^^^^
 
@@ -115,6 +148,10 @@ Options
     ``lython rvm --strict``). ``--no-stdlib`` runs without the standard library, the VM core
     only.
 
+``--json <file>``
+    writes the report as a JSON document to the file; stdout keeps the summary and the exit
+    status is the one of the run.
+
 Exit status
 ^^^^^^^^^^^
 
@@ -127,10 +164,66 @@ read or a file could not be collected, ``5`` no test was found.
    tests/cli/tests/failure/test_failure.py::test_ok PASSED
    tests/cli/tests/failure/test_failure.py::test_fails FAILED
    F   tests/cli/tests/failure/test_failure.py::test_fails
-         AssertionError
+         AssertionError: assert 1 == 2
    1 of 2 test(s) did not pass (2 run)
    $ echo $?
    1
+
+The JSON report
+^^^^^^^^^^^^^^^
+
+``--json <file>`` writes the report with the same writer as ``lython lint --json``
+(``src/json/json.h``, indented with four spaces). Every member is always written, ``null`` when
+it is not known, like the diagnostics: a consumer can rely on the keys.
+
+.. code-block:: json
+
+   {
+       "exit_code": 1,
+       "collected": 2,
+       "passed": 1,
+       "failed": 1,
+       "errors": 0,
+       "tests": [
+           {
+               "id": "tests/cli/tests/failure/test_failure.py::test_ok",
+               "file": "tests/cli/tests/failure/test_failure.py",
+               "class": null,
+               "name": "test_ok",
+               "kind": "test",
+               "outcome": "passed",
+               "duration": 0.0001,
+               "message": null,
+               "traceback": null,
+               "diagnostics": []
+           },
+           {
+               "id": "tests/cli/tests/failure/test_failure.py::test_fails",
+               "file": "tests/cli/tests/failure/test_failure.py",
+               "class": null,
+               "name": "test_fails",
+               "kind": "test",
+               "outcome": "failed",
+               "duration": 0.0002,
+               "message": "AssertionError: assert 1 == 2",
+               "traceback": "  File \"tests/cli/tests/failure/test_failure.py\", line 7, in test_fails\n    assert 1 == 2\n           ^^^^^^",
+               "diagnostics": []
+           }
+       ]
+   }
+
+``collected`` is the number of tests that ran; ``passed``, ``failed`` and ``errors`` count them
+by outcome. ``outcome`` is ``"passed"``, ``"failed"`` or ``"error"``; ``kind`` is ``"test"``.
+``message`` is the message of the exception of a test that did not pass (``null`` when it
+passed), ``traceback`` the traceback of the failure -- the entries ``vm.format_traceback`` makes,
+the file, the line, the source line and the carets, one entry per line, without the
+``Traceback (most recent call last):`` header -- and ``duration`` the seconds the test took.
+``diagnostics`` is the array of ``diagnostic_json`` records of the file the test comes from
+(``src/diagnostics_json.h``): the sema diagnostics of the file, empty for a file that was
+collected without any.
+
+``tests/cli/tests/check.py`` reads such a report with the ``json`` module and checks its records;
+the ctest ``lython_tests_json`` runs the runner over ``tests/cli/tests/failure`` and that program.
 
 Grammar fuzzer
 --------------

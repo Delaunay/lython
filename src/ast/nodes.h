@@ -264,6 +264,8 @@ std::ostream& operator<<(std::ostream& out, CmpOperator const& v) ;
 StringRef operator_magic_name(BoolOperator const& v, bool reverse = false);
 StringRef operator_magic_name(BinaryOperator const& v, bool reverse = false);
 StringRef operator_magic_name(CmpOperator const& v, bool reverse = false);
+// the comparison operator as python writes it (==, !=, <, is not, ...)
+std::string operator_text(CmpOperator const& v);
 StringRef operator_magic_name(UnaryOperator const& v, bool reverse = false);
 // test
 

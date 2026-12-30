@@ -2179,14 +2179,49 @@ StmtRet ANF::raise(Raise_t* n, int depth) {
 //  if not LY_0:
 //      raise AssertionError(msg)
 //
+// `assert a == b` without a message keeps the operands of the comparison: the AssertionError
+// then says what was compared (`assert 1 == 2`), the way pytest reports it. The operands are
+// the atoms the test compares, so nothing is evaluated twice: `assert next(it) == 1` calls next
+// once. A chained comparison, and every other shape, keeps the message of the assertion as it was.
+//
 StmtRet ANF::assertstmt(Assert_t* n, int depth) {
-    If* check = make_if(make_not(atom(n->test, depth)));
+    Compare* comparison = n->msg.has_value() ? nullptr : cast<Compare>(n->test);
+    if (comparison != nullptr && (comparison->ops.size() != 1 || comparison->comparators.size() != 1)) {
+        comparison = nullptr;
+    }
+
+    // the operands of the message are the atoms the test compares: the two operands are lowered
+    // first and a comparison of those atoms is lowered for the test. ANF::compare lowers its
+    // operands through ANF::operand, and lowering a name twice makes two loads, so the atoms are
+    // kept here: the test and the message read the same values, nothing is evaluated twice
+    ExprNode* left  = nullptr;
+    ExprNode* right = nullptr;
+    ExprNode* test  = nullptr;
+    if (comparison != nullptr) {
+        Compare* atoms = new_object<Compare>();
+        atoms->left    = atom(comparison->left, depth);
+        atoms->ops     = {comparison->ops[0]};
+        atoms->comparators.push_back(atom(comparison->comparators[0], depth));
+        left  = atoms->left;
+        right = atoms->comparators[0];
+        test  = atom(atoms, depth);
+    } else {
+        test = atom(n->test, depth);
+    }
+
+    If* check = make_if(make_not(test));
     emit(check);
 
     with_body(check->body, [&]() {
         Array<ExprNode*> args;
         if (n->msg.has_value()) {
             args.push_back(atom(n->msg.value(), depth));
+        } else if (left != nullptr) {
+            args.push_back(left);
+            args.push_back(const_str(String(operator_text(comparison->ops[0]))));
+            args.push_back(right);
+            emit(make_expr(located(builtin_call("assert_fail", args), n->test)));
+            return;
         }
 
         // python reports the test as the location of the AssertionError

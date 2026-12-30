@@ -86,3 +86,6 @@ ignore/
 
 # python bytecode (generating tests/rvm/*.out with python3)
 __pycache__/
+
+# the failing programs the seeded fuzz tests write next to the binary (tests/fuzz_test.cpp)
+fuzz_failures/
