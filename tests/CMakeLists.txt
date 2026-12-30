@@ -151,6 +151,11 @@ TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
 TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(rvm_sandbox .)
+# the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
+# (src/mcp/tools). LY_MCP_FIXTURE is the source tree, so the test reads the same fixture
+# (tests/mcp/proj) as the `lython_mcp` ctest
+TEST_MACRO(mcp .)
+TARGET_COMPILE_DEFINITIONS(mcp_test PRIVATE LY_MCP_FIXTURE="${CMAKE_SOURCE_DIR}/tests/mcp")
 TEST_MACRO(meta .)
 TEST_MACRO(value .)
 TEST_MACRO(complexity .)
@@ -354,6 +359,10 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 # message of the protocol (no reply). The script ends with a request, so the server only ends
 # (status 0) when the input is closed.
 #
+# The server runs on the fixture of tests/mcp/proj (`--root`): the tools/list reply is the table of
+# the tools and the tools/call replies are the diagnostics of that fixture (three small files: one
+# clean, one that does not parse, one importing a module that is not there).
+#
 # Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
 # pattern of a PASS_REGULAR_EXPRESSION list, so a list of patterns would let a missing or a wrong
 # reply through (a `ping` that answers null passed such a test). The checker compares the whole
@@ -361,9 +370,10 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 ADD_TEST(
   NAME lython_mcp
   WORKING_DIRECTORY .
-  COMMAND sh -c "sh \"$1\" | \"$0\" mcp 2>/dev/null | python3 \"$2\""
+  COMMAND sh -c "sh \"$1\" | \"$0\" mcp --root \"$3\" 2>/dev/null | python3 \"$2\""
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_stdio.sh
     ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_stdio_expected.py
+    ${CMAKE_SOURCE_DIR}/tests/mcp/proj
 )
 SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # the error marker of the logging system (its brackets are escaped: an unescaped \[E\] is the

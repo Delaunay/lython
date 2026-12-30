@@ -1,0 +1,273 @@
+// The analysis cache of the MCP server: the files of `--root`, read, parsed and analysed on the
+// first use and again whenever they change on the disk.
+
+#include "mcp/workspace.h"
+
+#include "lexer/buffer.h"
+#include "logging/logging.h"
+#include "os/files.h"
+#include "parser/parser.h"
+#include "rvm/library.h"
+#include "utilities/recursion.h"
+#include "utilities/strings.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <utility>
+
+namespace lython {
+namespace mcp {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// the files the tools read: the extensions of `lython format --extension` (".ly") and of python
+constexpr char const* const source_extensions[] = {".py", ".ly"};
+
+bool has_source_extension(fs::path const& path) {
+    std::string extension = path.extension().string();
+    for (char const* const candidate: source_extensions) {
+        if (extension == candidate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the errno of a failed operation as a message of the analysis ("No such file or directory (2)")
+std::string errno_message(int err) {
+    return files::strerror(err) + " (" + std::to_string(err) + ")";
+}
+
+// the path as the tools address it: relative to the root, '/' between its parts
+std::string relative_of(fs::path const& path, fs::path const& root) {
+    fs::path relative = fs::relative(path, root);
+    std::string text  = relative.generic_string();
+    return text.empty() ? "." : text;
+}
+
+}  // namespace
+
+// --------------------------------------------------------------------------------------------
+// The workspace
+
+Workspace::Workspace(std::string root): root_dir(std::move(root)) {
+    // the files of the root import each other: the root is one of the import paths
+    ImportLib::instance()->add_to_path(String(root.c_str()));
+    // the modules of the register VM have no source sema can read: an import of one binds it as a
+    // module of unknown content (as `lython lint --path`, src/cli/commands/linter.cpp)
+    ImportLib::instance()->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+}
+
+void Workspace::add_import_path(std::string const& path) {
+    if (!path.empty()) {
+        ImportLib::instance()->add_to_path(String(path.c_str()));
+    }
+}
+
+std::vector<std::string> Workspace::python_files() const {
+    std::vector<std::string> out;
+    fs::path                 base(root_dir);
+    std::error_code          error;
+    if (!fs::is_directory(base, error)) {
+        return out;
+    }
+    fs::recursive_directory_iterator walk(base, fs::directory_options::skip_permission_denied, error);
+    for (; !error && walk != fs::recursive_directory_iterator(); walk.increment(error)) {
+        fs::path const& file = walk->path();
+        if (error) {
+            break;
+        }
+        if (fs::is_regular_file(*walk) && has_source_extension(file)) {
+            out.push_back(relative_of(file, base));
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// --------------------------------------------------------------------------------------------
+// The analysis of one file
+
+// frees an entry: the analyser first (its exceptions hold nodes of the module), then the lexer
+// (the records point into its source lines) and the module last (ImportLib::~ImportLib does the
+// same, src/sema/importlib.cpp)
+static void free_analysis(FileAnalysis& analysis) {
+    delete analysis.sema;
+    analysis.sema = nullptr;
+    delete analysis.lex;
+    analysis.lex = nullptr;
+    delete analysis.mod;
+    analysis.mod = nullptr;
+    analysis.diagnostics = Array<Diagnostic>();
+    analysis.parsed      = false;
+    analysis.source.clear();
+}
+
+void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
+    FileAnalysis& analysis = entry.analysis;
+    free_analysis(analysis);
+    analysis.error.clear();
+
+    // the cache key: the file as it is now
+    files::Stat st;
+    if (int err = files::stat(confined, st)) {
+        analysis.error = "cannot stat " + analysis.path + ": " + errno_message(err);
+        entry.cached   = false;
+        return;
+    }
+    analysis.mtime_ns = st.mtime_ns;
+    analysis.size     = st.size;
+
+    std::string source;
+    if (int err = files::read_file(confined, source)) {
+        analysis.error = "cannot read " + analysis.path + ": " + errno_message(err);
+        entry.cached   = false;
+        return;
+    }
+    analysis.source = std::move(source);
+
+    // the source is read whole: the lexer reads it from the string, so `source_line()` (the
+    // printers, the text output) has the lines of the file and the records carry its name
+    StringBuffer reader(String(analysis.source.c_str(), analysis.source.size()),
+                        String(analysis.path.c_str()));
+    Lexer*       lex = new Lexer(reader);
+    Parser       parser(*lex);
+
+    Module* mod = nullptr;
+    try {
+        mod = parser.parse_module();
+    } catch (RecursionDepthError const& err) {
+        analysis.error = std::string("RecursionError: ") + err.what();
+        entry.cached   = true;
+        return;
+    } catch (std::exception const& err) {
+        analysis.error = std::string("parse error: ") + err.what();
+        entry.cached   = true;
+        return;
+    }
+
+    analysis.mod = mod;
+    analysis.lex = lex;
+    lex          = nullptr;  // the entry owns it from now on
+
+    // the records of the parser and of sema are one list: the parser's first
+    analysis.diagnostics = parser.diagnostics();
+
+    // sema assumes a syntactically correct AST (src/wasm/api.cpp, `lython format`): a module that
+    // did not parse is not analysed
+    if (parser.has_errors()) {
+        entry.cached = true;
+        return;
+    }
+
+    SemanticAnalyser* sema = new SemanticAnalyser();
+    try {
+        sema->exec(mod, 0);
+    } catch (RecursionDepthError const& err) {
+        delete sema;
+        analysis.error = std::string("RecursionError: ") + err.what();
+        entry.cached   = true;
+        return;
+    } catch (std::exception const& err) {
+        delete sema;
+        analysis.error = std::string("semantic error: ") + err.what();
+        entry.cached   = true;
+        return;
+    }
+
+    for (Diagnostic const& diagnostic: sema->diagnostics(analysis.lex)) {
+        analysis.diagnostics.push_back(diagnostic);
+    }
+    analysis.sema   = sema;
+    analysis.parsed = true;
+    entry.cached    = true;
+
+    // The files of the root are analysed here, never through ImportLib::importfile: that cache
+    // keeps one SemanticAnalyser per imported module for the life of the process (it frees them
+    // only in ~ImportLib), so a long lived server would leak one analyser per import per file.
+    // The modules the root's files import do go through it (a bounded cost: one analyser per
+    // imported module), the root's own files stay in this cache, freed here and re-analysed when
+    // they change.
+}
+
+FileAnalysis const& Workspace::file(std::string const& path) {
+    std::string confined;
+    return analyse(path, confined);
+}
+
+FileAnalysis const& Workspace::analyse(std::string const& path, std::string& confined) {
+    fs::path base(root_dir);
+    std::error_code error;
+    fs::path base_canonical = fs::weakly_canonical(base, error);
+    if (error) {
+        base_canonical = base;
+    }
+
+    // the path as the caller addressed it: the cache is keyed on it, the confined path on the disk
+    //
+    // Every answer is the entry of that path (never a temporary the caller would read through a
+    // dangling reference), so a refusal is kept as the entry too: the second call answers it from
+    // the cache without resolving the path again
+    Entry& entry = entries[path];
+    entry.analysis.path = path;
+
+    fs::path asked(path);
+    if (asked.empty()) {
+        entry.analysis.error = "empty path";
+        return entry.analysis;
+    }
+    if (asked.is_absolute()) {
+        entry.analysis.error = "path is outside the workspace: " + path;
+        return entry.analysis;
+    }
+
+    fs::path joined = base_canonical / asked;
+    fs::path target = fs::weakly_canonical(joined, error);
+    if (error) {
+        target = joined;
+    }
+
+    // confined to the root: the canonical target is the root or sits under it
+    std::string target_text = target.generic_string();
+    std::string root_text   = base_canonical.generic_string();
+    if (target_text != root_text && target_text.compare(0, root_text.size() + 1, root_text + "/") != 0) {
+        entry.analysis.error = "path is outside the workspace: " + path;
+        return entry.analysis;
+    }
+
+    confined = target.generic_string();
+
+    // the cache: the same file (mtime and size) is not read again
+    if (entry.cached) {
+        files::Stat st;
+        if (files::stat(confined, st) == 0 && st.mtime_ns == entry.analysis.mtime_ns &&
+            st.size == entry.analysis.size) {
+            return entry.analysis;
+        }
+    }
+
+    read_and_analyse(entry, confined);
+    return entry.analysis;
+}
+
+Workspace::~Workspace() {
+    // the analyser first: it refers to the nodes of the module (ImportLib::~ImportLib)
+    for (auto& item: entries) {
+        item.second.analysis.sema = nullptr;
+    }
+    for (auto& item: entries) {
+        delete item.second.analysis.sema;
+        item.second.analysis.sema = nullptr;
+        delete item.second.analysis.lex;
+        item.second.analysis.lex = nullptr;
+        delete item.second.analysis.mod;
+        item.second.analysis.mod = nullptr;
+    }
+}
+
+}  // namespace mcp
+}  // namespace lython

@@ -59,6 +59,10 @@ SET(ADD_HEADERS
     lexer/unlex.h
     lexer/literals.h
     lowering/lowering.h
+
+    # the MCP server: the analysis cache of `--root` and its tools
+    mcp/workspace.h
+    mcp/tools.h
     parser/parser.h
     parser/parsing_error.h
     parser/format_spec.h
@@ -169,6 +173,8 @@ SET(ADD_SOURCE
     comptime/fold.cpp
     comptime/reify.cpp
     comptime/builders.cpp
+    mcp/workspace.cpp
+    mcp/tools.cpp
     parser/parser.cpp
     parser/parser_ext.cpp
     parser/parser_xml.cpp

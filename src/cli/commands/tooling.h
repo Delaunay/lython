@@ -3,6 +3,7 @@
 #include "cli/command.h"
 
 #include "jsonrpc/jsonrpc.h"
+#include "mcp/workspace.h"
 
 namespace lython {
 
@@ -16,7 +17,12 @@ namespace lython {
 
 // the methods of the transport itself, answered by both servers (the LSP ones for the header
 // framing, the MCP ones for the newline delimited one)
-void register_transport_methods(jsonrpc::Dispatcher& dispatcher, jsonrpc::Framing framing);
+//
+// The MCP methods answer `tools/list` and `tools/call` with the tools of `src/mcp/tools.cpp` over
+// `workspace` (the analysis cache of `--root`); the line framing needs one.
+void register_transport_methods(jsonrpc::Dispatcher& dispatcher,
+                                jsonrpc::Framing     framing,
+                                mcp::Workspace*      workspace = nullptr);
 
 struct LspCmd: public Command {
     LspCmd(): Command("lsp") {}
