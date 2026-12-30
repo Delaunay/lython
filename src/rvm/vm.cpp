@@ -3945,6 +3945,7 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
     {
         ImportLib imports;
         imports.read_files     = false;
+        imports.read_host_source = false;
         imports.runtime_module = [](lython::String const&) { return true; };
 
         // what sema makes from the shared builtin types belongs to this module
@@ -4062,6 +4063,7 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         if ((folding.generated() || strict_after_fold) && options.mode != CompileMode::Eval) {
             ImportLib imports;
             imports.read_files     = false;
+            imports.read_host_source = false;
             imports.runtime_module = [](lython::String const&) { return true; };
 
             lython::GCObject* previous_owner = lython::GCObject::shared_owner();

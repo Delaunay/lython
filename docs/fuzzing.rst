@@ -42,6 +42,8 @@ The rules
   ``slice``, ``tuple``, ``dict``, ``set``, ``listcomp``, ``setcomp``, ``dictcomp``,
   ``generatorexp``
 * the lython extension: ``xml``
+* the typed subset (``gr_typed.cpp``): ``typed_program``, ``typed_statement``, ``typed_expr``,
+  ``typed_atom`` — programs that parse, pass sema and print one line (see `The seeded tests`_)
 
 The command line
 ----------------
@@ -150,6 +152,8 @@ grammar (``gr_mod.cpp``, ``gr_statement.cpp``, ``gr_expression.cpp``, ``gr_patte
 * ``analyse(program)`` — lexer, parser and sema: the ``Diagnostic`` records, in source order
   (the parser's first; the module is not analysed on top of the parser's errors)
 * ``run(program)`` — the register VM: what the program printed and what it raised
+* ``python_output(program)`` — the output of the same program under CPython (``""`` when
+  ``python3`` is not there or the program raised); see `The CPython oracle`_
 * ``save_failure(dir, name, program, note)`` — the two files above
 * ``read_limits(file)`` — the ``max_depth`` / ``budget`` a saved program was made with
 
@@ -165,3 +169,56 @@ Two rules to respect when using the library:
   on it. Generate one program at a time.
 * **delete what you parse.** ``analyse`` deletes the module it built; a caller that parses on
   its own must delete the ``Module*`` after reading its diagnostics.
+
+The seeded tests
+----------------
+
+``tests/fuzz_test.cpp`` (the ``fuzz_test`` binary, the ctest ``fuzz``, label ``fuzz``) runs a
+fixed set of seeded programs through the harness. The ctest is run alone with ``ctest -L fuzz``
+(the label); ``ctest -R fuzz`` also matches ``lython_fmt_fuzz``, whose name only holds the word,
+and ``ctest -R '^fuzz$'`` the new test alone. Every case is seeded, so a failure names the
+rule, the seed, the decision path and the program, and writes it to ``fuzz_failures/`` next to
+the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.path``.
+
+* ``FUZZ_typed_programs`` — seeds 0..100 of ``typed_program`` (``-d 4 -b 120``): the program
+  must have no diagnostic at all (that is what ``lython rvm --strict`` would reject), must run,
+  and must print one non-empty line — the same line when the program runs a second time
+  (determinism)
+* ``FUZZ_module_parses`` — seeds 0..7 of ``module``: the grammar must only write valid python, a
+  program that does not parse is a generator bug. Every diagnostic the program does get is
+  acceptable, a crash is not
+* ``FUZZ_round_trip`` — the eight ``module`` programs: ``parse`` → ``print(mod)`` → ``parse``
+  again must give the same tree (``equal`` is structural, the locations of the second parse do
+  not matter). **It fails today, on purpose**: the printer is not idempotent on two constructs
+  the grammar writes — the two statements of a ``;`` chain come out on one line with two spaces
+  (``a;  b``, which the parser reads as one extra statement) and the parentheses of a starred
+  call are lost (``(()) * args`` prints as ``() * args``) — so most of the eight seeds fail (six
+  of the eight sections today). Both are the printer's, both are reported to the project, so the
+  case is tagged ``[!shouldfail]``: Catch2 runs it and passes it while it fails, and fails it the
+  moment it starts passing, which is when the tag comes off. The ctest ``fuzz`` runs the whole
+  binary, so it stays green while the case fails and turns red when the printer is fixed; the
+  other three cases keep it red on any regression of their own
+* ``FUZZ_no_crash`` — 60 programs of nine untyped rules (``module``, ``statement``, ``expr``,
+  ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern``): the whole pipeline
+  (``analyse`` then ``run``), no crash, no hang, no assert; every diagnostic is acceptable
+
+The whole binary takes 0.9 s in a Debug build (``time ./bin/fuzz_test``), so the ctest keeps the
+default 120 s timeout and is not split into sections.
+
+The CPython oracle
+------------------
+
+``FUZZ_typed_programs`` has an optional differential step, off by default and never in CI:
+
+::
+
+   LY_FUZZ_PYTHON=1 ./bin/fuzz_test FUZZ_typed_programs
+
+The variable is set when it holds a value that is not empty and not ``0`` (``LY_FUZZ_PYTHON=0``
+stays off). With it set, each typed program is also written to a temp file and run with
+``python3`` (``python`` on Windows), and the line CPython prints is compared with the one lython
+printed. The typed rule is in the common subset of the two languages, so this is the strongest
+oracle for it; the in-tree oracle stays "sema clean + the register VM ran + one non-empty line,
+the same line twice", because CI has no guarantee on which interpreter it has. A program that
+raises under CPython reports ``""`` and fails the comparison: the typed programs are not supposed
+to raise.

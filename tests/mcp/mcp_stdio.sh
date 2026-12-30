@@ -3,8 +3,16 @@
 #   id 1  initialize: the protocolVersion the client asked for, the serverInfo of lython and its
 #          capabilities
 #   (no id) notifications/initialized: a notification, answered with nothing
-#   id 2  tools/list: the empty table of tools
+#   id 2  tools/list: the table of the tools of the server (outline, show, diagnostics)
 #   id 3  ping: an empty object (the LSP ping of the base protocol answers null)
+#   id 6  tools/call diagnostics over the fixture of tests/mcp/proj: the records of the whole
+#          workspace, sorted by (file, line)
+#   id 10 tools/call outline over the package module of the fixture: its classes, its methods, its
+#          functions and its variables, with their qualified names and their signatures
+#   id 11 tools/call show over one symbol of that module, asked for under its qualified name
+#   id 7  tools/call diagnostics over a path outside the workspace: an isError result, not a
+#          protocol error
+#   id 9  tools/call without a name: a -32602 (the call is not a call of a tool)
 #   'not json' a line that is not JSON: a -32700 with an id of null
 #   a line over the 16 MiB cap: one -32600 with an id of null; the server drops the line and stays
 #          up, so the lines behind it are answered as well
@@ -17,6 +25,12 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   '{"jsonrpc":"2.0","id":3,"method":"ping"}' \
+  '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"diagnostics","arguments":{"all":true}}}' \
+  '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"diagnostics","arguments":{"file":"syntax.py"}}}' \
+  '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"outline","arguments":{"file":"pkg/mod.py"}}}' \
+  '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"show","arguments":{"symbol":"pkg.mod.C.m"}}}' \
+  '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"diagnostics","arguments":{"file":"/etc/passwd"}}}' \
+  '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}' \
   'not json' \
   "$(head -c 17000000 /dev/zero | tr '\0' '.')" \
   '{"jsonrpc":"2.0","id":4,"method":"nope"}' \

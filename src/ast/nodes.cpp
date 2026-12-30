@@ -179,6 +179,18 @@ StringRef operator_magic_name(UnaryOperator const& v, bool reverse) {
     return StringRef("");
 }
 
+// the comparison operator as python writes it (==, !=, <, is not, ...): the message the
+// lowering makes for `assert a == b` (ANF::assertstmt -> __builtin_assert_fail)
+std::string operator_text(CmpOperator const& v) {
+    switch (v) {
+#define OP(name, kw, _) \
+    case CmpOperator::name: return kw;
+        COMP_OPERATORS(OP)
+#undef OP
+    }
+    return "";
+}
+
 StringRef operator_magic_name(CmpOperator const& v, bool reverse) {
 
 #define OP(name, kw, magic)                                \

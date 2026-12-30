@@ -1,0 +1,909 @@
+// The tools of `lython mcp`: what an agent asks about the code of `--root`, answered as a JSON
+// document.
+
+#include "mcp/tools.h"
+
+#include "mcp/workspace.h"
+
+#include "ast/nodes.h"
+#include "ast/ops.h"
+#include "diagnostics_json.h"
+#include "jsonrpc/jsonrpc.h"
+#include "lexer/buffer.h"
+#include "sema/sema.h"
+#include "utilities/magic.h"
+#include "utilities/recursion.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
+
+namespace lython {
+namespace mcp {
+
+namespace {
+
+// what a tool throws to answer an isError result: a parameter of the wrong type, a path the
+// workspace refuses, a file it cannot read
+struct ToolError: public std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// the tools of the server: one entry of `tools/list`
+json::Value tool_description(char const* name,
+                             char const* description,
+                             json::Object properties,
+                             json::Array required) {
+    json::Object schema;
+    schema.emplace_back("type", json::Value("object"));
+    schema.emplace_back("properties", json::Value(std::move(properties)));
+    schema.emplace_back("required", json::Value(std::move(required)));
+
+    json::Object out;
+    out.emplace_back("name", json::Value(name));
+    out.emplace_back("description", json::Value(description));
+    out.emplace_back("inputSchema", json::Value(std::move(schema)));
+    return json::Value(std::move(out));
+}
+
+// a JSON schema property: an MCP client validates `inputSchema`, every property carries its type
+// and says what it is for
+json::Value property(char const* type, char const* description) {
+    json::Object members;
+    members.emplace_back("type", json::Value(type));
+    members.emplace_back("description", json::Value(description));
+    return json::Value(std::move(members));
+}
+
+// the string of a parameter: false when it is absent (an absent parameter is not an error, the
+// tool decides what it means), ToolError when it is of another type
+bool get_string(json::Value const& params, char const* key, std::string& out) {
+    json::Value const* value = params.find(key);
+    if (value == nullptr || value->is_null()) {
+        return false;
+    }
+    if (!value->is_string()) {
+        throw ToolError(std::string("parameter '") + key + "' must be a string");
+    }
+    out = value->as_string();
+    return true;
+}
+
+// the answer of a call that failed: the message as the text of the result, isError
+ToolResult error_result(std::string const& message) {
+    ToolResult result;
+    result.is_error = true;
+    result.summary  = message;
+    json::Object members;
+    members.emplace_back("message", json::Value(message));
+    result.structured = json::Value(std::move(members));
+    return result;
+}
+
+// the summary of a list of records: "3 error(s), 0 warning(s)". The errors are counted through
+// count_blocking / is_blocking (src/diagnostics.h), the warnings are the records that are not
+// blocking and are warnings
+std::string summary_of(Array<Diagnostic> const& diagnostics) {
+    std::size_t errors   = count_blocking(diagnostics);
+    std::size_t warnings = 0;
+    for (Diagnostic const& diagnostic: diagnostics) {
+        if (!is_blocking(diagnostic.severity) && diagnostic.severity == Severity::Warning) {
+            warnings += 1;
+        }
+    }
+
+    char text[128];
+    std::snprintf(text, sizeof(text), "%zu error(s), %zu warning(s)", errors, warnings);
+    return std::string(text);
+}
+
+// the records of one file of the workspace, with the summary of them
+ToolResult one_file(Workspace& workspace, std::string const& path) {
+    FileAnalysis const& analysis = workspace.file(path);
+    if (!analysis.ok()) {
+        throw ToolError(analysis.error);
+    }
+
+    std::string const summary = summary_of(analysis.diagnostics);
+    json::Object members;
+    members.emplace_back("diagnostics", json::Value(diagnostics_array(analysis.diagnostics)));
+    members.emplace_back("file", json::Value(analysis.path));
+    members.emplace_back("parsed", json::Value(analysis.parsed));
+    members.emplace_back("summary", json::Value(summary));
+    return ToolResult{json::Value(std::move(members)), summary, false};
+}
+
+// every `.py` / `.ly` file of the workspace: the records merged and sorted by (file, line)
+ToolResult every_file(Workspace& workspace) {
+    Array<Diagnostic>        merged;
+    json::Array              skipped;
+    std::vector<std::string> files = workspace.python_files();
+    for (std::string const& path: files) {
+        FileAnalysis const& analysis = workspace.file(path);
+        if (!analysis.ok()) {
+            // a file the workspace refuses (a symbolic link out of the root, a file it cannot
+            // read) is not analysed: it is reported as skipped, so that the answer never claims
+            // "0 error(s)" for a file that was never read
+            json::Object member;
+            member.emplace_back("file", json::Value(analysis.path));
+            member.emplace_back("error", json::Value(analysis.error));
+            skipped.push_back(json::Value(std::move(member)));
+            continue;
+        }
+        for (Diagnostic const& diagnostic: analysis.diagnostics) {
+            merged.push_back(diagnostic);
+        }
+    }
+    std::stable_sort(merged.begin(), merged.end(), [](Diagnostic const& left, Diagnostic const& right) {
+        if (left.file != right.file) {
+            return left.file < right.file;
+        }
+        return left.range.lineno < right.range.lineno;
+    });
+
+    std::string const summary = summary_of(merged);
+    // the summary counts the files that could not be read: a workspace whose analysis was
+    // incomplete is not "0 error(s)". Counted before `skipped` is moved into the document
+    std::string const text = summary + (skipped.empty() ? std::string()
+                                                        : ", " + std::to_string(skipped.size()) +
+                                                              " file(s) skipped");
+    json::Object members;
+    members.emplace_back("diagnostics", json::Value(diagnostics_array(merged)));
+    members.emplace_back("files", json::Value(int64_t(files.size())));
+    members.emplace_back("skipped", json::Value(std::move(skipped)));
+    members.emplace_back("summary", json::Value(text));
+    return ToolResult{json::Value(std::move(members)), text, false};
+}
+
+// ---------------------------------------------------------------------------------------------
+// The names of the symbols
+
+// the text of a name (an `Identifier` is a `StringRef`, a view into the string database)
+std::string name_text(StringRef const& name) {
+    StringView view = name;
+    return std::string(view.data(), view.size());
+}
+
+// the name of a file as a module name: the extension dropped, `__init__` dropped, the directories
+// of the path turned into `pkg.`. `pkg/mod.py` gives `pkg.mod`, `mod.py` gives `mod`,
+// `pkg/__init__.py` gives `pkg`
+//
+// The whole relative path is read, the directories of it are not left out: `pkg/mod.py` is the
+// module `mod` of the package `pkg`, and the qualified names `outline` reports are the ones a
+// client asks `show` for, so the index keys them the same way (`pkg.mod.C.m`)
+std::string module_name_of(std::string const& path) {
+    std::size_t slash = path.find_last_of('/');
+    std::string stem  = path.substr(slash == std::string::npos ? 0 : slash + 1);
+
+    std::size_t dot = stem.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) {
+        stem = stem.substr(0, dot);
+    }
+    if (stem == "__init__") {
+        // the package itself: the name of the directory holding it
+        stem.clear();
+        if (slash != std::string::npos) {
+            std::size_t parent = path.find_last_of('/', slash - 1);
+            if (parent != std::string::npos) {
+                stem = path.substr(0, parent);
+            } else {
+                stem = path;
+            }
+        }
+    }
+    if (stem.empty()) {
+        return path;
+    }
+
+    // the directories of the path, as `pkg.`, then the stem of the file itself
+    std::string out;
+    if (slash != std::string::npos) {
+        out = std::string(path.data(), slash);
+        for (char& c: out) {
+            if (c == '/') {
+                c = '.';
+            }
+        }
+        out += '.';
+    }
+    out += stem;
+    return out;
+}
+
+// the text of a node, `...` when it is nested too deeply to be printed (print() throws
+// RecursionDepthError, the same guard operator<< has, src/ast/ops/print.cpp): the signature and the
+// type of a symbol are a summary, never a reason to fail
+std::string text_of(Node const* node) {
+    if (node == nullptr) {
+        return std::string();
+    }
+    StringStream out;
+    try {
+        print(*node, out);
+    } catch (RecursionDepthError const&) {
+        return "...";
+    }
+    String text = out.str();
+    return std::string(text.c_str(), text.size());
+}
+
+// the text of an expression, empty when there is none
+std::string expr_text(ExprNode const* node) {
+    return node == nullptr ? std::string() : text_of(node);
+}
+
+// the name a target binds: a `Name` is the name. An `Attribute` (`a.b`), a subscript (`a[0]`) or a
+// tuple target is not a name the index knows
+bool target_name(ExprNode* target, std::string& out) {
+    Name* name = target != nullptr ? cast<Name>(target) : nullptr;
+    if (name == nullptr || !name->id) {
+        return false;
+    }
+    out = name_text(name->id);
+    return !out.empty();
+}
+
+// the signature of a function, out of its `Arguments` through ArgumentIter<true> (the names, the
+// annotations, the defaults, `*args` / `**kwargs` and the `/` and `*` markers) and its `returns`.
+// The type of a function is its arrow, which keeps every argument and the return type: the
+// signature is built out of the `Arguments` the parser wrote, not out of the arrow sema resolved
+//
+// The parts of the signature (an argument, the `/` and the `*` markers) are collected and joined
+// with ", ": python writes the markers as their own elements of the signature, and joining keeps
+// the separators right whatever the shape of the def is (`def f(a, /, b)` -> `(a, /, b)`)
+std::string function_signature(FunctionDef const& fun) {
+    std::vector<std::string> parts;
+
+    ArgumentKind previous = ArgumentKind::None;
+    fun.args.visit([&](ArgumentIter<true> const& iter) {
+        ArgumentKind kind = iter.kind;
+
+        // the markers of python's own signature: `/` closes the positional only ones, `*` opens
+        // the keyword only ones (a `*args` already is one)
+        if (previous == ArgumentKind::PosOnly && kind != ArgumentKind::PosOnly) {
+            parts.push_back("/");
+        }
+        if (kind == ArgumentKind::KwOnly && previous != ArgumentKind::VarArg &&
+            previous != ArgumentKind::KwOnly) {
+            parts.push_back("*");
+        }
+
+        Arg const& arg = iter.arg;
+        std::string part;
+        if (kind == ArgumentKind::VarArg || kind == ArgumentKind::KwArg) {
+            part += kind == ArgumentKind::VarArg ? "*" : "**";
+        }
+        part += name_text(arg.arg);
+
+        if (arg.annotation.has_value()) {
+            part += ": ";
+            part += expr_text(arg.annotation.value());
+        }
+        if (iter.value != nullptr) {
+            part += arg.annotation.has_value() ? " = " : "=";
+            part += expr_text(iter.value);
+        }
+        parts.push_back(part);
+        previous = kind;
+    });
+
+    // only positional only arguments: def f(a, /)
+    if (previous == ArgumentKind::PosOnly) {
+        parts.push_back("/");
+    }
+
+    std::string out = "(";
+    for (std::size_t i = 0; i < parts.size(); i++) {
+        if (i > 0) {
+            out += ", ";
+        }
+        out += parts[i];
+    }
+    out += ")";
+
+    if (fun.returns.has_value()) {
+        out += " -> ";
+        out += expr_text(fun.returns.value());
+    }
+    return out;
+}
+
+// the signature of a class: `name(bases...)`, the keywords of the bases (`metaclass=...`) left out
+std::string class_signature(ClassDef const& klass) {
+    std::string out = name_text(klass.name);
+    out += "(";
+    for (std::size_t i = 0; i < klass.bases.size(); i++) {
+        if (i > 0) {
+            out += ", ";
+        }
+        out += expr_text(klass.bases[i]);
+    }
+    out += ")";
+    return out;
+}
+
+// the last line a definition ends on: its own `end_lineno`, or the last line of the statement that
+// holds it when the parser left the definition's one unknown (a `-2` location)
+int end_line_of(CommonAttributes const& node, StmtNode* fallback) {
+    if (node.end_lineno.has_value()) {
+        return node.end_lineno.value();
+    }
+    if (fallback != nullptr && fallback->end_lineno.has_value()) {
+        return fallback->end_lineno.value();
+    }
+    return node.lineno;
+}
+
+// the symbol of `index` whose qualified name ends with `name` on the same segments: `C.m`,
+// `mod.C.m` and `pkg.mod.C.m` all find the same symbol. The whole qualified name is the best match,
+// then the longest one that ends with the segments asked for
+SymbolEntry const* find_by_suffix(SymbolIndex const& index, std::string const& name) {
+    SymbolEntry const* best = nullptr;
+    std::size_t        best_length = 0;
+    for (SymbolEntry const& entry: index.symbols()) {
+        std::string const& held = entry.qualified_name;
+        if (held.size() < name.size()) {
+            continue;
+        }
+        if (held.compare(held.size() - name.size(), name.size(), name) != 0) {
+            continue;
+        }
+        // the segment before the match must be a `.`: `mod.C.m` is not the end of `amod.C.m`
+        if (held.size() > name.size() && held[held.size() - name.size() - 1] != '.') {
+            continue;
+        }
+        // the longest qualified name wins: `pkg.mod.C.m` is asked for as `mod.C.m` and as
+        // `pkg.mod.C.m`, and the answer is the one symbol both name
+        if (best == nullptr || held.size() > best_length) {
+            best  = &entry;
+            best_length = held.size();
+        }
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tools
+
+// the document of one symbol, as `outline` writes it
+json::Value symbol_json(SymbolEntry const& entry, std::string const& signature) {
+    // a location the AST does not know (-2) is null
+    auto location = [](int line) -> json::Value {
+        return line < 0 ? json::Value() : json::Value(int64_t(line));
+    };
+
+    json::Object members;
+    members.emplace_back("name", json::Value(entry.name));
+    members.emplace_back("qualified_name", json::Value(entry.qualified_name));
+    members.emplace_back("lineno", location(entry.lineno));
+    members.emplace_back("end_lineno", location(entry.end_lineno));
+    members.emplace_back("col_offset", location(entry.col_offset));
+    members.emplace_back("signature", json::Value(signature));
+    members.emplace_back("type", json::Value(entry.type));
+    return json::Value(std::move(members));
+}
+
+// the signature of a symbol: the arguments of a function, the bases of a class, nothing else
+std::string signature_of(SymbolEntry const& entry) {
+    if (entry.kind == SymbolKind::Function || entry.kind == SymbolKind::Method) {
+        FunctionDef const* fun = entry.node != nullptr ? cast<FunctionDef>(entry.node) : nullptr;
+        return fun != nullptr ? function_signature(*fun) : std::string();
+    }
+    if (entry.kind == SymbolKind::Class) {
+        ClassDef const* klass = entry.node != nullptr ? cast<ClassDef>(entry.node) : nullptr;
+        return klass != nullptr ? class_signature(*klass) : std::string();
+    }
+    return std::string();
+}
+
+// the source lines of a symbol: `lineno..end_lineno` of its file, read from the buffer the lexer
+// of the analysis reads (never `print()`: it prints the AST sema modified, not the source)
+std::string source_of(FileAnalysis const& analysis, SymbolEntry const& entry) {
+    std::string out;
+    if (analysis.reader == nullptr || entry.lineno < 1) {
+        return out;
+    }
+    int last = std::max(entry.end_lineno, entry.lineno);
+    for (int line = entry.lineno; line <= last; line++) {
+        String text;
+        bool   complete = false;
+        if (!analysis.reader->source_line(line, text, complete)) {
+            break;
+        }
+        if (line > entry.lineno) {
+            out += "\n";
+        }
+        StringView view = text;
+        out.append(view.data(), view.size());
+    }
+    return out;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------
+// SymbolIndex
+
+SymbolIndex::SymbolIndex(FileAnalysis const& analysis): analysis(&analysis) {
+    module = module_name_of(analysis.path);
+    if (!analysis.ok() || !analysis.parsed || analysis.mod == nullptr) {
+        // the analysis failed or the module did not parse: there is nothing to index (sema did not
+        // run on it, so its bindings are not the ones of the file)
+        return;
+    }
+
+    walk_body(analysis.mod->body, module + ".", false);
+    index_bindings();
+}
+
+// the definitions of one body: the functions and the classes it holds, their bodies never entered
+// (a function nested in a function is not a symbol of the module). The names the other statements
+// bind (an assign, an import, a `for`, a `with ... as`) are the bindings of the module, added by
+// index_bindings; inside a class body they are indexed here, a class scope is not a binding the
+// analyser keeps
+void SymbolIndex::walk_body(Array<StmtNode*> const& body, std::string const& prefix, bool in_class) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+
+        switch (stmt->kind) {
+        case NodeKind::FunctionDef: {
+            FunctionDef* fun = cast<FunctionDef>(stmt);
+            if (!fun->name) {
+                break;
+            }
+            SymbolEntry entry;
+            entry.name           = name_text(fun->name);
+            entry.qualified_name = prefix + entry.name;
+            entry.kind           = in_class ? SymbolKind::Method : SymbolKind::Function;
+            entry.node           = stmt;
+            entry.file           = analysis->path;
+            entry.lineno         = fun->lineno;
+            entry.end_lineno     = end_line_of(*fun, stmt);
+            entry.col_offset     = fun->col_offset;
+            entries.push_back(entry);
+            // the body of the function is not walked: the index is the API of the module, a
+            // function nested in a function is not a symbol of it
+            break;
+        }
+        case NodeKind::ClassDef: {
+            ClassDef* klass = cast<ClassDef>(stmt);
+            if (!klass->name) {
+                break;
+            }
+            SymbolEntry entry;
+            entry.name           = name_text(klass->name);
+            entry.qualified_name = prefix + entry.name;
+            entry.kind           = SymbolKind::Class;
+            entry.node           = stmt;
+            entry.file           = analysis->path;
+            entry.lineno         = klass->lineno;
+            entry.end_lineno     = end_line_of(*klass, stmt);
+            entry.col_offset     = klass->col_offset;
+            entries.push_back(entry);
+
+            // a nested class is qualified recursively (`pkg.mod.Outer.Inner.m`) and its body is
+            // walked the same way: the walk is bounded by the bodies, one level per class
+            walk_class(klass, entry.qualified_name + ".");
+            break;
+        }
+        default: break;
+        }
+
+        if (!in_class) {
+            continue;
+        }
+
+        // the members of a class body the walk of the module body does not see: the names a
+        // statement of the class binds
+        ExprNode* target = nullptr;
+        switch (stmt->kind) {
+        case NodeKind::Assign:
+            target = cast<Assign>(stmt)->targets.empty() ? nullptr : cast<Assign>(stmt)->targets[0];
+            break;
+        case NodeKind::AnnAssign: target = cast<AnnAssign>(stmt)->target; break;
+        case NodeKind::AugAssign: target = cast<AugAssign>(stmt)->target; break;
+        case NodeKind::For: target = cast<For>(stmt)->target; break;
+        case NodeKind::With: {
+            With const& block = *cast<With>(stmt);
+            for (WithItem const& item: block.items) {
+                if (item.optional_vars.has_value()) {
+                    target = item.optional_vars.value();
+                    break;
+                }
+            }
+            break;
+        }
+        default: break;
+        }
+
+        std::string name;
+        if (target == nullptr || !target_name(target, name)) {
+            continue;
+        }
+
+        SymbolEntry entry;
+        entry.name           = name;
+        entry.qualified_name = prefix + name;
+        entry.kind           = SymbolKind::Variable;
+        entry.node           = stmt;
+        entry.target         = target;
+        entry.file           = analysis->path;
+        entry.lineno         = stmt->lineno;
+        entry.end_lineno     = end_line_of(*target, stmt);
+        entry.col_offset     = target->col_offset;
+        entries.push_back(entry);
+    }
+}
+
+
+// the members of one class: its own body, walked the way the module body is. `ClassDef::attributes`
+// is the class namespace after sema, the inherited members included (every class inherits `object`),
+// so it is not read for the names: only for the type of each member the walk found, and the
+// inherited ones (`Attr::inherited`) are left out
+void SymbolIndex::walk_class(ClassDef* klass, std::string const& prefix) {
+    classes.push_back(klass);
+    walk_body(klass->body, prefix, true);
+    index_class_members(klass, prefix);
+}
+
+void SymbolIndex::index_class_members(ClassDef* klass, std::string const& prefix) {
+    for (ClassDef::Attr const& attr: klass->attributes) {
+        if (attr.inherited || !attr.name || attr.type == nullptr) {
+            continue;
+        }
+        StringView view = attr.name;
+        std::string const name(view.data(), view.size());
+        std::string const qualified = prefix + name;
+        for (SymbolEntry& item: entries) {
+            if (item.qualified_name != qualified) {
+                continue;
+            }
+            if (item.type.empty()) {
+                item.type = text_of(attr.type);
+            }
+            break;
+        }
+    }
+}
+
+// the qualified names of `entries`, in order: the table `index_bindings` matches the bindings
+// against, so that a name the walk indexed keeps its place and the bindings only add the names they
+// did not see
+std::vector<std::string> qualified_names(std::vector<SymbolEntry> const& entries) {
+    std::vector<std::string> out;
+    out.reserve(entries.size());
+    for (SymbolEntry const& entry: entries) {
+        out.push_back(entry.qualified_name);
+    }
+    return out;
+}
+
+// the module level names: sema's bindings of the module (`sema->bindings.bindings[module_start..]`,
+// which already skip the builtins and the hidden ranges). The definitions are the ones the walk
+// found in the module body; the bindings add the names the walk did not see (an import, a target
+// inside an `if`) and give the type of the definitions
+void SymbolIndex::index_bindings() {
+    SemanticAnalyser* sema = analysis->sema;
+    if (sema == nullptr) {
+        return;
+    }
+    Bindings& bindings = sema->bindings;
+    int       start    = sema->module_start;
+    if (start < 0 || start >= int(bindings.bindings.size())) {
+        return;
+    }
+
+    // the names the walk indexed, read out of the entries: `indexed` is only kept in step with them
+    // when it is filled, and reading the table from the entries leaves no way for the two to drift
+    std::vector<std::string> const indexed = qualified_names(entries);
+    // the qualified names this loop adds: a module name bound twice (`x = 1` then `x = 2`) has two
+    // bindings, and the second one is not a second symbol of the module
+    std::vector<std::string> added;
+
+    for (int i = start; i < int(bindings.bindings.size()); i++) {
+        BindingEntry const& entry = bindings.bindings[i];
+        if (entry.forward || !entry.name) {
+            continue;
+        }
+        std::string const qualified = module + "." + name_text(entry.name);
+        if (std::find(added.begin(), added.end(), qualified) != added.end()) {
+            continue;
+        }
+
+        // a name the walk indexed keeps its place: the binding only gives its type
+        bool known = std::find(indexed.begin(), indexed.end(), qualified) != indexed.end();
+        if (known) {
+            for (SymbolEntry& item: entries) {
+                if (item.qualified_name == qualified && item.type.empty() && entry.type != nullptr) {
+                    item.type = text_of(entry.type);
+                    break;
+                }
+            }
+            continue;
+        }
+
+        // the name is bound by a statement of the module: the definition is that statement. The
+        // binding holds the value it binds (`entry.value` is the statement of the `Assign` itself,
+        // the `Name` of its target, the expression of the import), so the statement is looked up in
+        // the body of the module rather than taken out of the binding
+        StmtNode* stmt = nullptr;
+        if (entry.value != nullptr) {
+            Node* node = entry.value;
+            // the value may be the node of the target of the statement, not the statement itself:
+            // the statement is the ancestor of the value that is one of the statements of the body
+            for (StmtNode* candidate: analysis->mod->body) {
+                for (Node const* up = node; up != nullptr; up = up->get_parent()) {
+                    if (up == candidate) {
+                        stmt = candidate;
+                        break;
+                    }
+                }
+                if (stmt != nullptr) {
+                    break;
+                }
+            }
+        }
+        if (stmt == nullptr) {
+            continue;
+        }
+
+        SymbolEntry item;
+        item.name         = name_text(entry.name);
+        item.qualified_name = qualified;
+        item.kind         = SymbolKind::Variable;
+        item.node         = stmt;
+        item.file         = analysis->path;
+        item.lineno       = stmt->lineno;
+        item.end_lineno   = stmt->end_lineno.has_value() ? stmt->end_lineno.value() : stmt->lineno;
+        item.col_offset   = stmt->col_offset;
+        if (entry.type != nullptr) {
+            item.type = text_of(entry.type);
+        }
+        entries.push_back(item);
+        added.push_back(item.qualified_name);
+    }
+}
+
+std::vector<SymbolEntry const*> SymbolIndex::members(SymbolEntry const& klass) const {
+    std::vector<SymbolEntry const*> out;
+    std::string const               prefix = klass.qualified_name + ".";
+    for (SymbolEntry const& entry: entries) {
+        if (entry.qualified_name.size() > prefix.size() &&
+            entry.qualified_name.compare(0, prefix.size(), prefix) == 0) {
+            out.push_back(&entry);
+        }
+    }
+    return out;
+}
+
+SymbolEntry const* SymbolIndex::find(std::string const& name) const {
+    // the whole qualified name first, then the trailing segments
+    for (SymbolEntry const& entry: entries) {
+        if (entry.qualified_name == name) {
+            return &entry;
+        }
+    }
+    return find_by_suffix(*this, name);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tools of the server
+
+ToolResult tool_outline(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        if (!get_string(arguments, "file", file)) {
+            throw ToolError("parameter 'file' is required");
+        }
+
+        FileAnalysis const& analysis = workspace.file(file);
+        if (!analysis.ok()) {
+            throw ToolError(analysis.error);
+        }
+
+        SymbolIndex const& index = workspace.symbol_index(file);
+
+        json::Array classes;
+        json::Array functions;
+        json::Array methods;
+        json::Array variables;
+        for (SymbolEntry const& entry: index.symbols()) {
+            json::Value item = symbol_json(entry, signature_of(entry));
+            switch (entry.kind) {
+            case SymbolKind::Class:
+                classes.push_back(item);
+                break;
+            case SymbolKind::Function:
+                functions.push_back(item);
+                break;
+            case SymbolKind::Method:
+                methods.push_back(item);
+                break;
+            case SymbolKind::Variable:
+                variables.push_back(item);
+                break;
+            }
+        }
+
+        json::Object members;
+        members.emplace_back("classes", json::Value(std::move(classes)));
+        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("functions", json::Value(std::move(functions)));
+        members.emplace_back("methods", json::Value(std::move(methods)));
+        members.emplace_back("module", json::Value(index.module_name()));
+        members.emplace_back("variables", json::Value(std::move(variables)));
+
+        // the counts of the document itself: the arrays were moved out of the members above
+        char text[160];
+        std::snprintf(text, sizeof(text), "%zu class(es), %zu function(s), %zu method(s), %zu variable(s)",
+                      json::Value(members).find("classes")->as_array().size(),
+                      json::Value(members).find("functions")->as_array().size(),
+                      json::Value(members).find("methods")->as_array().size(),
+                      json::Value(members).find("variables")->as_array().size());
+        std::string const summary(text);
+        return ToolResult{json::Value(std::move(members)), summary, false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+ToolResult tool_show(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string symbol;
+        if (!get_string(arguments, "symbol", symbol)) {
+            throw ToolError("parameter 'symbol' is required");
+        }
+
+        FileAnalysis const* analysis = nullptr;
+        SymbolEntry const*  entry    = workspace.resolve_symbol(symbol, analysis);
+        if (entry == nullptr) {
+            throw ToolError("unknown symbol: " + symbol);
+        }
+        // the source is sliced out of the analysis the symbol was resolved in: the workspace is not
+        // asked for the file again (a file that changed on the disk in between would have been
+        // re-analysed, and the entry of the answer would then point into the analysis that was freed)
+        std::string source = source_of(*analysis, *entry);
+
+        json::Object members;
+        members.emplace_back("end_lineno",
+                             entry->end_lineno < 0 ? json::Value() : json::Value(int64_t(entry->end_lineno)));
+        members.emplace_back("file", json::Value(analysis->path));
+        members.emplace_back("lineno",
+                             entry->lineno < 0 ? json::Value() : json::Value(int64_t(entry->lineno)));
+        members.emplace_back("qualified_name", json::Value(entry->qualified_name));
+        members.emplace_back("source", json::Value(source));
+
+        std::string summary = source.empty() ? entry->qualified_name : source;
+        return ToolResult{json::Value(std::move(members)), summary, false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+
+json::Array tool_descriptions() {
+    json::Array out;
+
+    json::Object properties;
+    properties.emplace_back("file", property("string", "the file to outline, relative to the workspace"));
+    out.push_back(tool_description("outline",
+                                   "the classes, the functions, the methods and the variables one "
+                                   "file of the workspace defines, with their qualified names, "
+                                   "their locations and their signatures",
+                                   std::move(properties),
+                                   json::Array{"file"}));
+
+    properties.clear();
+    properties.emplace_back("symbol",
+                            property("string",
+                                     "the qualified name of the symbol to show (a bare `C.m` or "
+                                     "`mod.C.m` matches the same symbol as `pkg.mod.C.m`)"));
+    out.push_back(tool_description("show",
+                                   "the source of one symbol of the workspace, the lines of its "
+                                   "definition",
+                                   std::move(properties),
+                                   json::Array{"symbol"}));
+
+    properties.clear();
+    properties.emplace_back("file", property("string", "the file to analyse, relative to the workspace"));
+    properties.emplace_back("all", property("boolean", "analyse every .py / .ly file of the workspace"));
+    out.push_back(tool_description("diagnostics",
+                                   "the diagnostics of one file of the workspace, or of every file "
+                                   "of it (`all`)",
+                                   std::move(properties),
+                                   json::Array()));
+
+    return out;
+}
+
+json::Value const& tool_params(json::Value const& params) {
+    static json::Value const empty(json::Object{});
+    return params.is_object() ? params : empty;
+}
+
+ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        get_string(arguments, "file", file);
+
+        bool all = false;
+        if (json::Value const* asked = arguments.find("all")) {
+            if (asked->is_bool()) {
+                all = asked->as_bool();
+            } else if (asked->is_string()) {
+                all = asked->as_string() == "all";
+            } else {
+                throw ToolError("parameter 'all' must be a boolean");
+            }
+        }
+
+        if (all) {
+            return every_file(workspace);
+        }
+
+        if (file.empty()) {
+            return error_result("parameter 'file' is required, or 'all' for the whole workspace");
+        }
+        return one_file(workspace, file);
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+json::Value tool_call(Workspace& workspace, json::Value const& params) {
+    json::Value const& call = tool_params(params);
+
+    json::Value const* named = call.find("name");
+    if (named == nullptr || !named->is_string()) {
+        // a call without a name is not a call of a tool: the protocol answers the error object
+        throw jsonrpc::InvalidParams("parameter 'name' must be a string");
+    }
+    std::string const name = named->as_string();
+
+    json::Value const* arguments = call.find("arguments");
+    // the parameters of the call: an absent `arguments` gives an empty object, which must not be
+    // a temporary the tool then reads through a reference
+    json::Value const empty(json::Object{});
+    json::Value const& given = arguments != nullptr ? *arguments : empty;
+
+    ToolResult result;
+    if (name == "diagnostics") {
+        result = tool_diagnostics(workspace, given);
+    } else if (name == "outline") {
+        result = tool_outline(workspace, given);
+    } else if (name == "show") {
+        result = tool_show(workspace, given);
+    } else {
+        result = error_result("unknown tool: " + name);
+    }
+
+    json::Object content;
+    content.emplace_back("type", json::Value("text"));
+    content.emplace_back("text", json::Value(result.summary));
+
+    json::Object members;
+    members.emplace_back("content", json::Value(json::Array{json::Value(std::move(content))}));
+    members.emplace_back("isError", json::Value(result.is_error));
+    if (!result.is_error) {
+        members.emplace_back("structuredContent", result.structured);
+    }
+    return json::Value(std::move(members));
+}
+
+}  // namespace mcp
+}  // namespace lython
