@@ -1,11 +1,11 @@
 from greeter import greet
+message = greet("world")
+greeting = message
 from greeter import greet as hi
 
-def main() -> str:
-    message = greet("world")
-    other = hi("lython")
-    return message + " " + other
+other = hi("lython")
 
 import greeter
 
+print(greeter.shout("again"))
 print(greeter.shout("again"))

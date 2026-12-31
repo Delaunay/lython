@@ -128,13 +128,17 @@ The word is mapped to the definition it is bound to:
   definition of ``x`` in ``m``, ``import m`` binds ``m`` to the module of ``m``).
 
 The range of the answer is the word of the definition, not the whole statement: the name of a
-``def`` / ``class`` (looked for after its keyword) or the target of an assignment. A definition
-whose word cannot be found in its source falls back to the range of the node.
+``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
+value the name is bound to. The value of a binding is the *expression* a name is bound to, not its
+target, so the definition of ``message`` in ``message = greet("world")`` is the word ``greet`` of
+the value; a definition whose word cannot be found in its source falls back to the range of the
+node.
 
 A definition of another module is answered from that module. The AST of an imported module is
-owned by the importer of the store (``ImportLib::owns_mod``), so its uri is the file the module
-was read from (``ImportLib::module_file``) and its ranges are converted with the text of that
-file, never with the text of the client and never with a path of the workspace of the client.
+owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
+text of the file the module was read from (``ImportLib::module_file``), never with the text of the
+client. The uri of a module is the uri the client opened it under when the server holds it as one
+of its documents, and the file the importer read it from otherwise.
 
 The references
 --------------
@@ -145,9 +149,9 @@ by default) adds the declaration itself, as the first location.
 
 The references are looked for in the module the definition belongs to (the module of an import is
 the module that defines the name) and in the documents that read it: the document of that module
-itself, and the documents that hold a binding whose value is a node of it. A reference is the
-word of the name of the definition (a ``def`` / ``class``) and every ``Name`` of a document that
-carries the name it is bound to.
+itself, under the uri the client opened it under, and the documents that hold a binding whose
+value is a node of it. A reference is the word of the name of the definition (a ``def`` /
+``class``) and every ``Name`` of a document that carries the name it is bound to.
 
 Known limits of the navigation
 ------------------------------
@@ -156,4 +160,8 @@ Known limits of the navigation
   found) has no definition location: its ranges are not about a source the client can open. Its
   references are still answered, from the documents that hold it;
 * the references are looked for in the documents the server holds, not in the workspace of the
-  client: a use in a file that was never opened is not found.
+  client: a use in a file that was never opened is not found;
+* a name sema does not bind is not answered: the bindings sema keeps are the ones of the scope it
+  left open when it read the document, so a name bound after the last statement of the module (a
+  module whose last statement is a ``def`` or a ``class``) has no binding, and neither has a name
+  whose binding is dropped.
