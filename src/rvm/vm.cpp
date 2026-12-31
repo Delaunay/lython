@@ -32,6 +32,10 @@ namespace rvm {
 // joins the threads this thread started and has not joined yet (threads.cpp): the end of the
 // program waits for the threads it started (VM::~VM)
 void join_thread();
+// the threads of this thread that are still running are stopped: the VM of each of them is over,
+// so a thread that never finishes does not run the VM of a program that is destroyed
+// (threads.cpp, stop_running_threads)
+void stop_running_threads();
 
 VM*& current_vm() {
     static thread_local VM* vm = nullptr;
@@ -131,6 +135,9 @@ VM::~VM() {
     // of the program waits for them): a thread of this thread may be joining one of them while
     // this VM is destroyed, so the join is not held by the VM (threads.cpp, pending_joiners)
     join_thread();
+    // the threads that are still running are stopped: the VM of each of them is over, so a thread
+    // that never finishes does not run the VM of a program that is destroyed
+    stop_running_threads();
     // the other resources the host gave the VM (the loops, the handles) end with it
     host_resources.clear();
     loop.reset();
