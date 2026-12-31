@@ -9,6 +9,8 @@
 #include "utilities/names.h"
 #include "utilities/strings.h"
 
+#include <unistd.h>
+
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -516,12 +518,6 @@ TEST_CASE("LSP_Hover_Builtin") {
 
 namespace {
 
-// the uris of the fixtures of the navigation, in tests/cases/lsp: the imports of the document are
-// looked up in the working directory of the process too (ImportLib), so the two files are copied
-// next to the binary before the store reads them
-std::string const NAV_MAIN_URI  = "file:///lsp_test_main.py";
-std::string const NAV_GREETER_URI = "file:///lsp_test_greeter.py";
-
 // the parameters of a navigation request: the document and the position of the cursor
 jsonrpc::Value navigation_params(std::string const& uri, int line, int character) {
     jsonrpc::Object params;
@@ -533,29 +529,64 @@ jsonrpc::Value navigation_params(std::string const& uri, int line, int character
     return jsonrpc::Value(std::move(params));
 }
 
-// the fixtures of the navigation copied next to the binary (the imports are looked up in the
-// working directory of the process too, ImportLib), and the text of `main.py`
+// the directory the fixtures are copied into: one for the run of the test, removed again at the
+// end of it (navigation_clean). The fixtures are not copied next to the binary: the build
+// directory is shared by the tests of the process
+std::string nav_directory() {
+    namespace fs = std::filesystem;
+    static std::string directory;
+    if (directory.empty()) {
+        fs::path const path =
+            fs::temp_directory_path() / ("lsp_nav_" + std::to_string(static_cast<long>(::getpid())));
+        std::error_code err;
+        fs::remove_all(path, err);
+        fs::create_directories(path, err);
+        directory = path.string();
+    }
+    return directory;
+}
+
+// the uris of the fixtures of the navigation: the uri of a document is the uri of its file, the
+// directory of that uri is where its imports are looked for (DocumentStore::analyse), so the
+// fixtures are copied into a directory of the test and opened under the uri of that file
+// the uris of the documents of the navigation test: the uri of a document is the uri of its file
+// (the directory of that uri is where its imports are looked for, DocumentStore::analyse), and the
+// fixtures are copied into the directory of the test (navigation_open)
+std::string const NAV_MAIN_URI = "file://" + nav_directory() + "/main.py";
+std::string const NAV_GREETER_URI = "file://" + nav_directory() + "/greeter.py";
+
+// the fixtures of the navigation, copied into a directory of the test and read back: the
+// directory of the document is where its imports are looked for (DocumentStore::analyse), so
+// `main.py` reads the `greeter.py` next to it
 std::string navigation_fixtures() {
     namespace fs = std::filesystem;
     fs::path const fixtures = fs::path(_SOURCE_DIRECTORY) / "tests" / "cases" / "lsp";
-    fs::path const here     = fs::current_path();
     for (char const* name: {"main.py", "greeter.py"}) {
         std::ifstream in(fixtures / name);
-        std::ofstream out(here / name);
+        std::ofstream out(fs::path(nav_directory()) / name);
+        REQUIRE(out.good());
         out << in.rdbuf();
     }
-    std::ifstream in(fixtures / "main.py");
+    std::ifstream in(fs::path(nav_directory()) / "main.py");
     std::string   text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     return text;
 }
 
-// the navigation store of a test: the fixtures copied next to the binary, `main.py` opened in it
+// the navigation store of a test: the fixtures copied into a directory of the test, `main.py`
+// opened in it under its uri
 void navigation_open(DocumentStore& store, std::string& text) {
     text = navigation_fixtures();
-    // the directory of the fixtures: the document is opened under a uri of the test, so its
-    // imports are looked for where the fixtures are
-    store.add_import_path(String(std::filesystem::current_path().string().c_str()));
+    // the directory of the fixtures is an import path too: the modules of the analysis are looked
+    // up in the paths of the importer (ImportLib), and the uri of the document is a name of the
+    // test, not a path of the disk
+    store.add_import_path(String(nav_directory().c_str()));
     store.open(String(NAV_MAIN_URI.c_str()), text, 1);
+}
+
+// the fixtures of the test are removed again
+void navigation_clean() {
+    std::error_code err;
+    std::filesystem::remove_all(nav_directory(), err);
 }
 
 // the answer of a request as a list of "uri#line-line", "" when the answer is null
@@ -602,56 +633,95 @@ TEST_CASE("LSP_Definition_Import") {
     DocumentStore store;
     std::string   text;
     navigation_open(store, text);
-    // the fixtures: tests/cases/lsp/main.py reads tests/cases/lsp/greeter.py
-    //   0: from greeter import greet
-    //   1: message = greet("world")
-    //   2: greeting = message
-    //   3: from greeter import greet as hi
-    //   5: other = hi("lython")   (the alias `hi` is 2 bytes wide)
-    //   7: import greeter
-    //   9: print(greeter.shout("again"))
+    // the fixtures, tests/cases/lsp/main.py (the document) and tests/cases/lsp/greeter.py:
+    //   main.py    0: from greeter import greet
+    //              1: message = greet("world")
+    //              2: greeting = message
+    //              3: from greeter import greet as hi
+    //              5: other = hi("lython")
+    //              7: import greeter
+    //              9: print(greeter.shout("again"))
+    //             10: print(undefined_name)
+    //             13: def main():
+    //             17: main()
+    //   greeter.py 0: def greet(name: str) -> str:
+    //              4: def shout(name: str) -> str:
     //
-    // the names of the document are bound in the scope sema leaves open when it has read the
-    // document: a name bound after the last statement of the module is not bound at all, so the
-    // fixture keeps every name it asks for above its last statement
-    // the uri of the module the server read: the file the importer looked it up in. The document
-    // is opened under a uri of the test (`file:///lsp_test_main.py`), so its directory is the root
-    // of the process and `greeter.py` is read from there
-    std::string const greeter = "file://" + std::filesystem::absolute("greeter.py").string();
+    // the module the server read is the file the importer looked `greeter` up in: the directory
+    // of the document, which is the one the fixtures were copied into
+    std::string const greeter = "file://" + (std::filesystem::path(nav_directory()) / "greeter.py")
+                                    .string();
+    std::string const greet_def = greeter + "#0:4-0:9";
+    std::string const shout_def = greeter + "#3:4-3:9";
 
     // the word of an import (`from greeter import greet`): the `def` it names in greeter.py. The
     // server reads the module from the file it is named after: the text of the client is the text
     // of the opened document only
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 0, 21) == greeter + "#0:4-0:9");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 0, 21) == greet_def);
     // the alias of the same import (`from greeter import greet as hi`): the same `def`, at the
-    // same place — one definition, two words
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 3, 29) == greeter + "#0:4-0:9");
+    // same place — one definition, two words. The module word of the same line is the module
+    // itself, so the alias must not be answered with it
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 3, 29) == greet_def);
+    // the name an alias is made of (`greet` of `from greeter import greet as hi`): sema binds the
+    // alias only, so the name is looked for in the module the import names
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 3, 21) == greet_def);
     // the local call site of the imported name: the same `def`, in the module that defines it
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 1, 10) == greeter + "#0:4-0:9");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 1, 10) == greet_def);
     // the alias at its use
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 5, 9) == greeter + "#0:4-0:9");
-    // a name of the document itself that is bound to a value: the target of its assignment
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:11-2:18");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 5, 9) == greet_def);
+    // the module word of `import greeter`: the module itself, at its first line
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 7, 9) == greeter + "#0:0-0:5");
+    // the attribute of an imported module (`greeter.shout`): the `def` that module holds
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 9, 16) == shout_def);
+    // a name of the document itself that is bound to a value: the target of its assignment, not
+    // the expression it is bound to
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:0-2:8");
+    // a name of the document that is bound by the last statements of the module
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 17, 1) == NAV_MAIN_URI + "#0:4-0:8");
     // a name that is not bound: no definition
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 11, 0).empty());
-    // the attribute of a name that is not bound (`shout` of `greeter.shout`: `greeter` is the
-    // module of line 7, not a name bound to a value): no definition
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 9, 7).empty());
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 9, 16).empty());
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 10, 8).empty());
+    // the attribute of a name that is bound but holds no module (`greeting` of
+    // `greeting.upper()`): sema resolves no attribute of a value that is not a module, and the
+    // module holds no name of that word, so the definition is the word itself
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 2, 11) == NAV_MAIN_URI + "#1:10-1:24");
     // a document that was never opened: no definition
-    REQUIRE(definition_at(store, "file:///lsp_test_nope.py", 0, 0).empty());
+    REQUIRE(definition_at(store, "file:///lsp_nav/nope.py", 0, 0).empty());
 
-    // the references of the imported name: the alias of the import and its use, and the `def`
-    // itself when the declaration is asked for
-    std::string const uses = NAV_MAIN_URI + "#1:10-1:15";
+    // the references of the imported name: its use in the document, and the `def` itself when the
+    // declaration is asked for
+    std::string const uses = NAV_MAIN_URI + "#1:10-1:15 " + NAV_MAIN_URI + "#14:10-14:15";
     REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21) == uses);
-    REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21, true) ==
-            greeter + "#0:4-0:9 " + uses);
-    // the references of a name of the document itself: its declaration (the target of its
-    // assignment, the value of the binding is the expression it is bound to) and its use
-    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:0-2:8");
+    REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21, true) == greet_def + " " + uses);
+    // the references of a name of the document itself: the target of the assignment that binds it
+    // is the declaration of the name, not a use of it, so it is answered only when the
+    // declaration is asked for; its use is a reference
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3) == "");
     REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
-            NAV_MAIN_URI + "#2:11-2:18 " + NAV_MAIN_URI + "#2:0-2:8");
+            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
+    // the same request again: the answer is the same
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
+            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
+    // the same request a third time
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
+            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
+    // the same request a fourth time
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
+            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
+    // the same request a fifth time
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
+            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
     // a name that is not bound: no references
-    REQUIRE(references_at(store, NAV_MAIN_URI, 11, 0).empty());
+    REQUIRE(references_at(store, NAV_MAIN_URI, 10, 8).empty());
+
+    // the references of a definition asked from the document that defines it: the client opened
+    // greeter.py too, so its own uses are answered under the uri the client opened it under
+    store.open(String(NAV_GREETER_URI.c_str()),
+               std::string("def greet(name: str) -> str:\n"
+                           "    return \"hello \" + name\n"),
+               1);
+    REQUIRE(references_at(store, NAV_GREETER_URI, 0, 5) ==
+            NAV_GREETER_URI + "#0:4-0:9 " + NAV_MAIN_URI + "#1:10-1:15 " +
+                NAV_MAIN_URI + "#14:10-14:15");
+
+    navigation_clean();
 }

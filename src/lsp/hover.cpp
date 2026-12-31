@@ -479,6 +479,7 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 hit.id            = name->id;
                 hit.range         = DiagnosticRange::of(static_cast<Node const*>(name));
                 hit.imported_word = false;
+                hit.module_word    = false;
             }
             return;
         }
@@ -501,6 +502,7 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                         hit.id            = attr->attr;
                         hit.range         = word;
                         hit.imported_word = false;
+                        hit.module_word    = false;
                     }
                     return;
                 }
@@ -509,58 +511,86 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
 
         // the words of an import statement on the line of the cursor: `import m`, `import m as n`,
         // `from m import x`, `from m import x as y`. Those words are identifiers of the source, not
-        // nodes of the AST: each of them is looked for as a whole word after the keyword that
-        // introduces it (`import`, `from`, `as`), and the cursor is inside the word it names. The
-        // words of the statement before this one are skipped, so `from m import x as y` takes the
-        // `y` after the `as` of this alias and not the `x` of an earlier one
+        // nodes of the AST. Each `Alias` of the names of the statement carries the location of its
+        // own word (the parser gives the location of the whole alias, the path and its `as name`),
+        // so the word is looked for as a whole word at that column: `from greeter import greet`
+        // takes the `greet` of the alias and not the `greeter` of the module, and
+        // `from m import x as y` takes the `y` of the alias and not the `x` of its name. The
+        // module of a `from m import x` carries no location, its word is the first word of the
+        // line. A word of an import is answered by the import whatever else is on the line: the
+        // `Name` of the line of an import is not a candidate, so the module word of the line does
+        // not take the name of the alias
         if (range.known() && range.lineno == position.line) {
-            int const start = std::max(range.col_offset, 0);
-            auto import_word = [&](Identifier const& name, std::size_t after) {
-                if (str(name).size() == 0) {
-                    return;
+            auto import_word = [&](Identifier const& name, int col, bool is_module) {
+                if (str(name).size() == 0 || col < 0) {
+                    return false;
                 }
-                DiagnosticRange word = identifier_range(line, range, name, after);
+                DiagnosticRange word = identifier_range(line, range, name, std::size_t(col));
+                // the cursor is inside the word: its first character included, its last excluded
                 if (!word.known() || position.col < word.col_offset ||
                     position.col >= word.end_col_offset) {
-                    return;
+                    return false;
                 }
                 // a word of an import is answered by the import, whatever else is on the line:
                 // `from m import x` has no `Name` of its own, and the `x` of an alias is not the
-                // name of a definition of the document
+                // name of a definition of the document. The module of the statement is the module
+                // itself, the names and the aliases are the definitions they bind
                 hit.node          = node;
                 hit.id            = name;
                 hit.range         = word;
                 hit.parameter     = false;
                 hit.imported_word = true;
+                hit.module_word   = is_module;
+                return true;
+            };
+            // the names of the statement are read first: the module word of the line is the last
+            // candidate, and it is dropped when a name of the same line is under the cursor
+            bool name_word = false;
+            // the column of the `as` name of an alias: the parser gives no location to the alias of
+            // an `as`, only to the name it renames, so the word is looked for after it
+            auto asname_col = [](Alias const& alias) -> int {
+                if (!alias.asname.has_value() || alias.col_offset < 0) {
+                    return -1;
+                }
+                return alias.col_offset + int(str(alias.name).size()) + 4;  // ` as `
             };
             if (node->kind == NodeKind::Import) {
                 Import* import = cast<Import>(node);
                 if (import != nullptr) {
-                    std::size_t after = std::size_t(start) + 6;  // `import`
+                    // the name of an `import` is the module: the alias carries the location of the
+                    // whole alias (the path and its `as name`), so the word is looked for at its
+                    // column
                     for (Alias const& alias: import->names) {
-                        import_word(alias.name, after);
-                        after += str(alias.name).size();
+                        if (import_word(alias.name, alias.col_offset, true)) {
+                            name_word = true;
+                        }
                         if (alias.asname.has_value()) {
-                            import_word(alias.asname.value(), after + 4);
-                            after += 4 + str(alias.asname.value()).size();
+                            if (import_word(alias.asname.value(), asname_col(alias), false)) {
+                                name_word = true;
+                            }
                         }
                     }
                 }
             } else if (node->kind == NodeKind::ImportFrom) {
                 ImportFrom* from = cast<ImportFrom>(node);
                 if (from != nullptr) {
-                    std::size_t after = std::size_t(start) + 4;  // `from`
-                    if (from->module.has_value()) {
-                        import_word(from->module.value(), after);
-                        after += str(from->module.value()).size();
-                    }
-                    after += 6;  // `import`
+                    // the names of a `from m import x` are the definitions they bind. The module of
+                    // the statement carries no location of its own (the parser reads the path with
+                    // no location), so its word is looked for after the keyword that introduces the
+                    // statement: the first word of the line, which is the module of `from m import x`
                     for (Alias const& alias: from->names) {
-                        import_word(alias.name, after);
-                        after += str(alias.name).size();
+                        if (import_word(alias.name, alias.col_offset, false)) {
+                            name_word = true;
+                        }
                         if (alias.asname.has_value()) {
-                            import_word(alias.asname.value(), after + 4);
-                            after += 4 + str(alias.asname.value()).size();
+                            if (import_word(alias.asname.value(), asname_col(alias), false)) {
+                                name_word = true;
+                            }
+                        }
+                    }
+                    if (from->module.has_value() && str(from->module.value()).size() > 0) {
+                        if (!name_word) {
+                            import_word(from->module.value(), 0, true);
                         }
                     }
                 }
@@ -591,7 +621,10 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                     // the line (`def f(x)` has a `Name` of `x` too, and a `Name` of the same word
                     // is a use of it): the name of a definition beats a `Name` and an `Attribute`,
                     // a word of an import beats it
-                    if (hit.node == nullptr || !hit.imported_word || width < found_width) {
+                    // a word of an import beats the name of a definition on the same line: the
+                    // words of an alias of an earlier import of the line are read by the walk of
+                    // this statement, and the `def` of the line is not the answer to them
+                    if (hit.node == nullptr || !hit.imported_word) {
                         hit.node          = node;
                         found_width       = width;
                         hit.id            = name;

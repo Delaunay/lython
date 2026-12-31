@@ -101,8 +101,13 @@ The hover and the navigation read the word under the cursor with the same pass
 (``name_at``, ``src/lsp/lsp.h``), so both answer the same word. The word is, in this order:
 
 * a word of an import statement (``import m``, ``from m import x``, ``from m import x as y``):
-  those words are identifiers of the source, not nodes of the AST, and each of them is looked for
-  as a whole word after the keyword that introduces it;
+  those words are identifiers of the source, not nodes of the AST. Each ``Alias`` of the names of
+  the statement carries the location of its own word (the parser gives the location of the whole
+  alias, the path and its ``as name``), so the word is looked for as a whole word at that column:
+  ``from greeter import greet`` takes the ``greet`` of the alias and not the ``greeter`` of the
+  module. The name of the module a statement names carries no location of its own, so its word is
+  the first word of the line, and it is answered only when no name of the same line is under the
+  cursor;
 * the name of a ``def`` / ``class`` on its line;
 * the attribute of an ``Attribute`` (``pt.x``);
 * the innermost ``Name`` node that covers the cursor;
@@ -126,6 +131,12 @@ The word is mapped to the definition it is bound to:
 * an ``Attribute``: the statement sema resolved it to (``attr->resolved->stmt``);
 * a word of an import: the binding sema made for the word (``from m import x`` binds ``x`` to the
   definition of ``x`` in ``m``, ``import m`` binds ``m`` to the module of ``m``).
+
+The word of an import is the word of the source the cursor is inside: the name of an import and its
+alias are answered by the definition they bind, and the name of the module the statement names is
+answered by the module itself. When the word names no binding of its own (the module of a
+``from m import x``, a relative import, a module sema did not read) the definition is the module
+the document holds under that word.
 
 The range of the answer is the word of the definition, not the whole statement: the name of a
 ``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
