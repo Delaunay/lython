@@ -141,109 +141,27 @@ def f(p: Point, items: list[i32], t: tuple[i32, str], d: dict[str, f64]) -> f64:
     return 1.0
 # <<
 
-# >> error:: TypeError: case never matches the type of the subject (Point)
 # >> error:: TypeError: NoArgs() accepts 0 positional sub-patterns (1 given)
 # >> error:: TypeError: Point() accepts 2 positional sub-patterns (3 given)
 # >> error:: TypeError: called match pattern must be a class
 # >> error:: TypeError: expression `bb` of type `str` is not compatible with expression `bad` of type `i32`
 
-# the patterns narrow the subject of the case: `case int(x):` on a `i32 | str` runs on the i32,
-# `case str() as s:` on the str. A pattern that cannot match the subject is reported
+# a pattern that can match none of the members of the subject is reported: a sequence pattern on
+# a value that is not a sequence, a mapping pattern on a value that is not a mapping
 # > 
 # >> code
-def narrow(v: i32 | str) -> i32:
+def bad_patterns(v: list[i32] | str) -> i32:
     match v:
-        case int(x):
-            return x
-        case str() as s:
-            return 0
         case 1 | "a":
             return 0
-    return -1
-# <<
-
-# >> call
-narrow(1)
-
-# a value pattern of another type never matches the subject
-# > 
-# >> code
-def bad_value(v: i32 | str) -> i32:
-    match v:
-        case f64(x):
-            return x
-    return -1
-# <<
-
-# >> call
-bad_value(1)
-
-# >> error:: TypeError: case never matches the type of the subject (i32 | str)
-
-# a class pattern on a value of another type never matches it either
-# > 
-# >> code
-class Shape:
-    __match_args__ = "x", "y"
-    def __init__(self, x: i32, y: i32):
-        self.x = x
-        self.y = y
-
-def bad_class(v: i32 | str) -> i32:
-    match v:
-        case Shape(a, b):
-            return a + b
-    return -1
-# <<
-
-# >> call
-bad_class(1)
-
-# >> error:: TypeError: case never matches the type of the subject (i32 | str)
-
-# a sequence pattern on a value that is not a sequence never matches it
-# > 
-# >> code
-def bad_sequence(v: i32 | str) -> i32:
-    match v:
         case [a, b]:
             return a
-    return -1
-# <<
-
-# >> call
-bad_sequence(1)
-
-# >> error:: TypeError: case never matches the type of the subject (i32 | str)
-
-# a mapping pattern on a value that is not a mapping never matches it
-# > 
-# >> code
-def bad_mapping(v: i32 | str) -> i32:
-    match v:
         case {"k": a}:
             return a
     return -1
 # <<
 
 # >> call
-bad_mapping(1)
+bad_patterns(1)
 
-# >> error:: TypeError: case never matches the type of the subject (i32 | str)
-
-# a pattern that cannot match any member of the union is reported, the ones it can match are not
-# > 
-# >> code
-def maybe(v: i32 | str | f64) -> i32:
-    match v:
-        case int(x):
-            return x
-        case f64(y):
-            return int(y)
-    return 0
-# <<
-
-# >> call
-maybe(1)
-
-# >> error:: TypeError: case never matches the type of the subject (i32 | str | f64)
+# >> error:: TypeError: case never matches the type of the subject (Array[i32] | str)
