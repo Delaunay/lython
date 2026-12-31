@@ -2358,9 +2358,9 @@ TEST_CASE("SEMA_Soundness") {
          "q = Box()\n"
          "q.__class__ = Box\n",
          {}},
-        // the names a `with`, an import or an unpacking binds in a class body are attributes of
-        // the type their binding carries: the uses of them in the body are typed, and the
-        // "one name, one type" rule holds for them (see class_body_retype)
+        // the names a `with` or an unpacking binds in a class body are attributes of the type
+        // their binding carries: the uses of them in the body are typed, and the "one name, one
+        // type" rule holds for them (see class_body_retype)
         {"class_body_bindings",
          "import math\n"
          "from math import sqrt\n"
@@ -2379,13 +2379,45 @@ TEST_CASE("SEMA_Soundness") {
          "    pi = math.pi\n"
          "    root = sqrt(16)\n"
          "    both = a, b\n"
+         "print(D.got, D.use, D.pi, D.root, D.both)\n",
+         {}},
+        // the target of a `for` does not fix the type of its attribute, at any depth of the
+        // class body: the name is bound again with another type without an error. `del` unbinds
+        // the attribute of the name, the next binding of it is its first one sema knows, and the
+        // name of an `except E as e` is not an attribute of the class (python deletes it)
+        {"class_body_open_bindings",
+         "class D:\n"
          "    for i in range(2):\n"
          "        i = 's'\n"
-         "print(D.got, D.use, D.pi, D.root, D.both)\n",
+         "    if True:\n"
+         "        for j in range(2):\n"
+         "            pass\n"
+         "    j = 's'\n"
+         "    while False:\n"
+         "        for k in range(2):\n"
+         "            pass\n"
+         "    k = 's'\n"
+         "    try:\n"
+         "        for m in range(2):\n"
+         "            pass\n"
+         "    except ValueError:\n"
+         "        pass\n"
+         "    m = 's'\n"
+         "    try:\n"
+         "        raise ValueError('v')\n"
+         "    except ValueError as e:\n"
+         "        pass\n"
+         "    e = 1\n"
+         "    import math\n"
+         "    import os as math\n"
+         "    a, b = 1, 2\n"
+         "    del a\n"
+         "    a = 's'\n"
+         "print(D.i, D.j, D.k, D.m, D.e, D.a)\n",
          {}},
         // the "one name, one type" rule of the class body: the names a `with` or an unpacking
         // binds fix the type of their attribute like the assignments do, the target of a `for`
-        // does not (the loop binds it again at every step)
+        // does not (the loop binds it again at every step), at any depth of the body
         {"class_body_retype",
          "class Ctx:\n"
          "    def __enter__(self):\n"
@@ -2402,7 +2434,11 @@ TEST_CASE("SEMA_Soundness") {
          "    math = 1\n"
          "    for i in range(2):\n"
          "        i = 's'\n"
-         "print(D.cm, D.a, D.b, D.math, D.i)\n",
+         "    if True:\n"
+         "        for j in range(2):\n"
+         "            pass\n"
+         "    j = 's'\n"
+         "print(D.cm, D.a, D.b, D.math, D.i, D.j)\n",
          {"TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both",
           "TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both",
           "TypeError: 'math' is Module, it cannot be a i32; annotate it Any to allow both"}},
