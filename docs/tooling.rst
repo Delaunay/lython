@@ -196,7 +196,9 @@ the answer reports and ``truncated`` says whether the answer stopped before it h
 A group is reported only when it holds an edge the answer reports, so a group is never listed
 without a site of its own. The traversal reads each neighbour once per level and each call site
 once, however many paths reach it, and its node budget is the bound the caller asked for
-(``max_results * 8`` call sites).
+(``max_results * 8`` call sites). An edge always reads from the caller to the callee (``callers("f",
+3)`` on ``main -> h -> g -> f`` has ``h -> g`` at depth 2). A depth cut is a truncation only when
+the level it leaves has edges of its own.
 
 The note of such a call names the callee as it was written (``CallSite::callee_text``: the name of
 a ``Name``, the attribute of an ``Attribute``, the source text of anything else), so
@@ -210,7 +212,8 @@ of the answer too, read from the module the query named.
 Breadth first search over the reverse graph from ``to`` up to ``from``, bounded by ``max_results``
 paths and by a node budget. The entry point is a module top level (``"<module>"``) or a function
 name. The answer is ``{"from": ..., "to": ..., "paths": [[...], ...]}``, ``truncated`` saying the
-search stopped before it had read all of it.
+search stopped before it had read all of it. A path is answered once, however many call sites
+each of its callers has.
 
 ``unused``
 ~~~~~~~~~~

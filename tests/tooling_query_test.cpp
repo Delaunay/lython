@@ -509,8 +509,8 @@ TEST_CASE("Query_Callers") {
         auto answer = callers(q.index, "f", 1);
         REQUIRE_FALSE(at(answer, "edges").as_array().empty());
         for (json::Value const& edge: at(answer, "edges").as_array()) {
+            REQUIRE(text(at(edge, "to")) == "f");
             REQUIRE_FALSE(text(at(edge, "from")).empty());
-            REQUIRE_FALSE(text(at(edge, "to")).empty());
         }
         // the edges of the answer are the call sites of the call graph: the same sites `find_references`
         // reports as the calls of `f`, whatever the bound of the answer
@@ -523,7 +523,7 @@ TEST_CASE("Query_Callers") {
         auto forwards = callees(q.index, "g", 1);
         bool g_calls_f = false;
         for (json::Value const& edge: at(forwards, "edges").as_array()) {
-            REQUIRE_FALSE(text(at(edge, "from")).empty());
+            REQUIRE(text(at(edge, "from")) == "g");
             g_calls_f = g_calls_f || text(at(edge, "to")) == "f";
         }
         REQUIRE(g_calls_f);
@@ -575,14 +575,13 @@ TEST_CASE("Query_Callees") {
     }
 
     SECTION("the bound is the one of max_results") {
-        // `g` calls `f` once: one edge, one group, nothing left to read, whatever the bound
-        // `g` calls `f` and `f` calls nothing: one edge, and the traversal of a depth of one
-        // stops at the level below it
+        // `g` calls `f` once and `f` calls nothing: one edge, one group, nothing left to read
+        // below the depth of one, whatever the bound
         auto answer = callees(q.index, "g", 1, 1);
         REQUIRE(size_of(at(answer, "edges")) == 1);
         REQUIRE(number(at(answer, "total")) == 1);
         REQUIRE(size_of(at(answer, "callees")) == 1);
-        REQUIRE(flag(at(answer, "truncated")));
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
 
         // one level deeper the search has read the whole graph of `g`: nothing left to read
         auto two = callees(q.index, "g", 2, 2);
@@ -600,6 +599,70 @@ TEST_CASE("Query_Callees") {
         auto late = callees(q.index, "late", 1);
         REQUIRE(has_note(late, "getattr"));
         REQUIRE(late.is_object());
+    }
+}
+
+// the edges of `graph.py`: the chain main -> h -> g -> f, the mutual recursion a <-> b, the lattice
+struct Graph {
+    SourceIndex index;
+    Graph() {
+        index.load(fixture("graph.py"));
+        index.build();
+        index.collect();
+    }
+    // the edges `from` -> `to` of an answer, as "depth:cycle" ("2:0")
+    static Array<String> edges(json::Value const& answer, char const* from, char const* to) {
+        Array<String> found;
+        for (json::Value const& edge: at(answer, "edges").as_array()) {
+            if (text(at(edge, "from")) == from && text(at(edge, "to")) == to) {
+                found.push_back(String(fmt::format("{}:{}", number(at(edge, "depth")),
+                                                   int(flag(at(edge, "cycle")))).c_str()));
+            }
+        }
+        return found;
+    }
+};
+
+TEST_CASE("Query_Edges") {
+    Graph q;
+
+    SECTION("an edge goes from the caller to the callee at every depth") {
+        auto up = callers(q.index, "f", 3);
+        REQUIRE(Graph::edges(up, "g", "f") == Array<String>{"1:0", "1:0"});
+        REQUIRE(Graph::edges(up, "h", "g") == Array<String>{"2:0"});
+        REQUIRE(Graph::edges(up, "main", "h") == Array<String>{"3:0"});
+        REQUIRE(size_of(at(up, "edges")) == 4);
+        // `main` has no callers: nothing was left unread
+        REQUIRE_FALSE(flag(at(up, "truncated")));
+        // a depth cut that leaves edges unread is a truncation
+        REQUIRE(flag(at(callers(q.index, "f", 2), "truncated")));
+
+        auto down = callees(q.index, "main", 3);
+        REQUIRE(Graph::edges(down, "main", "h") == Array<String>{"1:0"});
+        REQUIRE(Graph::edges(down, "h", "g") == Array<String>{"2:0"});
+        REQUIRE(Graph::edges(down, "g", "f") == Array<String>{"3:0", "3:0"});
+        REQUIRE_FALSE(flag(at(down, "truncated")));
+    }
+
+    SECTION("a mutual recursion is a cycle, reported and not followed") {
+        auto answer = callers(q.index, "a", 5);
+        REQUIRE(Graph::edges(answer, "b", "a") == Array<String>{"1:0"});
+        REQUIRE(Graph::edges(answer, "a", "b") == Array<String>{"2:1"});
+        REQUIRE(size_of(at(answer, "edges")) == 2);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("a function many paths reach is read once") {
+        // 39 edges, 363 paths: read once per path the node budget (8 x 40) runs out
+        auto answer = callees(q.index, "top", 5, 40);
+        REQUIRE(number(at(answer, "total")) == 39);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("a path is answered once, whatever the number of call sites") {
+        auto answer = call_paths(q.index, "main", "f");
+        REQUIRE(size_of(at(answer, "paths")) == 1);
+        REQUIRE(number(at(answer, "total")) == 1);
     }
 }
 
