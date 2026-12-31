@@ -15,11 +15,10 @@ capability                      what the server answers
 ``hoverProvider``               ``textDocument/hover`` is answered
 =============================== ===============================================
 
-These are the two members ``lsp_capabilities()`` (``src/lsp/hover.cpp``) writes, and the whole
-``capabilities`` member of the answer of ``initialize`` (the answer also carries ``serverInfo``,
-``src/cli/commands/tooling.cpp``). The table is exactly what the server advertises: a method it
-does not advertise is not registered, and a client that sends one gets a JSON-RPC error of the
-method not found.
+The table is exactly what ``lsp_capabilities()`` (``src/lsp/hover.cpp``) writes: the whole
+``capabilities`` member of the answer of ``initialize`` (which also carries ``serverInfo``,
+``src/cli/commands/tooling.cpp``). A method the server does not advertise is not registered, and a
+client that sends one gets a JSON-RPC error of the method not found.
 
 .. _lsp_documents:
 
@@ -79,7 +78,7 @@ sent, not the range of the definition it is bound to. ``greet`` of ``return gree
 the range of that word, not the range of its ``def`` in the other document.
 
 The ranges are written in the LSP form (0 based lines, end exclusive): ``greet`` of
-``return greet("lython")`` answers the range ``0:11-0:16``. The numbers are the same on both sides
+``return greet("lython")`` answers the range ``5:11-5:16``. The numbers are the same on both sides
 only because the line is ASCII: LSP counts UTF-16 code units, lython counts bytes, and a character
 of two or three bytes is one code unit but two or three bytes (``LSP_Hover_Unicode``,
 ``tests/lsp_test.cpp``).

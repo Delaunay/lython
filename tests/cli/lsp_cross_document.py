@@ -54,7 +54,7 @@ GREETER = (
 
 # main.py: the document that imports the package. `greet` is imported here and used in `run`
 MAIN = (
-    'from pkg.greeter import greet\n',  # 0  <- the word of the import, hovered (no hover)
+    'from pkg.greeter import greet\n',  # 0
     '\n',                               # 1
     '\n',                               # 2
     'def run() -> str:\n',              # 3

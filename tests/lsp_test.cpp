@@ -9,6 +9,7 @@
 #include "lsp/lsp.h"
 #include "parser/parser.h"
 
+#include "os/process.h"
 #include "utilities/names.h"
 #include "utilities/strings.h"
 
@@ -19,10 +20,6 @@
 #include <fstream>
 #include <string>
 #include <vector>
-
-#if BUILD_POSIX
-#include <unistd.h>
-#endif
 
 using namespace lython;
 
@@ -586,7 +583,7 @@ TEST_CASE("LSP_Documents_Two_Documents") {
     // counter the runs of the same test that follow
     static int runs = 0;
     std::filesystem::path folder = std::filesystem::temp_directory_path() /
-                                   ("lython-lsp-two-documents-" + std::to_string(getpid()) + "-" +
+                                   ("lython-lsp-two-documents-" + std::to_string(os::pid()) + "-" +
                                     std::to_string(++runs));
     struct Remove {
         std::filesystem::path path;
