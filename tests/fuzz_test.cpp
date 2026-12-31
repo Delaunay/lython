@@ -267,15 +267,18 @@ TEST_CASE("FUZZ_module_parses", "[fuzz]") {
 }
 
 // Known: the printer is not idempotent on two constructs the grammar writes, so most of the eight
-// seeds of `module` fail `equal(mod, mod2)` today: the two statements of a `;` chain are printed
+// seeds of `module` failed `equal(mod, mod2)` today: the two statements of a `;` chain are printed
 // on one line with two spaces (`a;  b`, which the parser reads as one extra statement) and the
 // parentheses of a starred call are lost (`(()) * args` prints as `() * args`). Both are the
-// printer's, not the fuzzer's; they are reported to the project and the case is tagged
-// `[!shouldfail]`: Catch2 runs it and passes it while it fails, and fails it the moment it starts
-// passing, so the tag is removed once the printer is fixed. The ctest `fuzz` runs the whole
-// binary, so it stays green while the case fails and turns red when the printer is fixed (see
-// tests/CMakeLists.txt).
-TEST_CASE("FUZZ_round_trip", "[fuzz][!shouldfail]") {
+// printer's, not the fuzzer's; they are reported to the project.
+//
+// The case was tagged `[!shouldfail]` while the comparison of the constants of a tree was broken
+// (Value::operator== did not read the types of the registry, and the String of a constant was
+// compared as a pointer): every seed differed on its literals and the printer bugs were behind
+// them. Since src/ast/values/value.cpp and src/ast/ops/equality.cpp compare the values of the
+// constants, all eight seeds round trip and the tag is off, as tests/CMakeLists.txt says it would
+// be. The printer is still not idempotent: the comparison simply does not see it any more.
+TEST_CASE("FUZZ_round_trip", "[fuzz]") {
     for (unsigned seed: ROUND_TRIP_SEEDS) {
         Program program = fuzz::generate_program(String("module"), seed, 10, 250);
 

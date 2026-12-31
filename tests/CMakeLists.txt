@@ -55,6 +55,11 @@ TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
 # (two printer bugs the grammar writes hit on most seeds, reported to the project); it is tagged
 # `[!shouldfail]` in the source, so the binary exits 0 while it fails and this ctest turns red the
 # moment the printer is fixed -- that is when the tag comes off.
+#
+# The eight seeds of `module` round trip since the constants of a tree are compared by
+# Value::operator== (src/ast/values/value.cpp, src/ast/ops/equality.cpp): `equal` reads the values
+# of the types it did not know, and the two printer bugs above were the only difference left. The
+# tag is off in the source, as the note above says it would be.
 ADD_EXECUTABLE(fuzz_test main.cpp fuzz_test.cpp ${TEST_HEADERS})
 TARGET_LINK_LIBRARIES(fuzz_test liblythonfuzz ${TEST_LIBRARIES})
 ADD_DEPENDENCIES(fuzz_test liblython liblogging liblythonfuzz)

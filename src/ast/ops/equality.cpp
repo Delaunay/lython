@@ -320,22 +320,12 @@ struct Equality {
     bool invalidstmt(InvalidStatement* a, InvalidStatement* b, int depth) { return false; }
 
     bool constant(Constant* a, Constant* b, int depth) {
-        static int string_tid = meta::type_id<String>();
-
         if (a->value.tag == b->value.tag) {
-            if (a->value.tag < int(meta::ValueTypes::Max)) {
-                return a->value == b->value; 
-            }
-
-            // FIXME: implement this in the value operator==
-            if (a->value.tag == string_tid) {
-                String* stra = a->value.as<String*>();
-                String* strb = b->value.as<String*>();
-
-                return (*stra) == (*strb);
-            }
+            // the values of the registry are compared by Value::operator==, which holds the ones
+            // of the types it does not know (an imaginary, bytes, an ellipsis, a BigInt) and the
+            // String the tag is above ValueTypes::Max
+            return a->value == b->value;
         }
-
         return false;
     }
 

@@ -73,6 +73,14 @@ read a document back into a tree. Every node of the document is made under the r
 (``Node::new_object``): the nodes live as long as the tree of that root. ``import_module`` makes
 the module with ``new``, like ``Parser::parse_module``, and the caller owns it.
 
+The module of the document is the module ``import_module`` returns, and it is read into: no second
+``Module`` is made under it. A module made under the module would hold the ``body`` of the document
+while the module the caller gets keeps none.
+
+The identifiers of the document are interned through the string database (``StringRef``,
+``src/utilities/names.h``), like the ones of the parser: importing many documents grows the
+database, which never expires.
+
 .. code-block:: cpp
 
    Module* mod = import_module_json(text);   // the caller deletes it
@@ -88,9 +96,9 @@ member              what it is
                     node the id the document holds. ``false``: no node is numbered, they keep
                     id 0 and the sequence of the thread is left alone.
 ``import_types``    the ``type`` member (the printed type sema gave the node) is read back as a
-                    ``Name`` holding that text. Lossy: a printed type is not a type expression
-                    and the sema types of the imported tree are not filled in. ``false``: the
-                    member is ignored.
+                    ``Name`` holding that text, made under the tree. Lossy: a printed type is not
+                    a type expression and the sema types of the imported tree are not filled in.
+                    ``false``: the member is ignored.
 =================== ========================================================================
 
 The kinds the import reads are the ones a program of one module holds: the expressions, the
@@ -136,4 +144,13 @@ value               the document
 
 A string that is not written as a quoted literal is read as the digits of an integer or as the hex
 digits of bytes, so a document written by another tool holds a ``str`` as a quoted literal.
+
+The escapes of the body of a quoted literal are read by ``unescape`` (``src/ast_json.cpp``):
+``\n``, ``\r``, ``\t``, ``\a``, ``\b``, ``\f``, ``\v``, ``\\``, ``\'``, ``\"``, ``\xNN``,
+a backslash at the end of a line (the continuation of the source), and an unknown escape kept as
+it is. ``\uXXXX``, ``\N{...}`` and the octal escapes are not read there: the export writes the
+value of the constant, escapes and all, so a document of the export holds no such escape.
+``unescape_string`` (``src/lexer/literals.h``, the one the lexer uses) reads all of them and
+reports the malformed ones; the codec keeps its own because a document must read back whatever
+the export wrote, error included.
 
