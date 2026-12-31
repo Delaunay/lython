@@ -13,6 +13,8 @@ capability                      what the server answers
 =============================== ===============================================
 ``textDocumentSync``            ``1``: the documents are synchronised in full
 ``hoverProvider``               ``textDocument/hover`` is answered
+``definitionProvider``          ``textDocument/definition`` is answered
+``referencesProvider``          ``textDocument/references`` is answered
 =============================== ===============================================
 
 The documents
@@ -91,3 +93,67 @@ Known limits
   of its own has no hover there (its uses do);
 * the hover of a method shows the signature sema bound to it (its first argument is the class);
 * a name that is not bound (undefined) and a document that was never opened have no hover.
+
+The word under the cursor
+-------------------------
+
+The hover and the navigation read the word under the cursor with the same pass
+(``name_at``, ``src/lsp/lsp.h``), so both answer the same word. The word is, in this order:
+
+* a word of an import statement (``import m``, ``from m import x``, ``from m import x as y``):
+  those words are identifiers of the source, not nodes of the AST, and each of them is looked for
+  as a whole word after the keyword that introduces it;
+* the name of a ``def`` / ``class`` on its line;
+* the attribute of an ``Attribute`` (``pt.x``);
+* the innermost ``Name`` node that covers the cursor;
+* the name of a parameter on the line of its ``def`` (last: a parameter never beats the name of a
+  definition on the same word).
+
+The definition
+--------------
+
+``textDocument/definition`` answers with an **array of one location** (LSP allows a single
+location or an array; the array is the one this server answers, so a client reads one shape)::
+
+    [{"uri": "file:///greeter.py", "range": {"start": {"line": 0, "character": 4},
+                                             "end": {"line": 0, "character": 9}}}]
+
+The word is mapped to the definition it is bound to:
+
+* a ``Name``: the value of its binding (``document.sema->bindings.find(id)``);
+* the name of a ``def`` / ``class``: the definition itself;
+* a parameter: the definition it belongs to;
+* an ``Attribute``: the statement sema resolved it to (``attr->resolved->stmt``);
+* a word of an import: the binding sema made for the word (``from m import x`` binds ``x`` to the
+  definition of ``x`` in ``m``, ``import m`` binds ``m`` to the module of ``m``).
+
+The range of the answer is the word of the definition, not the whole statement: the name of a
+``def`` / ``class`` (looked for after its keyword) or the target of an assignment. A definition
+whose word cannot be found in its source falls back to the range of the node.
+
+A definition of another module is answered from that module. The AST of an imported module is
+owned by the importer of the store (``ImportLib::owns_mod``), so its uri is the file the module
+was read from (``ImportLib::module_file``) and its ranges are converted with the text of that
+file, never with the text of the client and never with a path of the workspace of the client.
+
+The references
+--------------
+
+``textDocument/references`` answers with an array of ``{"uri", "range"}`` locations: every place
+the definition is used, in every document the server holds. ``context.includeDeclaration`` (false
+by default) adds the declaration itself, as the first location.
+
+The references are looked for in the module the definition belongs to (the module of an import is
+the module that defines the name) and in the documents that read it: the document of that module
+itself, and the documents that hold a binding whose value is a node of it. A reference is the
+word of the name of the definition (a ``def`` / ``class``) and every ``Name`` of a document that
+carries the name it is bound to.
+
+Known limits of the navigation
+------------------------------
+
+* a module the server did not read from a file (a module of the runtime, a module that was not
+  found) has no definition location: its ranges are not about a source the client can open. Its
+  references are still answered, from the documents that hold it;
+* the references are looked for in the documents the server holds, not in the workspace of the
+  client: a use in a file that was never opened is not found.

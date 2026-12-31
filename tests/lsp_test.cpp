@@ -9,6 +9,9 @@
 #include "utilities/names.h"
 #include "utilities/strings.h"
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 using namespace lython;
@@ -506,4 +509,145 @@ TEST_CASE("LSP_Hover_Builtin") {
     // a builtin function: its type
     std::string value = hover_value(store, 0, 5);
     REQUIRE(value.find("Callable") != std::string::npos);
+}
+
+// --------------------------------------------------------------------------------------------
+// The navigation: textDocument/definition and textDocument/references
+
+namespace {
+
+// the uris of the fixtures of the navigation, in tests/cases/lsp: the imports of the document are
+// looked up in the working directory of the process too (ImportLib), so the two files are copied
+// next to the binary before the store reads them
+std::string const NAV_MAIN_URI  = "file:///lsp_test_main.py";
+std::string const NAV_GREETER_URI = "file:///lsp_test_greeter.py";
+
+// the parameters of a navigation request: the document and the position of the cursor
+jsonrpc::Value navigation_params(std::string const& uri, int line, int character) {
+    jsonrpc::Object params;
+    params.emplace_back("textDocument", jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(uri)}}));
+    jsonrpc::Object position;
+    position.emplace_back("line", jsonrpc::Value(line));
+    position.emplace_back("character", jsonrpc::Value(character));
+    params.emplace_back("position", jsonrpc::Value(std::move(position)));
+    return jsonrpc::Value(std::move(params));
+}
+
+// the fixtures of the navigation copied next to the binary (the imports are looked up in the
+// working directory of the process too, ImportLib), and the text of `main.py`
+std::string navigation_fixtures() {
+    namespace fs = std::filesystem;
+    fs::path const fixtures = fs::path(_SOURCE_DIRECTORY) / "tests" / "cases" / "lsp";
+    fs::path const here     = fs::current_path();
+    for (char const* name: {"main.py", "greeter.py"}) {
+        std::ifstream in(fixtures / name);
+        std::ofstream out(here / name);
+        out << in.rdbuf();
+    }
+    std::ifstream in(fixtures / "main.py");
+    std::string   text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return text;
+}
+
+// the navigation store of a test: the fixtures copied next to the binary, `main.py` opened in it
+void navigation_open(DocumentStore& store, std::string& text) {
+    text = navigation_fixtures();
+    // the directory of the fixtures: the document is opened under a uri of the test, so its
+    // imports are looked for where the fixtures are
+    store.add_import_path(String(std::filesystem::current_path().string().c_str()));
+    store.open(String(NAV_MAIN_URI.c_str()), text, 1);
+}
+
+// the answer of a request as a list of "uri#line-line", "" when the answer is null
+std::string navigation_answer(jsonrpc::Value const& result) {
+    if (result.is_null()) {
+        return std::string();
+    }
+    REQUIRE(result.is_array());
+    std::string out;
+    for (jsonrpc::Value const& location: result.as_array()) {
+        REQUIRE(location.is_object());
+        jsonrpc::Value const* uri   = location.find("uri");
+        jsonrpc::Value const* range = location.find("range");
+        REQUIRE(uri != nullptr);
+        REQUIRE(range != nullptr);
+        if (!out.empty()) {
+            out += " ";
+        }
+        out += uri->as_string();
+        out += "#";
+        out += diagnostic_range(location);
+    }
+    return out;
+}
+
+std::string definition_at(DocumentStore& store, std::string const& uri, int line, int character) {
+    return navigation_answer(definition(store, navigation_params(uri, line, character)));
+}
+
+std::string references_at(DocumentStore& store, std::string const& uri, int line, int character,
+                          bool include_declaration = false) {
+    jsonrpc::Value params = navigation_params(uri, line, character);
+    if (include_declaration) {
+        jsonrpc::Object context;
+        context.emplace_back("includeDeclaration", jsonrpc::Value(include_declaration));
+        params.as_object().push_back({"context", jsonrpc::Value(std::move(context))});
+    }
+    return navigation_answer(references(store, std::move(params)));
+}
+
+}  // namespace
+
+TEST_CASE("LSP_Definition_Import") {
+    DocumentStore store;
+    std::string   text;
+    navigation_open(store, text);
+    // the fixtures: tests/cases/lsp/main.py reads tests/cases/lsp/greeter.py
+    //   0: from greeter import greet
+    //   1: from greeter import greet as hi
+    //   4: def main() -> str:
+    //   5:     message = greet("world")
+    //   6:     other = hi("lython")
+    //   7:     return message + " " + other
+    //   9: import greeter
+    //  11: print(greeter.shout("again"))
+    // the uri of the module the server read: the file the importer looked it up in. The document
+    // is opened under a uri of the test (`file:///lsp_test_main.py`), so its directory is the root
+    // of the process and `greeter.py` is read from there
+    std::string const greeter = "file://" + std::filesystem::absolute("greeter.py").string();
+
+    // the word of an import (`from greeter import greet`): the `def` it names in greeter.py. The
+    // server reads the module from the file it is named after: the text of the client is the text
+    // of the opened document only
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 0, 21) == greeter + "#0:4-0:9");
+    // the alias of the same import (`from greeter import greet as hi`): the same `def`, at the
+    // same place — one definition, two words
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 1, 29) == greeter + "#0:4-0:9");
+    // the local call site of the imported name: the same `def`, in the module that defines it
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 5, 16) == greeter + "#0:4-0:9");
+    // the alias at its use
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 6, 14) == greeter + "#0:4-0:9");
+    // the name of a definition of the document itself: its own word, not the whole statement
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 4, 4) == NAV_MAIN_URI + "#4:4-4:8");
+    // a name that is not bound: no definition
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 13, 0).empty());
+    // the attribute of a name that is not bound (`greet` of `greeter.greet`: `greeter` is the
+    // module of line 9, not a name bound to a value): no definition
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 11, 7).empty());
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 11, 16).empty());
+    // a document that was never opened: no definition
+    REQUIRE(definition_at(store, "file:///lsp_test_nope.py", 0, 0).empty());
+
+    // the references of the imported name: the alias of the import and its use, and the `def`
+    // itself when the declaration is asked for
+    std::string const uses = NAV_MAIN_URI + "#5:14-5:19 " + NAV_MAIN_URI + "#6:14-6:19";
+    REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21) == uses);
+    REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21, true) ==
+            greeter + "#0:4-0:9 " + uses);
+    // the references of a definition of the document itself: its uses, the declaration itself
+    REQUIRE(references_at(store, NAV_MAIN_URI, 4, 4) == uses);
+    REQUIRE(references_at(store, NAV_MAIN_URI, 4, 4, true) ==
+            NAV_MAIN_URI + "#4:4-4:8 " + uses);
+    // a name that is not bound: no references
+    REQUIRE(references_at(store, NAV_MAIN_URI, 13, 0).empty());
 }

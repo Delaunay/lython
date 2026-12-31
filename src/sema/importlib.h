@@ -113,6 +113,12 @@ public:
     // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
     Array<String> paths() const;
 
+    // the file `modulepath` was read from, empty when the cache does not hold it (a module of the
+    // runtime, a module that was not found). The AST of a module the cache parsed is owned by the
+    // cache, so its ranges are about that file and not about the source of the client that
+    // imported it (the language server answers the definition of an imported name from that file)
+    std::string module_file(StringRef const& modulepath);
+
     // false: the imports are not read from the disk (the modules are bound with unknown
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;

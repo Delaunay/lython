@@ -21,6 +21,8 @@
 
 namespace lython {
 
+// the word under the cursor (`NameHit` and `name_at`, src/lsp/lsp.h) is read by the hover here and
+// by the navigation of src/lsp/navigation.cpp: one definition, declared in the header
 namespace {
 
 std::string std_string(String const& text) {
@@ -356,22 +358,6 @@ Array<Param> parameters_of(FunctionDef const* def, bool analysed) {
     return params;
 }
 
-struct NameHit {
-    // the node the hover is about: a `Name`, an `Attribute`, or the `FunctionDef` / `ClassDef`
-    // whose name is under the cursor (a definition name and a parameter name are words of the
-    // source, not nodes of the AST)
-    Node const* node = nullptr;
-    // the identifier the hover is about: the name of a name or of an attribute, the name of a
-    // definition, the name of a parameter of a definition
-    StringRef id;
-    // the range of the name in the document (lython: lines from 1, columns in bytes)
-    DiagnosticRange range;
-    // the hit is the name of a parameter of the definition `node`, and the type sema bound to it in
-    // the signature (copied: the parameters the walk read do not outlive name_at)
-    bool      parameter      = false;
-    TypeExpr* parameter_type = nullptr;
-};
-
 // the word of the source of an identifier: the name of a `def` / `class` and the attribute of an
 // `Attribute` are not nodes of the AST, their word is looked for in the line they are on, after
 // the node that carries them (`async def`, `def  h`, `pt . x`: the word is found, not counted).
@@ -407,12 +393,18 @@ DiagnosticRange identifier_range(std::string const& line, DiagnosticRange const&
     return out;
 }
 
+}  // namespace
+
 // the name under the cursor: the innermost expression node that starts on its line and ends
 // after it. A name is a leaf, the smallest one wins. The name of a definition is a word of the
-// source, not a node: it is answered by the statement that declares it.
+// source, not a node: it is answered by the statement that declares it. A word of an import
+// statement is a word of the source too, and it is answered by the import.
 //
 // `position` is a lython location (a line from 1, a column in bytes): the columns of the AST are
-// bytes, the LSP positions are converted once, before the walk
+// bytes, the LSP positions are converted once, before the walk.
+//
+// This is the `lython::name_at` of src/lsp/lsp.h: the hover reads the word under the cursor with
+// it here, the navigation of src/lsp/navigation.cpp with the same definition
 NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 std::string const& text) {
     NameHit hit;
@@ -447,6 +439,7 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
         if (node->family() != NodeFamily::Module && !range.known()) {
             return;
         }
+
         int end_lineno = range.end_lineno > 0 ? range.end_lineno : range.lineno;
         // a node without an end column ends at the end of its last line
         int end_col = range.end_col_offset >= 0
@@ -470,18 +463,22 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
 
         if (node->kind == NodeKind::Name) {
             int width = end_col - range.col_offset;
+
             // the cursor is inside the word of the name (not on its right edge, where the next
             // name of the line starts)
             bool under = !inside_word || position.col < end_col || position.col == range.col_offset;
+            // a `Name` is the weakest candidate: the name of a definition and a word of an import
+            // are answered by what they name, not by the use of the name
             if (under && (hit.node == nullptr || width < found_width)) {
                 Name const* name = cast<Name>(node);
                 if (name == nullptr) {
                     return;
                 }
-                hit.node        = name;
-                found_width     = width;
-                hit.id          = name->id;
-                hit.range       = DiagnosticRange::of(static_cast<Node const*>(name));
+                hit.node          = name;
+                found_width       = width;
+                hit.id            = name->id;
+                hit.range         = DiagnosticRange::of(static_cast<Node const*>(name));
+                hit.imported_word = false;
             }
             return;
         }
@@ -499,12 +496,73 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 if (word.known() && position.col >= word.col_offset && position.col < word.end_col_offset) {
                     int width = word.end_col_offset - word.col_offset;
                     if (hit.node == nullptr || width < found_width) {
-                        hit.node    = attr;
-                        found_width = width;
-                        hit.id      = attr->attr;
-                        hit.range   = word;
+                        hit.node          = attr;
+                        found_width       = width;
+                        hit.id            = attr->attr;
+                        hit.range         = word;
+                        hit.imported_word = false;
                     }
                     return;
+                }
+            }
+        }
+
+        // the words of an import statement on the line of the cursor: `import m`, `import m as n`,
+        // `from m import x`, `from m import x as y`. Those words are identifiers of the source, not
+        // nodes of the AST: each of them is looked for as a whole word after the keyword that
+        // introduces it (`import`, `from`, `as`), and the cursor is inside the word it names. The
+        // words of the statement before this one are skipped, so `from m import x as y` takes the
+        // `y` after the `as` of this alias and not the `x` of an earlier one
+        if (range.known() && range.lineno == position.line) {
+            int const start = std::max(range.col_offset, 0);
+            auto import_word = [&](Identifier const& name, std::size_t after) {
+                if (str(name).size() == 0) {
+                    return;
+                }
+                DiagnosticRange word = identifier_range(line, range, name, after);
+                if (!word.known() || position.col < word.col_offset ||
+                    position.col >= word.end_col_offset) {
+                    return;
+                }
+                // a word of an import is answered by the import, whatever else is on the line:
+                // `from m import x` has no `Name` of its own, and the `x` of an alias is not the
+                // name of a definition of the document
+                hit.node          = node;
+                hit.id            = name;
+                hit.range         = word;
+                hit.parameter     = false;
+                hit.imported_word = true;
+            };
+            if (node->kind == NodeKind::Import) {
+                Import* import = cast<Import>(node);
+                if (import != nullptr) {
+                    std::size_t after = std::size_t(start) + 6;  // `import`
+                    for (Alias const& alias: import->names) {
+                        import_word(alias.name, after);
+                        after += str(alias.name).size();
+                        if (alias.asname.has_value()) {
+                            import_word(alias.asname.value(), after + 4);
+                            after += 4 + str(alias.asname.value()).size();
+                        }
+                    }
+                }
+            } else if (node->kind == NodeKind::ImportFrom) {
+                ImportFrom* from = cast<ImportFrom>(node);
+                if (from != nullptr) {
+                    std::size_t after = std::size_t(start) + 4;  // `from`
+                    if (from->module.has_value()) {
+                        import_word(from->module.value(), after);
+                        after += str(from->module.value()).size();
+                    }
+                    after += 6;  // `import`
+                    for (Alias const& alias: from->names) {
+                        import_word(alias.name, after);
+                        after += str(alias.name).size();
+                        if (alias.asname.has_value()) {
+                            import_word(alias.asname.value(), after + 4);
+                            after += 4 + str(alias.asname.value()).size();
+                        }
+                    }
                 }
             }
         }
@@ -529,15 +587,19 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 if (word.known() && position.col >= word.col_offset &&
                     position.col < word.end_col_offset) {
                     int width = word.end_col_offset - word.col_offset;
-                    if (hit.node == nullptr || width < found_width) {
-                        hit.node    = node;
-                        found_width = width;
-                        hit.id      = name;
-                        hit.range   = word;
+                    // the name of a definition is answered by the definition, whatever else is on
+                    // the line (`def f(x)` has a `Name` of `x` too, and a `Name` of the same word
+                    // is a use of it): the name of a definition beats a `Name` and an `Attribute`,
+                    // a word of an import beats it
+                    if (hit.node == nullptr || !hit.imported_word || width < found_width) {
+                        hit.node          = node;
+                        found_width       = width;
+                        hit.id            = name;
+                        hit.range         = word;
+                        hit.imported_word = false;
                         // the name of a definition is the definition: a parameter of the same
                         // word is not looked for again after the walk
                         hit.parameter      = false;
-                        hit.parameter_type = nullptr;
                     }
                 }
             }
@@ -582,12 +644,12 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 // the name of a definition is answered by the definition, not by a parameter of
                 // the same word
                 if (!hit.parameter && (hit.node == nullptr || width < found_width)) {
-                    hit.node    = definition;
-                    found_width = width;
-                    hit.id      = param.name;
-                    hit.range   = word;
+                    hit.node          = definition;
+                    found_width       = width;
+                    hit.id            = param.name;
+                    hit.range         = word;
+                    hit.imported_word = false;
                     hit.parameter      = true;
-                    hit.parameter_type = param.type;
                 }
             }
         }
@@ -595,10 +657,72 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
     return hit;
 }
 
+// the type sema bound to a parameter of a definition: the argument of the signature of the
+// definition at the index of the parameter (see parameters_of). The parameters the walk read do not
+// outlive name_at, so the signature is read again here
+TypeExpr* parameter_type(Document const& document, NameHit const& hit) {
+    if (document.sema == nullptr || hit.node == nullptr || hit.node->kind != NodeKind::FunctionDef) {
+        return nullptr;
+    }
+    FunctionDef* def = cast<FunctionDef>(const_cast<Node*>(hit.node));
+    if (def == nullptr) {
+        return nullptr;
+    }
+    Arrow const* arrow = def->type != nullptr ? cast<Arrow>(def->type) : nullptr;
+    if (arrow == nullptr) {
+        return nullptr;
+    }
+    Array<Param> const params = parameters_of(def, true);
+    for (std::size_t i = 0; i < params.size(); i++) {
+        if (params[i].name == hit.id) {
+            return params[i].type;
+        }
+    }
+    return nullptr;
+}
+
 // the hover of a name: its type and the docstring of its definition
 jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
     if (str(hit.id).size() == 0) {
         return jsonrpc::Value();
+    }
+
+    // a word of an import statement (`import m`, `from m import x`, `x as y`): the node under the
+    // cursor is the statement, not a name, so the hover is the binding sema made for the word: the
+    // type it bound to the name it binds and the docstring of its definition
+    if (hit.imported_word) {
+        BindingEntry const* entry =
+            document.sema != nullptr ? document.sema->bindings.find(hit.id) : nullptr;
+        if (entry == nullptr) {
+            return jsonrpc::Value();
+        }
+        std::string type = entry->type != nullptr ? type_name(entry->type) : std::string();
+        Docstring const* doc = docstring_of(definition_of(entry->value));
+        if (doc == nullptr) {
+            doc = builtin_docstring(entry->value);
+        }
+        if (type.empty() && doc == nullptr) {
+            return jsonrpc::Value();
+        }
+        std::string contents;
+        if (!type.empty()) {
+            contents += "```python\n";
+            contents += type;
+            contents += "\n```";
+        }
+        if (doc != nullptr && !doc->docstring.empty()) {
+            if (!type.empty()) {
+                contents += "\n\n";
+            }
+            contents += std_string(doc->docstring);
+        }
+        jsonrpc::Object members;
+        members.emplace_back("contents", jsonrpc::Value(jsonrpc::Object{
+                                         {"kind", jsonrpc::Value("markdown")},
+                                         {"value", jsonrpc::Value(contents)},
+                                     }));
+        members.emplace_back("range", range_json(hit.range, document.text));
+        return jsonrpc::Value(std::move(members));
     }
 
     // the type of the name, and the definition it is bound to (its docstring is the second half
@@ -621,7 +745,7 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
         // the name of a parameter of a definition: the type sema bound to it in the signature of
         // the definition. A parameter is not a name of a scope sema stores a type on, and it is not
         // bound in the module bindings either: the signature is the only place its type is
-        type = type_name(hit.parameter_type);
+        type = type_name(parameter_type(document, hit));
         // (the hit node is the definition the parameter belongs to: this is tested before the
         // branch of the name of a definition)
     } else if (hit.node != nullptr &&
@@ -712,8 +836,6 @@ jsonrpc::Value hover_of(Document const& document, NameHit const& hit) {
     return jsonrpc::Value(std::move(members));
 }
 
-}  // namespace
-
 // --------------------------------------------------------------------------------------------
 // The requests
 
@@ -760,12 +882,20 @@ jsonrpc::Value lsp_capabilities() {
     // the documents are kept as they are sent (1: full)
     server_capabilities.emplace_back("textDocumentSync", jsonrpc::Value(1));
     server_capabilities.emplace_back("hoverProvider", jsonrpc::Value(true));
+    server_capabilities.emplace_back("definitionProvider", jsonrpc::Value(true));
+    server_capabilities.emplace_back("referencesProvider", jsonrpc::Value(true));
     return jsonrpc::Value(std::move(server_capabilities));
 }
 
 void register_lsp_language_methods(jsonrpc::Dispatcher& dispatcher, DocumentStore& store) {
     dispatcher.register_method("textDocument/hover", [&store](jsonrpc::Value const& params) {
         return hover(store, params);
+    });
+    dispatcher.register_method("textDocument/definition", [&store](jsonrpc::Value const& params) {
+        return definition(store, params);
+    });
+    dispatcher.register_method("textDocument/references", [&store](jsonrpc::Value const& params) {
+        return references(store, params);
     });
 }
 

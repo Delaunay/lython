@@ -22,6 +22,15 @@
 
 namespace lython {
 
+namespace {
+
+// a `String` as a `std::string` (the two are different string types here)
+std::string std_string(String const& text) {
+    return std::string(text.data(), text.size());
+}
+
+}  // namespace
+
 
 ImportLib* ImportLib::instance() {
     static ImportLib self;
@@ -221,6 +230,23 @@ Array<String> ImportLib::paths() const {
 bool ImportLib::is_imported(StringRef const& modulepath) const {
     std::lock_guard<std::recursive_mutex> lock(mutex);
     return published_import(modulepath) != nullptr;
+}
+
+std::string ImportLib::module_file(StringRef const& modulepath) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    // the module of the host (lib/, the frozen modules of the register VM): the file its
+    // diagnostics show is the one the host gave it (ModuleSource::file)
+    if (is_runtime_module(modulepath)) {
+        if (read_source && read_host_source) {
+            ModuleSource source = read_source(str(modulepath));
+            return std_string(source.file);
+        }
+        return std::string();
+    }
+    // a module of the cache: the file it was parsed from. The cache does not keep the path, so it
+    // is looked up again, in the same order and with the same names as the import itself
+    // (lookup_module)
+    return std_string(lookup_module(modulepath, syspaths));
 }
 
 // the mutex must be held
