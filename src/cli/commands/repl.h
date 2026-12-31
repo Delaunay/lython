@@ -17,6 +17,17 @@ struct ReplCmd: public Command {
             .help("run without the standard library: the VM core only")
             .default_value(false)
             .implicit_value(true);
+        // python's -O / -OO, like `lython rvm`. `-OO` is registered on its own: argparse would
+        // otherwise read it as two `-O`
+        p->add_argument("-O")
+            .help("optimize the code: the assert statements are left out and __debug__ is false "
+                  "(python's -O)")
+            .default_value(false)
+            .implicit_value(true);
+        p->add_argument("-OO")
+            .help("optimize the code like -O (python's -OO; the docstrings are kept for now)")
+            .default_value(false)
+            .implicit_value(true);
         return p;
     }
 

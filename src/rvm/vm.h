@@ -433,6 +433,10 @@ struct VM {
     //                   after that): the evaluation is bounded and deterministic
     // fold the constants of the code it compiles (comptime/fold.h), `lython rvm --no-fold`
     bool                     fold_constants  = true;
+    // the optimize level of the code it compiles (python's -O): 0 the default, 1 strips the
+    // asserts and makes __debug__ false (`lython rvm -O`), 2 leaves room for -OO (the docstrings
+    // are not dropped yet). See VM::set_optimize and ANormalForm::optimize
+    int                      optimize         = 0;
     // the diagnostics of sema (NameError, TypeError, ... that python raises at runtime) stop
     // the compilation of the modules of the program, `lython rvm --strict`
     bool                     strict_sema     = false;
@@ -470,6 +474,11 @@ struct VM {
         gc_stress    = every;
         gc_threshold = every > 0 ? gc_count + every : std::max<std::size_t>(1 << 16, gc_count * 2);
     }
+    // the optimize level of the code this VM compiles (python's -O / -OO): the asserts are
+    // stripped by the lowering (ANormalForm::optimize) and __debug__ is false, so the
+    // `if __debug__:` blocks go away too. Sets the level, the builtins `__debug__` and the
+    // `debug` / `optimize` fields of sys.flags; call it before the first compilation
+    void set_optimize(int level);
 
     // Allocation
     // ----------

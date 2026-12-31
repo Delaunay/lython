@@ -65,6 +65,10 @@ struct ClangGen: BaseVisitor<ClangGen, false, ClangGenVisitorTrait> {
 
     bool should_own_client = true;
     bool user_files_are_volatile = false;
+    // the optimize level of the code (python's -O): 1 and above leave the `assert` statements
+    // out (assertstmt emits nothing). The backend does not go through the lowering
+    // (lowering/anf.h), which strips them for the register VM
+    int optimize = 0;
     clang::LangOptions*         lang_options        = nullptr;
     clang::ASTContext*          context             = nullptr;
     clang::TranslationUnitDecl* transunit           = nullptr;

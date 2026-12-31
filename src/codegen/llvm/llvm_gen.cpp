@@ -1083,6 +1083,10 @@ StmtRet LLVMGen::trystmt(Try_t* n, int depth) {
     return StmtRet();
 }
 StmtRet LLVMGen::assertstmt(Assert_t* n, int depth) {
+    // -O: the assertion is gone, its test is not evaluated either (see LLVMGen::optimize)
+    if (optimize > 0) {
+        return StmtRet();
+    }
     // raise an error
     llvm::Value* test = exec(n->test, depth).value();
 

@@ -34,13 +34,17 @@ struct Execution {
 Execution execute(std::string const& code,
                   std::string const& filename  = "<string>",
                   std::size_t        gc_stress = 0,
-                  bool               fold      = true) {
+                  bool               fold      = true,
+                  int                optimize  = 0) {
     outlog().disable_all();
 
     std::stringstream out;
     rvm::VM           vm;
     vm.out            = &out;
     vm.fold_constants = fold;
+    if (optimize != 0) {
+        vm.set_optimize(optimize);
+    }
     if (gc_stress > 0) {
         vm.set_gc_stress(gc_stress);
     }
@@ -424,6 +428,98 @@ TEST_CASE("RVM_compile_code") {
     error        = rvm::SyntaxErrorInfo();
     REQUIRE(rvm::compile_code(vm, "y = 2", options, error) == nullptr);
     REQUIRE(error.msg == "invalid syntax");
+}
+
+// python's -O: the `assert` statements are stripped by the lowering and `__debug__` is false
+// (ANormalForm::optimize, VM::set_optimize). The programs of tests/rvm are compared against
+// CPython's output, so the same source is run here at both levels
+TEST_CASE("RVM_optimize") {
+    std::string const program = "import sys\n"
+                               "def f():\n"
+                               "    print('f ran')\n"
+                               "    return False\n"
+                               "assert 1 == 1, 'never'\n"
+                               "assert f(), 'side effect'\n"
+                               "if __debug__:\n"
+                               "    print('debug block')\n"
+                               "print(__debug__, sys.flags.optimize, sys.flags.debug)\n";
+
+    // without -O: the test of the failing assertion runs, its message is raised
+    Execution plain = execute(program, "t.py");
+    REQUIRE(!plain.result.ok);
+    REQUIRE(plain.output == "f ran\n");
+    REQUIRE(plain.result.error.find("AssertionError: side effect") != std::string::npos);
+
+    // -O: neither the test nor the message of an assert is evaluated, the `if __debug__:` block
+    // is gone from the code and the flags say the level
+    Execution opt = execute(program, "t.py", 0, true, 1);
+    INFO(opt.result.error);
+    REQUIRE(opt.result.ok);
+    REQUIRE(opt.output == "False 1 1\n");
+    // -OO: the same, at the second level (the docstrings are kept for now)
+    Execution opt2 = execute(program, "t.py", 0, true, 2);
+    REQUIRE(opt2.result.ok);
+    REQUIRE(opt2.output == "False 2 1\n");
+
+    // the folding is off (--no-fold): the asserts are still gone, the lowering strips them
+    Execution unfolded = execute(program, "t.py", 0, false, 1);
+    REQUIRE(unfolded.result.ok);
+    REQUIRE(unfolded.output == "False 1 1\n");
+
+    // an `if __debug__:` block leaves no code at all (`lython rvm --dis -O` shows none)
+    Execution block = execute("if __debug__:\n    print('gone')\nprint('kept')\n", "<string>", 0, true, 1);
+    REQUIRE(block.result.ok);
+    REQUIRE(block.output == "kept\n");
+
+    // compile(source, filename, mode, flags, dont_inherit, optimize): -1 takes the level of the
+    // VM, the argument compiles the source at its own level
+    outlog().disable_all();
+    rvm::VM vm;
+    std::stringstream out;
+    vm.out = &out;
+    vm.set_optimize(1);
+    rvm::RunResult run = vm.run_source(
+        "code = compile('assert 1 == 2\\nprint(1)', '<s>', 'exec', optimize=1)\nexec(code)\n"
+        "plain = compile('assert 1 == 2\\nprint(2)', '<s>', 'exec', optimize=0)\n"
+        "try:\n    exec(plain)\nexcept AssertionError:\n    print('raised')\n"
+        "inherited = compile('assert 1 == 2\\nprint(3)', '<s>', 'exec')\n"
+        "try:\n    exec(inherited)\nexcept AssertionError:\n    print('raised again')\n");
+    INFO(run.error);
+    REQUIRE(run.ok);
+    // the third code is compiled without an `optimize` argument: it takes the level of the VM, so
+    // its assert is stripped too
+    REQUIRE(out.str() == "1\nraised\n3\n");
+    vm.shutdown();
+
+    // the errors of the argument
+    run = vm.run_source("compile('x', '<s>', 'exec', optimize=-2)\n");
+    REQUIRE(!run.ok);
+    REQUIRE(run.error.find("ValueError: optimize must be -1 or greater") != std::string::npos);
+    run = vm.run_source("compile('x', '<s>', 'exec', optimize='1')\n");
+    REQUIRE(!run.ok);
+    REQUIRE(run.error.find("TypeError: 'str' object cannot be interpreted as an integer") !=
+            std::string::npos);
+    vm.shutdown();
+
+    // CompileOptions::optimize is the level of one compilation, -1 the one of the VM
+    rvm::VM host;
+    host.set_optimize(1);
+    std::stringstream host_out;
+    host.out = &host_out;
+    rvm::CompileOptions options;
+    options.optimize = 0;  // the assert of this compilation is kept, the VM is at level 1
+    rvm::SyntaxErrorInfo info;
+    rvm::Proto* proto = rvm::compile_code(host, "try:\n    assert 1 == 2\n    print('no')\n"
+                                               "except AssertionError:\n    print('raised')\n",
+                                         options, info);
+    REQUIRE(proto != nullptr);
+    host.pins.push_back(rvm::TValue::object(proto));
+    rvm::TValue result =
+        host.call_rooted(rvm::TValue::object(host.new_closure(proto, host.new_dict())), {});
+    REQUIRE(result.is_none());
+    REQUIRE(host_out.str() == "raised\n");
+    host.pins.pop_back();
+    host.shutdown();
 }
 
 // An uncaught exception group shows its sub-exceptions in boxes, like python (which also

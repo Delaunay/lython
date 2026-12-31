@@ -3906,6 +3906,10 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
     };
 
     ANormalForm                     anf;
+    // the optimize level of the code: CompileOptions::optimize, the level of the VM when it is
+    // -1 (the default). The asserts are stripped and `__debug__` is false at this level
+    // (ANormalForm::optimize)
+    anf.optimize = options.optimize >= 0 ? options.optimize : vm.optimize;
     std::unique_ptr<lython::Module> lowered;
     try {
         lowered.reset(cast<lython::Module>(anf.module(mod.get(), 0)));

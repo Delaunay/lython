@@ -242,6 +242,7 @@ StmtRet ClangGen::ifstmt(If_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::with(With_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::raise(Raise_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::trystmt(Try_t* n, int depth) { return StmtRet(); }
+// the `assert` statements are not emitted yet, and none under -O (ClangGen::optimize)
 StmtRet ClangGen::assertstmt(Assert_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::global(Global_t* n, int depth) { return StmtRet(); }
 StmtRet ClangGen::nonlocal(Nonlocal_t* n, int depth) { return StmtRet(); }
