@@ -47,13 +47,18 @@ for: only the intentional runtime errors and the annotation violations (python i
       modules are dynamic on purpose) nor for exec / eval / compile strings. The VM's sema
       treats every import as a runtime module (unknown content): a missing module is not
       reported, even with --strict
-* [ ] Soundness rules are module wide and coarse: an attribute stored anywhere (`o.x = v`,
-      setattr(o, "x", v)) may exist on every class; `__dict__`, vars(o), a non literal setattr,
-      or a `__getattr__` assigned later make every attribute possible; exec / globals() / vars()
-      / `builtins.x = v` / `from m import *` (unknown m) make every name possible;
-      sys.modules / sys.meta_path / sys.path / `builtins.__import__ = hook` make every import
-      possible; `f.__defaults__ = ...` disables the missing-argument checks of the user
-      functions. A per class / per object analysis would keep more checks
+* [ ] Soundness rules are still coarse where they are written: done — an attribute stored on a
+      class of the module (`self.x = v` in a method of C, `C.x = v`, `setattr(C, "x", v)` at
+      module level) exists on that class and its subclasses only, and `f.__defaults__ = ...`
+      written at module level relaxes the missing-argument checks of `f` only. Still open: a
+      store through a variable (`it.x = v`, the class of `it` is not known before the analysis)
+      may exist on every class; `__dict__`, vars(o), a non literal setattr, or a `__getattr__`
+      assigned later make every attribute possible; exec / globals() / vars() / `builtins.x = v`
+      / `from m import *` (unknown m) make every name possible; sys.modules / sys.meta_path /
+      sys.path / `builtins.__import__ = hook` make every import possible. A per object analysis
+      (deferred AttributeError, the type of the owner of the store) would keep more checks; the
+      dynamism it needs is only paid for when the code is compiled (LLVM AOT/JIT), so it may be
+      worth putting behind a toggle rather than always on
 * [ ] Type narrowing: sema reports false errors on the usual code for unions
       (`def f(x: int | None): if x is None: return 0; return x + 1`: unsupported operand Add).
       Needed: `is None`, isinstance, truthiness, `not` / `and` / `or`, assert, while, early

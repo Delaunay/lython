@@ -832,6 +832,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the functions whose defaults or code object the module reassigns (`f.__defaults__ = ()`,
     // `f.__code__ = ...`): the checks of the missing arguments are relaxed for them only
     Dict<FunctionDef*, bool> reassigned_defaults;
+    // the module reassigns the defaults of a function sema cannot name (`g = f; g.__defaults__ = ()`,
+    // `def set(fn): fn.__defaults__ = ()`): the missing argument checks of every user function of
+    // the module are relaxed then
+    bool any_defaults_reassigned = false;
     // the module binds names sema cannot see (exec, globals()[...] = v, builtins.x = v,
     // `from m import *` of a module sema cannot read): an unknown name is not a NameError
     bool             dynamic_names = false;
