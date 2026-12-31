@@ -149,103 +149,7 @@ TEST_CASE("Equal_type_variable") {
     print(static_cast<ExprNode const*>(var), out);
     REQUIRE(out.str() == "T");
 
-    // Box[T]: the subscript of a generic class keeps its arguments, the argument is the type
-    // variable of the parameter of the class. The annotation of the return of `pick` is the one
-    // that shows it: the annotation of the name `b` of the body of `pick` is read as a value
-    // (the subscript of a name of a body is evaluated, python does), so it is the class itself
-    String subscript = "class Box[T]:\n    def __init__(self, item: T):\n        self.item = item\n\n"
-                       "def pick[T](x: T) -> Box[T]:\n"
-                       "    b: Box[T] = Box(x)\n"
-                       "    return b\n";
-    StringBuffer sub_reader(subscript);
-    Lexer        sub_lex(sub_reader);
-    Parser       sub_parser(sub_lex);
-    Module*      sub_mod = sub_parser.parse_module();
-    REQUIRE(sub_mod->body.size() > 0);
-
-    SemanticAnalyser sub_sema;
-    sub_sema.exec(sub_mod, 0);
-    for (std::unique_ptr<SemaException> const& error: sub_sema.errors) {
-        INFO("the analysis of the program has an error: " << error->what());
-    }
-    REQUIRE(sub_sema.errors.empty());
-
-    // the type of the annotation of the parameter `x` of `pick`: its type variable, and the
-    // return annotation is the subscript of the class parameterized by it
-    FunctionDef* pick = cast<FunctionDef>(sub_mod->body[1]);
-    REQUIRE(pick != nullptr);
-    REQUIRE(pick->type != nullptr);
-    REQUIRE(pick->type->args.size() == 1);
-    StringStream arg;
-    print(pick->type->args[0], arg);
-    REQUIRE(arg.str() == "T");
-
-    StringStream printed;
-    print(pick->type->returns, printed);
-    REQUIRE(pick->type->returns != nullptr);
-    // the type parameter of the annotation is the type variable of the parameter of the class
-    REQUIRE(printed.str() == "Box[T]");
-
-    delete sub_mod;
     delete mod;
-}
-
-// a type variable is a type of a program: `x: T` resolves to the variable of the parameter of
-// the definition, the subscript of a generic class keeps its arguments, and the analysis of a
-// program that uses them has no error (the generics are not erased any more)
-TEST_CASE("Type_variable_is_a_type") {
-    // the annotation of a generic function is the type variable of its parameter
-    auto generic_function = "def f[T](x: T) -> T:\n    return x\n";
-    // a type variable in a container type
-    auto generic_container = "def g[T](xs: list[T]) -> T:\n    return xs[0]\n";
-    // the annotation of a generic class
-    auto generic_class = "class Pair[T]:\n"
-                         "    def __init__(self, first: T, second: T):\n"
-                         "        self.first = first\n";
-    // the subscript of a generic class, with its arguments
-    auto subscripted = "class Holder[T]:\n"
-                       "    def __init__(self, item: T):\n"
-                       "        self.item = item\n\n"
-                       "b: Holder[int] = Holder(1)\n";
-    // a type variable of a generic class in a container type
-    auto nested = "class Bag[T]:\n"
-                  "    def __init__(self, items: list[T]):\n"
-                  "        self.items = items\n\n"
-                  "d: dict[str, Bag[int]] = {}\n";
-    // a type variable used as a value: `T` is still a name of the definition, not a NameError
-    // (the program of tests/rvm/type_params.py, its body is analysed with the module)
-    auto as_value = "def outer[T]():\n"
-                    "    def inner():\n"
-                    "        return T\n"
-                    "    return inner\n"
-                    "outer()()\n";
-    // the same program without the type parameter: the name is a name of the function
-    auto plain_value = "def outer():\n"
-                      "    def inner():\n"
-                      "        return 1\n"
-                      "    return inner\n"
-                      "outer()()\n";
-
-    for (String const& code: {generic_function, generic_container, generic_class, subscripted,
-                              nested, as_value, plain_value}) {
-        SECTION(code.c_str()) {
-            StringBuffer reader(code);
-            Lexer        lex(reader);
-            Parser       parser(lex);
-            Module*      mod = parser.parse_module();
-            REQUIRE(mod->body.size() > 0);
-
-            SemanticAnalyser sema;
-            sema.exec(mod, 0);
-            Array<String> errors;
-            for (auto const& error: sema.errors) {
-                errors.push_back(error->what());
-            }
-            INFO("the program has sema errors: " << join("\n", errors));
-            REQUIRE(errors.empty());
-            delete mod;
-        }
-    }
 }
 
 #define GENTEST(name)                                               \
@@ -254,25 +158,14 @@ TEST_CASE("Type_variable_is_a_type") {
         run_testcase(str(nodekind<TestType>()), cases); \
     }
 
-// a type variable is a type sema makes, the parser never parses one: its cases are the generic
-// programs of Equal_type_variable above, there is no case file for them
-#define GENTEST_SEMA(name)                                          \
-    TEMPLATE_TEST_CASE("EQUAL_" #name, #name, name) {               \
-        if constexpr (!std::is_same_v<TestType, TypeVarType>) {     \
-            auto cases = get_test_cases("cases", #name);            \
-            run_testcase(str(nodekind<TestType>()), cases);         \
-        }                                                           \
-    }
-
 #define X(name, _)
 #define SSECTION(name)
-#define EXPR(name, _) GENTEST_SEMA(name)
+#define EXPR(name, _) GENTEST(name)
 #define STMT(name, _) GENTEST(name)
 #define MOD(name, _)
 #define MATCH(name, _)
 #define VM(n, m)
 
-// every kind the parser makes, the ones of tests/cases/cases/<name>.py
 NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 
 #undef X

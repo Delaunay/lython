@@ -303,9 +303,9 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   annotation ``x: T`` resolves to the variable of the parameter, one node per definition (the
   ``T`` of ``def f[T]`` and the ``T`` of ``def g[T]`` are two types). Their content is not known
   (it is bound at the call): any value is compatible with one, an operation on one is not checked
-* a subscript of a generic class of the program (``Box[int]``) keeps its arguments: it is the
-  type of the instances of the class parameterized by them. A class without type parameters is
-  typed by its name (the generics are otherwise erased)
+* a subscript of a generic class of the program keeps its arguments in an annotation
+  (``b: Box[int]``) and in a call (``Box[int](1)``); read as a value it is the class. Its
+  arguments are not checked: ``Box(1)`` is a ``Box``, compatible with ``Box[int]``
 * an unknown operand gives an unknown result
 * ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...``, where an
   undecorated ``def f`` is the only binding of ``f`` in the module, relax the checks of the
