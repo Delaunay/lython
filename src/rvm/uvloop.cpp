@@ -437,6 +437,8 @@ struct UVLoop: LoopBackend {
         }
         fired = nullptr;
         if (vm != nullptr) {
+            // the deadline of the run ends the wait above only when there is one: a VM without a
+            // wall time limit waits as long as its program asks (check_deadline ignores the epoch)
             vm->check_deadline(deadline);
         }
         drain(out);

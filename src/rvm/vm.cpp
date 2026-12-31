@@ -174,7 +174,11 @@ void VM::require(Capability cap, std::string const& what) {
 
 void VM::size_exceeded() {
     limits_hit += 1;
-    raise(b.MemoryError, "the object is larger than the limit of the compile time VM");
+    // a sandbox reports the limit of the sandbox: the message of the compile time VM (the limits
+    // of comptime/fold.h) is not what a host running an untrusted program ran into
+    raise(b.MemoryError, memory_cap != 0 || max_object_size != 0
+                             ? "the object is larger than the memory limit of this VM allows"
+                             : "the object is larger than the limit of the compile time VM");
 }
 
 void VM::budget_exhausted() {
@@ -204,15 +208,22 @@ void VM::limit_hit(StopReason reason, std::string message) {
 thread_local int ast_depth_override = 0;
 // the accessor the recursive passes read the limit through (utilities/recursion.h): VM::sandbox
 // installs it, it reads the override of the VM that lives on this thread
-int ast_depth_accessor();
-int (*ast_depth_limit_hook)() = &ast_depth_accessor;
 int ast_depth_accessor() { return ast_depth_override; }
+// the hook the recursive passes read the limit through: utilities/recursion.h defines it (the
+// passes must not depend on the VM), the VM installs its accessor above
+extern int (*ast_depth_limit_hook)();
 struct ASTDepthReset {
     ASTDepthReset() {
         previous = ast_depth_override;
         ast_depth_override = 0;
     }
     ~ASTDepthReset() { ast_depth_override = previous; }
+    // the hook is taken out too: a VM that does not limit the depth of its AST does not bound the
+    // passes of the next program of the thread (VM::sandbox installs it for its own)
+    void release() {
+        ast_depth_override = previous;
+        lython::ast_depth_limit_hook = nullptr;
+    }
     int previous = 0;
 };
 
@@ -234,6 +245,22 @@ struct ASTDepthOverride {
     int previous = 0;
 };
 
+// the AST of the program is walked with the depth the VM allows (utilities/recursion.h,
+// ast_depth_allowed): a sandbox that limits the depth of its program limits the nesting of its
+// AST too. The passes run on the thread of the VM; `less` is the number of levels the pass holds
+// above the expressions it walks (the module scope of the compiler is one)
+VM::ASTDepthScope::ASTDepthScope(VM& vm, int less) {
+    if (vm.max_ast_depth > 0) {
+        ast_depth_override = std::max(vm.max_ast_depth - less, 1);
+    }
+}
+
+VM::ASTDepthScope::~ASTDepthScope() { ast_depth_override = 0; }
+
+std::unique_ptr<VM::ASTDepthScope> VM::ast_depth_of(VM& vm, int less) {
+    return vm.max_ast_depth > 0 ? std::make_unique<VM::ASTDepthScope>(vm, less) : nullptr;
+}
+
 void VM::time_exceeded() {
     limit_hit(StopReason::Time, "the program used its whole wall time limit");
 }
@@ -243,7 +270,10 @@ void VM::memory_exceeded() {
 }
 
 void VM::step() {
-    if (!step_limited) {
+    // the limits are off: a limit stopped a run and the host is done with it (VM::shutdown,
+    // ~VM). The finalizers and the atexit functions of a program that is over are python code of
+    // that program, and a `__del__` that loops must not throw a limit out of them
+    if (limits_off || !step_limited) {
         return;
     }
     // the steps the threads of this run spent are read once at the safe point, not at every
@@ -270,7 +300,7 @@ void VM::step() {
 }
 
 void VM::work(int64_t n) {
-    if (!step_limited || n <= 0) {
+    if (limits_off || !step_limited || n <= 0) {
         return;
     }
     // the steps the threads spent since the last safe point are read here too: a native that
@@ -311,6 +341,12 @@ void VM::sync_steps() {
 }
 
 void VM::check_limits() {
+    // the limits are off for the end of the program (VM::shutdown, ~VM): the atexit functions
+    // and the finalizers of a program that is over are not limited, and a limit that stopped its
+    // run must not be thrown out of them (a `__del__` that loops would take the host down)
+    if (limits_off) {
+        return;
+    }
     step();
     // an object above the heap of the sandbox raised a python MemoryError the guest may have
     // caught: the run stops here anyway (limits.h, StopReason::Memory)
@@ -319,9 +355,11 @@ void VM::check_limits() {
     }
     // the heap is measured here and not at every allocation: the containers of the objects grow
     // without allocating one (a list of 10 ** 10 items included), so the estimate is re-read at
-    // the safe points and after a collect()
-    if (memory_cap != 0 && memory_used() > heap_limit) {
-        memory_exceeded();
+    // the safe points and after a collect(). Only when the heap grew since it was last measured
+    // (VM::heap_allocated): a full walk of the heap at every safe point is what made a sandbox
+    // 50x slower than the same program without one
+    if (memory_cap != 0 && heap_allocated >= memory_check) {
+        check_memory();
     }
     // the clock is read last: a run without a wall time limit is never stopped by it
     if (time_limit != 0 && std::chrono::steady_clock::now() >= run_deadline) {
@@ -338,14 +376,8 @@ std::chrono::steady_clock::time_point VM::wait_deadline() const {
     return waits_deadline;
 }
 
-void VM::check_deadline(std::chrono::steady_clock::time_point deadline) const {
-    if (time_limit != 0 && std::chrono::steady_clock::now() >= deadline) {
-        const_cast<VM*>(this)->time_exceeded();
-    }
-}
-
-// the seconds a blocking wait of this VM may take when its run has no wall time limit: the wait
-// is never unbounded, so a thread that never finishes does not hang the program that joins it
+// the bound of a blocking wait of a run with no wall time limit: the wall time of the run when it
+// has one, else the bound of a VM with no limit at all (wait_bound_seconds)
 double VM::wait_bound() const {
     return time_limit != 0 ? time_limit : wait_bound_seconds;
 }
@@ -364,6 +396,13 @@ double VM::wait_bound(int64_t steps) const {
     return wait_bound();
 }
 
+void VM::check_deadline(std::chrono::steady_clock::time_point deadline) const {
+    // the epoch is "no deadline": a wait of a run without a wall time limit is never ended by one
+    if (deadline.time_since_epoch().count() != 0 && std::chrono::steady_clock::now() >= deadline) {
+        const_cast<VM*>(this)->time_exceeded();
+    }
+}
+
 // a wait ended without the condition it waited for (threads.cpp: join, the channels, the event
 // loop): the run is over when the wall time of its run is over, the wait ends otherwise and the
 // caller raises its own error (the timeout of the wait it was given)
@@ -375,14 +414,14 @@ void VM::check_wait(std::chrono::steady_clock::time_point deadline) const {
 
 void VM::count_output(std::size_t bytes) {
     output_written += bytes;
-    if (max_output != 0 && output_written > max_output) {
+    if (max_output != 0 && output_written > max_output && !limits_off) {
         limit_hit(StopReason::Output, "the program wrote more than its output limit allows");
     }
 }
 
 bool VM::may_write(std::size_t bytes) const {
     // a VM without an output limit writes whatever it is asked to
-    if (max_output == 0) {
+    if (max_output == 0 || limits_off) {
         return true;
     }
     if (output_written + bytes > max_output) {
@@ -475,10 +514,19 @@ std::size_t VM::memory_used() const {
 // to is heap_limit (run_module), not the cap of the host alone: a VM run twice does not get the
 // whole cap twice
 void VM::check_memory() {
-    if (memory_cap != 0 && memory_used() > heap_limit) {
+    // the limits are off for the end of the program (VM::shutdown, ~VM): the objects still alive
+    // are collected there, and a program that used its whole memory is not stopped again by it
+    if (limits_off || memory_cap == 0) {
+        heap_allocated = 0;
+        heap_freed     = 0;
+        return;
+    }
+    if (memory_used() > heap_limit) {
         memory_exceeded();
     }
-    memory_delta = 0;
+    // the heap is measured now: the bytes counted since the last measure are spent
+    heap_allocated = 0;
+    heap_freed     = 0;
 }
 
 // the heap a sandbox may hold: the cap of the host when it set one, else the size of the largest
@@ -528,7 +576,7 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
         vm->max_ast_depth = options.limits.max_depth;
         vm->ast_depth     = std::make_unique<ASTDepthOverride>(options.limits.max_depth);
         // the recursive AST passes of this thread read the limit through it
-        ast_depth_limit_hook = &ast_depth_accessor;
+        lython::ast_depth_limit_hook = &lython::rvm::ast_depth_accessor;
     }
     if (options.limits.memory > 0) {
         vm->memory_cap = options.limits.memory;
@@ -3776,9 +3824,13 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         steps_cache = step_budget_total;
     }
     // the output of this run goes to a buffer of its own: a VM run twice does not append the
-    // output of the second run to the output of the first (VM::captured_stdout)
+    // output of the second run to the output of the first (VM::captured_stdout). The buffer is
+    // the one of the run only when the host gave no stream of its own: a host that set VM::out
+    // writes to it, and the buffers of the VM stay empty (VM::captured_stdout)
     std::unique_ptr<std::stringstream> run_out, run_err;
-    if (capture_out != nullptr) {
+    std::ostream* host_out = out;
+    std::ostream* host_err = err;
+    if (capture_out != nullptr && host_out == capture_out.get()) {
         run_out = std::make_unique<std::stringstream>();
         run_err = std::make_unique<std::stringstream>();
         out     = run_out.get();
@@ -3787,6 +3839,9 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     // the heap of the run starts from what it holds now: a VM run twice does not count the heap
     // of the first run twice (VM::memory_used, VM::check_limits)
     std::size_t heap_at_start = memory_cap != 0 ? memory_used() : 0;
+    // the bytes counted since the last measure of the heap are spent by this run
+    heap_allocated = 0;
+    heap_freed     = 0;
     // the heap the program may grow during this run (VM::check_limits): the cap of the host less
     // what the VM already holds. A cap the VM is already above is not a run that may grow at all:
     // the object a native asks for then raises the python MemoryError of check_size, the guest
@@ -3848,12 +3903,16 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         pop_frame();
     }
     pins.pop_back();
-    // the output of this run is kept in its own buffer: the output of the run before it stays
+    // the output of this run is kept in its own buffer: the output of the run before it stays.
+    // A host that gave its own stream keeps it: the buffers of the VM are not filled then
     if (run_out != nullptr) {
         *capture_out = std::move(*run_out);
         *capture_err = std::move(*run_err);
         out          = capture_out.get();
         err          = capture_err.get();
+    } else {
+        out = host_out;
+        err = host_err;
     }
     result.output_bytes = output_written - written;
     return result;
@@ -4029,6 +4088,17 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
     if (options.register_source && !filename.empty() && !(filename.front() == '<' && filename.back() == '>')) {
         vm.sources[filename] = code;
     }
+    // the AST of the program is walked with the depth the VM allows (utilities/recursion.h,
+    // ast_depth_allowed): a sandbox that limits the depth of its program limits the nesting of
+    // its AST too, so a program of 200 nested parentheses does not compile under `--max-depth=3`
+    struct ASTDepthScope {
+        ASTDepthScope(VM& vm) {
+            if (vm.max_ast_depth > 0) {
+                ast_depth_override = vm.max_ast_depth;
+            }
+        }
+        ~ASTDepthScope() { ast_depth_override = 0; }
+    } ast_depth_scope(vm);
     StringBuffer reader(lython::String(code.c_str()), lython::String(filename.c_str()));
     Lexer        lex(reader);
     Parser       parser(lex);
@@ -4205,6 +4275,17 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
             error.offset = 1;
             return invalid("invalid syntax", nullptr);
         }
+        // a sandbox that limits the depth of its program limits the AST it walks too
+        // (utilities/recursion.h, ast_depth_allowed): the passes below are the ones that refuse a
+        // program nested deeper than that, and the constant folding runs them first
+        struct ASTDepthScope {
+            ASTDepthScope(VM& vm) {
+                if (vm.max_ast_depth > 0) {
+                    ast_depth_override = vm.max_ast_depth;
+                }
+            }
+            ~ASTDepthScope() { ast_depth_override = 0; }
+        } ast_depth_scope(vm);
         Return* ret     = mod->new_object<Return>();
         ret->value      = cast<Expr>(expr)->value;
         ret->lineno     = expr->lineno;
@@ -4408,6 +4489,11 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
         // the budget of this run is spent from the cache, and the counter is read from it at the
         // first safe point (VM::step): the steps of the run before this one are not spent twice
         steps_cache = step_budget_total;
+    }
+    // a VM that does not limit the depth of its AST does not bound the passes of the program
+    // below either (VM::sandbox installs the hook for its own)
+    if (max_ast_depth <= 0) {
+        ast_depth.release();
     }
     std::string error;
     Proto*      proto = compile_source(*this, code, filename, error);
@@ -5291,8 +5377,12 @@ void VM::collect() {
     gc_requested = false;
     stats.collections += 1;
 
-    // the heap of a sandboxed VM is measured again after the sweep (VM::memory_cap)
-    check_memory();
+    // the heap of a sandboxed VM is measured again after the sweep (VM::memory_cap): the bytes
+    // the collector freed are charged, so a program that frees its objects is measured again
+    heap_freed     = stats.freed > 0 ? heap_freed + stats.freed * 64 : heap_freed;
+    if (heap_freed >= memory_check) {
+        check_memory();
+    }
 }
 
 // =============================================================================

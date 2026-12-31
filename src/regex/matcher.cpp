@@ -73,6 +73,14 @@ struct Matcher {
         }
         if (++steps >= 64) {
             steps = 0;
+            if (budget->deadline.time_since_epoch().count() != 0 &&
+                std::chrono::steady_clock::now() >= budget->deadline) {
+                // the wall time of the run is over: the match stops here and the run stops with
+                // its wall time limit at its next safe point (rvm/re.cpp)
+                budget->timed_out = true;
+                budget->exhausted = true;
+                return false;
+            }
             if (budget->steps <= 0) {
                 // the work of the match is over: a match that spent the budget of the run stops it
                 // at its next safe point, a match that spent the bound of a VM without budget does

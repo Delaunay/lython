@@ -22,6 +22,7 @@
 // There is no global state: a Program is immutable, a match uses its own stack.
 //
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -138,6 +139,14 @@ struct Budget {
     // the instructions the match ran (the matcher counts them): what the host charges to the
     // budget of the run when the match is over
     int64_t work = 0;
+    // the wall time the match may take (the deadline of the run of the host, rvm/vm.h
+    // VM::wait_deadline): the epoch when the host has none. The matcher reads the clock every
+    // 64 instructions like it reads the steps, so a catastrophic pattern of a run with a wall
+    // time limit stops at its deadline and not at the bound of the steps above
+    std::chrono::steady_clock::time_point deadline;
+    // the match ran past its deadline (Budget::deadline): the run of the host stops with its
+    // wall time limit at its next safe point
+    bool timed_out = false;
 };
 
 // A match of the program in text[0, end) from pos (python's pattern.match / search / fullmatch

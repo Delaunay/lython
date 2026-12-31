@@ -114,8 +114,20 @@ struct PortableLoop: LoopBackend {
             std::unique_lock<std::mutex> lock(inbox_->mutex);
             auto ready = [&]() { return woken || !inbox_->posted.empty(); };
             if (block && !ready()) {
+                // the deadline of the run ends the wait of a sandbox: a VM with no wall time limit
+                // waits as long as its program asks (VM::wait_deadline is then the epoch)
+                std::chrono::steady_clock::time_point until =
+                    vm != nullptr ? vm->wait_deadline() : std::chrono::steady_clock::time_point{};
+                bool bounded = until.time_since_epoch().count() != 0;
                 if (!queue.empty()) {
-                    inbox_->cond.wait_until(lock, queue.begin()->first.first, ready);
+                    Clock::time_point timer = queue.begin()->first.first;
+                    if (bounded && until < timer) {
+                        timer = until;
+                    }
+                    inbox_->cond.wait_until(lock, timer, ready);
+                } else if (bounded) {
+                    // only the deadline, a post or a wakeup ends this wait
+                    inbox_->cond.wait_until(lock, until, ready);
                 } else if (loop_has_threads()) {
                     // only a post or a wakeup (from another thread) ends this wait
                     inbox_->cond.wait(lock, ready);

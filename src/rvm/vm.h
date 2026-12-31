@@ -436,6 +436,17 @@ struct VM {
     // holds the thread_local override of the AST depth above, while the sandbox VM lives
     // (vm.cpp): null when the VM does not limit the depth
     std::unique_ptr<struct ASTDepthOverride> ast_depth;
+    // the AST of the program is walked with the depth the VM allows (utilities/recursion.h,
+    // ast_depth_allowed): a sandbox that limits the depth of its program limits the nesting of
+    // its AST too, so a program of 200 nested parentheses does not compile under `--max-depth=3`
+    // and run. The passes run on the thread of this VM; `less` is the number of levels the pass
+    // holds above the expressions it walks (the module scope of the compiler is one)
+    struct ASTDepthScope {
+        ASTDepthScope(VM& vm, int less = 0);
+        ~ASTDepthScope();
+    };
+    // the scope above, made for `vm`: null when the VM does not limit the depth of its AST
+    static std::unique_ptr<ASTDepthScope> ast_depth_of(VM& vm, int less = 0);
     // Limits of the compile time VMs (comptime/fold.h), off by default
     //  max_object_size  the largest str / bytes (bytes), tuple / list (items), int (bits / 8) or
     //                   range (items) a native builds: a MemoryError above it (0: no limit).
@@ -562,9 +573,9 @@ struct VM {
     // the deadline of a wait (the blocking waits: time.sleep, the event loop): the deadline of
     // the run when the VM has a wall time limit, the epoch (no deadline) otherwise
     std::chrono::steady_clock::time_point wait_deadline() const;
-    // the seconds a blocking wait of this VM may take when the run has no wall time limit
-    // (VM::wait_bound_seconds): the wait is never unbounded, a thread that never finishes does
-    // not hang the program that joins it
+    // the bound of a blocking wait of a run with no wall time limit: the wall time of the run
+    // when it has one, else the bound below (VM::wait_bound_seconds). The wait is never
+    // unbounded, a thread that never finishes does not hang the program that joins it
     double wait_bound() const;
     // the bound of a blocking wait of a thread a program started (threads.cpp): the wall time of
     // that thread, else the steps it has left (VM::steps_left_count) read as seconds, else
@@ -589,17 +600,16 @@ struct VM {
     std::size_t memory_check = 1 << 12;
     // the heap a sandbox may hold (VM::heap_cap): the cap of the host, else max_object_size
     std::size_t heap_cap() const;
-    // the heap grew by this many bytes since it was last measured (VM::memory_check)
-    std::size_t memory_delta = 0;
     // the heap the run may grow to (run_module: what the VM holds when the run starts, plus the
     // room the cap leaves): VM::check_limits stops the run above it
     std::size_t heap_limit = 0;
     // the heap a native may build an object in (VM::check_size): heap_limit of the run when the
     // host set a cap, 0 when it did not (then only max_object_size bounds the object)
     std::size_t heap_check = 0;
-    // the bytes the objects allocated since the heap was last measured (VM::obj_size): the heap
-    // is measured again when it grew by memory_check, not at every allocation and not at every
-    // safe point (a full walk of the heap at a safe point is what made a sandbox 50x slower)
+    // the bytes the objects allocated since the heap was last measured (VM::alloc): the heap is
+    // measured again when it grew by memory_check, not at every allocation and not at every safe
+    // point (a full walk of the heap at a safe point is what made a sandbox 50x slower). Reset by
+    // VM::check_memory, so a program that only allocates small objects is never walked
     std::size_t heap_allocated = 0;
     // the bytes the collector freed since the heap was last measured (VM::collect): the heap is
     // measured again when it shrank by that much, so a program that frees its objects is measured

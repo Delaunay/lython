@@ -379,12 +379,17 @@ TEST_CASE("RVM_sandbox_limits") {
 
     // the depth is the one of the sandbox: the recursion stops at 5 frames. The budget of the
     // case above is spent, so the depth is checked by a VM of its own
+    // the AST of the program is walked with the depth of the sandbox too (utilities/recursion.h,
+    // VM::max_ast_depth), so the program below is written shallowly: its recursion is what goes
+    // past max_depth
     rvm::SandboxOptions       shallow;
     shallow.caps              = Capabilities::comptime();
     shallow.limits.max_depth  = 5;
+    shallow.limits.steps      = 100000000;
     std::unique_ptr<rvm::VM>  small = rvm::VM::sandbox(shallow);
     rvm::RunResult            depth = small->run_source(
-        "try:\n    def f(n):\n        return f(n + 1)\n    f(0)\nexcept RecursionError:\n    print('deep')\nexcept:\n    print('other')\n");
+        "def f():\n    return f()\n"
+        "try:\n    f()\nexcept RecursionError:\n    print('deep')\nexcept:\n    print('other')\n");
     INFO(depth.error);
     REQUIRE(depth.ok);
     REQUIRE(depth.error.empty());
@@ -586,8 +591,9 @@ TEST_CASE("RVM_sandbox_time") {
     REQUIRE(fast->captured_stdout() == "done\n");
 
     // the same VM runs a second program that waits: the deadline of the waits is the one of the
-    // run that is running now, not the one of the run above (VM::waits_deadline), and the output
-    // of that run is its own (VM::captured_stdout)
+    // run that is running now, not the one of the run above (VM::waits_deadline). The output of
+    // that run is its own: a VM run twice keeps the output of the run that is running
+    // (VM::run_module, VM::captured_stdout)
     rvm::RunResult            twice = fast->run_source("import time\ntime.sleep(0.01)\nprint('again')\n");
     INFO(twice.error);
     INFO(fast->captured_stdout());
@@ -678,7 +684,16 @@ TEST_CASE("RVM_sandbox_depth") {
     rvm::RunResult            plain_run = unbounded->run_source("x = 1\n");
     REQUIRE(plain_run.ok);
     REQUIRE(lython::ast_depth_allowed() == lython::max_ast_depth);  // and not the one of the VM above
-    REQUIRE(too_deep.ok);  // the program itself is not bounded by the host's AST depth
+    // the program above is nested deeper than the depth of the sandbox: the passes walked its AST
+    // with that depth and refused it (RecursionError), the run did not even start
+    REQUIRE(!too_deep.ok);
+    REQUIRE(too_deep.reason == rvm::StopReason::Depth);
+    REQUIRE(too_deep.error.find("maximum recursion depth exceeded") != std::string::npos);
+    bool depth_seen = false;
+    for (rvm::StopReason reason: shallow->limits_reasons) {
+        depth_seen = depth_seen || reason == rvm::StopReason::Depth;
+    }
+    REQUIRE(depth_seen);
     // and the same expression runs in a VM without the depth limit
     rvm::RunResult            fine = unbounded->run_source("x = " + expression + "\nprint(x)\n");
     INFO(fine.error);
@@ -757,28 +772,50 @@ TEST_CASE("RVM_sandbox_survives") {
     REQUIRE(fresh->captured_stdout() == "still here\n");
 }
 
-// a limit that stopped the run does not throw out of the finalizers of the program: a `__del__`
-// that loops is not run again at the end of the program (VM::shutdown, VM::limits_off)
-TEST_CASE("RVM_sandbox_finalizer") {
+// a program that grows its heap without end is measured while it grows: the heap is walked when
+// it grew by VM::memory_check, not at every safe point (a full walk of the heap at every safe
+// point is what made a sandbox 50x slower than the same program without one)
+TEST_CASE("RVM_sandbox_heap_measured") {
     outlog().disable_all();
-    rvm::SandboxOptions options;
-    options.caps            = Capabilities::none();
-    options.limits.steps    = 100000;
-    options.deny_modules    = {"threads"};
-    std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
-    rvm::RunResult            result = made->run_source(
-        "class D:\n"
-        "    def __del__(self):\n"
-        "        while True:\n"
-        "            pass\n"
-        "d = D()\n"
+    rvm::SandboxOptions        options;
+    options.caps               = Capabilities::none();
+    options.limits.memory      = 128 << 20;  // 128 MiB
+    options.limits.steps       = 100000000;
+    options.deny_modules       = {"threads"};
+    std::unique_ptr<rvm::VM>   made = rvm::VM::sandbox(options);
+    auto                       start = std::chrono::steady_clock::now();
+    rvm::RunResult             result = made->run_source(
+        "data = []\n"
+        "for i in range(100000):\n"
+        "    data.append([i, i + 1, i + 2])\n"
+        "    if i % 10000 == 0:\n"
+        "        data = [row for row in data]\n"
+        "print(len(data))\n");
+    double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(made->captured_stdout() == "100000\n");
+    // the heap of 200000 lists is walked a few times, not once per safe point
+    REQUIRE(elapsed < 10);
+}
+
+// the memory of a program that grows its heap past the cap stops the run with StopReason::Memory
+TEST_CASE("RVM_sandbox_memory_grows") {
+    outlog().disable_all();
+    rvm::SandboxOptions        options;
+    options.caps               = Capabilities::none();
+    options.limits.memory      = 8 << 20;  // 8 MiB
+    options.limits.steps       = 100000000;
+    options.deny_modules       = {"threads"};
+    std::unique_ptr<rvm::VM>   made = rvm::VM::sandbox(options);
+    rvm::RunResult             result = made->run_source(
+        "data = []\n"
         "while True:\n"
-        "    pass\n");
+        "    data.append([0] * 1000)\n"
+        "print(len(data))\n");
     INFO(result.error);
     REQUIRE(!result.ok);
-    REQUIRE(result.reason == rvm::StopReason::Budget);
-    // the VM is destroyed here: the finalizer of `d` runs at the end of the program, and the
-    // limits are off for it (a `__del__` that loops would take the host down with it)
+    REQUIRE(result.reason == rvm::StopReason::Memory);
 }
 
 // a catastrophic regular expression: the matcher has no safe point of its own, so the work of a

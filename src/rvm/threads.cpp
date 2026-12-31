@@ -1081,6 +1081,12 @@ TValue thread_join(VM& vm, TValue bound, CallArgs const& args) {
                 lock.unlock();
                 return TValue{};
             }
+            // the wait of the program is over and the program has no limit of its own (the wait
+            // above was unbounded): the thread is left to finish, as CPython's join does
+            if (!vm.step_limited && vm.time_limit == 0) {
+                lock.unlock();
+                return TValue{};
+            }
             // the wait of the program is over: the thread is stopped by the budget it shares
             // with it, and the program is stopped by that budget too (LimitError, not a python
             // RuntimeError: no `except` clause of the guest catches it)
@@ -1098,6 +1104,9 @@ TValue thread_join(VM& vm, TValue bound, CallArgs const& args) {
             err                = std::move(st->captured_err);
         }
     }
+    // the OS thread is over: its native state (the VM of the thread, its output buffers) is
+    // released here, as python releases the state of a thread it joined
+    st->join_native();
     if (!out.empty() && vm.out != nullptr) {
         *vm.out << out;
     }

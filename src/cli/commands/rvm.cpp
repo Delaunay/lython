@@ -80,6 +80,20 @@ std::int64_t parse_number(std::string const& text, char const* flag) {
     return static_cast<std::int64_t>(value);
 }
 
+// the same for a limit that is a number of seconds: the fraction of the second is kept
+// (--time=0.2 is 0.2 seconds, not 0)
+double parse_seconds(std::string const& text, char const* flag) {
+    if (text.empty()) {
+        return 0;
+    }
+    char*  end   = nullptr;
+    double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') {
+        throw std::invalid_argument(std::string(flag) + " expects a number: " + text);
+    }
+    return value;
+}
+
 }  // namespace
 
 RegisterVMCmd::RegisterVMCmd(): Command("rvm") {}
@@ -245,7 +259,7 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
             options.root = args.get<std::string>("--root");
             options.limits.steps      = parse_number(args.get<std::string>("--steps"), "--steps");
             options.limits.memory     = parse_number(args.get<std::string>("--memory"), "--memory");
-            options.limits.seconds    = parse_number(args.get<std::string>("--time"), "--time");
+            options.limits.seconds    = parse_seconds(args.get<std::string>("--time"), "--time");
             options.limits.output     = parse_number(args.get<std::string>("--max-output"), "--max-output");
             options.limits.max_depth  = parse_number(args.get<std::string>("--max-depth"), "--max-depth");
         }

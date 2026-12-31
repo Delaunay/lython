@@ -265,20 +265,29 @@ TValue re_compile(VM& vm, TValue, CallArgs const& args) {
 
 // the work the match may take: the steps the budget of the run still has (VM::step). The matcher
 // spends them itself (rvm/regex.h), so the run is not charged again. A run with no budget of its
-// own gets a bound of its own: a catastrophic pattern is unbounded work. The bound is a work
-// bound, not a budget: a match that spends it does not match, and the run goes on
-constexpr int64_t regex_default_steps = 100000000;
+// own gets a bound of its own (regex_default_steps): a catastrophic pattern is bounded by it too,
+// the match then does not match and the run goes on
+constexpr int64_t regex_default_steps = 1000000;
 
 // the work the match may take, and whether the run is charged for it: a run with a budget of its
 // own spends it (the matcher stops at 0 and the run stops at its next safe point), a run without
-// one gets the bound above and goes on with the match that did not match
+// one gets the bound above and goes on with the match that did not match.
+//
+// The wall time of the run (VM::time_limit) is the deadline of the match too: a catastrophic
+// pattern reads the clock every 64 instructions (regex::Budget::deadline) and stops at it, so
+// `re.match("(a+)+b", "a" * 40)` under `--time=1` stops at its deadline and not after minutes of
+// backtracking. A run with no wall time limit keeps the bound above
 regex::Budget match_budget(VM& vm, bool& charged) {
     if (vm.step_limited) {
         charged = true;
-        return regex::Budget{vm.steps_remaining(), false};
+        regex::Budget budget{vm.steps_remaining(), false};
+        budget.deadline = vm.wait_deadline();
+        return budget;
     }
     charged = false;
-    return regex::Budget{regex_default_steps, false};
+    regex::Budget budget{regex_default_steps, false};
+    budget.deadline = vm.wait_deadline();
+    return budget;
 }
 
 TValue re_match(VM& vm, TValue cache, CallArgs const& args) {
@@ -295,6 +304,11 @@ TValue re_match(VM& vm, TValue cache, CallArgs const& args) {
     bool            charged = false;
     regex::Budget   budget  = match_budget(vm, charged);
     if (!subject.run(code.view, pos, end, m, vm.truthy(args[5]), caps, &budget)) {
+        // the wall time of the run is over: the match stopped at the deadline, the run stops here
+        // (LimitError{StopReason::Time}, the guest cannot catch it)
+        if (budget.timed_out) {
+            vm.time_exceeded();
+        }
         if (budget.exhausted && charged) {
             vm.work(budget.work);  // the run stops at its next safe point (VM::step)
         }
@@ -316,6 +330,10 @@ void each_match(VM& vm, Subject const& subject, regex::ProgramView program, std:
         // point (VM::step), and a catastrophic pattern is bounded by the budget
         vm.step();
         if (!subject.run(program, pos, end, regex::Mode::Search, must_advance, caps, &budget)) {
+            // the wall time of the run is over: the match stopped at the deadline
+            if (budget.timed_out) {
+                vm.time_exceeded();
+            }
             // the work of the match is over: the instructions it ran are charged to the budget of
             // the run (a match that spent it stops the run at its next safe point, a match that
             // spent the bound of a VM without budget simply does not match)
