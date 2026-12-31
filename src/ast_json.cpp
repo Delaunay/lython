@@ -210,7 +210,24 @@ json::Value to_json(JoinedStr::Part const& part) {
 // the value of a Constant and of a MatchSingleton as JSON, and back: the encoding is the table
 // of docs/ast.rst. The scalars of the helpers are read by the reader below.
 json::Value value_json(Value const& value);
-Value       value_from_json(json::Value const& value, char const* where);
+
+// the readers of the members of an object: a member is read once, a member of the document that
+// is never read is an error (Reader::finish): a field the import does not read is a field the
+// export writes and the import drops, and that must not go unnoticed
+struct Reader;
+
+// the value of the codec, the inverse of value_json (it reads the parts of an imaginary through
+// the reader of the members of an object)
+Value value_from_json(json::Value const& value, std::string const& where);
+
+// an imaginary of the codec: the parts of one, read through the reader of the members of an object
+// (a member the codec does not write is not read)
+struct ImaginaryParts {
+    float64 real = 0;
+    float64 imag = 0;
+};
+
+ImaginaryParts read_parts(json::Value const& value, std::string const& where);
 
 // the enums by the name the printer gives them (the inverse of op_json), the kind of a type
 // parameter and the conversion of a formatted value
@@ -392,6 +409,7 @@ json::Value value_json(Value const& value) {
 // its digits and its type. A bare string, a bare number and a bare boolean are read the way the
 // document of a Constant holds them (null for None, a JSON number for a number, a JSON boolean
 // for a bool); a document written by another tool is read the same way.
+// the value of the codec, the inverse of value_json
 Value value_from_json(json::Value const& value, std::string const& where) {
     if (value.is_null()) {
         return make_value<_None>();
@@ -425,21 +443,20 @@ Value value_from_json(json::Value const& value, std::string const& where) {
         return make_value<float64>(number);
     }
     if (value.is_object()) {
-        // the parts of an imaginary
-        json::Value const* real = value.find("real");
-        json::Value const* imag = value.find("imaginary");
-        if (real == nullptr || imag == nullptr || (!real->is_int() && !real->is_float())
-            || (!imag->is_int() && !imag->is_float())) {
-            throw AstJsonError(
-                fmtstr("{}: an imaginary is an object of real and imaginary", where));
-        }
-        float64 real_part = real->as_float();
-        float64 imag_part = imag->as_float();
-        if (real_part == 0) {
+        // the parts of an imaginary: an object of exactly `real` and `imaginary`, a member the
+        // codec does not write is not read (the members of a node are read the same way,
+        // Reader::finish). The parts are read here (read_parts below)
+        ImaginaryParts const parts = read_parts(value, where);
+        if (parts.real == 0) {
             // the parser makes an imaginary with no real part: make_imaginary leaves it at 0
-            return make_imaginary(imag_part);
+            return make_imaginary(parts.imag);
         }
-        return make_complex(real_part, imag_part);
+        return make_value<Imaginary>([&] {
+            Imaginary complex;
+            complex.real = parts.real;
+            complex.imag = parts.imag;
+            return complex;
+        }());
     }
     if (!value.is_string()) {
         throw AstJsonError(fmtstr("{}: a value is a string, a number, an object or null", where));
@@ -456,36 +473,28 @@ Value value_from_json(json::Value const& value, std::string const& where) {
                        : std::numeric_limits<double>::quiet_NaN();
         return make_value<float64>(number);
     }
-    // the printer writes a str as a quoted literal: `"a\tb"`, `'text'`, `"""a"""`, and the
-    // prefix of the source when the source had one (`u"text"`, `r'raw'`). A literal of three
-    // quotes keeps its body as it is (its escapes are the ones of the document), a literal of one
-    // quote is unescaped
-    if (text.size() >= 6 && text.compare(0, 3, "\"\"\"") == 0
-        && text.compare(text.size() - 3, 3, "\"\"\"") == 0) {
-        return make_value<String>(String(text.data() + 3, text.size() - 6));
-    }
-    if (text.size() >= 2) {
-        // the first quote of the literal: the prefix of the source is before it
-        std::size_t open = 0;
-        while (open + 1 < text.size() && text[open] != '\'' && text[open] != '"') {
-            open++;
+    // a str of the document is the text of the str and a str of the codec is a quoted literal
+    // (`"a\tb"`): the two are told apart by the quote that opens the text. A text that opens with
+    // a quote is a literal of the codec and its escapes are read here; any other text is the text
+    // of a str (`12` is a str of two digits and not an integer, `b"\xff"` is a str of five
+    // characters and not the bytes of the codec: the codec writes the bytes with the prefix `b`)
+    if (!text.empty() && (text[0] == '"' || text[0] == '\'')) {
+        std::size_t body = 0;
+        std::size_t end  = text.size() - 1;
+        // the body of a literal of three quotes is the text between the three that open it and the
+        // three that close it
+        if (text.size() >= 6 && text.compare(0, 3, "\"\"\"") == 0
+            && text.compare(text.size() - 3, 3, "\"\"\"") == 0) {
+            body = 3;
+            end  = text.size() - 3;
         }
-        if (open + 1 < text.size() && text.back() == text[open]) {
-            // the escapes of the literal are read here: the body is the text between the quotes. The
-            // bytes of a bytes literal are read the way the source reads them (the escapes of a bytes
-            // literal are the bytes of the bytes, `\xff` is one byte and not the two bytes of the
-            // UTF-8 text of U+00FF), the text of a str is the text of the str
-            std::string const body(text.data() + open + 1, text.size() - open - 2);
-            bool        bytes = open == 1 && text[0] == 'b';
-            String      out;
-            String      error;
-            if (bytes) {
-                if (!unescape_bytes(String(body.data(), body.size()), out, error)) {
-                    throw AstJsonError(fmtstr("{}: {}", where, error));
-                }
-                return make_bytes(out);
-            }
-            if (!unescape_string(String(body.data(), body.size()), out, error)) {
+        // a text that opens with a quote and does not close with one (`"str`) is not a literal of
+        // the encoding: the import does not read one
+        if (end > body && (text[body] == '\'' || text[body] == '"')) {
+            std::string const body_text(text.data() + body + 1, end - body - 1);
+            String           out;
+            String           error;
+            if (!unescape_string(String(body_text.data(), body_text.size()), out, error)) {
                 throw AstJsonError(fmtstr("{}: {}", where, error));
             }
             return make_value<String>(out);
@@ -499,6 +508,19 @@ Value value_from_json(json::Value const& value, std::string const& where) {
     if (parse_int_literal(digits, number, error)) {
         return number;
     }
+    // the bytes of the codec: the prefix `b` and the body of a bytes literal, the escapes of which
+    // are the bytes of the bytes (`\xff` is one byte and not the two of the UTF-8 text of U+00FF)
+    if (text.size() >= 3 && text[0] == 'b' && (text[1] == '"' || text[1] == '\'')
+        && text.back() == text[1]) {
+        std::string const body_text(text.data() + 2, text.size() - 3);
+        String           out;
+        if (!unescape_bytes(String(body_text.data(), body_text.size()), out, error)) {
+            throw AstJsonError(fmtstr("{}: {}", where, error));
+        }
+        return make_bytes(out);
+    }
+    // the text of the printer of a value the document cannot hold as it is (a Function, a Color,
+    // a Point): the import does not read one back, it names what it holds
     throw AstJsonError(fmtstr("{}: cannot read a value of {}", where, text));
 }
 
@@ -642,6 +664,10 @@ ExprNode const* sema_type(Node const* node) {
 // an identifier: interned through the string database, like the ones of the parser
 Identifier identifier(String const& text) { return StringDatabase::instance().string(text); }
 
+// the value of the codec, the inverse of value_json (it reads the parts of an imaginary through
+// the reader of the members of an object)
+Value value_from_json(json::Value const& value, std::string const& where);
+
 // what a member holds, by the name the errors use
 bool holds(json::Value::Storage const& data, char const* what) {
     if (std::strcmp(what, "a value") == 0) {
@@ -703,65 +729,64 @@ char const* family_name(NodeFamily family) {
     return "a node";
 }
 
-// the family of a kind the import reads, by its name (the definition is below, next to
-// LYTHON_IMPORT_KINDS)
-char const* family_of_kind(NodeKind kind);
+// the kind of a kind the import reads, by its name
+NodeKind node_of_kind(std::string const& name);
 
-// the family a member of that name holds: the members that hold one expression, and every other
-// one of them holds one statement (the body of a module, the targets of an assignment, the
-// elements of a display, the comparators of a compare, ...)
-char const* family_of(char const* name) {
-    if (std::strcmp(name, "value") == 0 || std::strcmp(name, "left") == 0
-        || std::strcmp(name, "right") == 0 || std::strcmp(name, "operand") == 0
-        || std::strcmp(name, "test") == 0 || std::strcmp(name, "body") == 0
-        || std::strcmp(name, "orelse") == 0 || std::strcmp(name, "target") == 0
-        || std::strcmp(name, "func") == 0 || std::strcmp(name, "iter") == 0
-        || std::strcmp(name, "slice") == 0 || std::strcmp(name, "elt") == 0
-        || std::strcmp(name, "key") == 0 || std::strcmp(name, "format_spec") == 0
-        || std::strcmp(name, "context_expr") == 0 || std::strcmp(name, "expr") == 0
-        || std::strcmp(name, "annotation") == 0 || std::strcmp(name, "bound") == 0
-        // the bounds of a slice: they are expressions, and a slice is read into a slot that holds
-        // one (the index of a subscript, the value of a subscript assignment)
-        || std::strcmp(name, "lower") == 0 || std::strcmp(name, "upper") == 0
-        || std::strcmp(name, "step") == 0) {
-        return "an expression";
+// the family of the C++ type of a slot: the nodes of a slot of that type are of that family. The
+// check is on the type of the slot and not on the name of the member: `body` holds statements in
+// a module and an expression in a lambda, `comment` holds a comment whatever the kind of the
+// statement that holds it is
+template <typename T>
+NodeFamily family_of();
+template <typename T>
+NodeFamily family_of() {
+    if constexpr (std::is_base_of<ExprNode, T>::value) {
+        return NodeFamily::Expression;
+    } else if constexpr (std::is_base_of<StmtNode, T>::value) {
+        return NodeFamily::Statement;
+    } else if constexpr (std::is_base_of<ModNode, T>::value) {
+        return NodeFamily::Module;
+    } else if constexpr (std::is_base_of<Pattern, T>::value) {
+        return NodeFamily::Pattern;
+    } else {
+        return NodeFamily::VM;
     }
-    return "a statement";
 }
 
-// the readers of the members of an object: a member is read once, a member of the document that
-// is never read is an error (Reader::finish): a field the import does not read is a field the
-// export writes and the import drops, and that must not go unnoticed
-struct Reader;
+// the options of the reader of a plain object (a helper, a range, the parts of an imaginary): it
+// reads scalars only and makes no node, so it never numbers one
+ImportOptions const& empty_options();
 
 // the node of the document, of the kind its "kind" member names (the definition is below)
 Node* import_any(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-                 char const* slot);
+                 char const* where);
+
+// the name of a kind, as the document writes it (the definition is below, next to
+// LYTHON_IMPORT_KINDS): the name of the enumerator, `Name`, `BinOp`, `JoinedStr`
+template <typename T>
+char const* kind_name();
 
 // the node of the document of a kind, made under `root` (the template of the readers, the
 // definition is below)
 template <typename T>
 T* import_node(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-               char const* slot);
+               char const* where);
 
 // the node of the document, made under `root` or read into `existing`
 template <typename T>
 T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions const& options,
-               int depth, char const* slot);
+               int depth, char const* where);
 
 struct Reader {
+    // the reader of a node: the object of the node, the tree the nodes are made under and the
+    // options of the import
     Reader(Node* root, json::Value const& object, ImportOptions const& options, std::string kind,
-           std::string what = "fields"):
-        root(root), object(object), options(options), kind(kind), what(std::move(what)) {}
+           std::string what = "fields");
 
-    // the reader of a member that holds one node: the nodes of that member are read with the
-    // family that member holds (a static_cast of a node of another family into a typed slot is a
-    // type the passes then dereference)
-    Reader member_reader(char const* slot) const {
-        Reader reader(root, object, options, kind, what);
-        reader.slot = slot;
-        return reader;
-    }
+    // the reader of a plain object: a helper, the range of a node, the parts of an imaginary. No
+    // root and no options (the root of the nodes it reads would be null): it reads scalars only,
+    // and it reports the members it did not read under `what`
+    Reader(json::Value const& object, std::string kind, std::string what = "fields");
 
     // the member named name, null when the document has none
     json::Value const* member(char const* name) {
@@ -837,22 +862,56 @@ struct Reader {
         return Optional<int>(int(number));
     }
 
-    // a comment of a container or of a statement
+    // a comment of a container or of a statement: the slot holds a Comment* and nothing else
     Comment* comment_node(char const* name) {
         json::Value const* value = optional(name);
-        return value == nullptr ? nullptr
-                                : static_cast<Comment*>(
-                                      import_any(root, *value, options, depth + 1, "comment"));
+        if (value == nullptr) {
+            return nullptr;
+        }
+        Comment* comment = node_of_kind<Comment>(name, "a comment");
+        return comment;
     }
 
     // a node: null when the member is null. The kind of the node is the one the document names
     // (a member holds an expression, a statement, ...): import_any dispatches on it, and the
-    // family of the member it is read into is checked (family_of)
+    // family of the C++ type of the slot is checked (check_family): a node of another family
+    // there would be a static_cast into a typed slot the passes then dereference
     ExprNode* node(char const* name) {
         json::Value const* value = optional(name);
-        return value == nullptr ? nullptr
-                                : static_cast<ExprNode*>(import_any(root, *value, options,
-                                                                    depth + 1, name));
+        if (value == nullptr) {
+            return nullptr;
+        }
+        Node* child = import_any(root, *value, options, depth + 1, name);
+        check_family(child, NodeFamily::Expression, name);
+        return static_cast<ExprNode*>(child);
+    }
+
+    // a node a slot that holds one expression requires: the export always writes it, and a node
+    // that is missing or null there would be a null child the passes dereference
+    ExprNode* required_node(char const* name) {
+        json::Value const* value = member(name);
+        if (value == nullptr) {
+            throw AstJsonError(fmtstr("{}: the member `{}` is missing", kind, name));
+        }
+        if (value->is_null()) {
+            throw AstJsonError(fmtstr("{}: the member `{}` is a node and not null", kind, name));
+        }
+        if (!value->is_object()) {
+            throw AstJsonError(fmtstr("{}: the member `{}` is {} and not a node", kind, name,
+                                      type_name(value->data)));
+        }
+        return node(name);
+    }
+
+    // a node of a slot that holds one statement
+    StmtNode* stmt_node(char const* name) {
+        json::Value const* value = optional(name);
+        if (value == nullptr) {
+            return nullptr;
+        }
+        Node* child = import_any(root, *value, options, depth + 1, name);
+        check_family(child, NodeFamily::Statement, name);
+        return static_cast<StmtNode*>(child);
     }
 
     // an array of nodes of the kind the document names (the elements of an expression, of a
@@ -880,6 +939,9 @@ struct Reader {
         return array == nullptr ? Array<T*>() : node_list<T>(*array, true);
     }
 
+    // the array of the nodes of a slot of the C++ type T: the family of the slot is the family
+    // of T (ExprNode* is an expression, StmtNode* a statement, Comment* a comment) whatever the
+    // name of the member is
     template <typename T>
     Array<T*> node_list(json::Value const& array, bool nullable = false) {
         Array<T*> out;
@@ -891,7 +953,11 @@ struct Reader {
                 out.push_back(nullptr);
                 continue;
             }
-            out.push_back(static_cast<T*>(import_any(root, item, options, depth + 1, what.c_str())));
+            // the family of the slot is checked before the node is made: a node of another family
+            // there is an error, and the tree keeps no node the passes would dereference
+            Node* child = import_any(root, item, options, depth + 1, what.c_str());
+            check_family(child, family_of<T>(), what.c_str());
+            out.push_back(static_cast<T*>(child));
         }
         return out;
     }
@@ -945,6 +1011,50 @@ struct Reader {
     // the members that were never read: the members the export writes and the import does not
     void finish() { check_unread(object, what); }
 
+    // the family of a node the document holds, for the slot it is read into. The family of the
+    // slot is the family of the C++ type of that slot (ExprNode*, StmtNode*, Comment*,
+    // JoinedStr*), never the name of the member: `body` holds statements in a module and an
+    // expression in a lambda, and a name table cannot tell the two apart
+    void check_family(Node* node, NodeFamily family, char const* where) const {
+        if (node == nullptr) {
+            return;
+        }
+        if (node->family() != family) {
+            throw AstJsonError(
+                fmtstr("{}: {} holds {}, not {}", kind, where, family_name(family),
+                       family_name(node->family())));
+        }
+    }
+
+    // the node of the document of one kind, in a slot that holds that kind only (the format spec
+    // of a formatted value is a JoinedStr, the comment of a statement a Comment)
+    template <typename T>
+    T* node_of_kind(char const* name, char const* where) {
+        json::Value const* value = optional(name);
+        if (value == nullptr) {
+            return nullptr;
+        }
+        if (!value->is_object()) {
+            throw AstJsonError(fmtstr("{}: {} is {} and not a node", kind, where,
+                                      type_name(value->data)));
+        }
+        json::Value const* kind = value->find("kind");
+        std::string const  named =
+            kind != nullptr && kind->is_string() ? kind->as_string() : std::string("<no kind>");
+        if (named != kind_name<T>()) {
+            // the message names the member, the kind the slot holds and the kind the document
+            // names: "FormattedValue: format_spec is JoinedStr and not Name, the document says
+            // `Name`"
+            std::string const holder = kind_name<T>();
+            std::string const member = where;
+            std::string const named_kind = named;
+            throw AstJsonError(fmtstr("{}: {} is {} and not {}, the document says `{}`",
+                                      std::string(this->kind), member, holder, member,
+                                      named_kind));
+        }
+        return import_node<T>(root, *value, options, depth + 1, where);
+    }
+
     // the member named name was read (a member read through another reader: the range of a node)
     void mark(char const* name) { read.insert(name); }
     // whether the member named name was read
@@ -977,8 +1087,6 @@ struct Reader {
     ImportOptions const& options;
     std::string          kind;
     std::string          what;
-    // the name of the member the nodes of this reader are read into (the family of it is checked)
-    const char*          slot = "";
     // the nesting of the document under the root: every node of it is one deeper than the one
     // that holds it, and check_recursion counts it (a document nested deeper than the recursion
     // limit is an AstJsonError, on every platform: WebAssembly has no measurable JS stack)
@@ -987,6 +1095,32 @@ struct Reader {
     private:
     std::unordered_set<std::string> read;
 };
+
+Reader::Reader(Node* root, json::Value const& object, ImportOptions const& options,
+               std::string kind, std::string what):
+    root(root), object(object), options(options), kind(std::move(kind)), what(std::move(what)) {}
+
+Reader::Reader(json::Value const& object, std::string kind, std::string what):
+    root(nullptr), object(object), options(empty_options()), kind(std::move(kind)),
+    what(std::move(what)) {}
+
+// the parts of an imaginary of the codec: an object of exactly `real` and `imaginary`, read
+// through the reader of the members of an object (a member the codec does not write is not read)
+ImaginaryParts read_parts(json::Value const& value, std::string const& where) {
+    // the kind of the reader names the object it reads (an imaginary) and `where` is the member of
+    // the node that holds it: the errors of the parts name both
+    Reader parts(value, "an imaginary", where);
+    json::Value const& real = parts.required("real", "a number");
+    json::Value const& imag = parts.required("imaginary", "a number");
+    if ((!real.is_int() && !real.is_float()) || (!imag.is_int() && !imag.is_float())) {
+        throw AstJsonError(fmtstr("{}: an imaginary is an object of real and imaginary", where));
+    }
+    ImaginaryParts out;
+    out.real = real.as_float();
+    out.imag = imag.as_float();
+    parts.finish();
+    return out;
+}
 
 // the enums by the name the printer gives them (the inverse of op_json)
 BinaryOperator binary_operator(std::string const& name) {
@@ -1108,76 +1242,62 @@ TypeParam::Kind type_param_kind(std::string const& name) {
 }
 
 // the kinds the import reads: one line per kind, the `read` of the kind next to the `fields` of
-// the same kind above and the family of the node the kind is. Every other kind of
-// KW_FOREACH_AST raises an AstJsonError (the import of the kinds that are not here is part 2 of
-// the ticket).
+// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError (the import of
+// the kinds that are not here is part 2 of the ticket).
 //
 // The list is the one the readers are generated from (LYTHON_FORWARD_READ below) and the one
 // import_any dispatches on: a kind that is here and not read is a kind the import drops.
 #define LYTHON_IMPORT_KINDS(X)          \
-    X(Module, read, Module)             \
-    X(Expr, read, Statement)            \
-    X(Constant, read, Expression)       \
-    X(Name, read, Expression)           \
-    X(Assign, read, Statement)          \
-    X(BinOp, read, Expression)          \
-    X(UnaryOp, read, Expression)        \
-    X(Compare, read, Expression)        \
-    X(AugAssign, read, Statement)       \
-    X(Call, read, Expression)           \
-    X(Return, read, Statement)          \
-    X(Pass, read, Statement)            \
-    X(Delete, read, Statement)          \
-    X(Attribute, read, Expression)      \
-    X(Subscript, read, Expression)      \
-    X(Starred, read, Expression)        \
-    X(ListExpr, read, Expression)       \
-    X(TupleExpr, read, Expression)      \
-    X(Slice, read, Expression)          \
-    X(BoolOp, read, Expression)         \
-    X(Lambda, read, Expression)         \
-    X(IfExp, read, Expression)          \
-    X(NamedExpr, read, Expression)      \
-    X(DictExpr, read, Expression)       \
-    X(SetExpr, read, Expression)        \
-    X(ListComp, read, Expression)       \
-    X(GeneratorExp, read, Expression)   \
-    X(SetComp, read, Expression)        \
-    X(DictComp, read, Expression)       \
-    X(Await, read, Expression)          \
-    X(Yield, read, Expression)          \
-    X(YieldFrom, read, Expression)      \
-    X(JoinedStr, read, Expression)      \
-    X(FormattedValue, read, Expression) \
-    X(XML, read, Expression)            \
-    X(Comment, read, Expression)        \
-    X(Placeholder, read, Expression)    \
-    X(Exported, read, Expression)       \
-    X(InvalidStatement, read, Statement)
+    X(Module, read)                     \
+    X(Expr, read)                       \
+    X(Constant, read)                   \
+    X(Name, read)                       \
+    X(Assign, read)                     \
+    X(BinOp, read)                      \
+    X(UnaryOp, read)                    \
+    X(Compare, read)                    \
+    X(AugAssign, read)                  \
+    X(Call, read)                       \
+    X(Return, read)                     \
+    X(Pass, read)                       \
+    X(Delete, read)                     \
+    X(Attribute, read)                  \
+    X(Subscript, read)                  \
+    X(Starred, read)                    \
+    X(ListExpr, read)                   \
+    X(TupleExpr, read)                  \
+    X(Slice, read)                      \
+    X(BoolOp, read)                     \
+    X(Lambda, read)                     \
+    X(IfExp, read)                      \
+    X(NamedExpr, read)                  \
+    X(DictExpr, read)                   \
+    X(SetExpr, read)                    \
+    X(ListComp, read)                   \
+    X(GeneratorExp, read)               \
+    X(SetComp, read)                    \
+    X(DictComp, read)                   \
+    X(Await, read)                      \
+    X(Yield, read)                      \
+    X(YieldFrom, read)                  \
+    X(JoinedStr, read)                  \
+    X(FormattedValue, read)             \
+    X(XML, read)                        \
+    X(Comment, read)                    \
+    X(Placeholder, read)                \
+    X(Exported, read)                   \
+    X(InvalidStatement, read)
 
 // the kinds the import does not read: the statements with a body, the patterns, the type
 // expressions sema makes and the modules of an interactive session (docs/ast.rst)
 NodeKind node_of_kind(std::string const& name) {
-#define CASE(node_kind, _, family) \
+#define CASE(node_kind, read) \
     if (name == #node_kind) { \
         return NodeKind::node_kind; \
     }
     LYTHON_IMPORT_KINDS(CASE)
 #undef CASE
     return NodeKind::Invalid;
-}
-
-// the family of a kind the import reads, by its name: the family of the node the kind is (the
-// third argument of LYTHON_IMPORT_KINDS above). It is the name of the family (family_of below),
-// not the family itself: the family of a node of the VM is not one of the families of the AST
-char const* family_of_kind(NodeKind kind) {
-    switch (kind) {
-#define LYTHON_FAMILY_OF(node_kind, read, family) \
-    case NodeKind::node_kind: return family_name(NodeFamily::family);
-    LYTHON_IMPORT_KINDS(LYTHON_FAMILY_OF)
-#undef LYTHON_FAMILY_OF
-    default: return family_name(NodeFamily::VM);
-    }
 }
 
 // the helpers, read from their object: their members are at the top of that object, next to the
@@ -1195,20 +1315,24 @@ TypeParam read_type_param(Reader& reader, json::Value const& value);
 JoinedStr::Part read_part(Reader& reader, json::Value const& value);
 
 // the location of a helper (the definition is below, next to read_location)
-void read_helper_location(CommonAttributes& attributes, Node* root, Reader& reader);
+void read_helper_location(CommonAttributes& attributes, Reader& reader);
 
-// the reader of a helper: a copy of the reader of the node that holds it (the same root, the
-// same options, the same nesting) with the object of the helper and its own kind
+// the reader of a helper: the object of the helper and the tree the nodes it holds are made under
+// (the root of the reader of the node that holds it: a keyword holds an expression, an argument
+// holds an annotation, so the helper reads nodes and needs the root), and the options of that
+// import. The members of the helper are at the top of that object, next to the "range" of the ones
+// that have a location (they are not nodes, they have no "fields" of their own), so the location of
+// a helper is read by the reader of the helper (read_location below). Its own kind is the same
+// `what` as the node that holds it: an unread member of a helper is an error of the fields of that
+// node
 Reader helper_reader(Reader& reader, json::Value const& value, std::string const& kind) {
-    Reader fields(reader.root, value, reader.options, kind);
-    fields.depth = reader.depth;
-    return fields;
+    return Reader(reader.root, value, reader.options, kind, reader.what);
 }
 
 Arg read_arg(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "Arg");
     Arg arg;
-    read_helper_location(arg, reader.root, fields);
+    read_helper_location(arg, fields);
     arg.arg = fields.identifier("arg");
     arg.annotation = fields.optional_node("annotation");
     arg.type_comment = fields.optional_text("type_comment");
@@ -1248,9 +1372,9 @@ Arguments read_arguments(Reader& reader, json::Value const& value) {
 Keyword read_keyword(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "Keyword");
     Keyword keyword;
-    read_helper_location(keyword, reader.root, fields);
+    read_helper_location(keyword, fields);
     keyword.arg = fields.identifier("arg");
-    keyword.value = fields.node("value");
+    keyword.value = fields.required_node("value");
     fields.finish();
     return keyword;
 }
@@ -1258,7 +1382,7 @@ Keyword read_keyword(Reader& reader, json::Value const& value) {
 Alias read_alias(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "Alias");
     Alias alias;
-    read_helper_location(alias, reader.root, fields);
+    read_helper_location(alias, fields);
     alias.name = fields.identifier("name");
     alias.asname = fields.optional_identifier("asname");
     fields.finish();
@@ -1268,7 +1392,7 @@ Alias read_alias(Reader& reader, json::Value const& value) {
 Comprehension read_comprehension(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "Comprehension");
     Comprehension comp;
-    read_helper_location(comp, reader.root, fields);
+    read_helper_location(comp, fields);
     comp.target = fields.node("target");
     comp.iter = fields.node("iter");
     comp.ifs = fields.expr_nodes("ifs");
@@ -1280,7 +1404,7 @@ Comprehension read_comprehension(Reader& reader, json::Value const& value) {
 WithItem read_with_item(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "WithItem");
     WithItem item;
-    read_helper_location(item, reader.root, fields);
+    read_helper_location(item, fields);
     item.context_expr = fields.node("context_expr");
     item.optional_vars = fields.optional_node("optional_vars");
     fields.finish();
@@ -1327,8 +1451,18 @@ JoinedStr::Part read_part(Reader& reader, json::Value const& value) {
     return part;
 }
 
+// the generators of a comprehension: one `for` and one `if` per iterable, at least one `for`
+void read_generators(Reader& reader, Array<Comprehension>& generators) {
+    for (json::Value const& item: reader.array_of("generators").as_array()) {
+        generators.push_back(read_comprehension(reader, item));
+    }
+    if (generators.empty()) {
+        throw AstJsonError("a comprehension holds at least one `for`");
+    }
+}
+
 // the kinds the import reads: one `read` per kind, next to the `fields` of the same kind
-#define LYTHON_FORWARD_READ(node_kind, read, family) \
+#define LYTHON_FORWARD_READ(node_kind, read) \
     void read(Reader& reader, node_kind* n);
 LYTHON_IMPORT_KINDS(LYTHON_FORWARD_READ)
 #undef LYTHON_FORWARD_READ
@@ -1370,7 +1504,7 @@ void read(Reader& reader, Module* n) {
     reader.finish();
 }
 void read(Reader& reader, Expr* n) {
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     reader.finish();
 }
 void read(Reader& reader, Constant* n) {
@@ -1398,23 +1532,23 @@ void read(Reader& reader, Name* n) {
 }
 void read(Reader& reader, Assign* n) {
     n->targets = reader.expr_nodes("targets");
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     n->type_comment = reader.optional_text("type_comment");
     reader.finish();
 }
 void read(Reader& reader, BinOp* n) {
-    n->left = reader.node("left");
+    n->left = reader.required_node("left");
     n->op = binary_operator(reader.string_of("op").as_string());
-    n->right = reader.node("right");
+    n->right = reader.required_node("right");
     reader.finish();
 }
 void read(Reader& reader, UnaryOp* n) {
     n->op = unary_operator(reader.string_of("op").as_string());
-    n->operand = reader.node("operand");
+    n->operand = reader.required_node("operand");
     reader.finish();
 }
 void read(Reader& reader, Compare* n) {
-    n->left = reader.node("left");
+    n->left = reader.required_node("left");
     n->ops = reader.array<CmpOperator>("ops", [](json::Value const& value) {
         if (!value.is_string()) {
             throw AstJsonError("an operator of a compare is a string");
@@ -1422,16 +1556,25 @@ void read(Reader& reader, Compare* n) {
         return cmp_operator(value.as_string());
     });
     n->comparators = reader.expr_nodes("comparators");
+    // a chain of n terms holds n - 1 operators and n operands after the first: the printer prints
+    // one operator between two operands, a compare of another length would print an operator with
+    // no operand after it
+    if (n->comparators.empty() || n->ops.size() != n->comparators.size()) {
+        throw AstJsonError(fmtstr("Compare: a chain of {} terms holds {} operators, the document "
+                                  "holds {}",
+                                  n->comparators.size() + 1, n->comparators.size(),
+                                  n->ops.size()));
+    }
     reader.finish();
 }
 void read(Reader& reader, AugAssign* n) {
-    n->target = reader.node("target");
+    n->target = reader.required_node("target");
     n->op = binary_operator(reader.string_of("op").as_string());
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     reader.finish();
 }
 void read(Reader& reader, Call* n) {
-    n->func = reader.node("func");
+    n->func = reader.required_node("func");
     n->args = reader.expr_nodes("args");
     n->varargs = reader.expr_nodes("varargs");
     for (json::Value const& item: reader.array_of("keywords").as_array()) {
@@ -1447,22 +1590,25 @@ void read(Reader& reader, Return* n) {
 void read(Reader& reader, Pass* n) { reader.finish(); }
 void read(Reader& reader, Delete* n) {
     n->targets = reader.expr_nodes("targets");
+    if (n->targets.empty()) {
+        throw AstJsonError("Delete: a delete holds the targets it deletes");
+    }
     reader.finish();
 }
 void read(Reader& reader, Attribute* n) {
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     n->attr = reader.identifier("attr");
     n->ctx = optional_expr_context(reader, "ctx");
     reader.finish();
 }
 void read(Reader& reader, Subscript* n) {
-    n->value = reader.node("value");
-    n->slice = reader.node("slice");
+    n->value = reader.required_node("value");
+    n->slice = reader.required_node("slice");
     n->ctx = optional_expr_context(reader, "ctx");
     reader.finish();
 }
 void read(Reader& reader, Starred* n) {
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     n->ctx = optional_expr_context(reader, "ctx");
     reader.finish();
 }
@@ -1487,28 +1633,40 @@ void read(Reader& reader, Slice* n) {
 void read(Reader& reader, BoolOp* n) {
     n->op = bool_operator(reader.string_of("op").as_string());
     n->values = reader.expr_nodes("values");
+    // as a BoolOp: one value per operator and one more (`a and b and c` holds two operators and
+    // three values). The parser counts them (BoolOp::opcount) and the printer prints one operator
+    // per value after the first
+    n->opcount = int(n->values.size()) - 1;
+    if (n->opcount < 0) {
+        throw AstJsonError("BoolOp: a boolean operator holds one value and one more");
+    }
     reader.finish();
 }
 void read(Reader& reader, Lambda* n) {
     n->args = read_arguments(reader, reader.object_of("args"));
-    n->body = reader.node("body");
+    n->body = reader.required_node("body");
     reader.finish();
 }
 void read(Reader& reader, IfExp* n) {
-    n->test = reader.node("test");
-    n->body = reader.node("body");
-    n->orelse = reader.node("orelse");
+    n->test = reader.required_node("test");
+    n->body = reader.required_node("body");
+    n->orelse = reader.required_node("orelse");
     reader.finish();
 }
 void read(Reader& reader, NamedExpr* n) {
-    n->target = reader.node("target");
-    n->value = reader.node("value");
+    n->target = reader.required_node("target");
+    n->value = reader.required_node("value");
     reader.finish();
 }
 void read(Reader& reader, DictExpr* n) {
     // the keys hold null where the parser has none: `{**a, "b": 1}` unpacks a mapping
     n->keys = reader.nullable_nodes<ExprNode>("keys");
     n->values = reader.expr_nodes("values");
+    // one value per entry, the keys of the unpackings hold no value
+    if (n->keys.size() != n->values.size()) {
+        throw AstJsonError(fmtstr("DictExpr: the document holds {} keys and {} values",
+                                  n->keys.size(), n->values.size()));
+    }
     n->comments = reader.comments("comments");
     reader.finish();
 }
@@ -1518,36 +1676,28 @@ void read(Reader& reader, SetExpr* n) {
     reader.finish();
 }
 void read(Reader& reader, ListComp* n) {
-    n->elt = reader.node("elt");
-    for (json::Value const& item: reader.array_of("generators").as_array()) {
-        n->generators.push_back(read_comprehension(reader, item));
-    }
+    n->elt = reader.required_node("elt");
+    read_generators(reader, n->generators);
     reader.finish();
 }
 void read(Reader& reader, GeneratorExp* n) {
-    n->elt = reader.node("elt");
-    for (json::Value const& item: reader.array_of("generators").as_array()) {
-        n->generators.push_back(read_comprehension(reader, item));
-    }
+    n->elt = reader.required_node("elt");
+    read_generators(reader, n->generators);
     reader.finish();
 }
 void read(Reader& reader, SetComp* n) {
-    n->elt = reader.node("elt");
-    for (json::Value const& item: reader.array_of("generators").as_array()) {
-        n->generators.push_back(read_comprehension(reader, item));
-    }
+    n->elt = reader.required_node("elt");
+    read_generators(reader, n->generators);
     reader.finish();
 }
 void read(Reader& reader, DictComp* n) {
-    n->key = reader.node("key");
-    n->value = reader.node("value");
-    for (json::Value const& item: reader.array_of("generators").as_array()) {
-        n->generators.push_back(read_comprehension(reader, item));
-    }
+    n->key = reader.required_node("key");
+    n->value = reader.required_node("value");
+    read_generators(reader, n->generators);
     reader.finish();
 }
 void read(Reader& reader, Await* n) {
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     reader.finish();
 }
 void read(Reader& reader, Yield* n) {
@@ -1556,7 +1706,7 @@ void read(Reader& reader, Yield* n) {
     reader.finish();
 }
 void read(Reader& reader, YieldFrom* n) {
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     n->parenthesized = reader.boolean("parenthesized");
     reader.finish();
 }
@@ -1570,21 +1720,13 @@ void read(Reader& reader, JoinedStr* n) {
     reader.finish();
 }
 void read(Reader& reader, FormattedValue* n) {
-    n->value = reader.node("value");
+    n->value = reader.required_node("value");
     json::Value const* conversion = reader.optional("conversion");
     n->conversion = Optional<ConversionKind>(
         conversion_kind(conversion == nullptr ? json::Value() : *conversion));
-    // the format spec of a formatted value is a JoinedStr or nothing: the family of the member
-    // is checked (an expression), and the kind is the one of the document
-    json::Value const* format_spec = reader.optional("format_spec");
-    if (format_spec != nullptr) {
-        json::Value const* kind = format_spec->find("kind");
-        if (kind == nullptr || !kind->is_string() || kind->as_string() != "JoinedStr") {
-            throw AstJsonError("the member `format_spec` of a formatted value is a JoinedStr");
-        }
-        n->format_spec = cast<JoinedStr>(import_any(reader.root, *format_spec, reader.options,
-                                                    reader.depth + 1, "format_spec"));
-    }
+    // the format spec of a formatted value is a JoinedStr or nothing: a node of another kind
+    // there is an error (the slot holds a JoinedStr*)
+    n->format_spec = reader.node_of_kind<JoinedStr>("format_spec", "a format spec");
     n->debug_text = reader.text("debug_text");
     n->implicit_conversion = reader.boolean("implicit_conversion");
     reader.finish();
@@ -1596,8 +1738,7 @@ void read(Reader& reader, XML* n) {
     }
     n->children = reader.expr_nodes("children");
     n->self_closing = reader.boolean("self_closing");
-    reader.finish();
-}
+    reader.finish();}
 void read(Reader& reader, Comment* n) {
     n->comment = reader.text("comment");
     n->element = reader.integer("element");
@@ -1605,7 +1746,7 @@ void read(Reader& reader, Comment* n) {
     reader.finish();
 }
 void read(Reader& reader, Placeholder* n) {
-    n->expr = reader.node("expr");
+    n->expr = reader.required_node("expr");
     reader.finish();
 }
 void read(Reader& reader, Exported* n) { reader.finish(); }
@@ -1634,7 +1775,7 @@ CommonAttributes* location_of(Node* node) {
 // the location of a helper: the members of its range, the unknown ones left at the default of the
 // AST (-2, an empty Optional). The range is a member of the object of the helper, read through
 // its reader
-void read_helper_location(CommonAttributes& attributes, Node* root, Reader& reader) {
+void read_helper_location(CommonAttributes& attributes, Reader& reader) {
     json::Value const* range = reader.optional("range");
     if (range == nullptr) {
         return;
@@ -1643,7 +1784,7 @@ void read_helper_location(CommonAttributes& attributes, Node* root, Reader& read
         throw AstJsonError(fmtstr("{}: the member `range` is {} and not an object", reader.kind,
                                  type_name(range->data)));
     }
-    Reader fields(root, *range, reader.options, reader.kind, "range");
+    Reader fields(*range, reader.kind, "range");
     attributes.lineno = fields.optional_int("lineno").fold(-2);
     attributes.col_offset = fields.optional_int("col_offset").fold(-2);
     attributes.end_lineno = fields.optional_int("end_lineno");
@@ -1673,7 +1814,7 @@ void read_location(T* node, Reader& reader) {
     if (attributes == nullptr) {
         return;
     }
-    Reader fields(node, *range, reader.options, reader.kind, "range");
+    Reader fields(*range, reader.kind, "range");
     attributes->lineno = fields.optional_int("lineno").fold(-2);
     attributes->col_offset = fields.optional_int("col_offset").fold(-2);
     attributes->end_lineno = fields.optional_int("end_lineno");
@@ -1706,7 +1847,7 @@ void read_type(Node* node, Reader& reader) {
 // are named here by LYTHON_IMPORT_KINDS, so the macro does it
 template <typename T>
 char const* kind_name() {
-#define LYTHON_KIND_OF(node_kind, read, family) \
+#define LYTHON_KIND_OF(node_kind, read) \
     if constexpr (std::is_same<T, node_kind>::value) { return #node_kind; }
     LYTHON_IMPORT_KINDS(LYTHON_KIND_OF)
 #undef LYTHON_KIND_OF
@@ -1717,8 +1858,8 @@ char const* kind_name() {
 // (import_any dispatches on it), the readers are the `read` of LYTHON_IMPORT_KINDS
 template <typename T>
 T* import_node(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-               char const* slot) {
-    return import_into<T>(root, static_cast<T*>(nullptr), value, options, depth, slot);
+               char const* where) {
+    return import_into<T>(root, static_cast<T*>(nullptr), value, options, depth, where);
 }
 
 // the node of the document of a kind. `existing` is null: the node is made under `root`
@@ -1727,11 +1868,12 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
 // the module would hold the body of the document while the module the caller gets keeps none
 template <typename T>
 T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions const& options,
-                int depth, char const* slot) {
+                int depth, char const* where) {
     check_recursion(depth);
     if (!value.is_object()) {
-        throw AstJsonError(fmtstr("a node is an object (the member `{}` of {} holds {})",
-                                  slot != nullptr && std::strcmp(slot, "") != 0 ? slot : "<none>",
+        throw AstJsonError(fmtstr("a node is an object ({} of {} holds {})",
+                                  where != nullptr && std::strcmp(where, "") != 0 ? where
+                                                                                  : "<none>",
                                   kind_name<T>(), type_name(value.data)));
     }
     Reader reader(root, value, options, "the node");
@@ -1744,30 +1886,7 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
     reader.kind = name;
     std::string const expected = kind_name<T>();
     if (name != expected) {
-        throw AstJsonError(fmtstr("the document says `{}`, not `{}`", name, expected));
-    }
-    // the family of the node is the family of the member it is read into (a member that holds one
-    // node holds one of the family of that member): a node of another family there would be
-    // static_cast into a typed slot, and the passes that read the slot would dereference it
-    if (slot != nullptr && std::strcmp(slot, "") != 0) {
-        // the family of the document is the one of the kind it names (the kind of the document and
-        // the kind of the reader are the same here, the check above). The members that hold one
-        // node hold one of that family: `body` holds statements, `value` holds expressions. The
-        // family of the reader is the one of the member it is read into, and a node of another
-        // family there would be static_cast into a typed slot the passes read as that family
-        char const* document_family = family_of_kind(node_of_kind(name));
-        char const* slot_family = family_of(slot);
-        // the fields of a node are the fields of its own kind: they hold what the reader of the
-        // kind reads, whatever family the node is (the body of a module holds statements, the
-        // fields of an expression hold expressions, the fields of a statement hold expressions and
-        // statements)
-        // the comment of a statement is a Comment node whatever the kind of the statement is, so
-        // the family of that member is the one of a comment and not the one of the statement
-        if (std::strcmp(slot, "comment") != 0 && std::strcmp(slot, "fields") != 0
-            && std::strcmp(document_family, slot_family) != 0) {
-            throw AstJsonError(fmtstr("the member `{}` holds {}, not {}", slot, slot_family,
-                                      document_family));
-        }
+        throw AstJsonError(fmtstr("{}: the document says `{}`, not `{}`", where, name, expected));
     }
 
     // the node is made under `root` (new_object), or it is the one the caller holds, and its id
@@ -1806,15 +1925,14 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
     // (the export writes one for every statement), so it is read here and not by the reader of a
     // member: the member of a statement holds one node, and that node is a Comment
     json::Value const* comment = fields.optional("comment");
-    if (comment != nullptr) {
+    if (comment != nullptr && !comment->is_null()) {
         // the export writes the comment of a statement as a member of its fields whatever the kind
         // of the statement is, and the import reads it whatever the kind is too. A comment the
         // document holds as null is no comment (the export writes the ones a statement has not as
         // null), and a statement of another family (an expression of the body of a module) holds
         // no comment
-        if (!comment->is_null() && node->family() == NodeFamily::Statement) {
-            Comment* text =
-                static_cast<Comment*>(import_any(root, *comment, options, depth + 1, "comment"));
+        if (node->family() == NodeFamily::Statement) {
+            Comment* text = fields.node_of_kind<Comment>("comment", "a comment");
             ((StmtNode*)node)->comment = text;
         }
     }
@@ -1829,7 +1947,7 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
 // the node of the document, of the kind it names: the entry point of the readers, the one
 // import_node and import_module use
 Node* import_any(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-                 char const* slot) {
+                 char const* where) {
     check_recursion(depth);
     if (!value.is_object()) {
         throw AstJsonError("a node is an object");
@@ -1843,14 +1961,20 @@ Node* import_any(Node* root, json::Value const& value, ImportOptions const& opti
     std::string const name = kind->as_string();
     reader.kind = name;
     NodeKind const found = node_of_kind(name);
-#define CASE(node_kind, read, family) \
+#define CASE(node_kind, read) \
     if (found == NodeKind::node_kind) { \
-        return import_node<node_kind>(root, value, options, depth, slot); \
+        return import_node<node_kind>(root, value, options, depth, where); \
     }
     LYTHON_IMPORT_KINDS(CASE)
 #undef CASE
 
     import_unsupported(value);
+}
+
+// the options of the reader of a plain object: it makes no node, so it never numbers one
+ImportOptions const& empty_options() {
+    static ImportOptions const options;
+    return options;
 }
 
 }  // namespace
