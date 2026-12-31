@@ -1083,12 +1083,12 @@ void VM::init_sys() {
         g->table.set(str(name), obj(value));
     };
     TValue zero = TValue::integer(0);
-    // `debug` and `optimize` follow the optimize level of the VM (VM::set_optimize): the
-    // structseq is made here, its fields are read when the program runs
-    TValue const debug_flag    = TValue::integer(optimize > 0 ? 1 : 0);
+    // `optimize` follows the optimize level of the VM (VM::set_optimize); the structseq is made
+    // here, its fields are read when the program runs. `debug` is the -d parser flag of CPython
+    // and has nothing to do with -O: it stays 0
     TValue const optimize_flag = TValue::integer(optimize);
     structseq("flags",
-              {{"debug", debug_flag},
+              {{"debug", zero},
                {"inspect", zero},
                {"interactive", zero},
                {"optimize", optimize_flag},
@@ -1161,8 +1161,7 @@ void VM::set_optimize(int level) {
         if (TValue* flags = sys_module->globals->table.find(str("flags"))) {
             if (flags->is<Tuple>()) {
                 Tuple* value = flags->as<Tuple>();
-                // the fields are in the order sys.cpp gives them: debug is 0, optimize is 3
-                value->items[0] = TValue::integer(optimize > 0 ? 1 : 0);
+                // the fields are in the order init_sys gives them: optimize is the fourth
                 value->items[3] = TValue::integer(optimize);
             }
         }

@@ -45,10 +45,12 @@ The optimize level
 ``VM::set_optimize``): the ``assert`` statements are left out by the lowering, so neither their
 test nor their message is evaluated, and ``__debug__`` is the constant ``False``, which drops an
 ``if __debug__:`` block from the code. ``-OO`` is the second level (the docstrings are kept for
-now, and the asserts are gone like at level 1). ``sys.flags.optimize`` and ``sys.flags.debug``
-report the level, ``compile(source, filename, mode, flags, dont_inherit, optimize)`` takes it per
-call (``-1``, the default, takes the level of the VM). ``lython repl -O`` does the same for the
-interactive session.
+now, and the asserts are gone like at level 1). ``sys.flags.optimize`` reports the level
+(``sys.flags.debug`` is CPython's ``-d`` parser flag and stays ``0``), and a thread started with
+``threads.Thread`` compiles its own code at the level of the VM that started it.
+``compile(source, filename, mode, flags, dont_inherit, optimize)`` takes the level per call (``-1``,
+the default, takes the level of the VM). ``lython repl -O`` does the same for the interactive
+session.
 
 The programs of ``tests/rvm/`` are compared against the output of CPython, so they are all run at
 the default level; ``TEST_CASE("RVM_optimize")`` (``tests/rvm_test.cpp``) runs the same small

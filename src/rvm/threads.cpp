@@ -609,6 +609,9 @@ struct ThreadJob {
     std::string                          loop_backend;
     std::size_t                          gc_stress = 0;
     int                                  max_depth = 1000;
+    // the optimize level of the parent (VM::optimize): the thread compiles its own code, so it
+    // must strip the asserts and fold `__debug__` the same way the parent does
+    int                                  optimize = 0;
     // the coverage of the parent (rvm/coverage.h): the thread records into it too, so the report
     // of the run holds the lines of the main VM and the ones of the thread. The child recompiles
     // the main module (`__mp_main__`), so the two recordings merge by line and by branch, not by
@@ -684,6 +687,8 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         // without the host of the parent (rvm/loop.h): its "host" backend is the default one
         vm.loop_backend = job.loop_backend == "host" ? "" : job.loop_backend;
         vm.max_depth    = job.max_depth;
+        // the asserts of the thread are stripped like the ones of the parent (ANormalForm::optimize)
+        vm.set_optimize(job.optimize);
         vm.main_source  = job.main_source;
         vm.coverage     = job.coverage;
         // not the bootstrap below: a thread of this thread finds the same main module
@@ -849,6 +854,7 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.loop_backend = vm.loop_backend;
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
+    job.optimize     = vm.optimize;
     // the coverage of the parent (rvm/coverage.h): the thread measures into the same record. The
     // writers lock `Coverage::mutex` (coverage.h), so the thread and the parent
     // may compile and snapshot at the same time

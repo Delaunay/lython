@@ -455,16 +455,16 @@ TEST_CASE("RVM_optimize") {
     Execution opt = execute(program, "t.py", 0, true, 1);
     INFO(opt.result.error);
     REQUIRE(opt.result.ok);
-    REQUIRE(opt.output == "False 1 1\n");
+    REQUIRE(opt.output == "False 1 0\n");
     // -OO: the same, at the second level (the docstrings are kept for now)
     Execution opt2 = execute(program, "t.py", 0, true, 2);
     REQUIRE(opt2.result.ok);
-    REQUIRE(opt2.output == "False 2 1\n");
+    REQUIRE(opt2.output == "False 2 0\n");
 
     // the folding is off (--no-fold): the asserts are still gone, the lowering strips them
     Execution unfolded = execute(program, "t.py", 0, false, 1);
     REQUIRE(unfolded.result.ok);
-    REQUIRE(unfolded.output == "False 1 1\n");
+    REQUIRE(unfolded.output == "False 1 0\n");
 
     // an `if __debug__:` block leaves no code at all (`lython rvm --dis -O` shows none)
     Execution block = execute("if __debug__:\n    print('gone')\nprint('kept')\n", "<string>", 0, true, 1);

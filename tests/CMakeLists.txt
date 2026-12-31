@@ -580,7 +580,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
 )
 SET_TESTS_PROPERTIES(lython_rvm_optimize_O PROPERTIES
-  PASS_REGULAR_EXPRESSION "^False 1 1\nstatus=0"
+  PASS_REGULAR_EXPRESSION "^False 1 0\nstatus=0"
   FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
 # -OO is the second level: the same code, sys.flags.optimize is 2
 ADD_TEST(
@@ -590,7 +590,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
 )
 SET_TESTS_PROPERTIES(lython_rvm_optimize_OO PROPERTIES
-  PASS_REGULAR_EXPRESSION "^False 2 1\nstatus=0"
+  PASS_REGULAR_EXPRESSION "^False 2 0\nstatus=0"
   FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
 # the code the lowering made shows the asserts gone and no `if __debug__:` left: the module holds
 # the definition of side_effect and the last print, nothing else
@@ -970,8 +970,7 @@ SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
   FAIL_REGULAR_EXPRESSION "KeyError")
 # -O is refused by the runner: a test suite compiled with it tests nothing (the asserts are gone).
-# The flag is read off the command line of the process (src/cli/commands/tests.cpp), so the run
-# after a path is refused as well
+# The flags are read by argparse, which reaches them after a positional too (`nargs(any)`)
 ADD_TEST(
   NAME lython_tests_optimize_refused
   WORKING_DIRECTORY .
@@ -979,7 +978,9 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/tests/failure
 )
 SET_TESTS_PROPERTIES(lython_tests_optimize_refused PROPERTIES
-  # the runner refuses -O before it collects anything: no test ran, nothing passed
+  # the runner refuses -O before it collects anything: no test ran, nothing passed. Both the flag
+  # before the path and the one after it are refused, each with the usage status
+  PASS_REGULAR_EXPRESSION "-O is refused.*status=2.*-O is refused.*status=2"
   FAIL_REGULAR_EXPRESSION "PASSED|all tests passed|::test_")
 
 # an assert without a message reports the values of the comparison (`assert 1 == 2`), not the

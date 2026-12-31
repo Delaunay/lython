@@ -974,19 +974,6 @@ argparse::ArgumentParser* TestsCmd::parser() {
     return p;
 }
 
-// the optimize flags of the command line of the process (Command::argv): `-O`, `-OO`, and the
-// argparse spellings that take a value (`-O=x`). The parser does not always see them: it stops a
-// positional at an option looking token, so `lython tests path -O` never reaches it as an option
-bool has_optimize_flag(std::vector<std::string> const& argv) {
-    for (std::string const& token: argv) {
-        // `-O`, `-OO` and the argparse spellings that take a value (`-O=x`, `-OOx`)
-        if (token.compare(0, 2, "-O") == 0 && token.size() > 2) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // a test is selected when one of the -k substrings is in its id
 bool selected(FoundTest const& test, TestOptions const& options) {
     if (options.keywords.empty()) {
@@ -1012,11 +999,10 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     options.no_stdlib = args.get<bool>("--no-stdlib");
     options.json_path = args.get<std::string>("--json");
 
-    // the runner compiles its files at the default optimize level: -O would compile the asserts
-    // of the tests away and every test would pass (pytest has the same problem). Read off the
-    // command line of the process: the parser stops a positional at an option looking token, so
-    // `lython tests path -O` never reaches it as an option
-    if (has_optimize_flag(argv) || args.get<bool>("-O") || args.get<bool>("-OO")) {
+    // the runner compiles its files at the default optimize level: -O would compile the asserts of
+    // the tests away and every test would pass (pytest has the same problem). `nargs(any)` lets
+    // the parser reach the flags after a path (`lython tests a -O`)
+    if (args.get<bool>("-O") || args.get<bool>("-OO")) {
         std::cerr << "lython " << name << ": -O is refused: a test suite compiled with it tests "
                      "nothing, the asserts are left out\n";
         return ExitStatus::Usage;
