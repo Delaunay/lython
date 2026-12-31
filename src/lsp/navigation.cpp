@@ -6,17 +6,19 @@
 // `from m import x`, `from m import x as y`). What this file adds is the definition that word is
 // bound to, and the places where that definition is used:
 //
-//  * a name is answered by the binding sema made for it (`Bindings::find`), whose value is the
-//    definition: a `def`, a `class`, the target of an assignment, an import, a module;
+//  * a `Name` is answered by the binding sema made for it (`Bindings::find`), and its definition is
+//    the word that binds it: the target of the assignment that holds the value of the binding, the
+//    name of a `def` / `class`, the word of an import;
 //  * the name of a definition is the definition itself, a parameter is the definition it belongs
-//    to, the attribute of `pt.x` is the declaration sema resolved it to;
+//    to, the attribute of `pt.x` is the declaration sema resolved it to, or, when the value of the
+//    attribute is a name bound to a module, the definition that module holds under that name;
 //  * a binding whose value belongs to another tree (an import: the value is a node of the module
 //    the importer of the store read) is answered from that module, and its uri is the file that
-//    module was read from, not a path of the workspace of the client.
+//    module was read from (`ImportLib::module_file`), not a path of the workspace of the client.
 //
-// `definition` always answers an array of locations (one for one definition, several for a name
-// bound to more than one), `references` answers every use of the definition in the open documents
-// that read its module, plus the declaration when `context.includeDeclaration` asks for it.
+// `definition` answers an array of one location, `references` answers every use of the definition
+// in the documents the server holds that read its module, plus the declaration when
+// `context.includeDeclaration` asks for it (the declaration is never a use of itself).
 
 #include <algorithm>
 #include <filesystem>
@@ -47,7 +49,7 @@ std::string std_string(String const& text) {
 // the file a module was read from, as an LSP uri: the name the importer gives it, made absolute
 // against the working directory of the process (the imports are looked up in it, ImportLib)
 std::string file_uri(String const& file) {
-    if (str(file).empty()) {
+    if (std_string(file).empty()) {
         return std::string();
     }
     std::filesystem::path path = std::filesystem::path(std_string(file));
@@ -75,10 +77,61 @@ std::string file_uri(String const& file) {
 }
 
 // --------------------------------------------------------------------------------------------
+// The words of the source
+
+// a character of an identifier: the word of a name is looked for as a whole word
+bool is_word_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// the range of the whole word `word` on the line `lineno` of `text`, looked for from the column
+// `from` (unknown: the word is not on the line, or not as a whole word from there). A word inside
+// another word is not the word: `greet` of `greeting` is not found
+DiagnosticRange word_range(std::string const& line, int lineno, std::string_view word,
+                           std::size_t from = 0) {
+    DiagnosticRange out = DiagnosticRange();
+    if (lineno < 1 || word.empty()) {
+        return out;
+    }
+    std::size_t at = from <= line.size() ? line.find(word, from) : std::string::npos;
+    while (at != std::string::npos) {
+        bool const before = at > 0 && is_word_char(line[at - 1]);
+        bool const after  = at + word.size() < line.size() && is_word_char(line[at + word.size()]);
+        if (!before && !after) {
+            out.lineno         = lineno;
+            out.col_offset     = int(at);
+            out.end_lineno     = lineno;
+            out.end_col_offset = int(at) + int(word.size());
+            return out;
+        }
+        at = line.find(word, at + 1);
+    }
+    return out;
+}
+
+// the word of the keyword that introduces a definition, in bytes: the name of a `def` / `class` is
+// looked for after it, so that `def f` does not take the `f` of `def` and `class s` does not take
+// the `s` of `class` (the same rule as the hover, src/lsp/hover.cpp)
+std::size_t keyword_width(Node const* definition) {
+    if (definition == nullptr) {
+        return 0;
+    }
+    if (definition->kind == NodeKind::ClassDef) {
+        return 5;  // "class"
+    }
+    FunctionDef const* def = definition->kind == NodeKind::FunctionDef
+                                 ? static_cast<FunctionDef const*>(definition)
+                                 : nullptr;
+    return def != nullptr && def->async ? 10 : 3;  // "def", "async def"
+}
+
+// --------------------------------------------------------------------------------------------
 // The definitions
 
 // the module a node belongs to: the root of the tree it is in (nullptr: no tree of its own)
-Module* tree_module(Node* node);
+Module* tree_module(Node* node) {
+    return node != nullptr ? dynamic_cast<Module*>(GCObject::tree_root(node)) : nullptr;
+}
 
 // the binding a name is bound to in a document: the last one sema made for it (nullptr: the name
 // is not bound, or the document was not analysed)
@@ -89,43 +142,194 @@ BindingEntry const* binding_of(Document const* document, StringRef const& name) 
     return document->sema->bindings.find(name);
 }
 
-// the definition a name is bound to: the value of its binding
+// the value of the binding of a name in a document (nullptr: the name is not bound)
 Node* bound_value(Document const* document, StringRef const& name) {
     BindingEntry const* entry = binding_of(document, name);
     return entry != nullptr ? entry->value : nullptr;
 }
 
-// the definition a word of an import names: the binding sema made for it, or, when the word names
-// no binding of its own (the module of a `from m import x`, a relative import, a module sema did
-// not read), the module the document holds under that word
-Node* import_definition(DocumentStore& store, Document const* document, NameHit const& hit);
+// the statements of a body, in order (a `Module` is its own body)
+void body_statements(Node* node, std::vector<StmtNode*>& out);
 
-// the definition a module holds under a name (nullptr: the module holds no such name)
+// the definition a module holds under a name: the `def` / `class` of its body whose name is that
+// name, the statement that binds that name otherwise (nullptr: the module holds no such name)
 Node* module_definition(Module* module, StringRef const& name);
 
-// the node of the definition a hit names, in the document it was read in (nullptr: the word is not
-// bound to a definition)
-Node* definition_at(DocumentStore& store, Document const* document, NameHit const& hit) {
+// the target of `stmt` when it binds `name`: the `Name` of the target of an `Assign` / `AnnAssign`
+// whose target is that name (nullptr: no such target). The target of a statement is the definition
+// of the name it binds, so the definition of a name is answered at its target, not at the value of
+// its binding
+Name* binding_target(StmtNode* stmt, StringRef const& name);
+
+// the statement of a body that binds `name` to `value`: the `Assign` / `AnnAssign` whose target is
+// the name and whose value is that node (nullptr: no such statement). A binding keeps the value of
+// the expression a name is bound to, not the statement that binds it, so the target of that
+// statement is found through the value
+Node* binding_statement(Node* module_body, Node* value, StringRef const& name);
+
+// the module a name of an import names, when the word under the cursor is that module
+Module* imported_module(Document const* document, NameHit const& hit);
+
+// the definition of a name bound in a body: the statement that binds it when the value of its
+// binding is a node of that body, the value of the binding otherwise (a name bound to a definition
+// of another module, to a builtin, to a node sema made)
+Node* definition_of_binding(Node* body, Document const* document, StringRef const& name) {
+    BindingEntry const* entry = binding_of(document, name);
+    Node* value = entry != nullptr ? entry->value : nullptr;
+    // a name an import binds without a value (`from m import x` of a module sema did not read,
+    // `from m import shout as yell`): the definition is the one the module the import names holds
+    // under that name. The module is the one the import that binds the name names: the statement
+    // of the line the import is on, the first one whose names are bound by this analysis
+    if (value == nullptr && entry != nullptr && entry->imported) {
+        for (GCObject* child: document->mod->get_children()) {
+            Node* statement = dynamic_cast<Node*>(child);
+            if (statement == nullptr ||
+                (statement->kind != NodeKind::Import && statement->kind != NodeKind::ImportFrom)) {
+                continue;
+            }
+            NameHit hit;
+            hit.id            = name;
+            hit.node          = statement;
+            hit.imported_word = true;
+            hit.module_word   = false;
+            if (Module* foreign = imported_module(document, hit)) {
+                if (Node* definition = module_definition(foreign, name)) {
+                    return definition;
+                }
+            }
+        }
+        return nullptr;
+    }
+    if (value == nullptr) {
+        return nullptr;
+    }
+    if (Node* statement = binding_statement(body, value, name)) {
+        return statement;
+    }
+    return value;
+}
+
+// the definition of a word an import names in the module it names: the definition that module
+// holds under that word (nullptr: the module holds no such name, a name of a branch, a submodule,
+// a name sema did not read)
+Node* imported_name_definition(Document const* document, NameHit const& hit) {
+    if (document == nullptr || hit.node == nullptr || str(hit.id).empty()) {
+        return nullptr;
+    }
+    // the module the statement names: the tree of the first name of the statement whose value is a
+    // node of another module (sema binds the names of a `from m import x` to the definitions they
+    // name in `m`, the module itself is not bound)
+    NameHit module_hit = hit;
+    module_hit.module_word = true;
+    Module* foreign = imported_module(document, module_hit);
+    if (foreign == nullptr || foreign == document->mod.get()) {
+        return nullptr;
+    }
+    return module_definition(foreign, hit.id);
+}
+
+// the definition a word of an import names: the binding sema made for it, or, when the word names
+// no binding of its own (the module of a `from m import x`, a relative import, a module sema did
+// not read), the definition the document holds under that word
+Node* import_definition(Document const* document, NameHit const& hit);
+
+// the module a name of an import names, when the word under the cursor is that module
+// (`import m`, `from m import x`): sema binds the names of the statement to the definitions they
+// name in `m`, and the module itself is bound only under its alias (`import m as n`). The module
+// of a `from m import x` is therefore answered from the statement the cursor is on: its names are
+// read in order, and the first one whose value belongs to another tree gives that tree
+Module* imported_module(Document const* document, NameHit const& hit) {
+    if (document == nullptr || !hit.module_word || hit.node == nullptr || !hit.imported_word) {
+        return nullptr;
+    }
+    // the module an `import m as n` names: the binding of the alias is the module itself
+    if (Node* bound = bound_value(document, hit.id)) {
+        return bound->family() == NodeFamily::Module ? dynamic_cast<Module*>(bound) : nullptr;
+    }
+    // the module of a `from m import x`: sema binds the names of the statement to the definitions
+    // they name in `m`, the module itself is not bound. The tree of the first name of the
+    // statement whose value is a node of another module is that module
+    std::vector<Identifier> names;
+    std::vector<Optional<Identifier>> aliases;
+    if (hit.node->kind == NodeKind::Import) {
+        Import const* import = cast<Import>(hit.node);
+        if (import != nullptr) {
+            for (Alias const& alias: import->names) {
+                names.push_back(alias.name);
+                aliases.push_back(alias.asname);
+            }
+        }
+    } else if (hit.node->kind == NodeKind::ImportFrom) {
+        ImportFrom const* from = cast<ImportFrom>(hit.node);
+        if (from != nullptr) {
+            for (Alias const& alias: from->names) {
+                names.push_back(alias.name);
+                aliases.push_back(alias.asname);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < names.size(); i++) {
+        // the name the statement binds: its alias when it has one, its name otherwise
+        Identifier const name = aliases[i].has_value() ? aliases[i].value() : names[i];
+        Node* value           = bound_value(document, name);
+        if (value == nullptr) {
+            continue;
+        }
+        Module* foreign = dynamic_cast<Module*>(GCObject::tree_root(value));
+        if (foreign != nullptr && foreign != document->mod.get()) {
+            return foreign;
+        }
+    }
+    return nullptr;
+}
+
+// the node of the definition a hit names, in the body of `body` (the module of the document), or
+// nullptr when the word is not bound to a definition the server can answer
+Node* definition_at(Document const* document, Node* body, NameHit const& hit) {
     if (document == nullptr || hit.node == nullptr || str(hit.id).empty()) {
         return nullptr;
     }
     // a word of an import (`import m`, `import m as n`, `from m import x`, `from m import x as y`)
     if (hit.imported_word) {
-        return import_definition(store, document, hit);
+        // the module word of the statement is the module itself, in the tree the module was read
+        // from: the names of the statement are bound to the definitions they name there, and the
+        // module is bound only under its alias
+        if (Module* foreign = imported_module(document, hit)) {
+            return foreign;
+        }
+        // a name sema binds without a value (`from m import shout as yell` binds the alias only):
+        // the definition is the one the module the statement names holds under that word
+        if (bound_value(document, hit.id) == nullptr) {
+            return imported_name_definition(document, hit);
+        }
+        return import_definition(document, hit);
     }
     // the attribute of `pt.x`: the declaration sema resolved it to. A module holds no attribute of
     // its own, so sema resolves no attribute of a name bound to a module (`greeter.shout`): the
-    // declaration is the one the module holds under that name
+    // declaration is the one that module holds under that name
     if (hit.node->kind == NodeKind::Attribute) {
         Attribute const* attr = cast<Attribute>(const_cast<Node*>(hit.node));
-        if (attr != nullptr && attr->resolved != nullptr) {
+        if (attr == nullptr) {
+            return nullptr;
+        }
+        if (attr->resolved != nullptr) {
             return attr->resolved->stmt;
         }
-        Name* value = attr != nullptr && attr->value != nullptr ? cast<Name>(attr->value) : nullptr;
+        Name* value = attr->value != nullptr ? cast<Name>(attr->value) : nullptr;
         if (value != nullptr) {
             Node* bound = bound_value(document, value->id);
-            if (bound != nullptr && bound->family() == NodeFamily::Module) {
-                return module_definition(static_cast<Module*>(bound), attr->attr);
+            if (bound != nullptr) {
+                // the value of the attribute is a name bound to a module: the declaration is the
+                // definition that module holds under that name
+                if (bound->family() == NodeFamily::Module) {
+                    return module_definition(static_cast<Module*>(bound), attr->attr);
+                }
+                // the name is bound to a definition of another module (an import): the attribute of
+                // it is the name that module holds under that word
+                Module* foreign = tree_module(bound);
+                if (foreign != nullptr && foreign != document->mod.get()) {
+                    return module_definition(foreign, attr->attr);
+                }
             }
         }
         return nullptr;
@@ -138,48 +342,67 @@ Node* definition_at(DocumentStore& store, Document const* document, NameHit cons
     if (hit.node->kind == NodeKind::FunctionDef || hit.node->kind == NodeKind::ClassDef) {
         return const_cast<Node*>(hit.node);
     }
-    // a name: the binding sema made for it
-    return bound_value(document, hit.id);
+    // a name: the definition of its binding, in the body of the document
+    return definition_of_binding(body, document, hit.id);
 }
 
 // the definition a word of an import names. The names and the aliases of a `from m import x` are
 // bound to the definition they name in `m`, and the name of the module the statement names is bound
 // to the module itself; when the word names no binding of its own (the module of a `from m import
-// x`, a relative import, a module sema did not read) the definition is the module the document
-// holds under that word
-Node* import_definition(DocumentStore& store, Document const* document, NameHit const& hit) {
+// x`, a relative import, a module sema did not read) the definition is the one the document holds
+// under that word
+Node* import_definition(Document const* document, NameHit const& hit) {
     if (document == nullptr || str(hit.id).empty()) {
         return nullptr;
     }
-    BindingEntry const* entry = binding_of(document, hit.id);
-    if (entry != nullptr && entry->value != nullptr) {
-        return entry->value;
-    }
     Node* bound = bound_value(document, hit.id);
-    if (bound != nullptr && bound->family() == NodeFamily::Module) {
-        return bound;
+    if (bound != nullptr) {
+        // a module is answered by the module itself, the other values by the statement that binds
+        // them (`from m import x` binds `x` to the `def` of `m`)
+        if (bound->family() == NodeFamily::Module) {
+            return bound;
+        }
+        return definition_of_binding(document->mod.get(), document, hit.id);
     }
     return document->mod != nullptr ? module_definition(document->mod.get(), hit.id) : nullptr;
 }
 
-// the module a node belongs to: the root of the tree it is in (nullptr: no tree of its own)
-Module* tree_module(Node* node) {
-    return node != nullptr ? dynamic_cast<Module*>(GCObject::tree_root(node)) : nullptr;
+void body_statements(Node* node, std::vector<StmtNode*>& out) {
+    if (node == nullptr) {
+        return;
+    }
+    if (Module* mod = dynamic_cast<Module*>(node)) {
+        for (StmtNode* stmt: mod->body) {
+            out.push_back(stmt);
+        }
+        return;
+    }
+    if (FunctionDef* def = cast<FunctionDef>(node)) {
+        for (StmtNode* stmt: def->body) {
+            out.push_back(stmt);
+        }
+        return;
+    }
+    if (ClassDef* cls = cast<ClassDef>(node)) {
+        for (StmtNode* stmt: cls->body) {
+            out.push_back(stmt);
+        }
+    }
 }
 
-// the definition a module holds under a name: the `def` / `class` of its body whose name is that
-// name, the assignment of that name otherwise (nullptr: the module holds no such name)
 Node* module_definition(Module* module, StringRef const& name) {
     if (module == nullptr || str(name).empty()) {
         return nullptr;
     }
-    for (StmtNode* stmt: module->body) {
+    std::vector<StmtNode*> body;
+    body_statements(module, body);
+    for (StmtNode* stmt: body) {
         if (stmt == nullptr) {
             continue;
         }
         if (stmt->kind == NodeKind::FunctionDef || stmt->kind == NodeKind::ClassDef) {
             // the name of a definition is a word of its source, not a node of the AST: it is
-            // compared with the word of the statement, looked for after its keyword
+            // compared with the name the node carries
             Identifier const named = stmt->kind == NodeKind::FunctionDef
                                          ? cast<FunctionDef>(stmt)->name
                                          : cast<ClassDef>(stmt)->name;
@@ -187,17 +410,62 @@ Node* module_definition(Module* module, StringRef const& name) {
                 return stmt;
             }
         } else if (stmt->kind == NodeKind::Assign || stmt->kind == NodeKind::AnnAssign) {
-            Assign* assign = cast<Assign>(stmt);
-            Name* target = assign != nullptr && !assign->targets.empty()
-                               ? cast<Name>(assign->targets[0])
-                               : nullptr;
-            if (target != nullptr && target->id == name) {
+            if (binding_target(stmt, name) != nullptr) {
                 return stmt;
             }
-            AnnAssign* annotated = cast<AnnAssign>(stmt);
-            Name* annotated_target =
-                annotated != nullptr ? cast<Name>(annotated->target) : nullptr;
-            if (annotated_target != nullptr && annotated_target->id == name) {
+        }
+    }
+    return nullptr;
+}
+
+// the target of `stmt` when it binds `name`: the `Name` of the target of an `Assign` / `AnnAssign`
+// whose target is that name (nullptr: no such target). The target of a statement is the definition
+// of the name it binds, so the definition of a name is answered at its target, not at the value of
+// its binding
+Name* binding_target(StmtNode* stmt, StringRef const& name) {
+    if (stmt == nullptr || str(name).empty()) {
+        return nullptr;
+    }
+    if (Assign* assign = cast<Assign>(stmt)) {
+        for (ExprNode* target: assign->targets) {
+            if (Name* named = cast<Name>(target)) {
+                if (named->id == name) {
+                    return named;
+                }
+            }
+        }
+        return nullptr;
+    }
+    if (AnnAssign* annotated = cast<AnnAssign>(stmt)) {
+        if (Name* named = cast<Name>(annotated->target)) {
+            if (named->id == name) {
+                return named;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// the statement of a body that binds `name` to `value`: the `Assign` / `AnnAssign` whose target is
+// that name and whose value is that node (nullptr: no such statement)
+Node* binding_statement(Node* body_node, Node* value, StringRef const& name) {
+    if (body_node == nullptr || value == nullptr || str(name).empty()) {
+        return nullptr;
+    }
+    std::vector<StmtNode*> body;
+    body_statements(body_node, body);
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr || binding_target(stmt, name) == nullptr) {
+            continue;
+        }
+        if (Assign* assign = cast<Assign>(stmt)) {
+            if (assign->value == value) {
+                return stmt;
+            }
+            continue;
+        }
+        if (AnnAssign* annotated = cast<AnnAssign>(stmt)) {
+            if (annotated->value.has_value() && annotated->value.value() == value) {
                 return stmt;
             }
         }
@@ -217,45 +485,9 @@ std::string line_of(std::string const& text, int lineno) {
     return line_text(lines, text, std::size_t(lineno) - 1);
 }
 
-// a character of an identifier: the word of a name is looked for as a whole word
-bool is_word_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
-// the range of the whole word `word` on the line `lineno` of `text`, looked for from the column
-// `from` (unknown: the word is not on the line, or not as a whole word from there). A word inside
-// another word is not the word: `greet` of `greeting` is not found
-DiagnosticRange word_range(std::string const& text, int lineno, std::string_view word,
-                           std::size_t from = 0) {
-    DiagnosticRange out = DiagnosticRange();
-    if (lineno < 1 || word.empty()) {
-        return out;
-    }
-    Lines const lines  = split_lines(std::string_view(text));
-    std::string line   = line_text(lines, text, std::size_t(lineno) - 1);
-    // the word is looked for as a whole word on the whole line: `from` is the column the search
-    // starts at, and a word that is a part of another word is not the word (`greet` of
-    // `greeting` is not found)
-    std::size_t       at = from <= line.size() ? line.find(word, from) : std::string::npos;
-    while (at != std::string::npos) {
-        bool const before = at > 0 && is_word_char(line[at - 1]);
-        bool const after  = at + word.size() < line.size() && is_word_char(line[at + word.size()]);
-        // a word that is a part of another word is not the word: `greet` of `greeting` is not
-        // found, and `def` of `default` is not found
-        if (!before && !after) {
-            out.lineno         = lineno;
-            out.col_offset     = int(at);
-            out.end_lineno     = lineno;
-            out.end_col_offset = int(at) + int(word.size());
-            return out;
-        }
-        at = line.find(word, at + 1);
-    }
-    return out;
-}
-
 // the word of the source a definition carries: the name of a `def` / `class`, the target of an
-// assignment when it is a name, nothing for the other definitions (an import, a module).
+// assignment, the name of an import (`import m`, `from m import x`), nothing for the other
+// definitions (a module, a call)
 //
 // The word is returned by value: `str` of a `StringRef` makes a `String` (a stringstream, see
 // src/utilities/names.h), so a `string_view` over it would be a view of a temporary that is gone
@@ -285,45 +517,47 @@ std::string definition_word(Node* definition) {
         Name* target = assign != nullptr ? cast<Name>(assign->target) : nullptr;
         return target != nullptr ? std_string(String(str(target->id))) : std::string();
     }
+    case NodeKind::Import: {
+        Import* import = cast<Import>(definition);
+        if (import != nullptr && !import->names.empty()) {
+            // the module an `import m as n` binds is the name it is imported as
+            Alias const& first = import->names[0];
+            if (first.asname.has_value()) {
+                return std_string(String(str(first.asname.value())));
+            }
+            return std_string(String(str(first.name)));
+        }
+        return std::string();
+    }
+    case NodeKind::ImportFrom: {
+        ImportFrom* from = cast<ImportFrom>(definition);
+        if (from != nullptr && !from->names.empty()) {
+            // the name of a `from m import x as y` is the name it is imported as
+            Alias const& first = from->names[0];
+            if (first.asname.has_value()) {
+                return std_string(String(str(first.asname.value())));
+            }
+            return std_string(String(str(first.name)));
+        }
+        return std::string();
+    }
     default:
         return std::string();
     }
 }
 
-// the word of the keyword that introduces a definition, in bytes: the name of a `def` / `class` is
-// looked for after it, so that `def f` does not take the `f` of `def` and `class s` does not take
-// the `s` of `class` (the same rule as the hover, src/lsp/hover.cpp)
-std::size_t keyword_width(Node const* definition) {
-    if (definition == nullptr) {
-        return 0;
-    }
-    if (definition->kind == NodeKind::ClassDef) {
-        return 5;  // "class"
-    }
-    FunctionDef const* def = definition->kind == NodeKind::FunctionDef
-                                 ? static_cast<FunctionDef const*>(definition)
-                                 : nullptr;
-    return def != nullptr && def->async ? 10 : 3;  // "def", "async def"
-}
-
 // the file a module of the store's importer was read from (empty: the server did not read it).
-// The importer looks a module up in its own import paths, which are not those of the server, so
-// the file is looked up in the paths of the store too: the working directory of the process
-// first (where the importer looks first), then the import paths the server was given
+// The importer records the file it read the module from (ImportLib::module_file), which is the file
+// the ranges of its AST are about
 std::string module_file_of(DocumentStore& store, Module* module) {
-    if (module == nullptr) {
+    if (module == nullptr || str(module->name).empty()) {
         return std::string();
     }
-    String const name = String(std_string(module->name));
-    std::string file  = store.module_file(name);
-    if (file.empty()) {
-        file = store.lookup_module_file(name);
-    }
-    return file;
+    return store.module_file(module->name);
 }
 
-// the uri of the document a module is: the uri the client opened it under when the server holds
-// it as one of its documents (the uri of a document is the one the client sent, not a path of the
+// the uri of the document a module is: the uri the client opened it under when the server holds it
+// as one of its documents (the uri of a document is the one the client sent, not a path of the
 // workspace), the file the importer read it from when the module is one it read
 std::string module_uri(DocumentStore& store, Module* module, std::string const& opened_uri) {
     if (module == nullptr) {
@@ -342,11 +576,11 @@ std::string module_uri(DocumentStore& store, Module* module, std::string const& 
     return opened_uri;
 }
 
-// the text of a module the store's importer read: the file it was read from. An imported module
-// is not a document of the client, so its text is not the text of the opened document: the ranges
-// of its AST are about that file, and they are converted with it
+// the text of a module the store's importer read: the file it was read from. An imported module is
+// not a document of the client, so its text is not the text of the opened document: the ranges of
+// its AST are about that file, and they are converted with it
 std::string read_module_text(DocumentStore& store, Module* module) {
-    if (module == nullptr || str(module->name).empty()) {
+    if (module == nullptr) {
         return std::string();
     }
     std::string const file = module_file_of(store, module);
@@ -389,14 +623,10 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
     if (foreign == nullptr) {
         return false;
     }
-    // the text the ranges of the definition are converted with, and the uri of that text: the
-    // text of the client and its uri for the document it holds, the file of the importer and its
-    // uri for a module it read (the AST of an imported module is not the text of the client, and
-    // its ranges are about its own source)
-    //
-    // The text of the document is the text of the client only when the definition is a node of the
-    // document itself: the tree of an imported module is the tree the importer read it from, and
-    // its ranges are about its own file, not about the text of the document that imported it
+    // the text the ranges of the definition are converted with: the text of the client and its uri
+    // for the document it holds, the file of the importer and its uri for a module it read (the
+    // AST of an imported module is not the text of the client, and its ranges are about its own
+    // source)
     bool const in_document = foreign == document->mod.get();
     std::string const text = in_document ? document->text : read_module_text(store, foreign);
     std::string location_uri = module_uri(store, foreign, uri);
@@ -405,8 +635,7 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
     }
     // a module the importer did not read from a file (a module of the runtime, a module that was
     // not found): its ranges are not about a source the client can open, so there is no location
-    // to answer. The definition is still the answer of `textDocument/references`, which looks the
-    // uses of a name up in the documents the server holds
+    // to answer
     if (text.empty()) {
         return false;
     }
@@ -416,22 +645,26 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
     if (!range.known() && definition->family() != NodeFamily::Module) {
         return false;
     }
+    // a module is the file it was read from: its first line, from its first character to its last
+    if (definition->family() == NodeFamily::Module) {
+        DiagnosticRange start = DiagnosticRange::of(1, 0, 0);
+        Lines const lines     = split_lines(std::string_view(text));
+        if (lines.starts.size() > 0) {
+            start.end_lineno     = int(lines.starts.size()) - 1;
+            start.end_col_offset = int(line_text(lines, text, lines.starts.size() - 1).size());
+        }
+        out = location_json(location_uri, start, text);
+        return !out.is_null();
+    }
     // the word of the source the definition carries: the name of a `def` / `class` (looked for
-    // after its keyword, the statement is more than its name) or the target of an assignment. The
-    // word is looked for on the line of the definition, in the text of the module that holds it:
-    // the line of the statement of the module that imported it is a line of that module, and the
-    // word of its own definition is a word of that line
+    // after its keyword, the statement is more than its name), the target of an assignment, the
+    // name of an import. The word is looked for on the line of the definition, in the text of the
+    // module that holds it: the line of the statement of the module that imported it is a line of
+    // that module, and the word of its own definition is a word of that line
     std::string const word = definition_word(definition);
     if (!word.empty()) {
-        // the word of a `def` / `class` is looked for after its keyword (`def` is three bytes,
-        // `class` five, `async def` ten): the statement is more than its name, and the name is the
-        // word after the keyword. The target of an assignment is the word itself, at the column of
-        // the statement, so no keyword is skipped for it
         std::size_t const after = std::size_t(std::max(range.col_offset, 0)) +
                                   keyword_width(definition);
-        // the word is looked for on the line of the definition, in the text of the module that
-        // holds it: the line of the statement of the module that imported it is a line of that
-        // module, and the word of its own definition is a word of that line
         std::string const line = line_of(text, range.lineno);
         DiagnosticRange const named = word_range(line, range.lineno, word, after);
         if (named.known()) {
@@ -452,33 +685,6 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
         out = location_json(location_uri, named_word, text);
         return !out.is_null();
     }
-    // a definition that carries no word of its own (a module, an import): the definition is the
-    // start of the module it names, which is where the client goes when it asks for the module.
-    // The start is the first line of the file the module was read from: the ranges of a module
-    // node are about the module itself, and the text of the module is that file. The first line of
-    // the module is the line of the first statement of its body when it holds one, the first line
-    // of the file otherwise (an empty module)
-    if (definition->family() == NodeFamily::Module || definition->kind == NodeKind::Import ||
-        definition->kind == NodeKind::ImportFrom) {
-        // the module is the file it was read from: its first line, from its first character to its
-        // last. The ranges of a module node are about the module itself, and the text of the module
-        // is that file, so the whole file is the module
-        DiagnosticRange start = DiagnosticRange::of(1, 0, 0);
-        Lines const lines     = split_lines(std::string_view(text));
-        if (lines.starts.size() > 0) {
-            start.end_lineno     = int(lines.starts.size()) - 1;
-            start.end_col_offset = int(line_text(lines, text, lines.starts.size() - 1).size());
-        }
-        jsonrpc::Value const converted = range_json(start, text);
-        if (converted.is_null()) {
-            return false;
-        }
-        jsonrpc::Object members;
-        members.emplace_back("uri", jsonrpc::Value(location_uri));
-        members.emplace_back("range", converted);
-        out = jsonrpc::Value(std::move(members));
-        return !out.is_null();
-    }
     out = location_json(location_uri, range, text);
     return !out.is_null();
 }
@@ -486,16 +692,19 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
 // --------------------------------------------------------------------------------------------
 // The references
 
-// the references of a definition in one document: the word of the name of the definition itself
-// (a `def` / `class`) and every `Name` of the document that carries the name it is bound to
+// a reference of a definition in one document: the word of a `Name` of the document that carries
+// the name the definition is bound to, and the word of the name of a `def` / `class` whose name is
+// that name. The declaration itself (the target of the assignment that binds the name, the name of
+// the definition) is a reference only when the client asked for it, and then only once
 void collect_references(Document const* document, Node* definition, StringRef const& name,
-                        Node const* skip, bool include_declaration,
-                        std::vector<DiagnosticRange>& out) {
+                        bool include_declaration, std::vector<DiagnosticRange>& out) {
     if (document == nullptr || document->mod == nullptr || definition == nullptr ||
         str(name).empty()) {
         return;
     }
-    std::string const text = document->text;
+    // the word of the name the references are looked for, as the `String` a `StringRef` compares
+    // with: the `str` of a `StringRef` is a temporary, so the comparison is made with it here
+    String const word = str(name);
 
     std::function<void(Node*)> walk = [&](Node* node) {
         if (node == nullptr) {
@@ -507,12 +716,13 @@ void collect_references(Document const* document, Node* definition, StringRef co
         // goes on through it (the children of a `def` are the uses of the words of its signature)
         if (node->kind == NodeKind::FunctionDef || node->kind == NodeKind::ClassDef) {
             // the declaration itself: the word of its name, when this is the definition
-            if (node == definition) {
+            if (node == definition && include_declaration) {
                 std::string const word = definition_word(node);
                 if (!word.empty() && range.known()) {
                     std::size_t const after =
                         std::size_t(std::max(range.col_offset, 0)) + keyword_width(node);
-                    DiagnosticRange const named = word_range(text, range.lineno, word, after);
+                    DiagnosticRange const named =
+                        word_range(line_of(document->text, range.lineno), range.lineno, word, after);
                     if (named.known()) {
                         out.push_back(named);
                     }
@@ -520,17 +730,35 @@ void collect_references(Document const* document, Node* definition, StringRef co
             }
         } else if (node->kind == NodeKind::Name) {
             Name* use = cast<Name>(node);
-            if (use != nullptr && str(use->id) == str(name)) {
-                DiagnosticRange const found = DiagnosticRange::of(static_cast<Node const*>(use));
-                // the declaration is not a use of the definition: the target of the assignment
-                // that binds the name, and the definition itself, are answered only when the
-                // client asked for the declaration. The comparison is about the node, not about
-                // a range another document of the same word could carry
-                // a use of the name is a reference of the definition whatever the range it carries:
-                // the declaration is answered only when the client asked for it, and the
-                // definition itself is never a use of itself
-                if (static_cast<Node const*>(use) != skip &&
-                    static_cast<Node const*>(use) != definition) {
+            if (use != nullptr && use->id == word) {
+                // a use of the name is a reference of the definition whatever the range it carries.
+                // The target of the assignment that binds the name is the declaration: it is a
+                // reference only when the client asked for the declaration, and then once
+                bool const declaration =
+                    node == definition ||
+                    (node->get_parent() != nullptr &&
+                     (node->get_parent()->kind == NodeKind::Assign ||
+                      node->get_parent()->kind == NodeKind::AnnAssign) &&
+                     binding_target(cast<StmtNode>(const_cast<Node*>(node->get_parent())), name) !=
+                         nullptr);
+                if (!declaration || include_declaration) {
+                    DiagnosticRange const found =
+                        DiagnosticRange::of(static_cast<Node const*>(use));
+                    if (found.known()) {
+                        out.push_back(found);
+                    }
+                }
+            }
+        } else if (node->kind == NodeKind::Attribute) {
+            // the word of the attribute of `pt.x`: the attribute is a word of the source too, and
+            // it is a reference of the definition when the word is the name the references are
+            // looked for under (`nav_greeter.shout` is a reference of the `def shout`)
+            Attribute const* attr = cast<Attribute>(const_cast<Node*>(node));
+            if (attr != nullptr && attr->attr == name && range.known()) {
+                std::string const line = line_of(document->text, range.lineno);
+                DiagnosticRange found = word_range(line, range.lineno, std_string(str(attr->attr)),
+                                                   std::size_t(std::max(range.col_offset, 0)));
+                if (found.known()) {
                     out.push_back(found);
                 }
             }
@@ -546,29 +774,72 @@ void collect_references(Document const* document, Node* definition, StringRef co
 }
 
 // the documents that read the module a definition belongs to: the document of that module itself,
-// and the documents that hold a binding whose value is a node of it (an import binds the
-// definitions of the module it read)
+// the documents that hold a binding whose value is a node of it (an import binds the definitions of
+// the module it read), and the documents whose module is the module under the name of the module
+// of the definition (the client opened `greeter.py` and the document imports it as `greeter`: the
+// two are different trees, and the uses of the definition are in the one the client opened)
+//
+// a binding sema made without a value (`from m import shout as yell`, a module sema did not read)
+// reads the module the import that binds it names: the name is looked for in the import statements
+// of the document, in order, and the first one whose names are bound in another tree is it
+Module* imports_module(Document const* document, StringRef const& name) {
+    if (document == nullptr || document->mod == nullptr || str(name).empty()) {
+        return nullptr;
+    }
+    for (GCObject* child: document->mod->get_children()) {
+        Node* statement = dynamic_cast<Node*>(child);
+        if (statement == nullptr ||
+            (statement->kind != NodeKind::Import && statement->kind != NodeKind::ImportFrom)) {
+            continue;
+        }
+        NameHit hit;
+        hit.id            = name;
+        hit.node          = statement;
+        hit.imported_word = true;
+        hit.module_word   = false;
+        if (Module* foreign = imported_module(document, hit)) {
+            return foreign;
+        }
+    }
+    return nullptr;
+}
+
 Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* module) {
     Array<std::pair<Document const*, String>> documents;
     if (module == nullptr) {
         return documents;
     }
+    std::string const name = std_string(module->name);
     for (String const& uri: store.opened_uris()) {
         Document const* document = store.document(uri);
         if (document == nullptr || document->mod == nullptr || document->sema == nullptr) {
             continue;
         }
-        if (document->mod.get() == module) {
-            // the document of the module itself: it is answered under the uri the client opened it
-            // under, not under a path of the workspace
-            documents.emplace_back(document, std::string(uri.data(), uri.size()));
-            continue;
-        }
+        // the document of the module itself: the module the client opened under that uri is the
+        // module the importer read it from. The two are different trees when the client opened the
+        // file a document imports (`nav_greeter.py` opened next to the document that reads it), so
+        // the file the module was read from is compared too: the document of that file is the
+        // document of the module
+        bool own = document->mod.get() == module ||
+                   (!name.empty() && std_string(document->mod->name) == name) ||
+                   module_file_of(store, document->mod.get()) == module_file_of(store, module);
+        // the document that read the module: an import binds the names of the module it read, and
+        // the binding of a name of a `from m import x` is the definition of that module. A binding
+        // sema made without a value (`from m import shout as yell`, a module sema did not read) is
+        // read from the module the import names, through the import statement of the document
+        bool reader = false;
         for (BindingEntry const& binding: document->sema->bindings.bindings) {
-            if (binding.value != nullptr && tree_module(binding.value) == module) {
-                documents.emplace_back(document, std::string(uri.data(), uri.size()));
+            if (binding.value != nullptr) {
+                reader = tree_module(binding.value) == module;
+            } else if (binding.imported) {
+                reader = imports_module(document, binding.name) == module;
+            }
+            if (reader) {
                 break;
             }
+        }
+        if (own || reader) {
+            documents.emplace_back(document, std::string(uri.data(), uri.size()));
         }
     }
     return documents;
@@ -644,8 +915,8 @@ jsonrpc::Value definition(DocumentStore& store, jsonrpc::Value const& params) {
     }
 
     jsonrpc::Value location;
-    if (!location_of(store, definition_at(store, document, hit), document, document_uri(params),
-                     location)) {
+    if (!location_of(store, definition_at(document, document->mod.get(), hit), document,
+                     document_uri(params), location)) {
         return jsonrpc::Value();
     }
 
@@ -663,7 +934,7 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
         return jsonrpc::Value();
     }
 
-    Node* definition_node = definition_at(store, document, hit);
+    Node* definition_node = definition_at(document, document->mod.get(), hit);
     if (definition_node == nullptr) {
         return jsonrpc::Value();
     }
@@ -677,7 +948,18 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
         }
     }
 
+    // the name the references are looked for under: the word under the cursor, which is the word
+    // the uses carry (`from m import shout as yell` is used as `yell`, and the `def` it names
+    // carries the word `shout`, which is not a word of the document that reads it). The attribute
+    // of `pt.x` is looked for under the word of the attribute: the word of the value of the
+    // attribute (`nav_greeter` of `nav_greeter.shout`) is not a use of the declaration the
+    // attribute resolves to
+    bool const attribute = hit.node != nullptr && hit.node->kind == NodeKind::Attribute;
+    std::string const named(definition_word(definition_node));
+    String const word(attribute || str(hit.id).empty() ? named : std_string(str(hit.id)));
+
     jsonrpc::Array locations;
+    // the declaration itself, when the client asked for it: the location of the definition, once
     if (include_declaration) {
         jsonrpc::Value location;
         if (location_of(store, definition_node, document, document_uri(params), location)) {
@@ -685,60 +967,39 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
         }
     }
 
-    // the module the references are looked for in: the module of the document the client asked
-    // about. A definition of another module (the `def` an import names) is answered as a
-    // declaration; the uses of that name are the words of the document itself, because an import
-    // binds the name to the definition and the uses of the name are the uses of the word the
-    // document carries (`greet` of `from greeter import greet` is used as `greet` in main.py)
-    Module* module = document->mod.get();
-    // the module the definition belongs to: a definition of another module (the `def` an import
-    // names) is answered from that module, and its uses are the words of the document that read it
+    // the module the references are looked for in: the module the definition belongs to. A
+    // definition of another module (the `def` an import names) is answered from that module, and
+    // its uses are the words of the documents that read it
     Module* owner = tree_module(definition_node);
-    if (owner != nullptr) {
-        module = owner;
-    }
-    // the name the references are looked for under: the word of the definition, which is the word
-    // the uses carry in the module that holds it; the word under the cursor when the definition
-    // carries no word of its own
-    std::string const named(definition_word(definition_node));
-    String name(named.c_str());
-    if (named.empty()) {
-        name = hit.id;
-    }
-    // the word of an `import m` is the module itself: the module carries no word of its own, so
-    // the references are looked for under the word the document carries (`greeter` of
-    // `import greeter`, the `greeter` of `greeter.shout`)
-    std::string const word = definition_word(definition_node);
-
-    // the declaration itself: the target of the assignment that binds the name, when the
-    // references are answered without it. The target is the `Name` of the target of the
-    // assignment: the node itself is the declaration, so the comparison is about the node, not
-    // about a range another document of the same word could carry
-    Node const* skip = nullptr;
-    if (!include_declaration) {
-        Module* owner = tree_module(definition_node);
-        std::string const owner_text =
-            owner == document->mod.get() ? document->text : read_module_text(store, owner);
-        // the target of an assignment is the declaration of the name it binds: it is not a use of
-        // the definition, so it is answered only when the declaration is asked for. The target of
-        // a `def` / `class` is its own name, which is the definition, and the definition itself is
-        // never a reference of itself. The word of the definition is the declaration only when the
-        // definition carries a word of its own: the module of an `import m` carries no word, and
-        // its uses are the references of the module
-        if (!word.empty() && definition_node->kind != NodeKind::FunctionDef &&
-            definition_node->kind != NodeKind::ClassDef) {
-            skip = definition_node;
-        }
+    if (owner == nullptr) {
+        owner = document->mod.get();
     }
 
-    for (auto const& reader: readers(store, module)) {
+    StringRef const name(word);
+    for (auto const& reader: readers(store, owner)) {
         Document const* other = reader.first;
         std::string const other_uri(reader.second);
         std::vector<DiagnosticRange> found;
-        collect_references(other, definition_node, name, skip, include_declaration, found);
+        collect_references(other, definition_node, name, include_declaration, found);
         for (DiagnosticRange const& range: found) {
             jsonrpc::Value location = location_json(other_uri, range, other->text);
-            if (!location.is_null()) {
+            if (location.is_null()) {
+                continue;
+            }
+            // one location once: the same word of the same file is one reference, whatever
+            // document the server read it in
+            bool seen = false;
+            for (jsonrpc::Value const& kept: locations) {
+                jsonrpc::Value const* uri   = kept.find("uri");
+                jsonrpc::Value const* range = kept.find("range");
+                jsonrpc::Value const* own = location.find("range");
+                if (uri != nullptr && range != nullptr && own != nullptr &&
+                    uri->as_string() == other_uri && *range == *own) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) {
                 locations.push_back(std::move(location));
             }
         }
