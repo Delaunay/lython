@@ -19,20 +19,28 @@
 # The lines below are ABSOLUTE record lines of the MUTATED program, pinned deliberately: they
 # are what the analysis reports for this program today, and a change of the order the records
 # come in, of the line a record is given, or of the mutation engine turns this file red on
-# purpose. `delete_definition` drops a line, so every line after it moves up by one, and the
-# line of its record is the line of the use the analysis reports first (`f1`'s body
-# `return a - i0`, line 6 of the mutant): the mutation itself does not know that line, it
-# records `Mutant::line = -1` and the test checks that the record is a line of the mutant whose
-# message names the name the definition left undefined.
+# purpose. A mutation whose `Mutant::line` the text cannot say (`delete_definition`) is pinned
+# here too: the test compares the record's line with the number on the line.
 #
-# The three mutations the program is not of the shape of (`annotation_type`, `return_outside`,
-# `break_outside`) are "-" and checked as a skip: the program has no annotated assignment of a
-# value the mutation can contradict, and its only block ends on the last line of the program,
-# which no statement can be moved out of. `bad_indent` is the shape of the program: its block
-# ends on the last line, which is the "last statement of a block" the mutation needs.
+# `delete_definition` drops a line, so every line after it moves up by one, and the line of its
+# record is the line of the use the analysis reports first (`f1`'s body `return a - i0`, line 6
+# of the mutant): the mutation itself does not know that line, it records `Mutant::line = -1`
+# and the test checks that the record is the pinned line, a line of the mutant, and a record
+# whose message names the name the definition left undefined.
+#
+# `annotation_type` rewrites the value of the first annotated assignment of the program,
+# `i0: int = 0` becomes `i0: int = "s"`, which is the `E-type-incompatible` of line 1.
+#
+# The three mutations the program is not of the shape of (`return_outside`, `break_outside` and,
+# for the corpus, nothing else) are "-" and checked as a skip: the program has no `return` or
+# `break` at the module level of a block that could be left. `bad_indent` is the shape of the
+# program: the last statement of its block is `    pass` of the `for`, the line after it closes
+# the block and the program ends. `call_arity` is the shape of the program too: `print(f0(i0,
+# i1))` is a call of a user function with two arguments, which the seeded sweep never finds (a
+# generated typed program does not call a user function with two arguments).
 #
 delete_definition  E-name-undefined       6  i0  # the first undefined use: `return a - i0`
-annotation_type    -                     -   -   -
+annotation_type    E-type-incompatible    1  i0  # `i0: int = 0` becomes `i0: int = "s"`
 call_arity         E-type-arity         10   -   # the last argument of `print(f0(i1, i0))`
 drop_bracket       E-syntax              -   -   -
 bad_indent         E-indentation         -   -   # a record of the parser: its own line

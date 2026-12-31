@@ -68,13 +68,13 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
 SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
 
-# the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program and
-# FUZZ_mutations_strict_cli runs the same mutants through the CLI contract, so a slow sweep can
-# be run by itself (`ctest -R "^fuzz\.mutations$"`) while `fuzz` keeps the whole binary. The
-# cases are named one ctest each, the way TEST_PARTS names them: a run that asks for several
-# cases at once (`-c a,b,c`, or several names on the command line) selects nothing in this
-# Catch2 -- it reports no case at all and fails the ctest with no assertion -- so a sweep is
-# three ctests, not one command with three names
+# the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program,
+# FUZZ_mutations_strict_cli runs the same mutants through the CLI contract and
+# FUZZ_mutations_corpus pins them on tests/fuzz/cases/mutation_base.py, so one of them can be
+# run by itself while `fuzz` keeps the whole binary. One ctest per case, so a failure names the
+# case that broke; a run that wants all three asks for them in one comma-separated case spec
+# (`fuzz_test "FUZZ_mutations,FUZZ_mutations_strict_cli,FUZZ_mutations_corpus"`), Catch2's `-c`
+# being the section filter, not the case selector
 ADD_TEST(
   NAME fuzz.mutations
   WORKING_DIRECTORY .
