@@ -208,8 +208,9 @@ TypeExpr* SemanticAnalyser::elements_of(TypeExpr* type, int depth) {
     String kind = stub_type_name(type);
     if (!kind.empty()) {
         BuiltinStub const& stub = builtin_stub();
+        StubClass const* cls = stub.ensure(kind);
         if (Overloads const* iter = stub.find_method(kind, "__iter__")) {
-            TypeExpr* returns = substitute((*iter)[0].returns, receiver_params(type, stub.find_class(kind)), type);
+            TypeExpr* returns = substitute((*iter)[0].returns, receiver_params(type, cls), type);
             return protocol_param(returns);
         }
         return nullptr;
@@ -337,7 +338,7 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     int getattribute = cls->get_attribute(StringRef("__getattribute__"));
     if (getattribute != -1) {
         FunctionDef* fun = cast<FunctionDef>(cls->attributes[getattribute].stmt);
-        if (fun == nullptr || stub.method_defs.count(fun) == 0) {
+        if (fun == nullptr || stub.overloads_of(fun) == nullptr) {
             return true;
         }
     }
@@ -977,11 +978,18 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     BuiltinStub const& stub   = builtin_stub();
     TypeExpr*          result = make_ref(n, str(cls->name), Type_t());
 
+    // a class of builtins.pyi: its declarations (its __new__ / __init__, their types) are
+    // analysed by the first lookup of it
+    StubClass const* stub_cls = stub.regular_class(cls);
+    if (stub_cls != nullptr) {
+        stub.ensure(stub_cls);
+    }
+
     // type(x) is a class
-    if (stub.regular_class(cls) != nullptr && str(cls->name) == "type") {
+    if (stub_cls != nullptr && str(cls->name) == "type") {
         result = Type_t();
     }
-    if (open_class(cls) && stub.regular_class(cls) == nullptr) {
+    if (open_class(cls) && stub_cls == nullptr) {
         return result;
     }
 
@@ -996,7 +1004,7 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         // call is an instance of the class only when __new__ says so
         Name* returns = ctor != nullptr && ctor->type != nullptr ? cast<Name>(ctor->type->returns)
                                                                  : nullptr;
-        if (ctor != nullptr && stub.method_defs.find(ctor) == stub.method_defs.end() &&
+        if (ctor != nullptr && stub.overloads_of(ctor) == nullptr &&
             (returns == nullptr || returns->id != cls->name)) {
             result = nullptr;
         }
@@ -1021,7 +1029,7 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     bool object_ctor = stub.object != nullptr && !is_new &&
                        stub.object->get_attribute(StringRef("__init__")) != -1 &&
                        stub.object->attributes[stub.object->get_attribute(StringRef("__init__"))].stmt == ctor;
-    if (object_ctor && stub.regular_class(cls) == nullptr) {
+    if (object_ctor && stub_cls == nullptr) {
         for (StmtNode* stmt: cls->body) {
             if (stmt->kind == NodeKind::AnnAssign) {
                 return result;
@@ -1030,9 +1038,9 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     }
 
     // a constructor declared by builtins.pyi (object, the exceptions, ...)
-    auto declared = stub.method_defs.find(ctor);
-    if (declared != stub.method_defs.end()) {
-        Overloads overloads = *declared->second;
+    Overloads const* declared = stub.overloads_of(ctor);
+    if (declared != nullptr) {
+        Overloads overloads = *declared;
         for (Signature& sig: overloads) {
             sig.name = str(cls->name);
         }
@@ -1317,6 +1325,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     // an object with __call__
     bool known = type != nullptr && !is_unresolved_type(type);
     if (ClassDef* cls = known ? find_class(type) : nullptr) {
+        // a class of builtins.pyi: __call__ is analysed with the class
+        builtin_stub().ensure(cls);
         int call_id = cls->get_attribute(StringRef("__call__"));
         if (call_id != -1) {
             FunctionDef* fun = cast<FunctionDef>(cls->attributes[call_id].stmt);

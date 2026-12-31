@@ -4,18 +4,26 @@
 #include "ast/nodes.h"
 #include "sema/bindings.h"
 
+#include <atomic>
+#include <mutex>
+
 namespace lython {
 
 // The builtins declared by src/sema/builtins.pyi: the builtin functions, the methods of the
 // builtin types (list, str, int, ...), the exception classes.
 //
-// The stub is embedded in the binary and analysed once per process, by the first
-// SemanticAnalyser of the process, lazily. It costs what analysing an 850 line module costs:
-// about 5 ms in an optimized build, 35 ms in an unoptimized -O0 debug build (two thirds
-// parsing); every command that runs sema pays it, the register VM included (`lython rvm`
-// analyses its modules). Generating C++ from the stub at build time would need an AST
-// serializer and a second loader to keep in sync with the parser: speeding up the parser and
-// sema helps every module.
+// The stub is embedded in the binary and loaded once per process, by the first SemanticAnalyser
+// of the process. Loading parses the whole stub (its module, its top level functions, its
+// constants and the declaration table), analyses `object` (every class of every program
+// inherits its attributes) and stops there: the other classes are analysed by the first lookup
+// of them (`ensure`, `find_class`, `find_method`, ...), so a program that only prints 1 never
+// analyses `dict` or `complex`. A class is analysed at most once per process, whatever thread
+// asks for it first (`mutex`); after that its declarations are read only.
+//
+// Parsing the stub is the part that stays in every process (two thirds of what loading cost at
+// -O0 before the classes were made lazy); generating C++ from the stub at build time would need
+// an AST serializer and a second loader to keep in sync with the parser: speeding up the parser
+// and sema helps every module.
 
 // A parameter of a declaration, `type` is nullptr when it is not checked (Any, no annotation)
 struct StubParam {
@@ -48,6 +56,7 @@ struct StubClass {
     Array<StringRef>        type_params;  // class list[T]
     Array<String>           bases;
     bool                    protocol = false;
+    bool                    ready = false;  // the declarations below are analysed (see ensure)
     Dict<String, Overloads> methods;
     Dict<String, TypeExpr*> attributes;
 };
@@ -64,13 +73,27 @@ struct BuiltinStub {
 
     Dict<String, Overloads>           functions;
     Dict<FunctionDef const*, String>  function_defs;  // the declarations of the functions
-    Dict<String, StubClass>           classes;
+    // every class of the stub, by name: the entries are made when the stub is parsed and their
+    // declarations (`methods`, `attributes`, `def->attributes`) when they are first looked up
+    // (`ready`). The entries are never moved and never deleted, the pointers handed out stay
+    // valid while another class is analysed.
+    Dict<String, StubClass*> classes;
     Dict<ClassDef const*, String>     class_defs;     // the regular classes
-    Dict<FunctionDef const*, Overloads const*> method_defs;  // the methods of the classes
+    // the overloads of the methods of the classes: a method is declared when its class is parsed,
+    // its overloads when the class is analysed (BuiltinStub::ensure)
+    Dict<FunctionDef const*, Overloads const*> method_defs;
     ClassDef*                         object = nullptr;
 
     // parse and sema errors of the stub (none expected, see SEMA_Builtin_Stub)
     Array<String> errors;
+
+    // the classes analysed so far: a counter for the tests (SEMA_Builtin_Stub), the lock is
+    // held around it
+    mutable std::atomic<int> analysed = 0;
+
+    // the declarations of a class are analysed by the first lookup of it, by any thread: the
+    // analyser of the stub is shared by every analysis of the process
+    mutable std::recursive_mutex mutex;
 
     StubClass const* find_class(String const& name) const;
 
@@ -81,6 +104,18 @@ struct BuiltinStub {
 
     Overloads const* function(Node const* def) const;
     StubClass const* regular_class(Node const* def) const;
+
+    // the class `name` is analysed (once), the declaration of `def` is read: the sema-built
+    // state of a class of the stub (`attributes`, the type of a method) is only there once the
+    // class was looked up. The entries of `classes` are made at parse time, so the pointers
+    // handed out before and after a call stay the same.
+    StubClass const* ensure(String const& name) const;
+    StubClass const* ensure(ClassDef const* def) const;
+    // the entry itself, by name: the same pointer find_class hands out
+    StubClass const* ensure(StubClass const* entry) const;
+    // the overloads of the method `def` declares (a method of a class of the stub), nullptr
+    // when `def` is not a declaration of the stub
+    Overloads const* overloads_of(FunctionDef const* def) const;
 };
 
 BuiltinStub const& builtin_stub();
