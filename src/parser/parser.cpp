@@ -96,12 +96,16 @@ void Parser::end_from(CommonAttributes* target, CommonAttributes const* node) {
     target->end_lineno     = node->end_lineno;
     target->end_col_offset = node->end_col_offset;
 }
-// the AST does not keep the parentheses, sema needs the ones of a yield (see Yield)
-static void parenthesized_yield(ExprNode* node) {
+// the AST does not keep the parentheses, sema needs them (see Yield::parenthesized):
+// `(yield)`, `(yield from x)`, `(*a)`. python's parser treats a parenthesized yield as an
+// atom and a parenthesized starred expression as one too, and its assignment messages follow
+static void mark_parenthesized(ExprNode* node) {
     if (Yield* yield = cast<Yield>(node)) {
         yield->parenthesized = true;
     } else if (YieldFrom* yield = cast<YieldFrom>(node)) {
         yield->parenthesized = true;
+    } else if (Starred* star = cast<Starred>(node)) {
+        star->parenthesized = true;
     }
 }
 
@@ -1025,7 +1029,7 @@ ExprNode* Parser::parse_target(Node* parent, int depth) {
         // (a) is just a group
         if (!is_list && !comma && elts.size() == 1) {
             set_parenthesized(elts[0], start_tok);
-            parenthesized_yield(elts[0]);
+            mark_parenthesized(elts[0]);
             return elts[0];
         }
 
@@ -3329,7 +3333,7 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
 
             ExprNode* group = p ? p : child;
             parser->set_parenthesized(group, start_tok);
-            parenthesized_yield(group);
+            mark_parenthesized(group);
             return group;
         }
 

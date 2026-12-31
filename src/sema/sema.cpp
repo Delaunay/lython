@@ -5556,13 +5556,15 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
 static bool is_operand(ExprNode* e);
 
 TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
-    // `f() = x`: python suggests `==` when an operand follows the `=`
-    ExprNode* first = n->value;
-    if (TupleExpr* tuple = cast<TupleExpr>(first)) {
-        first = tuple->elts.empty() ? nullptr : tuple->elts[0];
+    // `f() = x`: python suggests `==` when an operand follows the `=` (`f() = 1 if c else 2`).
+    // A parenthesized value is the same expression (`(1 if c else 2)`), so it stays an operand;
+    // a parenthesized target list is not (`(f(), g()) = x` is not an operand either, but the AST
+    // does not keep its parentheses: check_target treats it as a single target)
+    bool operand_value = n->value != nullptr && is_operand(n->value);
+    if (TupleExpr* tuple = cast<TupleExpr>(n->value)) {
+        operand_value = !tuple->elts.empty() && is_operand(tuple->elts[0]);
     }
     // only a single target: `x = f() = 1` is "cannot assign to function call"
-    bool operand_value = first != nullptr && is_operand(first);
     bool single        = n->targets.size() == 1;
     for (int i = 0; i < int(n->targets.size()); i++) {
         check_target(n->targets[i], TargetUse::Assign, operand_value && single);
@@ -6134,7 +6136,8 @@ static const char* expr_name(ExprNode* e) {
 }
 
 // python's parser names the invalid target with "here. Maybe you meant '==' instead of '='?"
-// when the target is an operand (a bitwise_or) followed by `=` and another operand
+// when the target is an operand (a bitwise_or) followed by `=` and another operand.
+// `cast` is a static cast (nodes.h), so every case checks the `kind` before casting.
 static bool is_operand(ExprNode* e) {
     switch (e->kind) {
     case NodeKind::ListExpr:
@@ -6144,8 +6147,9 @@ static bool is_operand(ExprNode* e) {
     case NodeKind::BoolOp:
     case NodeKind::IfExp:
     case NodeKind::Lambda:
-    case NodeKind::NamedExpr:
-    case NodeKind::Starred: return false;
+    case NodeKind::NamedExpr: return true;
+    // `(*a)` is an atom, `*a` is not (python: `(*a) = 1` is "cannot assign to expression")
+    case NodeKind::Starred: return cast<Starred>(e)->parenthesized;
     // `(yield)` is an atom (the AST knows only the parentheses of a yield)
     case NodeKind::Yield: return cast<Yield>(e)->parenthesized;
     case NodeKind::YieldFrom: return cast<YieldFrom>(e)->parenthesized;
@@ -6241,18 +6245,24 @@ bool SemanticAnalyser::check_target(ExprNode* target, TargetUse use, bool last) 
     }
 
     if (ExprNode* invalid = invalid_target(target, false)) {
-        // `f() = 1`, `a, f() = x`: python's parser suggests `==`
+        // python's parser suggests `==` for an `operand` followed by `=` and another operand
+        // (`f() = 1`, `a, f() = x`, `f() = 1 if c else 2`). The AST keeps the parentheses of a
+        // yield and of a starred expression, not the ones of the target list: the suggestion
+        // needs the invalid target to be the whole target or the last element of a tuple target,
+        // so `(f(), g()) = x` gets none (python: "cannot assign to function call")
         bool operand_last = invalid == target;
         if (TupleExpr* tuple = cast<TupleExpr>(target)) {
             operand_last = !tuple->elts.empty() && tuple->elts[tuple->elts.size() - 1] == invalid;
         }
-        // `x = yield = 1` (python's parser has a rule for it), `x = (yield) = 1` is the
-        // usual "cannot assign to yield expression"
+        // `x = yield = 1` (python's parser has a rule for it), `x = (yield) = 1` and `x = (*a) = 1`
+        // are the usual "cannot assign to ...": the parentheses are known, the target list is not
         bool parenthesized = false;
         if (Yield* yield = cast<Yield>(invalid)) {
             parenthesized = yield->parenthesized;
         } else if (YieldFrom* yield = cast<YieldFrom>(invalid)) {
             parenthesized = yield->parenthesized;
+        } else if (Starred* star = cast<Starred>(invalid)) {
+            parenthesized = star->parenthesized;
         }
         if ((invalid->kind == NodeKind::Yield || invalid->kind == NodeKind::YieldFrom) &&
             !parenthesized) {

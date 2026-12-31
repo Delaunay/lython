@@ -293,6 +293,17 @@ TEST_CASE("RVM_compile_errors") {
             "SyntaxError: cannot assign to yield expression (line 2)\n");
     REQUIRE(error("def f():\n    for (yield) in x:\n        pass\n") ==
             "SyntaxError: cannot assign to yield expression (line 2)\n");
+    // the suggestion follows python's `operand = operand`: the AST knows the parentheses of a
+    // yield and of a starred expression, not the ones of the target list
+    REQUIRE(error("(a if b else c) = 1\n") ==
+            "SyntaxError: cannot assign to conditional expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = x if True else 1\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(x := 1) = 2\n") ==
+            "SyntaxError: cannot assign to named expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // the parentheses of a target list are not in the AST: `(f(), g()) = x` and `f(), g() = x`
+    // are both a single target, only the last one gets the suggestion
+    REQUIRE(error("(f(), g()) = x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
     // __debug__ is a constant: nothing can bind it
     for (char const* code: {"__debug__ = 1\n",
                             "a.__debug__ = 1\n",
