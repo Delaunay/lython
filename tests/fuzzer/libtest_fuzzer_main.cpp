@@ -33,6 +33,7 @@
 //      fuzzer module -n 100 -s 1 --check  # 100 programs, what lython does with them
 //      fuzzer typed_program --mutations --list -n 40   # which seed has which mutation
 //
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -153,8 +154,21 @@ static int mutate(Str const& rule, unsigned seed, int max_depth, int budget,
         Outcome o = fuzz::analyse_text(mutant.code);
         bool    ok = (!o.parsed || !o.diagnostics.empty()) && o.code == mutant.code_expected;
         if (ok && !fuzz::parser_record(mutant.code_expected)) {
-            // the record is on the line the mutation touched, in the mutated program
-            ok = o.lineno == mutant.line;
+            if (mutant.line > 0) {
+                // the record is on the line the mutation touched, in the mutated program
+                ok = o.lineno == mutant.line;
+            } else {
+                // the mutation cannot know the line of the record (`delete_definition`): the
+                // record is a line of the mutant that names the name the definition left
+                // undefined
+                std::string mutant_text(mutant.code.data(), mutant.code.size());
+                int lines =
+                    1 + int(std::count(mutant_text.begin(), mutant_text.end(), '\n'));
+                std::string text(o.message.data(), o.message.size());
+                std::string want = std::string("name '")
+                                 + std::string(mutant.name.data(), mutant.name.size()) + "'";
+                ok = o.lineno > 0 && o.lineno <= lines && text.find(want) != std::string::npos;
+            }
         }
         if (ok && mutant.fragment.size() > 0) {
             std::string text(o.message.data(), o.message.size());

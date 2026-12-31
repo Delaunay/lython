@@ -48,7 +48,9 @@ struct Mutant {
     String kind;
     // the mutation the mutant was made with
     Mutation mutation = Mutation::DeleteDefinition;
-    // the line the mutation touched, 1-based, in the mutated program
+    // the line the mutation touched, 1-based, in the mutated program, or `-1` when the mutation
+    // cannot know the line of the record (`delete_definition`: the record is the use the analysis
+    // reports first, and the text does not say which one that is)
     int line = -1;
     // the mutation was applied: false when the program has no line of the shape the mutation
     // needs (the caller reports the skip, it does not check a diagnostic that cannot come)

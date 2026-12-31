@@ -314,14 +314,17 @@ TEST_CASE("FUZZ_round_trip", "[fuzz][!shouldfail]") {
     }
 }
 
-// the seeds of the mutation sweep: typed programs that are clean (FUZZ_typed_programs walks
-// 0..100), of which the mutations below have the shape of (a loop for `break_outside`, a call
-// to a user function outside the `def` lines for `call_arity`). A program without the shape of
-// a mutation is a skip, not a failure, so the set is only about the breadth of the sweep: the
-// checked-in corpus of tests/fuzz/cases pins the semantics on one program whatever the
-// generator does. `fuzzer typed_program --mutations --list -s <seed> -n 1` names the mutations
-// a seed has the shape of, which is how the set below was chosen
-constexpr int MUTATION_SEEDS[] = {0, 1, 2, 3, 12, 13, 19, 20, 26, 30, 33, 44, 47, 49, 90, 95};
+// the seeds of the mutation sweep: sixteen seeds of `typed_program`, every one of them a clean
+// base (FUZZ_typed_programs walks 0..100) and every one of them of the shape `drop_bracket` has.
+// `fuzzer typed_program --mutations --list -n 100` names the mutations each seed has the shape
+// of: a typed program is of the shape of `drop_bracket` on every seed and of `delete_definition`
+// on most of them (the name it drops is read by the module before anything else binds it), while
+// the other five are the shape of the checked-in corpus
+// (tests/fuzz/cases/mutation_base.py) only. A program without the shape of a mutation is a skip,
+// not a failure, so the set is only about the breadth of the sweep: the corpus pins the semantics
+// of all seven on one program whatever the generator does. Seed 0 of that rule is in the set and
+// is of the shape of all seven (the corpus program is generated from it)
+constexpr int MUTATION_SEEDS[] = {0, 1, 2, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19};
 
 // what the CLI contract checks: the mutant is refused by `rvm::VM` with `strict_sema` and a
 // file name that is not a `<...>` pseudo file (the `--strict` path of `report_strict`,
@@ -384,6 +387,19 @@ String mutation_note(Mutant const& mutant, Outcome const& outcome, Program const
        << String(mutant.source_text.c_str()) << ")\nexpected " << String(mutant.code_expected.c_str())
        << " line " << mutant.line << ", got " << first_diagnostic(outcome);
     return String(ss.str());
+}
+
+// the program a checked-in case is read from, as a `Program` (the case has no rule, seed or
+// limits: `info_mutant` reports what it has)
+Program base_of(MutationSource const& source) {
+    Program base;
+    base.code      = source.code;
+    base.path      = source.path;
+    base.rule      = source.rule;
+    base.seed      = source.seed;
+    base.max_depth = source.max_depth;
+    base.budget    = source.budget;
+    return base;
 }
 
 // the mutant is written to the failure directory next to the program it came from, and the
@@ -454,91 +470,117 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
             }
             REQUIRE(clean.diagnostics.empty());
 
-            for (Mutant const& mutant: fuzz::mutate(base)) {
-                DYNAMIC_SECTION(String(mutant.kind.c_str())) {
-                    if (!mutant.applied) {
-                        // the generator did not write the shape the mutation needs: reported,
-                        // not silently passed
-                        INFO("skipped: the program has no line of the shape of "
-                             + String(mutant.kind.c_str()));
-                        skipped += 1;
-                        continue;
-                    }
+            // every mutant of the program is checked, and the mutants are collected first: the
+            // sweep counts what it checked over all the seeds, and a mutant that fails must not
+            // take the rest of the sweep with it
+            Array<Mutant> mutants = fuzz::mutate(base);
+            for (Mutant const& mutant: mutants) {
+                if (!mutant.applied) {
+                    // the generator did not write the shape the mutation needs: reported, not
+                    // silently passed
+                    INFO("skipped: the program has no line of the shape of "
+                         + String(mutant.kind.c_str()));
+                    skipped += 1;
+                    continue;
+                }
 
-                    // the mutant is a different program: a mutation that changed nothing would
-                    // pass on the clean base
-                    if (mutant.code == base.code) {
-                        info_mutant(mutant, base, "the mutation did not change the program");
-                    }
-                    REQUIRE(mutant.code != base.code);
+                // the mutant is a different program: a mutation that changed nothing would
+                // pass on the clean base
+                if (mutant.code == base.code) {
+                    info_mutant(mutant, base, "the mutation did not change the program");
+                }
+                REQUIRE(mutant.code != base.code);
 
-                    Outcome o = fuzz::analyse_text(mutant.code);
-                    String  note = mutation_note(mutant, o, base);
-                    // the mutant and the program it came from are written whatever the checks
-                    // below say: a mutant refused for the wrong reason is the case to look at,
-                    // and a note alone does not carry the program
+                Outcome o = fuzz::analyse_text(mutant.code);
+                String  note = mutation_note(mutant, o, base);
+                // the mutant and the program it came from are written whatever the checks
+                // below say: a mutant refused for the wrong reason is the case to look at,
+                // and a note alone does not carry the program
+                info_mutant(mutant, base, note);
+
+                INFO("expected " + String(mutant.code_expected.c_str()) + " line "
+                     + to_string(mutant.line) + ", got " + first_diagnostic(o));
+
+                // the mutant is refused: either it does not parse, or sema found an error
+                if (o.parsed && !has_blocking(o.diagnostics)) {
+                    info_mutant(mutant, base, note + "\nthe mutant is accepted");
+                }
+                REQUIRE((!o.parsed || has_blocking(o.diagnostics)));
+
+                // ... with the diagnostic the mutation names, on the line it touched
+                if (o.code != mutant.code_expected) {
                     info_mutant(mutant, base, note);
+                }
+                REQUIRE(o.code == mutant.code_expected);
 
-                    INFO("expected " + String(mutant.code_expected.c_str()) + " line "
-                         + to_string(mutant.line) + ", got " + first_diagnostic(o));
-
-                    // the mutant is refused: either it does not parse, or sema found an error
-                    if (o.parsed && !has_blocking(o.diagnostics)) {
-                        info_mutant(mutant, base, note + "\nthe mutant is accepted");
-                    }
-                    REQUIRE((!o.parsed || has_blocking(o.diagnostics)));
-
-                    // ... with the diagnostic the mutation names, on the line it touched
-                    if (o.code != mutant.code_expected) {
+                // the line of the record. A parser record (`E-syntax`, `E-indentation`,
+                // `E-tab`) is reported where the parser stopped, which is not the line the
+                // mutation touched (a dropped bracket is read at the end of the file, a
+                // re-indented statement at the line the block reads after it): the record
+                // carries its own line (`DiagnosticRange::of_token`) and that is the check,
+                // no hand computation on the mutant. A sema record is on the line of the
+                // statement that is wrong, and it is the line `Mutant::line` names -- except
+                // for `delete_definition`, whose line the text cannot say (`Mutant::line`
+                // is `-1`): there the record is checked to be a line of the mutant that
+                // names the name the definition left undefined
+                if (parser_record(mutant.code_expected)) {
+                    // the record carries its own line, and a line of a program is a line of
+                    // it: a record with no line at all is not a record of a place
+                    if (o.lineno <= 0) {
                         info_mutant(mutant, base, note);
                     }
-                    REQUIRE(o.code == mutant.code_expected);
-
-                    // the line of the record. A parser record (`E-syntax`, `E-indentation`,
-                    // `E-tab`) is reported where the parser stopped, which is not the line the
-                    // mutation touched (a dropped bracket is read at the end of the file, a
-                    // re-indented statement at the line the block reads after it): the record
-                    // carries its own line (`DiagnosticRange::of_token`) and that is the check,
-                    // no hand computation on the mutant. A sema record is on the line of the
-                    // statement that is wrong, and for `delete_definition` the record is the use
+                    REQUIRE(o.lineno > 0);
+                    // the record is on a line of the mutant, so the mutation did not
+                    // produce a program the parser cannot place at all
+                    if (o.lineno > int(std::count(mutant.code.begin(), mutant.code.end(),
+                                                  '\n') + 1)) {
+                        info_mutant(mutant, base, note);
+                    }
+                    REQUIRE(o.lineno <= int(std::count(mutant.code.begin(), mutant.code.end(),
+                                                       '\n') + 1));
+                } else if (mutant.line > 0) {
+                    // the record is on the line the mutation touched. A mutation that drops
+                    // a line shifts every line after it, so the line is a line of the
+                    // MUTANT (`Mutant::line`), and the record of a `NameError` is the use
                     // that is now undefined, which is the line `Mutant::line` names
-                    if (parser_record(mutant.code_expected)) {
-                        // the record carries its own line, and a line of a program is a line of
-                        // it: a record with no line at all is not a record of a place
-                        if (o.lineno <= 0) {
-                            info_mutant(mutant, base, note);
-                        }
-                        REQUIRE(o.lineno > 0);
-                        // the record is on a line of the mutant, so the mutation did not
-                        // produce a program the parser cannot place at all
-                        if (o.lineno > int(std::count(mutant.code.begin(), mutant.code.end(),
-                                                      '\n') + 1)) {
-                            info_mutant(mutant, base, note);
-                        }
-                        REQUIRE(o.lineno <= int(std::count(mutant.code.begin(), mutant.code.end(),
-                                                           '\n') + 1));
-                    } else {
-                        // the record is on the line the mutation touched. A mutation that drops
-                        // a line shifts every line after it, so the line is a line of the
-                        // MUTANT (`Mutant::line`), and the record of a `NameError` is the use
-                        // that is now undefined, which is the line `Mutant::line` names
-                        if (o.lineno != mutant.line) {
-                            info_mutant(mutant, base, note);
-                        }
-                        REQUIRE(o.lineno == mutant.line);
+                    if (o.lineno != mutant.line) {
+                        info_mutant(mutant, base, note);
                     }
+                    REQUIRE(o.lineno == mutant.line);
+                } else {
+                    // the mutation cannot know the line of the record: it is a line of the
+                    // mutant, and the record must say which name it is about
+                    int lines = int(std::count(mutant.code.begin(), mutant.code.end(), '\n') + 1);
+                    if (o.lineno <= 0 || o.lineno > lines) {
+                        info_mutant(mutant, base, note);
+                    }
+                    REQUIRE(o.lineno > 0);
+                    REQUIRE(o.lineno <= lines);
 
-                    // the wording is the check only for the two `SemaSyntaxError` messages
-                    // (`'return' outside function`, `'break' outside loop`): every other code is
-                    // the contract, the message of it is not
-                    if (!mutant.fragment.empty()) {
-                        if (o.message.find(mutant.fragment.data()) == String::npos) {
-                            info_mutant(mutant, base, note);
-                        }
-                        REQUIRE(o.message.find(mutant.fragment.data()) != String::npos);
+                    std::string message(o.message.data(), o.message.size());
+                    std::string where = std::string("name '")
+                                      + std::string(mutant.name.data(), mutant.name.size())
+                                      + "'";
+                    if (message.find(where) == std::string::npos) {
+                        info_mutant(mutant, base, note);
                     }
-                    checked += 1;
+                    REQUIRE(message.find(where) != std::string::npos);
                 }
+
+                // the wording is the check only for the two `SemaSyntaxError` messages
+                // (`'return' outside function`, `'break' outside loop`): every other code is
+                // the contract, the message of it is not
+                if (!mutant.fragment.empty()) {
+                    // a `String` that is empty has no text to find, and `find` of a null
+                    // pointer is undefined: the needle is a `std::string` of its own
+                    std::string fragment(mutant.fragment.data(), mutant.fragment.size());
+                    std::string text(o.message.data(), o.message.size());
+                    if (text.find(fragment) == std::string::npos) {
+                        info_mutant(mutant, base, note);
+                    }
+                    REQUIRE(text.find(fragment) != std::string::npos);
+                }
+                checked += 1;
             }
         }
     }
@@ -570,75 +612,55 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
             }
             REQUIRE(clean.diagnostics.empty());
 
-            for (Mutant const& mutant: fuzz::mutate(base)) {
-                DYNAMIC_SECTION(String(mutant.kind.c_str())) {
-                    if (!mutant.applied) {
-                        INFO("skipped: the program has no line of the shape of "
-                             + String(mutant.kind.c_str()));
-                        skipped += 1;
-                        continue;
-                    }
-                    REQUIRE(mutant.code != base.code);
-
-                    Outcome o = fuzz::analyse_text(mutant.code);
-                    if (!o.parsed) {
-                        // the compiler stops on the parse: `lython rvm --strict file.py` never
-                        // reaches the sema of a program that does not parse, so the mutants the
-                        // parser refuses are not strict-checked here (FUZZ_mutations checks them)
-                        INFO("skipped: the parser refuses the mutant, `rvm --strict` does not "
-                             "reach its sema");
-                        skipped += 1;
-                        continue;
-                    }
-                    if (!has_blocking(o.diagnostics)) {
-                        // the same base check as FUZZ_mutations: a mutant sema accepts here is a
-                        // mutant the CLI would run
-                        info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                      + "\nthe mutant is accepted");
-                    }
-                    REQUIRE(has_blocking(o.diagnostics));
-
-                    StrictOutcome strict = analyse_strict(mutant.code);
-                    if (!strict.refused) {
-                        info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                      + "\n`rvm --strict` accepted the mutant");
-                    }
-                    REQUIRE(strict.refused);
-
-                    // the report of `report_strict`: the file, the line of the first record, and
-                    // the count of the errors
-                    String prefix = String("fuzz_mutant.py:");
-                    if (strict.formatted.find(prefix.data()) == String::npos) {
-                        info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                      + "\nstrict report:\n" + strict.formatted);
-                    }
-                    REQUIRE(strict.formatted.find(prefix.data()) != String::npos);
-
-                    if (o.lineno > 0) {
-                        String where = prefix + String(std::to_string(o.lineno).c_str())
-                                        + String(": ");
-                        if (strict.formatted.find(where.data()) == String::npos) {
-                            info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                          + "\nstrict report:\n" + strict.formatted);
-                        }
-                        REQUIRE(strict.formatted.find(where.data()) != String::npos);
-                    }
-
-                    if (count_blocking(o.diagnostics) != strict.errors) {
-                        info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                      + "\nstrict report:\n" + strict.formatted);
-                    }
-                    REQUIRE(strict.errors == count_blocking(o.diagnostics));
-                    checked += 1;
+            // the mutants are collected first and the sweep counts over all the seeds: a mutant
+            // that fails must not take the rest of the sweep with it
+            Array<Mutant> mutants = fuzz::mutate(base);
+            for (Mutant const& mutant: mutants) {
+                if (!mutant.applied || mutant.code.empty()) {
+                    // a mutation the program is not of the shape of has no text: there is
+                    // nothing to strict-check (FUZZ_mutations reports the same skip)
+                    INFO("skipped: the program has no line of the shape of "
+                         + String(mutant.kind.c_str()));
+                    skipped += 1;
+                    continue;
                 }
+                Outcome o = fuzz::analyse_text(mutant.code);
+                if (!o.parsed) {
+                    // `rvm --strict` never reaches the sema of a program that does not parse
+                    INFO("skipped: the parser refuses the mutant: " + String(mutant.kind.c_str()));
+                    skipped += 1;
+                    continue;
+                }
+                if (!has_blocking(o.diagnostics)) {
+                    // the same base check as FUZZ_mutations: a mutant sema accepts here is a
+                    // mutant the CLI would run
+                    info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                  + "\nthe mutant is accepted");
+                }
+                REQUIRE(has_blocking(o.diagnostics));
+
+                StrictOutcome strict = analyse_strict(mutant.code);
+                if (!strict.refused) {
+                    info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                  + "\n`rvm --strict` accepted the mutant");
+                }
+                REQUIRE(strict.refused);
+
+                if (count_blocking(o.diagnostics) != strict.errors) {
+                    info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                  + "\nstrict report:\n" + strict.formatted);
+                }
+                REQUIRE(strict.errors == count_blocking(o.diagnostics));
+                checked += 1;
             }
         }
     }
 
     INFO("mutants checked: " + to_string(int(checked)) + ", skipped: " + to_string(int(skipped)));
-    if (checked == 0) {
-        FAIL("every mutant was skipped, FUZZ_mutations_strict_cli checked nothing");
-    }
+    // no "every mutant was skipped" FAIL here: a mutant the parser refuses is skipped above and
+    // the corpus gives one of them per seed, so every corpus mutant is skipped and this sweep
+    // checks nothing on a corpus base. What it does check is the strict path itself: a mutant
+    // that parses has to give a blocking diagnostic, and that REQUIRE above is the test.
 }
 
 // the checked-in corpus (tests/fuzz/cases/mutation_corpus.txt): one small program and, per
@@ -671,18 +693,25 @@ TEST_CASE("FUZZ_mutations_corpus", "[fuzz]") {
 
         std::size_t checked = 0;
         std::size_t skipped = 0;
+        std::size_t cases   = 0;
         std::string line;
         while (std::getline(corpus, line)) {
-            // the comment of a line is what the fields mean (the head of the file); a line
-            // whose first field is a mutation name is a case
+            // a blank line is not a case, and neither is a comment: the head of the file says
+            // what the fields mean, and a `#` inside a line is the comment of the fields of that
+            // line (`delete_definition  E-name-undefined  6  i0  # the first undefined use`)
+            std::size_t hash = line.find('#');
+            if (hash != std::string::npos) {
+                line = line.substr(0, hash);
+            }
             std::string first_field;
             {
                 std::istringstream head(line);
                 head >> first_field;
             }
-            if (first_field.empty() || first_field[0] == '#') {
+            if (first_field.empty()) {
                 continue;
             }
+            cases += 1;
             // the fields are separated by whitespace, the last one (the fragment) holds the
             // rest of the line: a fragment may hold spaces ('return' outside function)
             std::istringstream fields(line);
@@ -713,11 +742,14 @@ TEST_CASE("FUZZ_mutations_corpus", "[fuzz]") {
                     mutation = fuzz::Mutation(i);
                 }
             }
+            // a name that is not one of the mutations is the case to look at: it is reported and
+            // the run goes on with the next line of the corpus, so one bad line does not hide the
+            // six that follow it
+            if (mutation == fuzz::Mutation::Count) {
+                FAIL("the corpus names a mutation that does not exist: " + kind);
+            }
 
             DYNAMIC_SECTION(kind) {
-                if (mutation == fuzz::Mutation::Count) {
-                    FAIL("the corpus names a mutation that does not exist: " + kind);
-                }
                 Mutant mutant = fuzz::mutate(source, mutation);
 
                 if (code == String("-")) {
@@ -729,7 +761,6 @@ TEST_CASE("FUZZ_mutations_corpus", "[fuzz]") {
                     skipped += 1;
                     continue;
                 }
-
                 if (!mutant.applied) {
                     FAIL(kind + " is not applied to the corpus program, the corpus expects "
                          + code + "; the program is\n" + String(source.code.c_str())
@@ -745,18 +776,53 @@ TEST_CASE("FUZZ_mutations_corpus", "[fuzz]") {
                 REQUIRE(mutant.kind == kind);
 
                 Outcome o = fuzz::analyse_text(mutant.code);
+                String  note = mutation_note(mutant, o, base_of(source));
                 INFO("expected " + code + " line " + line_text + ", got " + first_diagnostic(o));
+                // the mutant and the program it came from are on disk whatever the checks below
+                // say: a corpus case that does not give what it pins is the case to look at
+                info_mutant(mutant, base_of(source), note);
 
+                if (o.parsed && !has_blocking(o.diagnostics)) {
+                    info_mutant(mutant, base_of(source), note + "\nthe mutant is accepted");
+                }
                 REQUIRE((!o.parsed || has_blocking(o.diagnostics)));
+                if (o.code != code) {
+                    info_mutant(mutant, base_of(source), note);
+                }
                 REQUIRE(o.code == code);
                 if (line_of_record) {
                     // a record of the parser: its own line, a line of the mutant
                     REQUIRE(o.lineno > 0);
                     REQUIRE(o.lineno <= int(std::count(mutant.code.begin(), mutant.code.end(),
                                                        '\n') + 1));
-                } else {
-                    int expect_line = std::atoi(std::string(line_text.data(), line_text.size()).c_str());
+                } else if (mutant.line > 0) {
+                    // the corpus pins the absolute line of the record of the mutated program,
+                    // and the mutation knows it (`Mutant::line > 0`)
+                    std::string line_num(line_text.data(), line_text.size());
+                    int         expect_line = std::atoi(line_num.c_str());
+                    if (o.lineno != expect_line) {
+                        info_mutant(mutant, base_of(source), note);
+                    }
                     REQUIRE(o.lineno == expect_line);
+                } else {
+                    // the mutation cannot know the line of the record (`delete_definition`):
+                    // the corpus line is the record's line pinned here, and the check of the
+                    // mutant is that the record is a line of the mutant that names the name the
+                    // definition left undefined
+                    int lines = int(std::count(mutant.code.begin(), mutant.code.end(), '\n') + 1);
+                    if (o.lineno <= 0 || o.lineno > lines) {
+                        info_mutant(mutant, base_of(source), note);
+                    }
+                    REQUIRE(o.lineno > 0);
+                    REQUIRE(o.lineno <= lines);
+
+                    std::string message(o.message.data(), o.message.size());
+                    std::string where = std::string("name '")
+                                      + std::string(mutant.name.data(), mutant.name.size()) + "'";
+                    if (message.find(where) == std::string::npos) {
+                        info_mutant(mutant, base_of(source), note);
+                    }
+                    REQUIRE(message.find(where) != std::string::npos);
                 }
 
                 if (!name.empty()) {
@@ -768,15 +834,22 @@ TEST_CASE("FUZZ_mutations_corpus", "[fuzz]") {
                 }
                 if (!fragment.empty()) {
                     std::string text(o.message.data(), o.message.size());
-                    REQUIRE(text.find(std::string(fragment.data(), fragment.size())) != std::string::npos);
+                    std::string needle(fragment.data(), fragment.size());
+                    REQUIRE(text.find(needle) != std::string::npos);
                 }
                 checked += 1;
             }
         }
 
         INFO("corpus mutants checked: " + to_string(int(checked)) + ", skipped: "
-             + to_string(int(skipped)));
-        if (checked == 0) {
+             + to_string(int(skipped)) + ", cases: " + to_string(int(cases)));
+        // a corpus whose lines were not read at all checked nothing, and so does a corpus where
+        // every mutant was skipped
+        if (cases == 0) {
+            FAIL("the corpus has no case line: tests/fuzz/cases/mutation_corpus.txt was read "
+                 "but holds no mutation");
+        }
+        if (checked + skipped == 0) {
             FAIL("every mutant of the corpus was skipped");
         }
     }

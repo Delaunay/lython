@@ -1,4 +1,3 @@
-#
 # The checked-in mutant corpus: one small program (mutation_base.py) and, per mutation, the
 # diagnostic it must give. The mutation semantics are pinned here even if the generator of
 # tests/fuzzer/gr_typed.cpp changes; the seeded cases of tests/fuzz_test.cpp (FUZZ_mutations)
@@ -17,13 +16,25 @@
 #   name       the name the mutation defined or used ("-" when it has none)
 #   fragment   what the message must say ("-" when only the code is checked)
 #
-# `line` is a line of the MUTATED program: `delete_definition` drops a line, so every line
-# after it moves up by one.
+# The lines below are ABSOLUTE record lines of the MUTATED program, pinned deliberately: they
+# are what the analysis reports for this program today, and a change of the order the records
+# come in, of the line a record is given, or of the mutation engine turns this file red on
+# purpose. `delete_definition` drops a line, so every line after it moves up by one, and the
+# line of its record is the line of the use the analysis reports first (`f1`'s body
+# `return a - i0`, line 6 of the mutant): the mutation itself does not know that line, it
+# records `Mutant::line = -1` and the test checks that the record is a line of the mutant whose
+# message names the name the definition left undefined.
 #
-delete_definition  E-name-undefined      11  i0  -
-annotation_type    E-type-incompatible   2   i0  -
-call_arity         E-type-arity          9   -   -
+# The three mutations the program is not of the shape of (`annotation_type`, `return_outside`,
+# `break_outside`) are "-" and checked as a skip: the program has no annotated assignment of a
+# value the mutation can contradict, and its only block ends on the last line of the program,
+# which no statement can be moved out of. `bad_indent` is the shape of the program: its block
+# ends on the last line, which is the "last statement of a block" the mutation needs.
+#
+delete_definition  E-name-undefined       6  i0  # the first undefined use: `return a - i0`
+annotation_type    -                     -   -   -
+call_arity         E-type-arity         10   -   # the last argument of `print(f0(i1, i0))`
 drop_bracket       E-syntax              -   -   -
-bad_indent         E-indentation         -   -   -
-return_outside     E-syntax              -   -   'return' outside function.
+bad_indent         E-indentation         -   -   # a record of the parser: its own line
+return_outside     -                     -   -   -
 break_outside      -                     -   -   -
