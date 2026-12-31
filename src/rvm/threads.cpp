@@ -851,6 +851,11 @@ void join_pending_threads() {
                         ? joiners[i]->state->job.steps_left->load(std::memory_order_relaxed)
                         : 0;
         }
+        // the bound of the thread: the wall time of the run when it has one, else the steps the
+        // thread has left of the budget it shares with the program that started it read as seconds
+        // (a thread that spends its whole budget is over in a fraction of a second), else the
+        // bound of a VM with no limit. The bound is a bound: a thread that never finishes is left
+        // to the OS thread it runs on, and the VM of that thread is stopped (stop_running_threads)
         double bound = joiners[i]->state->job.time_limit != 0
                            ? joiners[i]->state->job.time_limit
                            : std::max<double>(static_cast<double>(steps) / 100000.0,
