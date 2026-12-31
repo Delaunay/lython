@@ -90,7 +90,7 @@ class Parser {
         // lookup the module
 
         try {
-            parse_body(module, module->body, 0);
+            parse_body(module, module, module->body, 0);
         } catch (ParsingException const&) {
             // this is SyntaxError: Expected a body
             // it was inserted by parse_body
@@ -110,7 +110,12 @@ class Parser {
     // the package `a` (Module::name / Module::package, the relative imports and `__name__`)
     Module* parse_module();
 
-    Token  parse_body(Node* parent, Array<StmtNode*>& out, int depth);
+    // `owner` is the node the statements of the block belong to: they are made under it and
+    // parented to it (GCObject::add_child), so a walk of the tree (sema's soundness rules, the
+    // hover of the LSP) reads the block of a definition from the definition. `parent` is the node
+    // the expressions of the block are made under (a `case` clause is not a node of its own, its
+    // body belongs to the `match` statement)
+    Token  parse_body(Node* owner, Node* parent, Array<StmtNode*>& out, int depth);
     Token  parse_except_handler(Try* parent, Array<ExceptHandler>& out, int depth);
     void   parse_alias(Node* parent, Array<Alias>& out, int depth, Array<int>* lines = nullptr);
     Token  parse_match_case(Node* parent, Array<MatchCase>& out, int depth);
