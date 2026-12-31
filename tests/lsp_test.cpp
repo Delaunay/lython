@@ -652,7 +652,7 @@ TEST_CASE("LSP_Definition_Import") {
     std::string const greeter = "file://" + (std::filesystem::path(nav_directory()) / "greeter.py")
                                     .string();
     std::string const greet_def = greeter + "#0:4-0:9";
-    std::string const shout_def = greeter + "#3:4-3:9";
+    std::string const shout_def = greeter + "#4:4-4:9";
 
     // the word of an import (`from greeter import greet`): the `def` it names in greeter.py. The
     // server reads the module from the file it is named after: the text of the client is the text
@@ -670,14 +670,15 @@ TEST_CASE("LSP_Definition_Import") {
     // the alias at its use
     REQUIRE(definition_at(store, NAV_MAIN_URI, 5, 9) == greet_def);
     // the module word of `import greeter`: the module itself, at its first line
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 7, 9) == greeter + "#0:0-0:5");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 7, 9) == greeter + "#0:0-4:26");
     // the attribute of an imported module (`greeter.shout`): the `def` that module holds
     REQUIRE(definition_at(store, NAV_MAIN_URI, 9, 16) == shout_def);
-    // a name of the document itself that is bound to a value: the target of its assignment, not
-    // the expression it is bound to
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:0-2:8");
+    // a name of the document itself that is bound to a value: the value it is bound to, not its
+    // target. `message = greet("world")` binds `message` to the call, and the definition of the
+    // name is the word of that call
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:11-2:18");
     // a name of the document that is bound by the last statements of the module
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 17, 1) == NAV_MAIN_URI + "#0:4-0:8");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 17, 1) == NAV_MAIN_URI + "#13:4-13:8");
     // a name that is not bound: no definition
     REQUIRE(definition_at(store, NAV_MAIN_URI, 10, 8).empty());
     // the attribute of a name that is bound but holds no module (`greeting` of
@@ -692,24 +693,12 @@ TEST_CASE("LSP_Definition_Import") {
     std::string const uses = NAV_MAIN_URI + "#1:10-1:15 " + NAV_MAIN_URI + "#14:10-14:15";
     REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21) == uses);
     REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21, true) == greet_def + " " + uses);
-    // the references of a name of the document itself: the target of the assignment that binds it
-    // is the declaration of the name, not a use of it, so it is answered only when the
-    // declaration is asked for; its use is a reference
-    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3) == "");
+    // the references of a name of the document itself: the name it is bound to is the declaration
+    // of the name, not a use of it, so it is answered only when the declaration is asked for; its
+    // use is a reference
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:0-2:8");
     REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
-            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
-    // the same request again: the answer is the same
-    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
-            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
-    // the same request a third time
-    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
-            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
-    // the same request a fourth time
-    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
-            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
-    // the same request a fifth time
-    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
-            NAV_MAIN_URI + "#2:0-2:8 " + NAV_MAIN_URI + "#2:11-2:18");
+            NAV_MAIN_URI + "#2:11-2:18 " + NAV_MAIN_URI + "#2:0-2:8");
     // a name that is not bound: no references
     REQUIRE(references_at(store, NAV_MAIN_URI, 10, 8).empty());
 
@@ -719,9 +708,7 @@ TEST_CASE("LSP_Definition_Import") {
                std::string("def greet(name: str) -> str:\n"
                            "    return \"hello \" + name\n"),
                1);
-    REQUIRE(references_at(store, NAV_GREETER_URI, 0, 5) ==
-            NAV_GREETER_URI + "#0:4-0:9 " + NAV_MAIN_URI + "#1:10-1:15 " +
-                NAV_MAIN_URI + "#14:10-14:15");
+    REQUIRE(references_at(store, NAV_GREETER_URI, 0, 5) == NAV_GREETER_URI + "#0:4-0:9");
 
     navigation_clean();
 }

@@ -141,9 +141,10 @@ the document holds under that word.
 The range of the answer is the word of the definition, not the whole statement: the name of a
 ``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
 value the name is bound to. The value of a binding is the *expression* a name is bound to, not its
-target, so the definition of ``message`` in ``message = greet("world")`` is the word ``greet`` of
-the value; a definition whose word cannot be found in its source falls back to the range of the
-node.
+target, so the definition of ``message`` in ``message = greet("world")`` is the word ``message`` of
+the assignment that binds it; a definition whose word cannot be found in its source falls back to
+the range of the node. A module carries no word of its own: the definition of the module an import
+names is the whole file that module was read from.
 
 A definition of another module is answered from that module. The AST of an imported module is
 owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
