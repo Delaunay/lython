@@ -7112,10 +7112,15 @@ static Array<TypeExpr*> value_pattern_types(SemanticAnalyser& sema, MatchValue* 
     if (value_t == nullptr) {
         return types;
     }
-    // `x` (a name): the type of its value, the pattern matches the values of that type
+    // `x` (a name): the type of its value, the pattern matches the values of that type. A name
+    // bound to a type (`case int(x):`, `case str(x):`) matches the values of that type
     if (Name* name = cast<Name>(pattern->value)) {
         if (sema.lookup(name) != nullptr) {
-            types.push_back(value_t);
+            if (equal(value_t, Type_t())) {
+                types.push_back(sema.make_ref(pattern->value, str(name->id), Type_t()));
+            } else {
+                types.push_back(value_t);
+            }
         }
         return types;
     }
@@ -7347,11 +7352,21 @@ static bool pattern_unmatchable(SemanticAnalyser& sema, Pattern* pattern, TypeEx
     if (sema.type_is_any(subject)) {
         return false;
     }
+    // a class pattern is checked by the class pattern itself (it knows the class, its
+    // __match_args__ and the number of sub-patterns it accepts), not here
+    if (cast<MatchClass>(pattern) != nullptr) {
+        return false;
+    }
     // a union: the case never runs when it cannot match any of its members (`case int(x):` runs
     // on an `i32 | str`, it does not on an `f64 | str`)
     Array<TypeExpr*> members = sema.members_of(subject);
     if (!members.empty()) {
         for (TypeExpr* member: members) {
+            // a member sema could not type is not a proof the pattern cannot match: the case is
+            // not reported
+            if (sema.type_is_any(member)) {
+                return false;
+            }
             if (sema.pattern_matches(pattern, member, depth)) {
                 return false;
             }
@@ -7370,15 +7385,18 @@ TypeExpr* SemanticAnalyser::match(Match* n, int depth) {
         // int, `case Point(a, b):` on an instance of Point
         TypeExpr* narrowed = narrow_type(b.pattern, subject_t, depth + 1);
         TypeExpr* case_t   = narrowed != nullptr ? narrowed : subject_t;
-        // a pattern that can match none of the types of the subject: the case never runs
-        if (pattern_unmatchable(*this, b.pattern, subject_t, depth + 1)) {
+        match_subjects.push_back(case_t);
+        exec_pattern(b.pattern, case_t, depth + 1);
+        // a pattern that can match none of the types of the subject: the case never runs. It is
+        // reported only when the pattern is not a class pattern: a class pattern of another class
+        // is reported by the class pattern itself, which knows the class and its sub-patterns
+        if (!cast<MatchClass>(b.pattern) &&
+            pattern_unmatchable(*this, b.pattern, subject_t, depth + 1)) {
             SEMA_ERROR(b.pattern,
                        TypeError,
                        fmt::format("TypeError: case never matches the type of the subject ({})",
                                    str(subject_t)));
         }
-        match_subjects.push_back(case_t);
-        exec_pattern(b.pattern, case_t, depth + 1);
         exec<TypeExpr*>(b.guard, depth + 1);
         types = exec<TypeExpr*>(b.body, depth + 1);
         match_subjects.pop_back();
