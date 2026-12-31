@@ -106,6 +106,26 @@ void ParsingErrorPrinter::print_ast(ParsingError const& error,
     }
 }
 
+// the node an error points at (its own range, not the one of the token that was received): the
+// errors of the annotation scope (the value of a type alias, the bound of a type parameter, the
+// annotations of a generic) carry the offending expression, the caret is under it even when it is
+// on the line the parser stopped on (`type X = await y`). Every other error keeps the caret of
+// the token that was received. An expression that spans several lines has no single caret: the
+// error is reported where the parser stopped
+CommonAttributes const* pointed_node(ParsingError const& error) {
+    if (error.offender == nullptr) {
+        return nullptr;
+    }
+    CommonAttributes const* attr = (CommonAttributes const*)error.offender;
+    if (attr->lineno <= 0) {
+        return nullptr;
+    }
+    if (attr->end_lineno.has_value() && attr->end_lineno.value() != attr->lineno) {
+        return nullptr;
+    }
+    return attr;
+}
+
 void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes* srcloc) {
     Unlex unlex;
 
@@ -115,13 +135,25 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
     bool   complete = false;
     Token const& tok = error.received_token;
     bool   at_end   = tok.type() == tok_newline || tok.type() == tok_eof || tok.type() == tok_desindent;
+    // an error that points at a node of its own (the annotation scope errors): the caret is under
+    // that node, the source line of the node it is on
+    int    line     = tok.line();
+    CommonAttributes const* pointed = lexer != nullptr ? pointed_node(error) : nullptr;
 
-    if (!at_end && lexer != nullptr && lexer->source_line(tok.line(), source, complete) && complete) {
+    if (pointed != nullptr) {
+        line = pointed->lineno;
+    }
+
+    // an error that points at a node of its own (the annotation scope errors) is printed on the
+    // line of that node: the source line of it, not the one of the token that was received. The
+    // other errors keep the printing they had: the line of the token that was received, and its
+    // source line only when the statement did not end too early
+    if ((error.offender != nullptr || !at_end) && lexer != nullptr &&
+        lexer->source_line(line, source, complete) && complete) {
         current_line = source;
     } else if (at_end && lexer != nullptr) {
         // the statement ended too early: the line it ends on, `^` after its last character
         // (a newline token is counted on the next line)
-        int line = tok.line();
         if (tok.type() != tok_eof || tok.col() == 0) {
             line -= 1;
         }
@@ -155,11 +187,16 @@ void ParsingErrorPrinter::print_tok(ParsingError const& error, CommonAttributes*
             underline(Token(tok_eof, tok.line(), int32(current_line.size())));
             return;
         }
-        underline(Token(int8('^'), tok.line(), tok.begin_col() + 1));
+        underline(Token(int8('^'), line, tok.begin_col() + 1));
         return;
     }
 
     // Underline error if possible
+    if (pointed != nullptr) {
+        underline(*pointed);
+        return;
+    }
+
     underline(error.received_token);
 }
 
@@ -189,6 +226,16 @@ Diagnostic ParsingErrorPrinter::diagnostic_of(ParsingError const& error, String 
     if (diag.range.lineno <= 0) {
         diag.range = DiagnosticRange::of(anchor);
     }
+    // the record and the caret of the printer are on the same line: an error that points at a
+    // node of its own (the annotation scope errors) is reported under that node, not under the
+    // token that was received
+    CommonAttributes const* pointed = pointed_node(error);
+    if (pointed != nullptr) {
+        DiagnosticRange range = DiagnosticRange::of(pointed);
+        if (range.known()) {
+            diag.range = range;
+        }
+    }
     return diag;
 }
 
@@ -212,7 +259,13 @@ void ParsingErrorPrinter::print(ParsingError const& error) {
     CommonAttributes* srcloc   = get_code_loc(error);
     String            parent   = get_parent(error);
 
+    // the line of the report is the one of the source line print_tok prints: the line of the
+    // node an error points at when it has one (the annotation scope errors), the line of the
+    // token that was received otherwise
     int line = error.received_token.line();
+    if (CommonAttributes const* pointed = pointed_node(error); pointed != nullptr) {
+        line = pointed->lineno;
+    }
 
     firstline() << "File \"" << filename << "\", line " << line << ", in " << parent;
 
