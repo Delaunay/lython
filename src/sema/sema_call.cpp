@@ -337,7 +337,7 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     int getattribute = cls->get_attribute(StringRef("__getattribute__"));
     if (getattribute != -1) {
         FunctionDef* fun = cast<FunctionDef>(cls->attributes[getattribute].stmt);
-        if (fun == nullptr || stub.method_defs.count(fun) == 0) {
+        if (fun == nullptr || stub.overloads_of(fun) == nullptr) {
             return true;
         }
     }
@@ -996,7 +996,7 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         // call is an instance of the class only when __new__ says so
         Name* returns = ctor != nullptr && ctor->type != nullptr ? cast<Name>(ctor->type->returns)
                                                                  : nullptr;
-        if (ctor != nullptr && stub.method_defs.find(ctor) == stub.method_defs.end() &&
+        if (ctor != nullptr && stub.overloads_of(ctor) == nullptr &&
             (returns == nullptr || returns->id != cls->name)) {
             result = nullptr;
         }
@@ -1030,9 +1030,8 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     }
 
     // a constructor declared by builtins.pyi (object, the exceptions, ...)
-    auto declared = stub.method_defs.find(ctor);
-    if (declared != stub.method_defs.end()) {
-        Overloads overloads = *declared->second;
+    if (Overloads const* declared = stub.overloads_of(ctor)) {
+        Overloads overloads = *declared;
         for (Signature& sig: overloads) {
             sig.name = str(cls->name);
         }

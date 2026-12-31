@@ -5,6 +5,7 @@
 #include "sema/bindings.h"
 
 #include <atomic>
+#include <deque>
 #include <mutex>
 
 namespace lython {
@@ -57,7 +58,11 @@ struct StubClass {
     bool                    protocol = false;
     // the declarations below are analysed (BuiltinStub::ensure): false until the first lookup of
     // the class, true from then on (they are read only after that)
-    bool                    ready = false;
+    // `ready` is read without the lock of the stub (find_class, ensure) and written under it:
+    // published with a release, read with an acquire, so a thread that sees it true also sees the
+    // declarations that were made before it was (the analyser of the stub is shared by every
+    // analysis of the process)
+    std::atomic<bool>       ready{false};
     Dict<String, Overloads> methods;
     Dict<String, TypeExpr*> attributes;
 };
@@ -81,8 +86,14 @@ struct BuiltinStub {
     // analysed.
     Dict<String, StubClass*>          classes;
     Dict<ClassDef const*, String>     class_defs;     // the regular classes
-    // the overloads of the methods of the classes: a method is declared when its class is parsed,
-    // its overloads when the class is analysed (BuiltinStub::ensure)
+    // the declarations of the classes of the stub: they never move, so the pointers `classes`
+    // and `method_defs` hand out stay valid while another class is analysed (a std::vector would
+    // move them, a std::deque never does). The stub lives as long as the process and frees them
+    // when it goes (the entries are not GC objects, the sanitizers would report them as leaks)
+    std::deque<std::unique_ptr<StubClass>> storage;
+    // the overloads of the methods of the classes: the keys are made when the stub is parsed, the
+    // values when the class is analysed (BuiltinStub::ensure). A reader without the lock sees
+    // either the key or the value, never a table being rehashed (overloads_of)
     Dict<FunctionDef const*, Overloads const*> method_defs;
     ClassDef*                         object = nullptr;
 
@@ -102,6 +113,10 @@ struct BuiltinStub {
     // the classes analysed so far: a counter for the tests (SEMA_Builtin_Stub), the lock is held
     // around it
     mutable std::atomic<int> analysed = 0;
+
+    // the classes analysed so far, by name: the errors of their declarations are collected here
+    // (they are made by the first lookup of the class, after the stub reported its own)
+    Dict<String, bool> analysed_names;
 
     // the declarations of a class are analysed by the first lookup of it, by any thread: the
     // analyser of the stub is shared by every analysis of the process
@@ -127,9 +142,14 @@ struct BuiltinStub {
     // the overloads of the method `def` declares (a method of a class of the stub), nullptr when
     // `def` is not a declaration of the stub
     Overloads const* overloads_of(FunctionDef const* def) const;
+    // the same, the class of the stub `def` declares is analysed when it is not yet
+    Overloads const* overloads_of(FunctionDef const* def);
 };
 
 BuiltinStub const& builtin_stub();
+// the errors of the declarations of the classes analysed so far (the declarations of a class are
+// made by the first lookup of it, by the analyser of the stub): none expected, see SEMA_Builtin_Stub
+Array<String> stub_errors();
 
 // the content of builtins.pyi (generated: builtins_stub.cpp)
 extern char const builtin_stub_source[];

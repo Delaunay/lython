@@ -244,6 +244,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // not a type is an unknown type, not an error (python accepts any expression), so `report`
     // is false for the annotations and true for the values used as types
     bool is_type(TypeExpr* node, int depth, lython::CodeLocation const& loc, bool report = true);
+    // the same, the errors are dropped (the declarations of the classes of builtins.pyi are
+    // resolved one class at a time, by the first lookup of the class: a name of a class that is
+    // not analysed yet is an unknown type, not an error)
+    bool is_type_quiet(TypeExpr* node, int depth, lython::CodeLocation const& loc);
+    // the same, for the annotations of the declarations of builtins.pyi
+    TypeExpr* resolve_type_quiet(ExprNode* annotation, int depth);
 
     bool reorder_arguments(Call* call, FunctionDef* def);
 

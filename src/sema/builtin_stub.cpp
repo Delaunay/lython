@@ -305,13 +305,40 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
 
 static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* entry);
 
+// a class is analysed by the first lookup of it, by whichever thread asks for it first: the
+// analyser of the stub is shared by every analysis of the process, so the declarations of one
+// class are made once, under the lock
+static bool analyse_entry(BuiltinStub& stub, StubClass* entry) {
+    std::lock_guard<std::recursive_mutex> lock(stub.mutex);
+    if (entry->ready.load(std::memory_order_acquire)) {
+        return false;
+    }
+    analyse_class(stub, *stub.stub_sema, entry);
+    return true;
+}
+
+// the class a node of the stub belongs to (the ClassDef of its tree), nullptr when it is not a
+// node of the stub
+static ClassDef const* stub_class_of(Node const* node) {
+    for (GCObject const* obj = node; obj != nullptr; obj = obj->get_gc_parent()) {
+        if (obj == builtin_stub().module) {
+            return nullptr;
+        }
+        if (ClassDef const* cls = cast<ClassDef>(const_cast<Node*>(static_cast<Node const*>(obj)))) {
+            return cls;
+        }
+    }
+    return nullptr;
+}
+
 StubClass const* BuiltinStub::find_class(String const& name) const {
     // the entry is made at parse time: reading it needs no lock, only analysing the class does
     auto found = classes.find(name);
     if (found == classes.end() || found->second == nullptr) {
         return nullptr;
     }
-    return found->second->ready ? found->second : ensure(name);
+    // an acquire load: when the class is published, the declarations made before it are visible
+    return found->second->ready.load(std::memory_order_acquire) ? found->second : ensure(name);
 }
 
 Overloads const* BuiltinStub::find_method(String const& cls, String const& name) const {
@@ -388,15 +415,10 @@ StubClass const* BuiltinStub::ensure(String const& name) const {
         return nullptr;
     }
     StubClass* entry = found->second;
-    if (entry->ready) {
+    if (entry->ready.load(std::memory_order_acquire)) {
         return entry;
     }
-    // one class is analysed once per process, by whichever thread asks for it first: the analyser
-    // of the stub is shared by every analysis of the process
-    std::lock_guard<std::recursive_mutex> lock(mutex);
-    if (!entry->ready) {
-        analyse_class(const_cast<BuiltinStub&>(*this), *stub_sema, entry);
-    }
+    analyse_entry(const_cast<BuiltinStub&>(*this), entry);
     return entry;
 }
 
@@ -412,12 +434,33 @@ StubClass const* BuiltinStub::ensure(StubClass const* entry) const {
     return entry != nullptr ? ensure(entry->name) : nullptr;
 }
 
+// the overloads of a method of a class of the stub, read without the lock of the stub: the key is
+// in the table from the parse, its value from the analysis of the class. A reader sees either one
+// (nullptr: the class is not analysed yet) or the other, never a table being rehashed, because the
+// keys are all made before the first analysis of the stub (declare_class) and only the values are
+// written after that (analyse_class)
 Overloads const* BuiltinStub::overloads_of(FunctionDef const* def) const {
     if (def == nullptr || def->kind != NodeKind::FunctionDef) {
         return nullptr;
     }
     auto found = method_defs.find(static_cast<FunctionDef const*>(def));
     return found != method_defs.end() ? found->second : nullptr;
+}
+
+// the overloads of a method of a class of the stub, the class analysed when it is not yet
+Overloads const* BuiltinStub::overloads_of(FunctionDef const* def) {
+    Overloads const* overloads = const_cast<BuiltinStub const*>(this)->overloads_of(def);
+    if (overloads == nullptr) {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        overloads                           = overloads_of(def);
+        ClassDef const* cls                  = stub_class_of(def);
+        if (overloads == nullptr && cls != nullptr && class_defs.count(cls)) {
+            // the class is a class of the stub but its declarations are not made yet
+            ensure(cls);
+            overloads = overloads_of(def);
+        }
+    }
+    return overloads;
 }
 
 // Loading
@@ -450,9 +493,13 @@ static Signature make_signature(SemanticAnalyser&       sema,
     }
 
     TypeParams any;  // substitute: Any is unknown
-    auto       resolve = [&](ExprNode* annotation) -> TypeExpr* {
-        TypeExpr* type = sema.resolve_type(annotation, 0);
-        if (!sema.is_type(type, 0, LOC)) {
+    // the annotations of the declarations of a class of builtins.pyi: a name sema cannot resolve
+    // is an unknown type, not an error. The classes are analysed one at a time, by the first
+    // lookup of each (`Exception(BaseException)`: BaseException may not be analysed yet), and the
+    // errors of the annotations are dropped so the stub does not report them
+    auto resolve = [&](SemanticAnalyser& sema, ExprNode* annotation) -> TypeExpr* {
+        TypeExpr* type = sema.resolve_type_quiet(annotation, 0);
+        if (!sema.is_type_quiet(type, 0, LOC)) {
             return nullptr;
         }
         return substitute(type, any, def);
@@ -464,7 +511,7 @@ static Signature make_signature(SemanticAnalyser&       sema,
         param.kind     = iter.kind;
         param.optional = iter.value != nullptr;
         if (iter.arg.annotation.has_value()) {
-            param.type = resolve(iter.arg.annotation.value());
+            param.type = resolve(sema, iter.arg.annotation.value());
         }
         sig.params.push_back(param);
     });
@@ -472,7 +519,7 @@ static Signature make_signature(SemanticAnalyser&       sema,
     sig.decl = def;
 
     if (def->returns.has_value()) {
-        sig.returns = resolve(def->returns.value());
+        sig.returns = resolve(sema, def->returns.value());
     }
 
     // methods take self (or cls) first; the others (int.from_bytes) are called on the class
@@ -552,9 +599,14 @@ static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* 
     } restore{previous_owner};
 
     // the regular classes are analysed like the classes of a program: the user classes inherit
-    // their attributes
+    // their attributes. The errors of the analysis are dropped: a class of builtins.pyi derives
+    // from a class that may not be analysed yet (`class Warning(Exception)`), and what its body
+    // reports is not an error of the stub (the declarations of the methods and of the attributes
+    // below are resolved quietly, for the same reason)
     if (!type_class && !entry->protocol && !marker) {
+        std::size_t errors = sema.errors.size();
         sema.exec(cls, 0);
+        sema.errors.resize(errors);
         strip_any(cls);
     }
 
@@ -568,22 +620,30 @@ static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* 
         if (FunctionDef* def = cast<FunctionDef>(stmt)) {
             entry->methods[str(def->name)].push_back(make_signature(sema, def, entry, entry->type_params));
             // the declaration of the method: a call reads the overloads of a constructor through
-            // it (SemanticAnalyser::class_call)
+            // it (SemanticAnalyser::class_call). The key is in the table since the parse
+            // (declare_class), only the value is written here
             Overloads* overloads = &entry->methods[str(def->name)];
             stub.method_defs[static_cast<FunctionDef const*>(def)] = overloads;
         } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
             Name* target = cast<Name>(ann->target);
             if (target != nullptr) {
-                TypeExpr* type = sema.resolve_type(ann->annotation, 0);
-                if (sema.is_type(type, 0, LOC)) {
+                TypeExpr* type = sema.resolve_type_quiet(ann->annotation, 0);
+                if (sema.is_type_quiet(type, 0, LOC)) {
                     entry->attributes[str(target->id)] = substitute(type, none, cls);
                 }
             }
         }
     }
 
-    // published: from now on the declarations are read only, by every analysis of the process
-    entry->ready = true;
+    // the classes analysed so far, by name: the errors of their declarations are reported by the
+    // analyser of the stub while a program of the process is analysed, and collected with the
+    // errors of the stub itself (stub_errors)
+    stub.analysed_names[entry->name] = true;
+
+    // published: from now on the declarations are read only, by every analysis of the process.
+    // A release store: a thread that reads it true (an acquire load) also sees the declarations
+    // made above, and the class is not analysed twice.
+    entry->ready.store(true, std::memory_order_release);
     stub.analysed.fetch_add(1);
 }
 
@@ -592,7 +652,9 @@ static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* 
 static void declare_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* cls) {
     String name = str(cls->name);
 
-    StubClass* entry = new StubClass();
+    // the entries never move (a deque) and the stub frees them when it goes
+    stub.storage.push_back(std::unique_ptr<StubClass>(new StubClass()));
+    StubClass* entry = stub.storage.back().get();
     entry->name      = name;
     entry->def       = cls;
     for (TypeParam const& param: cls->type_params) {
@@ -625,6 +687,14 @@ static void declare_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* c
         stub.exported.push_back(BindingEntry(cls->name, cls, Type_t()));
     }
 
+    // the declaration of every method of the class: the overloads are filled when the class is
+    // analysed, the key is here so a reader without the lock never sees the table grow
+    for (StmtNode* stmt: cls->body) {
+        if (FunctionDef* def = cast<FunctionDef>(stmt)) {
+            stub.method_defs[static_cast<FunctionDef const*>(def)] = nullptr;
+        }
+    }
+
     stub.classes[name] = entry;
 }
 
@@ -651,7 +721,7 @@ static void load(BuiltinStub& stub) {
     // the analyser of the stub: it lives as long as the stub, so a class analysed by the first
     // lookup of it (ensure), later, is analysed by the same one that parsed the stub
     SemanticAnalyser& sema   = *stub.stub_sema;
-
+    std::size_t       errors = sema.errors.size();
     // @overload: the decorator of the declarations
     sema.bindings.add(StringRef("overload"), nullptr, nullptr);
 
@@ -692,8 +762,8 @@ static void load(BuiltinStub& stub) {
             if (target == nullptr) {
                 break;
             }
-            TypeExpr* type = sema.resolve_type(ann->annotation, 0);
-            if (sema.is_type(type, 0, LOC)) {
+            TypeExpr* type = sema.resolve_type_quiet(ann->annotation, 0);
+            if (sema.is_type_quiet(type, 0, LOC)) {
                 stub.exported.push_back(BindingEntry(target->id, nullptr, substitute(type, none, ann)));
             }
             break;
@@ -710,8 +780,10 @@ static void load(BuiltinStub& stub) {
         stub.exported.push_back(BindingEntry(def->name, def, signature_arrow(first, def, false)));
     }
 
-    for (auto& err: sema.errors) {
-        stub.errors.push_back(String("builtins.pyi: ") + String(err->what()));
+    // the errors of the classes analysed here (object): the ones of the classes analysed by the
+    // first lookup of them are collected with the others (stub_errors)
+    for (std::size_t i = errors; i < sema.errors.size(); i++) {
+        stub.errors.push_back(String("builtins.pyi: ") + String(sema.errors[i]->what()));
     }
     for (String const& message: stub.errors) {
         kwerror(outlog(), "{}", message);
@@ -720,6 +792,10 @@ static void load(BuiltinStub& stub) {
     // every analysis of the process uses the declarations (from any thread): the types made
     // from them belong to the module being analysed (GCObject::new_object)
     stub.module->share_recursively();
+    // the class analysed above (object) is shared like the rest of the stub
+    if (stub.object != nullptr) {
+        stub.object->share_recursively();
+    }
 
     // the module of the stub is the owner of the declarations of its classes: a class is analysed
     // by the first lookup of it (ensure), which can run while a module of a program is being
@@ -729,15 +805,44 @@ static void load(BuiltinStub& stub) {
     stub.stub_owner = cast<Module>(stub.module);
 }
 
+// the analyser of the stub, made once per process: the declarations of the classes are analysed
+// by the first lookup of them (ensure), later, by the same one that parsed the stub
+static SemanticAnalyser* stub_analyser() {
+    static SemanticAnalyser* sema = new SemanticAnalyser(ImportLib::instance(), false);
+    return sema;
+}
+
 BuiltinStub const& builtin_stub() {
     static BuiltinStub stub;
     static bool        loaded = [&]() {
-        stub.stub_sema = new SemanticAnalyser(ImportLib::instance(), false);
+        stub.stub_sema = stub_analyser();
         load(stub);
         return true;
     }();
     (void)loaded;
     return stub;
+}
+
+SemanticAnalyser* builtin_stub_sema() {
+    // the stub is not loaded yet (no analysis of the process asked for it): there is nothing to
+    // report from it
+    return builtin_stub().stub_sema;
+}
+
+// the errors of the declarations of the classes analysed so far: the declarations of a class are
+// made by the first lookup of it, so the analyser of the stub reports them while a program of the
+// process is being analysed, and they are collected here (SEMA_Builtin_Stub). The errors of the
+// classes analysed already are not reported twice: the errors of a class are dropped when it is
+// analysed (make_signature, analyse_class), so what the analyser of the stub holds is what the
+// class being analysed reported
+Array<String> stub_errors() {
+    BuiltinStub const& stub = builtin_stub();
+    Array<String>      errors;
+    std::lock_guard<std::recursive_mutex> lock(stub.mutex);
+    for (auto& err: stub.stub_sema->errors) {
+        errors.push_back(String("builtins.pyi: ") + String(err->what()));
+    }
+    return errors;
 }
 
 // used by the sema of attributes: the arrow of a bound method
