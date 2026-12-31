@@ -1175,9 +1175,12 @@ struct Attribute: public ExprNode {
 struct Exported: public ExprNode {
     Exported(): ExprNode(NodeKind::Exported) {}
 
-    struct Bindings* source;
-    struct Bindings* dest;
-    Node*            node;
+    // the bindings of the two sides and the node it wraps. A default is needed: a node made by
+    // new_object is not filled in by the parser (sema makes it), and the passes that read these
+    // (the printer, ast::equal) would dereference garbage
+    struct Bindings* source = nullptr;
+    struct Bindings* dest   = nullptr;
+    Node*            node   = nullptr;
 };
 
 struct Return: public StmtNode {

@@ -77,69 +77,6 @@ std::map<std::string, json::Value> fields_of(json::Value const& document) {
     return out;
 }
 
-// the fields of a node as text, so the ones that differ are named
-std::map<std::string, std::string> tree_fields(Node* node) {
-    std::map<std::string, std::string> out;
-    std::ostringstream                 text;
-    switch (node->kind) {
-    case NodeKind::TupleExpr: {
-        TupleExpr* const n = static_cast<TupleExpr*>(node);
-        text << n->elts.size() << " " << (int)n->ctx;
-        out["elts,ctx"] = text.str();
-        out["type"] = n->type == nullptr ? "null" : "set";
-        out["comments"] = std::to_string(n->comments.size());
-        break;
-    }
-    case NodeKind::ListExpr: {
-        ListExpr* const n = static_cast<ListExpr*>(node);
-        text << n->elts.size() << " " << (int)n->ctx;
-        out["elts,ctx"] = text.str();
-        break;
-    }
-    case NodeKind::Call: {
-        Call* const n = static_cast<Call*>(node);
-        text << n->args.size() << " " << n->keywords.size() << " " << n->varargs.size();
-        out["args,keywords,varargs"] = text.str();
-        for (std::size_t i = 0; i < n->args.size(); i++) {
-            out["arg" + std::to_string(i)] = std::to_string(
-                n->args[i] == nullptr ? -1 : (int)n->args[i]->kind);
-        }
-        break;
-    }
-    case NodeKind::Module: {
-        Module* const n = static_cast<Module*>(node);
-        text << n->body.size();
-        out["body"] = text.str();
-        for (std::size_t i = 0; i < n->body.size(); i++) {
-            out["stmt" + std::to_string(i)] = std::to_string(
-                n->body[i] == nullptr ? -1 : (int)n->body[i]->kind);
-        }
-        break;
-    }
-    case NodeKind::Constant: {
-        Constant* const n = static_cast<Constant*>(node);
-        text << n->source.data() << " " << (int)n->kind.has_value();
-        out["source,kind"] = text.str();
-        out["value"] = std::to_string((int)n->value.tag);
-        out["value_tag"] = std::to_string((int)n->value.tag);
-        break;
-    }
-    case NodeKind::Name: {
-        Name* const n = static_cast<Name*>(node);
-        text << (n->id == StringDatabase::instance().string("print")) << " " << (int)n->ctx;
-        out["id,ctx"] = text.str();
-        out["lineno"] = std::to_string(n->lineno);
-        out["col_offset"] = std::to_string(n->col_offset);
-        out["end_lineno"] = std::to_string(n->end_lineno.has_value() ? n->end_lineno.value() : -1);
-        out["end_col_offset"] = std::to_string(n->end_col_offset.has_value() ? n->end_col_offset.value() : -1);
-        break;
-    }
-    default:
-        break;
-    }
-    return out;
-}
-
 // the nodes the parser keeps in the GC tree but not in the AST: an `a; b` statement once its
 // statements are in the block (Inline), a docstring once it is text (its Expr and its Constant).
 // Only a literal statement that is the first statement of the body of a def, of a class or of a
@@ -673,6 +610,11 @@ print((1, 2), [1], ...)
 
     // the same tree
     CHECK(equal(mod, imported));
+    // the module of the document is the module the caller holds: the import makes no second module
+    // under it (a module under the module would hold the body of the document)
+    for (GCObject* child: imported->get_children()) {
+        CHECK(dynamic_cast<Module*>(child) == nullptr);
+    }
     // the ids of the imported tree are the ones the document names, and every node of it has one
     Array<uint32>      document_ids_list;
     Array<std::string> no_range;
@@ -694,255 +636,47 @@ print((1, 2), [1], ...)
     CHECK(again == document);
 
     delete imported;
-}
 
-// one case at a time: a round trip that fails says which one. The case is named by the
-// environment variable AST_JSON_CASE
-TEST_CASE("AstJson_RoundTrip_Case") {
-    char const* env = std::getenv("AST_JSON_CASE");
-    if (env == nullptr) {
-        SUCCEED("no case named");
-        return;
-    }
-    String const     code = read_file(std::string(_SOURCE_DIRECTORY) + "/cases/cases/"
-                                      + std::string(env) + ".py");
-    auto             mod = parse(code, false);
-    json::Value const document = ast_json(mod.get());
-    Module*          imported = import_module(json::parse(json::dump(document)), ImportOptions());
-    REQUIRE(imported != nullptr);
-    CHECK(equal(mod.get(), imported));
-    CHECK(ast_json(imported) == document);
-    delete imported;
-}
-
-// the nodes of the round trip that differ, one after the other: the program is named by the
-// environment variable AST_JSON_CODE
-TEST_CASE("AstJson_RoundTrip_Difference") {
-    char const* env = std::getenv("AST_JSON_CODE");
-    if (env == nullptr) {
-        SUCCEED("no code named");
-        return;
-    }
-    auto             mod = parse(String(env), false);
-    json::Value const document = ast_json(mod.get());
-    Module*          imported = import_module(json::parse(json::dump(document)), ImportOptions());
-    REQUIRE(imported != nullptr);
-    std::map<uint32, Node*> written;
-    std::map<uint32, Node*> made;
-    tree_nodes(mod.get(), written);
-    tree_nodes(imported, made);
-    for (auto const& [id, node]: written) {
-        auto it = made.find(id);
-        if (it == made.end()) {
-            std::fprintf(stderr, "PROBE missing id=%u kind=%d\n", id, (int)node->kind);
-            continue;
+    // the same tree, imported without the ids: no node is numbered (they keep id 0, the id of a
+    // node made outside of a parse) and the sequence of the thread is left alone. The tree re-exports
+    // as the tree it was read from with every `id` written as 0
+    json::Value unnumbered;
+    std::function<json::Value(json::Value const&)> zero = [&](json::Value const& value) {
+        if (value.is_object()) {
+            json::Object members;
+            // only the id of a node is zeroed: `fields` holds an `id` of its own (the identifier
+            // of a Name, the alias of an import), and that one is a string
+            bool const node = value.find("kind") != nullptr;
+            for (auto const& member: value.as_object()) {
+                members.emplace_back(member.first,
+                                     node && member.first == "id" ? json::Value(int64(0))
+                                                                  : zero(member.second));
+            }
+            return json::Value(std::move(members));
         }
-        if (!equal(node, it->second)) {
-            std::fprintf(stderr, "PROBE different id=%u kind=%d\n", id, (int)node->kind);
-            std::fprintf(stderr, "PROBE id %u %u\n", node->id, it->second->id);
-            std::fprintf(stderr, "PROBE children %d %d\n", (int)node->get_children().size(),
-                         (int)it->second->get_children().size());
-            // the fields of the tree, every field of the kind of the node
-            std::map<std::string, std::string> const ta = tree_fields(node);
-            std::map<std::string, std::string> const tb = tree_fields(it->second);
-            for (auto const& [name, a]: ta) {
-                auto found = tb.find(name);
-                if (found == tb.end() || found->second != a) {
-                    std::fprintf(stderr, "PROBE tree field %s: [%s] vs [%s]\n", name.c_str(),
-                                 a.c_str(),
-                                 found == tb.end() ? "<missing>" : found->second.c_str());
-                }
+        if (value.is_array()) {
+            json::Array items;
+            for (json::Value const& item: value.as_array()) {
+                items.push_back(zero(item));
             }
-            // the documents of the two, whole: the fields that differ are named
-            std::string const da = json::dump(ast_json(node));
-            std::string const db = json::dump(ast_json(it->second));
-            std::size_t       at = 0;
-            while (at < da.size() && at < db.size() && da[at] == db[at]) {
-                at++;
-            }
-            std::fprintf(stderr, "PROBE document %s\n",
-                         da.substr(std::size_t(at > 60 ? at - 60 : 0), 120).c_str());
-            std::fprintf(stderr, "PROBE document %s\n",
-                         db.substr(std::size_t(at > 60 ? at - 60 : 0), 120).c_str());
-            std::fprintf(stderr, "PROBE sizes %zu %zu\n", da.size(), db.size());
-            std::fprintf(stderr, "PROBE equal %d\n", (int)(da == db));
-            // the children of the two, one level down
-            Array<GCObject*> const& ca = node->get_children();
-            Array<GCObject*> const& cb = it->second->get_children();
-            std::size_t const       count = std::min(ca.size(), cb.size());
-            for (std::size_t i = 0; i < count; i++) {
-                Node* const xa = dynamic_cast<Node*>(ca[i]);
-                Node* const xb = dynamic_cast<Node*>(cb[i]);
-                if (xa == nullptr || xb == nullptr || !equal(xa, xb)) {
-                    std::fprintf(stderr, "PROBE child %zu %d %d\n", i, xa ? (int)xa->kind : -1,
-                                 xb ? (int)xb->kind : -1);
-                }
-            }
-            // the same, compared as nodes
-            std::fprintf(stderr, "PROBE node %d\n", (int)equal(static_cast<Node*>(node),
-                                                               static_cast<Node*>(it->second)));
-            // the same, compared as expressions
-            std::fprintf(stderr, "PROBE expr %d\n",
-                         (int)equal(static_cast<ExprNode*>(node),
-                                    static_cast<ExprNode*>(it->second)));
-            // the family of the two
-            std::fprintf(stderr, "PROBE family %d %d\n", (int)node->family(),
-                         (int)it->second->family());
-            // the kind of the two
-            std::fprintf(stderr, "PROBE kind %d %d\n", (int)node->kind, (int)it->second->kind);
-            // the value of the constant of the two, as the equality compares it
-            if (node->kind == NodeKind::Constant) {
-                Constant* const ca = static_cast<Constant*>(node);
-                Constant* const cb = static_cast<Constant*>(it->second);
-                std::fprintf(stderr, "PROBE value %d %d equal=%d\n", (int)ca->value.tag,
-                             (int)cb->value.tag, (int)(ca->value == cb->value));
-                std::fprintf(stderr, "PROBE value equal=%d\n",
-                             (int)(ca->value == ca->value));
-                std::string const ba(ca->value.as<Bytes>().data.data(),
-                                     ca->value.as<Bytes>().data.size());
-                std::string const bb(cb->value.as<Bytes>().data.data(),
-                                     cb->value.as<Bytes>().data.size());
-                std::fprintf(stderr, "PROBE bytes [%s] [%s] sizes %zu %zu\n", ba.c_str(),
-                             bb.c_str(), ca->value.as<Bytes>().data.size(),
-                             cb->value.as<Bytes>().data.size());
-                std::fprintf(stderr, "PROBE source [%s] [%s]\n", ca->source.data(),
-                             cb->source.data());
-                std::fprintf(stderr, "PROBE equal %d %d %d\n", (int)equal(ca, ca),
-                             (int)equal(cb, cb), (int)equal(ca, cb));
-                std::fprintf(stderr, "PROBE equal %d\n",
-                             (int)equal(static_cast<ExprNode*>(ca), static_cast<ExprNode*>(ca)));
-                std::fprintf(stderr, "PROBE self %d\n", (int)(ca == ca));
-                std::fprintf(stderr, "PROBE self %d\n", (int)(ca->value == ca->value));
-                std::fprintf(stderr, "PROBE self %d\n", (int)(ca->value.tag == ca->value.tag));
-                std::fprintf(stderr, "PROBE self %d\n", (int)(ca->value.tag < int(meta::ValueTypes::Max)));
-                std::fprintf(stderr, "PROBE self %d\n", (int)(ca->value.tag == meta::type_id<Bytes>()));
-                std::fprintf(stderr, "PROBE self %d %d\n", (int)ca->value.tag,
-                             (int)meta::type_id<Bytes>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Bytes>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<String>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<int32>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<int>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<float64>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<bool>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<_None>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<_Ellipsis>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Imaginary>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<BigInt>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<StringView>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Value>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<String>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<int32>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<ExprNode*>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<int>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<int>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Value>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ExprNode*>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<StmtNode*>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Node*>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<GCObject*>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Comment*>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<WithItem>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Arg>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Keyword>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Comprehension>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<WithItem>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Alias>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchCase>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<TypeParam>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Pattern*>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ExprNode>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<StmtNode>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Node>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ModNode>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Pattern>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<VMNode>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Constant>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Name>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Call>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<TupleExpr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ListExpr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Module>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Expr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Assign>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<AugAssign>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Return>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Pass>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Delete>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Attribute>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Subscript>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Starred>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Slice>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<BoolOp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<BinOp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<UnaryOp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Compare>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<JoinedStr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<FormattedValue>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Placeholder>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<DictExpr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<SetExpr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ListComp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<GeneratorExp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<SetComp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<DictComp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Await>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Yield>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<YieldFrom>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<NamedExpr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<IfExp>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Lambda>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Exported>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<XML>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Comment>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<DictType>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ArrayType>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<TupleType>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Arrow>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ClassType>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<SetType>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<BuiltinType>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<FunctionDef>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ExceptHandler>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<For>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<While>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<If>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<With>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Raise>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Try>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Assert>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Import>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ImportFrom>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Global>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Nonlocal>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Break>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Continue>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Match>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Inline>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<TypeAlias>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<AnnAssign>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<InvalidStatement>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchValue>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchSingleton>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchSequence>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchMapping>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchClass>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchStar>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchAs>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<MatchOr>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<CondJump>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<Jump>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<VMStmt>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<VMNativeFunction>>>());
-                std::fprintf(stderr, "PROBE self %d\n", (int)ca->value.is_type<Array<Array<ClassDef>>>());
-            }
+            return json::Value(std::move(items));
         }
-    }
-    delete imported;
+        return value;
+    };
+    unnumbered = zero(document);
+    options.assign_ids = false;
+    Module* plain = import_module(json::parse(json::dump(unnumbered)), options);
+    REQUIRE(plain != nullptr);
+    CHECK(equal(mod, plain));
+    CHECK(plain->id == 0);
+    json::Value reexported = ast_json(plain);
+    CHECK(reexported == unnumbered);
+    delete plain;
 }
-
 
 // The values of the codec: every literal of the document reads back as the same Constant
 TEST_CASE("AstJson_Literals") {
+
     // a program of one literal per statement: the literals of a module are the statements of its
     // body, and the document of one holds every one of them
     String const code = R"""(
@@ -993,9 +727,7 @@ multi
     tree_nodes(imported, made);
     for (auto const& [id, node]: written) {
         if (made.count(id) == 0) {
-            std::cout << "MISSING id=" << id << " kind=" << str(node->kind) << "\n";
         } else if (!equal(node, made[id])) {
-            std::cout << "DIFFERENT id=" << id << " kind=" << str(node->kind) << "\n";
             if (Constant* a = cast<Constant>(node)) {
                 Constant* b = cast<Constant>(made[id]);
                 std::cout << "  source=[" << a->source << "] vs [" << b->source << "]\n";
@@ -1005,7 +737,6 @@ multi
             }
         }
     }
-
     for (auto const& [id, node]: written) {
         if (Constant* constant = cast<Constant>(node)) {
             REQUIRE(made.count(id) == 1);

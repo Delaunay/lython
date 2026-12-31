@@ -502,21 +502,8 @@ Value value_from_json(json::Value const& value, std::string const& where) {
         float64 real_part = real->as_float();
         float64 imag_part = imag->as_float();
         if (real_part == 0) {
-            // the parser makes an imaginary with no real part: make_imaginary leaves it at 0,
-            // make_complex would set it to the real part of the document
-            Imaginary made;
-            made.imag = imag_part;
-            std::fprintf(stderr, "PROBE import real=%g imag=%g -> %g\n", real_part, imag_part,
-                         made.imag);
-            Value v = make_value<Imaginary>(made);
-            Imaginary const& back = v.as<Imaginary const&>();
-            std::fprintf(stderr, "PROBE back real=%g imag=%g\n", (double)back.real, (double)back.imag);
-            std::fprintf(stderr, "PROBE equal=%d\n", (int)(back == made));
-            Imaginary const& parser_made = make_imaginary(imag_part).as<Imaginary const&>();
-            std::fprintf(stderr, "PROBE parser_made real=%g imag=%g equal=%d\n",
-                         (double)parser_made.real, (double)parser_made.imag,
-                         (int)(parser_made == made));
-            return v;
+            // the parser makes an imaginary with no real part: make_imaginary leaves it at 0
+            return make_imaginary(imag_part);
         }
         return make_complex(real_part, imag_part);
     }
@@ -776,6 +763,11 @@ Node* import_any(Node* root, json::Value const& value, ImportOptions const& opti
 template <typename T>
 T* import_node(Node* root, json::Value const& value, ImportOptions const& options, int depth);
 
+// the node of the document, made under `root` or read into `existing`
+template <typename T>
+T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions const& options,
+               int depth);
+
 struct Reader {
     Reader(Node* root, json::Value const& object, ImportOptions const& options, std::string kind,
            std::string what = "fields"):
@@ -841,12 +833,6 @@ struct Reader {
             return Optional<int>();
         }
         return Optional<int>(int(value->as_int()));
-    }
-
-    // whether the member named name is there and is null
-    bool is_null(char const* name) {
-        json::Value const* value = member(name);
-        return value != nullptr && value->is_null();
     }
 
     // a comment of a container or of a statement
@@ -1614,8 +1600,11 @@ void read_type(Node* node, Reader& reader) {
     }
     if (Name* name_node = cast<Name>(node)) {
         String printed(type->as_string().data(), type->as_string().size());
-        name_node->type = node->new_object<Name>();
-        name_node->type->id = identifier(printed).__id__();
+        // the type of a Name is a Name holding the printed text: the node is made under the tree
+        // (new_object), like every node of the import, and it holds the text as its name
+        Name* text = node->new_object<Name>();
+        text->id = lython::identifier(printed);
+        name_node->type = text;
     }
 }
 
@@ -1626,6 +1615,16 @@ std::string kind_name(NodeKind kind) { return std::string(str(kind)); }
 // (import_any dispatches on it), the readers are the `read` of LYTHON_IMPORT_KINDS
 template <typename T>
 T* import_node(Node* root, json::Value const& value, ImportOptions const& options, int depth) {
+    return import_into<T>(root, static_cast<T*>(nullptr), value, options, depth);
+}
+
+// the node of the document of a kind. `existing` is null: the node is made under `root`
+// (new_object). `existing` is a node of the same kind: the document is read into it and it is
+// not made a second time -- the module of import_module is of that kind, and a module made under
+// the module would hold the body of the document while the module the caller gets keeps none
+template <typename T>
+T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions const& options,
+               int depth) {
     check_recursion(depth);
     if (!value.is_object()) {
         throw AstJsonError("a node is an object");
@@ -1642,16 +1641,18 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
         throw AstJsonError(fmtstr("the document says `{}`, not `{}`", name, expected));
     }
 
-    // the node is made under `root` (new_object) and its id is the one the document names: the
-    // export writes the id of a node before the ones of its children, so the ids of the document
-    // are not the ones NodeIds::next() hands the nodes of an import that reads them in the order
-    // of the document. The member is read here (a member of a node is read once)
-    T* node = root->new_object<T>();
-    if (options.assign_ids) {
-        json::Value const* id = reader.optional("id");
-        if (id != nullptr && id->is_int() && id->as_int() > 0) {
-            node->Node::id = uint32(id->as_int());
-        }
+    // the node is made under `root` (new_object), or it is the one the caller holds, and its id
+    // is the one the document names: the export writes the id of a node before the ones of its
+    // children, so the ids of the document are not the ones NodeIds::next() hands the nodes of an
+    // import that reads them in the order of the document. The member is read here (a member of a
+    // node is read once)
+    T* node = existing == nullptr ? root->new_object<T>() : existing;
+    // the id is read whether the import numbers the nodes or not: a document with `assign_ids`
+    // false holds no id (the export writes them and the reader gives them back), so the member is
+    // still read here and a node of such a document keeps id 0
+    json::Value const* id = reader.optional("id");
+    if (options.assign_ids && id != nullptr && id->is_int() && id->as_int() > 0) {
+        node->Node::id = uint32(id->as_int());
     }
     read_location(node, reader);
     read_type(node, reader);
@@ -1766,8 +1767,10 @@ Module* import_module(json::Value const& value, ImportOptions const& options) {
     Module* module = new Module(id);
     module->class_id = meta::type_id<Module>();
 
-    // the module is the root: every node of the document is made under it
-    import_any(module, value, options, 0);
+    // the module is the root and the node the document is read into: every other node of the
+    // document is made under it, and no second module is made under it (a module under the module
+    // would hold the body of the document while this one keeps none)
+    import_into<Module>(module, module, value, options, 0);
     return module;
 }
 

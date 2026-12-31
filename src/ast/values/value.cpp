@@ -30,6 +30,11 @@ bool Value::operator==(Value const& val) const {
             if (tag == meta::type_id<BigInt>()) {
                 return as<BigInt>() == val.as<BigInt>();
             }
+            if (tag == meta::type_id<String>()) {
+                // a String is held in the stack by its type (KIWI_VALUE_TYPES), so the switch
+                // above holds it too: this is the tag of the String the printer makes
+                return as<String>() == val.as<String>();
+            }
             return false;
         }
     case meta::ValueTypes::Max:
