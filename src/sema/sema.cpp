@@ -3455,6 +3455,26 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
         if (named == nullptr) {
             return nullptr;
         }
+        // the name is bound by the frame the store is written in (a parameter of the lambda, a
+        // local of the function): it is not the class of the module, and the class of the object
+        // is not known -- the store keeps the module wide rule
+        if (inside_definition()) {
+            for (int i = int(frames.size()) - 1; i >= 0; i--) {
+                FunctionDef* fun = frames[i].def;
+                if (fun == nullptr) {
+                    continue;
+                }
+                auto is_param = [named](Arg const& arg) { return arg.arg == named->id; };
+                bool param = std::any_of(fun->args.posonlyargs.begin(),
+                                         fun->args.posonlyargs.end(),
+                                         is_param) ||
+                             std::any_of(fun->args.args.begin(), fun->args.args.end(), is_param) ||
+                             std::any_of(fun->args.kwonlyargs.begin(), fun->args.kwonlyargs.end(), is_param);
+                if (param) {
+                    return nullptr;
+                }
+            }
+        }
         // `self.x = 1`: the class of the definition the walk is inside of (a function nested in
         // a method belongs to the same class)
         if (str(named->id) == "self") {
@@ -3781,13 +3801,16 @@ ClassDef* SemanticAnalyser::receiver_class(ExprNode* value) {
     if (value == nullptr) {
         return nullptr;
     }
-    if (Name const* named = cast<Name>(value)) {
-        return find_class(named->type);
+    auto class_of = [this](ExprNode* node) -> ClassDef* {
+        return node != nullptr ? find_class(node) : nullptr;
+    };
+    if (Name* named = cast<Name>(value)) {
+        // `it.x`: the binding of the name is the class of the object it holds
+        return class_of(named);
     }
-    if (Call const* call = cast<Call>(value)) {
-        if (Name const* func = cast<Name>(call->func)) {
-            return find_class(func->type);
-        }
+    if (Call* call = cast<Call>(value)) {
+        // `B()`: the callee names the class, and the call gives an instance of it
+        return class_of(call->func);
     }
     return nullptr;
 }
