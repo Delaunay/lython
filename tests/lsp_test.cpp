@@ -701,6 +701,9 @@ TEST_CASE("LSP_Definition_Import") {
     //                  25:     print(message)
     //                  28: def greet2(greet):
     //                  29:     return greet
+    //                  32-78: g1 (global), C2 (class body), g2 (comprehension), g3 (local
+    //                         import), g4 (`s += greeting`), g5 (except as), g6 (match),
+    //                         g7 (`import message.path`), g8 (del): see the probes below
     //   nav_greeter.py  0: def greet(name: str) -> str:
     //                   1:     return "hello " + name
     //                   2: (empty)
@@ -754,6 +757,21 @@ TEST_CASE("LSP_Definition_Import") {
     REQUIRE(definition_at(store, main_uri, 24, 5).empty());
     REQUIRE(definition_at(store, main_uri, 25, 12).empty());
     REQUIRE(definition_at(store, main_uri, 29, 12).empty());
+    // the scope rules (python's LEGB, tooling::local_names): a `global` name, a method reading a
+    // name its class body binds, the value of an AugAssign and a name used after a comprehension
+    // that binds it are the module binding
+    REQUIRE(definition_at(store, main_uri, 35, 11) == main_uri + "#3:0-3:7");
+    REQUIRE(definition_at(store, main_uri, 42, 16) == main_uri + "#4:0-4:8");
+    REQUIRE(definition_at(store, main_uri, 47, 12) == main_uri + "#3:0-3:7");
+    REQUIRE(definition_at(store, main_uri, 56, 10) == main_uri + "#4:0-4:8");
+    // the comprehension variable, a local import, `except as`, a match capture, the first
+    // component of `import message.path` and `del` bind the name in their scope
+    REQUIRE(definition_at(store, main_uri, 46, 12).empty());
+    REQUIRE(definition_at(store, main_uri, 52, 12).empty());
+    REQUIRE(definition_at(store, main_uri, 63, 16).empty());
+    REQUIRE(definition_at(store, main_uri, 69, 20).empty());
+    REQUIRE(definition_at(store, main_uri, 74, 12).empty());
+    REQUIRE(definition_at(store, main_uri, 78, 9).empty());
 
     // --- the negative cases: a word that is bound to nothing has no definition
     REQUIRE(definition_at(store, main_uri, 7, 8).empty());
@@ -790,9 +808,19 @@ TEST_CASE("LSP_Definition_Import") {
     // the declaration is asked for, and once; the use of the name is a reference of it whatever
     // the client asks. The local `message` of `other` shadows it: neither its target (24:4) nor
     // its use (25:10) is a reference
-    REQUIRE(references_at(store, main_uri, 3, 3) == main_uri + "#4:11-4:18");
+    // The `global message` of g1 writes and reads the module binding (34:4, 35:10), and so does the
+    // `return message` after the comprehension of g2 (47:11); the locals of g5-g7 are left out
+    std::string const message_refs = main_uri + "#4:11-4:18 " + main_uri + "#34:4-34:11 " +
+                                     main_uri + "#35:10-35:17 " + main_uri + "#47:11-47:18";
+    REQUIRE(references_at(store, main_uri, 3, 3) == message_refs);
     REQUIRE(references_at(store, main_uri, 3, 3, true) ==
-            main_uri + "#3:0-3:7 " + main_uri + "#4:11-4:18");
+            main_uri + "#3:0-3:7 " + message_refs);
+    // `greeting`: read by main (17:10), by the method of C2 (its class body binds `greeting`, a
+    // method does not see it) and by the value of `s += greeting` (56:9); the local import of g3
+    // and the `del` of g8 are left out
+    REQUIRE(references_at(store, main_uri, 4, 3) == main_uri + "#17:10-17:18 " + main_uri +
+                                                         "#42:15-42:23 " + main_uri +
+                                                         "#56:9-56:17");
     // a definition of the module itself: its use, and the name of the `def` as the declaration
     // when it is asked for, once and last
     REQUIRE(references_at(store, main_uri, 15, 6) == main_uri + "#20:0-20:4");
@@ -826,4 +854,26 @@ TEST_CASE("LSP_Definition_Import") {
             main_uri + "#5:18-5:23 " + main_uri + "#2:24-2:29 " + shout_def);
     // the definition asked from the defining document is the same location
     REQUIRE(definition_at(store, greeter_uri, 0, 5) == greet_def);
+}
+
+TEST_CASE("LSP_References_Import_Names") {
+    // `c = d = 3`: the two names share one value, the import word of one is not a reference of
+    // the other
+    nav_workspace workspace("from nav_greeter import c, d\nfrom nav_greeter import greet\n"
+                            "print(c, d, greet)\n",
+                            "def greet(name):\n    return name\n\n\nc = d = 3\n");
+    std::string const main_uri    = workspace.main_uri;
+    std::string const greeter_uri = workspace.greeter_uri;
+    DocumentStore     store;
+    store.add_import_path(String(workspace.directory.c_str()));
+    store.open(String(main_uri.c_str()), workspace.read("main.py"), 1);
+    REQUIRE(references_at(store, main_uri, 0, 24) ==
+            main_uri + "#2:6-2:7 " + main_uri + "#0:24-0:25");
+    // sema binds the value of a chained assignment to its first target only, so the import word
+    // of `d` names no definition the server can match (see "Known limits of the navigation")
+    REQUIRE(references_at(store, main_uri, 0, 27) == main_uri + "#2:9-2:10");
+    // an unsaved buffer of nav_greeter.py puts `def other` where the file has `def greet`: the
+    // import of `greet` is not a reference of `other`
+    store.open(String(greeter_uri.c_str()), "def other(name):\n    return name\n", 1);
+    REQUIRE(references_at(store, greeter_uri, 0, 5).empty());
 }

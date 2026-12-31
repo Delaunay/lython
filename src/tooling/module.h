@@ -154,6 +154,11 @@ struct ModuleSource {
 // how deep load_imports follows the imports (python's own limit is 100)
 constexpr int MAX_IMPORT_DEPTH = 100;
 
+// the `Name`s of a module that are not the module level binding of their name (python's LEGB
+// rule: a local, a parameter, a comprehension variable, a name of a class body; a `global` name is
+// module level), see `Scopes::module_level`
+Set<Node const*> local_names(Module* mod);
+
 // the modules of a program, the symbol table built from them, the uses and the call sites
 struct SourceIndex {
     SourceIndex();

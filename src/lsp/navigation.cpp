@@ -34,6 +34,7 @@
 #include "lsp/lsp.h"
 #include "sema/bindings.h"
 #include "sema/importlib.h"
+#include "tooling/module.h"
 #include "utilities/object.h"
 #include "utilities/strings.h"
 
@@ -296,101 +297,6 @@ Module* imported_module(Document const* document, NameHit const& hit) {
     return nullptr;
 }
 
-// true when the scope `scope` (a `def`, a `lambda`, a `class`, a comprehension) binds `word`
-// itself: a parameter, a target (`Name` in a store context, the target of an `AugAssign`), an
-// import or a nested `def` / `class` of its body. A `global word` keeps it a name of the module
-bool scope_binds(Node* scope, String const& word) {
-    bool bound  = false;
-    bool global = false;
-    Arguments const* args = scope->kind == NodeKind::FunctionDef ? &cast<FunctionDef>(scope)->args
-                            : scope->kind == NodeKind::Lambda    ? &cast<Lambda>(scope)->args
-                                                                 : nullptr;
-    if (args != nullptr) {
-        for (Array<Arg> const* group: {&args->posonlyargs, &args->args, &args->kwonlyargs}) {
-            for (Arg const& arg: *group) {
-                bound = bound || arg.arg == word;
-            }
-        }
-        for (Optional<Arg> const* rest: {&args->vararg, &args->kwarg}) {
-            bound = bound || (rest->has_value() && rest->value().arg == word);
-        }
-    }
-    std::function<void(Node*)> walk = [&](Node* node) {
-        for (GCObject* child: node->get_children()) {
-            Node* n = dynamic_cast<Node*>(child);
-            if (n == nullptr) {
-                continue;
-            }
-            switch (n->kind) {
-            case NodeKind::Name: {
-                Name const* name = cast<Name>(n);
-                bound = bound || (name->id == word && (name->ctx == ExprContext::Store ||
-                                                       node->kind == NodeKind::AugAssign));
-                break;
-            }
-            case NodeKind::FunctionDef:
-            case NodeKind::ClassDef:
-                bound = bound || (n->kind == NodeKind::FunctionDef ? cast<FunctionDef>(n)->name
-                                                                   : cast<ClassDef>(n)->name) ==
-                                     word;
-                continue;  // a scope of its own
-            case NodeKind::Lambda:
-            case NodeKind::ListComp:
-            case NodeKind::SetComp:
-            case NodeKind::DictComp:
-            case NodeKind::GeneratorExp: continue;
-            case NodeKind::Import:
-            case NodeKind::ImportFrom: {
-                std::vector<Identifier> names, aliases;
-                import_names(cast<StmtNode>(n), names, aliases);
-                for (std::size_t i = 0; i < names.size(); i++) {
-                    bound = bound || (str(aliases[i]).empty() ? names[i] : aliases[i]) == word;
-                }
-                break;
-            }
-            case NodeKind::Global:
-                for (Identifier const& name: cast<Global>(n)->names) {
-                    global = global || name == word;
-                }
-                break;
-            default: break;
-            }
-            walk(n);
-        }
-    };
-    walk(scope);
-    return bound && !global;
-}
-
-// true when the name `use` is bound by a scope it is in, not by the module: a local or a parameter
-// that shadows a name of the module is neither a use nor a definition of the module binding. The
-// body of a class is a scope only for the names written directly in it, not for its methods
-bool locally_bound(Node const* use, String const& word) {
-    bool innermost = true;
-    for (Node const* scope = use->get_parent(); scope != nullptr; scope = scope->get_parent()) {
-        switch (scope->kind) {
-        case NodeKind::ClassDef:
-            if (!innermost) {
-                break;
-            }
-            [[fallthrough]];
-        case NodeKind::FunctionDef:
-        case NodeKind::Lambda:
-        case NodeKind::ListComp:
-        case NodeKind::SetComp:
-        case NodeKind::DictComp:
-        case NodeKind::GeneratorExp:
-            if (scope_binds(const_cast<Node*>(scope), word)) {
-                return true;
-            }
-            innermost = false;
-            break;
-        default: break;
-        }
-    }
-    return false;
-}
-
 // the node of the definition a hit names, in the body of `body` (the module of the document), or
 // nullptr when the word is not bound to a definition the server can answer
 Node* definition_at(Document const* document, Node* body, NameHit const& hit) {
@@ -453,7 +359,7 @@ Node* definition_at(Document const* document, Node* body, NameHit const& hit) {
     }
     // a name: the definition of its binding, in the body of the document. A local or a parameter
     // that shadows a name of the module is not that name (its binding is gone, see the docs)
-    if (locally_bound(hit.node, str(hit.id))) {
+    if (tooling::local_names(document->mod.get()).count(hit.node) > 0) {
         return nullptr;
     }
     return definition_of_binding(body, document, hit.id);
@@ -996,7 +902,15 @@ void collect_alias_references(DocumentStore& store, Document const* document, No
         std::vector<Identifier> aliases;
         import_names(statement, names, aliases);
         for (std::size_t i = 0; i < names.size(); i++) {
-            if (!same_definition(store, definition_of_import(document, statement, i), definition)) {
+            // the word of the import is the word looked for, or the name of the `def` / `class`
+            // it names (`shout` of `shout as yell`): two names bound to one value (`c = d = 3`)
+            // are two definitions
+            bool const named = definition->kind == NodeKind::FunctionDef ||
+                               definition->kind == NodeKind::ClassDef;
+            std::string const imported = std_string(str(names[i]));
+            if ((imported != std_string(str(name)) &&
+                 (!named || imported != definition_word(definition))) ||
+                !same_definition(store, definition_of_import(document, statement, i), definition)) {
                 continue;
             }
             out.push_back(alias_range(document, statement, i, false));
@@ -1024,6 +938,8 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
     // the word of the name the references are looked for, as the `String` a `StringRef` compares
     // with: the `str` of a `StringRef` is a temporary, so the comparison is made with it here
     String const word = str(name);
+    // the names bound by a scope of their own: not uses of the module binding of their word
+    Set<Node const*> const locals = tooling::local_names(document->mod.get());
 
     std::function<void(Node*)> walk = [&](Node* node) {
         if (node == nullptr) {
@@ -1034,7 +950,7 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
         // goes on through it (the children of a `def` are the uses of the words of its signature)
         if (node->kind == NodeKind::Name) {
             Name* use = cast<Name>(node);
-            if (use != nullptr && use->id == word && !locally_bound(use, word)) {
+            if (use != nullptr && use->id == word && locals.count(use) == 0) {
                 // a use of the name is a reference of the definition whatever the range it carries.
                 // The target of the assignment that binds the name is the declaration: it is a
                 // reference only when the client asked for the declaration, and then once

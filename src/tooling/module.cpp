@@ -351,6 +351,17 @@ struct Scopes: comptime::Walk {
     }
 };
 
+Set<Node const*> local_names(Module* mod) {
+    Set<Node const*> locals;
+    Scopes const     scopes(mod);
+    for (auto const& [node, scope]: scopes.of) {
+        if (!scopes.module_level(static_cast<Name const*>(node))) {
+            locals.insert(node);
+        }
+    }
+    return locals;
+}
+
 // the walk that records the uses of the names and the call sites of one module. It is a
 // comptime::Walk (src/comptime/walk.h): it recurses into every node by default, and it tells a
 // target (an assignment, a `for`, a walrus: UseKind::Write) from an expression (UseKind::Read).

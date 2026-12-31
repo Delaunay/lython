@@ -185,10 +185,13 @@ position and whatever ``includeDeclaration`` says: the declaration is only the d
 when the client asked for it. The alias ``y`` is a reference only under its own word (see the
 limits below).
 
-A ``Name`` inside a ``def``, a ``lambda``, a comprehension or the body of a ``class`` whose scope
-binds the same word (a parameter, an assignment, ``for`` / ``with`` target, an import, a nested
-``def`` / ``class``, and no ``global`` for it) is a local: it is not a reference of the module
-name it shadows, and its definition is not answered.
+A ``Name`` that is not the module level binding of its word is a local: it is not a reference of
+the module name it shadows, and its definition is not answered. The scopes are the ones of the code
+query library (``tooling::local_names``, ``src/tooling/module.h``, python's LEGB rule): a ``def``,
+a ``lambda``, a comprehension or a ``class`` body binds a word with a parameter, a target
+(assignment, ``for``, ``with``, ``del``, ``except ... as``, a ``match`` capture), an import (the
+first component of ``import a.b``) or a nested ``def`` / ``class``; ``global`` keeps the module
+binding, and a class body is not seen from its methods.
 
 Known limits of the navigation
 ------------------------------
@@ -196,6 +199,9 @@ Known limits of the navigation
 * a module the server did not read from a file (a module of the runtime, a module that was not
   found) has no definition location: its ranges are not about a source the client can open. Its
   references are still answered, from the documents that hold it;
+* the type parameters of ``def f[T]()`` are read as names of the scope around the ``def``;
+* sema binds the value of ``c = d = 3`` to its first target only: the import word of ``d`` in
+  ``from m import c, d`` is not a reference of ``d``;
 * a definition of another module is answered from the file the importer read: an unsaved change
   of that module in the client moves no range;
 * the references are looked for in the documents the server holds, not in the workspace of the
@@ -203,7 +209,7 @@ Known limits of the navigation
 * a local or a parameter used inside a function body has no definition and no references: sema
   drops the scope of a function when it finishes with it (``Scope::~Scope``), so
   ``Bindings::find`` cannot see it. A local that shadows a name of the module is not answered
-  either (the scope is read from the source). The hover answers those words, from the type sema
+  either. The hover answers those words, from the type sema
   stored on the node;
 * the references of a definition do not follow an ``as`` alias of an import: the alias of
   ``from m import shout as yell`` carries the word ``yell``, so it is a reference of the ``def``
