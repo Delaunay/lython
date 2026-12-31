@@ -383,69 +383,67 @@ std::vector<std::string> replace_line(std::vector<std::string> lines, int line, 
     return lines;
 }
 
-// `delete_definition`: drop the line that defines a name and keep a use of it. The name is
-// used by a later line (the uses of the typed subset are the annotated assignments, the
-// augmented assignments and the print), so the name is undefined when the program runs
+// does the block that holds `line` assign `name` (`i0: int = 10`, `i0 = 0`, `i0 += 1` of a
+// block)? An indented line is a statement of that block, and the block runs before the module
+// reads the name below it
+bool assigns_in_block(std::vector<std::string> const& lines, int line, std::string const& name) {
+    std::size_t depth = indent_of(lines[line]).size();
+    // the first line of the block: the first indented line above it, at the same indentation
+    int begin = line;
+    while (begin > 0 && !lines[begin - 1].empty()
+           && indent_of(lines[begin - 1]).size() >= depth) {
+        begin--;
+    }
+    // the block ends where the indentation comes back to its own level or below
+    int end = line;
+    while (end + 1 < int(lines.size()) && !lines[end + 1].empty()
+           && indent_of(lines[end + 1]).size() >= depth) {
+        end++;
+    }
+    for (int k = begin; k <= end; k++) {
+        if (indent_of(lines[k]).empty()) {
+            continue;
+        }
+        if (defined_name(lines[k]) == name) {
+            return true;
+        }
+    }
+    return false;
+}
 
-// is `name` bound before `line`, by a definition of the module or by the parameter of a
-// definition whose block holds `line` (`def f0(a: int) -> int:` binds `a` for its body)
-bool bound_before(std::vector<std::string> const& lines, int line, std::string const& name) {
-    // the parameters of the definitions whose block holds `line`: every `def`/`class` line
-    // above it whose block reaches `line` (its parameters bind inside its block)
-    std::vector<std::string> parameters;
+// is `name` a parameter of a definition whose block holds `line`? (`def f0(a: int) -> int:`
+// binds `a` for its body, and a use in that body is not an undefined name). The parameters are
+// the words between the `(` and the `)` of the `def` / `class` lines above `line` whose block
+// reaches it
+bool bound_in_a_block(std::vector<std::string> const& lines, int line, std::string const& name) {
     for (int i = 0; i < line; i++) {
         std::string head = leading_word(lines[i]);
-        if (head == "def" || head == "class") {
-            bool holds = i + 1 < line;
-            for (int k = i + 1; k < line; k++) {
-                if (!lines[k].empty()
-                    && indent_of(lines[k]).size() <= indent_of(lines[i]).size()) {
-                    holds = false;
-                    break;
-                }
-            }
-            if (!holds) {
-                continue;
-            }
-            std::size_t open = lines[i].find('(');
-            std::size_t close = lines[i].find(')');
-            if (open == std::string::npos || close == std::string::npos || close < open) {
-                continue;
-            }
-            std::string text = lines[i].substr(open + 1, close - open - 1);
-            std::size_t start = 0;
-            while (start <= text.size()) {
-                std::size_t comma = text.find(',', start);
-                if (comma == std::string::npos) {
-                    comma = text.size();
-                }
-                std::string argument = trim_right(text.substr(start, comma - start));
-                std::size_t colon = argument.find(':');
-                if (colon != std::string::npos) {
-                    argument = trim_right(argument.substr(0, colon));
-                }
-                std::size_t equals = argument.find('=');
-                if (equals != std::string::npos) {
-                    argument = trim_right(argument.substr(0, equals));
-                }
-                if (!argument.empty()) {
-                    parameters.push_back(argument);
-                }
-                start = comma + 1;
+        if (head != "def" && head != "class") {
+            continue;
+        }
+        // the block of the definition reaches `line`: no line of the module or of a shallower
+        // block between the two
+        bool holds = i + 1 < line;
+        for (int k = i + 1; k < line; k++) {
+            if (!lines[k].empty()
+                && indent_of(lines[k]).size() <= indent_of(lines[i]).size()) {
+                holds = false;
+                break;
             }
         }
-    }
-    for (std::string const& parameter: parameters) {
-    }
-    for (std::string const& parameter: parameters) {
-        if (parameter == name) {
-            return true;
+        if (!holds) {
+            continue;
         }
-    }
-    // a definition of the module above the line binds the name for the whole program
-    for (int i = 0; i < line; i++) {
-        if (indent_of(lines[i]).empty() && defined_name(lines[i]) == name) {
-            return true;
+        std::size_t open  = lines[i].find('(');
+        std::size_t close = lines[i].find(')');
+        if (open == std::string::npos || close == std::string::npos || close < open) {
+            continue;
+        }
+        std::string text = lines[i].substr(open + 1, close - open - 1);
+        for (std::string const& word: used_words(text)) {
+            if (word == name) {
+                return true;
+            }
         }
     }
     return false;
@@ -457,51 +455,70 @@ bool bound_before(std::vector<std::string> const& lines, int line, std::string c
 Mutant delete_definition(std::vector<std::string> const& lines) {
     // the definition line is dropped and a use of the name is kept, so the name is undefined
     // where it is read. The record of a `NameError` is the use, not the definition that is gone,
-    // and the use the analysis reports first is the first one of the program that is not bound
-    // by anything else: a name a later line of the module rebinds is defined where the analysis
-    // reads it, and a parameter of a definition whose block holds the use binds it there
+    // and the use the analysis reports first is the first use of the program that is not bound
+    // by anything else -- which the text cannot say: a name a later line of the module rebinds
+    // is defined where the analysis reads it, and a parameter of a definition whose block holds
+    // the use binds it there. So the target is picked by shape (the first module level definition
+    // whose name a later line uses) and `line` is `-1`: the line of the record is taken from the
+    // record itself, never predicted from the text
+    //
+    // the definition is kept only when the name is read before anything else binds it: a later
+    // module level line that assigns the name again (`i0 = 0` of the module), a parameter of a
+    // definition whose block holds the use, or a block that assigns the name before the use of
+    // it (`i0: int = 10` of a block, then `print(i0)` of the module) bind the name where the
+    // use reads it, so dropping the definition breaks nothing. The typed programs of the fuzzer
+    // are of that shape most of the time (`i0..i2`, `s0..s1` are assigned again by their own
+    // statements), which is why this mutation is a skip on most of them
+    std::string name;
+    int         target = -1;
     for (int i = 0; i < int(lines.size()); i++) {
-        std::string name = defined_name(lines[i]);
-        if (name.empty()) {
+        std::string candidate = defined_name(lines[i]);
+        if (candidate.empty()) {
             continue;
         }
-        // the first use of the name after the definition that nothing else binds. The use of a
-        // line of the module is taken first: a use of a block is read when the block runs, which
-        // is after the whole module, so a block use is the record only when the module has none
+        // the first use of the name after the definition that nothing binds before it: the use
+        // the record of the `NameError` is on
         int use = -1;
-        int use_of_block = -1;
         for (int j = i + 1; j < int(lines.size()); j++) {
-            if (!uses_word(lines[j], name)) {
+            if (!uses_word(lines[j], candidate)) {
                 continue;
             }
-            if (bound_before(lines, j, name)) {
-                continue;
-            }
-            if (indent_of(lines[j]).empty()) {
-                use = j;
+            // a module level line that assigns the name again binds it for the rest of the module
+            if (indent_of(lines[j]).empty() && defined_name(lines[j]) == candidate) {
                 break;
             }
-            if (use_of_block < 0) {
-                use_of_block = j;
+            // the parameters of a definition whose block holds the use bind the name there
+            if (bound_in_a_block(lines, j, candidate)) {
+                break;
             }
+            // a use of a block is read when the block runs, and the block may have assigned the
+            // name itself before it: the use is read on the name the block bound
+            if (!indent_of(lines[j]).empty() && assigns_in_block(lines, j, candidate)) {
+                break;
+            }
+            use = j;
+            break;
         }
         if (use < 0) {
-            use = use_of_block;
+            continue;
         }
-        std::cout << "[dd] i " << (i + 1) << " name '" << name << "' use " << use << "\n";
-        std::cout << "[bb]   bb(1999999870) = " << (bound_before(lines, 1999999870, name) ? "y" : "n")
-                  << "\n";
-        std::vector<std::string> mutated = lines;
-        mutated.erase(mutated.begin() + i);
-        // the line of the mutant, not of the program: the definition that is dropped is above the
-        // use, so every line of the mutant between them is one line up, and the expectation is
-        // read on the mutated text
-        Mutant mutant = made(Mutation::DeleteDefinition, lines, i + 1, use,
-                             "E-name-undefined", String(""), String(name.c_str()));
-        mutant.code = join_lines(mutated);
-        return mutant;
+        name   = candidate;
+        target = i;
+        break;
     }
-    return skipped(Mutation::DeleteDefinition, lines, -1);
+    if (target < 0) {
+        // no definition of the program has a use nothing binds before it: dropping one breaks
+        // nothing
+        return skipped(Mutation::DeleteDefinition, lines, -1);
+    }
+    std::vector<std::string> mutated = lines;
+    mutated.erase(mutated.begin() + target);
+    // the line is not known from the text: it is the line of the use the analysis reports first,
+    // which is a line of the mutant and not the line of the definition that is dropped
+    Mutant mutant = made(Mutation::DeleteDefinition, lines, target + 1, -1,
+                         "E-name-undefined", String(""), String(name.c_str()));
+    mutant.code = join_lines(mutated);
+    return mutant;
 }
 
 // `annotation_type`: the value of an annotated assignment, a literal of the other type

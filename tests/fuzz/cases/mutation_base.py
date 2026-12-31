@@ -9,6 +9,7 @@ def f1(a: int) -> int:
     return a - i0
 print(f1(i1))
 print(f0(i0, i1))
+print(f0(i1, i0))
 print(s0)
 for k in range(2):
     print(k)
