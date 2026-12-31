@@ -50,8 +50,9 @@ struct Outcome {
     bool ran = false;
     // what print() wrote (after `run`)
     String output;
-    // the diagnostics of the parser and of sema, in source order
-    std::vector<Diagnostic> diagnostics;
+    // the diagnostics of the parser and of sema, in source order. The allocator of the project
+    // (`Array`): the helpers of `src/diagnostics.h` (`has_blocking`, `count_blocking`) take it
+    std::vector<Diagnostic, lython::Allocator<Diagnostic, lython::device::CPU>> diagnostics;
     // the formatted failure of the VM: the traceback, or the SyntaxError of the compiler
     // (`return` outside a function, ...) which stops the program before it starts
     String error;
@@ -82,6 +83,12 @@ Program replay_program(String const& rule, std::vector<int> const& path,
 // not analysed when the parser found an error)
 Outcome analyse(Program const& program);
 
+// the same, on text that is not a generated program: a mutant of the mutation engine
+// (tests/fuzzer/fuzz_mutate.cpp), a checked-in case read back from tests/fuzz/cases. The
+// records are the same ones `analyse` copies (the parser's first, then sema's), the module is
+// owned by the call and freed before it returns
+Outcome analyse_text(String const& code);
+
 // the register VM: what the program printed and what it raised (the module of `analyse` is
 // parsed and analysed again by the VM, this is the program as the user runs it)
 Outcome run(Program const& program);
@@ -107,6 +114,12 @@ struct Limits {
     int budget    = 250;
 };
 Limits read_limits(String const& file);
+
+// a program read back from a file: the `# rule:` / `# depth:` / `# path:` header of
+// `save_failure` and the text below it. The rule, the seed and the limits stay empty when the
+// file does not carry them (a checked-in case is not generated), and `code` holds the whole
+// text, comments included, so the program read back is the program written
+Program read_program(String const& file);
 
 }  // namespace fuzz
 }  // namespace lython
