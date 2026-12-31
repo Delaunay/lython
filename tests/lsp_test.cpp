@@ -6,10 +6,10 @@
 
 #include "lsp/lsp.h"
 
+#include "os/process.h"
+
 #include "utilities/names.h"
 #include "utilities/strings.h"
-
-#include <unistd.h>
 
 #include <atomic>
 #include <filesystem>
@@ -601,17 +601,20 @@ struct nav_workspace {
         namespace fs = std::filesystem;
         fs::path const base =
             fs::temp_directory_path() /
-            ("lsp_nav_" + std::to_string(static_cast<long>(::getpid())) + "_" + name());
+            ("lsp_nav_" + std::to_string(static_cast<long>(os::pid())) + "_" + name());
         std::error_code err;
         fs::remove_all(base, err);
         fs::create_directories(base, err);
         directory = base.string();
 
-        char buffer[4096];
-        if (char const* cwd = ::getcwd(buffer, sizeof(buffer))) {
-            previous = cwd;
+        // the working directory of the process is read once, when it starts: the test changes it
+        // for the run of the case and puts it back after it (std::filesystem, so that the test
+        // builds on Windows too)
+        std::error_code cwd_err;
+        if (fs::path const current = fs::current_path(cwd_err); !cwd_err) {
+            previous = current.string();
         }
-        if (::chdir(directory.c_str()) == 0) {
+        if (fs::current_path(fs::path(directory), cwd_err); !cwd_err) {
             moved = true;
         }
         // the fixtures are named after the module the document imports: the importer looks the
@@ -627,7 +630,8 @@ struct nav_workspace {
 
     ~nav_workspace() {
         if (moved && !previous.empty()) {
-            ::chdir(previous.c_str());
+            std::error_code err;
+            std::filesystem::current_path(std::filesystem::path(previous), err);
         }
         std::error_code err;
         std::filesystem::remove_all(directory, err);
@@ -747,29 +751,38 @@ TEST_CASE("LSP_Definition_Import") {
 
     // --- the references of a definition
 
-    // the imported name: its use in the document, and the `def` only when it is asked for
-    REQUIRE(references_at(store, main_uri, 1, 26) == main_uri + "#3:10-3:15");
-    REQUIRE(references_at(store, main_uri, 1, 26, true) == greet_def + " " + main_uri + "#3:10-3:15");
+    // the imported name: its use in the document and the word of the import that binds it (a use
+    // of the `def` it names); the `def` itself is answered only when it is asked for, and then
+    // last, since it is added after the uses
+    REQUIRE(references_at(store, main_uri, 1, 26) ==
+            main_uri + "#3:10-3:15 " + main_uri + "#1:24-1:29");
+    REQUIRE(references_at(store, main_uri, 1, 26, true) ==
+            main_uri + "#3:10-3:15 " + main_uri + "#1:24-1:29 " + greet_def);
     // the alias at its word (`from nav_greeter import shout as yell`): the alias is used as `yell`,
-    // the `def` it renames when it is asked for
-    REQUIRE(references_at(store, main_uri, 2, 34) == main_uri + "#6:6-6:10");
+    // the word of the alias of the import is a use of the `def` too, and the `def` it renames is
+    // answered only when it is asked for
+    REQUIRE(references_at(store, main_uri, 2, 34) ==
+            main_uri + "#6:6-6:10 " + main_uri + "#2:33-2:37");
     REQUIRE(references_at(store, main_uri, 2, 34, true) ==
-            shout_def + " " + main_uri + "#6:6-6:10");
-    // the attribute of an imported module: its use, and the `def` when it is asked for
+            main_uri + "#6:6-6:10 " + main_uri + "#2:33-2:37 " + shout_def);
+    // the attribute of an imported module: its use, and the `def` when it is asked for. The word
+    // of the alias of `from nav_greeter import shout as yell` is not a use of it: the references
+    // are looked for under the word of the attribute (`shout`), and that import uses the alias
+    // `yell`
     REQUIRE(references_at(store, main_uri, 5, 21) == main_uri + "#5:18-5:23");
     REQUIRE(references_at(store, main_uri, 5, 21, true) ==
-            shout_def + " " + main_uri + "#5:18-5:23");
+            main_uri + "#5:18-5:23 " + shout_def);
     // a name of the document: its target is the declaration, so the target is answered only when
     // the declaration is asked for, and once; the use of the name is a reference of it whatever
     // the client asks
-    REQUIRE(references_at(store, main_uri, 3, 3) ==
-            main_uri + "#3:0-3:7 " + main_uri + "#4:11-4:18");
+    REQUIRE(references_at(store, main_uri, 3, 3) == main_uri + "#4:11-4:18");
     REQUIRE(references_at(store, main_uri, 3, 3, true) ==
             main_uri + "#3:0-3:7 " + main_uri + "#4:11-4:18");
-    // a definition of the module itself: the name of the `def` is the declaration, once
+    // a definition of the module itself: its use, and the name of the `def` as the declaration
+    // when it is asked for, once and last
     REQUIRE(references_at(store, main_uri, 15, 6) == main_uri + "#20:0-20:4");
     REQUIRE(references_at(store, main_uri, 15, 6, true) ==
-            main_uri + "#15:4-15:8 " + main_uri + "#20:0-20:4");
+            main_uri + "#20:0-20:4 " + main_uri + "#15:4-15:8");
     // a parameter and a local of a function body: the binding is gone (see above)
     REQUIRE(references_at(store, main_uri, 11, 13).empty());
     // a name that is not bound: no references
@@ -781,11 +794,21 @@ TEST_CASE("LSP_Definition_Import") {
     // the uses in main.py — the document that read the module — are answered under the uri the
     // client opened main.py under
     store.open(String(greeter_uri.c_str()), workspace.read("nav_greeter.py"), 1);
+    // asked from greeter.py: the uses of the `def` in main.py, the document that read the module,
+    // under the uri the client opened main.py under. The word of the import that binds the name is
+    // not a use of the `def` here: the references are looked for under the word `greet`, and the
+    // import of main.py uses the word `greet` as the name it binds, which is the declaration of
+    // that name (it is answered only when the declaration is asked for). The `def` is answered as
+    // the declaration when it is asked for, once and last
     REQUIRE(references_at(store, greeter_uri, 0, 5) == main_uri + "#3:10-3:15");
-    REQUIRE(references_at(store, greeter_uri, 0, 5, true) == greet_def + " " + main_uri + "#3:10-3:15");
+    REQUIRE(references_at(store, greeter_uri, 0, 5, true) ==
+            main_uri + "#3:10-3:15 " + greet_def);
+    // the `def shout`: its use through the attribute of the module. The alias of `from nav_greeter
+    // import shout as yell` is not answered here: the references are looked for under the word
+    // `shout`, and the alias carries the word `yell` (see "Known limits of the navigation")
     REQUIRE(references_at(store, greeter_uri, 4, 5) == main_uri + "#5:18-5:23");
     REQUIRE(references_at(store, greeter_uri, 4, 5, true) ==
-            shout_def + " " + main_uri + "#5:18-5:23");
+            main_uri + "#5:18-5:23 " + shout_def);
     // the definition asked from the defining document is the same location
     REQUIRE(definition_at(store, greeter_uri, 0, 5) == greet_def);
 }

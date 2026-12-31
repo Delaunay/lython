@@ -126,6 +126,12 @@ public:
     // language server answers the definition of an imported name from that file)
     std::string module_file(StringRef const& modulepath);
 
+    // the file `modulepath` was read from when the cache read it from a file, empty otherwise:
+    // the recorded path only, the import paths are not searched again (module_file answers the
+    // recorded file too, so the two agree; the recorded one is the one the paths held when the
+    // module was read, and the paths grow with every analysis that adds one)
+    std::string recorded_file(StringRef const& modulepath) const;
+
     // false: the imports are not read from the disk (the modules are bound with unknown
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;
@@ -139,7 +145,10 @@ private:
 
     String lookup_module(StringRef const& module_path, Array<String> const& paths);
 
-    Module* internal_importfile(StringRef const& modulepath, Array<String> const& paths);
+    // the module is parsed here and `filepath` (the file it was read from, the result of
+    // lookup_module) is recorded with it: internal_importfile and importfile
+    Module* internal_importfile(StringRef const& modulepath, Array<String> const& paths,
+                                String& filepath);
 
     // the mutex must be held: the entry of a module that was parsed and analysed (nullptr)
     ImportedLib* published_import(StringRef const& modulepath) const;

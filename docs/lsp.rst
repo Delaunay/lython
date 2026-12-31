@@ -65,10 +65,11 @@ definition, as markdown::
     Say hello.
 
 The word under the cursor is the innermost ``Name`` node that covers it, the attribute of an
-``Attribute`` (``pt.x``), the name of a ``def`` / ``class``, or the name of a parameter on the line
-of its ``def`` (the last two are identifiers of the source, not nodes of the AST: their word is
-looked for in the line, as a whole word after the keyword, so ``def f`` and ``self.s`` find their
-own ``f`` and ``s``).
+``Attribute`` (``pt.x``), the name of a ``def`` / ``class``, a word of an import statement, or the
+name of a parameter on the line of its ``def`` (those are identifiers of the source, not nodes of
+the AST: their word is looked for in the line, as a whole word after the keyword, so ``def f`` and
+``self.s`` find their own ``f`` and ``s``). The order of the words of one line is written once, in
+"The word under the cursor" below.
 
 The type of a name is the one sema stored on the node when it resolved it, so the hover is about
 the scope the name was resolved in: a local, the use of a parameter or a method of the same name
@@ -125,7 +126,8 @@ location or an array; the array is the one this server answers, so a client read
 
 The word is mapped to the definition it is bound to:
 
-* a ``Name``: the value of its binding (``document.sema->bindings.find(id)``);
+* a ``Name``: the target of the assignment that binds it, the definition of the value of its
+  binding (``document.sema->bindings.find(id)``) when the binding has no target of its own;
 * the name of a ``def`` / ``class``: the definition itself;
 * a parameter: the definition it belongs to;
 * an ``Attribute``: the statement sema resolved it to (``attr->resolved->stmt``);
@@ -141,10 +143,11 @@ statement whose value is a node of another module (``GCObject::tree_root``).
 
 The range of the answer is the word of the definition, not the whole statement: the name of a
 ``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
-value the name is bound to. The value of a binding is the *expression* a name is bound to, not its
-target, so the definition of ``message`` in ``message = greet("world")`` is the word ``message`` of
-the assignment that binds it; a definition whose word cannot be found in its source falls back to
-the range of the node. A module carries no word of its own: the definition of the module an import
+value the name is bound to. The value of a binding is the *expression* a name is bound to, and the
+definition of a name is the word that binds it, so the definition of ``message`` in
+``message = greet("world")`` is the target ``message`` of that assignment (``3:0-3:7``), not the
+value ``greet("world")``; a definition whose word cannot be found in its source falls back to the
+range of the node. A module carries no word of its own: the definition of the module an import
 names is the whole file that module was read from.
 
 A definition of another module is answered from that module. The AST of an imported module is
@@ -158,7 +161,8 @@ The references
 
 ``textDocument/references`` answers with an array of ``{"uri", "range"}`` locations: every place
 the definition is used, in every document the server holds. ``context.includeDeclaration`` (false
-by default) adds the declaration itself, as the first location.
+by default) adds the declaration itself, as the last location and only then: the declaration is
+never a use of itself, so it is not answered when the client does not ask for it.
 
 The references are looked for under the word under the cursor, which is the word the uses carry:
 the alias of ``from m import shout as yell`` is used as ``yell``, and the ``def`` it names carries
@@ -173,7 +177,11 @@ itself, under the uri the client opened it under, the document of the file that 
 from, and the documents that hold a binding whose value is a node of it (a binding sema made
 without a value reads the module the import that binds it names). A reference is the word of the
 name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute is that
-name, and every ``Name`` of a document that carries the name it is bound to.
+name, every ``Name`` of a document that carries the name it is bound to, and the word of an import
+that uses the definition: the name of ``from m import x`` (sema binds it to the definition of
+``m``) and the alias of ``from m import x as y``. The target of the assignment that binds a name is
+the declaration, and the word of the import that binds it is the declaration of that name: neither
+is a reference unless the client asked for the declaration, and then each is answered once.
 
 Known limits of the navigation
 ------------------------------
@@ -183,7 +191,13 @@ Known limits of the navigation
   references are still answered, from the documents that hold it;
 * the references are looked for in the documents the server holds, not in the workspace of the
   client: a use in a file that was never opened is not found;
+* a local or a parameter used inside a function body has no definition and no references: sema
+  drops the scope of a function when it finishes with it (``Scope::~Scope``), so
+  ``Bindings::find`` cannot see it. The hover answers those words, from the type sema stored on the
+  node;
+* the references of a definition do not follow an ``as`` alias of an import: the alias of
+  ``from m import shout as yell`` carries the word ``yell``, so it is a reference of the ``def``
+  ``shout`` only when the references are asked for under the word ``yell`` (the cursor on the
+  alias), not under the word ``shout`` (the cursor on the ``def``);
 * a name sema does not bind is not answered: the bindings sema keeps are the ones of the scope it
-  left open when it read the document, so a name bound after the last statement of the module (a
-  module whose last statement is a ``def`` or a ``class``) has no binding, and neither has a name
-  whose binding is dropped.
+  left open when it read the document, so a name whose binding was dropped has none.

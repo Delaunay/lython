@@ -200,8 +200,10 @@ Array<String> DocumentStore::import_paths() const {
 
 std::string DocumentStore::module_file(String const& name) const {
     // the file the importer read the module from: the same file its diagnostics are reported at,
-    // and the file the ranges of its AST are about
-    return imports->module_file(name);
+    // and the file the ranges of its AST are about. The recorded path first: the import paths are
+    // searched again only when the module was not read from a file (a module that was added)
+    std::string const recorded = imports->recorded_file(name);
+    return recorded.empty() ? imports->module_file(name) : recorded;
 }
 
 void DocumentStore::set_runtime_module(std::function<bool(std::string const&)> provides) {
