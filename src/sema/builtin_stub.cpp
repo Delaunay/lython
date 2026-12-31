@@ -635,11 +635,6 @@ static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* 
         }
     }
 
-    // the classes analysed so far, by name: the errors of their declarations are reported by the
-    // analyser of the stub while a program of the process is analysed, and collected with the
-    // errors of the stub itself (stub_errors)
-    stub.analysed_names[entry->name] = true;
-
     // published: from now on the declarations are read only, by every analysis of the process.
     // A release store: a thread that reads it true (an acquire load) also sees the declarations
     // made above, and the class is not analysed twice.

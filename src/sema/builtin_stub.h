@@ -114,10 +114,6 @@ struct BuiltinStub {
     // around it
     mutable std::atomic<int> analysed = 0;
 
-    // the classes analysed so far, by name: the errors of their declarations are collected here
-    // (they are made by the first lookup of the class, after the stub reported its own)
-    Dict<String, bool> analysed_names;
-
     // the declarations of a class are analysed by the first lookup of it, by any thread: the
     // analyser of the stub is shared by every analysis of the process
     mutable std::recursive_mutex mutex;
