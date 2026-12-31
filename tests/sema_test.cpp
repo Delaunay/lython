@@ -2358,6 +2358,54 @@ TEST_CASE("SEMA_Soundness") {
          "q = Box()\n"
          "q.__class__ = Box\n",
          {}},
+        // the names a `with`, an import or an unpacking binds in a class body are attributes of
+        // the type their binding carries: the uses of them in the body are typed, and the
+        // "one name, one type" rule holds for them (see class_body_retype)
+        {"class_body_bindings",
+         "import math\n"
+         "from math import sqrt\n"
+         "class Ctx:\n"
+         "    def __enter__(self):\n"
+         "        return 5\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class D:\n"
+         "    with Ctx() as cm:\n"
+         "        got = cm\n"
+         "    import math\n"
+         "    from math import sqrt\n"
+         "    a, b = 1, 's'\n"
+         "    use = cm + 1\n"
+         "    pi = math.pi\n"
+         "    root = sqrt(16)\n"
+         "    both = a, b\n"
+         "    for i in range(2):\n"
+         "        i = 's'\n"
+         "print(D.got, D.use, D.pi, D.root, D.both)\n",
+         {}},
+        // the "one name, one type" rule of the class body: the names a `with` or an unpacking
+        // binds fix the type of their attribute like the assignments do, the target of a `for`
+        // does not (the loop binds it again at every step)
+        {"class_body_retype",
+         "class Ctx:\n"
+         "    def __enter__(self):\n"
+         "        return 5\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class D:\n"
+         "    with Ctx() as cm:\n"
+         "        pass\n"
+         "    cm = 's'\n"
+         "    a, b = 1, 2\n"
+         "    b = 's'\n"
+         "    import math\n"
+         "    math = 1\n"
+         "    for i in range(2):\n"
+         "        i = 's'\n"
+         "print(D.cm, D.a, D.b, D.math, D.i)\n",
+         {"TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both",
+          "TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both",
+          "TypeError: 'math' is Module, it cannot be a i32; annotate it Any to allow both"}},
         // namespace packages, importers changed at runtime
         {"dynamic_imports",
          "import sys\n"

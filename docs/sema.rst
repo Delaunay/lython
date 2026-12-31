@@ -363,6 +363,35 @@ binding of another type is an error. This is stricter than python, which rebinds
   the class: the first binding of the name fixes its type, a later one of another type is an
   error. ``self.x`` of a method and the ``x`` of the class body are two names of the class,
   checked apart; the attributes a subclass redefines are its own names
+* every statement of a class body binds its names as attributes of the class, not only the
+  assignments: the target of a ``for``, the ``as`` name of a ``with``, the elements of an
+  unpacking (``a, b = 1, "s"``), the names an ``import`` or a ``from ... import`` binds and the
+  captures of a ``match``. An attribute keeps the type its binding carries (the value of an
+  assignment, what ``__enter__`` returns, the type of an imported name) and a later binding of
+  another type is the error above; a binding that carries no type sema knows (the target of a
+  ``for``, a module sema does not read) leaves the attribute unknown, and so does the body of a
+  class with a metaclass. The name is deleted at the end of an ``except`` handler (python does
+  it), so it is not an attribute of the class
+
+  .. code-block:: python
+
+     class Ctx:
+         def __enter__(self):
+             return 5
+
+         def __exit__(self, *args):
+             return False
+
+     class D:
+         with Ctx() as cm:
+             pass
+         cm = "s"       # TypeError: 'cm' is i32, it cannot be a str
+         for i in range(3):
+             pass
+         i = "s"        # ok: the target of a `for` does not fix the type of `i`
+         import math
+         math = 1       # TypeError: 'math' is Module, it cannot be a i32
+
 * the report is the only diagnostic of the name: the uses of it after the second binding are not
   reported again. A name is reported once per scope: the same name of two functions is two names
   of the rule. A binding that reads the name keeps the rule: ``seed = 0`` then
