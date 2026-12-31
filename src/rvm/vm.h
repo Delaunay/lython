@@ -459,6 +459,10 @@ struct VM {
     // the budget of the sandbox (SandboxOptions::limits.steps): the steps of a run are spent from
     // here (run_module), so a VM run twice does not get the budget twice
     int64_t                  step_budget_total = 0;
+    // the budget of the sandbox is counted in the counter the threads of the program share
+    // (steps_left, VM::steps_left): the budget is the one of the program, so a thread of it
+    // spends the steps the program has left and not a budget of its own
+    bool                     shared_steps = false;
     // the steps left: the budget of the run (run_module), less the work the natives did. A thread
     // of the program starts from the steps its VM had left (ThreadJob), so the threads of a
     // program share the budget of the program that started them
@@ -518,6 +522,10 @@ struct VM {
     // the steps left, read through the counter above (VM::steps_remaining): the natives that
     // bound their own work (the regex matcher, rvm/re.cpp) charge it to the budget
     int64_t steps_remaining() const;
+    // the steps of the run left in the counter the threads share (VM::steps_left): the budget of
+    // the run less what every thread of it spent. The steps of the safe points are read from
+    // steps_cache, not from here: they are written back to the counter at the next sync (VM::step)
+    int64_t steps_left_count() const;
     // the deadline of the blocking waits: the deadline of the run that is running now. A VM run
     // twice does not wait until the deadline of the run before it (VM::wait_deadline)
     std::chrono::steady_clock::time_point waits_deadline;
@@ -558,6 +566,11 @@ struct VM {
     // (VM::wait_bound_seconds): the wait is never unbounded, a thread that never finishes does
     // not hang the program that joins it
     double wait_bound() const;
+    // the bound of a blocking wait of a thread a program started (threads.cpp): the wall time of
+    // that thread, else the steps it has left (VM::steps_left_count) read as seconds, else
+    // VM::wait_bound. A thread that spends its whole budget is joined by its program, and the
+    // join of the program is not the only way that thread ends
+    double wait_bound(int64_t steps) const;
     // the deadline passed (a wait ended after it): LimitError{StopReason::Time}
     void check_deadline(std::chrono::steady_clock::time_point deadline) const;
     // a wait of `deadline` ended without the condition it waited for: the run is over when the

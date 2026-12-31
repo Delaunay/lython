@@ -250,9 +250,15 @@ void VM::step() {
     // step: an atomic load per instruction is what made a program of a few million steps take
     // minutes on a machine with several threads
     if (steps_left != nullptr) {
-        sync_steps();
+        // the steps of this run are spent from the budget of the run (run_module), not from the
+        // budget of the sandbox: a VM run twice gives the budget twice (VM::steps_cache)
         if (steps_cache <= 0) {
-            budget_exhausted();
+            // the cache is empty: the steps of this run are read from the counter the threads of
+            // the program share, at the safe point of the run and not at every step
+            sync_steps();
+            if (steps_cache <= 0) {
+                budget_exhausted();
+            }
         }
         steps_cache -= 1;
         steps_spent  = steps_spent.load(std::memory_order_relaxed) + 1;
@@ -344,6 +350,20 @@ double VM::wait_bound() const {
     return time_limit != 0 ? time_limit : wait_bound_seconds;
 }
 
+// the bound of a blocking wait of a thread a program started: the wall time of that thread, else
+// the steps it has left read as seconds (a thread that spends its whole budget is over in a
+// fraction of a second: the join of the program that started it ends it, and the program is not
+// waited for here), else the bound of a VM with no limit
+double VM::wait_bound(int64_t steps) const {
+    if (time_limit != 0) {
+        return time_limit;
+    }
+    if (steps_left != nullptr) {
+        return std::max<double>(static_cast<double>(steps) / 100000.0, wait_bound_seconds / 100.0);
+    }
+    return wait_bound();
+}
+
 // a wait ended without the condition it waited for (threads.cpp: join, the channels, the event
 // loop): the run is over when the wall time of its run is over, the wait ends otherwise and the
 // caller raises its own error (the timeout of the wait it was given)
@@ -381,6 +401,18 @@ int64_t VM::steps_remaining() const {
         return std::max<int64_t>(steps_cache, 0);
     }
     return std::max<int64_t>(step_budget, 0);
+}
+
+// the steps of the run left in the counter the threads share: the budget of the run less what
+// every thread of it spent. The steps of the safe points are not written back to the counter yet
+// (steps_spent), so they are read here too
+int64_t VM::steps_left_count() const {
+    if (steps_left == nullptr) {
+        return steps_remaining();
+    }
+    int64_t left = steps_left->load(std::memory_order_relaxed);
+    left -= steps_spent.load(std::memory_order_relaxed);
+    return std::max<int64_t>(left, 0);
 }
 
 // The heap of a sandboxed VM (VM::memory_cap): sizeof(T) of every object plus the containers it
@@ -483,6 +515,7 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
         // ThreadJob of each of them holds it), so a thread cannot outlive the budget of the
         // program that started it
         vm->steps_left = std::make_shared<std::atomic<int64_t>>(options.limits.steps);
+        vm->shared_steps = true;
     }
     if (options.limits.max_object_size > 0) {
         vm->max_object_size = options.limits.max_object_size;
@@ -3732,6 +3765,16 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     if (steps_left != nullptr) {
         sync_steps();
     }
+    // the budget of this run (VM::step): the counter the threads of the program share is refilled
+    // with it (VM::sandbox: the budget is the one of the program, so a thread of it spends the
+    // steps the program has left), and the steps of this VM are spent from it: a VM run twice
+    // gives the budget twice. A VM whose budget was set by a thread of a program (ThreadJob) is
+    // refilled by run_source, before this run starts
+    if (steps_left != nullptr && shared_steps && step_budget_total != 0) {
+        steps_spent = 0;
+        steps_left->store(step_budget_total, std::memory_order_relaxed);
+        steps_cache = step_budget_total;
+    }
     // the output of this run goes to a buffer of its own: a VM run twice does not append the
     // output of the second run to the output of the first (VM::captured_stdout)
     std::unique_ptr<std::stringstream> run_out, run_err;
@@ -4354,7 +4397,18 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
     if (step_limited) {
         step_budget = step_budget_total != 0 ? step_budget_total : std::max<int64_t>(step_budget, 0);
     }
-
+    // the counter the threads of the program share is refilled with the budget of the sandbox,
+    // whatever the steps this VM spent since the run before it: the budget is the one of the
+    // program, not of the VM that runs it (a VM run twice gives the budget twice, and the thread
+    // of a program that ran before this one is not spent out of the budget of this one). A VM
+    // without the counter (the comptime VM, a VM whose steps were set by hand) keeps the line above
+    if (steps_left != nullptr && step_budget_total != 0) {
+        steps_spent = 0;
+        steps_left->store(step_budget_total, std::memory_order_relaxed);
+        // the budget of this run is spent from the cache, and the counter is read from it at the
+        // first safe point (VM::step): the steps of the run before this one are not spent twice
+        steps_cache = step_budget_total;
+    }
     std::string error;
     Proto*      proto = compile_source(*this, code, filename, error);
     if (proto == nullptr) {

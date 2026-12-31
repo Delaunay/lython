@@ -289,10 +289,11 @@ bool wait_until_thread(VM& vm, std::condition_variable& cv, std::unique_lock<std
     }
     std::chrono::steady_clock::time_point deadline = thread_deadline();
     if (timeout < 0) {
-        // never unbounded: the bound of the VM of this thread (VM::wait_bound)
+        // never unbounded: the bound of the VM of this thread (VM::wait_bound), read against the
+        // steps the thread has left of the budget of the run that started it
         timeout = deadline.time_since_epoch().count() != 0
                       ? std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count()
-                      : vm.wait_bound();
+                      : vm.wait_bound(vm.steps_left_count());
     }
     if (timeout <= 0) {
         vm.check_wait(deadline);
@@ -674,6 +675,9 @@ struct ThreadJob {
     // the limits of the VM that started the thread: a thread cannot outlive its budget
     bool     step_limited   = false;
     int64_t  step_budget    = 0;
+    // the budget of the sandbox the run was made with (VM::step_budget_total): the thread spends
+    // it, whatever the steps its VM spent of it (0: a VM whose steps were set by hand)
+    int64_t  step_budget_total = 0;
     // the steps of the run the thread was started by (VM::steps_left): the thread spends them
     // with its parent, so neither of them gets a budget of its own. Null when the parent VM had
     // no step budget (a VM whose steps were set by hand, the VM of the constant folding)
@@ -802,13 +806,16 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.max_depth    = job.max_depth;
         // the limits of the VM that started it: a thread cannot outlive its budget
         vm.step_limited     = job.step_limited;
-        vm.step_budget      = job.step_budget;
+        // the budget of the run this thread is started by (the budget of the sandbox, whatever
+        // the steps its VM spent of it): the thread spends the budget of the run
+        vm.step_budget       = job.step_budget_total != 0 ? job.step_budget_total : job.step_budget;
+        vm.step_budget_total = job.step_budget_total;
         // the steps of the run this thread was started by: the same counter as the parent's, so
         // the two spend one budget and the thread cannot outlive it
         vm.steps_left = job.steps_left;
-        vm.steps_cache = job.steps_left != nullptr
-                              ? std::max<int64_t>(job.steps_left->load(std::memory_order_relaxed), 0)
-                              : job.step_budget;
+        // the cache is read at the first safe point of the thread (VM::step -> VM::sync_steps),
+        // not here: the counter is spent by the parent while the thread is started
+        vm.steps_cache = 0;
         vm.time_limit       = job.time_limit;
         vm.memory_cap       = job.memory_cap;
         vm.max_output       = job.max_output;
@@ -981,7 +988,10 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.gc_stress    = vm.gc_stress;
     job.max_depth    = vm.max_depth;
     job.step_limited     = vm.step_limited;
-    job.step_budget      = vm.step_budget;
+    // the budget of the run this thread is started by (VM::step_budget_total, the budget of the
+    // sandbox): the thread spends the budget of the run, not what its VM had left of it
+    job.step_budget       = vm.step_budget_total != 0 ? vm.step_budget_total : vm.step_budget;
+    job.step_budget_total = vm.step_budget_total;
     // the steps of the run (VM::steps_left): the thread spends the steps its parent has left,
     // the parent spends the ones the thread has left
     job.steps_left = vm.steps_left;
@@ -1061,11 +1071,21 @@ TValue thread_join(VM& vm, TValue bound, CallArgs const& args) {
         }
         if (!wait_until(vm, st->finished, lock, timeout,
                         [&]() { return st->status == ThreadState::Status::Done; }, "join")) {
-            // the thread is still running: the join gives the wait up and returns None, as
-            // CPython's does. The thread is left to finish on its own and is joined by the next
-            // join (is_alive() says whether it is done), or by the end of the program
+            // the thread is still running and the wait is over: the program that waits for it is
+            // not waited for here, so the thread is stopped by the budget it shares with it
+            // (VM::steps_left, ThreadJob::steps_left) and the join ends. A join with a timeout of
+            // its own gives the wait up and returns None, as CPython's does: the thread is left
+            // to finish on its own and is joined by the next join (is_alive() says whether it is
+            // done), or by the end of the program
+            if (timeout >= 0) {
+                lock.unlock();
+                return TValue{};
+            }
+            // the wait of the program is over: the thread is stopped by the budget it shares
+            // with it, and the program is stopped by that budget too (LimitError, not a python
+            // RuntimeError: no `except` clause of the guest catches it)
             lock.unlock();
-            return TValue{};
+            vm.budget_exhausted();
         }
     }
 
