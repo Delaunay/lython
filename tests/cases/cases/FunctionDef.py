@@ -291,6 +291,16 @@ def pair[T](xs: list[T], ys: dict[str, T]) -> T:
     return xs[0]
 # <<
 
+# >> type:: (Array[T], Dict[str, T]) -> T
+
+# > sema: a type variable is a type: `x: T` resolves to the variable of the parameter
+# >> code
+def ident[T](x: T) -> T:
+    return x
+# <<
+
+# >> type:: (T) -> T
+
 # > sema: an operation on a type variable is not checked, its content is bound at the call
 # >> code
 def fact[T](n: T) -> T:
