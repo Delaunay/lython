@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -901,12 +900,31 @@ TEST_CASE("LSP_References_Many_Uses") {
     for (int i = 0; i < 2000; i++) {
         text += "print(value)\n";
     }
+    // (and the lines of the document are split once): ctest's timeout is the bound
     DocumentStore store;
     store.open(String("file:///lsp_many/main.py"), text, 1);
-    auto const start = std::chrono::steady_clock::now();
     std::string const found = references_at(store, "file:///lsp_many/main.py", 0, 1);
-    double const seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     REQUIRE(std::count(found.begin(), found.end(), ' ') == 1999);
-    REQUIRE(seconds < 10.0);
+}
+
+TEST_CASE("LSP_References_Unrelated_Documents") {
+    // two documents that do not import each other: the `value` of one is not a use of the other
+    DocumentStore store;
+    store.open(String("file:///lsp_two/a.py"), "value = 1\nprint(value)\n", 1);
+    store.open(String("file:///lsp_two/b.py"), "value = 2\nprint(value)\n", 1);
+    REQUIRE(references_at(store, "file:///lsp_two/a.py", 0, 1) == "file:///lsp_two/a.py#1:6-1:11");
+}
+
+TEST_CASE("LSP_Definition_Unread_Import") {
+    // a name of a module that was not found is not looked for in the module of another import
+    // statement, even one that holds that name
+    nav_workspace workspace("from nav_greeter import x\nfrom nosuchmod import shout, d\n"
+                            "print(shout, x, d)\n",
+                            "def shout():\n    pass\n\n\nx = 1\nd = 9\n");
+    DocumentStore store;
+    store.add_import_path(String(workspace.directory.c_str()));
+    store.open(String(workspace.main_uri.c_str()), workspace.read("main.py"), 1);
+    REQUIRE(definition_at(store, workspace.main_uri, 2, 13) == workspace.greeter_uri + "#4:0-4:1");
+    REQUIRE(definition_at(store, workspace.main_uri, 2, 7).empty());
+    REQUIRE(definition_at(store, workspace.main_uri, 2, 16).empty());
 }

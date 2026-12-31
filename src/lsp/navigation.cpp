@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -191,28 +192,26 @@ Node* definition_of_binding(Node* body, Document const* document, StringRef cons
     BindingEntry const* entry = binding_of(document, name);
     Node* value = entry != nullptr ? entry->value : nullptr;
     // a name an import binds without a value (`from m import x` of a module sema did not read,
-    // `from m import shout as yell`): the definition is the one the module the import names holds
-    // under that name. The module is the one the import that binds the name names: the statement
-    // of the line the import is on, the first one whose names are bound by this analysis
+    // `c = d = 3` read through `from m import c, d`): the definition of the word of the last import
+    // statement that binds the name (its alias, or its name when it has none)
     if (value == nullptr && entry != nullptr && entry->imported) {
+        Node* found = nullptr;
         for (GCObject* child: document->mod->get_children()) {
-            Node* statement = dynamic_cast<Node*>(child);
+            StmtNode* statement = dynamic_cast<StmtNode*>(child);
             if (statement == nullptr ||
                 (statement->kind != NodeKind::Import && statement->kind != NodeKind::ImportFrom)) {
                 continue;
             }
-            NameHit hit;
-            hit.id            = name;
-            hit.node          = statement;
-            hit.imported_word = true;
-            hit.module_word   = true;
-            if (Module* foreign = imported_module(document, hit)) {
-                if (Node* definition = module_definition(foreign, name)) {
-                    return definition;
+            std::vector<Identifier> names;
+            std::vector<Identifier> aliases;
+            import_names(statement, names, aliases);
+            for (std::size_t i = 0; i < names.size(); i++) {
+                if (str(str(aliases[i]).empty() ? names[i] : aliases[i]) == str(name)) {
+                    found = definition_of_import(document, statement, i);
                 }
             }
         }
-        return nullptr;
+        return found;
     }
     if (value == nullptr) {
         return nullptr;
@@ -663,8 +662,9 @@ std::string read_module_text(DocumentStore& store, Module* module) {
 
 // one location: {"uri": ..., "range": {"start", "end"}}. Null when the range is unknown: a
 // location without a range is not one a client can go to
-jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range, std::string const& text) {
-    jsonrpc::Value const converted = range_json(range, text);
+jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range, std::string const& text,
+                             Lines const& lines) {
+    jsonrpc::Value const converted = range_json(range, text, lines);
     if (converted.is_null()) {
         return jsonrpc::Value();
     }
@@ -672,6 +672,10 @@ jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range, std:
     members.emplace_back("uri", jsonrpc::Value(std::move(uri)));
     members.emplace_back("range", converted);
     return jsonrpc::Value(std::move(members));
+}
+
+jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range, std::string const& text) {
+    return location_json(std::move(uri), range, text, split_lines(text));
 }
 
 // the definition as a location: the node of the definition, the text its ranges are converted with
@@ -793,12 +797,13 @@ DiagnosticRange definition_range(Document const* document, Node* definition,
 }
 
 // the word of a `Name` of the document: the node itself carries the range of its identifier
-DiagnosticRange name_range(Document const* document, Name* use) {
+// (`lines`: the lines of the document, split once for all its names)
+DiagnosticRange name_range(Document const* document, Lines const& lines, Name* use) {
     DiagnosticRange range = range_of(use);
     if (!range.known()) {
         return range;
     }
-    std::string const line = line_of(document->text, range.lineno);
+    std::string const line = line_text(lines, document->text, std::size_t(range.lineno) - 1);
     if (DiagnosticRange const found =
             word_range(line, range.lineno, std_string(str(use->id)),
                        std::size_t(std::max(range.col_offset, 0)));
@@ -810,12 +815,13 @@ DiagnosticRange name_range(Document const* document, Name* use) {
 
 // the range of the word of an `Attribute`: the attribute word of `pt.x`, looked for on the line of
 // the attribute
-DiagnosticRange attribute_range(Document const* document, Attribute const* attr) {
+DiagnosticRange attribute_range(Document const* document, Lines const& lines,
+                                Attribute const* attr) {
     DiagnosticRange const range = range_of(attr);
     if (!range.known()) {
         return range;
     }
-    std::string const line = line_of(document->text, range.lineno);
+    std::string const line = line_text(lines, document->text, std::size_t(range.lineno) - 1);
     if (DiagnosticRange const found =
             word_range(line, range.lineno, std_string(str(attr->attr)),
                        std::size_t(std::max(range.col_offset, 0)));
@@ -935,6 +941,7 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
     String const word = str(name);
     // the names bound by a scope of their own: not uses of the module binding of their word
     Set<Node const*> const locals = tooling::local_names(document->mod.get());
+    Lines const            lines  = split_lines(document->text);
 
     std::function<void(Node*)> walk = [&](Node* node) {
         if (node == nullptr) {
@@ -959,7 +966,7 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
                 // the declaration is answered only when the client asked for it: a use of the name
                 // is a reference whatever the client asks
                 if (!declaration || include_declaration) {
-                    if (DiagnosticRange const found = name_range(document, use); found.known()) {
+                    if (DiagnosticRange const found = name_range(document, lines, use); found.known()) {
                         out.push_back(found);
                     }
                 }
@@ -970,7 +977,7 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
             // looked for under (`nav_greeter.shout` is a reference of the `def shout`)
             Attribute const* attr = cast<Attribute>(const_cast<Node*>(node));
             if (attr != nullptr && attr->attr == name) {
-                if (DiagnosticRange const found = attribute_range(document, attr);
+                if (DiagnosticRange const found = attribute_range(document, lines, attr);
                     found.known()) {
                     out.push_back(found);
                 }
@@ -1027,6 +1034,20 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
         return documents;
     }
     std::string const name = std_string(module->name);
+    // a module is this module when it is the same tree, or another tree of the same file (the uri
+    // the client opened it under, the file the importer read it from): once per module
+    std::string const       module_at = module_uri(store, module, std::string());
+    std::map<Module*, bool> same_file;
+    auto same = [&](Module* other) {
+        if (other == module || other == nullptr || module_at.empty()) {
+            return other == module;
+        }
+        auto found = same_file.find(other);
+        if (found == same_file.end()) {
+            found = same_file.emplace(other, module_uri(store, other, std::string()) == module_at).first;
+        }
+        return found->second;
+    };
     for (String const& uri: store.opened_uris()) {
         Document const* document = store.document(uri);
         if (document == nullptr || document->mod == nullptr || document->sema == nullptr) {
@@ -1034,12 +1055,9 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
         }
         // the document of the module itself: the module the client opened under that uri is the
         // module the importer read it from. The two are different trees when the client opened the
-        // file a document imports (`nav_greeter.py` opened next to the document that reads it), so
-        // the file the module was read from is compared too: the document of that file is the
-        // document of the module
-        bool own = document->mod.get() == module ||
-                   (!name.empty() && std_string(document->mod->name) == name) ||
-                   module_file_of(store, document->mod.get()) == module_file_of(store, module);
+        // file a document imports (`nav_greeter.py` opened next to the document that reads it)
+        bool own = same(document->mod.get()) ||
+                   (!name.empty() && std_string(document->mod->name) == name);
         // the document that read the module: an import binds the names of the module it read, and
         // the binding of a name of a `from m import x` is the definition of that module. A binding
         // sema made without a value (`from m import shout as yell`, a module sema did not read) is
@@ -1047,7 +1065,7 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
         bool reader = false;
         for (BindingEntry const& binding: document->sema->bindings.bindings) {
             if (binding.value != nullptr) {
-                reader = tree_module(binding.value) == module;
+                reader = same(tree_module(binding.value));
             } else if (binding.imported) {
                 reader = imports_module(document, binding.name) == module;
             }
@@ -1181,14 +1199,21 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
     // server read it in. The declaration is added here too, when the client asked for it, so that
     // it is never answered twice (a definition that is also a use of itself is one location)
     // the raw ranges already kept, per uri: a location is converted to JSON once, when it is new
+    // and the lines of each text, split once
     std::set<std::tuple<std::string, int, int, int, int>> kept;
+    std::map<std::string const*, Lines>                   lines_of;
     auto keep = [&](std::string const& uri, DiagnosticRange const& range, std::string const& text) {
         if (!range.known() || !kept.emplace(uri, range.lineno, range.col_offset, range.end_lineno,
                                             range.end_col_offset)
                                    .second) {
             return;
         }
-        if (jsonrpc::Value location = location_json(uri, range, text); !location.is_null()) {
+        auto lines = lines_of.find(&text);
+        if (lines == lines_of.end()) {
+            lines = lines_of.emplace(&text, split_lines(text)).first;
+        }
+        if (jsonrpc::Value location = location_json(uri, range, text, lines->second);
+            !location.is_null()) {
             locations.push_back(std::move(location));
         }
     };

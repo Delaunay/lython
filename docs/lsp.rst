@@ -128,9 +128,10 @@ The word is mapped to the definition it is bound to:
 
 * a ``Name``: the target of the assignment that binds it, the definition of the value of its
   binding (``document.sema->bindings.find(id)``) when the binding has no target of its own. A name
-  imported from another module is answered by the definition that module holds under the name:
-  the target ``c`` of ``c = d = 3``, not the value ``3``, so the import word and every use of it
-  share one definition;
+  an import binds is answered by the definition of the word of that import (the last import
+  statement that binds it): the target ``c`` of ``c = d = 3``, not the value ``3``, so the import
+  word and every use of it share one definition. A module that was not found gives no definition,
+  even when another import names a module that holds the same name;
 * the name of a ``def`` / ``class``: the definition itself;
 * a parameter: the definition it belongs to;
 * an ``Attribute``: the statement sema resolved it to (``attr->resolved->stmt``);
@@ -177,8 +178,9 @@ to.
 The references are looked for in the module the definition belongs to (the module of an import is
 the module that defines the name) and in the documents that read it: the document of that module
 itself, under the uri the client opened it under, the document of the file that module was read
-from, and the documents that hold a binding whose value is a node of it (a binding sema made
-without a value reads the module the import that binds it names). A reference is the word of the
+from, and the documents that hold a binding whose value is a node of it or of another tree of the
+same file (a binding sema made without a value reads the module the import that binds it names).
+Two documents that do not import each other are not readers of each other. A reference is the word of the
 name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute is that
 name, every ``Name`` of a document that carries the name it is bound to and is not bound by a
 scope of its own (see below), and the word ``x`` of an import that names the definition

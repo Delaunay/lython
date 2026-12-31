@@ -69,6 +69,11 @@ struct LspRange {
 bool lsp_position(LythonPosition const& position, std::string const& text, LspPosition& out);
 // the LSP range of a lython range (false when its start is unknown)
 bool lsp_range(DiagnosticRange const& range, std::string const& text, LspRange& out);
+// the same with the lines of `text` split once by the caller (many ranges of one document)
+bool lsp_position(LythonPosition const& position, std::string const& text, Lines const& lines,
+                  LspPosition& out);
+bool lsp_range(DiagnosticRange const& range, std::string const& text, Lines const& lines,
+               LspRange& out);
 
 // the lython location of an LSP position (false when the position is outside the document)
 bool lython_position(LspPosition const& position, std::string const& text, LythonPosition& out);
@@ -77,6 +82,7 @@ bool lython_position(LspPosition const& position, std::string const& text, Lytho
 jsonrpc::Value position_json(LspPosition const& position);
 // a range as a JSON object ({"start": ..., "end": ...}), null when the range is unknown
 jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text);
+jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text, Lines const& lines);
 
 // the LSP severity of a lython severity: 1 error, 2 warning, 3 information, 4 hint
 int lsp_severity(Severity severity);
