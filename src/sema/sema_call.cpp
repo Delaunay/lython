@@ -90,7 +90,14 @@ String SemanticAnalyser::stub_type_name(TypeExpr* type) {
     case NodeKind::DictType: return "dict";
     case NodeKind::SetType: return "set";
     case NodeKind::TupleType: return "tuple";
-    case NodeKind::Subscript: return protocol_name(type);
+    case NodeKind::Subscript: {
+        // Box[int]: the subscript of a generic class of the program is not a protocol of
+        // builtins.pyi, it is not a builtin type either
+        if (protocol_name(type).empty()) {
+            return String();
+        }
+        return protocol_name(type);
+    }
     case NodeKind::TypeVarType: return String();
     case NodeKind::Name: {
         String id = type_id(type);
@@ -1060,11 +1067,17 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     TypeParams          subst;
     Array<MatchProblem> problems;
     if (!match_signature(sig, args, subst, problems, n, depth)) {
-        for (MatchProblem const& problem: problems) {
-            sema_error<TypeError>(problem.node,
-                                  LOC,
-                                  std::string(problem.message.c_str()),
-                                  std::string(problem.code.data(), problem.code.size()));
+        // the generics are erased: the constructor of a generic class takes the type variables
+        // of its parameters, any value can be given where one is expected. The call of a
+        // subscript of the class (`Box[int](2)`, `Pair[int, str](1, 'a')`) does not bind them
+        // here (another ticket), so an argument of the type of a parameter is not an error
+        if (cls->type_params.empty()) {
+            for (MatchProblem const& problem: problems) {
+                sema_error<TypeError>(problem.node,
+                                      LOC,
+                                      std::string(problem.message.c_str()),
+                                      std::string(problem.code.data(), problem.code.size()));
+            }
         }
     }
     return result;
@@ -1136,12 +1149,11 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     CallArgs           args = call_arguments(n, depth);
     BuiltinStub const& stub = builtin_stub();
 
-    // a type variable used as a value (`return T` of a generic function, `Box[int]` used as one):
-    // python evaluates the name at runtime, sema does not know what it is bound to and cannot
-    // call it. Before the arguments: they are analysed in the scope of the call
-    if (type != nullptr && (type->kind == NodeKind::TypeVarType ||
-                            (cast<Subscript>(type) != nullptr &&
-                             find_class(cast<Subscript>(type)->value) != nullptr))) {
+    // a type variable used as a value (`return T` of a generic function): python evaluates the
+    // name at runtime, sema does not know what it is bound to and cannot call it. After the
+    // arguments: they are analysed in the scope of the call, like every other argument of a call
+    // sema cannot resolve
+    if (type != nullptr && type->kind == NodeKind::TypeVarType) {
         return nullptr;
     }
 
@@ -1202,6 +1214,15 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         }
     }
 
+    // Box[int](2): the subscript of a generic class of the program is the type of its instances,
+    // calling it constructs one (python's __class_getitem__, the arguments are not bound here).
+    // A subscript of a protocol of builtins.pyi is not one (Iterable[int] is not callable)
+    if (Subscript* sub = cast<Subscript>(type)) {
+        if (ClassDef* cls = find_class(sub->value)) {
+            return class_call(n, cls, args, depth);
+        }
+    }
+
     // a class: construct an instance
     if (type != nullptr && equal(type, Type_t())) {
         ClassDef* cls = nullptr;
@@ -1212,15 +1233,6 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             return class_call(n, cls, args, depth);
         }
         return nullptr;  // a class sema does not know (a module attribute, type(x)(), ...)
-    }
-
-    // Box[int](2): the subscript of a generic class of the program is the type of its instances,
-    // calling it constructs one (python's __class_getitem__, the arguments are not bound here).
-    // A subscript of a protocol of builtins.pyi is not one (Iterable[int] is not callable)
-    if (Subscript* sub = cast<Subscript>(type)) {
-        if (ClassDef* cls = find_class(sub->value)) {
-            return class_call(n, cls, args, depth);
-        }
     }
 
     // a function of the program

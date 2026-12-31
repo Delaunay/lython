@@ -149,10 +149,14 @@ TEST_CASE("Equal_type_variable") {
     print(static_cast<ExprNode const*>(var), out);
     REQUIRE(out.str() == "T");
 
-    // Box[int]: the subscript of a generic class keeps its arguments (sema does not read the
-    // arguments of the class yet, that is another ticket: the annotation is the class)
+    // Box[T]: the subscript of a generic class keeps its arguments, the argument is the type
+    // variable of the parameter of the class. The annotation of the return of `pick` is the one
+    // that shows it: the annotation of the name `b` of the body of `pick` is read as a value
+    // (the subscript of a name of a body is evaluated, python does), so it is the class itself
     String subscript = "class Box[T]:\n    def __init__(self, item: T):\n        self.item = item\n\n"
-                       "b: Box[T] = Box(1)\n";
+                       "def pick[T](x: T) -> Box[T]:\n"
+                       "    b: Box[T] = Box(x)\n"
+                       "    return b\n";
     StringBuffer sub_reader(subscript);
     Lexer        sub_lex(sub_reader);
     Parser       sub_parser(sub_lex);
@@ -161,22 +165,26 @@ TEST_CASE("Equal_type_variable") {
 
     SemanticAnalyser sub_sema;
     sub_sema.exec(sub_mod, 0);
+    for (std::unique_ptr<SemaException> const& error: sub_sema.errors) {
+        INFO("the analysis of the program has an error: " << error->what());
+    }
     REQUIRE(sub_sema.errors.empty());
 
-    // the type of the subscript sema gave the annotation (`b: Box[T]`): the last binding of the
-    // module is the `__init__` entry the module analysis makes, the name of the annotation is the
-    // one before it
-    TypeExpr* deduced = nullptr;
-    for (BindingEntry const& entry: sub_sema.bindings.bindings) {
-        if (str(entry.name) == "b") {
-            deduced = entry.type;
-        }
-    }
+    // the type of the annotation of the parameter `x` of `pick`: its type variable, and the
+    // return annotation is the subscript of the class parameterized by it
+    FunctionDef* pick = cast<FunctionDef>(sub_mod->body[1]);
+    REQUIRE(pick != nullptr);
+    REQUIRE(pick->type != nullptr);
+    REQUIRE(pick->type->args.size() == 1);
+    StringStream arg;
+    print(pick->type->args[0], arg);
+    REQUIRE(arg.str() == "T");
+
     StringStream printed;
-    print(deduced, printed);
-    REQUIRE(deduced != nullptr);
+    print(pick->type->returns, printed);
+    REQUIRE(pick->type->returns != nullptr);
     // the type parameter of the annotation is the type variable of the parameter of the class
-    REQUIRE(printed.str() == "Box");
+    REQUIRE(printed.str() == "Box[T]");
 
     delete sub_mod;
     delete mod;

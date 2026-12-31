@@ -1092,8 +1092,10 @@ ExprRet VMExec::builtintype(BuiltinType_t* n, int depth) {
     kwerror(outlog(), "No types during runtime");
     return ExprRet(); 
 }
-// a type variable is a type sema makes, the tree evaluator never sees one
-ExprRet VMExec::typevartype(TypeVarType_t* n, int depth) { return ExprRet(); }
+ExprRet VMExec::typevartype(TypeVarType_t* n, int depth) {
+    kwerror(outlog(), "No types during runtime");
+    return ExprRet();
+}
 ExprRet VMExec::tupletype(TupleType_t* n, int depth) { 
     kwerror(outlog(), "No types during runtime");
     return ExprRet(); 
