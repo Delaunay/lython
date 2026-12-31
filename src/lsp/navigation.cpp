@@ -18,7 +18,8 @@
 //
 // `definition` answers an array of one location, `references` answers every use of the definition
 // in the documents the server holds that read its module, plus the declaration when
-// `context.includeDeclaration` asks for it (the declaration is never a use of itself).
+// `context.includeDeclaration` asks for it (the declaration is never a use of itself: it is
+// answered only on request, once, and last).
 
 #include <algorithm>
 #include <filesystem>
@@ -161,18 +162,28 @@ Node* module_definition(Module* module, StringRef const& name);
 // its binding
 Name* binding_target(StmtNode* stmt, StringRef const& name);
 
-// the statement of a body that binds `name` to `value`: the `Assign` / `AnnAssign` whose target is
-// the name and whose value is that node (nullptr: no such statement). A binding keeps the value of
-// the expression a name is bound to, not the statement that binds it, so the target of that
-// statement is found through the value
-Node* binding_statement(Node* module_body, Node* value, StringRef const& name);
+// the statement of a body that binds `name`: the `Assign` / `AnnAssign` whose target is that name
+// (nullptr: no such statement). A binding keeps the value of the expression a name is bound to, not
+// the statement that binds it, so the target of the name is found through the value of the binding
+Name* binding_statement(Node* module_body, Node* value, StringRef const& name);
+
+// the names and the aliases an import statement binds, in order: the name of `import m`, the alias
+// of `import m as n`, the name of `from m import x` and the alias of `from m import x as y` (an
+// empty alias: the statement gives no `as name`)
+void import_names(StmtNode* statement, std::vector<Identifier>& names,
+                  std::vector<Identifier>& aliases);
+
+// the definition the `i`-th name of an import statement names in the module it reads: the value of
+// the binding sema made for that name (nullptr: the name is not bound, the statement binds no name
+// at that index)
+Node* definition_of_import(Document const* document, StmtNode* statement, std::size_t i);
 
 // the module a name of an import names, when the word under the cursor is that module
 Module* imported_module(Document const* document, NameHit const& hit);
 
-// the definition of a name bound in a body: the statement that binds it when the value of its
-// binding is a node of that body, the value of the binding otherwise (a name bound to a definition
-// of another module, to a builtin, to a node sema made)
+// the definition of a name bound in a body: the target of the statement that binds it when the
+// binding has one, the value of the binding otherwise (a name bound to a definition of another
+// module, to a builtin, to a node sema made)
 Node* definition_of_binding(Node* body, Document const* document, StringRef const& name) {
     BindingEntry const* entry = binding_of(document, name);
     Node* value = entry != nullptr ? entry->value : nullptr;
@@ -203,8 +214,10 @@ Node* definition_of_binding(Node* body, Document const* document, StringRef cons
     if (value == nullptr) {
         return nullptr;
     }
-    if (Node* statement = binding_statement(body, value, name)) {
-        return statement;
+    // the target of the assignment that binds the name is the definition of the name: the value of
+    // the binding is the expression the name is bound to, which is not where the name is defined
+    if (Name* target = binding_statement(body, value, name)) {
+        return target;
     }
     return value;
 }
@@ -297,10 +310,11 @@ Node* definition_at(Document const* document, Node* body, NameHit const& hit) {
         if (Module* foreign = imported_module(document, hit)) {
             return foreign;
         }
-        // a name sema binds without a value (`from m import shout as yell` binds the alias only):
-        // the definition is the one the module the statement names holds under that word
-        if (bound_value(document, hit.id) == nullptr) {
-            return imported_name_definition(document, hit);
+        // the word of the name of a `from m import x` is the definition of `m` it names, whether
+        // sema bound it (`from m import x`) or not (`from m import shout as yell` binds the alias
+        // only): the definition is the one the module the statement names holds under that word
+        if (Node* definition = imported_name_definition(document, hit)) {
+            return definition;
         }
         return import_definition(document, hit);
     }
@@ -446,27 +460,80 @@ Name* binding_target(StmtNode* stmt, StringRef const& name) {
     return nullptr;
 }
 
-// the statement of a body that binds `name` to `value`: the `Assign` / `AnnAssign` whose target is
-// that name and whose value is that node (nullptr: no such statement)
-Node* binding_statement(Node* body_node, Node* value, StringRef const& name) {
+// the names and the aliases an import statement binds, in order: the name of `import m`, the alias
+// of `import m as n`, the name of `from m import x` and the alias of `from m import x as y` (an
+// empty alias: the statement gives no `as name`)
+void import_names(StmtNode* statement, std::vector<Identifier>& names,
+                  std::vector<Identifier>& aliases) {
+    if (statement == nullptr) {
+        return;
+    }
+    Array<Alias> const& entries = statement->kind == NodeKind::Import
+                                     ? cast<Import>(statement)->names
+                                     : statement->kind == NodeKind::ImportFrom
+                                           ? cast<ImportFrom>(statement)->names
+                                           : Array<Alias>();
+    for (Alias const& entry: entries) {
+        names.push_back(entry.name);
+        aliases.push_back(entry.asname.has_value() ? entry.asname.value() : Identifier());
+    }
+}
+
+// the definition the `i`-th name of an import statement names in the module it reads: the value of
+// the binding sema made for that name (`from m import shout as yell` binds `yell` to the `def
+// shout` of `m`; the name is not bound when the statement gives an alias, and the definition is
+// then the one the module the statement names holds under that name)
+Node* definition_of_import(Document const* document, StmtNode* statement, std::size_t i) {
+    if (document == nullptr || statement == nullptr) {
+        return nullptr;
+    }
+    std::vector<Identifier> names;
+    std::vector<Identifier> aliases;
+    import_names(statement, names, aliases);
+    if (i >= names.size() || str(names[i]).empty()) {
+        return nullptr;
+    }
+    if (BindingEntry const* entry = binding_of(document, names[i]); entry != nullptr) {
+        return entry->value;
+    }
+    // the name of a statement that gives an alias is not bound: the definition is the one the
+    // module the statement names holds under that name
+    NameHit hit;
+    hit.id            = names[i];
+    hit.node          = statement;
+    hit.imported_word = true;
+    hit.module_word   = false;
+    return imported_name_definition(document, hit);
+}
+
+// the target of the statement of a body that binds `name`: the `Name` of the target of the
+// `Assign` / `AnnAssign` whose target is that name and whose value is `value` (nullptr: no such
+// statement, or no such target). The value of a binding is the expression a name is bound to, not
+// the statement that binds it, so the statement is found through the value and its target is the
+// definition of the name
+Name* binding_statement(Node* body_node, Node* value, StringRef const& name) {
     if (body_node == nullptr || value == nullptr || str(name).empty()) {
         return nullptr;
     }
     std::vector<StmtNode*> body;
     body_statements(body_node, body);
     for (StmtNode* stmt: body) {
-        if (stmt == nullptr || binding_target(stmt, name) == nullptr) {
+        if (stmt == nullptr) {
             continue;
         }
         if (Assign* assign = cast<Assign>(stmt)) {
             if (assign->value == value) {
-                return stmt;
+                if (Name* target = binding_target(stmt, name)) {
+                    return target;
+                }
             }
             continue;
         }
         if (AnnAssign* annotated = cast<AnnAssign>(stmt)) {
             if (annotated->value.has_value() && annotated->value.value() == value) {
-                return stmt;
+                if (Name* target = binding_target(stmt, name)) {
+                    return target;
+                }
             }
         }
     }
@@ -692,10 +759,153 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
 // --------------------------------------------------------------------------------------------
 // The references
 
+// the range of a node, when it carries one (unknown: the node has no line of its own, the `str` of
+// an annotation, a module)
+DiagnosticRange range_of(Node const* node) {
+    DiagnosticRange range = DiagnosticRange::of(node);
+    return range.known() ? range : DiagnosticRange();
+}
+
+// the range of the word of a definition in the text of the document that holds it: the name of a
+// `def` / `class` (looked for after its keyword, the statement is more than its name), the target
+// of an assignment, the word of an import. The word is looked for on the line of the definition,
+// so a definition of another module is looked for in the file that module was read from
+DiagnosticRange definition_range(Document const* document, Node* definition,
+                                 std::string const& text) {
+    if (definition == nullptr) {
+        return DiagnosticRange();
+    }
+    DiagnosticRange const range = DiagnosticRange::of(definition);
+    if (!range.known()) {
+        return DiagnosticRange();
+    }
+    std::string const word = definition_word(definition);
+    if (word.empty()) {
+        return range;
+    }
+    std::size_t const after = std::size_t(std::max(range.col_offset, 0)) + keyword_width(definition);
+    if (DiagnosticRange const named =
+            word_range(line_of(text, range.lineno), range.lineno, word, after);
+        named.known()) {
+        return named;
+    }
+    return range;
+}
+
+// the word of a `Name` of the document: the node itself carries the range of its identifier
+DiagnosticRange name_range(Document const* document, Name* use) {
+    DiagnosticRange range = range_of(use);
+    if (!range.known()) {
+        return range;
+    }
+    std::string const line = line_of(document->text, range.lineno);
+    if (DiagnosticRange const found =
+            word_range(line, range.lineno, std_string(str(use->id)),
+                       std::size_t(std::max(range.col_offset, 0)));
+        found.known()) {
+        return found;
+    }
+    return range;
+}
+
+// the range of the word of an `Attribute`: the attribute word of `pt.x`, looked for on the line of
+// the attribute
+DiagnosticRange attribute_range(Document const* document, Attribute const* attr) {
+    DiagnosticRange const range = range_of(attr);
+    if (!range.known()) {
+        return range;
+    }
+    std::string const line = line_of(document->text, range.lineno);
+    if (DiagnosticRange const found =
+            word_range(line, range.lineno, std_string(str(attr->attr)),
+                       std::size_t(std::max(range.col_offset, 0)));
+        found.known()) {
+        return found;
+    }
+    return range;
+}
+
+// the range of the word of an alias of an import: the name of `from m import x` and its alias of
+// `from m import x as y`, each at the location the parser gave its own `Alias` (the alias spans
+// `x as y`, so the word is looked for in it, at its own column)
+DiagnosticRange alias_range(Document const* document, StmtNode* statement,
+                            std::size_t which, bool alias) {
+    if (document == nullptr || statement == nullptr) {
+        return DiagnosticRange();
+    }
+    Array<Alias> const& names = statement->kind == NodeKind::Import
+                                    ? cast<Import>(statement)->names
+                                    : statement->kind == NodeKind::ImportFrom
+                                          ? cast<ImportFrom>(statement)->names
+                                          : Array<Alias>();
+    if (which >= names.size()) {
+        return DiagnosticRange();
+    }
+    Alias const& entry = names[which];
+    Identifier const& id = alias && entry.asname.has_value() ? entry.asname.value() : entry.name;
+    DiagnosticRange const found = DiagnosticRange::of(&entry);
+    if (!found.known() || str(id).empty()) {
+        return DiagnosticRange();
+    }
+    std::string const line = line_of(document->text, found.lineno);
+    if (DiagnosticRange const word =
+            word_range(line, found.lineno, std_string(str(id)),
+                       std::size_t(std::max(found.col_offset, 0)));
+        word.known()) {
+        return word;
+    }
+    return DiagnosticRange();
+}
+
+// the words of the imports of a document that use the definition `definition`: the word of the
+// name an import binds (`from m import x`: sema binds `x` to the definition of `m`) and the word of
+// the alias of `from m import x as y` (the document uses `y`, the definition is the one of `x`).
+// The word the references are looked for under is the word of the cursor: it is the word of the
+// name when the cursor is on the name of the import, the word of the alias when it is on the alias,
+// and the word of the definition when the cursor is on the definition itself (the document that
+// defines the name): the words of an import are then answered only when they carry that word, so
+// the alias `yell` of `from m import shout as yell` is not a use of the `def shout` under the word
+// `shout`
+void collect_alias_references(Document const* document, Node* definition, StringRef const& name,
+                              std::vector<DiagnosticRange>& out) {
+    if (document == nullptr || document->mod == nullptr || definition == nullptr ||
+        str(name).empty()) {
+        return;
+    }
+    for (GCObject* child: document->mod->get_children()) {
+        StmtNode* statement = dynamic_cast<StmtNode*>(child);
+        if (statement == nullptr ||
+            (statement->kind != NodeKind::Import && statement->kind != NodeKind::ImportFrom)) {
+            continue;
+        }
+        std::vector<Identifier> names;
+        std::vector<Identifier> aliases;
+        import_names(statement, names, aliases);
+        for (std::size_t i = 0; i < names.size(); i++) {
+            Identifier const alias = aliases[i];
+            bool const alias_word  = !str(alias).empty();
+            // the word of the import this entry carries: the alias when the statement gives one,
+            // the name otherwise
+            Identifier const& word = alias_word ? alias : names[i];
+            if (str(word) != str(name) ||
+                definition_of_import(document, statement, i) != definition) {
+                continue;
+            }
+            if (DiagnosticRange const found = alias_range(document, statement, i, alias_word);
+                found.known()) {
+                out.push_back(found);
+            }
+        }
+    }
+}
+
 // a reference of a definition in one document: the word of a `Name` of the document that carries
-// the name the definition is bound to, and the word of the name of a `def` / `class` whose name is
-// that name. The declaration itself (the target of the assignment that binds the name, the name of
-// the definition) is a reference only when the client asked for it, and then only once
+// the name the definition is bound to, the word of an `Attribute` whose attribute is that name,
+// the word of the name of a `def` / `class` whose name is that name, and the word of the alias of
+// an import that binds the definition (`from m import shout as yell`: `yell` is a use of the
+// `def shout`). The declaration itself (the target of the assignment that binds the name, the name
+// of the definition, the name an import binds) is a reference only when the client asked for it,
+// and then only once
 void collect_references(Document const* document, Node* definition, StringRef const& name,
                         bool include_declaration, std::vector<DiagnosticRange>& out) {
     if (document == nullptr || document->mod == nullptr || definition == nullptr ||
@@ -710,25 +920,10 @@ void collect_references(Document const* document, Node* definition, StringRef co
         if (node == nullptr) {
             return;
         }
-        DiagnosticRange range = DiagnosticRange::of(node);
         // a node that carries no range of its own is not answered with a range: the `str` of an
         // annotation is a child of the `def` it annotates and has no line of its own, and the walk
         // goes on through it (the children of a `def` are the uses of the words of its signature)
-        if (node->kind == NodeKind::FunctionDef || node->kind == NodeKind::ClassDef) {
-            // the declaration itself: the word of its name, when this is the definition
-            if (node == definition && include_declaration) {
-                std::string const word = definition_word(node);
-                if (!word.empty() && range.known()) {
-                    std::size_t const after =
-                        std::size_t(std::max(range.col_offset, 0)) + keyword_width(node);
-                    DiagnosticRange const named =
-                        word_range(line_of(document->text, range.lineno), range.lineno, word, after);
-                    if (named.known()) {
-                        out.push_back(named);
-                    }
-                }
-            }
-        } else if (node->kind == NodeKind::Name) {
+        if (node->kind == NodeKind::Name) {
             Name* use = cast<Name>(node);
             if (use != nullptr && use->id == word) {
                 // a use of the name is a reference of the definition whatever the range it carries.
@@ -741,10 +936,10 @@ void collect_references(Document const* document, Node* definition, StringRef co
                       node->get_parent()->kind == NodeKind::AnnAssign) &&
                      binding_target(cast<StmtNode>(const_cast<Node*>(node->get_parent())), name) !=
                          nullptr);
+                // the declaration is answered only when the client asked for it: a use of the name
+                // is a reference whatever the client asks
                 if (!declaration || include_declaration) {
-                    DiagnosticRange const found =
-                        DiagnosticRange::of(static_cast<Node const*>(use));
-                    if (found.known()) {
+                    if (DiagnosticRange const found = name_range(document, use); found.known()) {
                         out.push_back(found);
                     }
                 }
@@ -754,11 +949,9 @@ void collect_references(Document const* document, Node* definition, StringRef co
             // it is a reference of the definition when the word is the name the references are
             // looked for under (`nav_greeter.shout` is a reference of the `def shout`)
             Attribute const* attr = cast<Attribute>(const_cast<Node*>(node));
-            if (attr != nullptr && attr->attr == name && range.known()) {
-                std::string const line = line_of(document->text, range.lineno);
-                DiagnosticRange found = word_range(line, range.lineno, std_string(str(attr->attr)),
-                                                   std::size_t(std::max(range.col_offset, 0)));
-                if (found.known()) {
+            if (attr != nullptr && attr->attr == name) {
+                if (DiagnosticRange const found = attribute_range(document, attr);
+                    found.known()) {
                     out.push_back(found);
                 }
             }
@@ -771,6 +964,10 @@ void collect_references(Document const* document, Node* definition, StringRef co
     };
 
     walk(document->mod.get());
+
+    // the words of the imports of the document that use the definition: the name an import binds
+    // and the alias of `from m import x as y` (see collect_alias_references)
+    collect_alias_references(document, definition, name, out);
 }
 
 // the documents that read the module a definition belongs to: the document of that module itself,
@@ -959,13 +1156,25 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
     String const word(attribute || str(hit.id).empty() ? named : std_string(str(hit.id)));
 
     jsonrpc::Array locations;
-    // the declaration itself, when the client asked for it: the location of the definition, once
-    if (include_declaration) {
-        jsonrpc::Value location;
-        if (location_of(store, definition_node, document, document_uri(params), location)) {
+    // one location once: the same word of the same file is one reference, whatever document the
+    // server read it in. The declaration is added here too, when the client asked for it, so that
+    // it is never answered twice (a definition that is also a use of itself is one location)
+    auto keep = [&](std::string const& uri, DiagnosticRange const& range, std::string const& text) {
+        if (!range.known()) {
+            return;
+        }
+        for (jsonrpc::Value const& kept: locations) {
+            jsonrpc::Value const* kept_uri   = kept.find("uri");
+            jsonrpc::Value const* kept_range = kept.find("range");
+            if (kept_uri != nullptr && kept_range != nullptr && kept_uri->as_string() == uri &&
+                *kept_range == range_json(range, text)) {
+                return;
+            }
+        }
+        if (jsonrpc::Value location = location_json(uri, range, text); !location.is_null()) {
             locations.push_back(std::move(location));
         }
-    }
+    };
 
     // the module the references are looked for in: the module the definition belongs to. A
     // definition of another module (the `def` an import names) is answered from that module, and
@@ -982,25 +1191,20 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
         std::vector<DiagnosticRange> found;
         collect_references(other, definition_node, name, include_declaration, found);
         for (DiagnosticRange const& range: found) {
-            jsonrpc::Value location = location_json(other_uri, range, other->text);
-            if (location.is_null()) {
-                continue;
-            }
-            // one location once: the same word of the same file is one reference, whatever
-            // document the server read it in
-            bool seen = false;
-            for (jsonrpc::Value const& kept: locations) {
-                jsonrpc::Value const* uri   = kept.find("uri");
-                jsonrpc::Value const* range = kept.find("range");
-                jsonrpc::Value const* own = location.find("range");
-                if (uri != nullptr && range != nullptr && own != nullptr &&
-                    uri->as_string() == other_uri && *range == *own) {
-                    seen = true;
-                    break;
-                }
-            }
-            if (!seen) {
-                locations.push_back(std::move(location));
+            keep(other_uri, range, other->text);
+        }
+    }
+
+    // the declaration itself, when the client asked for it: the location of the definition, once,
+    // and only then. The uses collected above never carry it
+    if (include_declaration) {
+        Module* foreign = tree_module(definition_node);
+        if (foreign != nullptr) {
+            bool const in_document = foreign == document->mod.get();
+            std::string const uri  = module_uri(store, foreign, document_uri(params));
+            std::string const text = in_document ? document->text : read_module_text(store, foreign);
+            if (!uri.empty() && !text.empty()) {
+                keep(uri, definition_range(document, definition_node, text), text);
             }
         }
     }
