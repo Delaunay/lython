@@ -29,8 +29,8 @@ std::string std_string(String const& text) {
     return std::string(text.data(), text.size());
 }
 
-// the path of a `file://` uri, empty for any other uri (the uri of a document is the name of its
-// source: the directory of that path is where its imports are looked for)
+}  // namespace
+
 std::string std_file_path(String const& uri) {
     std::string const text  = std_string(uri);
     std::string const scheme = "file://";
@@ -59,8 +59,6 @@ std::string std_file_path(String const& uri) {
     }
     return unescaped;
 }
-
-}  // namespace
 
 // --------------------------------------------------------------------------------------------
 // The analysis of a document

@@ -607,7 +607,8 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                     // the names of a `from m import x` are the definitions they bind. The module of
                     // the statement carries no location of its own (the parser reads the path with
                     // no location), so its word is looked for after the keyword that introduces the
-                    // statement: the first word of the line, which is the module of `from m import x`
+                    // statement: the first word of the line, which is the module of
+                    // `from m import x`
                     for (Alias const& alias: from->names) {
                         import_word(alias.name, alias.col_offset, false);
                         if (alias.asname.has_value()) {
@@ -722,7 +723,8 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
 // definition at the index of the parameter (see parameters_of). The parameters the walk read do not
 // outlive name_at, so the signature is read again here
 TypeExpr* parameter_type(Document const& document, NameHit const& hit) {
-    if (document.sema == nullptr || hit.node == nullptr || hit.node->kind != NodeKind::FunctionDef) {
+    if (document.sema == nullptr || hit.node == nullptr ||
+        hit.node->kind != NodeKind::FunctionDef) {
         return nullptr;
     }
     FunctionDef* def = cast<FunctionDef>(const_cast<Node*>(hit.node));

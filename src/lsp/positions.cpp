@@ -198,7 +198,8 @@ jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text)
     return range_json(range, text, split_lines(text));
 }
 
-jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text, Lines const& lines) {
+jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text,
+                          Lines const& lines) {
     LspRange lsp;
     if (!lsp_range(range, text, lines, lsp)) {
         return jsonrpc::Value();

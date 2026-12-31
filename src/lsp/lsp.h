@@ -15,7 +15,8 @@
 //    node, so the hover is about the scope the name was resolved in (a local, a parameter or a
 //    method of the same name as a module function shows its own type); the type of a `def` / `class`
 //    is the one sema bound to that definition
-//  * the navigation: `textDocument/definition` and `textDocument/references` (src/lsp/navigation.cpp)
+//  * the navigation: `textDocument/definition` and `textDocument/references`
+//    (src/lsp/navigation.cpp)
 //    answer the definition the word under the cursor is bound to, and the places where that
 //    definition is used. The word is read by the same pass the hover reads it with, and a binding
 //    whose value belongs to another module (an import) is answered from that module
@@ -65,6 +66,11 @@ struct LspRange {
     LspPosition end;
 };
 
+// the path of a `file://` uri, its `%XX` escapes decoded; empty for any other uri (the uri of a
+// document is the name of its source: the directory of that path is where its imports are looked
+// for)
+std::string std_file_path(String const& uri);
+
 // the position of a lython location as an LSP position (false when the location is unknown)
 bool lsp_position(LythonPosition const& position, std::string const& text, LspPosition& out);
 // the LSP range of a lython range (false when its start is unknown)
@@ -82,7 +88,8 @@ bool lython_position(LspPosition const& position, std::string const& text, Lytho
 jsonrpc::Value position_json(LspPosition const& position);
 // a range as a JSON object ({"start": ..., "end": ...}), null when the range is unknown
 jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text);
-jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text, Lines const& lines);
+jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text,
+                          Lines const& lines);
 
 // the LSP severity of a lython severity: 1 error, 2 warning, 3 information, 4 hint
 int lsp_severity(Severity severity);
@@ -258,7 +265,8 @@ struct NameHit {
 // the word under the cursor of a module at a lython location (a line from 1, a column in bytes):
 // the innermost name that covers it, the attribute of an `Attribute`, the name of a `def` /
 // `class`, a parameter on the line of its `def`, or a word of an import statement on that line
-NameHit name_at(Module* mod, bool analysed, LythonPosition const& position, std::string const& text);
+NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
+                std::string const& text);
 
 // textDocument/hover: the type of the name under the cursor and the docstring of its definition
 // (markdown). Null when there is nothing to show
