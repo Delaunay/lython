@@ -16,13 +16,6 @@ using namespace lython;
 
 namespace {
 
-// The printer of the nodes of a document crashes on a node of another family in a slot of a node
-// of one family: the diagnostic of the import prints the document of the import and walks into the
-// node that the import rejected. The crash is in the printer and not in the import, and the ticket
-// that filed it is closed once the printer walks a document of nodes of any family. The case below
-// is left out while it crashes.
-#define LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER 1
-
 String read_file(std::filesystem::path const& path) {
     std::ifstream     file(path);
     std::stringstream ss;
@@ -682,6 +675,9 @@ print((1, 2), [1], ...)
 a and b or not c
 x = {**a, "b": 1}
 y = lambda *c, d, e=2: a
+print(  # a comment inside the brackets of a call
+      1)
+x = 2  # the comment of a statement
 )"""
 ;  // no annotated assignment here: it is part 2
     Parsed const parsed = program(code);
@@ -693,8 +689,10 @@ y = lambda *c, d, e=2: a
     std::unique_ptr<Module> imported = import_module(json::parse(json::dump(document)), options);
     REQUIRE(imported != nullptr);
 
-    // the same tree
+    // the same tree, and the same document: ast::equal does not compare the comments, the
+    // document of the imported tree holds them where the export put them
     CHECK(equal(mod, imported.get()));
+    CHECK(ast_json(imported.get()) == document);
     // the module of the document is the module the caller holds: the import makes no second module
     // under it (a module under the module would hold the body of the document)
     for (GCObject* child: imported->get_children()) {
@@ -915,14 +913,8 @@ pass
         };
         return change(value);
     };
-    // the members of the "fields" of a node of the document, by name
-    auto fields = [](json::Value const& value) {
-        json::Value const* found = value.find("fields");
-        REQUIRE(found != nullptr);
-        return found;
-    };
     // the first node of the document of the kind named, and the first member of its fields
-    auto node_of = [](json::Value const& value, std::string const& kind) {
+    auto node_of = [](json::Value const& value, std::string const& kind) -> json::Value const& {
         std::function<json::Value const*(json::Value const&)> find =
             [&](json::Value const& node) -> json::Value const* {
             if (node.is_array()) {
@@ -954,7 +946,7 @@ pass
     };
     // the first member of that name of the fields of a node of the document
     auto member_of = [&](json::Value const& value, std::string const& kind,
-                          std::string const& name) {
+                          std::string const& name) -> json::Value const& {
         json::Value const* found = node_of(value, kind).find("fields")->find(name);
         REQUIRE(found != nullptr);
         return *found;
@@ -973,65 +965,32 @@ pass
     };
 
     // a document that is not an object
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "1", ImportOptions()), AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "[]", ImportOptions()), AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // a node without a kind, and a node whose kind is not a string
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{}", ImportOptions()), AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": 1}", ImportOptions()), AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // a kind the import does not read: the statements with a body are part 2
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod,
                                 "{\"kind\": \"FunctionDef\"}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // a node of the wrong kind: the document says a Name, the reader of a Name reads another kind
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod,
                                 "{\"kind\": \"Name\", \"fields\": {\"value\": 1}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // a member of the wrong type: the id of a Name is a string, not an integer
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod,
                                 "{\"kind\": \"Name\", \"fields\": {\"id\": 1, \"ctx\": \"Load\"}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // a member the reader does not know
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod,
                                 "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\", \"ctx\": "
                                 "\"Load\", \"other\": 1}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     // the document of a program without a comment: the same program, exported again with the
     // comment of its statements left out (the export writes the comment of a statement as a member
     // of its fields whatever the kind is, so the import reads it whatever the kind is too)
@@ -1055,23 +1014,14 @@ pass
         REQUIRE(without != nullptr);
         CHECK(equal(mod, without.get()));
     }
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     std::unique_ptr<Module> imported = import_module(document, ImportOptions());
     REQUIRE(imported != nullptr);
     CHECK(equal(mod, imported.get()));
     CHECK(imported->body.size() == mod->body.size());
-#else
-    // the import of the document of the program is left out while the printer crashes on it
-    // (see the comment above)
-#endif
 
     // a member that is not of the type the field holds: the text of a comment, the context of a
     // name, the kind of a literal, an operator of a compare, the range of a node. None of them
     // lets std::bad_variant_access (or anything else) escape: the import reports an AstJsonError
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Assign\", \"fields\": {\"targets\": [], "
                                     "\"value\": null, \"type_comment\": 5}}",
                                 ImportOptions()),
@@ -1093,50 +1043,30 @@ pass
                                     "\"ops\": [1], \"comparators\": []}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the cases are left out while the printer crashes on them (see the comment above)
-#endif
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"range\": {\"lineno\": \"a\"}, "
                                     "\"fields\": {\"id\": \"x\"}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // a member of the range the import does not read
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"range\": {\"lineno\": 1, "
                                     "\"zz\": 1}, \"fields\": {\"id\": \"x\"}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
     // an id that is not an integer, and one above the range of a node id
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"id\": \"x\", "
                                     "\"fields\": {\"id\": \"x\"}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"id\": 99999999999999, "
                                     "\"fields\": {\"id\": \"x\"}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
 
     // a node of the wrong family in a member that holds one node: a static_cast of it into a
     // typed slot would be a type the printer and ast::equal then dereference
     auto kind_node = [](char const* kind) {
         return std::string("{\"kind\": \"") + kind + R"(", "fields": {"id": "x"}})";
     };
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     // the module reads its body as statements: a Name there is a node of the wrong family
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Module\", \"fields\": {\"body\": ["
                                     + kind_node("Name") + "]}}",
@@ -1151,53 +1081,34 @@ pass
                                     "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\"}}}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the cases are left out while the printer crashes on them (see the comment above)
-#endif
     // the comment of a statement is a Comment node: the export writes it whatever the kind of the
     // statement is, so the import reads it as a Comment and nothing else
     // a comment that is not a Comment node: the reader of the comment of a statement reads one
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
     CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Pass\", \"fields\": {}, "
                                     "\"comment\": {\"kind\": \"Name\", \"fields\": "
                                     "{\"id\": \"x\"}}}",
                                 ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it (see the comment above)
-#endif
-    // a FormattedValue whose format spec is of another family: the message of the error names the
-    // family of the slot and the kind the document holds. The message prints the document, so this
-    // is left out while the printer crashes on a node of another family in a slot of one family.
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
+    // a FormattedValue whose format spec is not a JoinedStr: the message names the member, the kind
+    // of the slot and the kind the document holds
     CHECK_THROWS_WITH(import_json(mod, "{\"kind\": \"FormattedValue\", \"fields\": {\"value\": "
                                     "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\"}}, "
                                     "\"format_spec\": " + kind_node("Name") + ", "
                                     "\"debug_text\": \"\", \"implicit_conversion\": false}}",
                                 ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("format spec is JoinedStr"));
-#endif
-    // the same, through import_module_json (the module the import made is freed on the error and
-    // the document of the import is printed with it: the printer of the nodes of a document
-    // walks into the node the import rejected, and a node of another family in a slot of a
-    // node of one family is what it walks into. It is a bug of the printer and not of the
-    // import, and it is filed)
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
+                      Catch::Matchers::ContainsSubstring("holds a JoinedStr"));
+    // the same, through import_module_json: the module the import made is freed on the error
     std::string const wrong_family =
         std::string("{\"kind\": \"Module\", \"fields\": {\"body\": [")
         + kind_node("Name") + "]}}";
     CHECK_THROWS_AS(import_module_json(std::string_view(wrong_family),
                                        ImportOptions()),
                     AstJsonError);
-#else
-    // the case is left out while the printer crashes on it
-#endif
 
     // the family of the slot the document holds a node in, checked on the C++ type of that slot
     // and not on the name of the member: `body` holds statements in a module and an expression in
     // a lambda. Every case below is the document of the program above with one member changed
     {
-#if !LYTHON_AST_JSON_CRASHES_IN_THE_PRINTER
         // the body of a module holds statements: a Name and an expression there are nodes of
         // another family, and the printer and ast::equal would dereference them
         CHECK_THROWS_WITH(import_module_json(json::dump(
@@ -1225,10 +1136,8 @@ pass
         // another family. The program above holds no comment inside brackets, so the document is
         // the one of a program that does
         json::Value const commented = program("print(  # a comment\n        1)\n").document;
-        json::Value const* comments = commented.find("body")->as_array()[0].find("fields")
-                                             ->find("comments");
-        REQUIRE(comments != nullptr);
-        REQUIRE(!comments->as_array().empty());
+        json::Value const& comments = member_of(commented, "Call", "comments");
+        REQUIRE(!comments.as_array().empty());
         CHECK_THROWS_WITH(import_json(mod, json::dump(change_element(commented, "comments",
                                                                      name_node())),
                               ImportOptions()),
@@ -1263,10 +1172,11 @@ pass
     // the lengths of the members that hold one array each: a compare of n terms holds n
     // operators and n + 1 operands, a display of n entries holds n keys and n values
     {
+        // one operator more than the compare of the program holds
         json::Array ops = member_of(document, "Compare", "ops").as_array();
+        ops.push_back(ops[0]);
         CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
-                              node_of(document, "Compare"), "ops",
-                              json::Value(json::Array{ops[0], ops[0]}))),
+                              node_of(document, "Compare"), "ops", json::Value(ops))),
                               ImportOptions()),
                           Catch::Matchers::ContainsSubstring("operators"));
         CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
@@ -1278,13 +1188,11 @@ pass
 
     // the parts of an imaginary of the codec: an object of exactly `real` and `imaginary`
     {
-        json::Array parts;
-        parts.push_back(json::Value(json::Object{{"real", json::Value(int64(0))},
-                                                 {"imaginary", json::Value(int64(2))},
-                                                 {"zz", json::Value(int64(3))}}));
+        json::Value parts(json::Object{{"real", json::Value(0.0)},
+                                       {"imaginary", json::Value(2.0)},
+                                       {"zz", json::Value(int64(3))}});
         CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
-                              node_of(document, "Constant"), "value",
-                              json::Value(json::Array{parts[0]}))),
+                              node_of(document, "Constant"), "value", parts)),
                               ImportOptions()),
                           Catch::Matchers::ContainsSubstring("did not read"));
     }
@@ -1315,31 +1223,40 @@ pass
     // depth is carried down (Reader::depth) and check_recursion counts it at every entry: a
     // document nested deeper than the limit is an AstJsonError, on every platform (WebAssembly
     // has no measurable JS stack, its limit is a fixed depth)
+    // the levels are moved in and taken apart one at a time: a copy or the destructor of a value
+    // nested 200000 deep would recurse once per level and run out of stack in the test itself
+    auto operand = [](json::Value& node) -> json::Value& {
+        return node.as_object()[1].second.as_object()[1].second;
+    };
     auto nest = [](int levels) {
-        json::Value node = json::Value(json::Object{{"kind", json::Value("Constant")},
-                                                   {"fields",
-                                                    json::Value(json::Object{{"value",
-                                                                              json::Value(int64(1))},
-                                                                             {"source",
-                                                                              json::Value("1")}})}});
+        json::Object fields;
+        fields.emplace_back("value", json::Value(int64(1)));
+        fields.emplace_back("source", json::Value("1"));
+        json::Object leaf;
+        leaf.emplace_back("kind", json::Value("Constant"));
+        leaf.emplace_back("fields", json::Value(std::move(fields)));
+        json::Value node(std::move(leaf));
         for (int level = 0; level < levels; ++level) {
-            node = json::Value(json::Object{{"kind", json::Value("UnaryOp")},
-                                            {"fields",
-                                             json::Value(json::Object{{"op", json::Value("USub")},
-                                                                      {"operand", node}})}});
+            json::Object unary_fields;
+            unary_fields.emplace_back("op", json::Value("USub"));
+            unary_fields.emplace_back("operand", std::move(node));
+            json::Object unary;
+            unary.emplace_back("kind", json::Value("UnaryOp"));
+            unary.emplace_back("fields", json::Value(std::move(unary_fields)));
+            node = json::Value(std::move(unary));
         }
         return node;
     };
+    json::Value nested = nest(200000);
     bool deep_stopped = false;
     try {
-        import_node(mod, nest(200000), ImportOptions());
+        import_node(mod, nested, ImportOptions());
     } catch (AstJsonError const& error) {
         deep_stopped = std::string(error.what()).find("nests deeper") != std::string::npos;
     }
+    while (nested.find("fields") != nullptr && nested.find("kind")->as_string() == "UnaryOp") {
+        json::Value inner = std::move(operand(nested));
+        nested = std::move(inner);
+    }
     CHECK(deep_stopped);
-#else
-    // the cases below are left out while the printer crashes on a node of another family in
-    // a slot of one family (see the comment above)
-#endif
-}
 }

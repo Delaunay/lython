@@ -917,17 +917,21 @@ struct Reader {
     // an array of nodes of the kind the document names (the elements of an expression, of a
     // statement): the kind of each one is its own "kind" member, and the family of the member is
     // the one of the array it is read into
-    Array<ExprNode*> expr_nodes(char const* name) { return node_list<ExprNode>(array_of(name)); }
-    Array<StmtNode*> stmt_nodes(char const* name) { return node_list<StmtNode>(array_of(name)); }
+    Array<ExprNode*> expr_nodes(char const* name) {
+        return node_list<ExprNode>(array_of(name), name);
+    }
+    Array<StmtNode*> stmt_nodes(char const* name) {
+        return node_list<StmtNode>(array_of(name), name);
+    }
     // the comments inside the brackets of a container
-    Array<Comment*> comments(char const* name) { return node_list<Comment>(array_of(name)); }
+    Array<Comment*> comments(char const* name) { return node_list<Comment>(array_of(name), name); }
 
     // an array that may be missing or null: the export does not write a member whose value is
     // empty, so a document without one is an empty array
     template <typename T>
     Array<T*> optional_nodes(char const* name) {
         json::Value const* array = optional(name);
-        return array == nullptr ? Array<T*>() : node_list<T>(*array);
+        return array == nullptr ? Array<T*>() : node_list<T>(*array, name);
     }
 
     // an array of nodes that may hold null: the keys of a display (`{**a, "b": 1}` has none for
@@ -936,27 +940,35 @@ struct Reader {
     template <typename T>
     Array<T*> nullable_nodes(char const* name) {
         json::Value const* array = optional(name);
-        return array == nullptr ? Array<T*>() : node_list<T>(*array, true);
+        return array == nullptr ? Array<T*>() : node_list<T>(*array, name, true);
     }
 
     // the array of the nodes of a slot of the C++ type T: the family of the slot is the family
     // of T (ExprNode* is an expression, StmtNode* a statement, Comment* a comment) whatever the
     // name of the member is
     template <typename T>
-    Array<T*> node_list(json::Value const& array, bool nullable = false) {
+    Array<T*> node_list(json::Value const& array, char const* name, bool nullable = false) {
         Array<T*> out;
         for (json::Value const& item: array.as_array()) {
             if (item.is_null()) {
                 if (!nullable) {
-                    throw AstJsonError(fmtstr("{}: an element of `{}` is null", kind, what));
+                    throw AstJsonError(fmtstr("{}: an element of `{}` is null", kind, name));
                 }
                 out.push_back(nullptr);
                 continue;
             }
             // the family of the slot is checked before the node is made: a node of another family
             // there is an error, and the tree keeps no node the passes would dereference
-            Node* child = import_any(root, item, options, depth + 1, what.c_str());
-            check_family(child, family_of<T>(), what.c_str());
+            Node* child = import_any(root, item, options, depth + 1, name);
+            check_family(child, family_of<T>(), name);
+            // a slot of one kind (the comments inside brackets are Comment nodes): an expression of
+            // another kind there would be read as a Comment
+            if constexpr (int(NodeTrait<T>::kind) != int(NodeKind::Invalid)) {
+                if (child->kind != nodekind<T>()) {
+                    throw AstJsonError(fmtstr("{}: `{}` holds {} nodes, not {}", kind, name,
+                                              kind_name<T>(), str(child->kind)));
+                }
+            }
             out.push_back(static_cast<T*>(child));
         }
         return out;
@@ -1021,7 +1033,7 @@ struct Reader {
         }
         if (node->family() != family) {
             throw AstJsonError(
-                fmtstr("{}: {} holds {}, not {}", kind, where, family_name(family),
+                fmtstr("{}: `{}` holds {}, not {}", kind, where, family_name(family),
                        family_name(node->family())));
         }
     }
@@ -1042,15 +1054,10 @@ struct Reader {
         std::string const  named =
             kind != nullptr && kind->is_string() ? kind->as_string() : std::string("<no kind>");
         if (named != kind_name<T>()) {
-            // the message names the member, the kind the slot holds and the kind the document
-            // names: "FormattedValue: format_spec is JoinedStr and not Name, the document says
-            // `Name`"
-            std::string const holder = kind_name<T>();
-            std::string const member = where;
-            std::string const named_kind = named;
-            throw AstJsonError(fmtstr("{}: {} is {} and not {}, the document says `{}`",
-                                      std::string(this->kind), member, holder, member,
-                                      named_kind));
+            // the message names the member, the kind it holds and the kind the document names:
+            // "FormattedValue: `format_spec` holds a JoinedStr, not `Name`"
+            throw AstJsonError(fmtstr("{}: `{}` holds a {}, not `{}`", std::string(this->kind),
+                                      name, kind_name<T>(), named));
         }
         return import_node<T>(root, *value, options, depth + 1, where);
     }
