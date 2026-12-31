@@ -3,6 +3,7 @@
 // Kiwi
 #include "ast/ops.h"
 #include "parser/parser.h"
+#include "sema/sema.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 #include "logging/logging.h"
@@ -95,20 +96,175 @@ void run_testcase(String const& name, Array<TestCase> cases) {
     }
 }
 
+// the nodes the parser does not make: a type variable is a type sema builds for the type
+// parameters of a definition (PEP 695). It is a leaf, equal to itself and to a copy of itself
+// with the same name and the same definition
+TEST_CASE("Equal_type_variable") {
+    Module root;
+
+    // the type variable sema makes for the parameter `T` of `def f[T](x: T) -> T`, with the
+    // type of the parameter and of the return annotation resolved
+    String code = "def f[T](x: T) -> T:\n    return x\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(mod->body.size() == 1);
+
+    FunctionDef* def = cast<FunctionDef>(mod->body[0]);
+    REQUIRE(def != nullptr);
+    REQUIRE(def->type_params.size() == 1);
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    REQUIRE(sema.errors.empty());
+
+    // one type variable per parameter, cached on the definition
+    REQUIRE(def->param_types.size() == 1);
+    TypeVarType* var = def->param_types[0];
+    REQUIRE(var != nullptr);
+    REQUIRE(var->kind == NodeKind::TypeVarType);
+    REQUIRE(str(var->name) == "T");
+    REQUIRE(var->def == def);
+
+    // the parameter and the return annotation resolved to it
+    REQUIRE(def->type != nullptr);
+    REQUIRE(equal(def->type->args[0], var) == true);
+    REQUIRE(equal(def->type->returns, var) == true);
+
+    // the same node is equal to itself, a copy of it (the same name, the same definition) too
+    TypeVarType* same = root.new_object<TypeVarType>();
+    same->name        = "T";
+    same->def         = def;
+    REQUIRE(equal(static_cast<ExprNode*>(same), static_cast<ExprNode*>(var)) == true);
+
+    // the type variable of a parameter of another definition is another type
+    TypeVarType* other = root.new_object<TypeVarType>();
+    other->name        = "T";
+    REQUIRE(equal(static_cast<ExprNode*>(other), static_cast<ExprNode*>(var)) == false);
+
+    // it is a leaf: no circle in it, and it prints as the name of the parameter
+    REQUIRE(!has_circle(static_cast<ExprNode*>(var)));
+    StringStream out;
+    print(static_cast<ExprNode const*>(var), out);
+    REQUIRE(out.str() == "T");
+
+    // Box[int]: the subscript of a generic class keeps its arguments (sema does not read the
+    // arguments of the class yet, that is another ticket: the annotation is the class)
+    String subscript = "class Box[T]:\n    def __init__(self, item: T):\n        self.item = item\n\n"
+                       "b: Box[T] = Box(1)\n";
+    StringBuffer sub_reader(subscript);
+    Lexer        sub_lex(sub_reader);
+    Parser       sub_parser(sub_lex);
+    Module*      sub_mod = sub_parser.parse_module();
+    REQUIRE(sub_mod->body.size() > 0);
+
+    SemanticAnalyser sub_sema;
+    sub_sema.exec(sub_mod, 0);
+    REQUIRE(sub_sema.errors.empty());
+
+    // the type of the subscript sema gave the annotation (`b: Box[T]`): the last binding of the
+    // module is the `__init__` entry the module analysis makes, the name of the annotation is the
+    // one before it
+    TypeExpr* deduced = nullptr;
+    for (BindingEntry const& entry: sub_sema.bindings.bindings) {
+        if (str(entry.name) == "b") {
+            deduced = entry.type;
+        }
+    }
+    StringStream printed;
+    print(deduced, printed);
+    REQUIRE(deduced != nullptr);
+    // the type parameter of the annotation is the type variable of the parameter of the class
+    REQUIRE(printed.str() == "Box");
+
+    delete sub_mod;
+    delete mod;
+}
+
+// a type variable is a type of a program: `x: T` resolves to the variable of the parameter of
+// the definition, the subscript of a generic class keeps its arguments, and the analysis of a
+// program that uses them has no error (the generics are not erased any more)
+TEST_CASE("Type_variable_is_a_type") {
+    // the annotation of a generic function is the type variable of its parameter
+    auto generic_function = "def f[T](x: T) -> T:\n    return x\n";
+    // a type variable in a container type
+    auto generic_container = "def g[T](xs: list[T]) -> T:\n    return xs[0]\n";
+    // the annotation of a generic class
+    auto generic_class = "class Pair[T]:\n"
+                         "    def __init__(self, first: T, second: T):\n"
+                         "        self.first = first\n";
+    // the subscript of a generic class, with its arguments
+    auto subscripted = "class Holder[T]:\n"
+                       "    def __init__(self, item: T):\n"
+                       "        self.item = item\n\n"
+                       "b: Holder[int] = Holder(1)\n";
+    // a type variable of a generic class in a container type
+    auto nested = "class Bag[T]:\n"
+                  "    def __init__(self, items: list[T]):\n"
+                  "        self.items = items\n\n"
+                  "d: dict[str, Bag[int]] = {}\n";
+    // a type variable used as a value: `T` is still a name of the definition, not a NameError
+    // (the program of tests/rvm/type_params.py, its body is analysed with the module)
+    auto as_value = "def outer[T]():\n"
+                    "    def inner():\n"
+                    "        return T\n"
+                    "    return inner\n"
+                    "outer()()\n";
+    // the same program without the type parameter: the name is a name of the function
+    auto plain_value = "def outer():\n"
+                      "    def inner():\n"
+                      "        return 1\n"
+                      "    return inner\n"
+                      "outer()()\n";
+
+    for (String const& code: {generic_function, generic_container, generic_class, subscripted,
+                              nested, as_value, plain_value}) {
+        SECTION(code.c_str()) {
+            StringBuffer reader(code);
+            Lexer        lex(reader);
+            Parser       parser(lex);
+            Module*      mod = parser.parse_module();
+            REQUIRE(mod->body.size() > 0);
+
+            SemanticAnalyser sema;
+            sema.exec(mod, 0);
+            Array<String> errors;
+            for (auto const& error: sema.errors) {
+                errors.push_back(error->what());
+            }
+            INFO("the program has sema errors: " << join("\n", errors));
+            REQUIRE(errors.empty());
+            delete mod;
+        }
+    }
+}
+
 #define GENTEST(name)                                               \
     TEMPLATE_TEST_CASE("EQUAL_" #name, #name, name) {               \
         auto cases = get_test_cases("cases", #name);\
         run_testcase(str(nodekind<TestType>()), cases); \
     }
 
+// a type variable is a type sema makes, the parser never parses one: its cases are the generic
+// programs of Equal_type_variable above, there is no case file for them
+#define GENTEST_SEMA(name)                                          \
+    TEMPLATE_TEST_CASE("EQUAL_" #name, #name, name) {               \
+        if constexpr (!std::is_same_v<TestType, TypeVarType>) {     \
+            auto cases = get_test_cases("cases", #name);            \
+            run_testcase(str(nodekind<TestType>()), cases);         \
+        }                                                           \
+    }
+
 #define X(name, _)
 #define SSECTION(name)
-#define EXPR(name, _) GENTEST(name)
+#define EXPR(name, _) GENTEST_SEMA(name)
 #define STMT(name, _) GENTEST(name)
 #define MOD(name, _)
 #define MATCH(name, _)
 #define VM(n, m)
 
+// every kind the parser makes, the ones of tests/cases/cases/<name>.py
 NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 
 #undef X

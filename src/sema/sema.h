@@ -709,8 +709,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     int lazy_values = 0;
 
     // binds the type parameters of a generic in the current scope (the bounds are checked
-    // lazily), returns the index of the first one
-    int bind_type_params(Array<TypeParam> const& params, int depth);
+    // lazily), returns the index of the first one. `params` is the list of the parameters of a
+    // definition, `cache` is its `param_types` (the type variable of each parameter, made once
+    // and kept on the definition: two analyses of the same module share them)
+    int bind_type_params(Array<TypeParam> const& params, Array<TypeVarType*>& cache, StmtNode* def,
+                         int depth);
 
     // in a class body, an annotation scope cannot contain a lambda or a comprehension
     // (python 3.12)

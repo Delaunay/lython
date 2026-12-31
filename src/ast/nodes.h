@@ -968,6 +968,10 @@ struct TypeParam {
     ExprNode*  bound = nullptr;  // T: int, T: (int, str)
 };
 
+// the type variable of a type parameter (PEP 695), see TypeVarType below
+struct TypeVarType;
+typedef Array<TypeVarType*> TypeVarTypes;
+
 struct FunctionDef: public StmtNode {
     Identifier          name;
     Array<TypeParam>    type_params;  // def f[T]()
@@ -993,6 +997,11 @@ struct FunctionDef: public StmtNode {
     // (def f[T](): the annotation scope returns `f` without binding it, see ANormalForm)
     Identifier store_as;
 
+    // SEMA: the type variable of each of `type_params` (the same order, nullptr for a parameter
+    // sema does not model: `*Ts`, `**P`). One node per definition, made under the module sema
+    // analyses: `T` of `def f[T]` and `T` of `def g[T]` are two different types
+    TypeVarTypes param_types;
+
     // LOWERING: an annotation scope (PEP 695): the type parameters of `def f[T]`, `class C[T]`,
     // `type X[T]`, the value of a type alias, the bound of a type parameter. In a class body
     // it sees the class namespace (python's __classdict__), its nested annotation scopes too
@@ -1010,6 +1019,8 @@ struct AsyncFunctionDef: public FunctionDef {};
 struct ClassDef: public StmtNode {
     Identifier          name;
     Array<TypeParam>    type_params;  // class C[T]
+    // SEMA: the type variable of each of `type_params` (see FunctionDef::param_types)
+    TypeVarTypes param_types;
     Array<ExprNode*>    bases;
     Array<Keyword>      keywords;
     Array<Comment*>     comments;  // inside the parentheses of the bases and keywords
@@ -1359,6 +1370,9 @@ struct TypeAlias: public StmtNode {
     Array<TypeParam> type_params;
     ExprNode*        value = nullptr;
 
+    // SEMA: the type variable of each of `type_params` (see FunctionDef::param_types)
+    TypeVarTypes param_types;
+
     TypeAlias(): StmtNode(NodeKind::TypeAlias) {}
 };
 
@@ -1468,6 +1482,18 @@ struct BuiltinType: public ExprNode {
     StringRef name;
 
     NativeMacro native_macro;
+};
+
+// a type variable (PEP 695): the `T` of `def f[T](x: T) -> T`, of `class Box[T]`, of
+// `type Pair[T] = tuple[T, T]`. Sema makes one node per type parameter of a definition and binds
+// the name of the parameter to it, so an annotation that names `T` resolves to this node.
+// `def` is the definition the parameter belongs to: two `def f[T]` have two different `T`, and
+// equal() tells them apart by that pointer, not by the name
+struct TypeVarType: public ExprNode {
+    TypeVarType(): ExprNode(NodeKind::TypeVarType) {}
+
+    Identifier name;      // the parameter, as written (`T`)
+    StmtNode*  def = nullptr;  // the FunctionDef / ClassDef / TypeAlias that declared it
 };
 
 

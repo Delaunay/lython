@@ -95,6 +95,10 @@ struct Equality {
         if (a->kind != b->kind) {
             return false;
         }
+        // the same node: a type sema made once (a type variable) is equal to itself
+        if (a == b) {
+            return true;
+        }
         // clang-format off
         switch (a->family()) {
         case NodeFamily::Module:
@@ -292,6 +296,13 @@ struct Equality {
     bool builtintype(BuiltinType* a, BuiltinType* b, int depth) {
         kwdebug(outlog(), "{} {} {}", a->name, b->name, exec(a->name, b->name, depth));
         return exec(a->name, b->name, depth);
+    }
+
+    // a type variable: the name of the parameter and the definition it belongs to. Two
+    // definitions of the same name have two different type variables (`def f[T]` and `def g[T]`),
+    // the pointer of the definition tells them apart
+    bool typevartype(TypeVarType* a, TypeVarType* b, int depth) {
+        return exec(a->name, b->name, depth) && a->def == b->def;
     }
     bool functiondef(FunctionDef* a, FunctionDef* b, int depth) {
         // TODO check full module path

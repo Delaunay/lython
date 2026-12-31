@@ -559,6 +559,8 @@ void fields(Fields& f, ClassType const* n) {
     f("name", n->def != nullptr ? n->def->name : StringRef());
 }
 void fields(Fields& f, BuiltinType const* n) { f("name", n->name); }
+// a type variable (PEP 695): sema makes it, the parser does not
+void fields(Fields& f, TypeVarType const* n) { f("name", n->name); }
 void fields(Fields&, Exported const*) {}
 
 void fields(Fields&, InvalidStatement const*) {}

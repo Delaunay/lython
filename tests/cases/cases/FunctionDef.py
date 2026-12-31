@@ -278,7 +278,7 @@ def fun(t: type, s: super, p: property, m: memoryview, sl: slice) -> i32:
 # <<
 
 
-# > sema: the type parameters are names of the function
+# > sema: the type parameters are names of the function, the annotations that name them are types
 # >> code
 def first[T](xs: list[T]) -> T:
     return xs[0]
@@ -286,6 +286,9 @@ def first[T](xs: list[T]) -> T:
 def ident[T: i32, *Ts, **P](x: T) -> T:
     y: T = x
     return y
+
+def pair[T](xs: list[T], ys: dict[str, T]) -> T:
+    return xs[0]
 # <<
 
 
