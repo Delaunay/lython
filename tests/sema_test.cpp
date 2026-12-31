@@ -2442,6 +2442,63 @@ TEST_CASE("SEMA_Soundness") {
          {"TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both",
           "TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both",
           "TypeError: 'math' is Module, it cannot be a i32; annotate it Any to allow both"}},
+        // the rule holds for the names an assignment binds first and a `with` or an `import`
+        // binds after it: the type of the attribute is the one of its first binding, the binding
+        // of another type is the error (the reversed order of class_body_retype above)
+        {"class_body_retype_reversed",
+         "class Ctx:\n"
+         "    def __enter__(self):\n"
+         "        return 5\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class Ctx2:\n"
+         "    def __enter__(self):\n"
+         "        return 's'\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class D:\n"
+         "    cm = 1\n"
+         "    with Ctx() as cm:\n"
+         "        pass\n"
+         "    with Ctx2() as cm:\n"
+         "        pass\n"
+         "print(D.cm)\n",
+         {"TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both"}},
+        // a `def` or a `class` of a block of the class body is a member of the class (the
+        // conditional method definition), and a `del` of a block unbinds the attribute of the
+        // name at any depth: the next binding of it is its first one sema knows
+        {"class_body_nested_defs",
+         "class D:\n"
+         "    if True:\n"
+         "        def f(self) -> int:\n"
+         "            return 1\n"
+         "        class C:\n"
+         "            v = 2\n"
+         "    else:\n"
+         "        def f(self) -> int:\n"
+         "            return 2\n"
+         "    try:\n"
+         "        def g(self) -> int:\n"
+         "            return 5\n"
+         "    except Exception:\n"
+         "        pass\n"
+         "    with open(__file__) as fh:\n"
+         "        def h(self) -> int:\n"
+         "            return 6\n"
+         "    c, d = 1, 2\n"
+         "    if True:\n"
+         "        del c\n"
+         "    c = 's'\n"
+         "    try:\n"
+         "        del d\n"
+         "    except Exception:\n"
+         "        pass\n"
+         "    d = 's'\n"
+         "    e, f = 1, 2\n"
+         "    del e, f\n"
+         "    e = 's'\n"
+         "print(D().f(), D.C.v, D().g(), D().h(), D.c, D.d, D.e)\n",
+         {}},
         // namespace packages, importers changed at runtime
         {"dynamic_imports",
          "import sys\n"
