@@ -4,11 +4,18 @@
 
 #include <catch2/catch_all.hpp>
 
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
 #include "lsp/lsp.h"
+#include "parser/parser.h"
 
 #include "utilities/names.h"
 #include "utilities/strings.h"
 
+#include <sema/importlib.h>
+
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace lython;
@@ -20,6 +27,9 @@ std::string const URI = "file:///lsp_test.py";
 
 // the value of the contents of a hover result, "" when there is none
 std::string hover_text(jsonrpc::Value const& result);
+
+// the hover of `line:character` of the document `uri` (the helpers below send URI)
+std::string hover_value(DocumentStore& store, String const& uri, int line, int character);
 
 // the value of the hover of `line:character`, "" when there is none
 std::string hover_value(DocumentStore& store, int line, int character) {
@@ -77,6 +87,17 @@ std::string hover_range(DocumentStore& store, int line, int character) {
     out += ":";
     out += std::to_string(end->find("character")->as_int());
     return out;
+}
+
+std::string hover_value(DocumentStore& store, String const& uri, int line, int character) {
+    jsonrpc::Object params;
+    params.emplace_back("textDocument",
+                        jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(std::string(uri))}}));
+    jsonrpc::Object position_object;
+    position_object.emplace_back("line", jsonrpc::Value(line));
+    position_object.emplace_back("character", jsonrpc::Value(character));
+    params.emplace_back("position", jsonrpc::Value(std::move(position_object)));
+    return hover_text(hover(store, jsonrpc::Value(std::move(params))));
 }
 
 }  // namespace
@@ -506,4 +527,65 @@ TEST_CASE("LSP_Hover_Builtin") {
     // a builtin function: its type
     std::string value = hover_value(store, 0, 5);
     REQUIRE(value.find("Callable") != std::string::npos);
+}
+
+TEST_CASE("LSP_Documents_Two_Documents") {
+    // two documents of a package in one store: the one that imports a name of the other one, and
+    // the hover of the name the import brings in. The package is written under the build directory
+    // (where the tests run) in a directory of its own, and the directory is given to the store as
+    // an import path.
+    //
+    // The import is found: `ImportLib::lookup_module` looks a module up in the PYTHONPATH of the
+    // process and in the current directory, and the current directory of the test is the build
+    // directory, where the package is written. A directory given to `DocumentStore::add_import_path`
+    // is not looked up: the importer of the store reads the modules of the import paths through
+    // `ImportLib::internal_importfile`, which does not look a module up in the directories of those
+    // paths (src/sema/importlib.cpp:323-332). The wire test of the same flow
+    // (tests/cli/lsp_cross_document.py) puts its package in a temporary directory given as
+    // PYTHONPATH, which the lookup does read.
+    std::filesystem::path folder = std::filesystem::current_path() / "lsp-two-documents";
+    std::filesystem::create_directories(folder / "pkg");
+    std::string const module_name = "lsp_two_documents_greeter";
+    std::string const package_text = "def greet(name: str) -> str:\n"
+                                     "    \"\"\"Say hello.\"\"\"\n"
+                                     "    return \"hello \" + name\n";
+    std::string const main_text    = "from pkg." + module_name + " import greet\n"
+                                     "\n"
+                                     "\n"
+                                     "def run() -> str:\n"
+                                     "    \"\"\"Use the greeter.\"\"\"\n"
+                                     "    return greet(\"lython\")\n";
+    String const package_uri((folder / "pkg" / (module_name + ".py")).string().c_str());
+    String const main_uri((folder / "main.py").string().c_str());
+    {
+        std::ofstream file(folder / "pkg" / (module_name + ".py"));
+        file << package_text;
+    }
+
+    std::string const signature = "```python\nCallable[[str], str]\n```\n\nSay hello.";
+
+    // the document of the package alone: the definition is there
+    DocumentStore package;
+    package.open(package_uri, std::string(package_text), 1);
+    REQUIRE(hover_value(package, package_uri, 0, 4) == signature);
+
+    DocumentStore store;
+    store.add_import_path(String(folder.string().c_str()));
+    store.open(main_uri, std::string(main_text), 1);
+
+    // the analysis of the importing document: the import is found, no diagnostic
+    REQUIRE(store.diagnostics(main_uri).empty());
+
+    // the word of the import is the module it imports (a module is the type `Type`), the use of
+    // the name is the function of the package
+    REQUIRE(hover_value(store, main_uri, 0, 24) == "```python\nType\n```");
+    REQUIRE(hover_value(store, main_uri, 5, 11) == signature);
+
+    // the name of the importing document is its own
+    REQUIRE(hover_value(store, main_uri, 3, 4) ==
+            "```python\nCallable[[], str]\n```\n\nUse the greeter.");
+
+    // the document of the package is answered in the same store
+    store.open(package_uri, std::string(package_text), 1);
+    REQUIRE(hover_value(store, package_uri, 0, 4) == signature);
 }
