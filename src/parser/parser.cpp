@@ -3255,6 +3255,8 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
             parser->take_bracket_comments(literal, start_tok.line(), none, literal->comments);
             empty = literal;
         }
+        // `()` is an atom: python suggests `==` for `f() = ()`
+        empty->parenthesized = true;
         parser->start_code_loc(empty, start_tok);
         parser->end_code_loc(empty, parser->token());
         parser->next_token();
@@ -3320,7 +3322,9 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
 
             ExprNode* group = p ? p : child;
             parser->set_parenthesized(group, start_tok);
-            group->parenthesized = true;  // `(yield)`, `(a if b else c)`, `(*a)`: an atom
+            // `(yield)`, `(a if b else c)`, `(*a)`, `(x for x in y)`: python's parser reads the
+            // group as an atom (`bitwise_or`), see ExprNode::parenthesized
+            group->parenthesized = true;
             return group;
         }
 

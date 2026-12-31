@@ -5420,15 +5420,19 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
     }
     return nullptr;
 }
-static bool is_operand(ExprNode* e, bool target = false);
+// the operand rules of python's parser for an invalid target (defined below, next to
+// invalid_target): the target side and the value side of the `=`
+static bool is_target_operand(ExprNode* e);
+static bool is_value_operand(ExprNode* e);
 
 TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
     // `f() = x`: python suggests `==` when an operand follows the `=` (`f() = 1 if c else 2`,
     // `f() = (lambda: 1)`). The value is tested as a whole: a parenthesized value is the same
-    // expression (`(1 if c else 2)`), so it stays an operand
-    bool operand_value = n->value != nullptr && is_operand(n->value, false);
+    // expression (`(1 if c else 2)`), so it stays an operand. The value of a tuple is tested by
+    // its first element (`f() = a if b else c, d` gets the suggestion, `f() = not a, b` does not)
+    bool operand_value = n->value != nullptr && is_value_operand(n->value);
     if (TupleExpr* tuple = cast<TupleExpr>(n->value)) {
-        operand_value = !tuple->elts.empty() && is_operand(tuple->elts[0]);
+        operand_value = !tuple->elts.empty() && is_value_operand(tuple->elts[0]);
     }
     // only a single target: `x = f() = 1` is "cannot assign to function call"
     bool single        = n->targets.size() == 1;
@@ -6001,39 +6005,62 @@ static const char* expr_name(ExprNode* e) {
 }
 
 // python's parser names the invalid target with "here. Maybe you meant '==' instead of '='?"
-// when the target is an operand (a bitwise_or) followed by `=` and another operand. `target`
-// tells whether the expression is a target: there an unparenthesized Compare / BoolOp / IfExp /
-// Lambda / NamedExpr / Yield / YieldFrom / Starred is not an operand (`a if b else c = 1` has no
-// suggestion), while a value only has to start with one (`f() = a and b` does) - the two differ
-// because the target is parsed as a `star_target` and the value as a `bitwise_or`.
+// when the target is an operand (a `bitwise_or`) followed by `=` and another operand. The two
+// sides of the `=` follow two different rules, because the target is parsed as a `star_target`
+// and the value as a `bitwise_or`:
+//   - as a target the expression is an operand only when it is an atom: a parenthesized one
+//     (`(a < b) = 1`), a name, a call, a display, a literal; an unparenthesized Compare /
+//     BoolOp / IfExp / Lambda / NamedExpr / Yield / YieldFrom / Starred is not one
+//     (`a if b else c = 1` has no suggestion)
+//   - as a value the expression only has to *start* with one: `f() = a and b`, `f() = a < b`,
+//     `f() = 1 if c else 2` get the suggestion, `f() = not a`, `f() = *a`, `f() = yield`,
+//     `f() = lambda: 1` and `f() = x := 1` do not
 // `cast` is a checked cast (nodes.h): it returns nullptr when the node is not a `T`, so every
 // case tests its own `kind` before casting.
-static bool is_operand(ExprNode* e, bool target) {
+
+// is the expression an operand as a target (`star_target`)?
+static bool is_target_operand(ExprNode* e) {
     switch (e->kind) {
-    case NodeKind::ListExpr:
-    case NodeKind::TupleExpr:
-    case NodeKind::GeneratorExp: return true;
-    // an atom as a value (`f() = (a < b)`, `f() = (yield)`, `f() = (x := 1)`); as a target only
-    // the parenthesized ones are (`(a < b) = 1`), the AST keeps the parentheses in
-    // ExprNode::parenthesized
     case NodeKind::Compare:
     case NodeKind::BoolOp:
     case NodeKind::IfExp:
     case NodeKind::Starred:
     case NodeKind::Yield:
-    case NodeKind::YieldFrom: return target ? e->parenthesized : true;
-    // a lambda is not an operand as a target (`lambda: 1 = 1`: python has no suggestion) but it
-    // is one as a value, parenthesized or not (`f() = (lambda: 1)` does); a named expression is
-    // one only as a value (`(x := 1) = 2` does, `x := 1 = 2` is invalid syntax)
-    case NodeKind::Lambda: return target ? e->parenthesized : true;
-    case NodeKind::NamedExpr: return e->parenthesized;
-    case NodeKind::UnaryOp: return cast<UnaryOp>(e)->op != UnaryOperator::Not;
-    case NodeKind::Constant: {  // `None`, `True` and `False` are not operands
+    case NodeKind::YieldFrom:
+    case NodeKind::Lambda:
+    case NodeKind::NamedExpr:
+    case NodeKind::GeneratorExp: return e->parenthesized;
+    case NodeKind::UnaryOp: return e->parenthesized || cast<UnaryOp>(e)->op != UnaryOperator::Not;
+    case NodeKind::Constant: {  // `None`, `True` and `False`: `(None) = 1` gets the suggestion,
+                                // `None = 1` does not (the parser marks the group, not the
+                                // keyword)
         Constant* cst = cast<Constant>(e);
-        return !cst->value.is_type<_None>() && !cst->value.is_type<bool>();
+        return cst->value.is_type<_None>() || cst->value.is_type<bool>() ? e->parenthesized : true;
     }
     default: return true;  // the atoms: a name, an attribute, a subscript, a call, an await,
                            // a display, a literal, an f-string, `...`
+    }
+}
+
+// is the expression an operand as a value (`bitwise_or`)?
+static bool is_value_operand(ExprNode* e) {
+    if (e->parenthesized) {
+        return true;  // `(a if b else c)`, `(lambda: 1)`, `(yield)`, `(x := 1)`, `(not x)`
+    }
+    switch (e->kind) {
+    case NodeKind::Lambda:
+    case NodeKind::Starred:
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom:
+    case NodeKind::NamedExpr: return false;
+    case NodeKind::UnaryOp: return cast<UnaryOp>(e)->op != UnaryOperator::Not;
+    case NodeKind::Compare: return is_value_operand(cast<Compare>(e)->left);
+    case NodeKind::BoolOp: {
+        Array<ExprNode*> const& values = cast<BoolOp>(e)->values;
+        return values.empty() || is_value_operand(values[0]);
+    }
+    case NodeKind::IfExp: return is_value_operand(cast<IfExp>(e)->body);
+    default: return true;  // the atoms, and `None` / `True` / `False` are atoms here too
     }
 }
 
@@ -6121,10 +6148,10 @@ bool SemanticAnalyser::check_target(ExprNode* target, TargetUse use, bool last) 
 
     if (ExprNode* invalid = invalid_target(target, false)) {
         // python's parser suggests `==` for an `operand` followed by `=` and another operand
-        // (`f() = 1`, `a, f() = x`, `f() = 1 if c else 2`, `(a if b else c) = 1`). The AST does
-        // not keep the parentheses of a target list, so the suggestion needs the invalid target
-        // to be the whole target or the last element of a tuple target: `f(), g() = x` gets one
-        // (python does), `(f(), g()) = x` and `(a, f()) = x` get none (python does too)
+        // (`f() = 1`, `f() = 1 if c else 2`, `(a if b else c) = 1`). The AST does not keep the
+        // parentheses of a target list, so the suggestion needs the invalid target to be the
+        // whole target or the last element of a tuple target: `f(), g() = x` gets one (python
+        // does), `(f(), g()) = x` and `(a, f()) = x` get none (python does too)
         bool operand_last = invalid == target;
         if (TupleExpr* tuple = cast<TupleExpr>(target)) {
             operand_last = !tuple->elts.empty() && tuple->elts[tuple->elts.size() - 1] == invalid;
@@ -6134,7 +6161,7 @@ bool SemanticAnalyser::check_target(ExprNode* target, TargetUse use, bool last) 
         if ((invalid->kind == NodeKind::Yield || invalid->kind == NodeKind::YieldFrom) &&
             !invalid->parenthesized) {
             SEMA_ERROR(invalid, SemaSyntaxError, "assignment to yield expression not possible");
-        } else if (use == TargetUse::Assign && last && operand_last && is_operand(invalid, true)) {
+        } else if (use == TargetUse::Assign && last && operand_last && is_target_operand(invalid)) {
             SEMA_ERROR(invalid,
                        SemaSyntaxError,
                        fmt::format("cannot assign to {} here. Maybe you meant '==' instead of '='?",

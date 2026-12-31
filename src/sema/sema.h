@@ -928,8 +928,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         AnnAssign,
     };
     // `last`: an Assign target followed by an operand (`f() = 1`, `f() = 1 if c else 2`,
-    // `(a if b else c) = 1`: python suggests `==`). The AST does not keep the parentheses of a
-    // target list, so `(f(), g()) = x` is treated as a single target and gets no suggestion
+    // `(a if b else c) = 1`: python suggests `==`). As a target only an atom is an operand, so
+    // an unparenthesized `a if b else c = 1` has none; the AST does not keep the parentheses of
+    // a target list, so `(f(), g()) = x` is treated as a single target and gets none either
     bool check_target(ExprNode* target, TargetUse use, bool last = true);
     void check_unique_arguments(Arguments const& args, Node* n);
     void check_unique_type_params(Array<TypeParam> const& params, Node* n);

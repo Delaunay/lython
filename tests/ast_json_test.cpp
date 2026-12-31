@@ -385,6 +385,61 @@ TEST_CASE("AstJson_Fields") {
     CHECK(json::parse(json::dump(document)) == document);
 }
 
+// `ExprNode::parenthesized`: the parser flags the group of an expression read by
+// `parse_expression` (`(yield)`, `(yield from g)`), sema reads it for the "Maybe you meant '=='
+// instead of '='" suggestion. The flag is on the base of every expression and the export reads it
+// through a `Yield const*`: a shadowing field of its own would always report false
+TEST_CASE("AstJson_Parenthesized") {
+    char const* code =
+        "def f():\n"
+        "    x = yield\n"
+        "    y = (yield)\n"
+        "    z = yield from g\n"
+        "    w = (yield from g)\n"
+        "    v = a if b else c\n"
+        "    u = (a if b else c)\n";
+    auto mod = parse(code, false);
+
+    json::Value document = ast_json(mod.get());
+
+    // the `parenthesized` of every Yield / YieldFrom / IfExp, in the order of the document
+    std::vector<std::string> flags;
+    std::function<void(json::Value const&)> collect = [&](json::Value const& value) {
+        if (value.is_object()) {
+            json::Value const* kind = value.find("kind");
+            if (kind != nullptr && kind->is_string()) {
+                std::string const name = kind->as_string();
+                if (name == "Yield" || name == "YieldFrom") {
+                    json::Value const* fields = value.find("fields");
+                    REQUIRE(fields != nullptr);
+                    json::Value const* flag = fields->find("parenthesized");
+                    REQUIRE(flag != nullptr);
+                    REQUIRE(flag->is_bool());
+                    flags.push_back(name + "=" + (flag->as_bool() ? "true" : "false"));
+                }
+            }
+            for (auto const& member: value.as_object()) {
+                collect(member.second);
+            }
+            return;
+        }
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                collect(item);
+            }
+        }
+    };
+    collect(document);
+
+    // `yield` and `yield from g` are not parenthesized, the two groups are
+    CHECK(flags == std::vector<std::string>{
+                       "Yield=false",
+                       "Yield=true",
+                       "YieldFrom=false",
+                       "YieldFrom=true",
+                   });
+}
+
 // The types sema gives: the Arrow of a function, the type of the names, the type of the
 // constructor of a class. A module that was only parsed has no type anywhere
 TEST_CASE("AstJson_Types") {

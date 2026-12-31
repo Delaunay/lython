@@ -156,9 +156,11 @@ struct ExprNode: public CommonAttributes, public Node {
     bool is_leaf() override { return false; }
 
     // the whole expression was written between parentheses: `(a if b else c)`, `(a < b)`,
-    // `(a and b)`, `(lambda: 1)`, `(x := 1)`. python's parser treats them as an atom
-    // (`bitwise_or`), an unparenthesized one is not: `a if b else c = 1` gets no "Maybe you
-    // meant '==' instead of '='" (see SemanticAnalyser::check_target)
+    // `(a and b)`, `(lambda: 1)`, `(x := 1)`, `(yield)`, `(*a)`. python's parser treats them as
+    // an atom (`bitwise_or`), an unparenthesized one is not: `a if b else c = 1` gets no "Maybe
+    // you meant '==' instead of '='" (see SemanticAnalyser::check_target). Only an expression
+    // read by `parse_expression` can be parenthesized: the targets go through `parse_operand`,
+    // where a `(a)` group is unwrapped by the parser itself
     bool parenthesized = false;
 };
 
@@ -750,15 +752,12 @@ struct Await: public ExprNode {
 #undef Yield
 struct Yield: public ExprNode {
     Optional<ExprNode*> value;
-    // `(yield)`: python's message for an assignment to it is not the one of `x = yield = 1`
-    bool parenthesized = false;
 
     Yield(): ExprNode(NodeKind::Yield) {}
 };
 
 struct YieldFrom: public ExprNode {
     ExprNode* value = nullptr;
-    bool      parenthesized = false;  // (yield from x)
 
     YieldFrom(): ExprNode(NodeKind::YieldFrom) {}
 };
