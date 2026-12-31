@@ -1,0 +1,770 @@
+//
+// The mutation engine of the fuzzer (see fuzz_mutate.h): one known break per program
+//
+#include "fuzz_mutate.h"
+
+#include "utilities/strings.h"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+
+namespace lython {
+namespace fuzz {
+
+namespace {
+
+// the lines of a program, without their newline. A program that does not end with a newline
+// gets one: `generate_program` guarantees it, a checked-in case may not have it
+std::vector<std::string> split_lines(String const& code) {
+    std::string text(code.data(), code.size());
+    std::vector<std::string> lines;
+    std::size_t              start = 0;
+    while (start <= text.size()) {
+        std::size_t end = text.find('\n', start);
+        if (end == std::string::npos) {
+            if (start < text.size()) {
+                lines.push_back(text.substr(start));
+            }
+            break;
+        }
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    if (lines.empty()) {
+        lines.push_back("");
+    }
+    return lines;
+}
+
+// the lines back to a program: every line followed by its newline
+String join_lines(std::vector<std::string> const& lines) {
+    std::stringstream ss;
+    for (std::string const& line: lines) {
+        ss << line << "\n";
+    }
+    return String(ss.str());
+}
+
+// the indentation of a line: the spaces and the tabs it starts with
+std::string indent_of(std::string const& line) {
+    std::size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    return line.substr(0, i);
+}
+
+std::string trim_right(std::string line) {
+    while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
+        line.pop_back();
+    }
+    return line;
+}
+
+// the word a line starts with (`return`, `break`, `def`, `print`, and also an indented
+// statement: `    return a + b` starts with the word `return`). `-1` when the line does not
+// start with a word (a comment, a blank line)
+std::size_t leading_word_end(std::string const& line) {
+    std::size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    if (i >= line.size() || !(isalpha(static_cast<unsigned char>(line[i])) || line[i] == '_')) {
+        return std::string::npos;
+    }
+    std::size_t end = i;
+    while (end < line.size() && (isalnum(static_cast<unsigned char>(line[end]))
+                                 || line[end] == '_')) {
+        end++;
+    }
+    return end;
+}
+
+// the keyword a line starts with (`return`, `break`, `def`, `print`): the whole word, `-1` when
+// the line does not start with one. An indented line is a statement of a block, its keyword is
+// the statement itself
+std::string leading_word(std::string const& line) {
+    std::size_t end = leading_word_end(line);
+    if (end == std::string::npos) {
+        return "";
+    }
+    return line.substr(0, end);
+}
+
+// the words a keyword is: a name the program defines is never one of them, so a definition is
+// not confused with the statement that uses it
+bool is_keyword(std::string const& word) {
+    for (char const* keyword: {"def", "class", "return", "break", "continue", "pass", "print",
+                               "for", "while", "if", "elif", "else", "import", "from", "in",
+                               "range", "len", "int", "str", "float", "bool", "None", "True",
+                               "False", "and", "or", "not", "lambda", "yield", "global",
+                               "nonlocal", "assert", "del", "raise", "try", "except", "finally",
+                               "with", "as", "is", "match", "case"}) {
+        if (word == keyword) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the name a line defines: `i0: int = 1`, `i0 = 1`, `i0 += 1`, `def f0(a: int) -> int:`,
+// `class C:`. Empty when the line defines nothing
+std::string defined_name(std::string const& line) {
+    std::string text = trim_right(line);
+    // `def f0(a: int) -> int:` / `class C:`: the name is the word the keyword is followed by
+    for (char const* keyword: {"def ", "class "}) {
+        std::size_t size = std::string(keyword).size();
+        if (text.compare(0, size, keyword) == 0) {
+            std::size_t end = leading_word_end(text.substr(size));
+            if (end == std::string::npos) {
+                return "";
+            }
+            return text.substr(size, end);
+        }
+    }
+    // an indented line is a statement, not a definition: `    i0 = 1` assigns inside a block
+    if (leading_word_end(line) == std::string::npos) {
+        return "";
+    }
+    // an assignment: the name before the first `:`, `=`, `+=`, `-=`. A keyword is not a name
+    // (`return a - i2` does not define `return`)
+    std::string head = leading_word(text);
+    if (head.empty() || is_keyword(head)) {
+        return "";
+    }
+    std::size_t end = text.size();
+    for (std::size_t i = 0; i + 1 < text.size(); i++) {
+        char const* operators[] = {": ", " = ", "+=", "-="};
+        for (char const* op: operators) {
+            std::size_t size = std::string(op).size();
+            if (text.compare(i, size, op) == 0) {
+                end = std::min(end, i);
+            }
+        }
+    }
+    std::string name = text.substr(0, end);
+    for (char const& c: name) {
+        if (!(isalnum(static_cast<unsigned char>(c)) || c == '_')) {
+            return "";
+        }
+    }
+    return name.empty() ? "" : name;
+}
+
+// the value of an annotated assignment (`i0: int = 1` -> "1", `s0: str = "a"` -> "\"a\""),
+// empty when the line is not one
+std::string annotated_value(std::string const& line) {
+    std::size_t colon = line.find(':');
+    if (colon == std::string::npos) {
+        return "";
+    }
+    std::size_t equals = line.find('=');
+    if (equals == std::string::npos || equals < colon) {
+        return "";
+    }
+    std::string value = trim_right(line.substr(equals + 1));
+    if (value.empty()) {
+        return "";
+    }
+    // an annotated assignment of the typed subset only assigns a literal, a name or a call:
+    // anything else is not a value the mutation can rewrite
+    for (char const& c: value) {
+        if (!(isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '"' || c == '('
+              || c == ')' || c == '.')) {
+            return "";
+        }
+    }
+    return value;
+}
+
+// the annotation of an annotated assignment (`i0: int = 1` -> "int")
+std::string annotation_of(std::string const& line) {
+    std::size_t colon = line.find(':');
+    if (colon == std::string::npos) {
+        return "";
+    }
+    std::size_t equals = line.find('=');
+    if (equals == std::string::npos || equals < colon) {
+        return "";
+    }
+    std::string type = line.substr(colon + 1, equals - colon - 1);
+    type             = trim_right(type);
+    if (type.empty()) {
+        return "";
+    }
+    for (char const& c: type) {
+        if (!(isalnum(static_cast<unsigned char>(c)) || c == '_')) {
+            return "";
+        }
+    }
+    return type;
+}
+
+// the literal of the other type of an annotation: the mutation rewrites the value of
+// `i0: int = 1` to `i0: int = "s"` and of `s0: str = "a"` to `s0: str = 0`
+std::string other_type_literal(std::string const& annotation) {
+    if (annotation == "int" || annotation == "i32" || annotation == "i64" || annotation == "float") {
+        return "\"s\"";
+    }
+    if (annotation == "str" || annotation == "string") {
+        return "0";
+    }
+    return "";
+}
+
+// the calls of a line to one of `names`, in the order they are written
+struct CallSite {
+    int begin = -1;     // the first column of the name
+    int end   = -1;     // the column of the `)` that closes the call
+    int arg_begin = -1;  // the first column of the first argument
+    int arg_end   = -1;  // the column just after the first argument
+};
+
+std::vector<CallSite> calls_of(std::string const& line, std::vector<std::string> const& names) {
+    std::vector<CallSite> sites;
+    for (std::size_t i = 0; i + 1 < line.size(); i++) {
+        CallSite site;
+        bool known = false;
+        for (std::string const& name: names) {
+            if (name.empty()) {
+                continue;
+            }
+            if (line.compare(i, name.size(), name) == 0) {
+                std::size_t next = i + name.size();
+                bool        word = i > 0 && (isalnum(static_cast<unsigned char>(line[i - 1]))
+                                             || line[i - 1] == '_');
+                if (!word && next < line.size() && line[next] == '(' && !is_keyword(name)) {
+                    known = true;
+                    break;
+                }
+            }
+        }
+        if (!known) {
+            continue;
+        }
+        int  depth = 0;
+        bool open  = false;
+        for (std::size_t j = i; j < line.size(); j++) {
+            if (line[j] == '(') {
+                if (!open) {
+                    // the `(` of the call: the arguments start after it
+                    open  = true;
+                    site.begin = static_cast<int>(i);
+                    site.arg_begin = static_cast<int>(j + 1);
+                }
+                depth++;
+            } else if (line[j] == ')') {
+                depth--;
+                if (depth == 0) {
+                    site.end = static_cast<int>(j);
+                    // the first argument: up to the first `,` or to the `)`
+                    std::size_t stop = line.find(',', site.arg_begin);
+                    if (stop == std::string::npos || stop > j) {
+                        stop = j;
+                    }
+                    while (stop > site.arg_begin
+                           && (line[stop - 1] == ' ' || line[stop - 1] == '\t')) {
+                        stop--;
+                    }
+                    site.arg_end = static_cast<int>(stop);
+                    sites.push_back(site);
+                    break;
+                }
+            }
+        }
+    }
+    return sites;
+}
+
+// the names the program defines with a `def` (the calls `call_arity` drops an argument of)
+std::vector<std::string> defined_functions(std::vector<std::string> const& lines) {
+    std::vector<std::string> names;
+    for (std::string const& line: lines) {
+        std::string name = defined_name(line);
+        if (!name.empty() && line.compare(0, 4, "def ") == 0) {
+            names.push_back(name);
+        }
+    }
+    return names;
+}
+
+}  // namespace
+
+char const* mutation_name(Mutation mutation) {
+    switch (mutation) {
+    case Mutation::DeleteDefinition: return "delete_definition";
+    case Mutation::AnnotationType: return "annotation_type";
+    case Mutation::CallArity: return "call_arity";
+    case Mutation::DropBracket: return "drop_bracket";
+    case Mutation::BadIndent: return "bad_indent";
+    case Mutation::ReturnOutside: return "return_outside";
+    case Mutation::BreakOutside: return "break_outside";
+    case Mutation::Count: return "";
+    }
+    return "";
+}
+
+bool parser_record(String const& code) {
+    return code == String("E-syntax") || code == String("E-indentation")
+           || code == String("E-tab") || code == String("E-eof");
+}
+
+namespace {
+
+// the words a line uses as a value: every word of the line (`return a - i2` uses `a` and `i2`,
+// `print(f1(i1))` uses `print`, `f1` and `i1`)
+std::vector<std::string> used_words(std::string const& line) {
+    std::vector<std::string> words;
+    std::size_t              i = 0;
+    while (i < line.size()) {
+        if (!(isalnum(static_cast<unsigned char>(line[i])) || line[i] == '_')) {
+            i++;
+            continue;
+        }
+        std::size_t start = i;
+        while (i < line.size() && (isalnum(static_cast<unsigned char>(line[i]))
+                                   || line[i] == '_')) {
+            i++;
+        }
+        words.push_back(line.substr(start, i - start));
+    }
+    return words;
+}
+
+// does the line use `name` as a word (`print(i2)` uses `i2`, `return a - i2` uses `a` and `i2`)
+bool uses_word(std::string const& line, std::string const& name) {
+    for (std::string const& word: used_words(line)) {
+        if (word == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// a mutant that was not made: the program has no line of the shape the mutation needs
+Mutant skipped(Mutation mutation, std::vector<std::string> const& lines, int source_line) {
+    Mutant mutant;
+    mutant.mutation    = mutation;
+    mutant.kind        = String(mutation_name(mutation));
+    mutant.source_line = source_line;
+    if (source_line > 0 && source_line <= int(lines.size())) {
+        mutant.source_text = String(trim_right(lines[source_line - 1]).c_str());
+    }
+    return mutant;
+}
+
+// a mutant that was made: `line` is the line the mutation touched in the mutated program
+Mutant made(Mutation mutation,
+            std::vector<std::string> const& lines,
+            int                             source_line,
+            int                             line,
+            char const* code_expected,
+            String const& fragment = String(""),
+            String const& name = String("")) {
+    Mutant mutant;
+    mutant.mutation      = mutation;
+    mutant.kind          = String(mutation_name(mutation));
+    mutant.applied       = true;
+    mutant.line          = line;
+    mutant.source_line   = source_line;
+    mutant.code_expected = String(code_expected);
+    mutant.fragment      = fragment;
+    mutant.name          = name;
+    if (source_line > 0 && source_line <= int(lines.size())) {
+        mutant.source_text = String(trim_right(lines[source_line - 1]).c_str());
+    }
+    return mutant;
+}
+
+// the program with one of its lines replaced
+std::vector<std::string> replace_line(std::vector<std::string> lines, int line, std::string text) {
+    lines[line - 1] = text;
+    return lines;
+}
+
+// `delete_definition`: drop the line that defines a name and keep a use of it. The name is
+// used by a later line (the uses of the typed subset are the annotated assignments, the
+// augmented assignments and the print), so the name is undefined when the program runs
+
+// is `name` bound before `line`, by a definition of the module or by the parameter of a
+// definition whose block holds `line` (`def f0(a: int) -> int:` binds `a` for its body)
+bool bound_before(std::vector<std::string> const& lines, int line, std::string const& name) {
+    // the parameters of the definitions whose block holds `line`: every `def`/`class` line
+    // above it whose block reaches `line` (its parameters bind inside its block)
+    std::vector<std::string> parameters;
+    for (int i = 0; i < line; i++) {
+        std::string head = leading_word(lines[i]);
+        if (head == "def" || head == "class") {
+            bool holds = i + 1 < line;
+            for (int k = i + 1; k < line; k++) {
+                if (!lines[k].empty()
+                    && indent_of(lines[k]).size() <= indent_of(lines[i]).size()) {
+                    holds = false;
+                    break;
+                }
+            }
+            if (!holds) {
+                continue;
+            }
+            std::size_t open = lines[i].find('(');
+            std::size_t close = lines[i].find(')');
+            if (open == std::string::npos || close == std::string::npos || close < open) {
+                continue;
+            }
+            std::string text = lines[i].substr(open + 1, close - open - 1);
+            std::size_t start = 0;
+            while (start <= text.size()) {
+                std::size_t comma = text.find(',', start);
+                if (comma == std::string::npos) {
+                    comma = text.size();
+                }
+                std::string argument = trim_right(text.substr(start, comma - start));
+                std::size_t colon = argument.find(':');
+                if (colon != std::string::npos) {
+                    argument = trim_right(argument.substr(0, colon));
+                }
+                std::size_t equals = argument.find('=');
+                if (equals != std::string::npos) {
+                    argument = trim_right(argument.substr(0, equals));
+                }
+                if (!argument.empty()) {
+                    parameters.push_back(argument);
+                }
+                start = comma + 1;
+            }
+        }
+    }
+    for (std::string const& parameter: parameters) {
+    }
+    for (std::string const& parameter: parameters) {
+        if (parameter == name) {
+            return true;
+        }
+    }
+    // a definition of the module above the line binds the name for the whole program
+    for (int i = 0; i < line; i++) {
+        if (indent_of(lines[i]).empty() && defined_name(lines[i]) == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `delete_definition`: drop the line that defines a name and keep a use of it. The name is
+// used by a later line (the uses of the typed subset are the annotated assignments, the
+// augmented assignments and the print), so the name is undefined when the program runs
+Mutant delete_definition(std::vector<std::string> const& lines) {
+    // the definition line is dropped and a use of the name is kept, so the name is undefined
+    // where it is read. The record of a `NameError` is the use, not the definition that is gone,
+    // and the use the analysis reports first is the first one of the program that is not bound
+    // by anything else: a name a later line of the module rebinds is defined where the analysis
+    // reads it, and a parameter of a definition whose block holds the use binds it there
+    for (int i = 0; i < int(lines.size()); i++) {
+        std::string name = defined_name(lines[i]);
+        if (name.empty()) {
+            continue;
+        }
+        // the first use of the name after the definition that nothing else binds. The use of a
+        // line of the module is taken first: a use of a block is read when the block runs, which
+        // is after the whole module, so a block use is the record only when the module has none
+        int use = -1;
+        int use_of_block = -1;
+        for (int j = i + 1; j < int(lines.size()); j++) {
+            if (!uses_word(lines[j], name)) {
+                continue;
+            }
+            if (bound_before(lines, j, name)) {
+                continue;
+            }
+            if (indent_of(lines[j]).empty()) {
+                use = j;
+                break;
+            }
+            if (use_of_block < 0) {
+                use_of_block = j;
+            }
+        }
+        if (use < 0) {
+            use = use_of_block;
+        }
+        std::cout << "[dd] i " << (i + 1) << " name '" << name << "' use " << use << "\n";
+        std::cout << "[bb]   bb(1999999870) = " << (bound_before(lines, 1999999870, name) ? "y" : "n")
+                  << "\n";
+        std::vector<std::string> mutated = lines;
+        mutated.erase(mutated.begin() + i);
+        // the line of the mutant, not of the program: the definition that is dropped is above the
+        // use, so every line of the mutant between them is one line up, and the expectation is
+        // read on the mutated text
+        Mutant mutant = made(Mutation::DeleteDefinition, lines, i + 1, use,
+                             "E-name-undefined", String(""), String(name.c_str()));
+        mutant.code = join_lines(mutated);
+        return mutant;
+    }
+    return skipped(Mutation::DeleteDefinition, lines, -1);
+}
+
+// `annotation_type`: the value of an annotated assignment, a literal of the other type
+// (`i0: int = 1` becomes `i0: int = "s"`). The first annotated assignment whose annotation the
+// mutation knows how to contradict
+Mutant annotation_type(std::vector<std::string> const& lines) {
+    for (int i = 0; i < int(lines.size()); i++) {
+        // an annotated assignment of the program is at the module level: an indented line is a
+        // statement of a block, and `def f0(a: int) -> int:` is a definition, not an assignment
+        if (!indent_of(lines[i]).empty() || leading_word(lines[i]) == "def"
+            || leading_word(lines[i]) == "class") {
+            continue;
+        }
+        std::string type = annotation_of(lines[i]);
+        if (type.empty()) {
+            continue;
+        }
+        std::string value = annotated_value(lines[i]);
+        if (value.empty()) {
+            continue;
+        }
+        std::string other = other_type_literal(type);
+        if (other.empty()) {
+            continue;
+        }
+        std::string name = defined_name(lines[i]);
+        std::size_t equals = lines[i].find('=');
+        std::string head = lines[i].substr(0, equals + 1);
+        std::vector<std::string> mutated =
+            replace_line(lines, i + 1, head + " " + other);
+        Mutant mutant = made(Mutation::AnnotationType, lines, i + 1, i + 1,
+                             "E-type-incompatible", String(""), String(name.c_str()));
+        mutant.code = join_lines(mutated);
+        return mutant;
+    }
+    return skipped(Mutation::AnnotationType, lines, -1);
+}
+
+// the arguments of a call, as `[begin, end)` ranges of the line: split at the commas of the top
+// level, so a nested call is one argument and not two
+std::vector<std::pair<int, int>> arguments_of(std::string const& line, CallSite const& site) {
+    std::vector<std::pair<int, int>> arguments;
+    int depth = 0;
+    int start = site.arg_begin;
+    for (int j = site.arg_begin; j < site.end; j++) {
+        if (line[j] == '(' || line[j] == '[' || line[j] == '{') {
+            depth++;
+        } else if (line[j] == ')' || line[j] == ']' || line[j] == '}') {
+            depth--;
+        } else if (depth == 0 && line[j] == ',') {
+            arguments.push_back({start, j});
+            start = j + 1;
+        }
+    }
+    arguments.push_back({start, site.end});
+    // the empty arguments (`f1()`) are not arguments
+    std::vector<std::pair<int, int>> kept;
+    for (auto const& argument: arguments) {
+        std::string text = trim_right(line.substr(argument.first, argument.second - argument.first));
+        if (!text.empty()) {
+            kept.push_back(argument);
+        }
+    }
+    return kept;
+}
+
+// `call_arity`: the last argument of a call to a user function is dropped, together with the
+// comma before it (`print(f1(i1, i0))` becomes `print(f1(i1))`), which is a missing positional
+// argument. The call must have two arguments or more: dropping the only one of a call is the
+// same break, but the call of a function of one argument reads `f1()` and the message names it,
+// while a call that keeps one argument names the one it lost. The last line with such a call
+Mutant call_arity(std::vector<std::string> const& lines, std::vector<std::string> const& functions) {
+    if (functions.empty()) {
+        return skipped(Mutation::CallArity, lines, -1);
+    }
+    for (int i = int(lines.size()) - 1; i >= 0; i--) {
+        for (CallSite const& site: calls_of(lines[i], functions)) {
+            std::vector<std::pair<int, int>> arguments = arguments_of(lines[i], site);
+            if (arguments.size() < 2) {
+                continue;
+            }
+            // the last argument and the comma before it: `f1(i1, i0)` -> `f1(i1)`
+            auto const& argument = arguments[arguments.size() - 1];
+            std::string line = lines[i];
+            int         cut  = argument.first;
+            while (cut > 0 && (line[cut - 1] == ' ' || line[cut - 1] == '\t')) {
+                cut--;
+            }
+            if (cut == 0 || line[cut - 1] != ',') {
+                continue;
+            }
+            std::string mutated_line = line.substr(0, cut) + line.substr(argument.second);
+            std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
+            Mutant mutant = made(Mutation::CallArity, lines, i + 1, i + 1, "E-type-arity");
+            mutant.code   = join_lines(mutated);
+            mutant.source_text = String(trim_right(line).c_str());
+            mutant.name   = String(trim_right(line.substr(argument.first,
+                                                        argument.second - argument.first)).c_str());
+            return mutant;
+        }
+    }
+    return skipped(Mutation::CallArity, lines, -1);
+}
+
+// `drop_bracket`: one closing bracket of a call or of a display is deleted, the parser reads
+// the rest of the file and stops on an unexpected end of file. The last closing bracket of the
+// last line that has one (the `)` of the `print` of the typed programs)
+Mutant drop_bracket(std::vector<std::string> const& lines) {
+    for (int i = int(lines.size()) - 1; i >= 0; i--) {
+        std::size_t close = lines[i].find_last_of(")]}");
+        if (close == std::string::npos) {
+            continue;
+        }
+        std::string mutated_line = lines[i].substr(0, close) + lines[i].substr(close + 1);
+        std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
+        Mutant mutant = made(Mutation::DropBracket, lines, i + 1, i + 1, "E-syntax");
+        mutant.code   = join_lines(mutated);
+        return mutant;
+    }
+    return skipped(Mutation::DropBracket, lines, -1);
+}
+
+// `bad_indent`: one statement of a block is re-indented, one space too much (an unexpected
+// indent) or with a tab (a tab error). The first indented statement of the program, which is a
+// statement of a block that is not empty: dropping its indentation would leave the block of the
+// line before it without a body, which the parser reads as an `E-indentation` of another line.
+// The statement is the last of its block, so that the line after it closes the block and the
+// lexer reads the re-indented statement as an unexpected indent: a statement that is not the
+// last would leave the block reading the line after it as part of it
+Mutant bad_indent(std::vector<std::string> const& lines, bool tab) {
+    for (int i = 0; i < int(lines.size()); i++) {
+        std::string indent = indent_of(lines[i]);
+        if (indent.empty() || lines[i].empty()) {
+            continue;
+        }
+        // the statement is the last one of its block: the line after it is a line of the module,
+        // or the end of the program. The extra space makes the block read the statement as a
+        // statement of its own, which is the `E-indentation` the mutation names. A statement
+        // that is not the last one of its block would leave the block reading the line after it
+        // as part of it, which is a valid block
+        if (i + 1 < int(lines.size()) && !lines[i + 1].empty()) {
+            continue;
+        }
+        std::string mutated_line;
+        if (tab) {
+            mutated_line = "\t" + indent + lines[i].substr(indent.size());
+        } else {
+            mutated_line = indent + " " + lines[i].substr(indent.size());
+        }
+        std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
+        Mutant mutant = made(Mutation::BadIndent, lines, i + 1, i + 1,
+                             tab ? "E-tab" : "E-indentation");
+        mutant.code   = join_lines(mutated);
+        return mutant;
+    }
+    return skipped(Mutation::BadIndent, lines, -1);
+}
+
+// `return_outside` / `break_outside`: the statement is moved out of the block it is in, to the
+// module level. The line keeps its text and loses its indentation, and the block it leaves is
+// never emptied: a line of it stays behind, so the parser reads the block and then the statement
+// at the module level, which is the `E-syntax` the mutation names
+Mutant move_out(std::vector<std::string> const& lines, Mutation mutation, char const* keyword) {
+    for (int i = 0; i < int(lines.size()); i++) {
+        std::string line = lines[i];
+        std::string indent = indent_of(line);
+        if (indent.empty() || leading_word(line) != keyword) {
+            continue;
+        }
+        // the statement is in a block: the line before it opens one
+        if (i == 0 || indent_of(lines[i - 1]).size() >= indent.size()) {
+            continue;
+        }
+        std::vector<std::string> mutated;
+        for (int j = 0; j < int(lines.size()); j++) {
+            if (j == i) {
+                mutated.push_back(line.substr(indent.size()));
+            } else {
+                mutated.push_back(lines[j]);
+            }
+        }
+        Mutant mutant = made(mutation, lines, i + 1, i + 1, "E-syntax",
+                             String(std::string("'") + keyword + "' outside "
+                                    + (mutation == Mutation::ReturnOutside ? "function" : "loop")
+                                    + ".")
+                                 .c_str());
+        mutant.code   = join_lines(mutated);
+        mutant.name   = String(keyword);
+        return mutant;
+    }
+    return skipped(mutation, lines, -1);
+}
+
+}  // namespace
+
+Mutant mutate(MutationSource const& source, Mutation which) {
+    std::vector<std::string> lines     = split_lines(source.code);
+    // the names the program defines with a `def`: the calls `call_arity` drops an argument of.
+    // A name that is also a statement of the typed subset (`print`, `range`, ...) is not one of
+    // them: dropping an argument of `print(...)` is not a missing positional argument
+    std::vector<std::string> functions;
+    for (std::string const& name: defined_functions(lines)) {
+        if (!is_keyword(name)) {
+            functions.push_back(name);
+        }
+    }
+
+    switch (which) {
+    case Mutation::DeleteDefinition: return delete_definition(lines);
+    case Mutation::AnnotationType: return annotation_type(lines);
+    case Mutation::CallArity: return call_arity(lines, functions);
+    case Mutation::DropBracket: return drop_bracket(lines);
+    case Mutation::BadIndent: return bad_indent(lines, false);
+    case Mutation::ReturnOutside: return move_out(lines, Mutation::ReturnOutside, "return");
+    case Mutation::BreakOutside: return move_out(lines, Mutation::BreakOutside, "break");
+    case Mutation::Count: break;
+    }
+    return skipped(which, lines, -1);
+}
+
+Array<Mutant> mutate(Program const& program) {
+    MutationSource source;
+    source.code      = program.code;
+    source.path      = program.path;
+    source.rule      = program.rule;
+    source.seed      = program.seed;
+    source.max_depth = program.max_depth;
+    source.budget    = program.budget;
+    return mutate(source);
+}
+
+Mutant mutate(Program const& program, Mutation which) {
+    MutationSource source;
+    source.code      = program.code;
+    source.path      = program.path;
+    source.rule      = program.rule;
+    source.seed      = program.seed;
+    source.max_depth = program.max_depth;
+    source.budget    = program.budget;
+    return mutate(source, which);
+}
+
+Array<Mutant> mutate(MutationSource const& source) {
+    Array<Mutant> mutants;
+    for (int i = 0; i < int(Mutation::Count); i++) {
+        mutants.push_back(mutate(source, Mutation(i)));
+    }
+    return mutants;
+}
+
+// the mutation of a checked-in case (tests/fuzz/cases/<name>.py): the program of the file and
+// the header `save_failure` / `read_program` read back (rule, seed, limits, path)
+MutationSource read_case(String const& file) {
+    Program program = read_program(file);
+    MutationSource source;
+    source.code      = program.code;
+    source.path      = program.path;
+    source.rule      = program.rule;
+    source.seed      = program.seed;
+    source.max_depth = program.max_depth;
+    source.budget    = program.budget;
+    return source;
+}
+
+}  // namespace fuzz
+}  // namespace lython
