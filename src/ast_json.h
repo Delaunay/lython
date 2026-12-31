@@ -17,7 +17,17 @@
 // an array, a scalar or an object for the members that are not nodes (an Arg, a Keyword, ...).
 // The members only the passes use (sema, lowering) are not written.
 //
+// The import reads that document back into a tree (import_node, import_module, import_json,
+// import_module_json below): every node it makes belongs to the root it was given.
+//
+// The kinds the import reads are the ones a program of one module holds: the expressions, the
+// simple statements, the names, the literals and the helpers (an Arg, a Keyword, a WithItem, ...
+//). The statements with a body (a def, a class, a loop, a `with`, a `try`, an `import`), the
+// patterns of a `match` and the type expressions sema makes are part 2 of the ticket: a document
+// that holds one of them is an AstJsonError naming the kind. See docs/ast.rst.
+//
 
+#include <stdexcept>
 #include <string>
 
 #include "ast/nodes.h"
@@ -30,5 +40,52 @@ json::Value ast_json(Node const* node);
 
 // the JSON text of the node and everything under it
 std::string ast_to_json(Node const* node, json::Format const& format = json::Format());
+
+// the import
+// ----------
+
+// What the import cannot read: a kind it does not know, a member of the wrong type, a value it
+// has no encoding for, a member it never read. The message names the kind and the member.
+//
+// Not `ImportError`: sema has one of that name (a `from x import y` that names nothing), and a
+// tool that reads a document and analyses a module includes both headers.
+struct AstJsonError: public std::runtime_error {
+    explicit AstJsonError(std::string message): std::runtime_error(std::move(message)) {}
+    // the messages are built with fmtstr, which returns a lython::String
+    explicit AstJsonError(String const& message): std::runtime_error(text(message)) {}
+    // a message written by hand
+    explicit AstJsonError(char const* message): std::runtime_error(std::string(message)) {}
+
+  private:
+    static std::string text(String const& message) {
+        return std::string(message.data(), message.size());
+    }
+};
+
+// What the import does with the document.
+struct ImportOptions {
+    // the ids of the document are the ids of the nodes: the import opens the sequence of
+    // NodeIds (as Parser::parse_module does) and gives every node the id the document holds.
+    // false: no node is numbered, they keep id 0 (a node made outside of a parse), and the
+    // sequence of the thread is left alone.
+    bool assign_ids = true;
+    // the `type` member of a node (the type sema gave it, printed text) is read back as a Name
+    // node holding that text. Lossy: a printed type is not a type expression, and the sema types
+    // of the imported tree are not filled in. false: the member is ignored.
+    bool import_types = false;
+};
+
+// the node of the document, made under `root` (every node of the tree is a child of `root`, the
+// document is a tree: the export never writes a node twice). The nodes are owned by the GC tree
+// of `root`, they live as long as it does.
+Node* import_node(Node* root, json::Value const& value, ImportOptions const& options = {});
+
+// the module of the document, made with `new` like the module of Parser::parse_module: the
+// caller owns it and deletes it (its children go with it)
+Module* import_module(json::Value const& value, ImportOptions const& options = {});
+
+// the same, the document is the JSON text of it
+Node*      import_json(Node* root, std::string_view text, ImportOptions const& options = {});
+Module*    import_module_json(std::string_view text, ImportOptions const& options = {});
 
 }  // namespace lython

@@ -64,3 +64,76 @@ module) up (``NodeIds``, ``src/utilities/object.h``). What "stable" means:
 The document only holds the nodes of the tree: a node the parser made and dropped (the literals
 of an implicit concatenation, a docstring once it is text, an ``a; b`` once its statements are in
 the block) took an id that is not in it.
+
+The import
+----------
+
+``import_node`` / ``import_module`` / ``import_json`` / ``import_module_json`` (``src/ast_json.h``)
+read a document back into a tree. Every node of the document is made under the root it was given
+(``Node::new_object``): the nodes live as long as the tree of that root. ``import_module`` makes
+the module with ``new``, like ``Parser::parse_module``, and the caller owns it.
+
+.. code-block:: cpp
+
+   Module* mod = import_module_json(text);   // the caller deletes it
+   Node*   x   = import_node(root, document);
+
+``ImportOptions``:
+
+=================== ========================================================================
+member              what it is
+=================== ========================================================================
+``assign_ids``      the ids of the document are the ids of the nodes: the import opens the
+                    sequence of ``NodeIds`` (as ``Parser::parse_module`` does) and gives every
+                    node the id the document holds. ``false``: no node is numbered, they keep
+                    id 0 and the sequence of the thread is left alone.
+``import_types``    the ``type`` member (the printed type sema gave the node) is read back as a
+                    ``Name`` holding that text. Lossy: a printed type is not a type expression
+                    and the sema types of the imported tree are not filled in. ``false``: the
+                    member is ignored.
+=================== ========================================================================
+
+The kinds the import reads are the ones a program of one module holds: the expressions, the
+simple statements, the names, the literals and the helpers (an ``Arg``, a ``Keyword``, a
+``WithItem``, ...). Every other kind of ``KW_FOREACH_AST`` — the statements with a body (a def,
+a class, a loop, a ``with``, a ``try``, an ``import``), the patterns of a ``match`` and the type
+expressions sema makes — raises an ``AstJsonError`` naming the kind (they are part 2 of the
+ticket).
+
+A document the import does not read is an ``AstJsonError``: a document that is not an object, a
+node without a ``kind``, a node whose ``kind`` is not the one the reader reads, a member of the
+wrong type, a member the reader does not know (``Reader::finish``: the export writes a member the
+import drops and that must not go unnoticed) and a document that nests deeper than the recursion
+limit (``check_recursion`` at every entry).
+
+The values
+----------
+
+A ``Constant`` holds one ``Value`` and a ``MatchSingleton`` one as well; the codec of the two is
+``value_json`` / ``value_from_json``. Every value is made through the factory of its type
+(``make_bytes``, ``make_bigint``, ``make_imaginary``, ``make_ellipsis``, ``make_value<T>``):
+the factories register the destructor of the value and ``Constant::~Constant`` frees it through
+that one.
+
+=================== ========================================================================
+value               the document
+=================== ========================================================================
+``None``            ``null``
+``bool``            a JSON boolean
+``int32``           a JSON number
+``int64``           a JSON number
+``uint64``          a JSON number, or its digits as a string above ``int64``
+``float64``         a JSON number; ``inf``, ``-inf`` and ``nan`` as the text the printer writes
+``str``             the literal as the printer writes it, quoted (``"a\\tb"``, ``'text'``,
+                    ``"""a"""``) and with the prefix of the source when it had one (``u"text"``)
+``bytes``           the hex digits of the data: the data holds any byte, a JSON string is UTF-8
+``BigInt``          the decimal digits: an integer of more than 64 bits is not a JSON number
+``Imaginary``       ``{"real": 0.0, "imaginary": 1.5}``
+``_Ellipsis``       ``"..."``
+``Color``, ``Pointi``, ``Pointf``, ``Function``, ``_None``, ``_Invalid``
+                    the text the printer writes: the parser never makes them
+=================== ========================================================================
+
+A string that is not written as a quoted literal is read as the digits of an integer or as the hex
+digits of bytes, so a document written by another tool holds a ``str`` as a quoted literal.
+
