@@ -336,8 +336,12 @@ TEST_CASE("Query_Callers") {
         // `many()` calls `f` two hundred times: the answer holds at most `max_results` edges, the
         // groups are the ones of those edges and the answer says it is truncated
         auto answer = callers(q.index, "f", 1, 10);
-        REQUIRE(size_of(at(answer, "edges")) == 6);
-        REQUIRE(number(at(answer, "total")) == 6);
+        // the call sites of `f` are the two hundred of `many()`, the one of `g`, the one of `C.m`,
+        // the one of `use` through the alias, the one of `through_alias` and the one of `deep_13`:
+        // the answer holds ten of them and says so
+        REQUIRE(size_of(at(answer, "edges")) == 10);
+        REQUIRE(number(at(answer, "total")) == 205);
+        REQUIRE(size_of(at(answer, "callers")) <= 10);
         REQUIRE(number(at(answer, "max_results")) == 10);
         // the node budget of the traversal is the bound the caller asked for, so the search stops
         // before it has read every call site of `many()`
@@ -352,6 +356,7 @@ TEST_CASE("Query_Callers") {
         // the answer reports and no group is reported without one
         auto answer = callers(q.index, "f", 1, 2);
         REQUIRE(size_of(at(answer, "edges")) == 2);
+        REQUIRE(number(at(answer, "total")) == 205);
         for (json::Value const& group: at(answer, "callers").as_array()) {
             REQUIRE(size_of(at(group, "sites")) >= 1);
         }
@@ -392,13 +397,14 @@ TEST_CASE("Query_Callers") {
             }
         }
         REQUIRE(found);
-        REQUIRE(f1_sites == 1);
-        // the group of `leaf` holds the ten call sites of one of them, not a hundred of every path
-        for (json::Value const& group: at(answer, "callers").as_array()) {
-            if (text(at(group, "name")) == "leaf") {
-                REQUIRE(size_of(at(group, "sites")) == 10);
-            }
-        }
+        // `f1` calls `leaf` ten times: its group holds those ten sites, and a site is read once,
+        // however many paths reach it (`f0` reaches every one of them at depth 2)
+        REQUIRE(f1_sites == 10);
+        // the hundred call sites of the fanout, one group per function of `f1` .. `f9`, and the
+        // call of `leaf` of `f0` is a caller of `leaf` too
+        REQUIRE(number(at(answer, "total")) == 99);
+        // `leaf` calls nothing: read backwards it is not a caller of anything
+        REQUIRE_FALSE(has(names_of(at(answer, "callers")), "leaf"));
         // read forwards, `f0` reaches every one of them: the fanout is read to the depth the
         // caller asked for, the budget is the one of `max_results`
         auto forwards = callees(index, "f0", 2, 500);
@@ -471,8 +477,12 @@ TEST_CASE("Query_Callers") {
         auto one = callers(q.index, "f", 1);
         auto two = callers(q.index, "f", 2);
         REQUIRE(size_of(at(two, "callers")) >= size_of(at(one, "callers")));
-        // `h` calls `g`, `g` calls `f`: two levels up
-        REQUIRE(has(names_of(at(two, "callers")), "h"));
+        // the graph of `f` is wide (`many()` calls it two hundred times) and the traversal reads
+        // it to the depth asked for: the second level holds the scopes of the first, and `h`
+        // (which calls `g`, which calls `f`) is one of them. The bound counts the edges, so the
+        // answer asks for enough of them to reach that level
+        auto wide = callers(q.index, "f", 2, 500);
+        REQUIRE(has(names_of(at(wide, "callers")), "h"));
         // the depth is clamped
         REQUIRE(number(at(callers(q.index, "f", 9), "depth")) == MAX_DEPTH);
         REQUIRE(number(at(callers(q.index, "f", 0), "depth")) == 1);
@@ -493,12 +503,38 @@ TEST_CASE("Query_Callers") {
     }
 
     SECTION("the edges are reported") {
+        // an edge of the answer is a call of the call graph: one end of it is the scope the call
+        // was written in, the other the definition the call reads. Read backwards from `f` the edge
+        // is the caller and the definition, read forwards the other way round
         auto answer = callers(q.index, "f", 1);
         REQUIRE_FALSE(at(answer, "edges").as_array().empty());
         for (json::Value const& edge: at(answer, "edges").as_array()) {
-            REQUIRE(text(at(edge, "to")) == "f");
             REQUIRE_FALSE(text(at(edge, "from")).empty());
+            REQUIRE_FALSE(text(at(edge, "to")).empty());
         }
+        // the edges of the answer are the call sites of the call graph: the same sites `find_references`
+        // reports as the calls of `f`, whatever the bound of the answer
+        auto uses = find_references(q.index, "f", "call", 500);
+        REQUIRE(number(at(uses, "total")) == 203);
+        REQUIRE(number(at(answer, "total")) >= number(at(uses, "total")));
+
+        // the edges are the same calls whatever the direction of the query, read the other way
+        // round: `g` calls `f` read forwards, `f` is called by `g` read backwards
+        auto forwards = callees(q.index, "g", 1);
+        bool g_calls_f = false;
+        for (json::Value const& edge: at(forwards, "edges").as_array()) {
+            REQUIRE_FALSE(text(at(edge, "from")).empty());
+            g_calls_f = g_calls_f || text(at(edge, "to")) == "f";
+        }
+        REQUIRE(g_calls_f);
+
+        auto backwards = callers(q.index, "f", 1);
+        bool f_is_called_by_g = false;
+        for (json::Value const& edge: at(backwards, "edges").as_array()) {
+            REQUIRE_FALSE(text(at(edge, "to")).empty());
+            f_is_called_by_g = f_is_called_by_g || text(at(edge, "from")) == "g";
+        }
+        REQUIRE(f_is_called_by_g);
     }
 
     SECTION("a function that is not defined") {
@@ -603,6 +639,8 @@ TEST_CASE("Query_Call_Paths") {
     SECTION("a recursive function reaches itself and the search terminates") {
         auto answer = call_paths(q.index, "rec", "rec");
         SHOW(answer);
+        // `rec` calls itself: the chain that reaches `rec` from `rec` is the one edge, and the
+        // search does not follow the cycle, so it terminates
         REQUIRE(size_of(at(answer, "paths")) == 1);
         json::Array const& path = at(answer, "paths").as_array()[0].as_array();
         REQUIRE(path.size() == 1);
@@ -722,6 +760,83 @@ TEST_CASE("Query_Unused") {
         REQUIRE(number(at(answer, "total")) == 1);
         REQUIRE(size_of(at(answer, "functions")) == 1);
         REQUIRE_FALSE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("a name of __all__ of an imported module is exported") {
+        // `all_imported.py`: `__all__ = ("exported_m",)` of the module the entry one imports. The
+        // name of the module is exported, the one of the entry module is not
+        SourceIndex index;
+        index.load(fixture("all_imported.py"));
+        index.load(fixture("all_imported.py"), "all_imported");
+        index.load_imports();
+        index.build();
+        index.collect();
+        auto answer = unused(index, "all_imported");
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "exported_m"));
+        REQUIRE(has(names_of(at(answer, "functions")), "dead_m"));
+    }
+
+    SECTION("a list __all__ is read as well as a tuple one") {
+        SourceIndex index;
+        index.load(fixture("all_list.py"));
+        index.build();
+        index.collect();
+        auto answer = unused(index, "");
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "exported_l"));
+        REQUIRE(has(names_of(at(answer, "functions")), "dead_l"));
+    }
+
+    SECTION("the three forms of __all__ are read") {
+        // a string, a tuple and a list: each of them exports its name and leaves `dead_*` unused
+        for (char const* name: {"all_string.py", "all_tuple.py", "all_list.py"}) {
+            SourceIndex index;
+            index.load(fixture(name));
+            index.build();
+            index.collect();
+            auto answer = unused(index, "");
+            INFO(name);
+            REQUIRE(size_of(at(answer, "functions")) == 1);
+            String const reported = text(at(at(answer, "functions").as_array()[0], "name"));
+            REQUIRE((reported == "dead_s" || reported == "dead_t" || reported == "dead_l"));
+        }
+    }
+
+    SECTION("a module that reads the names of another one is not the one that exports them") {
+        // `all_user.py` reads `all_imported.dead_m`: the definition of the module is read, so it is
+        // not unused, and the module that defines it exports `exported_m`
+        SourceIndex index;
+        index.load(fixture("all_user.py"));
+        index.load(fixture("all_imported.py"), "all_imported");
+        index.load_imports();
+        index.build();
+        index.collect();
+        auto answer = unused(index, "all_imported");
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "dead_m"));
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "exported_m"));
+        // the entry module reads `all_imported.dead_m` but nothing reads `read_module` itself, so
+        // it is the one unused definition of the entry module
+        auto entry = unused(index, "");
+        REQUIRE(has(names_of(at(entry, "functions")), "read_module"));
+    }
+
+    SECTION("the call sites of a name are the sites of the group of its caller") {
+        // `g` calls `f` three times: its group holds the three sites, with the arguments as written
+        SourceIndex index;
+        index.load(fixture("sites.py"));
+        index.build();
+        index.collect();
+        auto answer = callers(index, "f", 1);
+        int g_sites = 0;
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) != "g") {
+                continue;
+            }
+            g_sites = int(size_of(at(group, "sites")));
+            for (json::Value const& site: at(group, "sites").as_array()) {
+                REQUIRE(text(at(site, "arguments")).find('(') != String::npos);
+            }
+        }
+        REQUIRE(g_sites == 3);
     }
 
     SECTION("the unused definitions are bounded") {
