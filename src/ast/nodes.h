@@ -820,6 +820,8 @@ struct Subscript: public ExprNode {
 struct Starred: public ExprNode {
     ExprNode*   value = nullptr;
     ExprContext ctx;
+    // `(*a)`: the whole starred expression was written between parentheses
+    bool parenthesized = false;
 
     Starred(): ExprNode(NodeKind::Starred) {}
 };
