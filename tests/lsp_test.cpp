@@ -523,7 +523,8 @@ namespace {
 // the parameters of a navigation request: the document and the position of the cursor
 jsonrpc::Value navigation_params(std::string const& uri, int line, int character) {
     jsonrpc::Object params;
-    params.emplace_back("textDocument", jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(uri)}}));
+    params.emplace_back("textDocument",
+                        jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(uri)}}));
     jsonrpc::Object position;
     position.emplace_back("line", jsonrpc::Value(line));
     position.emplace_back("character", jsonrpc::Value(character));
@@ -887,6 +888,12 @@ TEST_CASE("LSP_References_Import_Names") {
     store.open(String(greeter_uri.c_str()), workspace.read("nav_greeter.py"), 1);
     REQUIRE(references_at(store, greeter_uri, 4, 4) ==
             main_uri + "#2:9-2:10 " + main_uri + "#0:27-0:28");
+    // both files open, asked from main.py: the target `c` of nav_greeter.py is the declaration
+    // (another tree of the same file), answered once and only when it is asked for
+    REQUIRE(references_at(store, main_uri, 0, 24) ==
+            main_uri + "#2:6-2:7 " + main_uri + "#0:24-0:25");
+    REQUIRE(references_at(store, main_uri, 0, 24, true) ==
+            main_uri + "#2:6-2:7 " + main_uri + "#0:24-0:25 " + greeter_uri + "#4:0-4:1");
     // an unsaved buffer of nav_greeter.py puts `def other` where the file has `def greet`: the
     // import of `greet` is not a reference of `other`
     store.open(String(greeter_uri.c_str()), "def other(name):\n    return name\n", 1);
@@ -920,11 +927,51 @@ TEST_CASE("LSP_Definition_Unread_Import") {
     // statement, even one that holds that name
     nav_workspace workspace("from nav_greeter import x\nfrom nosuchmod import shout, d\n"
                             "print(shout, x, d)\n",
-                            "def shout():\n    pass\n\n\nx = 1\nd = 9\n");
+                            "def shout():\n    pass\n\n\nx = 1\nd = 9\na = 2\nb = 3\n");
     DocumentStore store;
     store.add_import_path(String(workspace.directory.c_str()));
     store.open(String(workspace.main_uri.c_str()), workspace.read("main.py"), 1);
     REQUIRE(definition_at(store, workspace.main_uri, 2, 13) == workspace.greeter_uri + "#4:0-4:1");
     REQUIRE(definition_at(store, workspace.main_uri, 2, 7).empty());
     REQUIRE(definition_at(store, workspace.main_uri, 2, 16).empty());
+    // the name an unread import binds is not a name of the importer (`def helper`, `x = 1`), the
+    // last import that binds a name wins, and a name is looked for under the name it is imported
+    // as (`zz as b` binds `b`, and nav_greeter holds no `zz`)
+    char const* const probes[] = {
+        "from nosuch import helper as h\ndef helper():\n    pass\nprint(h)\n",
+        "from nosuch import x as y\nx = 1\nprint(y)\n",
+        "from nav_greeter import zz as b\nfrom nav_greeter import b as zz\nprint(b)\n",
+        "from nav_greeter import a as q, x\nfrom nosuch import q\nprint(q)\n",
+    };
+    for (char const* probe: probes) {
+        std::string const uri = "file://" + workspace.directory + "/probe.py";
+        store.open(String(uri.c_str()), probe, 1);
+        std::string const text(probe);
+        int const last = int(std::count(text.begin(), text.end(), '\n')) - 1;
+        REQUIRE(definition_at(store, uri, last, 6).empty());
+    }
+}
+
+TEST_CASE("LSP_References_Escaped_Uri") {
+    // a directory with a space: the client sends `%20`, the importer reads the decoded path
+    namespace fs = std::filesystem;
+    fs::path const base = fs::temp_directory_path() /
+                          ("lsp nav " + std::to_string(static_cast<long>(os::pid())));
+    fs::create_directories(base);
+    std::ofstream(base / "sp.py") << "def greet():\n    pass\n";
+    std::ofstream(base / "usesp.py") << "from sp import greet\ngreet()\n";
+    std::string escaped = base.string();
+    for (std::size_t at = escaped.find(' '); at != std::string::npos; at = escaped.find(' ', at)) {
+        escaped.replace(at, 1, "%20");
+    }
+    std::string const sp_uri    = "file://" + escaped + "/sp.py";
+    std::string const usesp_uri = "file://" + escaped + "/usesp.py";
+    DocumentStore store;
+    store.add_import_path(String(base.string().c_str()));
+    store.open(String(usesp_uri.c_str()), "from sp import greet\ngreet()\n", 1);
+    store.open(String(sp_uri.c_str()), "def greet():\n    pass\n", 1);
+    std::string const found = references_at(store, sp_uri, 0, 5);
+    std::error_code err;
+    fs::remove_all(base, err);
+    REQUIRE(found == usesp_uri + "#1:0-1:5 " + usesp_uri + "#0:15-0:20");
 }

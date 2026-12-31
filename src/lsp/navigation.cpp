@@ -207,7 +207,15 @@ Node* definition_of_binding(Node* body, Document const* document, StringRef cons
             import_names(statement, names, aliases);
             for (std::size_t i = 0; i < names.size(); i++) {
                 if (str(str(aliases[i]).empty() ? names[i] : aliases[i]) == str(name)) {
-                    found = definition_of_import(document, statement, i);
+                    // the definition the module of that statement holds under the name it imports
+                    // (null when the module is unknown, never a name of this document)
+                    NameHit hit;
+                    hit.id            = names[i];
+                    hit.node          = statement;
+                    hit.imported_word = true;
+                    hit.module_word   = true;
+                    Module* foreign   = imported_module(document, hit);
+                    found = foreign != nullptr ? module_definition(foreign, names[i]) : nullptr;
                 }
             }
         }
@@ -220,6 +228,12 @@ Node* definition_of_binding(Node* body, Document const* document, StringRef cons
     // the binding is the expression the name is bound to, which is not where the name is defined
     if (Name* target = binding_statement(body, value, name)) {
         return target;
+    }
+    // a name imported from a module is bound to the statement that binds it there: its target
+    if (value->kind == NodeKind::Assign || value->kind == NodeKind::AnnAssign) {
+        if (Name* target = binding_target(static_cast<StmtNode*>(value), name)) {
+            return target;
+        }
     }
     return value;
 }
@@ -674,8 +688,21 @@ jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range, std:
     return jsonrpc::Value(std::move(members));
 }
 
-jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range, std::string const& text) {
+jsonrpc::Value location_json(std::string uri, DiagnosticRange const& range,
+                             std::string const& text) {
     return location_json(std::move(uri), range, text, split_lines(text));
+}
+
+// the file a module is about, decoded: the path of the uri the client opened it under, the file the
+// importer read it from otherwise (empty: neither)
+std::string module_path(DocumentStore& store, Module* module) {
+    for (String const& uri: store.opened_uris()) {
+        Document const* document = store.document(uri);
+        if (document != nullptr && document->mod.get() == module) {
+            return std_file_path(uri);
+        }
+    }
+    return module_file_of(store, module);
 }
 
 // the definition as a location: the node of the definition, the text its ranges are converted with
@@ -787,7 +814,8 @@ DiagnosticRange definition_range(Document const* document, Node* definition,
     if (word.empty()) {
         return range;
     }
-    std::size_t const after = std::size_t(std::max(range.col_offset, 0)) + keyword_width(definition);
+    std::size_t const after =
+        std::size_t(std::max(range.col_offset, 0)) + keyword_width(definition);
     if (DiagnosticRange const named =
             word_range(line_of(text, range.lineno), range.lineno, word, after);
         named.known()) {
@@ -874,8 +902,8 @@ bool same_definition(DocumentStore& store, Node* a, Node* b) {
     if (a == nullptr || b == nullptr || a->kind != b->kind || ma == nullptr || mb == nullptr) {
         return false;
     }
-    std::string const uri = module_uri(store, ma, std::string());
-    if (uri.empty() || uri != module_uri(store, mb, std::string())) {
+    std::string const path = module_path(store, ma);
+    if (path.empty() || path != module_path(store, mb)) {
         return false;
     }
     DiagnosticRange const ra = DiagnosticRange::of(a);
@@ -957,7 +985,7 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
                 // The target of the assignment that binds the name is the declaration: it is a
                 // reference only when the client asked for the declaration, and then once
                 bool const declaration =
-                    node == definition ||
+                    same_definition(store, node, definition) ||
                     (node->get_parent() != nullptr &&
                      (node->get_parent()->kind == NodeKind::Assign ||
                       node->get_parent()->kind == NodeKind::AnnAssign) &&
@@ -966,7 +994,8 @@ void collect_references(DocumentStore& store, Document const* document, Node* de
                 // the declaration is answered only when the client asked for it: a use of the name
                 // is a reference whatever the client asks
                 if (!declaration || include_declaration) {
-                    if (DiagnosticRange const found = name_range(document, lines, use); found.known()) {
+                    if (DiagnosticRange const found = name_range(document, lines, use);
+                        found.known()) {
                         out.push_back(found);
                     }
                 }
@@ -1034,9 +1063,9 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
         return documents;
     }
     std::string const name = std_string(module->name);
-    // a module is this module when it is the same tree, or another tree of the same file (the uri
-    // the client opened it under, the file the importer read it from): once per module
-    std::string const       module_at = module_uri(store, module, std::string());
+    // a module is this module when it is the same tree, or another tree of the same file (the path
+    // of the uri the client opened it under, the file the importer read it from): once per module
+    std::string const       module_at = module_path(store, module);
     std::map<Module*, bool> same_file;
     auto same = [&](Module* other) {
         if (other == module || other == nullptr || module_at.empty()) {
@@ -1044,7 +1073,7 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
         }
         auto found = same_file.find(other);
         if (found == same_file.end()) {
-            found = same_file.emplace(other, module_uri(store, other, std::string()) == module_at).first;
+            found = same_file.emplace(other, module_path(store, other) == module_at).first;
         }
         return found->second;
     };
@@ -1053,10 +1082,10 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
         if (document == nullptr || document->mod == nullptr || document->sema == nullptr) {
             continue;
         }
-        // the document of the module itself: the module the client opened under that uri is the
-        // module the importer read it from. The two are different trees when the client opened the
-        // file a document imports (`nav_greeter.py` opened next to the document that reads it)
-        bool own = same(document->mod.get()) ||
+        // the document of the module itself. When the client opened the file a document imports
+        // (`nav_greeter.py` next to the document that reads it), the two are different trees of
+        // one file: the bindings of that document are read below, through `same`
+        bool own = document->mod.get() == module ||
                    (!name.empty() && std_string(document->mod->name) == name);
         // the document that read the module: an import binds the names of the module it read, and
         // the binding of a name of a `from m import x` is the definition of that module. A binding
@@ -1170,7 +1199,8 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
     }
 
     // a parameter is a local: its references are not answered (see the docs)
-    Node* definition_node = hit.parameter ? nullptr : definition_at(document, document->mod.get(), hit);
+    Node* definition_node =
+        hit.parameter ? nullptr : definition_at(document, document->mod.get(), hit);
     if (definition_node == nullptr) {
         return jsonrpc::Value();
     }
@@ -1244,7 +1274,8 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
         if (foreign != nullptr) {
             bool const in_document = foreign == document->mod.get();
             std::string const uri  = module_uri(store, foreign, document_uri(params));
-            std::string const text = in_document ? document->text : read_module_text(store, foreign);
+            std::string const text =
+                in_document ? document->text : read_module_text(store, foreign);
             if (!uri.empty() && !text.empty()) {
                 keep(uri, definition_range(document, definition_node, text), text);
             }

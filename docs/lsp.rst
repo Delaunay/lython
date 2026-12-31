@@ -180,13 +180,13 @@ the module that defines the name) and in the documents that read it: the documen
 itself, under the uri the client opened it under, the document of the file that module was read
 from, and the documents that hold a binding whose value is a node of it or of another tree of the
 same file (a binding sema made without a value reads the module the import that binds it names).
-Two documents that do not import each other are not readers of each other. A reference is the word of the
-name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute is that
-name, every ``Name`` of a document that carries the name it is bound to and is not bound by a
-scope of its own (see below), and the word ``x`` of an import that names the definition
-(``from m import x``, ``from m import x as y``). That word is a reference from every cursor
-position and whatever ``includeDeclaration`` says: the declaration is only the definition itself
-(the ``def`` / ``class``, or the target of the assignment that binds a name), answered once and only
+Two documents that do not import each other are not readers of each other. A reference is the word
+of the name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute
+is that name, every ``Name`` of a document that carries the name it is bound to and is not bound by
+a scope of its own (see below), and the word ``x`` of an import that names the definition
+(``from m import x``, ``from m import x as y``). That word is a reference from every cursor position
+and whatever ``includeDeclaration`` says: the declaration is only the definition itself (the
+``def`` / ``class``, or the target of the assignment that binds a name), answered once and only
 when the client asked for it. The alias ``y`` is a reference only under its own word (see the
 limits below).
 
