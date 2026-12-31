@@ -19,6 +19,11 @@ struct ParsingError {
     String       error_kind;
     String       message;
     CodeLocation loc;
+    // the expression an error points at rather than at the node it was found in: the errors of
+    // the annotation scope (the value of a type alias, the bound of a type parameter, the
+    // annotations of a generic) carry the offending expression, the caret and the range of the
+    // diagnostic are under it
+    ExprNode*    offender = nullptr;
     Array<Token> remaining;  // Remaining token we have eaten to recover
                              // in practice we just eat all tokens until next line
 
