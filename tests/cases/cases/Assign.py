@@ -251,7 +251,7 @@ def fun(a, b, c):
     a if b else c = 1
 # <<
 
-# >> error:: SyntaxError: cannot assign to conditional expression here. Maybe you meant '==' instead of '='?
+# >> error:: SyntaxError: cannot assign to conditional expression
 
 
 # > sema: `f() = 1 if c else 2` also gets the suggestion (the value is an operand)

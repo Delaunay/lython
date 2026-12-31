@@ -293,14 +293,38 @@ TEST_CASE("RVM_compile_errors") {
             "SyntaxError: cannot assign to yield expression (line 2)\n");
     REQUIRE(error("def f():\n    for (yield) in x:\n        pass\n") ==
             "SyntaxError: cannot assign to yield expression (line 2)\n");
-    // the suggestion follows python's `operand = operand`: the AST knows the parentheses of a
-    // yield and of a starred expression, not the ones of the target list
+    // the suggestion follows python's `operand = operand`: a parenthesized expression is an atom,
+    // an unparenthesized Compare / BoolOp / IfExp / Lambda / NamedExpr is not one as a target
     REQUIRE(error("(a if b else c) = 1\n") ==
             "SyntaxError: cannot assign to conditional expression here. Maybe you meant '==' instead of '='? (line 1)\n");
-    REQUIRE(error("f() = x if True else 1\n") ==
-            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(a < b) = 1\n") ==
+            "SyntaxError: cannot assign to comparison here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(a and b) = 1\n") ==
+            "SyntaxError: cannot assign to expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(lambda: 1) = 1\n") ==
+            "SyntaxError: cannot assign to lambda here. Maybe you meant '==' instead of '='? (line 1)\n");
     REQUIRE(error("(x := 1) = 2\n") ==
             "SyntaxError: cannot assign to named expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = x if True else 1\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // the same expressions as a target without their parentheses are not operands
+    REQUIRE(error("a if b else c = 1\n") ==
+            "SyntaxError: cannot assign to conditional expression (line 1)\n");
+    REQUIRE(error("a < b = 1\n") == "SyntaxError: cannot assign to comparison (line 1)\n");
+    REQUIRE(error("a == b = 1\n") == "SyntaxError: cannot assign to comparison (line 1)\n");
+    REQUIRE(error("a and b = 1\n") == "SyntaxError: cannot assign to expression (line 1)\n");
+    REQUIRE(error("lambda: 1 = 1\n") == "SyntaxError: cannot assign to lambda (line 1)\n");
+    REQUIRE(error("(a if b else c) = 1 = 2\n") ==
+            "SyntaxError: cannot assign to conditional expression (line 1)\n");
+    // a lambda is not an operand as a target; as a value it is one, parenthesized or not
+    REQUIRE(error("f() = lambda: 1\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = (lambda: 1)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = (x := 1)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // an unparenthesized `not` is not an operand as a value either
+    REQUIRE(error("f() = not x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
     // the parentheses of a target list are not in the AST: `(f(), g()) = x` and `f(), g() = x`
     // are both a single target, only the last one gets the suggestion
     REQUIRE(error("(f(), g()) = x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
