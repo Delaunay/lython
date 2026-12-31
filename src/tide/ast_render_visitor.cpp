@@ -1119,6 +1119,11 @@ LY_ReturnType ASTRender::builtintype(BuiltinType* self, int depth) {
     return false;
 }
 
+LY_ReturnType ASTRender::typevartype(TypeVarType* self, int depth) {
+    out() << self->name;
+    return false;
+}
+
 LY_ReturnType ASTRender::joinedstr(JoinedStr* self, int depth) {
     out() << "f\"";
 

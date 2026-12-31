@@ -742,13 +742,19 @@ static TypeExpr* copy_type(TypeExpr* type, Node* parent,
         break;
     }
     case NodeKind::TypeVarType: {
-        // a type variable of a definition of the module read: the copy is the same variable for
-        // this analysis, it keeps the name and the definition it belongs to (equal() compares
-        // them, the definition is a node of the tree of the module the type was read of)
+        // a type variable of a definition of the module read: the copy keeps the name, and the
+        // definition it belongs to only when that definition is a node of this analysis. A
+        // variable of the tree of a module that can be freed under this one (an import) is
+        // copied as an unknown type: its definition dangles once that module is freed, and
+        // equal() compares the pointer (an unknown type is compatible with everything)
         TypeVarType const* var = static_cast<TypeVarType const*>(type);
         TypeVarType*       clone = LY_COPY_TYPE(TypeVarType);
         clone->name          = var->name;
-        clone->def           = var->def;
+        clone->def           = var->def != nullptr &&
+                                   var->def->get_gc_parent() != nullptr &&
+                                   GCObject::owned_by(var->def, parent)
+                                   ? var->def
+                                   : nullptr;
         result              = clone;
         break;
     }
@@ -921,10 +927,12 @@ bool SemanticAnalyser::unknown_type(TypeExpr* type) {
     }
     if (Subscript* sub = cast<Subscript>(type)) {
         Name* name = cast<Name>(sub->value);
-        // a subscript of a generic class of the program (`Box[int]`): its parameters are the
-        // arguments of the class, sema does not read them yet
+        // a subscript of a class of the program (`Box[int]`): the class part is known (its
+        // attributes, its bases, the instances it builds), only its arguments are the types sema
+        // does not read yet - an argument that is not a type of this analysis (a type variable of
+        // another module, a name the annotation does not resolve) makes the whole type unknown
         if (name != nullptr && find_class(sub->value) != nullptr) {
-            return true;
+            return holds_type_param(sub->slice);
         }
         if (name != nullptr && !protocol_name(name).empty() &&
             (is_protocol_type(str(name->id)) || is_object_type(str(name->id)))) {
@@ -958,6 +966,22 @@ bool SemanticAnalyser::unknown_type(TypeExpr* type) {
 // be stored anywhere), its names are not types the "one name, one type" rule can hold to
 bool SemanticAnalyser::is_class_type(TypeExpr* type) {
     return type != nullptr && type->kind != NodeKind::TypeVarType && find_class(type) != nullptr;
+}
+
+// a type sema does not know the content of, whatever its shape: a type variable (its content is
+// bound at the call), or a subscript of a generic class of the program whose arguments are not
+// types of this analysis (`Box[T]` of the `T` of another module)
+static bool type_is_unknown_content(SemanticAnalyser& sema, TypeExpr* type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (type->kind == NodeKind::TypeVarType) {
+        return true;
+    }
+    if (Subscript* sub = cast<Subscript>(type)) {
+        return sema.find_class(sub->value) != nullptr && sema.holds_type_param(sub->slice);
+    }
+    return false;
 }
 
 TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
@@ -1043,11 +1067,12 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
                 // type parameters is typed by its name
                 if (!cls->type_params.empty()) {
                     // the arguments only: resolving the subscript again would resolve `Box[i32]`
-                    bool old_unevaluated   = unevaluated_annotation;
-                    unevaluated_annotation = true;
-                    TypeExpr* param        = resolve_type(sub->slice, depth + 1);
-                    unevaluated_annotation = old_unevaluated;
-                    if (param != nullptr && param != sub->slice) {
+                    TypeExpr* param = resolve_type(sub->slice, depth + 1);
+                    // the arguments are the types the class was written with: `Box[T]` keeps the
+                    // type variable of the parameter of the class, `Box[int]` keeps `int`. A
+                    // subscript whose arguments do not resolve (a malformed annotation) is the
+                    // class itself, as before
+                    if (param != nullptr) {
                         Subscript* result = annotation->new_object<Subscript>();
                         result->value     = sub->value;
                         result->slice     = param;
@@ -2410,9 +2435,10 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
         }
     }
 
-    // a type variable (PEP 695) is not a type sema knows the content of: it is bound at the
-    // call, any value can be used where one is expected and one is used in its place
-    if (expected->kind == NodeKind::TypeVarType || actual->kind == NodeKind::TypeVarType) {
+    // a type sema does not know the content of (a type variable, its content is bound at the
+    // call, or the subscript of a generic class whose arguments are not types of this analysis):
+    // any value can be used where one is expected and one is used in its place
+    if (type_is_unknown_content(*this, expected) || type_is_unknown_content(*this, actual)) {
         return true;
     }
 
@@ -3640,17 +3666,21 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
     if (Name* name = cast<Name>(n->value)) {
         ClassDef* cls = find_class(name);
         if (cls != nullptr && !cls->type_params.empty() && protocol_name(n).empty()) {
-            // the arguments only: resolving the subscript again would resolve `Box[1]`
+            // the arguments only: resolving the subscript again would resolve `Box[1]`. They are
+            // resolved as types, the way the arguments of `Iterable[T]` are: `Box[T]` keeps the
+            // type variable of the parameter of the class, `Box[int]` keeps `int`, and a name of
+            // an argument that is not a type (`Box[1]`) is reported
             TypeExpr* param = resolve_type(n->slice, depth);
-            if (param != nullptr) {
-                Subscript* result = n->new_object<Subscript>();
-                result->value     = n->value;
-                result->slice     = param;
-                result->ctx       = ExprContext::Load;
-                return result;
+            // a subscript whose arguments do not resolve (`Box['int']`, a malformed annotation):
+            // the class itself, as before the arguments were kept
+            if (param == nullptr) {
+                return make_ref(n, str(name->id), Type_t());
             }
-            // the arguments were not resolved (a malformed annotation): the class itself
-            return make_ref(n, str(name->id), Type_t());
+            Subscript* result = n->new_object<Subscript>();
+            result->value     = n->value;
+            result->slice     = param;
+            result->ctx       = ExprContext::Load;
+            return result;
         }
     }
 

@@ -38,6 +38,7 @@ ExprRet ExampleVisitor::dicttype(DictType_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::arraytype(ArrayType_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::arrow(Arrow_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::builtintype(BuiltinType_t* n, int depth) { return ExprRet(); }
+ExprRet ExampleVisitor::typevartype(TypeVarType_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet ExampleVisitor::classtype(ClassType_t* n, int depth) { return ExprRet(); }
