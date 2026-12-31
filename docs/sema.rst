@@ -286,10 +286,11 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   an ``Enum``), an annotation ``C[X]`` of a class defining ``__class_getitem__`` is unknown
   (``InitVar[int]``), a ``__new__`` that does not say it returns its class gives an unknown value
   (the classes of ``lib/itertools.py``) and ``from typing import Any`` is the marker ``Any``
-* an attribute stored on a value whose class sema cannot name (``o.x = v``, ``setattr(o, "x", v)``
-  where ``o`` is not a class of the module) may exist on any object; an attribute stored on a
-  class of the module (``self.x = v`` in a method of ``C``, ``C.x = v``, ``setattr(C, "x", v)``)
-  exists on that class and on its subclasses, not on the other classes of the module; ``__dict__``,
+* an attribute stored on a class of the module (``C.x = v``, ``setattr(C, "x", v)``, where the
+  ``class C:`` statement is the only binding of ``C`` in the module: no parameter, local, lambda,
+  walrus or comprehension variable named ``C``) exists on that class and on its subclasses, not on
+  the other classes of the module; any other store (``self.x = v``, ``o.x = v``,
+  ``setattr(o, "x", v)``) may exist on any object; ``__dict__``,
   ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned later make every attribute
   possible; a class with ``__getattr__`` / ``__getattribute__`` has every attribute
 * ``exec``, ``globals()``, ``vars()``, ``builtins.x = v`` or ``from m import *`` of an unknown
@@ -300,11 +301,11 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   import possible; so does ``if TYPE_CHECKING:``
 * the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
 * an unknown operand gives an unknown result
-* ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...`` written at module
-  level, where ``f`` is the function of the module, relax the checks of the missing arguments for
-  ``f`` only: the other functions of the module keep them. A store through a value sema cannot
-  name (``g = f``, ``def set(fn): fn.__defaults__ = ()``, ``C.m.__defaults__ = ()``) relaxes them
-  for every user function of the module, and so does a call sema could not resolve
+* ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...``, where
+  ``def f`` is the only binding of ``f`` in the module, relax the checks of the missing arguments
+  for ``f`` only: the other functions of the module keep them. A store through
+  another value (``g = f``, ``def set(fn): fn.__defaults__ = ()``, ``C.m.__defaults__ = ()``)
+  relaxes them for every user function of the module, and so does a call sema could not resolve
 
 Differences from python
 -----------------------

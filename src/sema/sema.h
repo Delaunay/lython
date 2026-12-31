@@ -824,10 +824,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `__dict__`, `vars(o)`), the attributes of its classes are not checked at all
     Array<StringRef> stored_attributes;
     bool             dynamic_attributes = false;
-    // the attributes stored on a class of the module: `self.x = 1` in a method of C, `C.x = 1`,
-    // `setattr(C, "x", 1)`. They are read on C and on its subclasses, not on the other classes of
-    // the module. `stored_attributes` keeps the names of the stores whose owner sema cannot name
-    // (a variable: the class of `it` in `it.x = 1` is not known before the analysis)
+    // the attributes stored on a class of the module (`C.x = 1`, `setattr(C, "x", 1)`, where the
+    // `class C:` statement is the one binding of `C` in the module). They are read on C and on its
+    // subclasses, not on the other classes of the module. `stored_attributes` keeps the names of
+    // the other stores (`self.x = 1`, `it.x = 1`: the class of the owner is not known)
     Dict<ClassDef*, Array<StringRef>> stored_on_class;
     // the functions whose defaults or code object the module reassigns (`f.__defaults__ = ()`,
     // `f.__code__ = ...`): the checks of the missing arguments are relaxed for them only
