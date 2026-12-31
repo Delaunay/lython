@@ -83,8 +83,8 @@ database, which never expires.
 
 .. code-block:: cpp
 
-   Module* mod = import_module_json(text);   // the caller deletes it
-   Node*   x   = import_node(root, document);
+   std::unique_ptr<Module> mod = import_module_json(text);
+   Node*                   x   = import_node(root, document);
 
 ``ImportOptions``:
 
@@ -133,7 +133,8 @@ value               the document
 ``uint64``          a JSON number, or its digits as a string above ``int64``
 ``float64``         a JSON number; ``inf``, ``-inf`` and ``nan`` as the text the printer writes
 ``str``             the literal as the printer writes it, quoted (``"a\\tb"``, ``'text'``,
-                    ``"""a"""``) and with the prefix of the source when it had one (``u"text"``)
+                    ``"""a"""``). The prefix of the source is not kept (``u"text"`` is
+                    ``"text"``): the literal as written is the ``source`` member of the Constant
 ``bytes``           the literal of the source: the prefix ``b`` and the body of the literal, the
                     escapes of a bytes literal (``b"a\\xffb"``). The data holds any byte and a
                     JSON string is UTF-8 text, so the body is the escapes of the bytes and not the
