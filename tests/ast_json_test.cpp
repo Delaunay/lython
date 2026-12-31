@@ -37,6 +37,21 @@ std::unique_ptr<Module> parse(String const& code, bool analyse) {
     return mod;
 }
 
+// the document of a program and the tree it was made from. The tree is kept so the document can
+// be read back
+struct Parsed {
+    json::Value             document;
+    std::unique_ptr<Module> module;
+};
+
+Parsed program(String const& code) {
+    auto   mod = parse(code, false);
+    Parsed parsed;
+    parsed.document = ast_json(mod.get());
+    parsed.module = std::move(mod);
+    return parsed;
+}
+
 // the nodes of the GC tree that were numbered by the parser, by id
 void tree_nodes(GCObject* obj, std::map<uint32, Node*>& nodes) {
     if (Node* node = dynamic_cast<Node*>(obj)) {
@@ -534,4 +549,221 @@ TEST_CASE("AstJson_Programs") {
             CHECK((found || parser_leftover(node, nodes)));
         }
     }
+}
+
+// The document of a program reads back as the same tree: every node of the imported tree is equal
+// to the node of the parsed one (ast::equal), the kinds are the same and the ids of the imported
+// tree are the ones the document names
+TEST_CASE("AstJson_RoundTrip") {
+    // a program with one node of every kind the import reads. The statements with a body (a def,
+    // a class, a loop, a `with`, a `try`, an `import`) and the annotated assignment are part 2,
+    // so the nodes here are the expressions and the simple statements of a program that holds them
+    String const code = R"""(
+x += 1
+x -= 1
+x *= 1
+x /= 1
+x //= 1
+x %= 1
+x **= 1
+x <<= 1
+x >>= 1
+x &= 1
+x |= 1
+x ^= 1
+x @= 1
+del x
+x[0] = 1
+x[0:1] = 1
+x.a = 1
+x = 1
+x = y = 1
+print(*[1], 1, 2, k=1, **{1: 2})
+print(f"{x!r:>{w}} {y}")
+print({1: 2}, {3}, {4 for _ in ()}, (i for i in x), [i for i in x if i], {i: i for i in x})
+print(x if x else -x, (lambda: x)(), x @ y, x := y, x < y <= z, not x, -x, ~x, +x, x ** y,
+      x | y, x & y, x ^ y, x << y, x >> y, x // y, x % y, x / y, x * y, x - y, x + y)
+print((1, 2), [1], ...)
+)"""
+;
+    Parsed const parsed = program(code);
+    json::Value const& document = parsed.document;
+    Module* const mod = parsed.module.get();
+
+    ImportOptions options;
+    options.assign_ids = true;
+    Module* imported = import_module(json::parse(json::dump(document)), options);
+    REQUIRE(imported != nullptr);
+
+    // the same tree
+    CHECK(equal(mod, imported));
+    // the ids of the imported tree are the ones the document names, and every node of it has one
+    Array<uint32>      document_ids_list;
+    Array<std::string> no_range;
+    document_ids(document, document_ids_list, no_range);
+    std::sort(document_ids_list.begin(), document_ids_list.end());
+    std::map<uint32, Node*> made;
+    tree_nodes(imported, made);
+    Array<uint32> made_ids;
+    for (auto const& [id, node]: made) {
+        made_ids.push_back(id);
+    }
+    std::sort(made_ids.begin(), made_ids.end());
+    std::ostringstream difference;
+    difference << "the ids of the imported tree are not the ones of the document";
+    INFO(difference.str());
+    CHECK(made_ids == document_ids_list);
+    // the document of the imported tree is the document of the parsed one
+    json::Value again = ast_json(imported);
+    CHECK(again == document);
+
+    delete imported;
+}
+
+// The values of the codec: every literal of the document reads back as the same Constant
+TEST_CASE("AstJson_Literals") {
+    // a program of one literal per statement: the literals of a module are the statements of its
+    // body, and the document of one holds every one of them
+    String const code = R"""(
+None
+True
+False
+0
+1
+-1
+3.5
+-2.25
+1j
+1.5j
+"s"
+'s'
+b"bytes"
+r"raw"
+u"unicode"
+f"f"
+...
+(1, 2)
+[1]
+{1}
+{1: 2}
+b"\x00\xff"
+"é"
+'''
+multi
+''' 
+)"""
+;
+    Parsed const parsed = program(code);
+    json::Value const& document = parsed.document;
+    Module* const mod = parsed.module.get();
+    // the ids of the document are the ids of the imported tree, so the imported nodes can be
+    // found by the id of the parsed ones
+    ImportOptions options;
+    options.assign_ids = true;
+    Module* imported = import_module(document, options);
+    REQUIRE(imported != nullptr);
+    CHECK(equal(mod, imported));
+
+    // the literal as written is the one of the parsed tree, and the kind of a string is the one
+    // of the document
+    std::map<uint32, Node*> written;
+    std::map<uint32, Node*> made;
+    tree_nodes(mod, written);
+    tree_nodes(imported, made);
+    for (auto const& [id, node]: written) {
+        if (Constant* constant = cast<Constant>(node)) {
+            REQUIRE(made.count(id) == 1);
+            Constant* other = cast<Constant>(made[id]);
+            REQUIRE(other != nullptr);
+            CHECK(other->source == constant->source);
+            CHECK(other->kind == constant->kind);
+        }
+    }
+    delete imported;
+}
+
+// The errors of the import: a document that is not a node, a kind the import does not read, a
+// member of the wrong type, a member the reader does not know, and a document that nests deeper
+// than the recursion limit
+TEST_CASE("AstJson_Errors") {
+    Parsed const parsed = program("x = 1");
+    json::Value const& document = parsed.document;
+    Module* const mod = parsed.module.get();
+
+    // a document that is not an object
+    CHECK_THROWS_AS(import_json(mod, "1", ImportOptions()), AstJsonError);
+    CHECK_THROWS_AS(import_json(mod, "[]", ImportOptions()), AstJsonError);
+    // a node without a kind, and a node whose kind is not a string
+    CHECK_THROWS_AS(import_json(mod, "{}", ImportOptions()), AstJsonError);
+    CHECK_THROWS_AS(import_json(mod, "{\"kind\": 1}", ImportOptions()), AstJsonError);
+    // a kind the import does not read: the statements with a body are part 2
+    CHECK_THROWS_AS(import_json(mod,
+                                "{\"kind\": \"FunctionDef\"}",
+                                ImportOptions()),
+                    AstJsonError);
+    // a node of the wrong kind: the document says a Name, the reader of a Name reads another kind
+    CHECK_THROWS_AS(import_json(mod,
+                                "{\"kind\": \"Name\", \"fields\": {\"value\": 1}}",
+                                ImportOptions()),
+                    AstJsonError);
+    // a member of the wrong type: the id of a Name is a string, not an integer
+    CHECK_THROWS_AS(import_json(mod,
+                                "{\"kind\": \"Name\", \"fields\": {\"id\": 1, \"ctx\": \"Load\"}}",
+                                ImportOptions()),
+                    AstJsonError);
+    // a member the reader does not know
+    CHECK_THROWS_AS(import_json(mod,
+                                "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\", \"ctx\": "
+                                "\"Load\", \"other\": 1}}",
+                                ImportOptions()),
+                    AstJsonError);
+    // the document of a program without a comment: the same program, exported again with the
+    // comment of its statements left out (the export writes the comment of a statement as a member
+    // of its fields whatever the kind is, so the import reads it whatever the kind is too)
+    {
+        json::Object members;
+        for (auto const& member: document.as_object()) {
+            if (std::string(member.first) != "fields") {
+                members.emplace_back(member.first, member.second);
+            } else {
+                json::Object fields;
+                for (auto const& field: member.second.as_object()) {
+                    if (std::string(field.first) != "comment") {
+                        fields.emplace_back(field.first, field.second);
+                    }
+                }
+                members.emplace_back("fields", json::Value(std::move(fields)));
+            }
+        }
+        Module* without = import_module(json::Value(std::move(members)), ImportOptions());
+        REQUIRE(without != nullptr);
+        CHECK(equal(mod, without));
+        delete without;
+    }
+    Module* imported = import_module(document, ImportOptions());
+    REQUIRE(imported != nullptr);
+    CHECK(equal(mod, imported));
+    CHECK(imported->body.size() == mod->body.size());
+    delete imported;
+
+    // a document that nests deeper than the recursion limit: the import stops at the limit, the
+    // decoder of the document may stop first (json::ParseError, its `recursion` member)
+    std::string deep = "{\"kind\": \"Expr\", \"fields\": {\"value\": ";
+    for (int i = 0; i < 200000; ++i) {
+        deep += "{\"kind\": \"Expr\", \"fields\": {\"value\": ";
+    }
+    deep += "null";
+    for (int i = 0; i < 200000; ++i) {
+        deep += "}}";
+    }
+    deep += "}";
+    bool stopped = false;
+    try {
+        import_json(mod, deep, ImportOptions());
+    } catch (AstJsonError const&) {
+        stopped = true;
+    } catch (json::ParseError const& error) {
+        stopped = error.error.recursion;
+    }
+    CHECK(stopped);
 }
