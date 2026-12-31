@@ -132,7 +132,22 @@ class Plain:
 
 b: Holder[int] = Holder(1)
 d: dict[str, Bag[int]] = {}
+# >> type:: Dict[str, Bag[int]]
+
 p: Plain = Plain(1)
+# <<
+
+# > sema: the subscript of a generic class read as a value is the class: its methods are the ones
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+Box[int].missing
+# >> error:: AttributeError: 'Box' has no attribute 'missing'
 # <<
 
 

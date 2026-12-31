@@ -1168,27 +1168,80 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         return type;
     };
 
+    // the arguments of a subscript of a generic class of the program (`dict[str, Box[int]]`):
+    // the annotation of the subscript is the subscript itself, sema reads its arguments only when
+    // the subscript is resolved again (a container type is built here)
+    auto subscript_param = [&](int i) -> TypeExpr* {
+        if (i >= params.size()) {
+            return nullptr;
+        }
+        Subscript* inner = cast<Subscript>(params[i]);
+        if (inner == nullptr) {
+            return param(i);
+        }
+        Name* inner_name = cast<Name>(inner->value);
+        if (inner_name == nullptr) {
+            return param(i);
+        }
+        ClassDef* inner_cls = find_class(inner_name);
+        if (inner_cls == nullptr || inner_cls->type_params.empty() ||
+            !protocol_name(params[i]).empty()) {
+            return param(i);
+        }
+        Array<ExprNode*> args;
+        if (TupleExpr* tuple = cast<TupleExpr>(inner->slice)) {
+            args = tuple->elts;
+        } else if (inner->slice != nullptr) {
+            args.push_back(inner->slice);
+        }
+        Array<TypeExpr*> resolved;
+        for (ExprNode* arg: args) {
+            TypeExpr* arg_t = resolve_type(arg, depth + 2);
+            if (arg_t == nullptr || !is_type(arg_t, depth + 2, LOC, false)) {
+                break;
+            }
+            resolved.push_back(arg_t);
+        }
+        if (resolved.empty() || resolved.size() != args.size()) {
+            return param(i);
+        }
+        Subscript* result = params[i]->new_object<Subscript>();
+        result->value     = inner->value;
+        if (args.size() == 1) {
+            result->slice = resolved[0];
+        } else {
+            TupleExpr* types = params[i]->new_object<TupleExpr>();
+            for (TypeExpr* arg_t: resolved) {
+                types->elts.push_back(arg_t);
+            }
+            types->ctx = ExprContext::Load;
+            result->slice = types;
+        }
+        result->ctx = ExprContext::Load;
+        return result;
+    };
+
     switch (kind) {
     case GenericKind::Array: {
         ArrayType* type = annotation->new_object<ArrayType>();
-        type->value     = param(0);
+        type->value     = subscript_param(0);
         return type;
     }
     case GenericKind::Set: {
         SetType* type = annotation->new_object<SetType>();
-        type->value   = param(0);
+        type->value   = subscript_param(0);
         return type;
     }
     case GenericKind::Dict: {
         DictType* type = annotation->new_object<DictType>();
         type->key      = param(0);
-        type->value    = param(1);
+        type->value    = subscript_param(1);
         return type;
     }
     case GenericKind::Tuple: {
         TupleType* type = annotation->new_object<TupleType>();
         for (int i = 0; i < params.size(); i++) {
-            type->types.push_back(param(i));
+            type->types.push_back(subscript_param(i));
         }
         return type;
     }
