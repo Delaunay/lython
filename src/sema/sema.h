@@ -170,14 +170,30 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // the members of a union type (empty when the type is not one)
     Array<TypeExpr*> members_of(TypeExpr* type) const;
 
-    // the types the pattern narrows the subject to (the members of a union it can match, the
+    // a class of builtins.pyi: a builtin type (int, str, list, ...) or a protocol, a type the
+    // programs do not bind as a name
+    bool builtin_stub_class(ClassDef* cls) const;
+
+    // the class a class pattern matches the instances of: a class of the program, nullptr when
+    // it is not one (a builtin type of the stub is not: see stub_class_of)
+    ClassDef* class_pattern_class(MatchClass* pattern);
+
+    // the builtin type of the stub a class pattern names (`case int(x)`, `case str(x)`)
+    TypeExpr* stub_class_of(MatchClass* pattern);
+
+    // the type the class pattern narrows the subject to: a class of the program, or a builtin
+    // type of the stub (`case int(x)` narrows the subject to an int)
+    TypeExpr* class_pattern_type(MatchClass* pattern, int depth);
+
+    // the types a pattern narrows the subject to: the types of the values it matches
+    // (`case 1:`, `case int:`, `case None:`), the class of a class pattern, the union of the
+    // ones of its members. Empty: a pattern that narrows nothing (`case _:`) or that sema cannot
+    // type
+    Array<TypeExpr*> pattern_types(Pattern* pattern, int depth);
+
+    // the type the pattern narrows the subject to (the members of a union it can match, the
     // class of a class pattern), nullptr when the pattern does not narrow it
     TypeExpr* narrow_type(Pattern* pattern, TypeExpr* subject, int depth);
-
-    // the pattern can match a value of `type` (a value pattern is one when its value is of that
-    // type, a class pattern when the class is one, a sequence pattern when the type is a
-    // sequence, ...)
-    bool pattern_matches(Pattern* pattern, TypeExpr* type, int depth);
 
     Array<String>                         namespaces;
     Dict<StringRef, bool>                 flags;

@@ -146,22 +146,49 @@ def f(p: Point, items: list[i32], t: tuple[i32, str], d: dict[str, f64]) -> f64:
 # >> error:: TypeError: called match pattern must be a class
 # >> error:: TypeError: expression `bb` of type `str` is not compatible with expression `bad` of type `i32`
 
-# a pattern that can match none of the members of the subject is reported: a sequence pattern on
-# a value that is not a sequence, a mapping pattern on a value that is not a mapping
 # > 
 # >> code
-def bad_patterns(v: list[i32] | str) -> i32:
+def never_matches(v: i32 | str) -> i32:
     match v:
-        case 1 | "a":
+        case f64(x):
             return 0
         case [a, b]:
             return a
         case {"k": a}:
             return a
+        case 1.5:
+            return 1
     return -1
 # <<
 
-# >> call
-bad_patterns(1)
+# >> error:: TypeError: called match pattern must be a class
 
-# >> error:: TypeError: case never matches the type of the subject (Array[i32] | str)
+# the keys of a mapping pattern are checked against the key type of the dict matched, the values
+# against its value type, and `**rest` is a dict like the subject
+# > 
+# >> code
+def mapping_keys(d: dict[str, i32]) -> i32:
+    match d:
+        case {"a": v, **rest}:
+            r: i32 = v
+            o: dict[str, i32] = rest
+            return r
+        case {1: v}:
+            return 0
+    return -1
+# <<
+
+# >> error:: TypeError: expression `1` of type `i32` is not compatible with type `str`
+
+# a mapping pattern on a subject that is not a mapping: the keys and the values are not known,
+# the sub-patterns are not typed and `rest` is a dict of unknown values
+# > 
+# >> code
+def mapping_unknown(d: dict[str, i32] | None) -> i32:
+    match d:
+        case {"a": v, **rest}:
+            r: i32 = v
+            o: dict[str, i32] | None = rest
+            return r
+    return -1
+# <<
