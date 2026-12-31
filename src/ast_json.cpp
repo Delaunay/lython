@@ -58,9 +58,10 @@ json::Value to_json(BoolOperator op) { return op_json(op); }
 json::Value to_json(UnaryOperator op) { return op_json(op); }
 json::Value to_json(CmpOperator op) { return op_json(op); }
 
-// the context of a name: the parser leaves it unset on the nodes it makes in a pass (a tuple of
-// an assignment target, the elements of a display), so it is written as null and read back as
-// unset
+// the context of a name. The parser leaves it unset on the nodes it makes in a pass (a tuple of
+// an assignment target, the elements of a display): the enum has no unset value, so the node
+// keeps the one it was made with (Load) and the document names it as it is. A document of
+// another tool may hold null: it is read back as Load
 json::Value to_json(ExprContext ctx) {
     switch (ctx) {
     case ExprContext::Load: return json::Value("Load");
@@ -68,7 +69,7 @@ json::Value to_json(ExprContext ctx) {
     case ExprContext::LoadStore: return json::Value("LoadStore");
     case ExprContext::Del: return json::Value("Del");
     }
-    return json::Value();
+    return json::Value("Load");
 }
 
 // `!s`, `!r`, `!a`: the letter, null without a conversion
@@ -413,6 +414,54 @@ bool decode_hex(std::string const& text, String& out) {
     return true;
 }
 
+// the body of the literal of one quote: the characters between the two quotes, escapes read
+std::string unescape(std::string const& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); i++) {
+        if (text[i] != '\\') {
+            out.push_back(text[i]);
+            continue;
+        }
+        if (i + 1 >= text.size()) {
+            out.push_back('\\');
+            break;
+        }
+        char const escaped = text[++i];
+        switch (escaped) {
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'a': out.push_back('\a'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'v': out.push_back('\v'); break;
+            case '\\': out.push_back('\\'); break;
+            case '\'': out.push_back('\''); break;
+            case '"': out.push_back('"'); break;
+            case '\n': break;  // a backslash at the end of a line of a triple quoted literal
+            case 'x': {
+                if (i + 2 < text.size()) {
+                    String decoded;
+                    if (decode_hex(text.substr(i + 1, 2), decoded)) {
+                        out.append(decoded.data(), decoded.size());
+                        i += 2;
+                        continue;
+                    }
+                }
+                out.push_back('\\');
+                out.push_back(escaped);
+                break;
+            }
+            default:
+                out.push_back('\\');
+                out.push_back(escaped);
+                break;
+        }
+    }
+    return out;
+}
+
 // the value of the document: the inverse of value_json. Every value is made through the factory
 // of its type (make_bytes, make_bigint, make_ellipsis, make_imaginary, make_value<T>): the
 // factories register the destructor of the value and Constant::~Constant frees it through that
@@ -453,7 +502,21 @@ Value value_from_json(json::Value const& value, std::string const& where) {
         float64 real_part = real->as_float();
         float64 imag_part = imag->as_float();
         if (real_part == 0) {
-            return make_imaginary(imag_part);
+            // the parser makes an imaginary with no real part: make_imaginary leaves it at 0,
+            // make_complex would set it to the real part of the document
+            Imaginary made;
+            made.imag = imag_part;
+            std::fprintf(stderr, "PROBE import real=%g imag=%g -> %g\n", real_part, imag_part,
+                         made.imag);
+            Value v = make_value<Imaginary>(made);
+            Imaginary const& back = v.as<Imaginary const&>();
+            std::fprintf(stderr, "PROBE back real=%g imag=%g\n", (double)back.real, (double)back.imag);
+            std::fprintf(stderr, "PROBE equal=%d\n", (int)(back == made));
+            Imaginary const& parser_made = make_imaginary(imag_part).as<Imaginary const&>();
+            std::fprintf(stderr, "PROBE parser_made real=%g imag=%g equal=%d\n",
+                         (double)parser_made.real, (double)parser_made.imag,
+                         (int)(parser_made == made));
+            return v;
         }
         return make_complex(real_part, imag_part);
     }
@@ -488,13 +551,10 @@ Value value_from_json(json::Value const& value, std::string const& where) {
             open++;
         }
         if (open + 1 < text.size() && text.back() == text[open]) {
-            String body(text.data() + open + 1, text.size() - open - 2);
-            String out;
-            String error;
-            if (!unescape_string(body, out, error)) {
-                throw AstJsonError(fmtstr("{}: cannot read the string {}", where, text));
-            }
-            return make_value<String>(out);
+            // the escapes of the literal are read here: the body is the text between the quotes
+            std::string const body(text.data() + open + 1, text.size() - open - 2);
+            std::string const out = unescape(body);
+            return make_value<String>(String(out.data(), out.size()));
         }
     }
     // the bytes as hex digits: the data holds any byte, a JSON string is UTF-8 text
@@ -783,6 +843,12 @@ struct Reader {
         return Optional<int>(int(value->as_int()));
     }
 
+    // whether the member named name is there and is null
+    bool is_null(char const* name) {
+        json::Value const* value = member(name);
+        return value != nullptr && value->is_null();
+    }
+
     // a comment of a container or of a statement
     Comment* comment_node(char const* name) {
         json::Value const* value = optional(name);
@@ -974,11 +1040,16 @@ ExprContext expr_context(std::string const& name) {
 
 // the context of a member that may be null: the parser leaves the context of a node unset when it
 // makes the node in a pass (the elements of a tuple of an assignment target, the elements of a
-// display) and the export writes it as null. The enum has no unset value, so the node keeps the
-// one it was made with (Load)
+// display), so the document of such a node may hold null. The enum has no unset value, so the
+// node keeps the one it was made with (Load)
 ExprContext optional_expr_context(Reader& reader, char const* name) {
     json::Value const* value = reader.optional(name);
-    return value == nullptr ? ExprContext::Load : expr_context(std::string(value->as_string()));
+    if (value == nullptr) {
+        // the member is missing or null: read it so finish() does not report it
+        reader.mark(name);
+        return ExprContext::Load;
+    }
+    return expr_context(std::string(value->as_string()));
 }
 
 // `!s`, `!r`, `!a`: the letter, null without a conversion
@@ -1255,9 +1326,9 @@ void read(Reader& reader, Expr* n) {
     reader.finish();
 }
 void read(Reader& reader, Constant* n) {
-    // the prefix of the literal (`u`, `r`, `b`, ...): a string or null. It is read first: the
-    // printer writes a string literal as it was written, prefix included (`u"text"`), and the
-    // codec of the value reads the body of such a literal
+    // the prefix of the literal (`u`, `r`, `b`, ...): a string or null. It is read before the
+    // codec of the value: the printer writes a string literal as it was written, prefix included
+    // (`u"text"`), and the codec reads the body of such a literal
     json::Value const* kind = reader.optional("kind");
     if (kind != nullptr) {
         n->kind = Optional<String>(String(kind->as_string().data(), kind->as_string().size()));
@@ -1265,8 +1336,6 @@ void read(Reader& reader, Constant* n) {
     json::Value const& value = reader.required("value", "a value");
     // the literal as written: the printers write it back as it was written
     n->source = reader.text("source");
-    // the codec of the value: a string the printer wrote as a quoted literal is read back as the
-    // text it holds (value_from_json reads the body between the quotes)
     n->set_value(value_from_json(value, reader.kind));
     reader.finish();
 }
@@ -1513,7 +1582,11 @@ void read_helper_location(CommonAttributes& attributes, Node* root, Reader& read
 
 // the location of a node: the members of its range, the unknown ones left at the default of the
 // AST (-2, an empty Optional). The range is read through the reader of the node, so a member the
-// import does not read of it is an error of the node
+// import does not read of it is an error of the node.
+//
+// The range is the first member of the document of a node, so the reader of the node reads it
+// before its fields: a member the import does not read of the range is an error of the range, and
+// the reader of the fields never sees it
 template <typename T>
 void read_location(T* node, Reader& reader) {
     json::Value const* range = reader.optional("range");
@@ -1529,8 +1602,6 @@ void read_location(T* node, Reader& reader) {
     attributes->col_offset = fields.optional_int("col_offset").fold(-2);
     attributes->end_lineno = fields.optional_int("end_lineno");
     attributes->end_col_offset = fields.optional_int("end_col_offset");
-    // the range of the node was read: the reader of the node reads it through this one
-    reader.mark("range");
 }
 
 // the `type` member of a node: a Name node holding the printed type (ImportOptions::import_types).
@@ -1601,13 +1672,8 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
         fields.mark("comment");
     }
     read_dispatch<T>(fields, node);
-    // a member read through another reader (the range of a node, read_location): the reader of the
-    // node read it, the reader of its fields did not see it
-    reader.mark("range");
-    reader.mark("type");
-    if (options.assign_ids) {
-        reader.mark("id");
-    }
+    // the members of the document the readers of the fields did not see: the range (read_location),
+    // the type (read_type) and the id, each read once by the reader of the node
     reader.finish();
     return node;
 }
@@ -1700,11 +1766,9 @@ Module* import_module(json::Value const& value, ImportOptions const& options) {
     Module* module = new Module(id);
     module->class_id = meta::type_id<Module>();
 
-    // the module is the root: every node of the document is made under it. The import makes the
-    // module it was given under `root` too (the document names it), so the module of the document
-    // is the one it returns: the nodes of the body are its children and the caller owns it
-    Module* imported = (Module*)import_any(module, value, options, 0);
-    return imported != nullptr ? imported : module;
+    // the module is the root: every node of the document is made under it
+    import_any(module, value, options, 0);
+    return module;
 }
 
 Node* import_json(Node* root, std::string_view text, ImportOptions const& options) {
