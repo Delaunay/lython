@@ -177,11 +177,18 @@ itself, under the uri the client opened it under, the document of the file that 
 from, and the documents that hold a binding whose value is a node of it (a binding sema made
 without a value reads the module the import that binds it names). A reference is the word of the
 name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute is that
-name, every ``Name`` of a document that carries the name it is bound to, and the word of an import
-that uses the definition: the name of ``from m import x`` (sema binds it to the definition of
-``m``) and the alias of ``from m import x as y``. The target of the assignment that binds a name is
-the declaration, and the word of the import that binds it is the declaration of that name: neither
-is a reference unless the client asked for the declaration, and then each is answered once.
+name, every ``Name`` of a document that carries the name it is bound to and is not bound by a
+scope of its own (see below), and the word ``x`` of an import that names the definition
+(``from m import x``, ``from m import x as y``). That word is a reference from every cursor
+position and whatever ``includeDeclaration`` says: the declaration is only the definition itself
+(the ``def`` / ``class``, or the target of the assignment that binds a name), answered once and only
+when the client asked for it. The alias ``y`` is a reference only under its own word (see the
+limits below).
+
+A ``Name`` inside a ``def``, a ``lambda``, a comprehension or the body of a ``class`` whose scope
+binds the same word (a parameter, an assignment, ``for`` / ``with`` target, an import, a nested
+``def`` / ``class``, and no ``global`` for it) is a local: it is not a reference of the module
+name it shadows, and its definition is not answered.
 
 Known limits of the navigation
 ------------------------------
@@ -189,12 +196,15 @@ Known limits of the navigation
 * a module the server did not read from a file (a module of the runtime, a module that was not
   found) has no definition location: its ranges are not about a source the client can open. Its
   references are still answered, from the documents that hold it;
+* a definition of another module is answered from the file the importer read: an unsaved change
+  of that module in the client moves no range;
 * the references are looked for in the documents the server holds, not in the workspace of the
   client: a use in a file that was never opened is not found;
 * a local or a parameter used inside a function body has no definition and no references: sema
   drops the scope of a function when it finishes with it (``Scope::~Scope``), so
-  ``Bindings::find`` cannot see it. The hover answers those words, from the type sema stored on the
-  node;
+  ``Bindings::find`` cannot see it. A local that shadows a name of the module is not answered
+  either (the scope is read from the source). The hover answers those words, from the type sema
+  stored on the node;
 * the references of a definition do not follow an ``as`` alias of an import: the alias of
   ``from m import shout as yell`` carries the word ``yell``, so it is a reference of the ``def``
   ``shout`` only when the references are asked for under the word ``yell`` (the cursor on the

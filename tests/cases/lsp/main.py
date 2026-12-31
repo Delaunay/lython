@@ -19,3 +19,12 @@ def main():
 
 
 main()
+
+
+def other():
+    message = 2
+    print(message)
+
+
+def greet2(greet):
+    return greet
