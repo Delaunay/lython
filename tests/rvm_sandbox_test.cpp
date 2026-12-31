@@ -735,11 +735,10 @@ TEST_CASE("RVM_sandbox_depth") {
 // The program below starts a thread and joins it: the thread spends the budget it shares with the
 // program and the join ends with StopReason::Budget.
 //
-// A thread that is started and never joined is not covered here, and it cannot be: the end of
-// such a program waits for it (join_pending_threads, threads.cpp), and giving that join up (a
-// wall time limit) detaches a thread that is still running its VM and crashes the process
-// (SIGSEGV in VM::except_star_reraise). Both are bugs of their own, filed as 5ecea3308007, and
-// not of the limits of this ticket
+// A thread that is started and never joined is not covered here: the end of such a program waits
+// for it (join_pending_threads, threads.cpp), which is a bug of its own and not of the limits of
+// this ticket (filed as 5ecea3308007). The thread that is left running is stopped (the VM of a
+// program that is over does not run any longer, stop_running_threads)
 TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions options;
