@@ -1688,7 +1688,18 @@ void def_getter(VM& vm, Class* cls, const char* name, NativeFn fn) {
 }  // namespace
 
 // the threads of this thread are joined when the VM of that thread is destroyed (VM::~VM)
+// the threads the VM started are joined when that VM is destroyed (VM::join_threads, vm.cpp).
+//
+// A thread that never finishes must not hang the end of the program that started it: the join is
+// given up after the bound of the thread (join_bounded) and the OS thread is left to finish on
+// its own. The VM of that thread is destroyed with the program, so the thread does not run its
+// VM any longer: the target is stopped by the limit of the run it belongs to (the budget it
+// shares with the program that started it, VM::step) and the thread ends with it
 void join_thread() { join_pending_threads(); }
+
+// the threads the VM started are joined when that VM is destroyed (VM::~VM, vm.cpp): the end of
+// a program waits for the threads it started, and a thread that never finishes is left to the OS
+// thread it runs on (join_pending_threads gives the join up after the bound of the thread)
 
 TValue module_threads(VM& vm, TValue, CallArgs const&) {
     Module* mod = vm.new_module("threads");

@@ -321,6 +321,7 @@ struct VM {
     explicit VM(Capabilities caps = Capabilities::all());
     ~VM();
 
+
     VM(VM const&)            = delete;
     VM& operator=(VM const&) = delete;
 
