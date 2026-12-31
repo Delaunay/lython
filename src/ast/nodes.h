@@ -558,7 +558,9 @@ struct Constant: public ExprNode {
 struct Placeholder: public ExprNode {
     Placeholder(): ExprNode(NodeKind::Placeholder) {}
 
-    ExprNode* expr;
+    // a default is needed: a node made by new_object is not filled in by the parser, and the
+    // passes that read it (the printer, ast::equal) would dereference garbage
+    ExprNode* expr = nullptr;
 
     bool is_leaf() { return true; }
 };
