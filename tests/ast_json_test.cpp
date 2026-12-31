@@ -964,33 +964,32 @@ pass
                                         {"fields", json::Value(json::Object{})}});
     };
 
+    // every case below is a document that is valid but for the one member the comment names, and
+    // the error is the one of that member
+    auto throws = [&](std::string const& text, std::string const& message) {
+        INFO(text);
+        CHECK_THROWS_WITH(import_json(mod, text, ImportOptions()),
+                          Catch::Matchers::ContainsSubstring(message));
+    };
+    std::string const name = R"({"kind": "Name", "fields": {"id": "x", "ctx": "Load"}})";
+    std::string const pass = R"({"kind": "Pass", "fields": {}})";
+
     // a document that is not an object
-    CHECK_THROWS_AS(import_json(mod, "1", ImportOptions()), AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "[]", ImportOptions()), AstJsonError);
+    throws("1", "a node is an object");
+    throws("[]", "a node is an object");
     // a node without a kind, and a node whose kind is not a string
-    CHECK_THROWS_AS(import_json(mod, "{}", ImportOptions()), AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": 1}", ImportOptions()), AstJsonError);
+    throws("{}", "a node has a kind");
+    throws(R"({"kind": 1})", "a node has a kind");
     // a kind the import does not read: the statements with a body are part 2
-    CHECK_THROWS_AS(import_json(mod,
-                                "{\"kind\": \"FunctionDef\"}",
-                                ImportOptions()),
-                    AstJsonError);
-    // a node of the wrong kind: the document says a Name, the reader of a Name reads another kind
-    CHECK_THROWS_AS(import_json(mod,
-                                "{\"kind\": \"Name\", \"fields\": {\"value\": 1}}",
-                                ImportOptions()),
-                    AstJsonError);
+    throws(R"({"kind": "FunctionDef"})", "does not read the kind `FunctionDef`");
+    // a member the node requires and the document does not hold
+    throws(R"({"kind": "Name", "fields": {"ctx": "Load"}})", "the member `id` is missing");
     // a member of the wrong type: the id of a Name is a string, not an integer
-    CHECK_THROWS_AS(import_json(mod,
-                                "{\"kind\": \"Name\", \"fields\": {\"id\": 1, \"ctx\": \"Load\"}}",
-                                ImportOptions()),
-                    AstJsonError);
+    throws(R"({"kind": "Name", "fields": {"id": 1, "ctx": "Load"}})",
+           "`id` is an integer and not string");
     // a member the reader does not know
-    CHECK_THROWS_AS(import_json(mod,
-                                "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\", \"ctx\": "
-                                "\"Load\", \"other\": 1}}",
-                                ImportOptions()),
-                    AstJsonError);
+    throws(R"({"kind": "Name", "fields": {"id": "x", "ctx": "Load", "other": 1}})",
+           "did not read `other`");
     // the document of a program without a comment: the same program, exported again with the
     // comment of its statements left out (the export writes the comment of a statement as a member
     // of its fields whatever the kind is, so the import reads it whatever the kind is too)
@@ -1019,91 +1018,56 @@ pass
     CHECK(equal(mod, imported.get()));
     CHECK(imported->body.size() == mod->body.size());
 
-    // a member that is not of the type the field holds: the text of a comment, the context of a
-    // name, the kind of a literal, an operator of a compare, the range of a node. None of them
-    // lets std::bad_variant_access (or anything else) escape: the import reports an AstJsonError
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Assign\", \"fields\": {\"targets\": [], "
-                                    "\"value\": null, \"type_comment\": 5}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Module\", \"fields\": {\"body\": [], "
-                                    "\"docstring\": 5}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\", "
-                                    "\"ctx\": 1}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Constant\", \"kind\": 5, "
-                                    "\"fields\": {\"value\": 1, \"source\": \"\"}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Compare\", \"fields\": {\"left\": "
-                                    "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\"}}, "
-                                    "\"ops\": [1], \"comparators\": []}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"range\": {\"lineno\": \"a\"}, "
-                                    "\"fields\": {\"id\": \"x\"}}",
-                                ImportOptions()),
-                    AstJsonError);
+    // a member that is not of the type the field holds: the type comment of an assignment, the
+    // docstring of a module, the context of a name, the kind of a literal, an operator of a
+    // compare, the range of a node. None of them lets std::bad_variant_access (or anything else)
+    // escape: the import reports an AstJsonError
+    throws(R"({"kind": "Assign", "fields": {"targets": [)" + name + R"(], "value": )" + name +
+               R"(, "type_comment": 5}})",
+           "`type_comment` is an integer");
+    throws(R"({"kind": "Module", "fields": {"body": [], "docstring": 5}})",
+           "`docstring` is an integer");
+    throws(R"({"kind": "Name", "fields": {"id": "x", "ctx": 1}})", "`ctx` is an integer");
+    throws(R"({"kind": "Constant", "fields": {"value": 1, "kind": 5, "source": "1"}})",
+           "`kind` of the literal is an integer");
+    throws(R"({"kind": "Compare", "fields": {"left": )" + name + R"(, "ops": [1], "comparators": [)" +
+               name + "]}}",
+           "an operator of a compare is a string");
+    throws(R"({"kind": "Name", "range": {"lineno": "a"}, "fields": {"id": "x"}})",
+           "`lineno` of the range");
     // a member of the range the import does not read
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"range\": {\"lineno\": 1, "
-                                    "\"zz\": 1}, \"fields\": {\"id\": \"x\"}}",
-                                ImportOptions()),
-                    AstJsonError);
+    throws(R"({"kind": "Name", "range": {"lineno": 1, "zz": 1}, "fields": {"id": "x"}})",
+           "did not read `zz` of range");
     // an id that is not an integer, and one above the range of a node id
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"id\": \"x\", "
-                                    "\"fields\": {\"id\": \"x\"}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Name\", \"id\": 99999999999999, "
-                                    "\"fields\": {\"id\": \"x\"}}",
-                                ImportOptions()),
-                    AstJsonError);
+    throws(R"({"kind": "Name", "id": "x", "fields": {"id": "x"}})",
+           "`id` is a string and not an integer");
+    throws(R"({"kind": "Name", "id": 99999999999999, "fields": {"id": "x"}})",
+           "`id` is out of range");
 
-    // a node of the wrong family in a member that holds one node: a static_cast of it into a
-    // typed slot would be a type the printer and ast::equal then dereference
-    auto kind_node = [](char const* kind) {
-        return std::string("{\"kind\": \"") + kind + R"(", "fields": {"id": "x"}})";
-    };
-    // the module reads its body as statements: a Name there is a node of the wrong family
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Module\", \"fields\": {\"body\": ["
-                                    + kind_node("Name") + "]}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Expr\", \"fields\": {\"value\": "
-                                    + kind_node("Pass") + "}}",
-                                ImportOptions()),
-                    AstJsonError);
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"BinOp\", \"fields\": {\"left\": "
-                                    + kind_node("Pass") + ", \"op\": \"Add\", \"right\": "
-                                    "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\"}}}}",
-                                ImportOptions()),
-                    AstJsonError);
-    // the comment of a statement is a Comment node: the export writes it whatever the kind of the
-    // statement is, so the import reads it as a Comment and nothing else
-    // a comment that is not a Comment node: the reader of the comment of a statement reads one
-    CHECK_THROWS_AS(import_json(mod, "{\"kind\": \"Pass\", \"fields\": {}, "
-                                    "\"comment\": {\"kind\": \"Name\", \"fields\": "
-                                    "{\"id\": \"x\"}}}",
-                                ImportOptions()),
-                    AstJsonError);
+    // a node of the wrong family in a member that holds nodes: a static_cast of it into a typed
+    // slot would be a type the printer and ast::equal then dereference. The nodes are valid ones
+    // of their own kind, the family is the only error
+    throws(R"({"kind": "Module", "fields": {"body": [)" + name + "]}}",
+           "`body` holds a statement, not an expression");
+    throws(R"({"kind": "Expr", "fields": {"value": )" + pass + "}}",
+           "`value` holds an expression, not a statement");
+    throws(R"({"kind": "BinOp", "fields": {"left": )" + pass + R"(, "op": "Add", "right": )" +
+               name + "}}",
+           "`left` holds an expression, not a statement");
+    // the comment of a statement is a Comment node and nothing else
+    throws(R"({"kind": "Pass", "fields": {"comment": )" + name + "}}",
+           "`comment` holds a Comment, not `Name`");
     // a FormattedValue whose format spec is not a JoinedStr: the message names the member, the kind
     // of the slot and the kind the document holds
-    CHECK_THROWS_WITH(import_json(mod, "{\"kind\": \"FormattedValue\", \"fields\": {\"value\": "
-                                    "{\"kind\": \"Name\", \"fields\": {\"id\": \"x\"}}, "
-                                    "\"format_spec\": " + kind_node("Name") + ", "
-                                    "\"debug_text\": \"\", \"implicit_conversion\": false}}",
-                                ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("holds a JoinedStr"));
-    // the same, through import_module_json: the module the import made is freed on the error
-    std::string const wrong_family =
-        std::string("{\"kind\": \"Module\", \"fields\": {\"body\": [")
-        + kind_node("Name") + "]}}";
-    CHECK_THROWS_AS(import_module_json(std::string_view(wrong_family),
-                                       ImportOptions()),
-                    AstJsonError);
+    throws(R"({"kind": "FormattedValue", "fields": {"value": )" + name + R"(, "format_spec": )" +
+               name + R"(, "debug_text": "", "implicit_conversion": false}})",
+           "`format_spec` holds a JoinedStr, not `Name`");
+    // the same as the module above, through import_module_json: the module the import made is
+    // freed on the error
+    CHECK_THROWS_WITH(import_module_json(R"({"kind": "Module", "fields": {"body": [)" + name +
+                                             "]}}",
+                                         ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("`body` holds a statement"));
 
     // the family of the slot the document holds a node in, checked on the C++ type of that slot
     // and not on the name of the member: `body` holds statements in a module and an expression in

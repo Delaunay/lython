@@ -903,17 +903,6 @@ struct Reader {
         return node(name);
     }
 
-    // a node of a slot that holds one statement
-    StmtNode* stmt_node(char const* name) {
-        json::Value const* value = optional(name);
-        if (value == nullptr) {
-            return nullptr;
-        }
-        Node* child = import_any(root, *value, options, depth + 1, name);
-        check_family(child, NodeFamily::Statement, name);
-        return static_cast<StmtNode*>(child);
-    }
-
     // an array of nodes of the kind the document names (the elements of an expression, of a
     // statement): the kind of each one is its own "kind" member, and the family of the member is
     // the one of the array it is read into
