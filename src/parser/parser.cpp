@@ -1049,10 +1049,6 @@ ExprNode* Parser::parse_target(Node* parent, int depth) {
     // a, a.b, a[i]
     auto target = parse_operand(parent, depth + 1);
     set_context(target, ExprContext::Store);
-    // the target is stored under the statement it belongs to (`self.x = 1`: the assignment), not
-    // under the expression it was parsed from: a walk of the tree reads the store where the
-    // statement is (sema's soundness rules walk the children of a node)
-    target->move(parent);
     return target;
 }
 
