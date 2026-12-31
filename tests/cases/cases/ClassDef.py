@@ -116,28 +116,7 @@ class Stmts:
 
 
 
-# > sema: a subscript of a generic class keeps its arguments, a class without type parameters
-# >> code
-class Holder[T]:
-    def __init__(self, item: T):
-        self.item = item
-
-class Bag[T]:
-    def __init__(self, items: list[T]):
-        self.items = items
-
-class Plain:
-    def __init__(self, item: int):
-        self.item = item
-
-b: Holder[int] = Holder(1)
-d: dict[str, Bag[int]] = {}
-# >> type:: Dict[str, Bag[int]]
-
-p: Plain = Plain(1)
-# <<
-
-# > sema: the subscript of a generic class read as a value is the class: its methods are the ones
+# > sema: the type parameters are visible from the bases and the body
 # >> code
 class Box[T]:
     def __init__(self, item: T):
@@ -146,9 +125,103 @@ class Box[T]:
     def get(self) -> T:
         return self.item
 
-Box[int].missing
-# >> error:: AttributeError: 'Box' has no attribute 'missing'
+    def other[U](self, u: U) -> U:
+        return u
 # <<
+
+# > sema: a subscript of a generic class keeps its arguments, an instance of the class is one of them
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+class N[T]:
+    pass
+
+xs: list[Box[int]] = [Box(1)]
+t: tuple[Box[int], int] = (Box(1), 2)
+d: dict[str, Box[int]] = {}
+d['a'] = xs[0]
+c: Box = d['a']
+
+def first(xs: list[Box[int]]) -> int:
+    return xs[0].get()
+
+first([Box(1)])
+a = Box['int'](1)
+n = N['T']()
+r = Box[int].get(Box(1))
+b: Box[int] = c
+# <<
+
+# >> type:: Box[int]
+
+# > sema: a return annotation keeps the arguments
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+def make(x: int) -> Box[int]:
+    return Box(x)
+# <<
+
+# >> type:: (int) -> Box[int]
+
+# > sema: calling a subscript of a generic class builds an instance that keeps the arguments
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+class Pair[T, U]:
+    def __init__(self, a: T, b: U):
+        self.a = a
+        self.b = b
+
+b = Box[int](2)
+p = Pair[int, str](1, 'a')
+# <<
+
+# >> type:: Pair[int, str]
+
+# > sema: an instance of a subscript of a generic class is an instance of the class
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+x = Box[undefined_q](1)
+a = Box(1, 2)
+b = Box()
+d: dict[str, Box[int]] = {}
+s: str = d['a']
+
+def use(b: Box[float]):
+    b(1)
+    s: str = b
+    b.missing
+# <<
+
+# >> error:: NameError: name 'undefined_q' is not defined
+# >> error:: TypeError: Box.__init__() takes 2 positional arguments but 3 were given
+# >> error:: TypeError: Box.__init__() missing 1 required positional argument: 'item'
+# >> error:: TypeError: expression `s` of type `str` is not compatible with expression `d['a']` of type `Box[int]`
+# >> error:: TypeError: 'Box' object is not callable
+# >> error:: TypeError: expression `s` of type `str` is not compatible with expression `b` of type `Box[f64]`
+# >> error:: AttributeError: 'Box' has no attribute 'missing'
 
 
 # > 

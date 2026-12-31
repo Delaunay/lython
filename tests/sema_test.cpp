@@ -1327,19 +1327,9 @@ TEST_CASE("Class_Attribute_Lookup") {
         run_testcase("sema", str(nodekind<TestType>()), cases); \
     }
 
-// a type variable is a type sema makes, the parser never parses one: it has no case file of its
-// own (the generic cases are the ones of FunctionDef and ClassDef)
-#define GENTEST_SEMA(name)                                          \
-    TEMPLATE_TEST_CASE("SEMA_" #name, #name, name) {                \
-        if constexpr (!std::is_same_v<TestType, TypeVarType>) {     \
-            auto cases = get_test_cases("cases", #name);            \
-            run_testcase("sema", str(nodekind<TestType>()), cases); \
-        }                                                           \
-    }
-
 #define X(name, _)
 #define SSECTION(name)
-#define EXPR(name, _) GENTEST_SEMA(name)
+#define EXPR(name, _) GENTEST(name)
 #define STMT(name, _) GENTEST(name)
 #define MOD(name, _)
 #define MATCH(name, _)
@@ -1356,7 +1346,6 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 #undef VM
 
 #undef GENTEST
-#undef GENTEST_SEMA
 #endif
 
 // Sema over the register VM programs (tests/rvm/*.py): they are valid python that CPython and

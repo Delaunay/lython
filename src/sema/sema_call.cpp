@@ -90,15 +90,7 @@ String SemanticAnalyser::stub_type_name(TypeExpr* type) {
     case NodeKind::DictType: return "dict";
     case NodeKind::SetType: return "set";
     case NodeKind::TupleType: return "tuple";
-    case NodeKind::Subscript: {
-        // Box[int]: the subscript of a generic class of the program is not a protocol of
-        // builtins.pyi, it is not a builtin type either
-        if (protocol_name(type).empty()) {
-            return String();
-        }
-        return protocol_name(type);
-    }
-    case NodeKind::TypeVarType: return String();
+    case NodeKind::Subscript: return protocol_name(type);
     case NodeKind::Name: {
         String id = type_id(type);
         if (id == "bool") {
@@ -144,15 +136,7 @@ TypeParams SemanticAnalyser::receiver_params(TypeExpr* type, StubClass const* cl
         param(1, cast<DictType>(type)->value);
         break;
     case NodeKind::TupleType: param(0, element_type(type)); break;
-    case NodeKind::Subscript: {
-        // Box[int]: the subscript of a generic class of the program is not a protocol of
-        // builtins.pyi, its parameters are the ones of the class (they are not bound here)
-        if (protocol_name(type).empty()) {
-            break;
-        }
-        param(0, protocol_param(type));
-        break;
-    }
+    case NodeKind::Subscript: param(0, protocol_param(type)); break;
     default: break;
     }
     // the parameters of the class not bound by the type (bool has none)
@@ -1065,17 +1049,11 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     TypeParams          subst;
     Array<MatchProblem> problems;
     if (!match_signature(sig, args, subst, problems, n, depth)) {
-        // the generics are erased: the constructor of a generic class takes the type variables
-        // of its parameters, any value can be given where one is expected. The call of a
-        // subscript of the class (`Box[int](2)`, `Pair[int, str](1, 'a')`) does not bind them
-        // here (another ticket), so an argument of the type of a parameter is not an error
-        if (cls->type_params.empty()) {
-            for (MatchProblem const& problem: problems) {
-                sema_error<TypeError>(problem.node,
-                                      LOC,
-                                      std::string(problem.message.c_str()),
-                                      std::string(problem.code.data(), problem.code.size()));
-            }
+        for (MatchProblem const& problem: problems) {
+            sema_error<TypeError>(problem.node,
+                                  LOC,
+                                  std::string(problem.message.c_str()),
+                                  std::string(problem.code.data(), problem.code.size()));
         }
     }
     return result;
@@ -1147,14 +1125,6 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     CallArgs           args = call_arguments(n, depth);
     BuiltinStub const& stub = builtin_stub();
 
-    // a type variable used as a value (`return T` of a generic function): python evaluates the
-    // name at runtime, sema does not know what it is bound to and cannot call it. After the
-    // arguments: they are analysed in the scope of the call, like every other argument of a call
-    // sema cannot resolve
-    if (type != nullptr && type->kind == NodeKind::TypeVarType) {
-        return nullptr;
-    }
-
     // xs.append(x), d.get(k), s.split(), ...
     if (Attribute* attr = cast<Attribute>(n->func)) {
         auto receiver = container_receivers.find(attr);
@@ -1212,20 +1182,19 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         }
     }
 
-    // Box[int](2): the subscript of a generic class of the program is the type of its instances,
-    // calling it constructs one (python's __class_getitem__, the arguments are not bound here).
-    // A subscript of a protocol of builtins.pyi is not one (Iterable[int] is not callable)
-    if (Subscript* sub = cast<Subscript>(type)) {
-        if (ClassDef* cls = find_class(sub->value)) {
-            return class_call(n, cls, args, depth);
-        }
-    }
-
     // a class: construct an instance
     if (type != nullptr && equal(type, Type_t())) {
         ClassDef* cls = nullptr;
         if (entry != nullptr) {
             cls = cast<ClassDef>(entry->value);
+        } else if (Subscript* sub = cast<Subscript>(n->func)) {
+            // Box[int](2): the class subscripted builds the instance, which keeps the arguments
+            cls = find_class(sub);
+            if (cls != nullptr) {
+                TypeExpr* instance = class_call(n, cls, args, depth);
+                Subscript* typed   = cast<Subscript>(resolve_type(sub, depth));
+                return typed != nullptr ? typed : instance;
+            }
         }
         if (cls != nullptr) {
             return class_call(n, cls, args, depth);
