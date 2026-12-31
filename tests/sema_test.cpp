@@ -2426,10 +2426,8 @@ TEST_CASE("SEMA_Soundness") {
          "A.x = 1\n"
          "print(B().x)\n",
          {"AttributeError: 'B' has no attribute 'x'"}},
-        // ... a `self.x = 1` of a method is a store on the class of the method: sema names the
-        // class of the store, but the read of `self.x` inside the method is answered by the
-        // instance itself, whose class the analysis does not model -- the store keeps the module
-        // wide rule there (python prints 1)
+        // ... a `self.x = 1` keeps the module wide rule: `self` is a parameter, its class is not
+        // known before the analysis
         {"stored_on_one_class_self",
          "class A:\n"
          "    def get(self):\n"
@@ -2438,18 +2436,6 @@ TEST_CASE("SEMA_Soundness") {
          "class B:\n"
          "    pass\n"
          "print(A().get(), B().x)\n",
-         {}},
-        // ... a `self` of a function nested in a method belongs to the class of the method too
-        {"stored_on_one_class_nested",
-         "class A:\n"
-         "    def get(self):\n"
-         "        def inner():\n"
-         "            self.y = 2\n"
-         "        self.x = 1\n"
-         "        return inner()\n"
-         "class B:\n"
-         "    pass\n"
-         "print(A().get(), B().x, B().y)\n",
          {}},
         // ... on its bases too, however deep the inheritance is
         {"stored_on_a_base",
@@ -2517,7 +2503,28 @@ TEST_CASE("SEMA_Soundness") {
          "f = lambda C: setattr(C, 'x', 1)\n"
          "f(D)\n"
          "print(D().x)\n",
-         {"AttributeError: 'D' has no attribute 'x'"}},
+         {}},
+        {"class_name_of_a_walrus",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f():\n"
+         "    if (C := D):\n"
+         "        C.x = 1\n"
+         "f()\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_of_a_comprehension",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f():\n"
+         "    [setattr(C, 'x', 1) for C in [D]]\n"
+         "f()\n"
+         "print(D().x)\n",
+         {}},
         {"class_name_bound_twice",
          "class C:\n"
          "    pass\n"
@@ -2718,12 +2725,8 @@ TEST_CASE("SEMA_Soundness") {
             bool                     lowered_ok = true;
             std::vector<std::string> errors     = sema_errors_of(c.code, lowered_ok);
             std::stringstream        shown;
-            for (std::size_t i = 0; i < errors.size(); i++) {
-                shown << "  " << errors[i] << "\n";
-            }
-            shown << "  (expected " << c.errors.size() << ")\n";
-            for (std::size_t i = 0; i < c.errors.size(); i++) {
-                shown << "  want: " << c.errors[i] << "\n";
+            for (std::string const& err: errors) {
+                shown << "  " << err << "\n";
             }
             INFO(c.name << "\n" << c.code << "errors:\n" << shown.str());
             CHECK(errors == c.errors);

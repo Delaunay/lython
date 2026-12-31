@@ -3033,248 +3033,15 @@ static String literal_string(ExprNode* expr) {
     return String();
 }
 
-
-// how many times the module body binds the name `name`, and how many of those bindings are the
-// statement that binds it (`class C:` / `def f(C)`)? A parameter, a local, a `global C` of a
-// function, a lambda parameter, a second binding and a compound statement (`if c: C = D`) are
-// bindings too: `C` of `C.x = 1` is the class of the module only when the name is bound once and
-// that binding is the `class C:` statement itself
-static void count_module_bindings(Array<StmtNode*> const& body, StringRef const& name, int& defs,
-                                  int& bindings, int depth = 0) {
-    if (depth > 32) {
-        return;
-    }
-    std::function<void(ExprNode*)> bind_target = [&](ExprNode* expr) {
-        if (Name* named = cast<Name>(expr)) {
-            bindings += named->id == name;
-        } else if (TupleExpr* tuple = cast<TupleExpr>(expr)) {
-            for (ExprNode* elt: tuple->elts) {
-                bind_target(elt);
-            }
-        } else if (ListExpr* list = cast<ListExpr>(expr)) {
-            for (ExprNode* elt: list->elts) {
-                bind_target(elt);
-            }
-        } else if (Starred* star = cast<Starred>(expr)) {
-            bind_target(star->value);
+// the names a node binds (python's binding sites), an attribute store `o.x = v` included: they
+// are the names `__debug__` cannot be, and the names `C.x = 1` must bind once to name the class
+template <typename F>
+static void bound_names(Node* node, F bind) {
+    auto maybe  = [&](Optional<Identifier> const& name) {
+        if (name.has_value()) {
+            bind(name.value());
         }
     };
-    auto bind_targets = [&](Array<ExprNode*> const& targets) {
-        for (ExprNode* target: targets) {
-            bind_target(target);
-        }
-    };
-    auto bind_alias = [&](Alias const& alias) {
-        bindings += (alias.asname.has_value() ? alias.asname.value() : alias.name) == name;
-    };
-    auto bind_arguments = [&](Arguments& args) {
-        args.visit([&](ArgumentIter<false> const& iter) {
-            bindings += iter.arg.arg == name;
-        });
-    };
-    auto bind_keywords = [&](Array<Keyword> const& kws) {
-        for (Keyword const& kw: kws) {
-            bindings += kw.arg == name;
-        }
-    };
-    auto bind_type_params = [&](Array<TypeParam> const& params) {
-        for (TypeParam const& param: params) {
-            bindings += param.name == name;
-        }
-    };
-    // a statement of the body of a definition: the names of it are the names of that definition.
-    // `global C` of a function is counted where the walk of the module body is: the function
-    // itself does not bind the names of its body
-    auto bind_body = [&](Array<StmtNode*> const& inner) {
-        for (StmtNode* stmt: inner) {
-            Array<StmtNode*> one{stmt};
-            count_module_bindings(one, name, defs, bindings, depth + 1);
-        }
-    };
-    // `global C` of a function: the assignments of the name inside it bind the name of the module
-    auto bind_globals = [&](Array<StmtNode*> const& inner) {
-        std::function<void(StmtNode*)> walk = [&](StmtNode* stmt) {
-            if (stmt == nullptr) {
-                return;
-            }
-            if (Global* global = cast<Global>(stmt)) {
-                for (Identifier const& id: global->names) {
-                    bindings += id == name;
-                }
-                return;
-            }
-            for (GCObject* child: stmt->get_children()) {
-                if (Node* sub = dynamic_cast<Node*>(child)) {
-                    walk(static_cast<StmtNode*>(sub));
-                }
-            }
-        };
-        for (StmtNode* stmt: inner) {
-            walk(stmt);
-        }
-    };
-    for (StmtNode* stmt: body) {
-        if (stmt == nullptr) {
-            continue;
-        }
-        switch (stmt->kind) {
-        case NodeKind::FunctionDef: {
-            FunctionDef* def = cast<FunctionDef>(stmt);
-            if (def->name == name) {
-                defs++;
-                bindings++;
-            }
-            bind_arguments(def->args);
-            bind_type_params(def->type_params);
-            bind_body(def->body);
-            bind_globals(def->body);
-            break;
-        }
-        case NodeKind::Lambda: {
-            Lambda* lambda = cast<Lambda>(stmt);
-            bind_arguments(lambda->args);
-            // a lambda is an expression: no `global` statement of its own can appear in it
-            break;
-        }
-        case NodeKind::ClassDef: {
-            ClassDef* cls = cast<ClassDef>(stmt);
-            if (cls->name == name) {
-                defs++;
-                bindings++;
-            }
-            bind_keywords(cls->keywords);
-            bind_type_params(cls->type_params);
-            bind_body(cls->body);
-            bind_globals(cls->body);
-            break;
-        }
-        case NodeKind::Assign: bind_targets(cast<Assign>(stmt)->targets); break;
-        case NodeKind::AnnAssign: bind_targets({cast<AnnAssign>(stmt)->target}); break;
-        case NodeKind::For: {
-            bind_targets({cast<For>(stmt)->target});
-            bind_body(cast<For>(stmt)->body);
-            break;
-        }
-        case NodeKind::With: {
-            Array<ExprNode*> optional;
-            for (WithItem const& item: cast<With>(stmt)->items) {
-                if (item.optional_vars.has_value()) {
-                    optional.push_back(item.optional_vars.value());
-                }
-            }
-            bind_targets(optional);
-            bind_body(cast<With>(stmt)->body);
-            break;
-        }
-        case NodeKind::Import:
-            for (Alias const& alias: cast<Import>(stmt)->names) {
-                bind_alias(alias);
-            }
-            break;
-        case NodeKind::ImportFrom:
-            for (Alias const& alias: cast<ImportFrom>(stmt)->names) {
-                bind_alias(alias);
-            }
-            break;
-        case NodeKind::Try: {
-            auto* block = cast<Try>(stmt);
-            for (ExceptHandler const& handler: block->handlers) {
-                if (handler.name.has_value() && handler.name.value() == name) {
-                    bindings++;
-                }
-                bind_body(handler.body);
-            }
-            bind_body(block->body);
-            bind_body(block->orelse);
-            bind_body(block->finalbody);
-            break;
-        }
-        case NodeKind::If: {
-            auto* branch = cast<If>(stmt);
-            bind_body(branch->body);
-            bind_body(branch->orelse);
-            break;
-        }
-        case NodeKind::While: bind_body(cast<While>(stmt)->body); break;
-        default: break;
-        }
-    }
-}
-
-// the declaration a name of the module refers to (`C` of `C.x = 1`, `f` of `f.__defaults__ = ()`),
-// walking the compound statements (the definitions of an `if` are module level too)
-static StmtNode* find_definition(StmtNode* stmt, StringRef const& name, int depth = 0) {
-    if (stmt == nullptr || depth > 32) {
-        return nullptr;
-    }
-    switch (stmt->kind) {
-    case NodeKind::ClassDef:
-        return cast<ClassDef>(stmt)->name == name ? stmt : nullptr;
-    case NodeKind::FunctionDef:
-        return cast<FunctionDef>(stmt)->name == name ? stmt : nullptr;
-    case NodeKind::Assign: {
-        ExprNode* target = cast<Assign>(stmt)->targets.empty() ? nullptr : cast<Assign>(stmt)->targets[0];
-        return target != nullptr && cast<Name>(target) != nullptr && cast<Name>(target)->id == name ? stmt
-                                                                                                     : nullptr;
-    }
-    case NodeKind::AnnAssign: {
-        ExprNode* target = cast<AnnAssign>(stmt)->target;
-        return target != nullptr && cast<Name>(target) != nullptr && cast<Name>(target)->id == name ? stmt
-                                                                                                     : nullptr;
-    }
-    case NodeKind::If: {
-        auto* branch = cast<If>(stmt);
-        for (StmtNode* stmt: branch->body) {
-            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
-                return found;
-            }
-        }
-        for (StmtNode* stmt: branch->orelse) {
-            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
-                return found;
-            }
-        }
-        return nullptr;
-    }
-    case NodeKind::For: {
-        for (StmtNode* stmt: cast<For>(stmt)->body) {
-            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
-                return found;
-            }
-        }
-        return nullptr;
-    }
-    case NodeKind::While: {
-        for (StmtNode* stmt: cast<While>(stmt)->body) {
-            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
-                return found;
-            }
-        }
-        return nullptr;
-    }
-    default:
-        return nullptr;
-    }
-}
-
-// the declaration a name of the module body refers to (`C` of `C.x = 1`, `f` of `f.__defaults__ = ()`)
-static StmtNode* find_module_definition(Module* mod, StringRef const& name) {
-    if (mod == nullptr) {
-        return nullptr;
-    }
-    for (StmtNode* stmt: mod->body) {
-        if (StmtNode* found = find_definition(stmt, name)) {
-            return found;
-        }
-    }
-    return nullptr;
-}
-
-// __debug__ is a constant: no statement nor expression can bind it (python's forbidden_name)
-void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
-    int  bound  = 0;
-    auto bind   = [&](StringRef name) { bound += name == debug; };
-    auto maybe  = [&](Optional<Identifier> const& name) { bound += name.has_value() && name.value() == debug; };
     auto params = [&](Array<TypeParam> const& type_params) {
         for (TypeParam const& param: type_params) {
             bind(param.name);
@@ -3335,10 +3102,7 @@ void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
         for (ExprNode* t: cast<Delete>(node)->targets) {
             target(t, false);
         }
-        if (bound > 0) {
-            SEMA_ERROR(node, SemaSyntaxError, "cannot delete __debug__");
-        }
-        return;
+        break;
     case NodeKind::ListComp: generators(cast<ListComp>(node)->generators); break;
     case NodeKind::SetComp: generators(cast<SetComp>(node)->generators); break;
     case NodeKind::DictComp: generators(cast<DictComp>(node)->generators); break;
@@ -3385,144 +3149,45 @@ void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
         break;
     default: break;
     }
-    if (bound > 0) {
+}
+
+// __debug__ is a constant: no statement nor expression can bind it (python's forbidden_name)
+void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
+    int bound = 0;
+    bound_names(node, [&](StringRef name) { bound += name == debug; });
+    if (bound > 0 && node->kind == NodeKind::Delete) {
+        SEMA_ERROR(node, SemaSyntaxError, "cannot delete __debug__");
+    } else if (bound > 0) {
         SEMA_ERROR(node, SemaSyntaxError, "cannot assign to __debug__");
     }
 }
+
 
 void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
     StringRef const debug("__debug__");
     // an explicit stack: the nesting of a program is not bounded by the C++ stack
     Array<Node*> stack{root};
-    // the frames the walk is inside of (the children of a node are visited after the node is
-    // pushed, before its siblings): the class the `self` of the node belongs to
-    struct Frame {
-        Node*        node = nullptr;
-        ClassDef*    cls  = nullptr;  // the class the frame is inside of
-        FunctionDef* def = nullptr;  // the function the frame is inside of
-    };
-    Array<Frame> frames;
-    // the functions whose defaults the module reassigns (`f.__defaults__ = ()`): the lowering
-    // writes them as __builtin_setattr calls, they are resolved from the module body
-    Dict<FunctionDef*, bool> defaults;
-    // the module stores the defaults of a function sema cannot name (`g = f; g.__defaults__ = ()`,
-    // `def set(fn): fn.__defaults__ = ()`, `C.m.__defaults__ = ()`): every user function of the
-    // module might have new defaults at runtime
-    bool defaults_any = false;
-    // the store is written in a function or in a class body: the names of it are not the names of
-    // the module (`def f(C): C.x = 1` binds a parameter, a nested `class C:` is its own)
-    auto inside_definition = [&]() {
-        for (Frame const& frame: frames) {
-            if (frame.cls != nullptr || frame.def != nullptr) {
-                return true;
-            }
-        }
-        return false;
-    };
-    // `C` of `C.x = 1` is the class of the module only when the module body binds the name once
-    // and that binding is the `class C:` statement itself: a parameter, a local, a `global` of a
-    // function, an alias, a second binding, a compound statement (`if c: C = D`) leave the name
-    // unbound to the class, so the store keeps the module wide rule
-    Dict<StringRef, std::pair<int, int>> bindings_of;
-    auto module_bindings = [&](StringRef name) -> std::pair<int, int> {
-        auto found = bindings_of.find(name);
-        if (found != bindings_of.end()) {
-            return found->second;
-        }
-        int defs     = 0;
-        int bindings = 0;
-        if (root != nullptr && root->kind == NodeKind::Module) {
-            count_module_bindings(cast<Module>(root)->body, name, defs, bindings);
-        }
-        bindings_of[name] = {defs, bindings};
-        return bindings_of[name];
-    };
-    // the class the name refers to, resolved from the module body
-    auto class_of = [&](Name* owner) -> ClassDef* {
-        if (owner == nullptr || root == nullptr || root->kind != NodeKind::Module) {
-            return nullptr;
-        }
-        auto counted = module_bindings(owner->id);
-        if (counted.first != 1 || counted.second != 1) {
-            return nullptr;
-        }
-        StmtNode* decl = find_module_definition(cast<Module>(root), owner->id);
-        return decl != nullptr ? cast<ClassDef>(decl) : nullptr;
-    };
-    // the class a store writes: `self.x = 1` in a method of C, `C.x = 1`
-    auto stored_class = [&](ExprNode* owner) -> ClassDef* {
-        Name* named = cast<Name>(owner);
-        if (named == nullptr) {
-            return nullptr;
-        }
-        // the name is bound by the frame the store is written in (a parameter of the lambda, a
-        // local of the function): it is not the class of the module, and the class of the object
-        // is not known -- the store keeps the module wide rule
-        if (inside_definition()) {
-            for (int i = int(frames.size()) - 1; i >= 0; i--) {
-                FunctionDef* fun = frames[i].def;
-                if (fun == nullptr) {
-                    continue;
-                }
-                auto is_param = [named](Arg const& arg) { return arg.arg == named->id; };
-                bool param = std::any_of(fun->args.posonlyargs.begin(),
-                                         fun->args.posonlyargs.end(),
-                                         is_param) ||
-                             std::any_of(fun->args.args.begin(), fun->args.args.end(), is_param) ||
-                             std::any_of(fun->args.kwonlyargs.begin(), fun->args.kwonlyargs.end(), is_param);
-                if (param) {
-                    return nullptr;
-                }
-            }
-        }
-        // `self.x = 1`: the class of the definition the walk is inside of (a function nested in
-        // a method belongs to the same class)
-        if (str(named->id) == "self") {
-            for (int i = int(frames.size()) - 1; i >= 0; i--) {
-                if (frames[i].cls != nullptr) {
-                    return frames[i].cls;
-                }
-            }
-            return nullptr;
-        }
-        return class_of(named);
-    };
-    // f.__defaults__ = (), f.__kwdefaults__ = {...}, f.__code__ = ...
-    auto note_defaults = [&](ExprNode* owner, StringRef name) {
-        String stored_name = str(name);
-        if (stored_name != "__defaults__" && stored_name != "__kwdefaults__" && stored_name != "__code__") {
+    // how many times the module binds each name, and the class or function binding it: `C` of
+    // `C.x = 1` names the class only when the `class C:` statement is the one binding of `C` in
+    // the module (a parameter, a local, a lambda, a walrus or a comprehension variable named `C`
+    // may hold anything)
+    Dict<StringRef, int>   bindings;
+    Dict<StringRef, Node*> definitions;
+    // the stores whose owner is a name (`C.x = 1`, `setattr(C, "x", 1)`), resolved after the walk
+    Array<std::pair<StringRef, StringRef>> named_stores;
+    // a store on a value sema cannot name keeps the module wide rule
+    auto store = [&](ExprNode* owner, StringRef attr) {
+        if (Name* name = cast<Name>(owner)) {
+            named_stores.push_back({name->id, attr});
             return;
         }
-        if (owner == nullptr) {
-            // a store sema cannot attribute at all: every user function keeps the relaxation
-            defaults_any = true;
-            return;
+        if (!contains(stored_attributes, attr)) {
+            stored_attributes.push_back(attr);
         }
-        if (Name* named = cast<Name>(owner)) {
-            if (root == nullptr || root->kind != NodeKind::Module) {
-                defaults_any = true;
-                return;
-            }
-            // `f.__defaults__ = ()` where `f` is the function of the module body and the module
-            // binds that name once, to that function: only it is relaxed
-            if (!inside_definition()) {
-                auto counted = module_bindings(named->id);
-                if (counted.first == 1 && counted.second == 1) {
-                    if (StmtNode* decl = find_module_definition(cast<Module>(root), named->id)) {
-                        if (decl->kind == NodeKind::FunctionDef) {
-                            defaults[cast<FunctionDef>(decl)] = true;
-                            return;
-                        }
-                    }
-                }
-            }
-            // an alias (`g = f`), a name of another module, a name sema cannot resolve: the
-            // relaxation stays module wide
-            defaults_any = true;
-            return;
+        String stored = str(attr);
+        if (stored == "__defaults__" || stored == "__kwdefaults__" || stored == "__code__") {
+            any_defaults_reassigned = true;
         }
-        // an attribute of an object (`C.m.__defaults__`), a call: the function is not known
-        defaults_any = true;
     };
     while (!stack.empty()) {
         Node* node = stack.back();
@@ -3534,25 +3199,12 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
         if (!stub_mode) {
             check_debug_binding(node, debug);
         }
-        // the class the node is inside of: a `self.x = 1` of a method belongs to it, and the
-        // names of a function are not the names of the module. The frame is pushed here and kept
-        // while the node itself is read (its stores, its calls), and popped after its children
-        // have been pushed: the frame of a node is not the one on top when they are visited
-        ClassDef* cls  = node->kind == NodeKind::ClassDef ? cast<ClassDef>(node) : nullptr;
-        FunctionDef* fun = node->kind == NodeKind::FunctionDef ? cast<FunctionDef>(node) : nullptr;
-        ClassDef* outer = nullptr;
-        for (int i = int(frames.size()) - 1; i >= 0; i--) {
-            if (frames[i].cls != nullptr) {
-                outer = frames[i].cls;
-                break;
-            }
+        bound_names(node, [&](StringRef name) { bindings[name] += 1; });
+        if (node->kind == NodeKind::ClassDef) {
+            definitions[cast<ClassDef>(node)->name] = node;
+        } else if (node->kind == NodeKind::FunctionDef) {
+            definitions[cast<FunctionDef>(node)->name] = node;
         }
-        frames.push_back({node, cls != nullptr ? cls : outer, fun});
-
-        // the children of the node: pushed on top of the frame just pushed, and the frame is
-        // popped again below, so that the frame of a node is only its own while it is read
-        bool own_frame = true;
-
         // the targets of the assignments, deletions, loops and with statements
         Array<ExprNode*> targets;
         switch (node->kind) {
@@ -3587,23 +3239,7 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (Starred* star = cast<Starred>(target)) {
                 targets.push_back(star->value);
             } else if (Attribute* attr = cast<Attribute>(target)) {
-                // the class the store is written on: `self.x = 1` in a method of C, `C.x = 1`.
-                // A store through a variable (`it.x = 1`) keeps the module wide rule: the class
-                // of `it` is not known before the analysis
-                ClassDef* stored_on = stored_class(attr->value);
-                if (stored_on != nullptr) {
-                    // the attribute belongs to the class: it exists on it and on its subclasses
-                    Array<StringRef>& names = stored_on_class[stored_on];
-                    if (!contains(names, attr->attr)) {
-                        names.push_back(attr->attr);
-                    }
-                } else {
-                    // the owner is not a class of the module (a variable, a call, a module): the
-                    // name keeps the module wide rule
-                    if (!contains(stored_attributes, attr->attr)) {
-                        stored_attributes.push_back(attr->attr);
-                    }
-                }
+                store(attr->value, attr->attr);
                 // builtins.x = v: every module sees x
                 if (Name* owner = cast<Name>(attr->value)) {
                     if (str(owner->id) == "builtins" || str(owner->id) == "__builtins__") {
@@ -3619,8 +3255,6 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 if (name == "__getattr__" || name == "__getattribute__" || name == "__class__") {
                     dynamic_attributes = true;
                 }
-                // f.__defaults__ = (): the missing arguments of f might have one at runtime
-                note_defaults(cast<Name>(attr->value), attr->attr);
             }
         }
 
@@ -3675,26 +3309,15 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             }
             if (func == "setattr" || func == "delattr" || func == "__setattr__" || func == "__delattr__" ||
                 func == "__builtin_setattr" || func == "__builtin_delattr") {
-                // the name is the second argument (the first one is the object)
-                String name = call->args.size() >= 2 ? literal_string(call->args[1]) : String();
-                bool named = !name.empty();
-                if (!call->args.empty()) {
-                    // `setattr(C, "x", v)` writes the class named by the owner, `setattr(self, "x", v)`
-                    // the class of the method; a store through a variable (`setattr(it, "x", 1)`) keeps
-                    // the module wide rule: the class of `it` is not known before the analysis
-                    ClassDef* stored_on = stored_class(call->args[0]);
-                    if (named) {
-                        StringRef ref(name);
-                        if (stored_on != nullptr) {
-                            Array<StringRef>& names = stored_on_class[stored_on];
-                            if (!contains(names, ref)) {
-                                names.push_back(ref);
-                            }
-                        } else if (!contains(stored_attributes, ref)) {
-                            stored_attributes.push_back(ref);
-                        }
+                bool named = false;
+                for (std::size_t i = 0; i < call->args.size(); i++) {
+                    String lit = literal_string(call->args[i]);
+                    if (!lit.empty()) {
+                        // setattr(C, "x", v) stores on C; `o.__setattr__("x", v)` on an unknown o
+                        bool owned = i == 1 && cast<Name>(call->func) != nullptr;
+                        store(owned ? call->args[0] : nullptr, StringRef(lit));
+                        named = true;
                     }
-                    note_defaults(call->args[0], name);
                 }
                 if (!named) {
                     dynamic_attributes = true;
@@ -3702,7 +3325,6 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (func == "vars" && !call->args.empty()) {
                 dynamic_attributes = true;
             } else if (func == "vars" || func == "globals" || func == "exec") {
-                // the code binds names sema cannot see: an unknown name is not a NameError
                 dynamic_names = true;
             }
             // the lazily evaluated value of a type alias, bound of a type parameter
@@ -3722,28 +3344,36 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 }
             }
         }
-        // the frame of the node is popped once its children have been pushed: a child is read
-        // inside the frame of its own node, so a `self.x = 1` of a method is read in the frame of
-        // the class of the method and a `C.x` of a function argument in the frame of its class.
-        // A node that only forwards to its child (the expression statement, the decorated
-        // function) keeps the frame of its parent.
         for (GCObject* child: node->get_children()) {
             if (Node* sub = dynamic_cast<Node*>(child)) {
                 stack.push_back(sub);
-                if (sub == node) {
-                    own_frame = false;
-                }
             }
         }
-        if (own_frame) {
-            frames.pop_back();
-        }
     }
-    reassigned_defaults = defaults;
-    if (defaults_any) {
-        // the module changes the defaults of a function it does not name: the relaxation stays
-        // module wide
-        any_defaults_reassigned = true;
+    // `from m import *` and exec / globals() can rebind any name
+    bool rebound = dynamic_names || bindings.find(StringRef("*")) != bindings.end();
+    for (auto const& [owner, attr]: named_stores) {
+        Node* def = rebound || bindings[owner] != 1 ? nullptr : definitions[owner];
+        if (ClassDef* cls = cast<ClassDef>(def)) {
+            // the attribute exists on that class and on its subclasses
+            Array<StringRef>& names = stored_on_class[cls];
+            if (!contains(names, attr)) {
+                names.push_back(attr);
+            }
+            continue;
+        }
+        if (!contains(stored_attributes, attr)) {
+            stored_attributes.push_back(attr);
+        }
+        // f.__defaults__ = (), f.__kwdefaults__ = {...}, f.__code__ = ...: only f is relaxed
+        String stored = str(attr);
+        if (stored == "__defaults__" || stored == "__kwdefaults__" || stored == "__code__") {
+            if (FunctionDef* fun = cast<FunctionDef>(def)) {
+                reassigned_defaults[fun] = true;
+            } else {
+                any_defaults_reassigned = true;
+            }
+        }
     }
 }
 
