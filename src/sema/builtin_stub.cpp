@@ -300,10 +300,10 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
     }
 }
 
-static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* entry);
-
 // Stub
 // ----
+
+static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* entry);
 
 StubClass const* BuiltinStub::find_class(String const& name) const {
     // the entry is made at parse time: reading it needs no lock, only analysing the class does
@@ -391,11 +391,11 @@ StubClass const* BuiltinStub::ensure(String const& name) const {
     if (entry->ready) {
         return entry;
     }
-    // one class is analysed once per process, by whichever thread asks for it first: the
-    // analyser of the stub is shared by every analysis of the process
+    // one class is analysed once per process, by whichever thread asks for it first: the analyser
+    // of the stub is shared by every analysis of the process
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if (!entry->ready) {
-        analyse_class(const_cast<BuiltinStub&>(*this), *sema, entry);
+        analyse_class(const_cast<BuiltinStub&>(*this), *stub_sema, entry);
     }
     return entry;
 }
@@ -526,6 +526,51 @@ static void strip_any(ClassDef* cls) {
     }
 }
 
+// the declarations of one class: its body is analysed like the body of a class of a program (the
+// user classes inherit its attributes), then the signature of every method and the type of every
+// attribute. Called once per class, by the first lookup of it (BuiltinStub::ensure), under the
+// lock of the stub, by the analyser of the stub.
+static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* entry) {
+    ClassDef* cls  = entry->def;
+    bool      type_class = is_type_class(entry->name);
+    bool      marker     = entry->name == "Protocol" || entry->name == "Any";
+
+    // the regular classes are analysed like the classes of a program: the user classes inherit
+    // their attributes
+    if (!type_class && !entry->protocol && !marker) {
+        sema.exec(cls, 0);
+        strip_any(cls);
+    }
+
+    // the signatures of the methods, the type of the attributes
+    Scope scope(sema.bindings);
+    for (StringRef param: entry->type_params) {
+        sema.bindings.add(param, nullptr, Type_t());
+    }
+    TypeParams none;
+    for (StmtNode* stmt: cls->body) {
+        if (FunctionDef* def = cast<FunctionDef>(stmt)) {
+            entry->methods[str(def->name)].push_back(make_signature(sema, def, entry, entry->type_params));
+            // the declaration of the method: a call reads the overloads of a constructor through
+            // it (SemanticAnalyser::class_call)
+            Overloads* overloads = &entry->methods[str(def->name)];
+            stub.method_defs[static_cast<FunctionDef const*>(def)] = overloads;
+        } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
+            Name* target = cast<Name>(ann->target);
+            if (target != nullptr) {
+                TypeExpr* type = sema.resolve_type(ann->annotation, 0);
+                if (sema.is_type(type, 0, LOC)) {
+                    entry->attributes[str(target->id)] = substitute(type, none, cls);
+                }
+            }
+        }
+    }
+
+    // published: from now on the declarations are read only, by every analysis of the process
+    entry->ready = true;
+    stub.analysed.fetch_add(1);
+}
+
 // the declaration table, filled when the stub is parsed: what a lookup needs to know about a
 // class before its declarations are analysed (its name, its bases, whether it is a protocol)
 static void declare_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* cls) {
@@ -556,93 +601,15 @@ static void declare_class(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* c
         sema.bindings.add(cls->name, cls, Type_t());
     }
 
-    // the regular classes are classes of the programs: they are bound as names, their
-    // declarations are analysed like the ones of a class of a program (analyse_class)
+    // the regular classes are the classes of the programs: they are bound as names, their
+    // declarations are analysed like the ones of a class of a program (analyse_class), by the
+    // first lookup of them
     if (!type_class && !entry->protocol && !marker) {
         stub.class_defs[cls] = name;
         stub.exported.push_back(BindingEntry(cls->name, cls, Type_t()));
     }
 
     stub.classes[name] = entry;
-}
-
-// the bases of a class of the stub are analysed before it: its own analysis reads what they
-// declare (`class range(object)`, `class Exception(BaseException)`: the attributes it inherits)
-static void analyse_bases(BuiltinStub& stub, SemanticAnalyser& sema, ClassDef* cls, int depth) {
-    if (depth > 16) {
-        return;
-    }
-    for (ExprNode* base: cls->bases) {
-        Name* name = cast<Name>(base);
-        if (name == nullptr) {
-            continue;
-        }
-        String base_name = str(name->id);
-        auto   found     = stub.classes.find(base_name);
-        if (found == stub.classes.end() || found->second == nullptr || found->second->ready) {
-            continue;
-        }
-        analyse_bases(stub, sema, found->second->def, depth + 1);
-        stub.ensure(base_name);
-    }
-}
-
-// the declarations of one class: its body is analysed like the body of a class of a program (the
-// user classes inherit its attributes), then the signature of every method and the type of every
-// attribute. Called once per class, by the first lookup of it (BuiltinStub::ensure), under the
-// lock of the stub.
-static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* entry) {
-    ClassDef* cls = entry->def;
-    String    name = entry->name;
-    bool      type_class = is_type_class(name);
-    bool      marker     = name == "Protocol" || name == "Any";
-
-    analyse_bases(stub, sema, cls, 0);
-
-    // the regular classes are analysed like the classes of a program
-    if (!type_class && !entry->protocol && !marker) {
-        sema.exec(cls, 0);
-        strip_any(cls);
-    }
-
-    // the signatures of the methods, the type of the attributes
-    Scope scope(sema.bindings);
-    for (StringRef param: entry->type_params) {
-        sema.bindings.add(param, nullptr, Type_t());
-    }
-    TypeParams none;
-    for (StmtNode* stmt: cls->body) {
-        if (FunctionDef* def = cast<FunctionDef>(stmt)) {
-            // the names of the parameters are not bound: an annotation that uses one of them
-            // (`def __init__(self, object: Any)`) resolves to the name of the parameter, not to
-            // the builtin type of the same name. A class analysed while such a declaration is
-            // being analysed would read that type, so the analysis of the class waits for the
-            // ones that are running (the lock of the stub is recursive)
-            std::lock_guard<std::recursive_mutex> guard(stub.mutex);
-            entry->methods[str(def->name)].push_back(make_signature(sema, def, entry, entry->type_params));
-            // the declaration of the method: a call reads the overloads of a constructor
-            // through it (SemanticAnalyser::class_call)
-            Overloads* overloads = &entry->methods[str(def->name)];
-            stub.method_defs[static_cast<FunctionDef const*>(def)] = overloads;
-        } else if (AnnAssign* ann = cast<AnnAssign>(stmt)) {
-            Name* target = cast<Name>(ann->target);
-            if (target != nullptr) {
-                std::lock_guard<std::recursive_mutex> guard(stub.mutex);
-                TypeExpr* type = sema.resolve_type(ann->annotation, 0);
-                if (sema.is_type(type, 0, LOC)) {
-                    entry->attributes[str(target->id)] = substitute(type, none, cls);
-                }
-            }
-        }
-    }
-
-    // published: from now on the declarations are read only, by every analysis of the process
-    entry->ready = true;
-    stub.analysed.fetch_add(1);
-
-    // every analysis of the process reads this class (from any thread): the nodes sema made for
-    // it belong to the stub, not to the module being analysed
-    cls->share_recursively();
 }
 
 static void load(BuiltinStub& stub) {
@@ -665,8 +632,9 @@ static void load(BuiltinStub& stub) {
                                      err.received_token.line()));
     }
 
-    stub.sema                = new SemanticAnalyser(ImportLib::instance(), false);
-    SemanticAnalyser& sema   = *stub.sema;
+    // the analyser of the stub: it lives as long as the stub, so a class analysed by the first
+    // lookup of it (ensure), later, is analysed by the same one that parsed the stub
+    SemanticAnalyser& sema   = *stub.stub_sema;
 
     // @overload: the decorator of the declarations
     sema.bindings.add(StringRef("overload"), nullptr, nullptr);
@@ -676,8 +644,18 @@ static void load(BuiltinStub& stub) {
 
     for (StmtNode* stmt: stub.module->body) {
         switch (stmt->kind) {
-        // the class is declared here and analysed by the first lookup of it (ensure)
-        case NodeKind::ClassDef: declare_class(stub, sema, cast<ClassDef>(stmt)); break;
+        // the class is declared here, its declarations are analysed by the first lookup of it
+        // (ensure); object is the exception: every class of every program inherits its
+        // attributes, so its table is complete before the first class of a program is analysed
+        case NodeKind::ClassDef: {
+            ClassDef* cls = cast<ClassDef>(stmt);
+            declare_class(stub, sema, cls);
+            if (str(cls->name) == "object") {
+                stub.object = cls;
+                stub.ensure("object");
+            }
+            break;
+        }
 
         case NodeKind::FunctionDef: {
             FunctionDef* def  = cast<FunctionDef>(stmt);
@@ -716,10 +694,6 @@ static void load(BuiltinStub& stub) {
         stub.exported.push_back(BindingEntry(def->name, def, signature_arrow(first, def, false)));
     }
 
-    // object: every class of every program inherits its attributes, its table is complete before
-    // the first class of a program is analysed. The other classes wait for their first lookup.
-    stub.ensure("object");
-
     for (auto& err: sema.errors) {
         stub.errors.push_back(String("builtins.pyi: ") + String(err->what()));
     }
@@ -735,6 +709,7 @@ static void load(BuiltinStub& stub) {
 BuiltinStub const& builtin_stub() {
     static BuiltinStub stub;
     static bool        loaded = [&]() {
+        stub.stub_sema = new SemanticAnalyser(ImportLib::instance(), false);
         load(stub);
         return true;
     }();

@@ -1407,7 +1407,6 @@ SemanticAnalyser::find_method(TypeExpr* class_type, String const& methodname, in
     // a class of builtins.pyi: its attributes are analysed by the first lookup of it, the type of
     // its methods is only there once it was analysed
     builtin_stub().ensure(cls);
-    fprintf(stderr, "[dbg2] find_method %s\n", methodname.c_str()); fflush(stderr);
 
     TypeExpr* op_type = nullptr;
 
@@ -3530,10 +3529,7 @@ TypeExpr* SemanticAnalyser::attribute_assign(Attribute* n, int depth, TypeExpr* 
     // a class of builtins.pyi (object, Exception, ...) or of an imported module: shared by every
     // analysis of the process (and the threads of the VM), it is never changed (the types of this
     // module would dangle once it is freed, and another thread reads the same class)
-    StubClass const* stub_cls = builtin_stub().regular_class(class_t);
-    if (class_t->shared || stub_cls != nullptr) {
-        // the declarations of a class of the stub are analysed by the first lookup of it
-        builtin_stub().ensure(stub_cls);
+    if (class_t->shared || builtin_stub().regular_class(class_t) != nullptr) {
         int attrid = class_t->get_attribute(n->attr);
         if (attrid > 0 && class_t->attributes[attrid].type != nullptr) {
             return class_t->attributes[attrid].type;
