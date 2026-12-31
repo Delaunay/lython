@@ -2494,8 +2494,8 @@ TEST_CASE("SEMA_Soundness") {
          "    except Exception:\n"
          "        pass\n"
          "    d = 's'\n"
-         "    e, f = 1, 2\n"
-         "    del e, f\n"
+         "    e, k = 1, 2\n"
+         "    del e, k\n"
          "    e = 's'\n"
          "print(D().f(), D.C.v, D().g(), D().h(), D.c, D.d, D.e)\n",
          {}},
