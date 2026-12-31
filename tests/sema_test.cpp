@@ -2426,6 +2426,29 @@ TEST_CASE("SEMA_Soundness") {
          "A.x = 1\n"
          "print(B().x)\n",
          {"AttributeError: 'B' has no attribute 'x'"}},
+        // ... a `self.x = 1` of a method is a store on the class of the method
+        {"stored_on_one_class_self",
+         "class A:\n"
+         "    def get(self):\n"
+         "        self.x = 1\n"
+         "        return self.x\n"
+         "class B:\n"
+         "    pass\n"
+         "print(A().get(), B().x)\n",
+         {"AttributeError: 'B' has no attribute 'x'"}},
+        // ... a `self` of a function nested in a method belongs to the class of the method too
+        {"stored_on_one_class_nested",
+         "class A:\n"
+         "    def get(self):\n"
+         "        def inner():\n"
+         "            self.y = 2\n"
+         "        self.x = 1\n"
+         "        return inner()\n"
+         "class B:\n"
+         "    pass\n"
+         "print(A().get(), B().x, B().y)\n",
+         {"AttributeError: 'B' has no attribute 'x'",
+          "AttributeError: 'B' has no attribute 'y'"}},
         // ... on its bases too, however deep the inheritance is
         {"stored_on_a_base",
          "class A:\n"
@@ -2448,8 +2471,8 @@ TEST_CASE("SEMA_Soundness") {
          "B.y = 1\n"
          "print(C().y)\n",
          {}},
-        // `C` of `C.x = 1` is the class of the module only when the name means nothing else
-        // there: a parameter of a function, a name bound by a compound statement
+        // `C` of `C.x = 1` inside a function is not the class of the module: the store keeps the
+        // module wide rule (python prints 1: inside f the parameter C is D)
         {"class_name_of_a_parameter",
          "class C:\n"
          "    pass\n"
@@ -2459,7 +2482,50 @@ TEST_CASE("SEMA_Soundness") {
          "    C.x = 1\n"
          "f(D)\n"
          "print(D().x)\n",
-         {"AttributeError: 'D' has no attribute 'x'"}},
+         {}},
+        // ... a local of a function, a `global` rebound inside one, a lambda parameter
+        {"class_name_of_a_local",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f():\n"
+         "    C = D\n"
+         "    C.x = 1\n"
+         "f()\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_global_in_a_function",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f(k):\n"
+         "    global C\n"
+         "    C = k\n"
+         "f(D)\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_of_a_lambda_parameter",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "f = lambda C: setattr(C, 'x', 1)\n"
+         "f(D)\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_bound_twice",
+         "class C:\n"
+         "    pass\n"
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
         {"class_name_rebound",
          "class C:\n"
          "    pass\n"
@@ -2472,28 +2538,6 @@ TEST_CASE("SEMA_Soundness") {
          "print(D().x)\n",
          {}},
         // the same through setattr, and through self in a method of the class
-        {"stored_on_one_class_self",
-         "class A:\n"
-         "    def get(self):\n"
-         "        self.x = 1\n"
-         "        return self.x\n"
-         "class B:\n"
-         "    pass\n"
-         "setattr(B, 'y', 2)\n"
-         "print(A().get(), B().y, B().z)\n",
-         {"AttributeError: 'B' has no attribute 'z'"}},
-        // ... a `self` of a function nested in a method belongs to the class of the method too
-        {"stored_on_one_class_nested",
-         "class A:\n"
-         "    def get(self):\n"
-         "        def inner():\n"
-         "            self.y = 2\n"
-         "        self.x = 1\n"
-         "        return inner()\n"
-         "class B:\n"
-         "    pass\n"
-         "print(A().get(), B().x, B().y, B().z)\n",
-         {"AttributeError: 'B' has no attribute 'z'"}},
         {"stored_on_one_class_setattr",
          "class A:\n"
          "    pass\n"

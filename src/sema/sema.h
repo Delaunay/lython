@@ -891,6 +891,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // its subclasses) exist? `cls == nullptr` asks about a value of unknown type: only the
     // module wide rules answer then
     bool             attribute_may_exist(ClassDef* cls, StringRef name);
+    // the class of the object an attribute is read from, when sema can name it
+    ClassDef*        receiver_class(ExprNode* value);
     // does the module reassign the defaults of the function `def` (`f.__defaults__ = ()`,
     // `f.__code__ = ...`)? A missing argument might have one at runtime then
     bool             defaults_reassigned(FunctionDef* def) const;
