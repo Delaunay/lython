@@ -291,6 +291,11 @@ def pair[T](xs: list[T], ys: dict[str, T]) -> T:
     return xs[0]
 # <<
 
+# > sema: an operation on a type variable is not checked, its content is bound at the call
+# >> code
+def fact[T](n: T) -> T:
+    return 1 if n <= 1 else n * fact(n - 1)
+# <<
 
 # > sema: a decorated function is what the decorator returns (a wrapper taking *args)
 # >> code
