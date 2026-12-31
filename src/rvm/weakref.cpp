@@ -240,9 +240,15 @@ void VM::shutdown() {
     }
     // the atexit functions and the finalizers are python code of a program that is over: a limit
     // that stopped its run must not throw out of them (a `__del__` that loops would take the host
-    // down with it). The limits are off for the rest of this VM (run_source turns them on again
-    // for the next program of the same VM)
-    limits_off = true;
+    // down with it), but a `__del__` that loops for ever must not hang the host either. The phase
+    // below runs under a small budget and a short deadline of its own (shutdown_budget):
+    // whatever it runs into throws a LimitError, which run_atexit and the rounds below catch and
+    // give up on (weakref.cpp). limits_off is set only once the phase is over, for the rest of
+    // this VM (run_source turns the limits of the next program of the VM on again)
+    shutdown_budget = step_limited ? finalizer_steps : 0;
+    shutdown_deadline = std::chrono::steady_clock::now() +
+                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(finalizer_seconds));
     VM* previous = current_vm();
     current_vm() = this;
     struct Restore {
@@ -333,6 +339,10 @@ void VM::shutdown() {
         }
     }
     full_collect();
+    // the phase of the end of the program is over: the limits are off for the rest of this VM, so
+    // the objects the host still holds are not limited any more (run_source turns the limits of
+    // the next program of the VM on again)
+    limits_off = true;
 }
 
 // =============================================================================

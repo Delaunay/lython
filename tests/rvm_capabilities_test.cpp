@@ -311,6 +311,11 @@ TEST_CASE("RVM_memory_loader") {
         r = run(reloading, "import importlib, counter\nprint(counter.N)\n");
         REQUIRE(r.out == "1\n");
         fs->add("/lib/counter.py", "N = 2\n");
+        // the memory loader: the modules of the run are the ones of the memory file system, and
+        // the output of the run goes to the buffer of the VM (the host gave it no stream of its
+        // own). The output of a run is its own (VM::run_module gives every run a buffer of its
+        // own, so a VM run twice does not append the output of the second run to the first): the
+        // `1` printed above is in the buffer of the run before this one
         r = run(reloading, "import importlib, counter\nprint(importlib.reload(counter) is counter, counter.N)\n");
         INFO(r.result.error);
         REQUIRE(r.result.ok);

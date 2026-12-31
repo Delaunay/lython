@@ -4673,7 +4673,11 @@ METHOD(complex_conjugate) {
 METHOD(list_append) {
     Params p(vm, bound, args, "append");
     p.count(1, 1);
-    p.self.as<List>()->items.push_back(p[0]);
+    List* list = p.self.as<List>();
+    list->items.push_back(p[0]);
+    // growing a list in place allocates no object (VM::alloc never sees it): the bytes the vector
+    // took are charged to the heap of the sandbox (VM::count_list)
+    vm.count_list(list);
     return TValue::none();
 }
 
@@ -4681,8 +4685,13 @@ METHOD(list_extend) {
     Params p(vm, bound, args, "extend");
     p.count(1, 1);
     std::vector<TValue> items = vm.to_vector(p[0]);
-    auto&               dest  = p.self.as<List>()->items;
+    List*               list  = p.self.as<List>();
+    auto&               dest  = list->items;
     dest.insert(dest.end(), items.begin(), items.end());
+    // `l.extend(l)` doubles the heap of the list without allocating an object: the bytes are
+    // charged to the heap of the sandbox here (VM::count_list), so a program that grows a list in
+    // place is stopped by the cap of its host
+    vm.count_list(list);
     return TValue::none();
 }
 
@@ -4716,6 +4725,7 @@ METHOD(list_insert) {
     }
     i = std::min(i, n);
     items.insert(items.begin() + i, p[1]);
+    vm.count_list(p.self.as<List>());
     return TValue::none();
 }
 
@@ -5201,6 +5211,8 @@ METHOD(dict_update) {
     for (int i = 0; i < args.nkw; i++) {
         d->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
+    // the dict grew in place: its table is charged to the heap (VM::count_table)
+    vm.count_table(d);
     return TValue::none();
 }
 
@@ -5238,7 +5250,10 @@ static Set* set_self(VM& vm, Params& p) {
 METHOD(set_add) {
     Params p(vm, bound, args, "add");
     p.count(1, 1);
-    set_self(vm, p)->table.set(p[0], TValue::none());
+    Set* s = set_self(vm, p);
+    s->table.set(p[0], TValue::none());
+    // a set that grows in place allocates no object: its table is charged to the heap (VM::count_table)
+    vm.count_table(s);
     return TValue::none();
 }
 
@@ -5293,6 +5308,8 @@ METHOD(set_update) {
     for (int i = 0; i < p.size(); i++) {
         vm.update_set(s, p[i]);
     }
+    // the set grew in place: its table is charged to the heap (VM::count_table)
+    vm.count_table(s);
     return TValue::none();
 }
 

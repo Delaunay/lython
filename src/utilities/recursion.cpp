@@ -2,6 +2,7 @@
 
 #include "os/stack.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace lython {
