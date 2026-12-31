@@ -2459,6 +2459,70 @@ TEST_CASE("SEMA_Soundness") {
          "B.y = 1\n"
          "print(C().y)\n",
          {}},
+        // ... and on a subclass of the class it is read through: a value typed Base may be a Sub
+        {"stored_on_a_subclass_self",
+         "class Base:\n"
+         "    def get(self):\n"
+         "        return self.x\n"
+         "class Sub(Base):\n"
+         "    pass\n"
+         "Sub.x = 1\n"
+         "print(Sub().get())\n",
+         {}},
+        {"stored_on_a_subclass_mixin",
+         "class Mixin:\n"
+         "    def show(self):\n"
+         "        return self.label\n"
+         "class A(Mixin):\n"
+         "    pass\n"
+         "A.label = 'a'\n"
+         "print(A().show())\n",
+         {}},
+        {"stored_on_a_subclass_param",
+         "class Base:\n"
+         "    pass\n"
+         "class Sub(Base):\n"
+         "    pass\n"
+         "def f(o: Base):\n"
+         "    return o.x\n"
+         "Sub.x = 1\n"
+         "print(f(Sub()))\n",
+         {}},
+        // ... on the other base of a common subclass
+        {"stored_on_a_sibling_base",
+         "class A:\n"
+         "    def get(self):\n"
+         "        return self.y\n"
+         "class B:\n"
+         "    pass\n"
+         "class C(A, B):\n"
+         "    pass\n"
+         "B.y = 1\n"
+         "print(C().get())\n",
+         {}},
+        // a decorated definition binds what the decorator returns: the module wide rule
+        {"stored_on_a_decorated_class",
+         "class D:\n"
+         "    pass\n"
+         "def deco(cls):\n"
+         "    return D\n"
+         "@deco\n"
+         "class C:\n"
+         "    pass\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
+        {"defaults_of_a_decorated_function",
+         "def g(a):\n"
+         "    return a\n"
+         "def deco(fn):\n"
+         "    return g\n"
+         "@deco\n"
+         "def f():\n"
+         "    return 0\n"
+         "f.__defaults__ = (5,)\n"
+         "print(g())\n",
+         {}},
         // `C` of `C.x = 1` inside a function is not the class of the module: the store keeps the
         // module wide rule (python prints 1: inside f the parameter C is D)
         {"class_name_of_a_parameter",

@@ -3200,10 +3200,16 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             check_debug_binding(node, debug);
         }
         bound_names(node, [&](StringRef name) { bindings[name] += 1; });
-        if (node->kind == NodeKind::ClassDef) {
-            definitions[cast<ClassDef>(node)->name] = node;
-        } else if (node->kind == NodeKind::FunctionDef) {
-            definitions[cast<FunctionDef>(node)->name] = node;
+        // a decorated definition binds what the decorator returns: it is not the class (function)
+        if (ClassDef* cls = cast<ClassDef>(node)) {
+            stored_on_class[cls];  // every class of the module is a key: its subclasses are found
+            if (cls->decorator_list.empty()) {
+                definitions[cls->name] = node;
+            }
+        } else if (FunctionDef* fun = cast<FunctionDef>(node)) {
+            if (fun->decorator_list.empty()) {
+                definitions[fun->name] = node;
+            }
         }
         // the targets of the assignments, deletions, loops and with statements
         Array<ExprNode*> targets;
@@ -3422,29 +3428,6 @@ bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
     return false;
 }
 
-// The class of the object an attribute is read from, when sema can name it: the name of a class
-// (`C.x`: the object is the class itself), a call of a name that names a class (`C().x`: an
-// instance of it). The type of the object is already read (the attribute is read after its
-// value), so the call is only looked at, not evaluated again. nullptr when the object is of a
-// type sema does not know: the lookup is then module wide.
-ClassDef* SemanticAnalyser::receiver_class(ExprNode* value) {
-    if (value == nullptr) {
-        return nullptr;
-    }
-    auto class_of = [this](ExprNode* node) -> ClassDef* {
-        return node != nullptr ? find_class(node) : nullptr;
-    };
-    if (Name* named = cast<Name>(value)) {
-        // `it.x`: the binding of the name is the class of the object it holds
-        return class_of(named);
-    }
-    if (Call* call = cast<Call>(value)) {
-        // `B()`: the callee names the class, and the call gives an instance of it
-        return class_of(call->func);
-    }
-    return nullptr;
-}
-
 bool SemanticAnalyser::attribute_may_exist(ClassDef* cls, StringRef name) {
     // __annotations__: an instance reads the one of the first class of its mro that has
     // annotations (python creates it for the annotated classes)
@@ -3459,22 +3442,49 @@ bool SemanticAnalyser::attribute_may_exist(ClassDef* cls, StringRef name) {
     if (contains(stored_attributes, name)) {
         return true;
     }
-    // the class is known: the attributes stored on it (and on its bases) exist. The stores on
-    // the other classes of the module do not say anything about it
+    // the class is known: the attribute exists when it is stored on a class related to `cls` by
+    // inheritance. A value typed `cls` may be an instance of any subclass of it, so the classes
+    // looked at are the ones that have `cls` among their ancestors, and the stores on their
+    // ancestors (`cls` and its bases included) count
     if (cls == nullptr) {
         return false;
     }
-    Array<ClassDef*> todo{cls};
-    for (std::size_t i = 0; i < todo.size() && i < 64; i++) {
-        auto found = stored_on_class.find(todo[i]);
-        if (found != stored_on_class.end() && contains(found->second, name)) {
-            return true;
+    bool stored = false;
+    for (auto const& [stored_cls, names]: stored_on_class) {
+        stored = stored || contains(names, name);
+    }
+    if (!stored) {
+        return false;
+    }
+    // the ancestors of a class, itself included; `unknown`: a base sema cannot name, the class
+    // may then derive from anything
+    auto ancestors = [&](ClassDef* sub, bool& unknown) {
+        Array<ClassDef*> todo{sub};
+        for (std::size_t i = 0; i < todo.size() && i < 64; i++) {
+            for (ExprNode* base: todo[i]->bases) {
+                ClassDef* base_cls = find_class(base);
+                unknown            = unknown || base_cls == nullptr;
+                if (base_cls != nullptr && !contains(todo, base_cls)) {
+                    todo.push_back(base_cls);
+                }
+            }
         }
-        // the bases are walked directly: a store on a base is a store on the instance too
-        for (ExprNode* base: todo[i]->bases) {
-            ClassDef* base_cls = find_class(base);
-            if (base_cls != nullptr && base_cls != todo[i]) {
-                todo.push_back(base_cls);
+        return todo;
+    };
+    Array<ClassDef*> candidates{cls};
+    for (auto const& [sub, names]: stored_on_class) {
+        candidates.push_back(sub);
+    }
+    for (ClassDef* sub: candidates) {
+        bool             unknown = false;
+        Array<ClassDef*> line    = ancestors(sub, unknown);
+        if (!unknown && !contains(line, cls)) {
+            continue;
+        }
+        for (ClassDef* ancestor: line) {
+            auto found = stored_on_class.find(ancestor);
+            if (found != stored_on_class.end() && contains(found->second, name)) {
+                return true;
             }
         }
     }
@@ -3586,13 +3596,8 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
         // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
-        // the object the attribute is read from names its own class: `B().x` is answered by B,
-        // whatever the class the expression is written in. A class sema does not model the
-        // instances of (an open class: `__getattr__`, a metaclass, ...) keeps the module wide rule
-        ClassDef* object_cls = receiver_class(n->value);
-        ClassDef* read_cls   = object_cls != nullptr ? object_cls : class_t;
-        if (!open_class(read_cls) && !attribute_may_exist(read_cls, n->attr) && !builtin_exception(class_t)) {
-            SEMA_ERROR(n, AttributeError, read_cls, n->attr);
+        if (!open_class(class_t) && !attribute_may_exist(class_t, n->attr) && !builtin_exception(class_t)) {
+            SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
     }
