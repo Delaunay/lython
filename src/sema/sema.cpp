@@ -6693,10 +6693,6 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     // the builtins are before: a module can rebind them with any type
     // (restored at the end: imported modules are analysed on the way)
     int old_module_start = module_start;
-    // the flags of the module about to be analysed: `RestoreAttributes` clears them when the
-    // module is done, so a caller that wants to know whether the module wrote a name the analysis
-    // cannot see reads this copy (src/tooling/module.cpp)
-    module_flags = {dynamic_names, dynamic_attributes, dynamic_imports};
     module_start         = int(bindings.bindings.size());
 
     // the module the analyser analyses owns the objects sema makes (GCObject::new_object), even
@@ -6883,6 +6879,12 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     stmt->__init__ = entry;
 
     module_start = old_module_start;
+
+    // the flags of the module about to be analysed: `RestoreAttributes` clears them when the
+    // module is done, and the bodies of its functions are deferred (their writes are collected
+    // when they are analysed), so a caller that wants to know whether the module wrote a name the
+    // analysis cannot see reads this copy, made when the module is done (src/tooling/module.cpp)
+    module_flags = {dynamic_names, dynamic_attributes, dynamic_imports};
 
     // every module level name is bound by its definition now: the forward references are gone
     unbind_forward_names();

@@ -132,9 +132,9 @@ struct ModuleSource {
     // `unused` reads them (the module of the index is analysed once)
     bool                dynamic_names      = false;
     bool                dynamic_attributes = false;
-    // the names the analysis of the module could not resolve (a NameError, "E-name-undefined"):
-    // `getattr(m, "f")()` and `obj.method()` are calls the index cannot resolve and the queries
-    // that read the call graph report them, so the module keeps the names sema left unresolved
+    // the names the analysis of the module could not resolve (the attributes of an AttributeError,
+    // "E-attr-undefined"): `obj.method()` is a call the index cannot resolve, and the queries that
+    // read the call graph report it instead of dropping it silently
     Set<String>         unresolved;
     // the analysis of the module left a name it could not resolve: the module binds names the
     // index cannot account for

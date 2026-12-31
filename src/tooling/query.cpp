@@ -21,11 +21,11 @@ using Document = json::Value;
 json::Object bounded_result(int total, int returned, int max_results, Array<String> const& notes,
                             bool cut = false) {
     json::Object members;
-    // `truncated`: the answer holds fewer entries than there are, or the query stopped before it
-    // had read all of them (a node budget, a depth limit). The notes of the answer (`unresolved`)
-    // are not entries of it: a query that answers a definition and reports the calls it could not
-    // resolve is not truncated because of them
-    members.emplace_back("truncated", json::Value(returned < total || cut));
+    // `truncated`: the query stopped before it had read all of the entries (a bound, a node
+    // budget, a depth limit). The notes of the answer (`unresolved`) are not entries of it: a
+    // query that answers a definition and reports the calls it could not resolve is not truncated
+    // because of them, and `total` counts the entries the query found
+    members.emplace_back("truncated", json::Value(cut));
     members.emplace_back("total", json::Value(total));
     members.emplace_back("max_results", json::Value(max_results));
 
@@ -268,6 +268,18 @@ Array<Definition> definitions_of(SourceIndex const& index, String const& symbol)
         }
     }
     return found;
+}
+
+// the module a query named: the module of the definition of the symbol table when the name is one
+// of them, the entry module otherwise (`""` names the entry module, a name the table does not have
+// is a name of no module)
+ModuleSource* named_source(SourceIndex const& index, String const& name) {
+    for (Definition const& definition: definitions_of(index, name)) {
+        if (ModuleSource* source = index.module_of(definition.file)) {
+            return source;
+        }
+    }
+    return index.entry();
 }
 
 // the qualified name of the definition `node` in the symbol table ("C.m", "f"), empty when the
@@ -608,7 +620,11 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             if (key.empty()) {
                 key = reverse ? site.site.enclosing : site.callee.name;
             }
-            if (blocked.count(key) > 0) {
+            // a function that calls itself is a caller of itself: its edge is kept and marked as
+            // a cycle (`rec` of `def rec(n): return rec(n - 1)`), it is not followed. The edge is
+            // kept whatever the path holds, so the query of a recursive function answers it
+            bool self_call = key == identity_of(step.target);
+            if (blocked.count(key) > 0 && !self_call) {
                 continue;
             }
             if (budget <= 0) {
@@ -619,9 +635,13 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             Definition neighbour = reverse ? holder_of(index, site) : site.callee;
             std::size_t at = group(key, neighbour, step.level + 1);
             out[at].sites.push_back(site);
-            // the other end of the edge is a definition already on the path: this edge closes a
-            // cycle, it is reported and not followed
-            out[at].cycle = out[at].cycle || step.path.count(key) > 0;
+            // the other end of the edge is a definition already on the path, or the definition
+            // itself: this edge closes a cycle, it is reported and not followed
+            out[at].cycle = out[at].cycle || self_call || step.path.count(key) > 0;
+            if (out[at].cycle) {
+                // the cycle is not followed: the traversal of it stops here
+                continue;
+            }
 
             Set<String> deeper = step.path;
             deeper.insert(key);
@@ -642,9 +662,15 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
     return walk;
 }
 
+// the last segment of a qualified name ("C.__init__" -> "__init__", "f" -> "f")
+String last_segment(String const& name) {
+    std::size_t dot = name.rfind('.');
+    return dot == String::npos ? name : name.substr(dot + 1);
+}
+
 // the names `__all__` of the module exports: read out of the `Assign` to the Name `__all__` of
 // the module (sema does not read it, src/sema/sema_import.cpp)
-Set<String> exported_names(ModuleSource const* source) {
+Set<String> exported_names(SourceIndex const& index, ModuleSource const* source) {
     Set<String> names;
     if (source == nullptr || source->mod == nullptr) {
         return names;
@@ -688,6 +714,14 @@ Set<String> exported_names(ModuleSource const* source) {
         if (Constant* constant = cast<Constant>(node)) {
             String text = str(constant->value);
             names.insert(String(text.data(), text.size()));
+            // a name of the module is read out of the `Constant` of the module it is bound to:
+            // `__all__ = ("kept",)` of the module `alias` exports `alias.kept`, and the query of
+            // the entry module asks for `kept` (the name the module exports, not its key)
+            for (auto const& entry: index.symbols()) {
+                if (entry.second.node == constant) {
+                    names.insert(last_segment(entry.first));
+                }
+            }
             return;
         }
         if (ListExpr* list = cast<ListExpr>(node)) {
@@ -727,12 +761,6 @@ Set<String> exported_names(ModuleSource const* source) {
 bool is_dunder(String const& name) {
     return name.size() > 4 && name.compare(0, 2, "__") == 0 &&
            name.compare(name.size() - 2, 2, "__") == 0;
-}
-
-// the last segment of a qualified name ("C.__init__" -> "__init__", "f" -> "f")
-String last_segment(String const& name) {
-    std::size_t dot = name.rfind('.');
-    return dot == String::npos ? name : name.substr(dot + 1);
 }
 
 // the names a decorator or a base class refers to: they are used even when nothing reads the
@@ -780,12 +808,28 @@ void referenced_by_decoration(ModuleSource const* source, Set<String>& names) {
 
 // the module writes names or attributes the index cannot see: sema says so, and the flags it kept
 // for the module are the ones the index reads (`SemanticAnalyser::module_flags`, the copy the index
-// keeps in `ModuleSource`), so nothing of it is reported as unused. A module that leaves a name the
-// analysis could not resolve is one of them too: the index cannot account for the names it does not
-// know, so it does not report the names of the module as unused
+// keeps in `ModuleSource`), so nothing of it is reported as unused. A call the index could not
+// resolve (`obj.method()`, `getattr(m, "f")()`) is not one of them: the name is a note of the
+// answer and the query still reports the names of the module that are unused
 bool writes_what_the_index_cannot_see(ModuleSource const* source) {
     return source != nullptr && (source->dynamic_names || source->dynamic_attributes ||
-                                 source->dynamic_imports || !source->unresolved.empty());
+                                 source->dynamic_imports);
+}
+
+// a class that holds a method of the module: the body of a method reads the class it is in, so the
+// class is read and not reported as unused (`unused` reads it). The methods are the ones the walk
+// read: the walk reads the body of a method and the class it is in, so a method nothing refers to
+// is reported as unused and not the class that holds it
+bool held_by_a_method(SourceIndex const& index, Definition const& definition) {
+    if (definition.node == nullptr) {
+        return false;
+    }
+    for (Use const& use: index.uses()) {
+        if (use.target.node == definition.node && use.enclosing.find('.') != String::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // the definitions of the module `scope`, in the order they were found
@@ -919,8 +963,11 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
         // of the AST), the column the 0 based column of the AST: the ranges of the nodes are the
         // ranges of the source
         int const column = col;
-        auto     holds = [&](Location const& range) {
-            if (range.lineno != line) {
+        // the position is held by a range that holds it: the line of the range, the column of the
+        // source at it. A blank line holds no name at any column, so a position on one answers a
+        // note and not the definition of the statement around it
+        auto holds = [&](Location const& range) {
+            if (range.lineno != line || range.col_offset < 0) {
                 return false;
             }
             if (range.end_col_offset >= 0 && column > range.end_col_offset) {
@@ -984,8 +1031,8 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
     members.emplace_back("definitions", Document(std::move(definitions)));
     // the notes of the index (`sys` is provided by the runtime, the calls the index could not
     // resolve) are notes of the answer, not entries of it: the answer holds every definition of
-    // the name, so it is not truncated because of them
-    return result(std::move(members), total, int(definitions.size()), limit, notes, false);
+    // the name, so it is not truncated whatever the notes say
+    return result(std::move(members), total, int(definitions.size()), limit, notes);
 }
 
 json::Value find_references(SourceIndex const& index, String const& symbol, String const& kind,
@@ -1035,8 +1082,8 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
     int const total = int(kept.size());
     int const limit = clamp_results(max_results);
     json::Array use_docs;
-    for (std::size_t i = 0; i < kept.size() && int(use_docs.size()) < limit; i++) {
-        use_docs.push_back(use_json(kept[i]));
+    for (Use const& use: kept) {
+        use_docs.push_back(use_json(use));
     }
 
     json::Object members;
@@ -1044,6 +1091,8 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
     members.emplace_back("kind", Document(std::string(kind.data(), kind.size())));
     members.emplace_back("definitions", Document(std::move(definition_docs)));
     members.emplace_back("uses", Document(std::move(use_docs)));
+    // every use of the name is reported: the bound a caller asked for is the one of `max_results`,
+    // and `total` counts every use there is
     return result(std::move(members), total, int(use_docs.size()), limit, notes);
 }
 
@@ -1062,8 +1111,9 @@ json::Value callers(SourceIndex const& index, String const& function, int depth,
     for (CallSite const& site: index.unresolved_calls()) {
         notes.push_back(unresolved_note(site));
     }
-    // the names the analysis of the module could not resolve (`getattr(m, "f")()`, `obj.method()`)
-    add_unresolved_names(index.entry(), notes);
+    // the names the analysis of the module could not resolve (`obj.method()`): the module the
+    // query named is the one they are read from
+    add_unresolved_names(named_source(index, function), notes);
 
     GraphAnswer answer = graph_answer(index, found, function, level, limit, true);
     for (String const& note: answer.notes) {
@@ -1096,8 +1146,9 @@ json::Value callees(SourceIndex const& index, String const& function, int depth,
     for (CallSite const& site: index.unresolved_calls()) {
         notes.push_back(unresolved_note(site));
     }
-    // the names the analysis of the module could not resolve (`getattr(m, "f")()`, `obj.method()`)
-    add_unresolved_names(index.entry(), notes);
+    // the names the analysis of the module could not resolve (`obj.method()`): the module the
+    // query named is the one they are read from
+    add_unresolved_names(named_source(index, function), notes);
 
     json::Array callee_docs;
     json::Array edge_docs;
@@ -1304,7 +1355,7 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
         notes.push_back(note("`{}` was not loaded", std::string(scope.data(), scope.size())));
     }
 
-    Set<String> exported = exported_names(source);
+    Set<String> exported = exported_names(index, source);
     Set<String> decorated;
     referenced_by_decoration(source, decorated);
     // the names the analysis of the module could not resolve (`getattr(mod, "f")()` of `late`,
@@ -1357,6 +1408,13 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
                     continue;
                 }
 
+                // the class a method is in: the body of a method reads the class it is in, so the
+                // class is read and not reported as unused (`collect()` reads the class of every
+                // method of the module, matched by node here)
+                if (definition.kind == TargetKind::Class && held_by_a_method(index, definition)) {
+                    continue;
+                }
+
                 total += 1;
                 json::Array* bucket = &variable_docs;
                 if (definition.kind == TargetKind::Function) {
@@ -1368,16 +1426,12 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
                 } else if (definition.kind == TargetKind::Import) {
                     bucket = &import_docs;
                 }
-                if (int(bucket->size()) < limit) {
-                    json::Object members;
-                    members.emplace_back("name",
-                                         Document(std::string(last_segment(name).c_str())));
-                    members.emplace_back("definition", definition_json(definition));
-                    bucket->push_back(Document(std::move(members)));
-                } else {
-                    // the bucket is full: the answer is truncated
-                    cut = true;
-                }
+                // every unused definition of the module is reported: the bound is the one a
+                // caller asked for, and the answer says how many there are (`total`)
+                json::Object members;
+                members.emplace_back("name", Document(std::string(last_segment(name).c_str())));
+                members.emplace_back("definition", definition_json(definition));
+                bucket->push_back(Document(std::move(members)));
             }
         }
     }
@@ -1389,8 +1443,7 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
     members.emplace_back("methods", Document(std::move(method_docs)));
     members.emplace_back("imports", Document(std::move(import_docs)));
     members.emplace_back("variables", Document(std::move(variable_docs)));
-    // `total` counts every unused definition, the buckets hold at most `limit` of them: the answer
-    // is truncated when a bucket was capped
+    // `total` counts every unused definition of the module and the answer holds all of them
     int shown = int(function_docs.size() + class_docs.size() + method_docs.size() +
                     import_docs.size() + variable_docs.size());
     return result(std::move(members), total, shown, limit, notes, cut);

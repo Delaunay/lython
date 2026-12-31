@@ -834,7 +834,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `RestoreAttributes` guard of `module()` clears `dynamic_names` / `dynamic_attributes` /
     // `dynamic_imports` when it leaves the module (an imported module must not mark the module
     // that imported it), so a caller that reads the flags after `exec` cannot tell whether the
-    // module wrote a name it could not see. `module_flags` is that copy, made before they are
+    // module wrote a name it could not see. `module_flags` is the copy of them made when the
+    // module is analysed, before the bodies of its functions are deferred and before they are
     // cleared (src/tooling/module.cpp reads it)
     struct ModuleFlags {
         bool dynamic_names      = false;

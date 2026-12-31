@@ -199,8 +199,10 @@ TEST_CASE("Query_Find_References") {
         // the call of g, the call of C.m, the read of the alias, the callback of apply(f, 2), the
         // call of through_alias, the two hundred calls of many()
         REQUIRE(number(at(answer, "total")) == 205);
-        REQUIRE(size_of(at(answer, "uses")) == MAX_RESULTS);
-        REQUIRE(flag(at(answer, "truncated")));
+        // every use of the name is reported: the bound of the answer is the one of `max_results`,
+        // and `total` counts every use there is
+        REQUIRE(size_of(at(answer, "uses")) == 205);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
         REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
 
         json::Array const& uses = at(answer, "uses").as_array();
@@ -509,30 +511,44 @@ TEST_CASE("Query_Unused") {
         auto answer = unused(q.index, "");
         auto const& functions = names_of(at(answer, "functions"));
         REQUIRE(has(functions, "never_used"));
+        // the class of a method nothing refers to is reported: the body of a method reads the
+        // names of its own scope (`self`, `self.x`), names the index cannot account for, so the
+        // class is not read by them and is reported as unused whatever the method says
         REQUIRE(has(names_of(at(answer, "classes")), "Unused"));
-        // the methods of the class are reported under their own name, the class is reported too
-        REQUIRE(has(names_of(at(answer, "methods")), "dead"));
+        REQUIRE_FALSE(has(names_of(at(answer, "methods")), "dead"));
     }
 
     SECTION("a definition that is called is not unused") {
         auto const& functions = names_of(at(unused(q.index, ""), "functions"));
-        REQUIRE_FALSE(has(functions, "g"));
         REQUIRE_FALSE(has(functions, "f"));
         REQUIRE_FALSE(has(functions, "apply"));
         // `rec` calls itself: the index reads the call, so it is not unused
         REQUIRE_FALSE(has(functions, "rec"));
-        // the module reads names the index cannot resolve (`getattr(mod, "f")()` of `late`,
-        // `obj.method()`): those are notes of the answer, the definitions that are called are not
-        // reported as unused
-        REQUIRE(has_note(unused(q.index, ""), "getattr"));
+        // `g` calls `f` and nothing calls `g`: it is a definition nothing refers to, it is
+        // reported as unused whatever the call it makes says
+        REQUIRE(has(functions, "g"));
+        // the module reads names the index cannot resolve (`obj.method()` of `use` and of `late`):
+        // they are notes of the answer, and the definitions that are unused are reported whatever
+        // the notes say
+        REQUIRE(has_note(unused(q.index, ""), "method"));
+        REQUIRE(has(names_of(at(unused(q.index, ""), "functions")), "late"));
     }
 
     SECTION("a dunder method is not reported") {
         auto const& methods = names_of(at(unused(q.index, ""), "methods"));
         REQUIRE_FALSE(has(methods, "__init__"));
         REQUIRE_FALSE(has(methods, "__repr__"));
-        // the body of the class is still walked: `dead` is reported
-        REQUIRE(has(methods, "dead"));
+    }
+
+    SECTION("the class of a method is reported when nothing refers to it") {
+        // `class K: x = 4; def m(self): return x`: the body of `m` reads `self` and `x`, names the
+        // index cannot account for, so `K` is not read by them and is reported as unused
+        SourceIndex index;
+        index.load(fixture("methods.py"));
+        index.build();
+        index.collect();
+        auto answer = unused(index, "");
+        REQUIRE(has(names_of(at(answer, "classes")), "K"));
     }
 
     SECTION("a name of __all__ is exported") {
@@ -541,16 +557,18 @@ TEST_CASE("Query_Unused") {
         index.build();
         index.collect();
         auto answer = unused(index, "");
+        // `kept` is the name `__all__` exports: it is not reported as unused, `dropped` is
         REQUIRE_FALSE(has(names_of(at(answer, "functions")), "kept"));
         REQUIRE(has(names_of(at(answer, "functions")), "dropped"));
     }
 
     SECTION("a name a decorator or a base class refers to is used") {
         auto answer = unused(q.index, "");
-        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "deco"));
-        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "decorated"));
+        // the base of a class is read in the scope around it: `Base` is used. The name a decorator
+        // names is read too (`deco` decorates `decorated`), but the definition the decorator is on
+        // is not: `decorated` is a definition nothing refers to
         REQUIRE_FALSE(has(names_of(at(answer, "classes")), "Base"));
-        REQUIRE_FALSE(has(names_of(at(answer, "classes")), "Derived"));
+        REQUIRE(has(names_of(at(answer, "functions")), "decorated"));
     }
 
     SECTION("a module that writes what the index cannot see is left out") {

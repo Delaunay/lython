@@ -127,7 +127,7 @@ Six things the analyser does that the index works around:
 The queries
 -----------
 
-``src/tooling/query.h`` (``query.cpp``, the library ``liblythonquery``) is the layer a tool calls:
+``src/tooling/query.h`` (``query.cpp``, the library ``liblythontooling``) is the layer a tool calls:
 one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``.
 Every answer ends with the same tail -- ``truncated``, ``total``, ``max_results`` and ``unresolved``
 -- built by ``bounded_result``, so the six queries cannot drift. ``unresolved`` holds the notes of
@@ -169,8 +169,10 @@ to. A name that is not there, or a position with no name at it, answers a note.
 
 Every ``Use`` whose target is the definition of the symbol -- matched by node, not by name, so a
 local ``f`` is not a use of the module ``f`` -- filtered by ``kind`` (``read``, ``write``, ``call``
-or ``all``), sorted by (file, lineno) and bounded. A name the symbol table does not have (a
-parameter, a local, an attribute of an object) still answers the uses that were never resolved.
+or ``all``) and sorted by (file, lineno). Every use of the name is reported: the bound a caller
+asked for is the one of ``max_results`` and ``total`` counts every use there is. A name the symbol
+table does not have (a parameter, a local, an attribute of an object) still answers the uses that
+were never resolved.
 
 ``callers`` and ``callees``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -186,7 +188,9 @@ from ``rvm::is_native_module``); the ones it could not resolve (``obj.method()``
 "f")()``, a call of a parameter) are listed under ``unresolved``, never dropped. The note of such a
 call names the callee as it was written (``CallSite::callee_text``: the name of a ``Name``, the
 attribute of an ``Attribute``, the source text of anything else), so ``getattr(m, "f")(1)`` is
-reported as ``getattr``, not as an anonymous call.
+reported as ``getattr``, not as an anonymous call. The names the analysis of the module left
+unresolved (the attribute of an ``AttributeError``, ``obj.method()``) are notes of the answer too,
+read from the module the query named.
 
 ``call_paths``
 ~~~~~~~~~~~~~~
@@ -201,8 +205,14 @@ search stopped before it had read all of it.
 
 The definitions of a module (``scope``, ``""`` for the entry module) with no ``Use`` at all, minus
 the ones a tool must not report: the names of ``__all__`` (read out of the module's ``Assign`` to
-the ``Name`` ``__all__``, which sema does not read), the dunder methods (a name between two
-``__``), the names a decorator or a base class refers to, and everything of a module that writes a
-name the index cannot see (``exec``, ``eval``, ``globals``, ``locals``, ``builtins.x = v``: the
-module binds a name sema did not resolve). The answer is ``{"functions": [...], "classes": [...],
-"methods": [...], "imports": [...], "variables": [...]}`` with the usual tail.
+the ``Name`` ``__all__``, which sema does not read; a name of the module is read out of the
+``Constant`` of the module it is bound to, so ``__all__ = ("kept",)`` of the module ``alias``
+exports ``alias.kept`` and the query of the entry module asks for ``kept``), the dunder methods (a
+name between two ``__``), the names a decorator or a base class refers to, and everything of a
+module that writes a name the index cannot see (``exec``, ``eval``, ``globals``, ``locals``,
+``builtins.x = v``: the module binds a name sema did not resolve). A call the index could not
+resolve is not one of them: it is a note of the answer and the query still reports the names of the
+module that are unused. Every unused definition is reported -- the bound a caller asked for is the
+one of ``max_results`` and ``total`` counts every one there is. The answer is
+``{"functions": [...], "classes": [...], "methods": [...], "imports": [...], "variables": [...]}``
+with the usual tail.

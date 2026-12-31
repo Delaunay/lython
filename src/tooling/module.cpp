@@ -605,6 +605,16 @@ struct Indexer: comptime::Walk {
                              std::any_of(call->keywords.begin(),
                                          call->keywords.end(),
                                          [](Keyword const& kw) { return !bool(kw.arg); });
+            // the text the callee was written with: the name of a Name, the attribute of an
+            // Attribute, the text of the source line for anything else (`getattr(m, "f")`)
+            if (Name const* callee_name = cast<Name>(call->func)) {
+                site.callee_text = str(callee_name->id);
+            } else if (Attribute const* callee_attr = cast<Attribute>(call->func)) {
+                site.callee_text = str(callee_attr->attr);
+            } else if (call->func != nullptr) {
+                site.callee_text = text_of(call->func);
+            }
+
             index.calls_.push_back(site);
             if (site.callee.node == nullptr) {
                 // the call the index could not resolve to a definition: `obj.method()`,
@@ -622,18 +632,6 @@ struct Indexer: comptime::Walk {
                 expr(keyword.value);
             }
             exprs(call->varargs);
-
-            // the text the callee was written with: the name of a Name, the attribute of an
-            // Attribute, the text of the source line for anything else (`getattr(m, "f")`). The
-            // call site is made after the func is visited, so the note of a call the index could
-            // not resolve names the callee as it was written
-            if (Name const* callee_name = cast<Name>(call->func)) {
-                site.callee_text = str(callee_name->id);
-            } else if (Attribute const* callee_attr = cast<Attribute>(call->func)) {
-                site.callee_text = str(callee_attr->attr);
-            } else if (call->func != nullptr) {
-                site.callee_text = text_of(call->func);
-            }
             return;
         }
         if (Name* name = cast<Name>(slot)) {
@@ -782,6 +780,29 @@ struct Indexer: comptime::Walk {
 
 };
 
+// the last name a message quotes: "NameError: name 'x' is not defined" quotes `x`,
+// "AttributeError: 'C' has no attribute 'method'" quotes `method` -- the name the error is about,
+// empty when the message quotes none
+static String last_quoted_name(String const& message) {
+    String found;
+    std::size_t at = 0;
+    while (at < message.size()) {
+        std::size_t open = message.find('\'', at);
+        if (open == String::npos) {
+            break;
+        }
+        std::size_t close = message.find('\'', open + 1);
+        if (close == String::npos) {
+            break;
+        }
+        if (close > open + 1) {
+            found = message.substr(open + 1, close - open - 1);
+        }
+        at = close + 1;
+    }
+    return found;
+}
+
 // the text of every line of the file: `Use::line` and `CallSite::arguments` read it without
 // lexing the file again, and the arguments as written are the source text of the call (the
 // analyser fills in the defaults of the call it checked). The lexer keeps only the lines it
@@ -889,46 +910,21 @@ ModuleSource* SourceIndex::load(String file, String name) {
             source->dynamic_names      = source->sema->module_flags.dynamic_names;
             source->dynamic_attributes = source->sema->module_flags.dynamic_attributes;
             source->dynamic_imports    = source->sema->module_flags.dynamic_imports;
-            // the names the analysis of the module could not resolve: `getattr(m, "f")()` and
-            // `obj.method()` are calls the index cannot resolve either, and the queries that read
-            // the call graph report them. The names sema left unresolved are the ones of the
-            // NameErrors of the module, read out of its diagnostics and of the text of the lines
-            // they are on
+            // the names the analysis of the module could not resolve: the attribute of an object
+            // (`obj.method()`) is a call the index cannot resolve either, and the queries that
+            // read the call graph report it instead of dropping it silently. It is the name of
+            // the AttributeError sema reported for the module: the last quoted name of its
+            // message (the attribute of the error, not the class of the receiver)
             for (Diagnostic const& diagnostic: source->sema->diagnostics(source->lex)) {
-                if (diagnostic.code != "E-name-undefined") {
+                if (diagnostic.code != "E-attr-undefined" ||
+                    diagnostic.range.lineno == DIAGNOSTIC_UNKNOWN) {
                     continue;
                 }
-                DiagnosticRange const& range = diagnostic.range;
-                if (range.lineno == DIAGNOSTIC_UNKNOWN) {
+                String quoted = last_quoted_name(diagnostic.message);
+                if (quoted.empty()) {
                     continue;
                 }
-                if (range.lineno < 1 || range.lineno > int(source->lines.size())) {
-                    continue;
-                }
-                String const& text = source->lines[range.lineno - 1];
-                // the columns of a diagnostic are byte columns, the ones the lexer counts: the
-                // name is read at the column of the error, the one of the token that follows it
-                // when the range holds none
-                int from = range.col_offset >= 0 ? range.col_offset
-                                                 : (range.end_col_offset >= 0 ? range.end_col_offset
-                                                                              : 0);
-                if (from > int(text.size())) {
-                    from = int(text.size());
-                }
-                // the name as it is written at the range of the error: a name is an identifier,
-                // the characters around it are not part of it
-                while (from > 0 && (isalnum(static_cast<unsigned char>(text[from - 1])) ||
-                                    text[from - 1] == '_')) {
-                    from -= 1;
-                }
-                int to = from;
-                while (to < int(text.size()) &&
-                       (isalnum(static_cast<unsigned char>(text[to])) || text[to] == '_')) {
-                    to += 1;
-                }
-                if (to > from) {
-                    source->unresolved.insert(text.substr(from, to - from));
-                }
+                source->unresolved.insert(quoted);
             }
         } catch (...) {
             // a module nested too deeply, an internal error: the index of it stays partial
