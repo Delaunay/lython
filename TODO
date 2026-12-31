@@ -105,8 +105,10 @@ for: only the intentional runtime errors and the annotation violations (python i
       class attributes of unknown type
 * [ ] Calls of the functions of the program are checked without changing the AST, then
       reorder_arguments still rewrites the call (keywords to positional) for the tree evaluator
-* [ ] lython: a class with annotated fields and no `__init__` is built from its fields
-      (`Point(0, 1)`), python would reject it; its constructor arguments are not checked
+* [x] lython: a class with annotated fields and no `__init__` is built from its fields
+      (`Point(0, 1)`): the arguments are checked against the fields in the order of the class
+      body (docs/sema.rst, "A class built from its fields"). The register VM still does not build
+      an instance that way (`TypeError: C() takes no arguments`), python rejects the call too
 * [ ] Protocols are satisfied by the presence of the methods (their signatures are not compared)
 * [ ] Native classes: `.attribute<T>("x")` on NativeClassBinder is a no-op, attributes come from
       meta::ReflectionTrait (register_member) instead; methods (`.def<&T::m>`) are not meta members

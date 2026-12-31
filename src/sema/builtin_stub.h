@@ -36,6 +36,9 @@ struct Signature {
     // the declaration the signature was made from (a FunctionDef of builtins.pyi): the hover
     // reads its docstring through it
     FunctionDef* decl = nullptr;
+    // the parameters cannot be checked (a generic class, dynamic attributes): the call is
+    // accepted whatever the arguments are
+    bool unchecked = false;
 };
 
 using Overloads = Array<Signature>;

@@ -364,6 +364,43 @@ checker would (python ignores them). The element type of an annotated container 
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+A class built from its fields
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A class with annotated fields and no ``__init__`` of its own is built from its fields: the
+arguments of ``Point(...)`` are the fields of the class body, in the order of the body. Sema
+reports the arity and the type of the arguments against them, like it does for the parameters of
+a function (``E-type-arity`` for the number and the names of the arguments,
+``E-type-incompatible`` for a value of another type).
+
+.. code-block:: python
+
+   class Point:
+       x: i32
+       y: i32
+
+   a = Point(0, 1)        # ok
+   b = Point(0)           # TypeError: Point() missing 1 required positional argument: 'y'
+   c = Point(0, 1, 2)     # TypeError: Point() takes 2 positional arguments but 3 were given
+   d = Point(0, "a")      # TypeError: Point() argument 'y' must be `i32`, got `str`
+
+* the fields of a base class are not parameters: ``class Sub(Base): y: i32`` is built from ``y``
+  only. The fields the subclass redefines are its own
+* a field written with a value (``y: str = "s"``) has a default: it can be left out of the call
+  and it is given by its name (``Point(0, y="t")``)
+* a field of unknown type takes any value: the annotation of the field was not resolved, it is
+  ``Any``, it holds a type parameter (the generics are erased) or it is a name the module writes
+  attributes on (``setattr``, ``__dict__``). A generic class (``class C[T]``) is not checked at
+  all
+* the classes sema does not model (a decorator, a metaclass, ``__getattr__``, a base it does not
+  know) and the classes of ``builtins.pyi`` keep python's own rule: the arguments of their
+  constructors are checked against the declarations of the stub
+
+The register VM does not build an instance from the fields: ``Point(0, 1)`` raises
+``TypeError: Point() takes no arguments`` at runtime (``VM::prepare_construct``), python rejects
+the call the same way. Sema reports it as an error of the arguments only when they do not fit the
+fields; the call itself is not rejected when they do.
+
 The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
 could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
 not reported and is unknown too) gives an unknown type: ``undefined_name.foo``,
