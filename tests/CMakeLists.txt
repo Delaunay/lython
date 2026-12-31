@@ -70,12 +70,26 @@ SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
 
 # the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program and
 # FUZZ_mutations_strict_cli runs the same mutants through the CLI contract, so a slow sweep can
-# be run by itself (`ctest -R "^fuzz\.mutations$"`) while `fuzz` keeps the whole binary
+# be run by itself (`ctest -R "^fuzz\.mutations$"`) while `fuzz` keeps the whole binary. The
+# cases are named one ctest each, the way TEST_PARTS names them: a run that asks for several
+# cases at once (`-c a,b,c`, or several names on the command line) selects nothing in this
+# Catch2 -- it reports no case at all and fails the ctest with no assertion -- so a sweep is
+# three ctests, not one command with three names
 ADD_TEST(
   NAME fuzz.mutations
   WORKING_DIRECTORY .
-  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test -c FUZZ_mutations,FUZZ_mutations_strict_cli,FUZZ_mutations_corpus)
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations)
 SET_TESTS_PROPERTIES(fuzz.mutations PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.strict_cli
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_strict_cli)
+SET_TESTS_PROPERTIES(fuzz.mutations.strict_cli PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.corpus
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_corpus)
+SET_TESTS_PROPERTIES(fuzz.mutations.corpus PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp

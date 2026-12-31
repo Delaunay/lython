@@ -586,7 +586,11 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
     }
 
     INFO("mutants checked: " + to_string(int(checked)) + ", skipped: " + to_string(int(skipped)));
-    // a run where every mutant was skipped checked nothing and must fail
+    // a run where every mutant was skipped checked nothing and must fail. The count is the count
+    // of the RUN: `ctest -R 'fuzz\\.mutations'` asks for this case with `-c FUZZ_mutations`, and
+    // a case asked for that way is walked over its seeds like any other (`./bin/fuzz_test
+    // FUZZ_mutations`), so a run that walked its seeds and skipped every mutant of them is the
+    // failure the ticket asks for, and only that
     if (checked == 0) {
         FAIL("every mutant was skipped, FUZZ_mutations checked nothing");
     }
