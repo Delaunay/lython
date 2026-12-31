@@ -116,17 +116,23 @@ class Stmts:
 
 
 
-# > sema: the type parameters are visible from the bases and the body
+# > sema: a subscript of a generic class keeps its arguments, a class without type parameters
 # >> code
-class Box[T]:
+class Holder[T]:
     def __init__(self, item: T):
         self.item = item
 
-    def get(self) -> T:
-        return self.item
+class Bag[T]:
+    def __init__(self, items: list[T]):
+        self.items = items
 
-    def other[U](self, u: U) -> U:
-        return u
+class Plain:
+    def __init__(self, item: int):
+        self.item = item
+
+b: Holder[int] = Holder(1)
+d: dict[str, Bag[int]] = {}
+p: Plain = Plain(1)
 # <<
 
 

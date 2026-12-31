@@ -53,6 +53,7 @@ enum class NodeKind : int8_t
     EXPR(ClassType, classtype)      \
     EXPR(SetType, settype)          \
     EXPR(BuiltinType, builtintype)  \
+    EXPR(TypeVarType, typevartype)  \
     EXPR(Comment, comment)          \
     EXPR(XML, xml)                  \
     SECTION(EXPR_END)               \

@@ -91,6 +91,7 @@ String SemanticAnalyser::stub_type_name(TypeExpr* type) {
     case NodeKind::SetType: return "set";
     case NodeKind::TupleType: return "tuple";
     case NodeKind::Subscript: return protocol_name(type);
+    case NodeKind::TypeVarType: return String();
     case NodeKind::Name: {
         String id = type_id(type);
         if (id == "bool") {
@@ -136,7 +137,15 @@ TypeParams SemanticAnalyser::receiver_params(TypeExpr* type, StubClass const* cl
         param(1, cast<DictType>(type)->value);
         break;
     case NodeKind::TupleType: param(0, element_type(type)); break;
-    case NodeKind::Subscript: param(0, protocol_param(type)); break;
+    case NodeKind::Subscript: {
+        // Box[int]: the subscript of a generic class of the program is not a protocol of
+        // builtins.pyi, its parameters are the ones of the class (they are not bound here)
+        if (protocol_name(type).empty()) {
+            break;
+        }
+        param(0, protocol_param(type));
+        break;
+    }
     default: break;
     }
     // the parameters of the class not bound by the type (bool has none)
@@ -1125,6 +1134,15 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     CallArgs           args = call_arguments(n, depth);
     BuiltinStub const& stub = builtin_stub();
 
+    // a type variable used as a value (`return T` of a generic function, `Box[int]` used as one):
+    // python evaluates the name at runtime, sema does not know what it is bound to and cannot
+    // call it. Before the arguments: they are analysed in the scope of the call
+    if (type != nullptr && (type->kind == NodeKind::TypeVarType ||
+                            (cast<Subscript>(type) != nullptr &&
+                             find_class(cast<Subscript>(type)->value) != nullptr))) {
+        return nullptr;
+    }
+
     // xs.append(x), d.get(k), s.split(), ...
     if (Attribute* attr = cast<Attribute>(n->func)) {
         auto receiver = container_receivers.find(attr);
@@ -1192,6 +1210,15 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             return class_call(n, cls, args, depth);
         }
         return nullptr;  // a class sema does not know (a module attribute, type(x)(), ...)
+    }
+
+    // Box[int](2): the subscript of a generic class of the program is the type of its instances,
+    // calling it constructs one (python's __class_getitem__, the arguments are not bound here).
+    // A subscript of a protocol of builtins.pyi is not one (Iterable[int] is not callable)
+    if (Subscript* sub = cast<Subscript>(type)) {
+        if (ClassDef* cls = find_class(sub->value)) {
+            return class_call(n, cls, args, depth);
+        }
     }
 
     // a function of the program

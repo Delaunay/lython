@@ -634,6 +634,7 @@ static TypeExpr* copy_type(TypeExpr* type, Node* parent,
         case NodeKind::TupleType:
         case NodeKind::BinOp:
         case NodeKind::BuiltinType:
+        case NodeKind::TypeVarType:
             return copy_type(value, parent, made, depth + 1);
         default:
             return value;
@@ -737,6 +738,17 @@ static TypeExpr* copy_type(TypeExpr* type, Node* parent,
         BuiltinType*       clone = LY_COPY_TYPE(BuiltinType);
         clone->name          = builtin->name;
         clone->native_macro  = builtin->native_macro;
+        result              = clone;
+        break;
+    }
+    case NodeKind::TypeVarType: {
+        // a type variable of a definition of the module read: the copy is the same variable for
+        // this analysis, it keeps the name and the definition it belongs to (equal() compares
+        // them, the definition is a node of the tree of the module the type was read of)
+        TypeVarType const* var = static_cast<TypeVarType const*>(type);
+        TypeVarType*       clone = LY_COPY_TYPE(TypeVarType);
+        clone->name          = var->name;
+        clone->def           = var->def;
         result              = clone;
         break;
     }
@@ -871,6 +883,7 @@ bool SemanticAnalyser::holds_type_param(TypeExpr* type) {
                bindings.find(name->id)->type_param;
     };
     switch (type->kind) {
+    case NodeKind::TypeVarType: return true;
     case NodeKind::Name: return is_param(type);
     case NodeKind::Subscript: {
         Subscript* sub = cast<Subscript>(type);
@@ -902,8 +915,17 @@ bool SemanticAnalyser::unknown_type(TypeExpr* type) {
     if (type == nullptr) {
         return false;
     }
+    // a type variable: its content is not known (it is bound at the call)
+    if (type->kind == NodeKind::TypeVarType) {
+        return true;
+    }
     if (Subscript* sub = cast<Subscript>(type)) {
         Name* name = cast<Name>(sub->value);
+        // a subscript of a generic class of the program (`Box[int]`): its parameters are the
+        // arguments of the class, sema does not read them yet
+        if (name != nullptr && find_class(sub->value) != nullptr) {
+            return true;
+        }
         if (name != nullptr && !protocol_name(name).empty() &&
             (is_protocol_type(str(name->id)) || is_object_type(str(name->id)))) {
             // the type sema does not know the content of (an `async def` without a return
@@ -935,7 +957,7 @@ bool SemanticAnalyser::unknown_type(TypeExpr* type) {
 // an instance of a class of the program: sema does not know its whole content (an attribute can
 // be stored anywhere), its names are not types the "one name, one type" rule can hold to
 bool SemanticAnalyser::is_class_type(TypeExpr* type) {
-    return type != nullptr && find_class(type) != nullptr;
+    return type != nullptr && type->kind != NodeKind::TypeVarType && find_class(type) != nullptr;
 }
 
 TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
@@ -991,9 +1013,10 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         }
         // float is f64: the type is named after the native type
         if (BindingEntry* entry = bindings.find(name->id)) {
-            // the generics are erased: a type parameter is any type
+            // a type parameter is a type variable (PEP 695): the annotation `x: T` resolves to
+            // the variable of the parameter, not to an unknown type
             if (entry->type_param) {
-                return nullptr;
+                return entry->type;
             }
             BuiltinType* builtin = cast<BuiltinType>(entry->value);
             if (builtin != nullptr && builtin->name != name->id) {
@@ -1016,6 +1039,22 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
                 return nullptr;
             }
             if (cls != nullptr && protocol_name(annotation).empty()) {
+                // Box[i32]: a generic class of the program keeps its arguments, a class without
+                // type parameters is typed by its name
+                if (!cls->type_params.empty()) {
+                    // the arguments only: resolving the subscript again would resolve `Box[i32]`
+                    bool old_unevaluated   = unevaluated_annotation;
+                    unevaluated_annotation = true;
+                    TypeExpr* param        = resolve_type(sub->slice, depth + 1);
+                    unevaluated_annotation = old_unevaluated;
+                    if (param != nullptr && param != sub->slice) {
+                        Subscript* result = annotation->new_object<Subscript>();
+                        result->value     = sub->value;
+                        result->slice     = param;
+                        result->ctx       = ExprContext::Load;
+                        return result;
+                    }
+                }
                 return make_ref(annotation, str(name->id), Type_t());
             }
             // Iterable[T] (builtins.pyi): the parameter is a type
@@ -1660,6 +1699,12 @@ TypeExpr* SemanticAnalyser::binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_
         return lhs_t != nullptr ? lhs_t : rhs_t;
     }
 
+    // a type variable (PEP 695) on one side: its content is bound at the call, sema does not
+    // know which operators it has (`n * fact(n - 1)` of a generic function is not checked)
+    if (lhs_t->kind == NodeKind::TypeVarType || rhs_t->kind == NodeKind::TypeVarType) {
+        return lhs_t->kind == NodeKind::TypeVarType ? rhs_t : lhs_t;
+    }
+
     // User defined types: lhs.__add__(rhs), then rhs.__radd__(lhs)
     if (find_class(lhs_t) != nullptr || find_class(rhs_t) != nullptr) {
         bool found    = false;
@@ -2297,6 +2342,11 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
 
 // The class a name refers to, without reporting an error when it is not one
 ClassDef* SemanticAnalyser::find_class(ExprNode* ref) {
+    // Box[int]: the type of the instances of a generic class of the program is its subscript,
+    // the class is the one of its value
+    if (ref != nullptr && ref->kind == NodeKind::Subscript) {
+        ref = cast<Subscript>(ref)->value;
+    }
     Name* name = cast<Name>(ref);
     if (name == nullptr) {
         return nullptr;
@@ -2358,6 +2408,12 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
                 return true;
             }
         }
+    }
+
+    // a type variable (PEP 695) is not a type sema knows the content of: it is bound at the
+    // call, any value can be used where one is expected and one is used in its place
+    if (expected->kind == NodeKind::TypeVarType || actual->kind == NodeKind::TypeVarType) {
+        return true;
     }
 
     Name* expected_name = cast<Name>(expected);
@@ -3576,6 +3632,26 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         resolve_type(n, depth);
         unevaluated_annotation = old_unevaluated;
         return Type_t();
+    }
+
+    // Box[int]: a generic class of the program (PEP 695). The subscript keeps its arguments, it
+    // is the type of the instances of the class parameterized by them (the same shape sema builds
+    // for `Iterable[T]` in resolve_type). A class without type parameters keeps Type_t()
+    if (Name* name = cast<Name>(n->value)) {
+        ClassDef* cls = find_class(name);
+        if (cls != nullptr && !cls->type_params.empty() && protocol_name(n).empty()) {
+            // the arguments only: resolving the subscript again would resolve `Box[1]`
+            TypeExpr* param = resolve_type(n->slice, depth);
+            if (param != nullptr) {
+                Subscript* result = n->new_object<Subscript>();
+                result->value     = n->value;
+                result->slice     = param;
+                result->ctx       = ExprContext::Load;
+                return result;
+            }
+            // the arguments were not resolved (a malformed annotation): the class itself
+            return make_ref(n, str(name->id), Type_t());
+        }
     }
 
     // a[i] = v (Store), a[i] += v (LoadStore)
@@ -4857,9 +4933,9 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         auto open_guard = open_bindings_scope();
         (void)open_guard;
 
-        // def f[T](x: T): the type parameters are names of the function scope
-        // TODO: they are bound as types without being a TypeVar (no generic arrow types)
-        bind_type_params(n->type_params, depth);
+        // def f[T](x: T): the type parameters are names of the function scope, and each of them
+        // is a type variable (the annotations of the parameters are resolved below)
+        bind_type_params(n->type_params, n->param_types, n, depth);
 
         // lowered code: an annotation scope of a class body sees the names of the class body
         if (n->annotation_scope && class_names != nullptr) {
@@ -5245,9 +5321,9 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     Name* class_t = make_ref(n, str(n->name), Type_t());
 
     // class C[T]: the type parameters are visible from the bases and the body, not after the
-    // class (TODO: they are bound as types without being a TypeVar)
+    // class; each of them is a type variable
     check_unique_type_params(n->type_params, n);
-    int first_param = bind_type_params(n->type_params, depth);
+    int first_param = bind_type_params(n->type_params, n->param_types, n, depth);
     struct HideParams {
         Bindings& bindings;
         int       first;
@@ -6259,7 +6335,7 @@ TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
     bindings.add(n->name, nullptr, nullptr);
     {
         Scope scope(bindings);
-        bind_type_params(n->type_params, depth);
+        bind_type_params(n->type_params, n->param_types, n, depth);
         lazy_values += 1;
         exec(n->value, depth);
         lazy_values -= 1;
@@ -6267,10 +6343,39 @@ TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
     return nullptr;
 }
 
-int SemanticAnalyser::bind_type_params(Array<TypeParam> const& params, int depth) {
+int SemanticAnalyser::bind_type_params(Array<TypeParam> const& params,
+                                       Array<TypeVarType*>& cache,
+                                       StmtNode*            def,
+                                       int                  depth) {
     int first = int(bindings.bindings.size());
     for (TypeParam const& param: params) {
-        int param_id = bindings.add(param.name, nullptr, Type_t());
+        // one type variable per parameter, made once and kept on the definition (`T` of
+        // `def f[T]` is this node, wherever the annotation names it). The parameter is bound to
+        // it: an annotation that names `T` resolves to the variable (resolve_type), and `T` used
+        // as a value (`def inner(): return T`) is still a name, not a NameError.
+        // `*Ts` and `**P` are not modelled: their name is bound to an unknown type
+        TypeVarType* var = nullptr;
+        std::size_t  at   = cache.size();
+        for (int i = 0; i < int(params.size()); i++) {
+            if (i < cache.size() && params[i].name == param.name) {
+                var = cache[i];
+                at  = std::size_t(i);
+                break;
+            }
+        }
+        if (param.kind == TypeParam::TypeVar) {
+            if (var == nullptr) {
+                var = def->new_object<TypeVarType>();
+                var->name = param.name;
+                var->def  = def;
+            }
+            if (at < cache.size()) {
+                cache[at] = var;
+            } else {
+                cache.push_back(var);
+            }
+        }
+        int param_id = bindings.add(param.name, nullptr, var);
         bindings.bindings[param_id].type_param = true;
     }
     // the bounds are evaluated lazily, they see the type parameters
@@ -6685,6 +6790,8 @@ TypeExpr* SemanticAnalyser::dicttype(DictType* n, int depth) { return Type_t(); 
 TypeExpr* SemanticAnalyser::arraytype(ArrayType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::arrow(Arrow* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::builtintype(BuiltinType* n, int depth) { return Type_t(); }
+// a type variable is a type: the annotation `x: T` is the variable of the parameter itself
+TypeExpr* SemanticAnalyser::typevartype(TypeVarType* n, int depth) { return n; }
 TypeExpr* SemanticAnalyser::tupletype(TupleType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::settype(SetType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::classtype(ClassType* n, int depth) { return Type_t(); }
@@ -7209,6 +7316,11 @@ void Audit::references(Node const* node) {
     case NodeKind::BuiltinType: {
         // a leaf: the builtin types are the static ones of src/sema/builtin.cpp, shared by
         // every analysis (they have no owner and no children)
+        break;
+    }
+    case NodeKind::TypeVarType: {
+        // a type variable is a leaf too: its definition is a node of the tree of the module
+        // (the audit walks the definitions of the module from their own case)
         break;
     }
     case NodeKind::Placeholder: {

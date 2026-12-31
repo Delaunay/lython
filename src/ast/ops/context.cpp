@@ -65,6 +65,7 @@ struct Traverse: public BaseVisitor<Traverse, false, TraverseTrait> {
     virtual void_t classtype(ClassType* n, int depth) { return void_t(); }
     virtual void_t settype(SetType* n, int depth) { return void_t(); }
     virtual void_t builtintype(BuiltinType* n, int depth) { return void_t(); }
+    virtual void_t typevartype(TypeVarType* n, int depth) { return void_t(); }
     virtual void_t functiondef(FunctionDef* n, int depth) { return void_t(); }
     virtual void_t classdef(ClassDef* n, int depth) { return void_t(); }
     virtual void_t returnstmt(Return* n, int depth) { return void_t(); }
