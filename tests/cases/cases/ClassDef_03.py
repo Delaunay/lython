@@ -36,41 +36,85 @@ class Point:
     x: i32
     y: i32
 
+a = Point()
+b = Point().x
+# <<
+
+# > 
+# >> code
+class Point:
+    x: i32
+    y: i32
+
 a = Point(0, 1)
-b = Point(0, True)
-c = Point(y=1, x=0)
 # <<
 
+# >> error:: TypeError: Point() takes no arguments
 # > 
 # >> code
 class Point:
     x: i32
     y: i32
 
-a = Point(0)
+a = Point(x=0, y=1)
 # <<
 
-# >> error:: TypeError: Point() missing 1 required positional argument: 'y'
+# >> error:: TypeError: Point() takes no arguments
 # > 
 # >> code
-class Point:
+class Config:
+    name: str
+    size: int
+
+c = Config("a", 1)
+# <<
+
+# >> error:: TypeError: Config() takes no arguments
+# > 
+# >> code
+class S:
+    __slots__ = ("x",)
+    x: i32
+
+s = S(1)
+# <<
+
+# >> error:: TypeError: S() takes no arguments
+# > 
+# >> code
+class M:
+    a: i32 = 1
+    b: i32
+
+m = M(1, 2)
+# <<
+
+# >> error:: TypeError: M() takes no arguments
+# > 
+# >> code
+from __future__ import annotations
+
+class P:
     x: i32
     y: i32
 
-a = Point(0, 1, 2)
+p = P(1, 2)
 # <<
 
-# >> error:: TypeError: Point() takes 2 positional arguments but 3 were given
+# >> error:: TypeError: P() takes no arguments
 # > 
 # >> code
-class Point:
-    x: i32
-    y: i32
+class Base:
+    def __init_subclass__(cls):
+        pass
 
-a = Point(0, "a")
+class Sub(Base):
+    x: i32
+
+s = Sub(1)
 # <<
 
-# >> error:: TypeError: Point() argument 'y' must be `i32`, got `str`
+# >> error:: TypeError: Sub() takes no arguments
 # > 
 # >> code
 class A:
@@ -79,15 +123,26 @@ class A:
 a = A(1)
 # <<
 
-# >> error:: TypeError: A() takes 0 positional arguments but 1 was given
+# >> error:: TypeError: A() takes no arguments
 # > 
 # >> code
 class D:
     x: i32
     y: str = "s"
 
-a = D(1)
-b = D(1, "t")
+a = D()
+b = D().y
+# <<
+
+# > 
+# >> code
+class Base:
+    x: i32
+
+class Sub(Base):
+    y: i32
+
+a = Sub()
 # <<
 
 # > 
@@ -101,6 +156,7 @@ class Sub(Base):
 a = Sub(1)
 # <<
 
+# >> error:: TypeError: Sub() takes no arguments
 # > 
 # >> code
 class Point:
@@ -108,7 +164,7 @@ class Point:
     y: i32
 
 def make(p):
-    return p(0)
+    return p()
 
 q = make(Point)
 # <<

@@ -668,10 +668,6 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // the signature of a function of the program
     Signature user_signature(FunctionDef* def, String const& name, bool method);
-    // the signature of a class whose only constructor is object's: one parameter per field of
-    // the class body (`class Point: x: i32` and `Point(0)`). Empty when the fields cannot be
-    // checked (a generic class, a dynamic attribute of the module, a field of unknown type)
-    Signature field_signature(ClassDef* cls);
 
     // a class sema cannot know all the attributes of: a base that is not a class sema knows,
     // a decorator, a metaclass, __getattr__

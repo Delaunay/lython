@@ -973,52 +973,6 @@ bool has_decorator(FunctionDef* def, const char* name) {
     return false;
 }
 
-// The fields of a class with no `__init__` of its own: one parameter per annotated field of the
-// class body, in the order of the body. `unchecked` when the fields cannot be checked at all (a
-// generic class, a module that writes attributes sema cannot name): the arguments of the call are
-// then accepted without a report. A field whose type is unknown is left out: it takes any value.
-Signature SemanticAnalyser::field_signature(ClassDef* cls) {
-    Signature sig;
-    sig.name = str(cls->name);
-
-    // `class C[T]`: the types of the fields hold a type parameter, an erased one is unknown
-    if (!cls->type_params.empty()) {
-        sig.unchecked = true;
-        return sig;
-    }
-    // the module writes attributes sema cannot name (`setattr(o, name, v)`, `__dict__`): a field
-    // can be given another type at runtime
-    if (dynamic_attributes) {
-        sig.unchecked = true;
-        return sig;
-    }
-
-    for (ClassDef::Attr const& attr: cls->attributes) {
-        // the fields of a base class are not parameters: the subclass is built from its own
-        if (attr.inherited) {
-            continue;
-        }
-        // a field of the body is an annotated assignment (`x: i32`), not a method or a value
-        // bound by the body (`x = 1`, a name bound by a `for`, an import, ...)
-        if (attr.stmt == nullptr || attr.stmt->kind != NodeKind::AnnAssign) {
-            continue;
-        }
-        // a field of unknown type takes any value (the annotation was not resolved, `Any`)
-        if (attr.type == nullptr || type_is_any(attr.type) || holds_type_param(attr.type) ||
-            unknown_type(attr.type) || attribute_may_exist(attr.name)) {
-            continue;
-        }
-        auto* ann = cast<AnnAssign>(attr.stmt);
-        StubParam param;
-        param.name     = attr.name;
-        param.kind     = ArgumentKind::Regular;
-        param.type     = attr.type;
-        param.optional = ann->value != nullptr;
-        sig.params.push_back(param);
-    }
-    return sig;
-}
-
 TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& args, int depth) {
     BuiltinStub const& stub   = builtin_stub();
     TypeExpr*          result = make_ref(n, str(cls->name), Type_t());
@@ -1062,31 +1016,20 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         return result;
     }
 
-    // a class with annotated fields and no `__init__` of its own is built from its fields
-    // (`class Point: x: i32; y: i32` and `Point(0, 1)`): the arguments are the fields, in the
-    // order of the class body. The register VM does not build an instance that way (it raises
-    // `TypeError: Point() takes no arguments`), so the arguments are checked against the fields
-    // and the call is rejected when they do not fit
+    // python: a class whose only constructor is object's takes no argument (`class Point:
+    // x: i32` and `Point(0, 1)` is a TypeError, the annotated fields do not build an instance).
+    // The register VM raises the same (`VM::prepare_construct`). The annotated fields of the body
+    // are not parameters
     bool object_ctor = stub.object != nullptr && !is_new &&
                        stub.object->get_attribute(StringRef("__init__")) != -1 &&
                        stub.object->attributes[stub.object->get_attribute(StringRef("__init__"))].stmt == ctor;
     if (object_ctor && stub.regular_class(cls) == nullptr) {
-        Signature sig = field_signature(cls);
-        if (sig.unchecked) {
-            return result;
-        }
-        TypeParams          subst;
-        Array<MatchProblem> problems;
-        if (!match_signature(sig, args, subst, problems, n, depth)) {
-            for (MatchProblem const& problem: problems) {
-                if (!problem.arity && is_unresolved_type(argument_type(problem.node))) {
-                    continue;
-                }
-                sema_error<TypeError>(problem.node,
-                                      LOC,
-                                      std::string(problem.message.c_str()),
-                                      std::string(problem.code.data(), problem.code.size()));
-            }
+        if (!args.positional.empty() || !args.keywords.empty()) {
+            sema_error<TypeError>(n,
+                                  LOC,
+                                  fmtstr("TypeError: {}() takes no arguments", str(cls->name)).c_str(),
+                                  "E-type-arity");
+            return nullptr;
         }
         return result;
     }
