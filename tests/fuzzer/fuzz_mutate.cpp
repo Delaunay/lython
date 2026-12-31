@@ -676,6 +676,11 @@ Mutant drop_bracket(std::vector<std::string> const& lines) {
 //  - a statement of the block comes before it. The first statement of a block *sets* the
 //    indentation of the block, so re-indenting it re-indents the whole block and the parser
 //    reads a block that is valid (measured: `def f(a: int) -> int:` / `     return a` parses)
+// A typed program whose every block holds a single statement has no line of that shape: the
+// module is a block too, so the fallback below re-indents a module-level statement that has a
+// module-level statement before it (measured: `i0: int = 0` / ` i2: int = 2` is an unexpected
+// indent, a space-indented `print(i2)` after a `def` is an unindent that does not match, a
+// tab-indented one is a tab error)
 Mutant bad_indent(std::vector<std::string> const& lines, bool tab) {
     for (int i = 0; i < int(lines.size()); i++) {
         std::string indent = indent_of(lines[i]);
@@ -706,6 +711,22 @@ Mutant bad_indent(std::vector<std::string> const& lines, bool tab) {
         } else {
             mutated_line = indent + " " + lines[i].substr(indent.size());
         }
+        std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
+        Mutant mutant = made(Mutation::BadIndent, lines, i + 1, i + 1,
+                             tab ? "E-tab" : "E-indentation");
+        mutant.code   = join_lines(mutated);
+        return mutant;
+    }
+    // no indented block with two statements: the module is a block too, and a module-level
+    // statement with a module-level statement before it is the same shape
+    for (int i = 1; i < int(lines.size()); i++) {
+        if (lines[i].empty() || lines[i - 1].empty()) {
+            continue;
+        }
+        if (!indent_of(lines[i]).empty() || !indent_of(lines[i - 1]).empty()) {
+            continue;
+        }
+        std::string mutated_line = (tab ? std::string("\t") : std::string(" ")) + lines[i];
         std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
         Mutant mutant = made(Mutation::BadIndent, lines, i + 1, i + 1,
                              tab ? "E-tab" : "E-indentation");

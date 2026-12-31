@@ -456,12 +456,9 @@ TEST_CASE("FUZZ_no_crash", "[fuzz]") {
 TEST_CASE("FUZZ_mutations", "[fuzz]") {
     std::size_t checked = 0;
     std::size_t skipped = 0;
-    // the seed the run is on, for the report of the counts
-    int checked_seed = 0;
 
     for (std::size_t n = 0; n < sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0]); n++) {
         unsigned seed = MUTATION_SEEDS[n];
-        checked_seed  = int(n);
         Program base = fuzz::generate_program(String("typed_program"), seed, TYPED_DEPTH, TYPED_BUDGET);
 
         DYNAMIC_SECTION("typed_program seed " << seed) {
@@ -478,7 +475,23 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
             // take the rest of the sweep with it
             Array<Mutant> mutants = fuzz::mutate(base);
             for (Mutant const& mutant: mutants) {
+                // the three mutations a typed program is always of the shape of: a program that
+                // has no line of their shape is the engine's limit, not the generator's, and a
+                // regression of the engine must be red in this sweep and not counted as a skip
+                bool must_apply = mutant.kind == String("annotation_type")
+                                  || mutant.kind == String("drop_bracket")
+                                  || mutant.kind == String("bad_indent");
                 if (!mutant.applied) {
+                    if (must_apply) {
+                        // a mutation that should have applied and did not is the case to look
+                        // at, so the mutant is written before the failure
+                        info_mutant(mutant, base,
+                                    "the mutation " + String(mutant.kind.c_str())
+                                            + " did not apply to a typed program");
+                    }
+                    // the three above must apply: the sweep is red on a regression of the
+                    // engine, and only the other four are a skip
+                    REQUIRE(must_apply == false);
                     // the generator did not write the shape the mutation needs: reported, not
                     // silently passed
                     INFO("skipped: the program has no line of the shape of "
@@ -591,10 +604,9 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
         }
     }
 
-    // what the sweep checked and what it skipped, per seed: a mutation the generator never
-    // writes is a skip, and the counts are what says whether it was skipped on every seed
-    INFO("seed " + to_string(int(MUTATION_SEEDS[checked_seed])) + ": checked "
-         + to_string(int(checked)) + ", skipped " + to_string(int(skipped)));
+    // what the sweep checked and what it skipped over the seeds of the run: a mutation the
+    // generator never writes is a skip, and the counts are what says whether it was skipped on
+    // every seed
     INFO("mutants checked: " + to_string(int(checked)) + ", skipped: " + to_string(int(skipped)));
     // a run where every mutant was skipped checked nothing and must fail. The count is the count
     // of the RUN: a case asked for by name (`./bin/fuzz_test FUZZ_mutations`, the ctest
