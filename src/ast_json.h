@@ -26,7 +26,12 @@
 // patterns of a `match` and the type expressions sema makes are part 2 of the ticket: a document
 // that holds one of them is an AstJsonError naming the kind. See docs/ast.rst.
 //
+// A member that holds one node holds one of the family of that member (an expression, a
+// statement, a comment): a document that holds a node of another family there is an AstJsonError
+// naming the member and its kind, never a node of the wrong type read into the tree.
+//
 
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -81,11 +86,15 @@ struct ImportOptions {
 Node* import_node(Node* root, json::Value const& value, ImportOptions const& options = {});
 
 // the module of the document, made with `new` like the module of Parser::parse_module: the
-// caller owns it and deletes it (its children go with it)
-Module* import_module(json::Value const& value, ImportOptions const& options = {});
+// caller owns it and deletes it (its children go with it). A document the import does not read
+// throws and the module it made is freed with the partial tree under it: nothing leaks
+std::unique_ptr<Module> import_module(json::Value const& value,
+                                     ImportOptions const& options = {});
 
 // the same, the document is the JSON text of it
-Node*      import_json(Node* root, std::string_view text, ImportOptions const& options = {});
-Module*    import_module_json(std::string_view text, ImportOptions const& options = {});
+Node*                   import_json(Node* root, std::string_view text,
+                                    ImportOptions const& options = {});
+std::unique_ptr<Module> import_module_json(std::string_view text,
+                                           ImportOptions const& options = {});
 
 }  // namespace lython

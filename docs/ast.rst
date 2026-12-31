@@ -134,7 +134,10 @@ value               the document
 ``float64``         a JSON number; ``inf``, ``-inf`` and ``nan`` as the text the printer writes
 ``str``             the literal as the printer writes it, quoted (``"a\\tb"``, ``'text'``,
                     ``"""a"""``) and with the prefix of the source when it had one (``u"text"``)
-``bytes``           the hex digits of the data: the data holds any byte, a JSON string is UTF-8
+``bytes``           the literal of the source: the prefix ``b`` and the body of the literal, the
+                    escapes of a bytes literal (``b"a\\xffb"``). The data holds any byte and a
+                    JSON string is UTF-8 text, so the body is the escapes of the bytes and not the
+                    text of them
 ``BigInt``          the decimal digits: an integer of more than 64 bits is not a JSON number
 ``Imaginary``       ``{"real": 0.0, "imaginary": 1.5}``
 ``_Ellipsis``       ``"..."``
@@ -142,15 +145,11 @@ value               the document
                     the text the printer writes: the parser never makes them
 =================== ========================================================================
 
-A string that is not written as a quoted literal is read as the digits of an integer or as the hex
-digits of bytes, so a document written by another tool holds a ``str`` as a quoted literal.
+A string that is not written as a quoted literal is read as the digits of an integer, so a document
+written by another tool holds a ``str`` as a quoted literal.
 
-The escapes of the body of a quoted literal are read by ``unescape`` (``src/ast_json.cpp``):
-``\n``, ``\r``, ``\t``, ``\a``, ``\b``, ``\f``, ``\v``, ``\\``, ``\'``, ``\"``, ``\xNN``,
-a backslash at the end of a line (the continuation of the source), and an unknown escape kept as
-it is. ``\uXXXX``, ``\N{...}`` and the octal escapes are not read there: the export writes the
-value of the constant, escapes and all, so a document of the export holds no such escape.
-``unescape_string`` (``src/lexer/literals.h``, the one the lexer uses) reads all of them and
-reports the malformed ones; the codec keeps its own because a document must read back whatever
-the export wrote, error included.
+The codec reads the escapes with the ones of the lexer (``unescape_string`` for a ``str``,
+``unescape_bytes`` for ``bytes``, ``src/lexer/literals.h``): the escapes of a bytes literal are
+the bytes of the bytes (``\xff`` is one byte and not the two bytes of the UTF-8 text of U+00FF),
+the ones of a str are the text of the str.
 
