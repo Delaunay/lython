@@ -736,7 +736,7 @@ TEST_CASE("RVM_sandbox_depth") {
 // program and the join ends with StopReason::Budget.
 //
 // A thread that is started and never joined is not covered here: the end of such a program waits
-// for it (join_pending_threads, threads.cpp), a bug of its own filed as 5ecea3308007
+// for it (join_pending_threads, threads.cpp), a bug of its own filed as 5ecea3308007.
 TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions options;
