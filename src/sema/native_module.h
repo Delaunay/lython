@@ -324,6 +324,11 @@ struct NativeModuleBuilder {
                 Wrapper::template wrapper<Fun>,
                 function_type_builder<FreeMethodType>(module)
             );
+
+            // the method is a member of the class too: a native object answers it through
+            // getattr / meta::member like the data members of its ReflectionTrait
+            register_method<Fun>(funname);
+
             return *this;
         }
 
@@ -338,20 +343,48 @@ struct NativeModuleBuilder {
             return MethodMaker<FunctionType>{*this, StringRef(name)};
         }
     
+        // The members of the class are the ones its ReflectionTrait registered (register_member);
+        // the builder cannot add a field to a C++ class, it only declares the type of a member it
+        // knows. The class is in the module the builder owns, sema reads the members from the
+        // metadata (SemanticAnalyser::native_attribute).
         template<typename T>
         NativeClassBinder& attribute(String const& name) {
+            meta::register_members<O>();
+            meta::Property const& prop = meta::member<O>(std::string(name));
+            if (prop.name.empty()) {
+                // the class does not declare it: the attribute stays unknown
+                kwdebug(outlog(), "native attribute {} of {} is not a member of the C++ class",
+                        name, str(class_t->name));
+                return *this;
+            }
+            if (prop.type != meta::type_id<T>()) {
+                // the C++ layout wins: sema types the attribute with the type of the member
+                kwdebug(outlog(), "native attribute {} of {} is declared {} and is {}",
+                        name, str(class_t->name), meta::type_name<T>(), meta::type_name(prop.type));
+            }
             return *this;
         }
 
-        // method + attribute
+        // not modelled: the members of a native class come from its ReflectionTrait
         NativeClassBinder& member() {
             return *this;
         }
 
-        // !?
+        // not modelled
         template<typename ...Args>
         NativeClassBinder& virtual_method() {
             return *this;
+        }
+
+    private:
+        // the method becomes a member of the class metadata, once (a second builder for the same
+        // class must not register it twice: ClassMetadata::members is a process wide registry)
+        template<auto Fun>
+        void register_method(String const& funname) {
+            meta::register_members<O>();
+            if (meta::member<O>(std::string(funname)).name.empty()) {
+                meta::register_member<Fun>(std::string(funname).c_str());
+            }
         }
     };
 

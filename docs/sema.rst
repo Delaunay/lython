@@ -268,6 +268,17 @@ Their names are types in the annotations (``def f() -> range``, ``g: generator[i
 function of the stub). The classes of the stub inherit the methods of ``object`` (unless the
 class declares the attribute, ``__hash__: None``).
 
+A class of a native module (``NativeModuleBuilder``, ``src/sema/native_module.h``) is a ``ClassDef``
+over a C++ class: its attributes are the members of the metadata of that class (``meta::
+ReflectionTrait<T>::register_members``, the ``register_member<&T::x>`` of the fields, and the
+methods the builder declares with ``.def<&T::m>``, which the builder registers as members too, so a
+native object answers them through ``getattr`` as well). The type of an attribute is the sema name of
+the C++ type of the member (``i32``, ``f64``, ``bool``, ``str``, ...), so ``p.x + 1`` is checked;
+a member of a type sema does not know is of unknown type, and an attribute the class does not have
+is an ``AttributeError`` (a C++ class has a fixed set of members). ``.attribute<T>("x")`` of the
+builder declares the type of a member it knows: the layout of the C++ class wins, the declaration
+only reports the members the class does not have.
+
 The classes sema does not model (``type``, ``super``, ``property``, ``staticmethod``,
 ``classmethod``, ``bytearray``, ``memoryview``, ``slice``) answer every attribute: their
 attributes are of unknown type, not an ``AttributeError``.

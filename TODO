@@ -108,8 +108,11 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] lython: a class with annotated fields and no `__init__` is built from its fields
       (`Point(0, 1)`), python would reject it; its constructor arguments are not checked
 * [ ] Protocols are satisfied by the presence of the methods (their signatures are not compared)
-* [ ] Native classes: `.attribute<T>("x")` on NativeClassBinder is a no-op, attributes come from
-      meta::ReflectionTrait (register_member) instead; methods (`.def<&T::m>`) are not meta members
+* [x] Native classes: the attributes of a native class are the members of its metadata
+      (meta::ReflectionTrait / register_member), typed by sema with the sema name of the C++ type of
+      the member (an attribute the class does not have is an AttributeError, a member of a type sema
+      does not know is unknown); the methods (`.def<&T::m>`) are registered as members too, once.
+      `.attribute<T>("x")` declares a member the builder knows (the C++ layout wins)
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`

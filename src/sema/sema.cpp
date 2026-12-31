@@ -3362,6 +3362,56 @@ bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
     return false;
 }
 
+// The attributes of a native class: the members of its C++ metadata (meta::ReflectionTrait::
+// register_members, the members the native module builder registered for its methods). sema reads
+// them instead of the attribute tables of the class (the builder owns that module, sema does not
+// write into a class of an imported one): the type is the sema name of the C++ type of the member,
+// nullptr when sema does not know that type (a user struct, ...): the attribute is then of unknown
+// type, not an error.
+TypeExpr* SemanticAnalyser::native_attribute(Attribute* n, ClassDef* class_t) {
+    meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
+    if (prop.name.empty()) {
+        return nullptr;
+    }
+
+    // a method of the class (`.def<&T::m>` of the builder registers it): the type of the attribute
+    // is the arrow of the FunctionDef the builder put in the class, not the type of the member
+    int attrid = class_t->get_attribute(n->attr);
+    if (attrid != -1 && prop.callable) {
+        return nullptr;
+    }
+
+    n->attrid   = attrid;
+    n->resolved = nullptr;
+
+    switch (meta::ValueTypes(prop.type)) {
+    case meta::ValueTypes::i8: return make_ref(n, "i8", Type_t());
+    case meta::ValueTypes::i16: return make_ref(n, "i16", Type_t());
+    case meta::ValueTypes::i32: return make_ref(n, "i32", Type_t());
+    case meta::ValueTypes::i64: return make_ref(n, "i64", Type_t());
+    case meta::ValueTypes::u8: return make_ref(n, "u8", Type_t());
+    case meta::ValueTypes::u16: return make_ref(n, "u16", Type_t());
+    case meta::ValueTypes::u32: return make_ref(n, "u32", Type_t());
+    case meta::ValueTypes::u64: return make_ref(n, "u64", Type_t());
+    case meta::ValueTypes::f32: return make_ref(n, "f32", Type_t());
+    case meta::ValueTypes::f64: return make_ref(n, "f64", Type_t());
+    case meta::ValueTypes::i1: return make_ref(n, "bool", Type_t());
+    default: break;
+    }
+
+    // the members are read by name at runtime (the tree evaluator, meta::getattr): the type of a
+    // member of another type is unknown rather than a name sema would have to resolve
+    kwdebug(semalog, "native attribute {} of {} has an unknown type", str(n->attr), str(class_t->name));
+    return nullptr;
+}
+
+// True when `n` is an attribute of a native class that is a member of its metadata (a data member:
+// a method keeps the arrow of the FunctionDef the builder put in the class)
+bool SemanticAnalyser::native_member(Attribute* n, ClassDef* class_t) {
+    meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
+    return !prop.name.empty() && !prop.callable;
+}
+
 bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
     // __annotations__: an instance reads the one of the first class of its mro that has
     // annotations (python creates it for the annotated classes)
@@ -3427,30 +3477,12 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         }
     }
 
+    // a native class: its attributes are the members of its C++ metadata (the builder records the
+    // methods of the class as members too), not the attribute tables of the class
     if (class_t->type_id > -1) {
-        // in the case of a method this does not work
-        // because the type was not created
-        // can we remove that piece of custom code
-        // out and into the native module builder instead
-        int tid;
-        std::tie(n->attrid, tid) = meta::member_id(class_t->type_id, str(n->attr).c_str());
-
-        if (tid > -1) {
-            int i = 0;
-            for (BindingEntry& bind: bindings.bindings) {
-                if (bind.type_id == tid) {
-                    Name* name = n->new_object<Name>();
-                    name->id   = bind.name;
-                    // name->varid = i;
-                    name->type = bind.type;
-                    return name;
-                }
-                i += 1;
-            }
+        if (TypeExpr* native_t = native_attribute(n, class_t)) {
+            return native_t;
         }
-
-        kwdebug(semalog, "native attribute not found");
-        // return nullptr;
     }
 
     n->attrid = class_t->get_attribute(n->attr);
@@ -3462,8 +3494,11 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
             return fun != nullptr && fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
-        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
-        if (!open_class(class_t) && !attribute_may_exist(n->attr) && !builtin_exception(class_t)) {
+        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked.
+        // A native class answers the members of its metadata: the ones it does not have are the
+        // ones it does not have (python does the same with a C extension type)
+        if (!open_class(class_t) && !attribute_may_exist(n->attr) && !builtin_exception(class_t) &&
+            (class_t->type_id == -1 || !native_member(n, class_t))) {
             SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
