@@ -561,14 +561,15 @@ Edges edges_of(SourceIndex const& index, Definition const& target, bool reverse)
 // so a caller that asks for a few results is not cut off by a budget of its own
 int node_budget(int limit) { return limit * 8; }
 
-// one caller / callee of a traversal: the definition, the scope the call was written in, how far it
-// is, whether the edge is a cycle and the sites it is reached by
+// one caller / callee of a traversal: the definition, how far it is, whether the edge is a cycle
+// and the sites it is reached by
 struct Neighbour {
     Definition      definition;
-    String          scope;    // the scope the call was written in ("g", "C.m", "<module>")
     int             depth = 0;
     bool            cycle = false;
     Array<CallSite> sites;
+    // the other end of each site: the definition the step that read it started from
+    Array<String> ends;
 };
 
 // the answer of a traversal: the neighbours, the calls the index could not resolve on the way
@@ -617,13 +618,14 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
     // site reached from two paths is one site of the group and not two
     Dict<Node const*, std::size_t> in_group;
 
-    auto add_site = [&](std::size_t at, CallSite const& site) {
+    auto add_site = [&](std::size_t at, CallSite const& site, Definition const& end) {
         Node const* key = site.site.node;
         if (key != nullptr && !in_group.insert({key, at}).second) {
             // the call site was already read into a group
             return;
         }
         out[at].sites.push_back(site);
+        out[at].ends.push_back(end.name);
     };
 
     struct Step {
@@ -667,13 +669,9 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             if (blocked.count(key) > 0 && !self_call) {
                 continue;
             }
-            // the scope the call was written in: the neighbour of a reverse edge is the scope that
-            // holds the call, the one of a forward edge the definition the call reads
-            String scope = reverse ? site.site.enclosing : neighbour_name(site);
             Definition neighbour = reverse ? holder_of(index, site) : site.callee;
             std::size_t at = group(key, neighbour, step.level + 1);
-            out[at].scope = scope;
-            add_site(at, site);
+            add_site(at, site, step.target);
             // the other end of the edge is a definition already on the path, or the definition
             // itself: this edge closes a cycle, it is reported and not followed
             out[at].cycle = out[at].cycle || self_call || step.path.count(key) > 0;
@@ -711,10 +709,14 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             budget -= 1;
         }
     }
-    // a level the search did not read is a truncation too: the queue holds a step one level deeper
-    // than the depth asked for
-    if (!queue.empty()) {
-        walk.cut = true;
+    // a level the search did not read is a truncation too: a step one level deeper than the depth
+    // asked for that has edges of its own (an empty frontier left nothing unread)
+    for (Step const& step: queue) {
+        Edges left = edges_of(index, step.target, reverse);
+        if (!left.sites.empty() || !left.unresolved.empty()) {
+            walk.cut = true;
+            break;
+        }
     }
     return walk;
 }
@@ -1017,11 +1019,13 @@ GraphAnswer graph_answer(SourceIndex const& index, Array<Definition> const& targ
             // once, however many neighbours or paths reach it: the same call of the same scope is
             // the same edge, it is not counted once per path that reaches it
             Array<CallSite> sites;
-            for (CallSite const& site: neighbour.sites) {
-                if (!seen_edges.insert(site.site.node).second) {
+            Array<String>   ends;
+            for (std::size_t i = 0; i < neighbour.sites.size(); ++i) {
+                if (!seen_edges.insert(neighbour.sites[i].site.node).second) {
                     continue;
                 }
-                sites.push_back(site);
+                sites.push_back(neighbour.sites[i]);
+                ends.push_back(neighbour.ends[i]);
             }
             if (sites.empty()) {
                 continue;
@@ -1030,13 +1034,10 @@ GraphAnswer graph_answer(SourceIndex const& index, Array<Definition> const& targ
             int const room = limit - answer.shown;
             int const take = std::min(int(sites.size()), room);
             for (int i = 0; i < take; ++i) {
-                // the scope the call was written in and the definition the call reads: the other
-                // end of the edge is the neighbour, not the name the query was asked about
-                String from = neighbour.scope.empty() ? neighbour.definition.name : neighbour.scope;
-                String to   = neighbour.definition.name;
-                if (reverse) {
-                    std::swap(from, to);
-                }
+                // from the scope the call was written in to the definition the call reads: one end
+                // is the site, the other the definition the step that read it started from
+                String from = reverse ? sites[i].site.enclosing : ends[i];
+                String to   = reverse ? ends[i] : neighbour_name(sites[i]);
                 answer.edges.push_back(edge_json(from, to, neighbour.depth, neighbour.cycle));
             }
             answer.total += int(sites.size());
@@ -1331,18 +1332,20 @@ json::Value call_paths(SourceIndex const& index, String const& from, String cons
                 left = true;
                 continue;
             }
-            // the callers of `head`, one level up towards `from`
+            // the callers of `head`, one level up towards `from`: a caller with several call sites
+            // of `head` is one step, the path is the same whatever site it goes through
+            Set<String> callers_read;
             for (CallSite const& site: edges_of(index, head, true).sites) {
+                Definition caller = holder_of(index, site);
+                String     identity = identity_of(caller);
+                if (step.seen.count(identity) > 0 || !callers_read.insert(identity).second) {
+                    continue;
+                }
                 if (budget <= 0) {
                     left = true;
                     break;
                 }
                 budget -= 1;
-                Definition caller = holder_of(index, site);
-                String     identity = identity_of(caller);
-                if (step.seen.count(identity) > 0) {
-                    continue;
-                }
                 if (caller.name == from) {
                     // the path is complete: `from` .. `to`
                     complete.insert(complete.end(), step.chain.begin(), step.chain.end());
