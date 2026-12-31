@@ -13,3 +13,8 @@ def dropped():
 
 def k():
     return 3
+
+
+def through():
+    # the name `kept` is read here: the module exports it and reads it too
+    return kept()
