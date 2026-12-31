@@ -2395,6 +2395,27 @@ TEST_CASE("SEMA_Soundness") {
          "print(g(1, 2))\n"
          "print(g(1))\n",
          {"TypeError: g() missing 1 required positional argument: 'b'"}},
+        // the defaults stored through a value sema cannot name (an alias, a parameter of another
+        // function, an attribute of a class) keep the module wide relaxation: python runs them
+        {"defaults_of_an_alias",
+         "def f(x):\n    return x\n"
+         "g = f\n"
+         "g.__defaults__ = (5,)\n"
+         "print(f())\n",
+         {}},
+        {"defaults_of_a_parameter",
+         "def setd(fn):\n    fn.__defaults__ = (5,)\n    return fn\n"
+         "def f(x):\n    return x\n"
+         "setd(f)\n"
+         "print(f())\n",
+         {}},
+        {"defaults_of_a_method",
+         "class C:\n"
+         "    def m(self, a):\n"
+         "        return a\n"
+         "C.m.__defaults__ = (5,)\n"
+         "print(C().m())\n",
+         {}},
         // the store belongs to the class it is written on: an attribute stored on C exists on C
         // and on its subclasses, not on the other classes of the module
         {"stored_on_one_class",
@@ -2405,6 +2426,51 @@ TEST_CASE("SEMA_Soundness") {
          "A.x = 1\n"
          "print(B().x)\n",
          {"AttributeError: 'B' has no attribute 'x'"}},
+        // ... on its bases too, however deep the inheritance is
+        {"stored_on_a_base",
+         "class A:\n"
+         "    pass\n"
+         "class B(A):\n"
+         "    pass\n"
+         "class C(B):\n"
+         "    pass\n"
+         "A.x = 1\n"
+         "print(B().x, C().x)\n",
+         {}},
+        // a store on one base of a class is read on the class that has both of them
+        {"stored_on_one_base",
+         "class A:\n"
+         "    pass\n"
+         "class B:\n"
+         "    pass\n"
+         "class C(A, B):\n"
+         "    pass\n"
+         "B.y = 1\n"
+         "print(C().y)\n",
+         {}},
+        // `C` of `C.x = 1` is the class of the module only when the name means nothing else
+        // there: a parameter of a function, a name bound by a compound statement
+        {"class_name_of_a_parameter",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f(C):\n"
+         "    C.x = 1\n"
+         "f(D)\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_rebound",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "cond = True\n"
+         "if cond:\n"
+         "    C = D\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
         // the same through setattr, and through self in a method of the class
         {"stored_on_one_class_self",
          "class A:\n"
@@ -2414,8 +2480,20 @@ TEST_CASE("SEMA_Soundness") {
          "class B:\n"
          "    pass\n"
          "setattr(B, 'y', 2)\n"
-         "print(A().get(), B().y)\n",
-         {}},
+         "print(A().get(), B().y, B().z)\n",
+         {"AttributeError: 'B' has no attribute 'z'"}},
+        // ... a `self` of a function nested in a method belongs to the class of the method too
+        {"stored_on_one_class_nested",
+         "class A:\n"
+         "    def get(self):\n"
+         "        def inner():\n"
+         "            self.y = 2\n"
+         "        self.x = 1\n"
+         "        return inner()\n"
+         "class B:\n"
+         "    pass\n"
+         "print(A().get(), B().x, B().y, B().z)\n",
+         {"AttributeError: 'B' has no attribute 'z'"}},
         {"stored_on_one_class_setattr",
          "class A:\n"
          "    pass\n"
@@ -2594,8 +2672,12 @@ TEST_CASE("SEMA_Soundness") {
             bool                     lowered_ok = true;
             std::vector<std::string> errors     = sema_errors_of(c.code, lowered_ok);
             std::stringstream        shown;
-            for (std::string const& err: errors) {
-                shown << "  " << err << "\n";
+            for (std::size_t i = 0; i < errors.size(); i++) {
+                shown << "  " << errors[i] << "\n";
+            }
+            shown << "  (expected " << c.errors.size() << ")\n";
+            for (std::size_t i = 0; i < c.errors.size(); i++) {
+                shown << "  want: " << c.errors[i] << "\n";
             }
             INFO(c.name << "\n" << c.code << "errors:\n" << shown.str());
             CHECK(errors == c.errors);

@@ -767,13 +767,12 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
         }
     }
     // f.__defaults__ = (...), f.__kwdefaults__ = {...}, f.__code__ = ...: the program changes
-    // the defaults of a function, a missing argument might have one at runtime. The module
-    // relaxes the checks of that function only (a call sema could not resolve keeps the rule)
-    bool unknown_callee = sig.decl == nullptr;
-    bool redefaults     = !sig.builtin && (unknown_callee || defaults_reassigned(sig.decl) ||
-                                          contains(stored_attributes, StringRef("__code__")));
-    bool rekwdefaults   = !sig.builtin && (unknown_callee || defaults_reassigned(sig.decl) ||
-                                          contains(stored_attributes, StringRef("__code__")));
+    // the defaults of a function, a missing argument might have one at runtime. The relaxation is
+    // for the function the store names, for every user function when the module stores them
+    // through a value sema cannot name (an alias, a parameter), and for a call sema did not
+    // resolve (no check is lost)
+    bool redefaults   = !sig.builtin && (sig.decl == nullptr || defaults_reassigned(sig.decl));
+    bool rekwdefaults = redefaults;
     if (!missing_pos.empty() && !redefaults) {
         if (sig.builtin) {
             arity(n,

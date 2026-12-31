@@ -294,14 +294,17 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   possible; a class with ``__getattr__`` / ``__getattribute__`` has every attribute
 * ``exec``, ``globals()``, ``vars()``, ``builtins.x = v`` or ``from m import *`` of an unknown
   module make every name possible; the names of a class body with a ``metaclass=`` too
-  (``__prepare__``)
+  (``__prepare__``). They stay module wide: the code ``exec`` runs may bind a name another
+  function of the module reads
 * ``sys.modules``, ``sys.meta_path``, ``sys.path`` or ``builtins.__import__ = hook`` make every
   import possible; so does ``if TYPE_CHECKING:``
 * the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
 * an unknown operand gives an unknown result
-* ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...`` relax the checks
-  of the missing arguments for ``f`` only: the other functions of the module keep them (a call
-  sema could not resolve keeps the rule, the object of the store may be that function)
+* ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...`` written at module
+  level, where ``f`` is the function of the module, relax the checks of the missing arguments for
+  ``f`` only: the other functions of the module keep them. A store through a value sema cannot
+  name (``g = f``, ``def set(fn): fn.__defaults__ = ()``, ``C.m.__defaults__ = ()``) relaxes them
+  for every user function of the module, and so does a call sema could not resolve
 
 Differences from python
 -----------------------
