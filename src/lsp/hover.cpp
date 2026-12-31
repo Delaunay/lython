@@ -408,7 +408,6 @@ DiagnosticRange identifier_range(std::string const& line, DiagnosticRange const&
 NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 std::string const& text) {
     NameHit hit;
-    int     found_width = 0;
     // the definitions the walk read, and their parameters: the parameters are looked for after
     // the walk, so that a definition whose name is found is answered by the definition, not by a
     // parameter of another definition of the same line
@@ -428,6 +427,36 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
             break;
         }
     }
+
+    // the candidate under the cursor: the walk reads every word of the line and keeps the one the
+    // order of the kinds gives. A word of an import is answered by the import whatever else is on
+    // the line, the name of a definition by the definition it names, an attribute by the
+    // attribute, a `Name` last of all; of one kind the smallest word wins. The candidate is the
+    // hit itself, so the parameter pass at the end of the walk reads and writes the same one
+    auto candidate = [&hit](NameHit next) -> bool {
+        if (hit.kind == NameHit::Count) {
+            hit = next;
+            return true;
+        }
+        // a word of an import beats everything else on the line: `from m import x` has no `Name`
+        // of its own, and the module word of the line is not the answer to the name of its alias
+        if (next.kind == NameHit::Import) {
+            hit = next;
+            return true;
+        }
+        if (next.kind > hit.kind) {
+            return false;
+        }
+        if (next.kind < hit.kind) {
+            hit = next;
+            return true;
+        }
+        if (next.found_width < hit.found_width) {
+            hit = next;
+            return true;
+        }
+        return false;
+    };
 
     std::function<void(Node*)> walk = [&](Node* node) {
         if (node == nullptr) {
@@ -469,17 +498,20 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
             bool under = !inside_word || position.col < end_col || position.col == range.col_offset;
             // a `Name` is the weakest candidate: the name of a definition and a word of an import
             // are answered by what they name, not by the use of the name
-            if (under && (hit.node == nullptr || width < found_width)) {
+            if (under) {
                 Name const* name = cast<Name>(node);
                 if (name == nullptr) {
                     return;
                 }
-                hit.node          = name;
-                found_width       = width;
-                hit.id            = name->id;
-                hit.range         = DiagnosticRange::of(static_cast<Node const*>(name));
-                hit.imported_word = false;
-                hit.module_word    = false;
+                NameHit next;
+                next.node          = name;
+                next.id            = name->id;
+                next.range         = DiagnosticRange::of(static_cast<Node const*>(name));
+                next.kind          = NameHit::Name;
+                next.found_width   = width;
+                next.imported_word = false;
+                next.module_word   = false;
+                candidate(std::move(next));
             }
             return;
         }
@@ -496,14 +528,15 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 DiagnosticRange const word = identifier_range(line, range, attr->attr);
                 if (word.known() && position.col >= word.col_offset && position.col < word.end_col_offset) {
                     int width = word.end_col_offset - word.col_offset;
-                    if (hit.node == nullptr || width < found_width) {
-                        hit.node          = attr;
-                        found_width       = width;
-                        hit.id            = attr->attr;
-                        hit.range         = word;
-                        hit.imported_word = false;
-                        hit.module_word    = false;
-                    }
+                    NameHit next;
+                    next.node          = attr;
+                    next.id            = attr->attr;
+                    next.range         = word;
+                    next.kind          = NameHit::Attribute;
+                    next.found_width   = width;
+                    next.imported_word = false;
+                    next.module_word   = false;
+                    candidate(std::move(next));
                     return;
                 }
             }
@@ -535,17 +568,18 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                 // `from m import x` has no `Name` of its own, and the `x` of an alias is not the
                 // name of a definition of the document. The module of the statement is the module
                 // itself, the names and the aliases are the definitions they bind
-                hit.node          = node;
-                hit.id            = name;
-                hit.range         = word;
-                hit.parameter     = false;
-                hit.imported_word = true;
-                hit.module_word   = is_module;
+                NameHit next;
+                next.node          = node;
+                next.id            = name;
+                next.range         = word;
+                next.kind          = NameHit::Import;
+                next.found_width   = int(str(name).size());
+                next.parameter     = false;
+                next.imported_word = true;
+                next.module_word   = is_module;
+                candidate(std::move(next));
                 return true;
             };
-            // the names of the statement are read first: the module word of the line is the last
-            // candidate, and it is dropped when a name of the same line is under the cursor
-            bool name_word = false;
             // the column of the `as` name of an alias: the parser gives no location to the alias of
             // an `as`, only to the name it renames, so the word is looked for after it
             auto asname_col = [](Alias const& alias) -> int {
@@ -561,13 +595,9 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                     // whole alias (the path and its `as name`), so the word is looked for at its
                     // column
                     for (Alias const& alias: import->names) {
-                        if (import_word(alias.name, alias.col_offset, true)) {
-                            name_word = true;
-                        }
+                        import_word(alias.name, alias.col_offset, true);
                         if (alias.asname.has_value()) {
-                            if (import_word(alias.asname.value(), asname_col(alias), false)) {
-                                name_word = true;
-                            }
+                            import_word(alias.asname.value(), asname_col(alias), false);
                         }
                     }
                 }
@@ -579,19 +609,15 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                     // no location), so its word is looked for after the keyword that introduces the
                     // statement: the first word of the line, which is the module of `from m import x`
                     for (Alias const& alias: from->names) {
-                        if (import_word(alias.name, alias.col_offset, false)) {
-                            name_word = true;
-                        }
+                        import_word(alias.name, alias.col_offset, false);
                         if (alias.asname.has_value()) {
-                            if (import_word(alias.asname.value(), asname_col(alias), false)) {
-                                name_word = true;
-                            }
+                            import_word(alias.asname.value(), asname_col(alias), false);
                         }
                     }
+                    // the module of the statement is the first word of the line: it is a candidate
+                    // of its own kind, and the name of an alias under the cursor beats it
                     if (from->module.has_value() && str(from->module.value()).size() > 0) {
-                        if (!name_word) {
-                            import_word(from->module.value(), 0, true);
-                        }
+                        import_word(from->module.value(), 0, true);
                     }
                 }
             }
@@ -621,19 +647,18 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
                     // the line (`def f(x)` has a `Name` of `x` too, and a `Name` of the same word
                     // is a use of it): the name of a definition beats a `Name` and an `Attribute`,
                     // a word of an import beats it
-                    // a word of an import beats the name of a definition on the same line: the
-                    // words of an alias of an earlier import of the line are read by the walk of
-                    // this statement, and the `def` of the line is not the answer to them
-                    if (hit.node == nullptr || !hit.imported_word) {
-                        hit.node          = node;
-                        found_width       = width;
-                        hit.id            = name;
-                        hit.range         = word;
-                        hit.imported_word = false;
-                        // the name of a definition is the definition: a parameter of the same
-                        // word is not looked for again after the walk
-                        hit.parameter      = false;
-                    }
+                    NameHit next;
+                    next.node          = node;
+                    next.id            = name;
+                    next.range         = word;
+                    next.kind          = NameHit::Definition;
+                    next.found_width   = width;
+                    next.imported_word = false;
+                    next.module_word   = false;
+                    // the name of a definition is the definition: a parameter of the same word is
+                    // not looked for again after the walk
+                    next.parameter = false;
+                    candidate(std::move(next));
                 }
             }
         }
@@ -674,16 +699,19 @@ NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
             if (word.known() && position.col >= word.col_offset &&
                 position.col < word.end_col_offset) {
                 int width = word.end_col_offset - word.col_offset;
-                // the name of a definition is answered by the definition, not by a parameter of
-                // the same word
-                if (!hit.parameter && (hit.node == nullptr || width < found_width)) {
-                    hit.node          = definition;
-                    found_width       = width;
-                    hit.id            = param.name;
-                    hit.range         = word;
-                    hit.imported_word = false;
-                    hit.parameter      = true;
-                }
+                // the parameters are the weakest candidates and they are read last: the name of a
+                // definition is answered by the definition, not by a parameter of the same word,
+                // and a word of an import is answered by the import
+                NameHit next;
+                next.node          = definition;
+                next.id            = param.name;
+                next.range         = word;
+                next.kind          = NameHit::Name;
+                next.found_width   = width;
+                next.imported_word = false;
+                next.module_word   = false;
+                next.parameter     = true;
+                candidate(std::move(next));
             }
         }
     }

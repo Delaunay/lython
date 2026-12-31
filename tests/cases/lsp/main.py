@@ -1,18 +1,21 @@
-from greeter import greet
+import nav_greeter
+from nav_greeter import greet
+from nav_greeter import shout as yell
 message = greet("world")
 greeting = message
-from greeter import greet as hi
-
-other = hi("lython")
-
-import greeter
-
-print(greeter.shout("again"))
+print(nav_greeter.shout("again"))
+print(yell("x"))
 print(undefined_name)
 
 
+def helper(count: int) -> int:
+    total = count + 1
+    return total
+
+
 def main():
-    print(greet("main"))
+    print(helper(2))
+    print(greeting)
 
 
 main()

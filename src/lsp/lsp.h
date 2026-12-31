@@ -135,14 +135,6 @@ class DocumentStore
     void          add_import_path(String const& path);
     Array<String> import_paths() const;
 
-    // the file a module of the analysis was read from, looked up in the same order and with the
-    // same names as the import itself (the working directory of the process first, then the import
-    // paths of the store). Empty when no directory holds it. The importer of the store looks a
-    // module up in its own paths, which are not those of the server, so the file of an imported
-    // module is looked up here: the AST of that module is owned by the importer, and its ranges
-    // are about the file it was read from
-    std::string lookup_module_file(String const& name) const;
-
     // the file a module the analysis imported was read from, empty when the server did not read
     // it (a module of the runtime, a module that was not found). The AST of an imported module is
     // owned by the importer, so its ranges are converted with that file, not with the text of the
@@ -239,6 +231,22 @@ struct NameHit {
     // answered by the module itself, not by the name the import binds. False for the names of an
     // import and for their aliases, which are answered by the definition they bind
     bool module_word = false;
+
+    // the kinds of the words `name_at` reads, ordered from the strongest to the weakest: a word
+    // of an import is answered by the import whatever else is on the line, the name of a
+    // definition by the definition it names, an attribute by the attribute, a `Name` last of all
+    // (a `Name` is a use, the others are declarations). Of one kind the smallest word wins
+    enum WordKinds : int {
+        Import     = 0,
+        Definition = 1,
+        Attribute  = 2,
+        Name       = 3,
+        Count      = 4,
+    };
+    // the kind of the word the pass read (`WordKinds::Count`: no word yet) and its width in
+    // bytes: the two together order the candidates of the line
+    int kind        = WordKinds::Count;
+    int found_width = 0;
 };
 
 // the word under the cursor of a module at a lython location (a line from 1, a column in bytes):
