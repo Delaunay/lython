@@ -199,10 +199,10 @@ TEST_CASE("Query_Find_References") {
         // the call of g, the call of C.m, the read of the alias, the callback of apply(f, 2), the
         // call of through_alias, the two hundred calls of many()
         REQUIRE(number(at(answer, "total")) == 205);
-        // every use of the name is reported: the bound of the answer is the one of `max_results`,
-        // and `total` counts every use there is
-        REQUIRE(size_of(at(answer, "uses")) == 205);
-        REQUIRE_FALSE(flag(at(answer, "truncated")));
+        // the bound: the answer holds at most `max_results` uses and says it is truncated, `total`
+        // counts every use there is
+        REQUIRE(size_of(at(answer, "uses")) == MAX_RESULTS);
+        REQUIRE(flag(at(answer, "truncated")));
         REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
 
         json::Array const& uses = at(answer, "uses").as_array();
@@ -222,8 +222,11 @@ TEST_CASE("Query_Find_References") {
     }
 
     SECTION("filtered by kind") {
-        auto calls = find_references(q.index, "f", "call");
+        // the bound is the one of the answer: two hundred and three calls, fifty of them reported
+        auto calls = find_references(q.index, "f", "call", 10);
         REQUIRE(number(at(calls, "total")) == 203);
+        REQUIRE(size_of(at(calls, "uses")) == 10);
+        REQUIRE(flag(at(calls, "truncated")));
         for (json::Value const& use: at(calls, "uses").as_array()) {
             REQUIRE(text(at(use, "kind")) == "call");
         }
@@ -231,7 +234,18 @@ TEST_CASE("Query_Find_References") {
         auto reads = find_references(q.index, "f", "read");
         // the read of the alias (`alias = f`) and the argument of the callback (`apply(f, 2)`)
         REQUIRE(number(at(reads, "total")) == 2);
+        REQUIRE(size_of(at(reads, "uses")) == 2);
         REQUIRE(text(at(at(reads, "uses").as_array()[0], "kind")) == "read");
+    }
+
+    SECTION("the bound of max_results") {
+        // a name used two hundred and five times, asked for ten: ten uses, `truncated`, and the
+        // total of every use there is
+        auto answer = find_references(q.index, "f", "all", 10);
+        REQUIRE(size_of(at(answer, "uses")) == 10);
+        REQUIRE(flag(at(answer, "truncated")));
+        REQUIRE(number(at(answer, "total")) == 205);
+        REQUIRE(number(at(answer, "max_results")) == 10);
     }
 
     SECTION("the uses are matched by the definition, not by the name") {
@@ -241,6 +255,38 @@ TEST_CASE("Query_Find_References") {
         REQUIRE(number(at(answer, "total")) >= 1);
         for (json::Value const& use: at(answer, "uses").as_array()) {
             REQUIRE(text(at(at(use, "target"), "module")) == "mod");
+        }
+    }
+
+    SECTION("a local of the same name is not a use of the definition") {
+        // `local()` of the fixture binds its own `f` (a parameter): the uses of that `f` are uses
+        // of the parameter, and a match by name would count them as uses of the module level `f`
+        SourceIndex index;
+        index.load(fixture("shadow.py"));
+        index.load_imports();
+        index.build();
+        index.collect();
+        // `f` of the entry module and `f` of the module `shadowed` are two definitions of one name:
+        // the call of `f(1)` of the entry module is a use of the first, the call of
+        // `shadowed.f(1)` and the call of `f(1)` of `shadowed.g` are uses of the second. A match
+        // by name would count all three under every definition
+        auto answer = find_references(index, "f", "all");
+        REQUIRE(number(at(answer, "total")) == 3);
+        int own = 0;
+        for (json::Value const& use: at(answer, "uses").as_array()) {
+            String const module = text(at(at(use, "target"), "module"));
+            REQUIRE((module == String() || module == String("shadowed")));
+            REQUIRE(text(at(at(use, "target"), "name")) == "f");
+            if (module == String()) {
+                own += 1;
+            }
+        }
+        // the one call of the entry module, and not the two of the module
+        REQUIRE(own == 1);
+        auto theirs = find_references(index, "shadowed.f", "all");
+        REQUIRE(number(at(theirs, "total")) == 2);
+        for (json::Value const& use: at(theirs, "uses").as_array()) {
+            REQUIRE(text(at(at(use, "target"), "module")) == "shadowed");
         }
     }
 
@@ -287,13 +333,79 @@ TEST_CASE("Query_Callers") {
     }
 
     SECTION("the calls of a function are bounded by max_results") {
-        // `many()` calls `f` two hundred times: the answer holds at most `max_results` of them
+        // `many()` calls `f` two hundred times: the answer holds at most `max_results` edges, the
+        // groups are the ones of those edges and the answer says it is truncated
         auto answer = callers(q.index, "f", 1, 10);
-        REQUIRE(size_of(at(answer, "callers")) <= 10);
+        REQUIRE(size_of(at(answer, "edges")) == 6);
+        REQUIRE(number(at(answer, "total")) == 6);
         REQUIRE(number(at(answer, "max_results")) == 10);
+        // the node budget of the traversal is the bound the caller asked for, so the search stops
+        // before it has read every call site of `many()`
+        REQUIRE(flag(at(answer, "truncated")));
         for (json::Value const& group: at(answer, "callers").as_array()) {
             REQUIRE(size_of(at(group, "sites")) <= 10);
         }
+    }
+
+    SECTION("the bound counts the edges, not the groups") {
+        // the bound is the one of `max_results` and it counts the edges: a group holds the edges
+        // the answer reports and no group is reported without one
+        auto answer = callers(q.index, "f", 1, 2);
+        REQUIRE(size_of(at(answer, "edges")) == 2);
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            REQUIRE(size_of(at(group, "sites")) >= 1);
+        }
+        // the groups are the ones the edges were read from: two edges, at most two groups
+        REQUIRE(size_of(at(answer, "callers")) <= 2);
+        REQUIRE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("an answer that read the whole graph is not truncated") {
+        // `rec` calls itself once and nothing else calls it: the traversal read every edge of it
+        auto answer = callers(q.index, "rec", 1, 50);
+        REQUIRE(size_of(at(answer, "edges")) == 1);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
+        REQUIRE(number(at(answer, "total")) == 1);
+
+        // `g` calls `f` once and `f` calls nothing: one edge, and the traversal of a depth of two
+        // has read the whole graph of `g` -- nothing left to read
+        auto g = callees(q.index, "g", 2, 10);
+        REQUIRE(size_of(at(g, "edges")) == 1);
+        REQUIRE_FALSE(flag(at(g, "truncated")));
+        REQUIRE(number(at(g, "total")) == 1);
+    }
+
+    SECTION("a call site is read once, however many paths reach it") {
+        // `f0` calls `f1` .. `f9`, every one of them calls `leaf` ten times: read backwards from
+        // `leaf` at depth 2 the group of `f1` holds its one call site and not one per path
+        SourceIndex index;
+        index.load(fixture("fanout.py"));
+        index.build();
+        index.collect();
+        auto answer = callers(index, "leaf", 2, 500);
+        int f1_sites = 0;
+        bool found   = false;
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) == "f1") {
+                found    = true;
+                f1_sites = int(size_of(at(group, "sites")));
+            }
+        }
+        REQUIRE(found);
+        REQUIRE(f1_sites == 1);
+        // the group of `leaf` holds the ten call sites of one of them, not a hundred of every path
+        for (json::Value const& group: at(answer, "callers").as_array()) {
+            if (text(at(group, "name")) == "leaf") {
+                REQUIRE(size_of(at(group, "sites")) == 10);
+            }
+        }
+        // read forwards, `f0` reaches every one of them: the fanout is read to the depth the
+        // caller asked for, the budget is the one of `max_results`
+        auto forwards = callees(index, "f0", 2, 500);
+        auto const reached = names_of(at(forwards, "callees"));
+        REQUIRE(has(reached, "f5"));
+        REQUIRE(has(reached, "f9"));
+        REQUIRE(has(reached, "leaf"));
     }
 
     SECTION("the call through a method is grouped by it") {
@@ -366,6 +478,20 @@ TEST_CASE("Query_Callers") {
         REQUIRE(number(at(callers(q.index, "f", 0), "depth")) == 1);
     }
 
+    SECTION("a deep call graph is read to the depth the caller asked for") {
+        // `deep` reaches `f` through thirteen calls: with a budget of its own the search stopped
+        // before the last levels, the budget is the one of `max_results`
+        SourceIndex index;
+        index.load(fixture("queries.py"));
+        index.build();
+        index.collect();
+        auto answer = callers(index, "f", 5, 500);
+        auto const names = names_of(at(answer, "callers"));
+        REQUIRE(has(names, "deep_12"));
+        REQUIRE(has(names, "deep_1"));
+        REQUIRE(has(names, "deep"));
+    }
+
     SECTION("the edges are reported") {
         auto answer = callers(q.index, "f", 1);
         REQUIRE_FALSE(at(answer, "edges").as_array().empty());
@@ -410,6 +536,24 @@ TEST_CASE("Query_Callees") {
         auto answer = callees(q.index, "apply", 1);
         REQUIRE(size_of(at(answer, "callees")) == 0);
         REQUIRE(has_note(answer, "fn"));
+    }
+
+    SECTION("the bound is the one of max_results") {
+        // `g` calls `f` once: one edge, one group, nothing left to read, whatever the bound
+        // `g` calls `f` and `f` calls nothing: one edge, and the traversal of a depth of one
+        // stops at the level below it
+        auto answer = callees(q.index, "g", 1, 1);
+        REQUIRE(size_of(at(answer, "edges")) == 1);
+        REQUIRE(number(at(answer, "total")) == 1);
+        REQUIRE(size_of(at(answer, "callees")) == 1);
+        REQUIRE(flag(at(answer, "truncated")));
+
+        // one level deeper the search has read the whole graph of `g`: nothing left to read
+        auto two = callees(q.index, "g", 2, 2);
+        REQUIRE(size_of(at(two, "edges")) == 1);
+        REQUIRE(number(at(two, "total")) == 1);
+        REQUIRE(size_of(at(two, "callees")) == 1);
+        REQUIRE_FALSE(flag(at(two, "truncated")));
     }
 
     SECTION("a call the index cannot resolve is a note, never dropped") {
@@ -560,6 +704,42 @@ TEST_CASE("Query_Unused") {
         // `kept` is the name `__all__` exports: it is not reported as unused, `dropped` is
         REQUIRE_FALSE(has(names_of(at(answer, "functions")), "kept"));
         REQUIRE(has(names_of(at(answer, "functions")), "dropped"));
+    }
+
+    SECTION("a tuple __all__ of the entry module is read") {
+        // `kept = "kept"` and `__all__ = ("kept",)` of the entry module: nothing refers to either
+        // of them, `kept` is exported and `dropped` is not
+        SourceIndex index;
+        index.load(fixture("exported.py"));
+        index.build();
+        index.collect();
+        auto answer = unused(index, "");
+        REQUIRE_FALSE(has(names_of(at(answer, "variables")), "kept"));
+        REQUIRE_FALSE(has(names_of(at(answer, "functions")), "kept"));
+        REQUIRE(has(names_of(at(answer, "functions")), "dropped"));
+        // the answer says what it read: the module has one unused definition (`dropped`), `kept`
+        // is exported and nothing else of the module is unused
+        REQUIRE(number(at(answer, "total")) == 1);
+        REQUIRE(size_of(at(answer, "functions")) == 1);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
+    }
+
+    SECTION("the unused definitions are bounded") {
+        // the fixture has more unused definitions than the bound asked for: the answer holds
+        // `max_results` of them, says it is truncated and counts every one there is
+        auto answer = unused(q.index, "", 1);
+        REQUIRE(size_of(at(answer, "functions")) + size_of(at(answer, "classes")) +
+                    size_of(at(answer, "methods")) + size_of(at(answer, "imports")) +
+                    size_of(at(answer, "variables")) == 1);
+        REQUIRE(flag(at(answer, "truncated")));
+        REQUIRE(number(at(answer, "total")) >= 1);
+
+        auto whole = unused(q.index, "");
+        REQUIRE_FALSE(flag(at(whole, "truncated")));
+        REQUIRE(number(at(whole, "total")) ==
+                    int(size_of(at(whole, "functions")) + size_of(at(whole, "classes")) +
+                        size_of(at(whole, "methods")) + size_of(at(whole, "imports")) +
+                        size_of(at(whole, "variables"))));
     }
 
     SECTION("a name a decorator or a base class refers to is used") {

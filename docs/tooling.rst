@@ -139,7 +139,7 @@ them.
 .. code-block:: cpp
 
    json::Value find_definition(SourceIndex const&, String const& symbol,
-                               int line = 0, int col = 0, int max_results = MAX_RESULTS);
+                               int line = -1, int col = -1, int max_results = MAX_RESULTS);
    json::Value find_references(SourceIndex const&, String const& symbol,
                                String const& kind = "all", int max_results = MAX_RESULTS);
    json::Value callers(SourceIndex const&, String const& function,
@@ -151,9 +151,10 @@ them.
    json::Value unused(SourceIndex const&, String const& scope = "",
                       int max_results = MAX_RESULTS);
 
-``MAX_RESULTS`` (50) is the default bound and ``HARD_CAP`` (1000) the one a caller cannot go past;
+``MAX_RESULTS`` (50) is the default bound and ``HARD_CAP`` (500) the one a caller cannot go past;
 ``MAX_DEPTH`` (5) caps a transitive query. ``tests/tooling_query_test.cpp`` runs them on
-``tests/tooling/queries.py``.
+``tests/tooling/queries.py`` (and on ``fanout.py``, ``exported.py``, ``alias.py``, ``methods.py``,
+``shadow.py`` and the ``dynamic_*.py`` fixtures of the same directory).
 
 ``find_definition``
 ~~~~~~~~~~~~~~~~~~~
@@ -169,10 +170,11 @@ to. A name that is not there, or a position with no name at it, answers a note.
 
 Every ``Use`` whose target is the definition of the symbol -- matched by node, not by name, so a
 local ``f`` is not a use of the module ``f`` -- filtered by ``kind`` (``read``, ``write``, ``call``
-or ``all``) and sorted by (file, lineno). Every use of the name is reported: the bound a caller
-asked for is the one of ``max_results`` and ``total`` counts every use there is. A name the symbol
-table does not have (a parameter, a local, an attribute of an object) still answers the uses that
-were never resolved.
+or ``all``) and sorted by (file, lineno). The answer holds at most ``max_results`` uses, ``total``
+counts every use there is and ``truncated`` says the answer stopped before it had read them all (a
+name used two hundred and five times answers fifty uses with ``total: 205`` and
+``truncated: true``). A name the symbol table does not have (a parameter, a local, an attribute of
+an object) still answers the uses that were never resolved.
 
 ``callers`` and ``callees``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -185,12 +187,21 @@ detection: a callee already on the current path stops the walk and the edge is m
 ``"cycle": true``. A recursive function is a caller of itself: the edge is kept and marked.
 ``callees`` resolves every callee to a definition (``builtin`` / ``native`` come from the stub and
 from ``rvm::is_native_module``); the ones it could not resolve (``obj.method()``, ``getattr(m,
-"f")()``, a call of a parameter) are listed under ``unresolved``, never dropped. The note of such a
-call names the callee as it was written (``CallSite::callee_text``: the name of a ``Name``, the
-attribute of an ``Attribute``, the source text of anything else), so ``getattr(m, "f")(1)`` is
-reported as ``getattr``, not as an anonymous call. The names the analysis of the module left
-unresolved (the attribute of an ``AttributeError``, ``obj.method()``) are notes of the answer too,
-read from the module the query named.
+"f")()``, a call of a parameter) are listed under ``unresolved``, never dropped.
+
+The bound of both is the one of ``max_results`` and it counts the **edges**: ``total`` is the
+number of call sites the traversal read, ``shown`` -- what the ``edges`` array holds -- the ones
+the answer reports and ``truncated`` says whether the answer stopped before it had read them all.
+A group is reported only when it holds an edge the answer reports, so a group is never listed
+without a site of its own. The traversal reads each neighbour once per level and each call site
+once, however many paths reach it, and its node budget is the bound the caller asked for
+(``max_results * 8`` call sites).
+
+The note of such a call names the callee as it was written (``CallSite::callee_text``: the name of
+a ``Name``, the attribute of an ``Attribute``, the source text of anything else), so
+``getattr(m, "f")(1)`` is reported as ``getattr``, not as an anonymous call. The names the analysis
+of the module left unresolved (the attribute of an ``AttributeError``, ``obj.method()``) are notes
+of the answer too, read from the module the query named.
 
 ``call_paths``
 ~~~~~~~~~~~~~~
@@ -212,7 +223,8 @@ name between two ``__``), the names a decorator or a base class refers to, and e
 module that writes a name the index cannot see (``exec``, ``eval``, ``globals``, ``locals``,
 ``builtins.x = v``: the module binds a name sema did not resolve). A call the index could not
 resolve is not one of them: it is a note of the answer and the query still reports the names of the
-module that are unused. Every unused definition is reported -- the bound a caller asked for is the
-one of ``max_results`` and ``total`` counts every one there is. The answer is
+module that are unused. The answer holds at most ``max_results`` of them, ``total`` counts every
+unused definition of the module and ``truncated`` says the answer stopped before it had read them
+all. The answer is
 ``{"functions": [...], "classes": [...], "methods": [...], "imports": [...], "variables": [...]}``
 with the usual tail.
