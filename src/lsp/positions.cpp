@@ -122,10 +122,14 @@ std::size_t line_end(Lines const& lines, std::size_t line, std::string_view text
 }  // namespace
 
 bool lsp_position(LythonPosition const& position, std::string const& text, LspPosition& out) {
+    return lsp_position(position, text, split_lines(text), out);
+}
+
+bool lsp_position(LythonPosition const& position, std::string const& text, Lines const& lines,
+                  LspPosition& out) {
     if (position.line < 1) {
         return false;
     }
-    Lines const lines = split_lines(text);
     if (std::size_t(position.line) > lines.starts.size()) {
         return false;
     }
@@ -144,7 +148,12 @@ bool lsp_position(LythonPosition const& position, std::string const& text, LspPo
 }
 
 bool lsp_range(DiagnosticRange const& range, std::string const& text, LspRange& out) {
-    if (!lsp_position({range.lineno, range.col_offset}, text, out.start)) {
+    return lsp_range(range, text, split_lines(text), out);
+}
+
+bool lsp_range(DiagnosticRange const& range, std::string const& text, Lines const& lines,
+               LspRange& out) {
+    if (!lsp_position({range.lineno, range.col_offset}, text, lines, out.start)) {
         return false;
     }
     // an unknown end is the start (an empty range)
@@ -155,7 +164,7 @@ bool lsp_range(DiagnosticRange const& range, std::string const& text, LspRange& 
     // a range of a token (DiagnosticRange::of(lineno, col, end_col), the parse errors) has an end
     // column but no end line: it ends on its own line
     int const end_line = range.end_lineno >= 1 ? range.end_lineno : range.lineno;
-    return lsp_position({end_line, range.end_col_offset}, text, out.end);
+    return lsp_position({end_line, range.end_col_offset}, text, lines, out.end);
 }
 
 bool lython_position(LspPosition const& position, std::string const& text, LythonPosition& out) {
@@ -186,8 +195,12 @@ jsonrpc::Value position_json(LspPosition const& position) {
 }
 
 jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text) {
+    return range_json(range, text, split_lines(text));
+}
+
+jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text, Lines const& lines) {
     LspRange lsp;
-    if (!lsp_range(range, text, lsp)) {
+    if (!lsp_range(range, text, lines, lsp)) {
         return jsonrpc::Value();
     }
     jsonrpc::Object members;
