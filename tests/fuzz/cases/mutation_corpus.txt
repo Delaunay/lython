@@ -1,0 +1,29 @@
+#
+# The checked-in mutant corpus: one small program (mutation_base.py) and, per mutation, the
+# diagnostic it must give. The mutation semantics are pinned here even if the generator of
+# tests/fuzzer/gr_typed.cpp changes; the seeded cases of tests/fuzz_test.cpp (FUZZ_mutations)
+# are the breadth.
+#
+# One line per mutation, `#` comments and blank lines ignored:
+#
+#   <mutation> <code> <line> <name> <fragment>
+#
+#   mutation   the name of the mutation (fuzz_mutate.h, Mutation)
+#   code       the stable diagnostic code the mutant must give ("-" when the mutation is not
+#              applied to the program: the program has no line of that shape)
+#   line       the line the mutation touched, 1-based, in the mutated program, or "-" for a
+#              record of the parser, which is reported where the parser stopped and not on the
+#              line the mutation touched (its line is only checked to be a line of the mutant)
+#   name       the name the mutation defined or used ("-" when it has none)
+#   fragment   what the message must say ("-" when only the code is checked)
+#
+# `line` is a line of the MUTATED program: `delete_definition` drops a line, so every line
+# after it moves up by one.
+#
+delete_definition  E-name-undefined      11  i0  -
+annotation_type    E-type-incompatible   2   i0  -
+call_arity         E-type-arity          9   -   -
+drop_bracket       E-syntax              -   -   -
+bad_indent         E-indentation         -   -   -
+return_outside     E-syntax              -   -   'return' outside function.
+break_outside      -                     -   -   -

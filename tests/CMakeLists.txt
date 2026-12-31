@@ -31,6 +31,7 @@ SET(TEST_LIBRARIES
 # generate-then-break tests link it too), the `fuzzer` command line alone in its own file
 ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/fuzz_harness.cpp
+  fuzzer/fuzz_mutate.cpp
   fuzzer/gr_expression.cpp
   fuzzer/gr_statement.cpp
   fuzzer/gr_pattern.cpp
@@ -66,6 +67,15 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
 SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
+
+# the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program and
+# FUZZ_mutations_strict_cli runs the same mutants through the CLI contract, so a slow sweep can
+# be run by itself (`ctest -R "^fuzz\.mutations$"`) while `fuzz` keeps the whole binary
+ADD_TEST(
+  NAME fuzz.mutations
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test -c FUZZ_mutations,FUZZ_mutations_strict_cli,FUZZ_mutations_corpus)
+SET_TESTS_PROPERTIES(fuzz.mutations PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
