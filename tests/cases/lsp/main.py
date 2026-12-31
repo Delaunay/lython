@@ -77,3 +77,7 @@ def g7():
 
 def g8():
     del greeting
+
+
+def g9():
+    return [message for message in range(message)]

@@ -127,7 +127,10 @@ location or an array; the array is the one this server answers, so a client read
 The word is mapped to the definition it is bound to:
 
 * a ``Name``: the target of the assignment that binds it, the definition of the value of its
-  binding (``document.sema->bindings.find(id)``) when the binding has no target of its own;
+  binding (``document.sema->bindings.find(id)``) when the binding has no target of its own. A name
+  imported from another module is answered by the definition that module holds under the name:
+  the target ``c`` of ``c = d = 3``, not the value ``3``, so the import word and every use of it
+  share one definition;
 * the name of a ``def`` / ``class``: the definition itself;
 * a parameter: the definition it belongs to;
 * an ``Attribute``: the statement sema resolved it to (``attr->resolved->stmt``);
@@ -200,8 +203,6 @@ Known limits of the navigation
   found) has no definition location: its ranges are not about a source the client can open. Its
   references are still answered, from the documents that hold it;
 * the type parameters of ``def f[T]()`` are read as names of the scope around the ``def``;
-* sema binds the value of ``c = d = 3`` to its first target only: the import word of ``d`` in
-  ``from m import c, d`` is not a reference of ``d``;
 * a definition of another module is answered from the file the importer read: an unsaved change
   of that module in the client moves no range;
 * the references are looked for in the documents the server holds, not in the workspace of the
