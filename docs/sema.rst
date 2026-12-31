@@ -286,10 +286,12 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   an ``Enum``), an annotation ``C[X]`` of a class defining ``__class_getitem__`` is unknown
   (``InitVar[int]``), a ``__new__`` that does not say it returns its class gives an unknown value
   (the classes of ``lib/itertools.py``) and ``from typing import Any`` is the marker ``Any``
-* an attribute stored anywhere in the module (``o.x = v``, ``setattr(o, "x", v)``) may exist on
-  any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned
-  later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has
-  every attribute
+* an attribute stored on a value whose class sema cannot name (``o.x = v``, ``setattr(o, "x", v)``
+  where ``o`` is not a class of the module) may exist on any object; an attribute stored on a
+  class of the module (``self.x = v`` in a method of ``C``, ``C.x = v``, ``setattr(C, "x", v)``)
+  exists on that class and on its subclasses, not on the other classes of the module; ``__dict__``,
+  ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned later make every attribute
+  possible; a class with ``__getattr__`` / ``__getattribute__`` has every attribute
 * ``exec``, ``globals()``, ``vars()``, ``builtins.x = v`` or ``from m import *`` of an unknown
   module make every name possible; the names of a class body with a ``metaclass=`` too
   (``__prepare__``)
@@ -297,6 +299,9 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   import possible; so does ``if TYPE_CHECKING:``
 * the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
 * an unknown operand gives an unknown result
+* ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...`` relax the checks
+  of the missing arguments for ``f`` only: the other functions of the module keep them (a call
+  sema could not resolve keeps the rule, the object of the store may be that function)
 
 Differences from python
 -----------------------

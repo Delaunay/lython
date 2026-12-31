@@ -2386,6 +2386,44 @@ TEST_CASE("SEMA_Soundness") {
          {}},
         // f.__defaults__ = (...): a missing argument might have a default at runtime
         {"reassigned_defaults", "def f(x):\n    return x\nf.__defaults__ = (5,)\nprint(f())\n", {}},
+        // ... and only for that function: the module does not relax the calls of its other
+        // functions
+        {"defaults_of_one_function",
+         "def g(a, b):\n    return a + b\n"
+         "def f(x):\n    return x\n"
+         "f.__defaults__ = (5,)\n"
+         "print(g(1, 2))\n"
+         "print(g(1))\n",
+         {"TypeError: g() missing 1 required positional argument: 'b'"}},
+        // the store belongs to the class it is written on: an attribute stored on C exists on C
+        // and on its subclasses, not on the other classes of the module
+        {"stored_on_one_class",
+         "class A:\n"
+         "    pass\n"
+         "class B:\n"
+         "    pass\n"
+         "A.x = 1\n"
+         "print(B().x)\n",
+         {"AttributeError: 'B' has no attribute 'x'"}},
+        // the same through setattr, and through self in a method of the class
+        {"stored_on_one_class_self",
+         "class A:\n"
+         "    def get(self):\n"
+         "        self.x = 1\n"
+         "        return self.x\n"
+         "class B:\n"
+         "    pass\n"
+         "setattr(B, 'y', 2)\n"
+         "print(A().get(), B().y)\n",
+         {}},
+        {"stored_on_one_class_setattr",
+         "class A:\n"
+         "    pass\n"
+         "class B:\n"
+         "    pass\n"
+         "setattr(A, 'x', 1)\n"
+         "print(B().x)\n",
+         {"AttributeError: 'B' has no attribute 'x'"}},
         // builtins.__import__ = hook: an import binds whatever the hook returns
         {"import_hook", "import builtins\nbuiltins.__import__ = lambda *a: 42\nimport anything\n", {}},
         {"lowered_builtins_store", "import builtins\nbuiltins.injected = 1\nprint(injected)\n", {}},
