@@ -1411,7 +1411,7 @@ static std::size_t node_size(NodeKind kind) {
     }
 }
 
-static std::vector<std::string> stub_snapshot() {
+static std::vector<std::string> stub_snapshot(std::size_t from = 0) {
     std::vector<std::string>     snapshot;
     std::vector<GCObject const*> stack{builtin_stub().module};
     while (!stack.empty()) {
@@ -1426,11 +1426,21 @@ static std::vector<std::string> stub_snapshot() {
         }
         std::string bytes(reinterpret_cast<char const*>(node), node_size(node->kind));
         if (ClassDef const* cls = cast<ClassDef>(const_cast<Node*>(node))) {
-            for (ClassDef::Attr const& attr: cls->attributes) {
-                bytes.append(reinterpret_cast<char const*>(&attr), sizeof(attr));
+            // the declarations of the class are made by the first lookup of it
+            // (BuiltinStub::ensure): a class that is not analysed yet has no attribute table to
+            // compare, it is compared once it is (its nodes are then in the tree of the stub, and
+            // a later analysis must not write into them)
+            if (StubClass const* stub_cls = builtin_stub().ensure(cls)) {
+                if (stub_cls->ready) {
+                    for (ClassDef::Attr const& attr: cls->attributes) {
+                        bytes.append(reinterpret_cast<char const*>(&attr), sizeof(attr));
+                    }
+                }
             }
         }
-        snapshot.push_back(str(node->kind).c_str() + std::string(": ") + bytes);
+        if (snapshot.size() >= from) {
+            snapshot.push_back(str(node->kind).c_str() + std::string(": ") + bytes);
+        }
     }
     return snapshot;
 }
@@ -1748,12 +1758,16 @@ TEST_CASE("SEMA_Import_Named_By_Its_Importer") {
     }
 }
 
+// the nodes of the stub, walked in the order of the tree: the analysis of a program reads them,
+// never writes into them. The declarations of a class are made by the first lookup of it, so the
+// stub grows while the programs are analysed: `before` is what the tree held before the analysis,
+// `after` what it holds now, the nodes that were there before must be the same.
 static std::string stub_changes(std::vector<std::string> const& before,
                                 std::vector<std::string> const& after) {
-    if (before.size() != after.size()) {
-        return "the number of nodes changed";
-    }
     std::string changed;
+    if (before.size() > after.size()) {
+        return "the stub lost nodes";
+    }
     for (std::size_t i = 0; i < before.size(); i++) {
         if (before[i] != after[i]) {
             changed += before[i].substr(0, before[i].find(':')) + " ";
@@ -1800,14 +1814,19 @@ TEST_CASE("SEMA_rvm_programs") {
             mod->package = String();
 
             // as the register VM runs it (rvm::compile_code): the calls are not rewritten
-            std::vector<std::string> stub_before = stub_snapshot();
-            REQUIRE(stub_before.size() > 1000);  // the nodes of the stub are its children
-            SemanticAnalyser sema;
+            // the declarations of a class of the stub are made by the first lookup of it
+            // (BuiltinStub::ensure): the stub grows while the programs are analysed, so the
+            // analysis of a program is compared with what was there before it, and the classes it
+            // analysed are compared by the programs that follow
+            std::size_t              stub_size = stub_snapshot().size();
+            std::vector<std::string> stub_before = stub_snapshot(stub_size);
+            REQUIRE(stub_size > 1000);  // the nodes of the stub are its children
+            SemanticAnalyser         sema;
             sema.rewrite_calls = false;
             sema.exec(mod, 0);
 
             {
-                std::string changes = stub_changes(stub_before, stub_snapshot());
+                std::string changes = stub_changes(stub_before, stub_snapshot(stub_size));
                 INFO(name << ": sema wrote into the nodes of builtins.pyi: " << changes);
                 CHECK(changes.empty());
             }
@@ -1862,9 +1881,11 @@ TEST_CASE("SEMA_rvm_programs") {
                 CHECK(lowered_errors.empty());
                 delete lowered;
 
-                std::string changes = stub_changes(stub_before, stub_snapshot());
+                std::size_t lowered_size = stub_snapshot().size();
+                std::string changes      = stub_changes(stub_before, stub_snapshot(stub_size));
                 INFO(name << ": the sema of the lowered program wrote into builtins.pyi: " << changes);
                 CHECK(changes.empty());
+                stub_size = lowered_size;
 
                 // SEMA -> FOLD -> SEMA: the folded program is valid, printed and parsed again
                 // (when the printer prints the program before the folding back as valid code)
@@ -1892,9 +1913,10 @@ TEST_CASE("SEMA_rvm_programs") {
                 CHECK(folded_lowered_errors.empty());
                 delete folded_lowered;
 
-                std::string folded_changes = stub_changes(stub_before, stub_snapshot());
+                std::string folded_changes = stub_changes(stub_before, stub_snapshot(stub_size));
                 INFO(name << ": the sema of the folded program wrote into builtins.pyi: " << folded_changes);
                 CHECK(folded_changes.empty());
+                stub_size = stub_snapshot().size();
             }
             delete mod;
         }
@@ -1970,8 +1992,11 @@ TEST_CASE("SEMA_Import_Shared") {
         REQUIRE(ImportLib::instance()->importfile(name) != nullptr);
     }
 
-    std::vector<std::string> before = stub_snapshot();
-    REQUIRE(before.size() > 1000);
+    // the threads analyse the classes of the stub they use for the first time: the stub grows
+    // while they run, the nodes that were there before must not change
+    std::size_t              before_size = stub_snapshot().size();
+    std::vector<std::string> before      = stub_snapshot(before_size);
+    REQUIRE(before_size > 1000);
 
     // the parse errors are collected per thread and checked on the main thread: the assertions
     // of Catch2 are not thread safe
@@ -2027,7 +2052,7 @@ TEST_CASE("SEMA_Import_Shared") {
         }
     }
 
-    std::string changes = stub_changes(before, stub_snapshot());
+    std::string changes = stub_changes(before, stub_snapshot(before_size));
     INFO("sema wrote into the nodes of builtins.pyi: " << changes);
     REQUIRE(changes.empty());
 

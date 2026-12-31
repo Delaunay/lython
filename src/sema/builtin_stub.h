@@ -93,6 +93,12 @@ struct BuiltinStub {
     // the programs are freed with their module
     SemanticAnalyser* stub_sema = nullptr;
 
+    // the module the declarations of the classes are made under: a class is analysed by the first
+    // lookup of it (ensure), which can run while a module of a program is being analysed, and the
+    // nodes of the class then belong to the stub, not to that module (they are read by every
+    // analysis of the process, and the module is freed with its analysis)
+    Module* stub_owner = nullptr;
+
     // the classes analysed so far: a counter for the tests (SEMA_Builtin_Stub), the lock is held
     // around it
     mutable std::atomic<int> analysed = 0;

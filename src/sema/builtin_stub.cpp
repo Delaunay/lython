@@ -535,6 +535,22 @@ static void analyse_class(BuiltinStub& stub, SemanticAnalyser& sema, StubClass* 
     bool      type_class = is_type_class(entry->name);
     bool      marker     = entry->name == "Protocol" || entry->name == "Any";
 
+    // the declarations of the class are made by the first lookup of it, which can run while a
+    // module of a program is being analysed: the nodes sema makes for the class (the types of its
+    // methods, the types of its attributes) belong to the stub, not to the module of that program
+    // (they are read by every analysis of the process, and the module of a program is freed with
+    // its analysis). They are made under the module of the stub, like the ones of the declarations
+    // parsed with it (load), so the ownership audit of a program does not see them.
+    GCObject* previous_owner = GCObject::shared_owner();
+    if (stub.stub_owner == nullptr) {
+        stub.stub_owner = cast<Module>(stub.module);
+    }
+    GCObject::shared_owner() = stub.stub_owner;
+    struct Restore {
+        GCObject* owner;
+        ~Restore() { GCObject::shared_owner() = owner; }
+    } restore{previous_owner};
+
     // the regular classes are analysed like the classes of a program: the user classes inherit
     // their attributes
     if (!type_class && !entry->protocol && !marker) {
@@ -704,6 +720,13 @@ static void load(BuiltinStub& stub) {
     // every analysis of the process uses the declarations (from any thread): the types made
     // from them belong to the module being analysed (GCObject::new_object)
     stub.module->share_recursively();
+
+    // the module of the stub is the owner of the declarations of its classes: a class is analysed
+    // by the first lookup of it (ensure), which can run while a module of a program is being
+    // analysed, and the nodes sema makes for the class then belong to the stub, not to that module
+    // (they are read by every analysis of the process, and the module of a program is freed with
+    // its analysis)
+    stub.stub_owner = cast<Module>(stub.module);
 }
 
 BuiltinStub const& builtin_stub() {
