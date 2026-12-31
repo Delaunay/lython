@@ -35,9 +35,12 @@
 # for the corpus, nothing else) are "-" and checked as a skip: the program has no `return` or
 # `break` at the module level of a block that could be left. `bad_indent` is the shape of the
 # program: the last statement of its block is `    pass` of the `for`, the line after it closes
-# the block and the program ends. `call_arity` is the shape of the program too: `print(f0(i0,
-# i1))` is a call of a user function with two arguments, which the seeded sweep never finds (a
-# generated typed program does not call a user function with two arguments).
+# the block and the program ends, so this program takes the indented candidate and not the
+# module-level fallback of the engine (a typed program whose every block holds one statement has
+# no indented candidate, and the fallback re-indents a module-level statement that has a
+# module-level statement before it). `call_arity` is the shape of the program too:
+# `print(f0(i0, i1))` is a call of a user function with two arguments, which the seeded sweep
+# never finds (a generated typed program does not call a user function with two arguments).
 #
 delete_definition  E-name-undefined       6  i0  # the first undefined use: `return a - i0`
 annotation_type    E-type-incompatible    1  i0  # `i0: int = 0` becomes `i0: int = "s"`
