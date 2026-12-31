@@ -210,6 +210,22 @@ class D:
     a, b = 1, "s"
     use = cm + 1
     both = a, b
+    for i in range(3):
+        pass
+    if True:
+        for j in range(3):
+            pass
+    j = "s"
+    while False:
+        for k in range(3):
+            pass
+    k = "s"
+    try:
+        for m in range(3):
+            pass
+    except ValueError:
+        pass
+    m = "s"
 # <<
 
 # > the "one name, one type" rule holds for the names a `with` or an unpacking binds
@@ -228,6 +244,10 @@ class D:
     cm = "s"
     a, b = 1, 2
     b = "s"
+    if True:
+        for i in range(3):
+            pass
+    i = "s"
 # <<
 
 # >> error:: TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both

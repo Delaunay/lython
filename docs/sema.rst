@@ -356,7 +356,8 @@ binding of another type is an error. This is stricter than python, which rebinds
   another type is the error above; a binding that carries no type sema knows (the target of a
   ``for``, a module sema does not read) leaves the attribute unknown, and so does the body of a
   class with a metaclass. The name is deleted at the end of an ``except`` handler (python does
-  it), so it is not an attribute of the class
+  it), so it is not an attribute of the class, and ``del`` unbinds the attribute of the name:
+  the next binding of it is its first one sema knows
 
   .. code-block:: python
 
