@@ -356,8 +356,9 @@ binding of another type is an error. This is stricter than python, which rebinds
   another type is the error above; a binding that carries no type sema knows (the target of a
   ``for``, a module sema does not read) leaves the attribute unknown, and so does the body of a
   class with a metaclass. The name is deleted at the end of an ``except`` handler (python does
-  it), so it is not an attribute of the class, and ``del`` unbinds the attribute of the name:
-  the next binding of it is its first one sema knows
+  it), so it is not an attribute of the class, and ``del`` unbinds the attribute of the name at
+  any depth of the body (python has no block scope): the next binding of it is its first one
+  sema knows
 
   .. code-block:: python
 
@@ -377,6 +378,11 @@ binding of another type is an error. This is stricter than python, which rebinds
          i = "s"        # ok: the target of a `for` does not fix the type of `i`
          import math
          math = 1       # TypeError: 'math' is Module, it cannot be a i32
+
+     The rule holds in the other order too: the attribute keeps the type of its *first* binding,
+     so ``cm = 1`` then ``with Ctx() as cm`` (what ``__enter__`` returns is a str) is the same
+     error. A ``def`` or a ``class`` of a block of the body is a member of the class (the
+     conditional method definition), not a name of the body
 
 * the report is the only diagnostic of the name: the uses of it after the second binding are not
   reported again. A name is reported once per scope: the same name of two functions is two names

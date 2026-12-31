@@ -253,6 +253,42 @@ class D:
 # >> error:: TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both
 # >> error:: TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both
 
+# > a `def` or a `class` of a block of the class body is a member of the class, a `del` of a block unbinds the attribute of the name
+# >> code
+class D:
+    if True:
+        def f(self) -> int:
+            return 1
+
+        class C:
+            v = 2
+    else:
+        def f(self) -> int:
+            return 2
+
+    try:
+        def g(self) -> int:
+            return 5
+    except Exception:
+        pass
+    with open(__file__) as fh:
+        def h(self) -> int:
+            return 6
+    c, d = 1, 2
+    if True:
+        del c
+    c = "s"
+    try:
+        del d
+    except Exception:
+        pass
+    d = "s"
+    e, f = 1, 2
+    del e, f
+    e = "s"
+print(D().f(), D.C.v, D().g(), D().h(), D.c, D.d, D.e)
+# <<
+
 # > the type of an attribute set from `*args` in __init__ (it outlives the analysis of __init__)
 # >> code
 class Checks:

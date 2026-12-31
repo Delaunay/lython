@@ -3819,25 +3819,32 @@ static void collect_binding_target_nodes_list(Array<StmtNode*> const& body,
     }
 }
 
-// The names the statements of a body bind, and the targets they bind them with. The bodies of
-// the functions and of the classes of the body are not walked: the names they bind are their
-// own. `for_targets` holds the names bound by the target of a `for`, at any depth of the body:
-// that binding does not fix the type of the name (the loop binds it again at every step), the
-// class body records the attribute of such a name as unknown until a binding of it carries a
-// type sema knows. The name of an `except E as e` is not a target: trystmt unbinds it at the
-// end of the handler, it is not a binding of the scope the class body records
+// The names the statements of a body bind, and the targets they bind them with. A `def` or a
+// `class` of the body is the name it binds (a method of the class, a nested class), its body is
+// not walked: the names it binds are its own. `for_targets` holds the names bound by the target
+// of a `for`, at any depth of the body: that binding does not fix the type of the name (the
+// loop binds it again at every step), the class body records the attribute of such a name as
+// unknown until a binding of it carries a type sema knows. The name of an `except E as e` is not
+// a target: trystmt unbinds it at the end of the handler, it is not a binding of the scope the
+// class body records. A `del` of a name is collected at any depth of the body: python has no
+// block scope, a `del` of an `if` or of a `try` unbinds the name of the class body too
 static void collect_bound_targets(Array<StmtNode*> const& body, Array<StringRef>& out,
-                                  Array<StringRef>& globals, Array<StringRef>& for_targets) {
+                                  Array<StringRef>& globals, Array<StringRef>& for_targets,
+                                  Array<StringRef>& unbound) {
     for (StmtNode* stmt: body) {
         if (stmt == nullptr) {
             continue;
         }
         switch (stmt->kind) {
         case NodeKind::FunctionDef:
-            collect_bound_targets(cast<FunctionDef>(stmt)->body, out, globals, for_targets);
+            out.push_back(cast<FunctionDef>(stmt)->store_as != StringRef()
+                              ? cast<FunctionDef>(stmt)->store_as
+                              : cast<FunctionDef>(stmt)->name);
             break;
         case NodeKind::ClassDef:
-            collect_bound_targets(cast<ClassDef>(stmt)->body, out, globals, for_targets);
+            out.push_back(cast<ClassDef>(stmt)->store_as != StringRef()
+                              ? cast<ClassDef>(stmt)->store_as
+                              : cast<ClassDef>(stmt)->name);
             break;
         case NodeKind::Global:
             for (Identifier const& name: cast<Global>(stmt)->names) {
@@ -3848,7 +3855,7 @@ static void collect_bound_targets(Array<StmtNode*> const& body, Array<StringRef>
         // that is gone, the next binding of it is its first one sema knows)
         case NodeKind::Delete:
             for (ExprNode* target: cast<Delete>(stmt)->targets) {
-                collect_target_names(target, out);
+                collect_target_names(target, unbound);
             }
             break;
         case NodeKind::Assign:
@@ -3886,21 +3893,21 @@ static void collect_bound_targets(Array<StmtNode*> const& body, Array<StringRef>
             collect_target_names(loop->target, out);
             // the target of the loop: a binding that does not fix the type of the names
             collect_target_names(loop->target, for_targets);
-            collect_bound_targets(loop->body, out, globals, for_targets);
-            collect_bound_targets(loop->orelse, out, globals, for_targets);
+            collect_bound_targets(loop->body, out, globals, for_targets, unbound);
+            collect_bound_targets(loop->orelse, out, globals, for_targets, unbound);
             break;
         }
         case NodeKind::While:
-            collect_bound_targets(cast<While>(stmt)->body, out, globals, for_targets);
-            collect_bound_targets(cast<While>(stmt)->orelse, out, globals, for_targets);
+            collect_bound_targets(cast<While>(stmt)->body, out, globals, for_targets, unbound);
+            collect_bound_targets(cast<While>(stmt)->orelse, out, globals, for_targets, unbound);
             break;
         case NodeKind::If: {
             If* cond = cast<If>(stmt);
-            collect_bound_targets(cond->body, out, globals, for_targets);
+            collect_bound_targets(cond->body, out, globals, for_targets, unbound);
             for (Array<StmtNode*> const& branch: cond->bodies) {
-                collect_bound_targets(branch, out, globals, for_targets);
+                collect_bound_targets(branch, out, globals, for_targets, unbound);
             }
-            collect_bound_targets(cond->orelse, out, globals, for_targets);
+            collect_bound_targets(cond->orelse, out, globals, for_targets, unbound);
             break;
         }
         case NodeKind::With: {
@@ -3910,22 +3917,22 @@ static void collect_bound_targets(Array<StmtNode*> const& body, Array<StringRef>
                     collect_target_names(item.optional_vars.value(), out);
                 }
             }
-            collect_bound_targets(with->body, out, globals, for_targets);
+            collect_bound_targets(with->body, out, globals, for_targets, unbound);
             break;
         }
         case NodeKind::Try: {
             Try* block = cast<Try>(stmt);
-            collect_bound_targets(block->body, out, globals, for_targets);
+            collect_bound_targets(block->body, out, globals, for_targets, unbound);
             for (ExceptHandler const& handler: block->handlers) {
-                collect_bound_targets(handler.body, out, globals, for_targets);
+                collect_bound_targets(handler.body, out, globals, for_targets, unbound);
             }
-            collect_bound_targets(block->orelse, out, globals, for_targets);
-            collect_bound_targets(block->finalbody, out, globals, for_targets);
+            collect_bound_targets(block->orelse, out, globals, for_targets, unbound);
+            collect_bound_targets(block->finalbody, out, globals, for_targets, unbound);
             break;
         }
         case NodeKind::Match:
             for (MatchCase const& branch: cast<Match>(stmt)->cases) {
-                collect_bound_targets(branch.body, out, globals, for_targets);
+                collect_bound_targets(branch.body, out, globals, for_targets, unbound);
             }
             break;
         default: break;
@@ -5240,31 +5247,25 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
         // unknown
         default: {
             exec(stmt, depth);
-            // `del x`: the attribute of the name is gone from the class, the next binding of it
-            // is its first one sema knows (python has no block scope, the class keeps `x`)
-            if (stmt->kind == NodeKind::Delete) {
-                Array<StringRef> deleted;
-                Array<StringRef> deleted_globals;
-                Array<StringRef> deleted_for;
-                collect_bound_targets(Array<StmtNode*>{stmt}, deleted, deleted_globals,
-                                      deleted_for);
-                for (StringRef gone: deleted) {
-                    if (contains(deleted_globals, gone)) {
-                        continue;
-                    }
-                    if (int id = n->get_attribute(gone); id >= 0 &&
-                        !n->attributes[id].inherited) {
-                        n->attributes[id].type      = nullptr;
-                        n->attributes[id].annotated = false;
-                    }
-                }
-                continue;
-            }
-
+            // the names the statement binds, the ones it unbinds (`del x`, at any depth of the
+            // blocks of the statement: python has no block scope) and the `global` names
             Array<StringRef> names;
             Array<StringRef> globals;
             Array<StringRef> for_targets;
-            collect_bound_targets(Array<StmtNode*>{stmt}, names, globals, for_targets);
+            Array<StringRef> unbound;
+            collect_bound_targets(Array<StmtNode*>{stmt}, names, globals, for_targets, unbound);
+
+            // `del x`: the attribute of the name is gone from the class, the next binding of it
+            // is its first one sema knows (the class keeps `x`, python has no block scope)
+            for (StringRef gone: unbound) {
+                if (contains(globals, gone)) {
+                    continue;
+                }
+                if (int id = n->get_attribute(gone); id >= 0 && !n->attributes[id].inherited) {
+                    n->attributes[id].type      = nullptr;
+                    n->attributes[id].annotated = false;
+                }
+            }
             // the names bound by the target of a `for` of the statement: their binding does not
             // fix the type of the name (see below)
             Set<StringRef> open_names;
