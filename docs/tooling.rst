@@ -154,7 +154,8 @@ them.
 ``MAX_RESULTS`` (50) is the default bound and ``HARD_CAP`` (500) the one a caller cannot go past;
 ``MAX_DEPTH`` (5) caps a transitive query. ``tests/tooling_query_test.cpp`` runs them on
 ``tests/tooling/queries.py`` (and on ``fanout.py``, ``exported.py``, ``alias.py``, ``methods.py``,
-``shadow.py`` and the ``dynamic_*.py`` fixtures of the same directory).
+``shadow.py``, ``sites.py``, the ``all_*.py`` fixtures of ``__all__`` and the ``dynamic_*.py``
+fixtures of the same directory).
 
 ``find_definition``
 ~~~~~~~~~~~~~~~~~~~
