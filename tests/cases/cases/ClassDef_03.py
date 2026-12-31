@@ -168,3 +168,70 @@ def make(p):
 
 q = make(Point)
 # <<
+
+# > 
+# >> code
+class C:
+    x: i32
+
+def init(self, v: i32):
+    self.x = v
+
+C.__init__ = init
+c = C(1)
+d = c.x
+# <<
+
+# > 
+# >> code
+class C:
+    x: i32
+
+def init(self, v: i32):
+    self.x = v
+
+setattr(C, "__init__", init)
+c = C(1)
+d = c.x
+# <<
+
+# > 
+# >> code
+class C:
+    x: i32
+
+def init(self, v: i32):
+    self.x = v
+
+name = "__init__"
+setattr(C, name, init)
+c = C(1)
+d = c.x
+# <<
+
+# > 
+# >> code
+class Base:
+    def __init_subclass__(cls):
+        cls.__init__ = init
+
+def init(self, v: i32):
+    self.x = v
+
+class Sub(Base):
+    x: i32
+
+s = Sub(1)
+d = s.x
+# <<
+
+# > 
+# >> code
+class C:
+    x: i32
+
+setattr(C, "x", 1)
+c = C(1)
+# <<
+
+# >> error:: TypeError: C() takes no arguments

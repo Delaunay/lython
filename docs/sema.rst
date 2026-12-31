@@ -386,8 +386,14 @@ instance type of the class is unchanged, so ``p.x`` keeps the type of the field.
   (``y: str = "s"``), ``__slots__`` and ``ClassVar`` change nothing: the call takes no argument
   either way
 * the classes sema does not model (a decorator, a metaclass, ``__getattr__``, a base it does not
-  know) and the classes of ``builtins.pyi`` keep python's own rule: the arguments of their
-  constructors are checked against the declarations of the stub
+  know, a ``splice()`` of the ``comptime`` module in the body: the members of such a class are
+  made at compile time) and the classes of ``builtins.pyi`` keep python's own rule: the arguments
+  of their constructors are checked against the declarations of the stub
+* a constructor set from outside the class body is not seen by sema, the report is skipped: the
+  name ``__init__`` or ``__new__`` is stored somewhere in the module (``C.__init__ = init``,
+  ``setattr(C, "__init__", init)``, an ``__init_subclass__`` of a base, a dynamic
+  ``setattr(C, name, init)``), or the module stores attributes anywhere (``__dict__``, ``getattr``,
+  ``vars``, ...). ``C(1)`` is then accepted, as python and the register VM run it
 
 The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
 could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is

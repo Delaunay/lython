@@ -318,6 +318,25 @@ bool SemanticAnalyser::stub_binop(
     return try_method(lhs_t, magic, rhs_t) || (!rmagic.empty() && try_method(rhs_t, rmagic, lhs_t));
 }
 
+// `splice(code)` of the comptime module (docs/comptime.rst "Code builders"): the code it makes
+// replaces the statement when the module is compiled, so a class body holding one gets members
+// sema does not see. The names bound by the imports of the module are the ones the comptime pass
+// (src/comptime/fold.cpp) looks for
+static bool is_splice_call(Call* call) {
+    if (call == nullptr) {
+        return false;
+    }
+    if (Name* name = cast<Name>(call->func)) {
+        return str(name->id) == "splice";
+    }
+    if (Attribute* attr = cast<Attribute>(call->func)) {
+        if (Name* owner = cast<Name>(attr->value)) {
+            return str(owner->id) == "comptime" && str(attr->attr) == "splice";
+        }
+    }
+    return false;
+}
+
 bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     if (cls == nullptr || depth > 32) {
         return true;
@@ -346,6 +365,13 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
         int id = cls->get_attribute(StringRef(ctor));
         StmtNode* stmt = id != -1 ? cls->attributes[id].stmt : nullptr;
         if (stmt != nullptr && (stmt->kind == NodeKind::Assign || stmt->kind == NodeKind::AnnAssign)) {
+            return true;
+        }
+    }
+    // `class Point: splice(init(fields))`: the members of the body are made at compile time
+    for (StmtNode* stmt: cls->body) {
+        if (stmt != nullptr && stmt->kind == NodeKind::Expr &&
+            is_splice_call(cast<Call>(cast<Expr>(stmt)->value))) {
             return true;
         }
     }
@@ -1024,7 +1050,12 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
                        stub.object->get_attribute(StringRef("__init__")) != -1 &&
                        stub.object->attributes[stub.object->get_attribute(StringRef("__init__"))].stmt == ctor;
     if (object_ctor && stub.regular_class(cls) == nullptr) {
-        if (!args.positional.empty() || !args.keywords.empty()) {
+        // the constructor can be set from outside the class body (`C.__init__ = init`,
+        // `setattr(C, "__init__", init)`, an `__init_subclass__` of a base, ...): python and the
+        // register VM accept the call, the report is skipped
+        bool stored_ctor = attribute_may_exist(StringRef("__init__")) ||
+                           attribute_may_exist(StringRef("__new__"));
+        if (!stored_ctor && (!args.positional.empty() || !args.keywords.empty())) {
             sema_error<TypeError>(n,
                                   LOC,
                                   fmtstr("TypeError: {}() takes no arguments", str(cls->name)).c_str(),
