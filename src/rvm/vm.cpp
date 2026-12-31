@@ -4602,7 +4602,12 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
     if (argv.empty()) {
         argv.push_back(filename == "<string>" ? "" : filename);
     }
-    if (main_file.empty()) {
+    // the main module of the program: the source and the file of the first run of this VM, which
+    // the threads of the program run as __mp_main__ (threads.cpp, MainLoader). The bootstrap of a
+    // thread is not the main module of the program that started it: the VM of that thread is made
+    // from the job of the program (VM::main_source below), and the bootstrap it runs would
+    // replace it with "import threads / threads._run_thread()"
+    if (main_file.empty() && given_filename != "<thread>") {
         main_source = code;
         main_file   = filename;
     }

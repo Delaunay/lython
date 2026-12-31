@@ -897,7 +897,9 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         running_vm       = &vm;
         // the bootstrap below is the program of the thread: it runs under the limits of the run
         // it belongs to (VM::run_source spends the steps of the run from the budget of the
-        // sandbox, and the counter the threads of the program share is the one of that run)
+        // sandbox, and the counter the threads of the program share is the one of that run). It
+        // is not the main module of the program that started it (VM::run_source keeps the main
+        // module of that program, the source the threads run as __mp_main__)
         RunResult result = vm.run_source("import threads\nthreads._run_thread()\n", "<thread>");
         running_job      = nullptr;
         running_vm       = nullptr;
