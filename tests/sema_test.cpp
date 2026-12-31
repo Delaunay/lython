@@ -2459,7 +2459,7 @@ TEST_CASE("SEMA_Soundness") {
          "    C.x = 1\n"
          "f(D)\n"
          "print(D().x)\n",
-         {}},
+         {"AttributeError: 'D' has no attribute 'x'"}},
         {"class_name_rebound",
          "class C:\n"
          "    pass\n"
