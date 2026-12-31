@@ -612,46 +612,66 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
             }
             REQUIRE(clean.diagnostics.empty());
 
-            // the mutants are collected first and the sweep counts over all the seeds: a mutant
-            // that fails must not take the rest of the sweep with it
-            Array<Mutant> mutants = fuzz::mutate(base);
-            for (Mutant const& mutant: mutants) {
-                if (!mutant.applied || mutant.code.empty()) {
-                    // a mutation the program is not of the shape of has no text: there is
-                    // nothing to strict-check (FUZZ_mutations reports the same skip)
-                    INFO("skipped: the program has no line of the shape of "
-                         + String(mutant.kind.c_str()));
-                    skipped += 1;
-                    continue;
-                }
-                Outcome o = fuzz::analyse_text(mutant.code);
-                if (!o.parsed) {
-                    // `rvm --strict` never reaches the sema of a program that does not parse
-                    INFO("skipped: the parser refuses the mutant: " + String(mutant.kind.c_str()));
-                    skipped += 1;
-                    continue;
-                }
-                if (!has_blocking(o.diagnostics)) {
-                    // the same base check as FUZZ_mutations: a mutant sema accepts here is a
-                    // mutant the CLI would run
-                    info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                  + "\nthe mutant is accepted");
-                }
-                REQUIRE(has_blocking(o.diagnostics));
+            for (Mutant const& mutant: fuzz::mutate(base)) {
+                DYNAMIC_SECTION(String(mutant.kind.c_str())) {
+                    if (!mutant.applied) {
+                        INFO("skipped: the program has no line of the shape of "
+                             + String(mutant.kind.c_str()));
+                        skipped += 1;
+                        continue;
+                    }
+                    REQUIRE(mutant.code != base.code);
 
-                StrictOutcome strict = analyse_strict(mutant.code);
-                if (!strict.refused) {
-                    info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                  + "\n`rvm --strict` accepted the mutant");
-                }
-                REQUIRE(strict.refused);
+                    Outcome o = fuzz::analyse_text(mutant.code);
+                    if (!o.parsed) {
+                        // the compiler stops on the parse: `lython rvm --strict file.py` never
+                        // reaches the sema of a program that does not parse, so the mutants the
+                        // parser refuses are not strict-checked here (FUZZ_mutations checks them)
+                        INFO("skipped: the parser refuses the mutant, `rvm --strict` does not "
+                             "reach its sema");
+                        skipped += 1;
+                        continue;
+                    }
+                    if (!has_blocking(o.diagnostics)) {
+                        // the same base check as FUZZ_mutations: a mutant sema accepts here is a
+                        // mutant the CLI would run
+                        info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                      + "\nthe mutant is accepted");
+                    }
+                    REQUIRE(has_blocking(o.diagnostics));
 
-                if (count_blocking(o.diagnostics) != strict.errors) {
-                    info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                  + "\nstrict report:\n" + strict.formatted);
+                    StrictOutcome strict = analyse_strict(mutant.code);
+                    if (!strict.refused) {
+                        info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                      + "\n`rvm --strict` accepted the mutant");
+                    }
+                    REQUIRE(strict.refused);
+
+                    // the report of `report_strict`: the file, the line of the first record, and
+                    // the count of the errors
+                    String prefix = String("fuzz_mutant.py:");
+                    if (strict.formatted.find(prefix.data()) == String::npos) {
+                        info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                      + "\nstrict report:\n" + strict.formatted);
+                    }
+                    REQUIRE(strict.formatted.find(prefix.data()) != String::npos);
+
+                    if (count_blocking(o.diagnostics) != strict.errors) {
+                        info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                      + "\nstrict report:\n" + strict.formatted);
+                    }
+                    REQUIRE(strict.errors == count_blocking(o.diagnostics));
+
+                    std::string where = std::string("name '")
+                                      + std::string(mutant.name.data(), mutant.name.size()) + "'";
+                    std::string report(strict.formatted.data(), strict.formatted.size());
+                    if (!mutant.name.empty() && report.find(where) == std::string::npos) {
+                        info_mutant(mutant, base, mutation_note(mutant, o, base)
+                                                      + "\nstrict report:\n" + strict.formatted);
+                    }
+                    REQUIRE((mutant.name.empty() || report.find(where) != std::string::npos));
+                    checked += 1;
                 }
-                REQUIRE(strict.errors == count_blocking(o.diagnostics));
-                checked += 1;
             }
         }
     }
