@@ -25,8 +25,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "ast/nodes.h"
@@ -154,7 +156,7 @@ Node* bound_value(Document const* document, StringRef const& name) {
 void body_statements(Node* node, std::vector<StmtNode*>& out);
 
 // the definition a module holds under a name: the `def` / `class` of its body whose name is that
-// name, the statement that binds that name otherwise (nullptr: the module holds no such name)
+// name, the target of the statement that binds that name otherwise (nullptr: no such name)
 Node* module_definition(Module* module, StringRef const& name);
 
 // the target of `stmt` when it binds `name`: the `Name` of the target of an `Assign` / `AnnAssign`
@@ -203,7 +205,7 @@ Node* definition_of_binding(Node* body, Document const* document, StringRef cons
             hit.id            = name;
             hit.node          = statement;
             hit.imported_word = true;
-            hit.module_word   = false;
+            hit.module_word   = true;
             if (Module* foreign = imported_module(document, hit)) {
                 if (Node* definition = module_definition(foreign, name)) {
                     return definition;
@@ -429,8 +431,8 @@ Node* module_definition(Module* module, StringRef const& name) {
                 return stmt;
             }
         } else if (stmt->kind == NodeKind::Assign || stmt->kind == NodeKind::AnnAssign) {
-            if (binding_target(stmt, name) != nullptr) {
-                return stmt;
+            if (Name* target = binding_target(stmt, name)) {
+                return target;
             }
         }
     }
@@ -484,10 +486,7 @@ void import_names(StmtNode* statement, std::vector<Identifier>& names,
     }
 }
 
-// the definition the `i`-th name of an import statement names in the module it reads: the value of
-// the binding sema made for that name (`from m import shout as yell` binds `yell` to the `def
-// shout` of `m`; the name is not bound when the statement gives an alias, and the definition is
-// then the one the module the statement names holds under that name)
+// the definition the `i`-th name of an import statement names in the module it reads
 Node* definition_of_import(Document const* document, StmtNode* statement, std::size_t i) {
     if (document == nullptr || statement == nullptr) {
         return nullptr;
@@ -498,17 +497,13 @@ Node* definition_of_import(Document const* document, StmtNode* statement, std::s
     if (i >= names.size() || str(names[i]).empty()) {
         return nullptr;
     }
-    if (BindingEntry const* entry = binding_of(document, names[i]); entry != nullptr) {
-        return entry->value;
-    }
-    // the name of a statement that gives an alias is not bound: the definition is the one the
-    // module the statement names holds under that name
+    // the definition of the word itself, whatever the cursor (the target of `c = 3`, not `3`)
     NameHit hit;
     hit.id            = names[i];
     hit.node          = statement;
     hit.imported_word = true;
     hit.module_word   = false;
-    return imported_name_definition(document, hit);
+    return definition_at(document, document->mod.get(), hit);
 }
 
 // the target of the statement of a body that binds `name`: the `Name` of the target of the
@@ -1185,17 +1180,13 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
     // one location once: the same word of the same file is one reference, whatever document the
     // server read it in. The declaration is added here too, when the client asked for it, so that
     // it is never answered twice (a definition that is also a use of itself is one location)
+    // the raw ranges already kept, per uri: a location is converted to JSON once, when it is new
+    std::set<std::tuple<std::string, int, int, int, int>> kept;
     auto keep = [&](std::string const& uri, DiagnosticRange const& range, std::string const& text) {
-        if (!range.known()) {
+        if (!range.known() || !kept.emplace(uri, range.lineno, range.col_offset, range.end_lineno,
+                                            range.end_col_offset)
+                                   .second) {
             return;
-        }
-        for (jsonrpc::Value const& kept: locations) {
-            jsonrpc::Value const* kept_uri   = kept.find("uri");
-            jsonrpc::Value const* kept_range = kept.find("range");
-            if (kept_uri != nullptr && kept_range != nullptr && kept_uri->as_string() == uri &&
-                *kept_range == range_json(range, text)) {
-                return;
-            }
         }
         if (jsonrpc::Value location = location_json(uri, range, text); !location.is_null()) {
             locations.push_back(std::move(location));

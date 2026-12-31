@@ -11,7 +11,9 @@
 #include "utilities/names.h"
 #include "utilities/strings.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -703,7 +705,8 @@ TEST_CASE("LSP_Definition_Import") {
     //                  29:     return greet
     //                  32-78: g1 (global), C2 (class body), g2 (comprehension), g3 (local
     //                         import), g4 (`s += greeting`), g5 (except as), g6 (match),
-    //                         g7 (`import message.path`), g8 (del): see the probes below
+    //                         g7 (`import message.path`), g8 (del), g9 (first iterable of a
+    //                         comprehension, line 82): see the probes below
     //   nav_greeter.py  0: def greet(name: str) -> str:
     //                   1:     return "hello " + name
     //                   2: (empty)
@@ -764,6 +767,9 @@ TEST_CASE("LSP_Definition_Import") {
     REQUIRE(definition_at(store, main_uri, 42, 16) == main_uri + "#4:0-4:8");
     REQUIRE(definition_at(store, main_uri, 47, 12) == main_uri + "#3:0-3:7");
     REQUIRE(definition_at(store, main_uri, 56, 10) == main_uri + "#4:0-4:8");
+    // the first iterable of a comprehension is read in the scope around it (g9)
+    REQUIRE(definition_at(store, main_uri, 82, 42) == main_uri + "#3:0-3:7");
+    REQUIRE(definition_at(store, main_uri, 82, 13).empty());
     // the comprehension variable, a local import, `except as`, a match capture, the first
     // component of `import message.path` and `del` bind the name in their scope
     REQUIRE(definition_at(store, main_uri, 46, 12).empty());
@@ -811,7 +817,8 @@ TEST_CASE("LSP_Definition_Import") {
     // The `global message` of g1 writes and reads the module binding (34:4, 35:10), and so does the
     // `return message` after the comprehension of g2 (47:11); the locals of g5-g7 are left out
     std::string const message_refs = main_uri + "#4:11-4:18 " + main_uri + "#34:4-34:11 " +
-                                     main_uri + "#35:10-35:17 " + main_uri + "#47:11-47:18";
+                                     main_uri + "#35:10-35:17 " + main_uri + "#47:11-47:18 " +
+                                     main_uri + "#82:41-82:48";
     REQUIRE(references_at(store, main_uri, 3, 3) == message_refs);
     REQUIRE(references_at(store, main_uri, 3, 3, true) ==
             main_uri + "#3:0-3:7 " + message_refs);
@@ -869,11 +876,37 @@ TEST_CASE("LSP_References_Import_Names") {
     store.open(String(main_uri.c_str()), workspace.read("main.py"), 1);
     REQUIRE(references_at(store, main_uri, 0, 24) ==
             main_uri + "#2:6-2:7 " + main_uri + "#0:24-0:25");
-    // sema binds the value of a chained assignment to its first target only, so the import word
-    // of `d` names no definition the server can match (see "Known limits of the navigation")
-    REQUIRE(references_at(store, main_uri, 0, 27) == main_uri + "#2:9-2:10");
+    REQUIRE(references_at(store, main_uri, 0, 27) ==
+            main_uri + "#2:9-2:10 " + main_uri + "#0:27-0:28");
+    // the definition of each import word and of each use is its own target of `c = d = 3`, and
+    // the references asked from that target are the same (the import word does not depend on the
+    // cursor)
+    REQUIRE(definition_at(store, main_uri, 0, 24) == greeter_uri + "#4:0-4:1");
+    REQUIRE(definition_at(store, main_uri, 0, 27) == greeter_uri + "#4:4-4:5");
+    REQUIRE(definition_at(store, main_uri, 2, 6) == greeter_uri + "#4:0-4:1");
+    REQUIRE(definition_at(store, main_uri, 2, 9) == greeter_uri + "#4:4-4:5");
+    store.open(String(greeter_uri.c_str()), workspace.read("nav_greeter.py"), 1);
+    REQUIRE(references_at(store, greeter_uri, 4, 4) ==
+            main_uri + "#2:9-2:10 " + main_uri + "#0:27-0:28");
     // an unsaved buffer of nav_greeter.py puts `def other` where the file has `def greet`: the
     // import of `greet` is not a reference of `other`
     store.open(String(greeter_uri.c_str()), "def other(name):\n    return name\n", 1);
     REQUIRE(references_at(store, greeter_uri, 0, 5).empty());
+}
+
+TEST_CASE("LSP_References_Many_Uses") {
+    // a name used 2000 times: the references are collected and converted once each (a quadratic
+    // dedupe over the JSON locations took minutes here)
+    std::string text = "value = 1\n";
+    for (int i = 0; i < 2000; i++) {
+        text += "print(value)\n";
+    }
+    DocumentStore store;
+    store.open(String("file:///lsp_many/main.py"), text, 1);
+    auto const start = std::chrono::steady_clock::now();
+    std::string const found = references_at(store, "file:///lsp_many/main.py", 0, 1);
+    double const seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    REQUIRE(std::count(found.begin(), found.end(), ' ') == 1999);
+    REQUIRE(seconds < 10.0);
 }
