@@ -342,6 +342,24 @@ bool uses_word(std::string const& line, std::string const& name) {
     return false;
 }
 
+// is `name` one of the parameters of `head`, a `def` / `class` line? The parameters are the
+// words between its `(` and its `)`, without the annotation and the default of each
+// (`def f0(a: int, b=1) -> int:` binds `a` and `b`)
+bool declares_parameter(std::string const& head, std::string const& name) {
+    std::size_t open  = head.find('(');
+    std::size_t close = head.find(')');
+    if (open == std::string::npos || close == std::string::npos || close < open) {
+        return false;
+    }
+    std::string text = head.substr(open + 1, close - open - 1);
+    for (std::string const& word: used_words(text)) {
+        if (word == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // a mutant that was not made: the program has no line of the shape the mutation needs
 Mutant skipped(Mutation mutation, std::vector<std::string> const& lines, int source_line) {
     Mutant mutant;
@@ -434,16 +452,8 @@ bool bound_in_a_block(std::vector<std::string> const& lines, int line, std::stri
         if (!holds) {
             continue;
         }
-        std::size_t open  = lines[i].find('(');
-        std::size_t close = lines[i].find(')');
-        if (open == std::string::npos || close == std::string::npos || close < open) {
-            continue;
-        }
-        std::string text = lines[i].substr(open + 1, close - open - 1);
-        for (std::string const& word: used_words(text)) {
-            if (word == name) {
-                return true;
-            }
+        if (declares_parameter(lines[i], name)) {
+            return true;
         }
     }
     return false;
