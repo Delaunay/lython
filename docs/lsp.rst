@@ -16,9 +16,10 @@ capability                      what the server answers
 =============================== ===============================================
 
 These are the two members ``lsp_capabilities()`` (``src/lsp/hover.cpp``) writes, and the whole
-answer of ``initialize``: the server advertises nothing else. A request it does not advertise is
-not answered (``textDocument/definition`` and ``textDocument/references`` are not registered, see
-:ref:`lsp_limits`), and a client that sends one gets a JSON-RPC error of the method not found.
+``capabilities`` member of the answer of ``initialize`` (the answer also carries ``serverInfo``,
+``src/cli/commands/tooling.cpp``). The table is exactly what the server advertises: a method it
+does not advertise is not registered, and a client that sends one gets a JSON-RPC error of the
+method not found.
 
 .. _lsp_documents:
 
@@ -36,14 +37,13 @@ have unsaved changes.
 * ``textDocument/didClose`` forgets it: a request on a document that is not open is answered with
   nothing.
 
-An import of a document is read from the disk, from the directories of the process: the
-``PYTHONPATH`` of the server and the current directory (``ImportLib::lookup_module``,
-``src/sema/importlib.cpp:140-188``). ``DocumentStore::add_import_path`` adds a directory to the
-paths of the importer of the store, and the importer of the store reads the modules of the import
-paths through ``ImportLib::internal_importfile``, which does not look a module up in those
-directories (``src/sema/importlib.cpp:323-332``): a module that is neither in the ``PYTHONPATH`` of
-the process nor in the current directory is not found, whatever the paths of the store say, and
-the import gets a ``ModuleNotFoundError``.
+An import of a document is read from the disk, by the importer of the store: its modules are not
+shared with the rest of the process (``ImportLib::instance()``). The modules are looked up in
+the current directory and then in the paths of that importer, the ``PYTHONPATH`` of the server and the
+directories ``DocumentStore::add_import_path`` added (``ImportLib::lookup_module``,
+``src/sema/importlib.cpp:140-188``; the paths are the ones the store passes to
+``ImportLib::internal_importfile``, ``src/sema/importlib.cpp:323-332``). A module that is in none of
+those directories is not found, and the import gets a ``ModuleNotFoundError``.
 
 Each analysis publishes ``textDocument/publishDiagnostics`` (``{"uri": ..., "diagnostics": [...]}``).
 Each record of :doc:`sema` is sent as an LSP ``Diagnostic`` (``lsp_diagnostic_json``): its
@@ -76,9 +76,13 @@ A request carries the position the client sent (``params.position``), it is conv
 the walk found, converted with ``lsp_range``: the range of the word of the document the client
 sent, not the range of the definition it is bound to. ``greet`` of ``return greet("lython")``
 (line 5, columns 11 to 16 of ``main.py``) answers the hover of the function of the package, with
-the range of that word, not the range of its ``def`` in the other document. The columns are the
-byte columns of the line: ``from pkg.greeter import greet`` has ``greet`` at 24..28, where
-``from greeter import greet`` has it at 20..25.
+the range of that word, not the range of its ``def`` in the other document.
+
+The ranges are written in the LSP form (0 based lines, end exclusive): ``greet`` of
+``return greet("lython")`` answers the range ``0:11-0:16``. The numbers are the same on both sides
+only because the line is ASCII: LSP counts UTF-16 code units, lython counts bytes, and a character
+of two or three bytes is one code unit but two or three bytes (``LSP_Hover_Unicode``,
+``tests/lsp_test.cpp``).
 
 The hover
 ---------
@@ -117,18 +121,6 @@ Known limits
 * a class shows ``Type``, not its name: the type of a class is the type ``Type`` in sema, and the
   name of the class is not part of it. A type annotation (the ``int`` of ``x: int``) shows
   ``Type`` for the same reason;
-* the modules an ``import`` reads are looked up in the ``PYTHONPATH`` of the process and in the
-  current directory only: a directory given to ``DocumentStore::add_import_path`` is not read
-  (see :ref:`lsp_documents`);
-* ``textDocument/definition`` and ``textDocument/references`` are not answered: the server
-  registers ``textDocument/hover`` and nothing else (``register_lsp_language_methods``,
-  ``src/lsp/hover.cpp``);
-* the words of an ``import`` have no hover: the walk of ``name_at`` reads the words of a ``def`` /
-  ``class`` and of an ``Attribute``, not the words of an import, so the cursor on the ``greet`` of
-  ``from pkg.greeter import greet`` has nothing to show (``tests/cli/lsp_cross_document.py``). When
-  the module of the import *is* resolved the word shows the module itself (``Type``,
-  ``LSP_Documents_Two_Documents`` in ``tests/lsp_test.cpp``); the use of the name
-  (``return greet("lython")``) and its definition show the function;
 * the attribute of an assignment target (the ``x`` of ``self.x = 1``) has no hover: sema does not
   record the attribute a store resolves to (its loads do: ``return self.x``);
 * the name of a parameter is found only on the line of its ``def``: a parameter written on a line

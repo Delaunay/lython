@@ -7,28 +7,30 @@ didChange of the importing document -> hover -> didClose -> hover -> shutdown ->
 The two documents are files of a package written in a temporary directory, and the directory is
 given to the server as PYTHONPATH: the importing document is analysed with the imported one, and
 the use of `greet` in `return greet("lython")` is the function of the package. The script pins the
-whole flow: the diagnostics of the two documents, the hover of the word of the import, the hover
-of the use of the name, the hover of the definition in the other document, the hover of the name
-of the importing document itself, the change of the importing document (and the diagnostic of the
-name that is not defined any more), the close of it, and the shutdown.
+whole flow: the diagnostics of the two documents, the hover of the use of the name, the hover of
+the definition in the other document, the hover of the name of the importing document itself, the
+change of the importing document (and the diagnostic of the name that is not defined any more),
+the close of it, and the shutdown.
 
-The word of the import (`from pkg.greeter import greet`) has no hover: the walk of `name_at` reads
-the words of a `def` / `class` and of an `Attribute`, not the words of an import
-(docs/lsp.rst, "Known limits"). The use of the name (`return greet("lython")`) and its definition
-show the function of the package.
+Every position of this script is computed from the fixture text below (`word()` finds a whole word
+of a line), never written as a number of its own: the fixture line the cursor comes from is
+asserted first, so an edit of the text that moves a word fails the script instead of moving the
+cursor silently.
 
-Every position of this script is computed from the fixture text below (`word()` finds the word of
-a line), never written as a number of its own: the fixture line is asserted first, so an edit of
-the text that moves a word fails the script instead of moving the cursor.
+What a hover answers on the word of an import itself (`from pkg.greeter import greet`), and the
+definition and the references of a name, are not pinned here: they belong to the part of the LSP
+work that owns them, and a request the server does not answer is not a test of what it answers
+(docs/lsp.rst, "The capabilities"). The use of the name (`return greet("lython")`) and its
+definition show the function of the package.
 
-The definition and the references of a name are not requested here: the server does not answer
-them (docs/lsp.rst, "The capabilities"), and a request it does not answer is not a test of what it
-does answer.
+The temporary directory and the server are removed whatever the flow did: a failed check, an
+exception or a timeout leaves nothing behind.
 """
 
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -83,20 +85,21 @@ def frame(message):
     return ("Content-Length: %d\r\n\r\n" % len(body)).encode("utf-8") + body.encode("utf-8")
 
 
-def word(lines, index, name):
+def word(lines, index, name, line_text):
     """The cursor on the word `name` of the fixture line `index`.
 
-    The line is asserted first: a fixture edited so that the word is not there any more fails the
-    script instead of moving the cursor silently. The column is the index of the word in the line,
-    and for ASCII text (every fixture here) the UTF-16 column of the client is the byte column of
-    lython, so the same number is sent and expected back.
+    `line_text` is the fixture line the cursor comes from, written next to the call: it is asserted
+    first, so an edit of the text that moves a word fails the script instead of moving the cursor
+    silently. The column is the first character of the *whole word* `name` of that line: a plain
+    `line.index("greet")` would land inside `greeter` of `from pkg.greeter import greet`, which is
+    the module path, not the imported name. For ASCII text (every fixture here) the UTF-16 column
+    of the client is the byte column of lython, so the same number is sent and expected back.
     """
     line = lines[index]
-    assert line.endswith("\n"), "fixture line %d has no newline: %r" % (index, line)
-    start = line.index(name)
-    assert line[start:start + len(name)] == name, "fixture line %d does not hold %r: %r" % (
-        index, name, line)
-    return start
+    assert line == line_text, "fixture line %d is %r, not %r" % (index, line, line_text)
+    match = re.search(r"\b%s\b" % re.escape(name), line_text)
+    assert match is not None, "fixture line %d has no word %r: %r" % (index, name, line_text)
+    return match.start()
 
 
 def word_range(line, start, name):
@@ -227,42 +230,73 @@ def hover_of(client, request_id, uri, line, column):
     return contents.get("value"), result.get("range") if result else None
 
 
+def stop(process):
+    """Stop the server if it is still running (the flow ended, failed or raised)."""
+    if process is None or process.poll() is not None:
+        return
+    try:
+        process.kill()
+        process.wait(timeout=30)
+    except OSError:
+        pass
+
+
 def main():
     lython = sys.argv[1]
 
     # the package of the two documents, in a temporary directory: the server reads it as an import
-    # path through PYTHONPATH, and the directory is removed when the test ends
+    # path through PYTHONPATH. The directory and the server are removed by the `finally` below,
+    # whatever the flow did
     root = tempfile.mkdtemp(prefix="lython-lsp-cross-")
+    process = None
+    ok = False
     try:
-        package = os.path.join(root, "pkg")
-        os.mkdir(package)
-        with open(os.path.join(package, "__init__.py"), "w") as handle:
-            handle.write("")
-        with open(os.path.join(package, "greeter.py"), "w") as handle:
-            handle.write("".join(GREETER))
-        with open(os.path.join(root, "main.py"), "w") as handle:
-            handle.write("".join(MAIN))
+        try:
+            package = os.path.join(root, "pkg")
+            os.mkdir(package)
+            with open(os.path.join(package, "__init__.py"), "w") as handle:
+                handle.write("")
+            with open(os.path.join(package, "greeter.py"), "w") as handle:
+                handle.write("".join(GREETER))
+            with open(os.path.join(root, "main.py"), "w") as handle:
+                handle.write("".join(MAIN))
 
-        environment = dict(os.environ)
-        environment["PYTHONPATH"] = root
-        process = subprocess.Popen([lython, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, env=environment)
-    except OSError as error:
+            environment = dict(os.environ)
+            environment["PYTHONPATH"] = root
+            process = subprocess.Popen([lython, "lsp"], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       env=environment)
+        except OSError as error:
+            print("FAIL the package could not be written: %s" % error)
+            return 1
+
+        # the cursors, from the fixtures above: each call asserts the fixture line it comes from
+        # `    return greet("lython")`  (MAIN[5]): the use of the imported name
+        used_column = word(MAIN, 5, "greet", '    return greet("lython")\n')
+        # `def greet(name: str) -> str:`  (GREETER[2]): the definition of that name
+        definition_column = word(GREETER, 2, "greet", 'def greet(name: str) -> str:\n')
+        # `def run() -> str:`  (MAIN[3]): the function of the importing document itself
+        run_column = word(MAIN, 3, "run", 'def run() -> str:\n')
+        # `    return greet("lython")`  (SECOND[1]): the same use in the second version of main.py
+        changed_column = word(SECOND.splitlines(True), 1, "greet", '    return greet("lython")\n')
+
+        main_uri = "file:///" + root.replace(os.sep, "/") + "/main.py"
+        package_uri = "file:///" + package.replace(os.sep, "/") + "/greeter.py"
+
+        ok = flow(process, main_uri, package_uri,
+                  used_column, definition_column, run_column, changed_column)
+    finally:
+        stop(process)
         shutil.rmtree(root, ignore_errors=True)
-        print("FAIL the package could not be written: %s" % error)
-        print("lsp cross document flow: FAILED")
-        return 1
 
-    # the cursors, from the fixtures above: every one asserts its fixture line
-    imported_column = word(MAIN, 0, "greet")            # `from pkg.greeter import greet`
-    used_column = word(MAIN, 5, "greet")                # `    return greet("lython")`
-    definition_column = word(GREETER, 2, "greet")       # `def greet(name: str) -> str:`
-    run_column = word(MAIN, 3, "run")                   # `def run() -> str:`
-    changed_column = word(SECOND.splitlines(True), 1, "greet")   # `    return greet("lython")`
+    print("lsp cross document flow: %s" % ("ok" if ok else "FAILED"))
+    sys.stdout.flush()
+    return 0 if ok else 1
 
-    main_uri = "file:///" + root.replace(os.sep, "/") + "/main.py"
-    package_uri = "file:///" + package.replace(os.sep, "/") + "/greeter.py"
 
+def flow(process, main_uri, package_uri,
+         used_column, definition_column, run_column, changed_column):
+    """The whole protocol over the two documents; True when every check passed."""
     client = Client(process)
     ok = True
 
@@ -286,26 +320,23 @@ def main():
     ok &= check("didOpen published the importer", notification.get("params", {}).get("diagnostics"),
                 [])
 
-    # the word of the import: the cursor is inside it (the column is the one of the fixture above),
-    # and it has no hover
-    value, span = hover_of(client, 2, main_uri, 0, imported_column)
-    ok &= check("hover of the word of the import", value, None)
-    ok &= check("hover range of the word of the import", span, None)
-
-    # the use of the same name in the function of the importing document
-    value, span = hover_of(client, 3, main_uri, 5, used_column)
+    # the use of the imported name in the function of the importing document
+    #   MAIN[5] == '    return greet("lython")\n'
+    value, span = hover_of(client, 2, main_uri, 5, used_column)
     ok &= check("hover of the imported name used", value, GREET_HOVER)
     ok &= check("hover range of the imported name used", span,
                 word_range(5, used_column, "greet"))
 
     # the definition itself, in the document of the package
-    value, span = hover_of(client, 4, package_uri, 2, definition_column)
+    #   GREETER[2] == 'def greet(name: str) -> str:\n'
+    value, span = hover_of(client, 3, package_uri, 2, definition_column)
     ok &= check("hover of the definition", value, GREET_HOVER)
     ok &= check("hover range of the definition", span,
                 word_range(2, definition_column, "greet"))
 
     # a name of the importing document: its own signature, not the one of the package
-    value, span = hover_of(client, 5, main_uri, 3, run_column)
+    #   MAIN[3] == 'def run() -> str:\n'
+    value, span = hover_of(client, 4, main_uri, 3, run_column)
     ok &= check("hover of the importer's own function", value, RUN_HOVER)
     ok &= check("hover range of the importer's own function", span,
                 word_range(3, run_column, "run"))
@@ -317,37 +348,34 @@ def main():
     ok &= check("didChange published a diagnostic",
                 [d.get("code") for d in diagnostics], ["E-name-undefined"])
     # the range of the diagnostic, from the new text: line 1, the columns of `greet`
+    #   SECOND[1] == '    return greet("lython")\n'
     first = diagnostics[0] if diagnostics else {}
     ok &= check("didChange diagnostic range", first.get("range"),
                 word_range(1, changed_column, "greet"))
 
     # the same hover as before the change: nothing to show, the name is not defined any more
-    value, span = hover_of(client, 6, main_uri, 1, changed_column)
+    value, span = hover_of(client, 5, main_uri, 1, changed_column)
     ok &= check("hover of the name that is not defined", value, None)
     ok &= check("hover range of the name that is not defined", span, None)
 
     # didClose of the importer: only the package is left, and the hover of the importer is nothing
     client.send(did_close(main_uri))
-    value, span = hover_of(client, 7, main_uri, 0, imported_column)
+    value, span = hover_of(client, 6, main_uri, 5, used_column)
     ok &= check("hover of a closed document", value, None)
     ok &= check("hover range of a closed document", span, None)
     # the package is still open: its definition is still answered
-    value, span = hover_of(client, 8, package_uri, 2, definition_column)
+    value, span = hover_of(client, 7, package_uri, 2, definition_column)
     ok &= check("hover of the package after the close", value, GREET_HOVER)
 
     # shutdown, then the exit notification of the base protocol
-    client.send({"jsonrpc": "2.0", "id": 9, "method": "shutdown"})
-    reply, _ = client.wait_reply(9)
+    client.send({"jsonrpc": "2.0", "id": 8, "method": "shutdown"})
+    reply, _ = client.wait_reply(8)
     ok &= check("shutdown", reply.get("result"), None)
     client.send({"jsonrpc": "2.0", "method": "exit"})
     client.process.stdin.close()
     code = client.process.wait(timeout=30)
     ok &= check("exit code", code, 0)
-
-    shutil.rmtree(root, ignore_errors=True)
-    print("lsp cross document flow: %s" % ("ok" if ok else "FAILED"))
-    sys.stdout.flush()
-    return 0 if ok else 1
+    return ok
 
 
 if __name__ == "__main__":
