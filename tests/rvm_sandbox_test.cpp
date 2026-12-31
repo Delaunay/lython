@@ -712,8 +712,9 @@ TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions options;
     options.caps              = Capabilities::all();  // threads
-    options.limits.steps      = 1000000000;  // the thread runs until the wall time of the run stops it
-    options.limits.seconds    = 2;  // the run is bounded in time too: the thread cannot hang it
+    // the thread runs under the limits of the VM that started it (ThreadJob carries them): the
+    // steps of the run are spent by the thread with its parent, so the thread cannot outlive them
+    options.limits.steps      = 1000000;
     // the sandbox denies `threads` by default: this one keeps it
     options.deny_modules      = {"_os"};
     std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
@@ -728,9 +729,9 @@ TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
         "t.join()\n");
     INFO(result.error);
     REQUIRE(!result.ok);
-    // the thread ran under the limits of the VM that started it (ThreadJob carries them): it was
-    // stopped by the wall time of that run, it did not outlive it
-    REQUIRE(result.reason == rvm::StopReason::Time);
+    // the thread was stopped by the budget it shares with the program that started it: it did not
+    // outlive it, and the program that joined it is stopped too
+    REQUIRE(result.reason == rvm::StopReason::Budget);
 }
 
 // the VM of the host stays alive after a hostile program stopped on a limit

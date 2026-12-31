@@ -236,6 +236,11 @@ std::chrono::steady_clock::time_point thread_deadline() {
 // waits on `cv` until `ready` (timeout < 0: forever), false when the timeout expired. The wait
 // ends at the deadline of the run of `vm` too (VM::wait_deadline): a blocking wait of a sandbox
 // never outlives the wall time of its run (VM::time_limit)
+//
+// The wait is never unbounded: a run without a wall time limit still gets a bound, so a thread
+// that never finishes does not hang the program that waits for it (join, join_async). The bound
+// is the wall time of the run when it has one, and VM::wait_bound() otherwise; a wait that
+// reaches it ends it the same way the deadline does (VM::check_wait)
 template <typename Pred>
 bool wait_until(VM& vm, std::condition_variable& cv, std::unique_lock<std::mutex>& lock, double timeout,
                 Pred ready, const char* what) {
@@ -251,18 +256,19 @@ bool wait_until(VM& vm, std::condition_variable& cv, std::unique_lock<std::mutex
         return false;
     }
     std::chrono::steady_clock::time_point deadline = vm.wait_deadline();
-    if (timeout < 0 && deadline.time_since_epoch().count() != 0) {
-        timeout = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
-    }
     if (timeout < 0) {
-        cv.wait(lock, ready);
-        return true;
+        timeout = deadline.time_since_epoch().count() != 0
+                      ? std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count()
+                      : vm.wait_bound();
+    }
+    if (timeout <= 0) {
+        // the wait of this run is over: it ends here
+        vm.check_wait(deadline);
+        return false;
     }
     bool done = cv.wait_for(lock, std::chrono::duration<double>(timeout), ready);
-    if (!done && deadline.time_since_epoch().count() != 0 &&
-        std::chrono::steady_clock::now() >= deadline) {
-        // the wall time of the run of this thread is over: the wait ends it
-        vm.check_deadline(deadline);
+    if (!done) {
+        vm.check_wait(deadline);
     }
     return done;
 }
@@ -282,18 +288,19 @@ bool wait_until_thread(VM& vm, std::condition_variable& cv, std::unique_lock<std
         return false;
     }
     std::chrono::steady_clock::time_point deadline = thread_deadline();
-    if (timeout < 0 && deadline.time_since_epoch().count() != 0) {
-        timeout = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
-    }
     if (timeout < 0) {
-        cv.wait(lock, ready);
-        return true;
+        // never unbounded: the bound of the VM of this thread (VM::wait_bound)
+        timeout = deadline.time_since_epoch().count() != 0
+                      ? std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count()
+                      : vm.wait_bound();
+    }
+    if (timeout <= 0) {
+        vm.check_wait(deadline);
+        return false;
     }
     bool done = cv.wait_for(lock, std::chrono::duration<double>(timeout), ready);
-    if (!done && deadline.time_since_epoch().count() != 0 &&
-        std::chrono::steady_clock::now() >= deadline) {
-        // the wall time of the run of this thread is over: the wait ends it
-        vm.check_deadline(deadline);
+    if (!done) {
+        vm.check_wait(deadline);
     }
     return done;
 }
@@ -667,6 +674,10 @@ struct ThreadJob {
     // the limits of the VM that started the thread: a thread cannot outlive its budget
     bool     step_limited   = false;
     int64_t  step_budget    = 0;
+    // the steps of the run the thread was started by (VM::steps_left): the thread spends them
+    // with its parent, so neither of them gets a budget of its own. Null when the parent VM had
+    // no step budget (a VM whose steps were set by hand, the VM of the constant folding)
+    std::shared_ptr<std::atomic<int64_t>> steps_left;
     double   time_limit     = 0;
     std::size_t memory_cap     = 0;
     std::size_t max_output     = 0;
@@ -678,6 +689,9 @@ struct ThreadJob {
 };
 
 struct ThreadState: NativeState {
+    // the joiner of this thread (start_thread): declared here, defined below, so that the state
+    // can hold it
+    struct Joiner;
     enum class Status
     {
         New,
@@ -703,10 +717,16 @@ struct ThreadState: NativeState {
 
     std::mutex  join_mutex;
     std::thread thread;
+    // the joiner of this thread (start_thread): the thread holds it, so the state it points at
+    // stays alive until the OS thread is over, whatever the program did with the joiner
+    std::shared_ptr<Joiner> joiner;
 
-    // joins the OS thread (once, after it finished)
+    // joins the OS thread (once, after it finished). The joiner is taken first: joining releases
+    // the last reference of the program to this state, and the joiner holds the last one of the
+    // thread object itself
     void join_native() {
-        std::lock_guard<std::mutex> lock(join_mutex);
+        std::shared_ptr<Joiner> held = joiner;
+        std::lock_guard<std::mutex>   lock(join_mutex);
         if (thread.joinable() && thread.get_id() != std::this_thread::get_id()) {
             thread.join();
         }
@@ -717,19 +737,54 @@ struct ThreadState: NativeState {
     }
 };
 
-// held by the VM that started a thread: joins it when the VM is destroyed
-struct ThreadJoiner {
-    explicit ThreadJoiner(std::shared_ptr<ThreadState> state): state(std::move(state)) {}
-    ~ThreadJoiner() { state->join_native(); }
+// held by the thread that started a thread: the thread is joined when that thread is over, by
+// join_pending_threads (the end of the program waits for the threads it started). The join is not
+// held by the VM of the thread that started it: a thread of it may be joining one of them while
+// the VM is destroyed, and the two would then wait for each other
+struct ThreadState::Joiner {
+    explicit Joiner(std::shared_ptr<ThreadState> state): state(std::move(state)) {}
+    ~Joiner() = default;
 
-    ThreadJoiner(ThreadJoiner const&)            = delete;
-    ThreadJoiner& operator=(ThreadJoiner const&) = delete;
+    Joiner(Joiner const&)            = delete;
+    Joiner& operator=(Joiner const&) = delete;
 
     std::shared_ptr<ThreadState> state;
 };
 
 // the job of the thread running on this OS thread (set while its VM runs the bootstrap)
 thread_local ThreadState* running_job = nullptr;
+
+// the threads this thread started and has not joined yet (ThreadState::Joiner). The list is per thread
+// and not held by the VM: the VM of a thread is destroyed while a thread of it may be joining one
+// of them (VM::~VM), and a thread that never finishes would then hang the program for ever
+std::vector<std::shared_ptr<ThreadState::Joiner>>& pending_joiners() {
+    thread_local std::vector<std::shared_ptr<ThreadState::Joiner>> joiners;
+    return joiners;
+}
+
+// joins the threads of `pending_joiners` this thread started (VM::~VM: the end of the program
+// waits for them). The list is taken first: a thread joined here starts a thread of its own while
+// it is joined, and that one is joined by the next pass of this loop
+//
+// `lython::rvm::join_thread` is the name VM::~VM calls: the threads of a program are joined by
+// the thread that started them, not by the VM of that thread (a thread of it may be joining one
+// of them while the VM is destroyed)
+void join_pending_threads() {
+    std::vector<std::shared_ptr<ThreadState::Joiner>> joiners;
+    joiners.swap(pending_joiners());
+    for (std::size_t i = 0;; i++) {
+        if (i >= joiners.size()) {
+            if (pending_joiners().empty()) {
+                return;
+            }
+            joiners.clear();
+            joiners.swap(pending_joiners());
+            i = 0;
+            continue;
+        }
+        joiners[i]->state->join_native();
+    }
+}
 
 void thread_main(std::shared_ptr<ThreadState> state) {
     current_ident() = state->ident;
@@ -748,6 +803,12 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         // the limits of the VM that started it: a thread cannot outlive its budget
         vm.step_limited     = job.step_limited;
         vm.step_budget      = job.step_budget;
+        // the steps of the run this thread was started by: the same counter as the parent's, so
+        // the two spend one budget and the thread cannot outlive it
+        vm.steps_left = job.steps_left;
+        vm.steps_cache = job.steps_left != nullptr
+                              ? std::max<int64_t>(job.steps_left->load(std::memory_order_relaxed), 0)
+                              : job.step_budget;
         vm.time_limit       = job.time_limit;
         vm.memory_cap       = job.memory_cap;
         vm.max_output       = job.max_output;
@@ -921,6 +982,9 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.max_depth    = vm.max_depth;
     job.step_limited     = vm.step_limited;
     job.step_budget      = vm.step_budget;
+    // the steps of the run (VM::steps_left): the thread spends the steps its parent has left,
+    // the parent spends the ones the thread has left
+    job.steps_left = vm.steps_left;
     job.time_limit       = vm.time_limit;
     job.memory_cap       = vm.memory_cap;
     job.max_output       = vm.max_output;
@@ -959,13 +1023,18 @@ void start_thread(VM& vm, std::shared_ptr<ThreadState> const& state) {
     }
     try {
         std::lock_guard<std::mutex> lock(state->join_mutex);
+        // the thread holds the joiner itself: the state is kept alive by the OS thread until it
+        // is over, so a joiner the program started and never joined does not keep it alive for
+        // ever (the OS thread of a thread that loops for ever is joined at the end of the program)
+        auto joiner = std::make_shared<ThreadState::Joiner>(state);
+        state->joiner = joiner;
         state->thread = std::thread(thread_main, state);
+        pending_joiners().push_back(std::move(joiner));
     } catch (std::system_error const& err) {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->status = ThreadState::Status::New;
         vm.raise(vm.b.RuntimeError, std::string("can't start new thread: ") + err.what());
     }
-    vm.host_resources.push_back(std::make_shared<ThreadJoiner>(state));
 }
 
 TValue thread_start(VM& vm, TValue bound, CallArgs const& args) {
@@ -990,15 +1059,15 @@ TValue thread_join(VM& vm, TValue bound, CallArgs const& args) {
             lock.unlock();
             vm.raise(vm.b.RuntimeError, "cannot join current thread");
         }
-        bool done = wait_until(
-            vm, st->finished, lock, timeout, [&]() { return st->status == ThreadState::Status::Done; },
-            "join");
-        if (!done) {
+        if (!wait_until(vm, st->finished, lock, timeout,
+                        [&]() { return st->status == ThreadState::Status::Done; }, "join")) {
+            // the thread is still running: the join gives the wait up and returns None, as
+            // CPython's does. The thread is left to finish on its own and is joined by the next
+            // join (is_alive() says whether it is done), or by the end of the program
             lock.unlock();
-            raise_timeout(vm, "the thread '" + st->name + "' did not finish in time");
+            return TValue{};
         }
     }
-    st->join_native();
 
     std::string out, err;
     {
@@ -1464,6 +1533,9 @@ void def_getter(VM& vm, Class* cls, const char* name, NativeFn fn) {
 }
 
 }  // namespace
+
+// the threads of this thread are joined when the VM of that thread is destroyed (VM::~VM)
+void join_thread() { join_pending_threads(); }
 
 TValue module_threads(VM& vm, TValue, CallArgs const&) {
     Module* mod = vm.new_module("threads");

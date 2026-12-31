@@ -31,7 +31,7 @@ ChannelClosed: send on a closed channel
 True [5] <threads.Channel len=0 maxsize=1 closed>
 ChannelClosed: recv on a closed channel
 ValueError: maxsize must be >= 0
-TimeoutError: the thread 'Thread-30 (wait_for)' did not finish in time
+None True
 late False
 RuntimeError: cannot join thread before it is started
 RuntimeError: threads can only be started once

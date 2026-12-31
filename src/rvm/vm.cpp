@@ -29,6 +29,10 @@
 namespace lython {
 namespace rvm {
 
+// joins the threads this thread started and has not joined yet (threads.cpp): the end of the
+// program waits for the threads it started (VM::~VM)
+void join_thread();
+
 VM*& current_vm() {
     static thread_local VM* vm = nullptr;
     return vm;
@@ -123,7 +127,11 @@ VM::VM(Capabilities caps): capabilities(caps) {
 VM::~VM() {
     ActiveVM active(this);
     shutdown();
-    // the threads the VM started end first
+    // the threads the VM started end first. The threads of this thread are joined here (the end
+    // of the program waits for them): a thread of this thread may be joining one of them while
+    // this VM is destroyed, so the join is not held by the VM (threads.cpp, pending_joiners)
+    join_thread();
+    // the other resources the host gave the VM (the loops, the handles) end with it
     host_resources.clear();
     loop.reset();
 
@@ -171,6 +179,11 @@ void VM::size_exceeded() {
 
 void VM::budget_exhausted() {
     step_budget = 0;
+    // the counter the threads share is emptied too: a thread of this program spends the budget
+    // of that program, it does not get one of its own once the program ran out of steps
+    if (steps_left != nullptr) {
+        steps_left->store(0, std::memory_order_relaxed);
+    }
     limits_hit += 1;
     // a limit of the host (VM::sandbox): no python RuntimeError, the guest cannot catch it
     limits_reasons.push_back(StopReason::Budget);
@@ -230,9 +243,22 @@ void VM::memory_exceeded() {
 }
 
 void VM::step() {
-    // the natives that do not return to a safe point (sorted, str.join, the repetition, the
-    // BigInt paths, re): the budget only, the clock is read at the safe points
-    if (step_limited && step_budget-- <= 0) {
+    if (!step_limited) {
+        return;
+    }
+    // the steps the threads of this run spent are read once at the safe point, not at every
+    // step: an atomic load per instruction is what made a program of a few million steps take
+    // minutes on a machine with several threads
+    if (steps_left != nullptr) {
+        sync_steps();
+        if (steps_cache <= 0) {
+            budget_exhausted();
+        }
+        steps_cache -= 1;
+        steps_spent  = steps_spent.load(std::memory_order_relaxed) + 1;
+        return;
+    }
+    if (step_budget-- <= 0) {
         budget_exhausted();
     }
 }
@@ -241,10 +267,41 @@ void VM::work(int64_t n) {
     if (!step_limited || n <= 0) {
         return;
     }
+    // the steps the threads spent since the last safe point are read here too: a native that
+    // charges its own work must not spend a budget that is already gone
+    if (steps_left != nullptr) {
+        sync_steps();
+    }
+    // the natives bound their own work: the charge goes to the counter the threads share when
+    // there is one, so it is not lost at the next safe point (VM::sync_steps)
+    if (steps_left != nullptr) {
+        // the steps this VM spent since its last safe point are not counted twice
+        steps_spent = 0;
+        steps_left->fetch_sub(n, std::memory_order_relaxed);
+        steps_cache = std::max<int64_t>(steps_left->load(std::memory_order_relaxed) - n, 0);
+        if (steps_cache <= 0) {
+            budget_exhausted();
+        }
+        return;
+    }
     step_budget -= n;
     if (step_budget <= 0) {
         budget_exhausted();
     }
+}
+
+// the steps of the run are read from the counter the threads share (steps_left): what this VM
+// spent since the last read is written back to it, what the other threads spent is read into
+// steps_cache. Called at the safe points only (VM::step): the counter is not read per instruction
+void VM::sync_steps() {
+    if (steps_left == nullptr) {
+        return;
+    }
+    int64_t spent = steps_spent.exchange(0, std::memory_order_relaxed);
+    if (spent != 0) {
+        steps_left->fetch_sub(spent, std::memory_order_relaxed);
+    }
+    steps_cache = std::max<int64_t>(steps_left->load(std::memory_order_relaxed), 0);
 }
 
 void VM::check_limits() {
@@ -281,6 +338,21 @@ void VM::check_deadline(std::chrono::steady_clock::time_point deadline) const {
     }
 }
 
+// the seconds a blocking wait of this VM may take when its run has no wall time limit: the wait
+// is never unbounded, so a thread that never finishes does not hang the program that joins it
+double VM::wait_bound() const {
+    return time_limit != 0 ? time_limit : wait_bound_seconds;
+}
+
+// a wait ended without the condition it waited for (threads.cpp: join, the channels, the event
+// loop): the run is over when the wall time of its run is over, the wait ends otherwise and the
+// caller raises its own error (the timeout of the wait it was given)
+void VM::check_wait(std::chrono::steady_clock::time_point deadline) const {
+    if (time_limit != 0 && std::chrono::steady_clock::now() >= deadline) {
+        const_cast<VM*>(this)->time_exceeded();
+    }
+}
+
 void VM::count_output(std::size_t bytes) {
     output_written += bytes;
     if (max_output != 0 && output_written > max_output) {
@@ -306,7 +378,7 @@ bool VM::may_write(std::size_t bytes) const {
 // the steps the run has left (VM::step, VM::work): what a native charges its own work to
 int64_t VM::steps_remaining() const {
     if (steps_left != nullptr) {
-        return std::max<int64_t>(steps_left->load(std::memory_order_relaxed), 0);
+        return std::max<int64_t>(steps_cache, 0);
     }
     return std::max<int64_t>(step_budget, 0);
 }
@@ -407,6 +479,10 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
         vm->step_limited      = true;
         vm->step_budget_total = options.limits.steps;
         vm->step_budget       = options.limits.steps;
+        // the steps of the run are counted in a counter the threads of the program share (the
+        // ThreadJob of each of them holds it), so a thread cannot outlive the budget of the
+        // program that started it
+        vm->steps_left = std::make_shared<std::atomic<int64_t>>(options.limits.steps);
     }
     if (options.limits.max_object_size > 0) {
         vm->max_object_size = options.limits.max_object_size;
@@ -3650,6 +3726,12 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     // the deadline of the waits is the one of this run: a VM run twice does not wait until the
     // deadline of the run before it (VM::wait_deadline, loop_sleep)
     waits_deadline = run_deadline;
+    // the steps of this run (VM::step): the counter of the run is read here, the steps this VM
+    // spent since the run before it are written back to it, and the steps its threads spent are
+    // read into the cache the safe points spend from
+    if (steps_left != nullptr) {
+        sync_steps();
+    }
     // the output of this run goes to a buffer of its own: a VM run twice does not append the
     // output of the second run to the output of the first (VM::captured_stdout)
     std::unique_ptr<std::stringstream> run_out, run_err;

@@ -421,7 +421,10 @@ struct VM {
     // run the functions of __main__ in a new VM, which imports this code as __mp_main__
     std::string              main_source;
     std::string              main_file;
-    // released first when the VM is destroyed: the threads it started are joined there
+    // released first when the VM is destroyed: the resources the host gave the VM (the loops, the
+    // handles). The threads of the program are not here: they are joined when the thread that
+    // started them is over (threads.cpp, join_pending_threads), the VM of a thread may be
+    // destroyed while one of its threads joins one of them
     std::vector<std::shared_ptr<void>> host_resources;
     // the file descriptors opened by os.open (rvm/os.cpp): closed with the VM
     std::shared_ptr<struct OpenFiles> open_files;
@@ -500,15 +503,27 @@ struct VM {
     // the deadline of the run (VM::time_exceeded), 0 when there is no time limit: the wall time
     // the run started at plus time_limit. Set by run_module (the entry point of a run)
     std::chrono::steady_clock::time_point run_deadline;
-    // the steps of the run (step_budget) shared with the threads it started (ThreadJob): the
-    // threads of a program spend the budget of that program, they do not get one of their own
+    // the steps of the run (step_budget), shared with the threads it started (ThreadJob): the
+    // threads of a program spend the budget of that program, they do not get one of their own.
+    // The counter is made by VM::sandbox and by the threads of a program (ThreadJob), never by
+    // the VM of the constant folding (comptime/fold.cpp), whose steps are its own
     std::shared_ptr<std::atomic<int64_t>> steps_left;
+    // the steps of the run left in the counter above, kept here between the safe points: the
+    // counter is written by the threads too, so reading it at every step would cost an atomic
+    // load on a machine with several threads. Spent from the safe points only (VM::step), the
+    // natives charge the counter directly (VM::work)
+    int64_t steps_cache     = 0;
+    // the steps the run spent since the counter was last read into steps_cache
+    std::atomic<int64_t> steps_spent{0};
     // the steps left, read through the counter above (VM::steps_remaining): the natives that
     // bound their own work (the regex matcher, rvm/re.cpp) charge it to the budget
     int64_t steps_remaining() const;
     // the deadline of the blocking waits: the deadline of the run that is running now. A VM run
     // twice does not wait until the deadline of the run before it (VM::wait_deadline)
     std::chrono::steady_clock::time_point waits_deadline;
+    // the bound of a blocking wait of a run with no wall time limit (VM::wait_bound): a thread
+    // that never finishes does not hang the program that waits for it (threads.cpp, join)
+    static constexpr double wait_bound_seconds = 30;
     // true when max_depth was set by a limit (VM::sandbox): its RecursionError is then also
     // recorded as StopReason::Depth, the host sees it even when the guest catches it
     bool     depth_limited = false;
@@ -527,6 +542,10 @@ struct VM {
     // one step of the budget, without the clock: the natives that do not return to a safe point
     // (sorted, str.join, the repetition, the BigInt paths, re) call it from their loops
     void step();
+    // the steps of the run are read from the counter the threads share (steps_left) when it was
+    // made: VM::step spends from steps_cache and writes the difference back, so a thread of the
+    // program sees the steps its parent spent and the parent sees the ones the thread spent
+    void sync_steps();
     // `n` steps at once: the natives whose work is not a loop of operations (the BigInt `**` and
     // `<<`, a regex match) estimate it (bits / 8, n) and charge it to the budget
     void work(int64_t n);
@@ -535,8 +554,16 @@ struct VM {
     // the deadline of a wait (the blocking waits: time.sleep, the event loop): the deadline of
     // the run when the VM has a wall time limit, the epoch (no deadline) otherwise
     std::chrono::steady_clock::time_point wait_deadline() const;
+    // the seconds a blocking wait of this VM may take when the run has no wall time limit
+    // (VM::wait_bound_seconds): the wait is never unbounded, a thread that never finishes does
+    // not hang the program that joins it
+    double wait_bound() const;
     // the deadline passed (a wait ended after it): LimitError{StopReason::Time}
     void check_deadline(std::chrono::steady_clock::time_point deadline) const;
+    // a wait of `deadline` ended without the condition it waited for: the run is over when the
+    // wall time of its run is over (LimitError{StopReason::Time}), the wait ends otherwise
+    // (the caller raises its own error)
+    void check_wait(std::chrono::steady_clock::time_point deadline) const;
     // the bytes the VM holds now (VM::memory_used): the objects of the heap, sizeof(T) plus the
     // containers they hold, estimated (the string table, the frames and the pins are not counted)
     std::size_t memory_used() const;
