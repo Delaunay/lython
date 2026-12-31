@@ -135,8 +135,9 @@ The word is mapped to the definition it is bound to:
 The word of an import is the word of the source the cursor is inside: the name of an import and its
 alias are answered by the definition they bind, and the name of the module the statement names is
 answered by the module itself. When the word names no binding of its own (the module of a
-``from m import x``, a relative import, a module sema did not read) the definition is the module
-the document holds under that word.
+``from m import x``, a relative import, a module sema did not read) the definition is the one the
+module the statement names holds under that word: the module is the tree of the first name of the
+statement whose value is a node of another module (``GCObject::tree_root``).
 
 The range of the answer is the word of the definition, not the whole statement: the name of a
 ``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
@@ -159,11 +160,20 @@ The references
 the definition is used, in every document the server holds. ``context.includeDeclaration`` (false
 by default) adds the declaration itself, as the first location.
 
+The references are looked for under the word under the cursor, which is the word the uses carry:
+the alias of ``from m import shout as yell`` is used as ``yell``, and the ``def`` it names carries
+the word ``shout``, which is not a word of the document that reads it. The attribute of ``pt.x`` is
+looked for under the word of the attribute: the word of the value of the attribute
+(``nav_greeter`` of ``nav_greeter.shout``) is not a use of the declaration the attribute resolves
+to.
+
 The references are looked for in the module the definition belongs to (the module of an import is
 the module that defines the name) and in the documents that read it: the document of that module
-itself, under the uri the client opened it under, and the documents that hold a binding whose
-value is a node of it. A reference is the word of the name of the definition (a ``def`` /
-``class``) and every ``Name`` of a document that carries the name it is bound to.
+itself, under the uri the client opened it under, the document of the file that module was read
+from, and the documents that hold a binding whose value is a node of it (a binding sema made
+without a value reads the module the import that binds it names). A reference is the word of the
+name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute is that
+name, and every ``Name`` of a document that carries the name it is bound to.
 
 Known limits of the navigation
 ------------------------------
