@@ -5376,12 +5376,17 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             auto* fun = cast<FunctionDef>(stmt);
             n->insert_method(fun->name, fun, fun->type);
 
+            // a `def` or a `class` of a block of the class body is a member of the class (the
+            // conditional method definition), not a name of the body: it is pushed to `methods`
+            // and executed by the methods loop (its arrow is computed there, `self` bound for it).
+            // The `def` is not an attribute of the body, so the names of the body are not shadowed
+            // by it and the instance call binds `self` for it
+            methods.push_back(stmt);
+
             if (str(fun->name) == "__init__") {
                 kwinfo(semalog, "Found ctor");
                 ctor[0] = fun;
             }
-
-            methods.push_back(stmt);
 
             // the default values are evaluated by the class body (`def f(self, a=X)` with X a
             // name of the body), the method is analysed after it
@@ -5421,6 +5426,10 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             ClassDef* inner = cast<ClassDef>(stmt);
             exec(stmt, depth);
             n->insert_attribute(inner->name, stmt, Type_t());
+            // a nested `class` of a block of the body is a member of the class (the conditional
+            // class definition), not a name of the body: it is also a method of the class (its
+            // stmt is the ClassDef, so the instance call does not bind `self` for it)
+            methods.push_back(stmt);
             continue;
         }
 
@@ -5506,6 +5515,14 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
                 if (open_names.count(bound) != 0) {
                     type = nullptr;
                 }
+                // a function value (a lambda or a free function) bound in a block of the class
+                // body is not a method: the instance call does not bind `self` for a
+                // function-typed attribute whose stmt is not a FunctionDef (sema_call.cpp).
+                // Leaving the attribute unknown avoids the false "missing 1 required positional
+                // argument: 'self'" error that a typed Arrow attribute would cause.
+                if (type != nullptr && type->kind == NodeKind::Arrow) {
+                    type = nullptr;
+                }
 
                 // one name, one type: the attribute keeps the type of its first binding in the
                 // class body, a later binding of another type is an error (see above)
@@ -5557,6 +5574,13 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
                 if (BindingEntry const* entry = bindings.find(bound); entry != nullptr &&
                     !entry->type_param && !has_metaclass(n)) {
                     bound_t = entry->type;
+                }
+                // a function value (a lambda or a free function) bound by unpacking is not a
+                // method: the instance call does not bind `self` for a function-typed attribute
+                // whose stmt is not a FunctionDef (sema_call.cpp). Leaving the attribute unknown
+                // avoids the false "missing 1 required positional argument: 'self'" error.
+                if (bound_t != nullptr && bound_t->kind == NodeKind::Arrow) {
+                    bound_t = nullptr;
                 }
                 if (bound_t != nullptr) {
                     check_one_attribute_type(n, bound, target, bound_t, false, nullptr);
@@ -5843,9 +5867,18 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     bool has_init = false;
     bool has_new  = false;
 
-    // Process the remaining methods;
+    // Process the remaining methods; a `def` or a `class` of a block of the class body is a
+    // member of the class (the conditional method definition), it is executed here too
     ClassDef* outer_class = decorator_class;
     for (auto& stmt: methods) {
+
+        // a nested `class` of a block of the body: a member of the class, not a method (its
+        // arrow is not a function type, `self` is not bound for it)
+        if (stmt->kind == NodeKind::ClassDef) {
+            ClassDef* inner = cast<ClassDef>(stmt);
+            n->insert_method(inner->name, inner, nullptr);
+            continue;
+        }
 
         // fun_t is the arrow that is saved in the context populate self type
         auto* fun       = cast<FunctionDef>(stmt);
