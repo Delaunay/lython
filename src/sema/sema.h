@@ -166,6 +166,19 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         exec(pattern, depth);
         match_subjects.pop_back();
     }
+
+    // the members of a union type (empty when the type is not one)
+    Array<TypeExpr*> members_of(TypeExpr* type) const;
+
+    // the types the pattern narrows the subject to (the members of a union it can match, the
+    // class of a class pattern), nullptr when the pattern does not narrow it
+    TypeExpr* narrow_type(Pattern* pattern, TypeExpr* subject, int depth);
+
+    // the pattern can match a value of `type` (a value pattern is one when its value is of that
+    // type, a class pattern when the class is one, a sequence pattern when the type is a
+    // sequence, ...)
+    bool pattern_matches(Pattern* pattern, TypeExpr* type, int depth);
+
     Array<String>                         namespaces;
     Dict<StringRef, bool>                 flags;
     ImportLib*                            importsys = nullptr;

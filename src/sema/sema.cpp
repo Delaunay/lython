@@ -7081,14 +7081,307 @@ TypeExpr* SemanticAnalyser::continuestmt(Continue* n, int depth) {
     }
     return nullptr;
 }
+// The narrowing of the subject of a match by its patterns
+// -------------------------------------------------------
+//
+// python narrows the type of the subject inside the body of a case: `case int(x):` runs on a
+// value that is an int, `case Point(a, b):` on an instance of Point, `case [a, b]:` on a
+// sequence. sema narrows the subject of the *statement* to the type the pattern can match and
+// analyses the pattern against that type: the sub-patterns of a pattern are typed by the type
+// the pattern narrows the subject to, and a pattern that can match none of the types of the
+// subject is reported (the case never runs).
+//
+// The narrowing of a union is the intersection of what the pattern can match: `case int(x):` on
+// a `i32 | str` narrows the subject to `i32`, `case str() as s:` to `str`. A pattern that can
+// match every member narrows nothing (`case _:`), a pattern that can match none of them is an
+// error.
+
+// the members of a union (empty when the type is not one)
+Array<TypeExpr*> SemanticAnalyser::members_of(TypeExpr* type) const {
+    Array<TypeExpr*> members;
+    if (is_union(type)) {
+        union_members(type, members);
+    }
+    return members;
+}
+
+// the types a value pattern can match: the type of its value, `None` for `case None:`
+static Array<TypeExpr*> value_pattern_types(SemanticAnalyser& sema, MatchValue* pattern, int depth) {
+    Array<TypeExpr*> types;
+    TypeExpr*        value_t = sema.exec(pattern->value, depth);
+    if (value_t == nullptr) {
+        return types;
+    }
+    // `x` (a name): the type of its value, the pattern matches the values of that type
+    if (Name* name = cast<Name>(pattern->value)) {
+        if (sema.lookup(name) != nullptr) {
+            types.push_back(value_t);
+        }
+        return types;
+    }
+    // a class (`case C:` matches an instance of C, `case int:` an int)
+    if (ClassDef* cls = sema.find_class(pattern->value)) {
+        types.push_back(sema.make_ref(pattern->value, str(cls->name), Type_t()));
+        return types;
+    }
+    // a singleton (`case None:`, `case True:`) matches the value itself
+    if (Constant* cst = cast<Constant>(pattern->value)) {
+        if (cst->value.is_type<_None>()) {
+            types.push_back(None_t());
+        }
+        return types;
+    }
+    // any other literal: its type
+    types.push_back(value_t);
+    return types;
+}
+
+// the class a class pattern matches the instances of (nullptr: not a class). `report` is false
+// when the class pattern was already analysed (the error is not reported twice)
+static ClassDef* class_pattern_class(SemanticAnalyser& sema, MatchClass* pattern, bool report = true) {
+    TypeExpr* cls_t = sema.exec(pattern->cls, 0);
+    if (cls_t == nullptr) {
+        return nullptr;
+    }
+    if (!equal(cls_t, Type_t())) {
+        if (report) {
+            sema.sema_error<TypeError>(pattern, LOC, std::string("TypeError: called match pattern must be a class"));
+        }
+        return nullptr;
+    }
+    return sema.find_class(pattern->cls);
+}
+
+// the types the pattern narrows the subject to (nullptr: it does not narrow it)
+TypeExpr* SemanticAnalyser::narrow_type(Pattern* pattern, TypeExpr* subject, int depth) {
+    if (pattern == nullptr || subject == nullptr) {
+        return nullptr;
+    }
+    Array<TypeExpr*> members = members_of(subject);
+
+    switch (pattern->kind) {
+    case NodeKind::MatchAs: {
+        MatchAs* as = cast<MatchAs>(pattern);
+        // `case x:` binds the subject as it is, `case P(a) as p:` narrows it to P
+        return as->pattern.has_value() ? narrow_type(as->pattern.value(), subject, depth) : nullptr;
+    }
+    case NodeKind::MatchOr: {
+        MatchOr* or_ = cast<MatchOr>(pattern);
+        Array<TypeExpr*> types;
+        for (Pattern* member: or_->patterns) {
+            // the member is analysed with the subject (an or does not narrow it)
+            exec_pattern(member, subject, depth);
+            TypeExpr* narrowed = narrow_type(member, subject, depth);
+            if (narrowed == nullptr) {
+                // the member can match any value: the or matches any value too
+                return nullptr;
+            }
+            for (TypeExpr* type: members_of(narrowed)) {
+                if (!contains(types, type)) {
+                    types.push_back(type);
+                }
+            }
+            if (types.empty()) {
+                types.push_back(narrowed);
+            }
+        }
+        if (types.empty() || (types.size() == members.size() && !members.empty())) {
+            return nullptr;
+        }
+        if (types.size() == 1) {
+            return types[0];
+        }
+        return make_union(types, pattern);
+    }
+    case NodeKind::MatchValue: {
+        Array<TypeExpr*> types = value_pattern_types(*this, cast<MatchValue>(pattern), depth);
+        if (types.empty() || members.empty()) {
+            return nullptr;
+        }
+        // the members the value can be equal to (a literal, a singleton, a name of that type)
+        Array<TypeExpr*> kept;
+        for (TypeExpr* member: members) {
+            for (TypeExpr* type: types) {
+                if (compatible(member, type, depth + 1) || compatible(type, member, depth + 1)) {
+                    kept.push_back(member);
+                    break;
+                }
+            }
+        }
+        if (kept.empty() || kept.size() == members.size()) {
+            return nullptr;
+        }
+        // a single member: the subject is narrowed to it (a `None` member narrows to None)
+        if (kept.size() == 1) {
+            return kept[0];
+        }
+        return make_union(kept, pattern);
+    }
+    case NodeKind::MatchSingleton: {
+        MatchSingleton* singleton = cast<MatchSingleton>(pattern);
+        if (members.empty()) {
+            return nullptr;
+        }
+        Array<TypeExpr*> kept;
+        for (TypeExpr* member: members) {
+            // `case None:` narrows `T | None` to None, `case True:` to the booleans
+            if (singleton->value.is_type<_None>()) {
+                if (equal(member, None_t())) {
+                    kept.push_back(member);
+                }
+            } else if (equal(member, make_ref(member, "bool", Type_t()))) {
+                kept.push_back(member);
+            }
+        }
+        if (kept.empty() || kept.size() == members.size()) {
+            return nullptr;
+        }
+        if (kept.size() == 1) {
+            return kept[0];
+        }
+        return make_union(kept, pattern);
+    }
+    case NodeKind::MatchClass: {
+        // the class pattern is analysed with the subject it narrows (matchclass reports it)
+        ClassDef* cls = class_pattern_class(*this, cast<MatchClass>(pattern), false);
+        if (cls == nullptr) {
+            return nullptr;
+        }
+        TypeExpr* instance = make_ref(pattern, str(cls->name), Type_t());
+        if (members.empty()) {
+            return instance;
+        }
+        Array<TypeExpr*> kept;
+        for (TypeExpr* member: members) {
+            if (compatible(member, instance, depth + 1)) {
+                kept.push_back(member);
+            }
+        }
+        if (kept.empty() || kept.size() == members.size()) {
+            return nullptr;
+        }
+        if (kept.size() == 1) {
+            return kept[0];
+        }
+        return make_union(kept, pattern);
+    }
+    default:
+        return nullptr;
+    }
+}
+
+// the pattern can match a value of `type` (a value pattern when its value is of that type, a
+// class pattern when the class is one, a sequence pattern when the type is a sequence, ...).
+// A pattern that can match any value (a capture, a star, an or holding one) answers true
+bool SemanticAnalyser::pattern_matches(Pattern* pattern, TypeExpr* type, int depth) {
+    if (pattern == nullptr || type == nullptr) {
+        return true;
+    }
+    switch (pattern->kind) {
+    case NodeKind::MatchAs: {
+        MatchAs* as = cast<MatchAs>(pattern);
+        return !as->pattern.has_value() || pattern_matches(as->pattern.value(), type, depth);
+    }
+    case NodeKind::MatchOr: {
+        MatchOr* or_ = cast<MatchOr>(pattern);
+        for (Pattern* member: or_->patterns) {
+            if (pattern_matches(member, type, depth)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case NodeKind::MatchValue: {
+        Array<TypeExpr*> types = value_pattern_types(*this, cast<MatchValue>(pattern), depth);
+        if (types.empty()) {
+            return true;  // the type of the value is unknown
+        }
+        for (TypeExpr* value_t: types) {
+            if (compatible(type, value_t, depth + 1) || compatible(value_t, type, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case NodeKind::MatchSingleton: {
+        MatchSingleton* singleton = cast<MatchSingleton>(pattern);
+        if (singleton->value.is_type<_None>()) {
+            return equal(type, None_t());
+        }
+        // True / False: the booleans (and the integers they are)
+        return equal(type, make_ref(pattern, "bool", Type_t())) ||
+               equal(type, make_ref(pattern, "int", Type_t()));
+    }
+    case NodeKind::MatchClass: {
+        // the class of the pattern is analysed by matchclass (it reports it), not here
+        ClassDef* cls = class_pattern_class(*this, cast<MatchClass>(pattern), false);
+        if (cls == nullptr) {
+            return true;  // not a class: reported by the class pattern itself
+        }
+        TypeExpr* instance = make_ref(pattern, str(cls->name), Type_t());
+        return compatible(type, instance, depth + 1) || compatible(instance, type, depth + 1);
+    }
+    case NodeKind::MatchSequence: {
+        // a sequence pattern matches a sequence: a tuple, a list, a str, a bytes
+        String kind = stub_type_name(type);
+        return kind == "list" || kind == "tuple" || kind == "str" || kind == "bytes";
+    }
+    case NodeKind::MatchMapping: {
+        // a mapping pattern matches a dict
+        return stub_type_name(type) == "dict";
+    }
+    case NodeKind::MatchStar:
+        return true;
+    default:
+        return true;
+    }
+}
+
+// the pattern cannot match the subject: the case never runs (the report of the case)
+static bool pattern_unmatchable(SemanticAnalyser& sema, Pattern* pattern, TypeExpr* subject, int depth) {
+    if (pattern == nullptr || subject == nullptr) {
+        return false;
+    }
+    // a subject sema could not type (a parameter without annotation, a value of an unknown
+    // type): the pattern is not reported against it
+    if (sema.type_is_any(subject)) {
+        return false;
+    }
+    // a union: the case never runs when it cannot match any of its members (`case int(x):` runs
+    // on an `i32 | str`, it does not on an `f64 | str`)
+    Array<TypeExpr*> members = sema.members_of(subject);
+    if (!members.empty()) {
+        for (TypeExpr* member: members) {
+            if (sema.pattern_matches(pattern, member, depth)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return !sema.pattern_matches(pattern, subject, depth);
+}
+
 TypeExpr* SemanticAnalyser::match(Match* n, int depth) {
     TypeExpr* subject_t = exec(n->subject, depth);
 
     Array<TypeExpr*> types;
     for (auto& b: n->cases) {
-        exec_pattern(b.pattern, subject_t, depth + 1);
+        // the pattern narrows the subject for the body of the case: `case int(x):` runs on an
+        // int, `case Point(a, b):` on an instance of Point
+        TypeExpr* narrowed = narrow_type(b.pattern, subject_t, depth + 1);
+        TypeExpr* case_t   = narrowed != nullptr ? narrowed : subject_t;
+        // a pattern that can match none of the types of the subject: the case never runs
+        if (pattern_unmatchable(*this, b.pattern, subject_t, depth + 1)) {
+            SEMA_ERROR(b.pattern,
+                       TypeError,
+                       fmt::format("TypeError: case never matches the type of the subject ({})",
+                                   str(subject_t)));
+        }
+        match_subjects.push_back(case_t);
+        exec_pattern(b.pattern, case_t, depth + 1);
         exec<TypeExpr*>(b.guard, depth + 1);
         types = exec<TypeExpr*>(b.body, depth + 1);
+        match_subjects.pop_back();
     }
 
     return oneof(types);

@@ -45,7 +45,9 @@ TEST_CASE("SEMA_FunctionDef_Typing") {
     run_testcase("sema", "FunctionDef", get_test_cases("cases", "FunctionDef_2"));
 }
 
-TEST_CASE("SEMA_Match_Details") {}
+TEST_CASE("SEMA_Match_Details") {
+    run_testcase("sema", "Match", get_test_cases("cases", "Match"));
+}
 
 // builtins.pyi parses and its declarations are types sema knows
 TEST_CASE("SEMA_Builtin_Stub") {
