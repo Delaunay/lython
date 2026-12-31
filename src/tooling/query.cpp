@@ -542,7 +542,8 @@ Edges edges_of(SourceIndex const& index, Definition const& target, bool reverse)
 }
 
 // the node budget of a traversal: the search reads at most this many call sites, so a dense call
-// graph cannot make a query run for ever
+// graph cannot make a query run for ever. The budget is the one the caller asked for (`max_results`),
+// so a caller that asks for a few results is not cut off by a budget of its own
 int node_budget(int limit) { return limit * 8; }
 
 // one caller / callee of a traversal: the definition, how far it is and the sites it is reached by
@@ -553,11 +554,13 @@ struct Neighbour {
     Array<CallSite> sites;
 };
 
-// the answer of a traversal: the neighbours, and the calls the index could not resolve on the way
-// (notes of the answer, never neighbours of the call graph)
+// the answer of a traversal: the neighbours, the calls the index could not resolve on the way
+// (notes of the answer, never neighbours of the call graph), and whether the search stopped before
+// it had read the whole graph (the node budget ran out, or a level was left)
 struct Walk {
     Array<Neighbour> neighbours;
     Array<String>    notes;
+    bool             cut = false;
 };
 
 // the neighbours of `target` at `depth`, breadth first. `reverse`: the callers, `forward`: the
@@ -568,12 +571,16 @@ struct Walk {
 // The search is bounded twice: one step per distinct (neighbour, level) -- a call site is read
 // once, however many paths reach it -- and a node budget on the call sites it reads, so a call
 // graph of a fanout of twenty does not take minutes
-Walk traverse(SourceIndex const& index, Definition const& target, int depth, bool reverse) {
+Walk traverse(SourceIndex const& index, Definition const& target, int depth, bool reverse,
+              int limit) {
     Walk walk;
     Array<Neighbour>& out = walk.neighbours;
     Dict<String, std::size_t> grouped;  // the key of the group -> its index in `out`
-    int                      budget = node_budget(clamp_results(MAX_RESULTS));
-    bool                     cut    = false;
+    int                      budget = node_budget(limit);
+
+    // the neighbours already enqueued, by (identity, level): a call site is read once, however
+    // many paths reach the same neighbour at the same level
+    Set<String> enqueued;
 
     auto group = [&](String const& key, Definition const& definition, int level) -> std::size_t {
         auto found = grouped.find(key);
@@ -586,6 +593,19 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
         out.back().definition = definition;
         out.back().depth      = level;
         return out.size() - 1;
+    };
+
+    // the call sites a group holds: one per call node, so a call site reached from two paths is
+    // one site of the group and not two
+    Dict<Node const*, std::size_t> in_group;
+
+    auto add_site = [&](std::size_t at, CallSite const& site) {
+        Node const* key = site.site.node;
+        if (key != nullptr && !in_group.insert({key, at}).second) {
+            // the call site was already read into a group
+            return;
+        }
+        out[at].sites.push_back(site);
     };
 
     struct Step {
@@ -604,12 +624,14 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
         Edges edges = edges_of(index, step.target, reverse);
 
         // the ones to follow: not the ones whose other end is already on the path, that is the
-        // cycle reported below
+        // cycle reported below. Both ends of the edge are read the same way round: the neighbour
+        // of a reverse edge is the scope that holds the call, the one of a forward edge the callee
         Set<String> blocked;
         for (CallSite const& site: edges.sites) {
-            String on_path = reverse ? identity_of_site(index, site) : identity_of_callee(site);
-            if (step.path.count(on_path) > 0) {
-                blocked.insert(reverse ? identity_of_callee(site) : identity_of_site(index, site));
+            String neighbour = reverse ? identity_of_site(index, site) : identity_of_callee(site);
+            String other     = reverse ? identity_of_callee(site) : identity_of_site(index, site);
+            if (step.path.count(neighbour) > 0) {
+                blocked.insert(other);
             }
         }
 
@@ -627,14 +649,21 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             if (blocked.count(key) > 0 && !self_call) {
                 continue;
             }
+            if (!enqueued.insert(String(fmt::format("{}@{}", std::string(key.c_str()),
+                                                    step.level + 1).c_str()))
+                     .second) {
+                // this neighbour at this level was already reached: its sites were read once
+                continue;
+            }
             if (budget <= 0) {
-                cut = true;
+                // the node budget ran out: the answer says it is truncated
+                walk.cut = true;
                 continue;
             }
             budget -= 1;
             Definition neighbour = reverse ? holder_of(index, site) : site.callee;
             std::size_t at = group(key, neighbour, step.level + 1);
-            out[at].sites.push_back(site);
+            add_site(at, site);
             // the other end of the edge is a definition already on the path, or the definition
             // itself: this edge closes a cycle, it is reported and not followed
             out[at].cycle = out[at].cycle || self_call || step.path.count(key) > 0;
@@ -653,11 +682,16 @@ Walk traverse(SourceIndex const& index, Definition const& target, int depth, boo
             // whatever the budget is, the budget stops the search and not the reporting
             walk.notes.push_back(unresolved_note(site));
             if (budget <= 0) {
-                cut = true;
+                walk.cut = true;
                 break;
             }
             budget -= 1;
         }
+    }
+    // a level the search did not read is a truncation too: the queue holds a step one level deeper
+    // than the depth asked for
+    if (!queue.empty()) {
+        walk.cut = true;
     }
     return walk;
 }
@@ -669,7 +703,10 @@ String last_segment(String const& name) {
 }
 
 // the names `__all__` of the module exports: read out of the `Assign` to the Name `__all__` of
-// the module (sema does not read it, src/sema/sema_import.cpp)
+// the module (sema does not read it, src/sema/sema_import.cpp). The names are read both ways:
+// the one the module writes (`"kept"` of `__all__ = ("kept",)`) and the one the module binds it
+// to (`alias.kept` of `kept = "kept"`), so a name of the module is matched whatever form the
+// assignment takes
 Set<String> exported_names(SourceIndex const& index, ModuleSource const* source) {
     Set<String> names;
     if (source == nullptr || source->mod == nullptr) {
@@ -705,8 +742,9 @@ Set<String> exported_names(SourceIndex const& index, ModuleSource const* source)
 
     FindAll found;
     found.body(source->mod->body);
-    // the names of `__all__`: a list or a tuple of strings, a string, or a name that holds one of
-    // them (`__all__ = [x]`, `__all__ = x + ["y"]`)
+
+    // the names of the module: the string constants of the value, and the name the module binds
+    // one of them to (`alias.kept` of `kept = "kept"`)
     std::function<void(ExprNode*)> read = [&](ExprNode* node) {
         if (node == nullptr) {
             return;
@@ -714,9 +752,6 @@ Set<String> exported_names(SourceIndex const& index, ModuleSource const* source)
         if (Constant* constant = cast<Constant>(node)) {
             String text = str(constant->value);
             names.insert(String(text.data(), text.size()));
-            // a name of the module is read out of the `Constant` of the module it is bound to:
-            // `__all__ = ("kept",)` of the module `alias` exports `alias.kept`, and the query of
-            // the entry module asks for `kept` (the name the module exports, not its key)
             for (auto const& entry: index.symbols()) {
                 if (entry.second.node == constant) {
                     names.insert(last_segment(entry.first));
@@ -753,6 +788,24 @@ Set<String> exported_names(SourceIndex const& index, ModuleSource const* source)
     };
     for (ExprNode* value: found.values) {
         read(value);
+    }
+
+    // the other way round: a name of the module whose value is a string of `__all__` (`kept =
+    // "kept"`), so the name the module binds is exported whatever the module writes
+    for (auto const& entry: index.symbols()) {
+        Definition const& definition = entry.second;
+        if (definition.node == nullptr) {
+            continue;
+        }
+        ExprNode* value = alias_value(definition);
+        Constant* constant = value == nullptr ? nullptr : cast<Constant>(value);
+        if (constant == nullptr) {
+            continue;
+        }
+        String text = str(constant->value);
+        if (names.count(String(text.data(), text.size())) > 0) {
+            names.insert(last_segment(entry.first));
+        }
     }
     return names;
 }
@@ -853,13 +906,67 @@ Array<Definition> definitions_in(SourceIndex const& index, String const& scope) 
     return found;
 }
 
-// the answer of `callers`: the groups of the traversal as documents, the edges they are read from
-// (bounded by `max_results`, one per call site) and the notes of the call sites the index could
-// not resolve. `total` counts the edges and `shown` the groups, both of them bounded by the same
-// limit, so `truncated` says the same thing for both.
+// one end of an edge as a document
+json::Value name_json(String const& name) {
+    return Document(std::string(name.data(), name.size()));
+}
+
+// the neighbour of a traversal as a document: the scope the traversal reached (the callers) or the
+// definition it calls (the callees), how deep it is, whether the edge is a cycle, and its call
+// sites. `sites` holds the edges the answer reports, `qualified` the key of the definition in the
+// symbol table when the query reads the callees
+json::Value neighbour_json(Neighbour const& neighbour, json::Array const& sites,
+                           String const& qualified) {
+    json::Object members;
+    members.emplace_back("name",
+                         Document(std::string(neighbour.definition.name.data(),
+                                              neighbour.definition.name.size())));
+    if (!qualified.empty()) {
+        members.emplace_back("qualified_name", Document(std::string(qualified.data(),
+                                                                    qualified.size())));
+    }
+    members.emplace_back("kind",
+                         Document(std::string(kind_name(neighbour.definition.kind).c_str())));
+    members.emplace_back("file",
+                         Document(std::string(neighbour.definition.file.data(),
+                                              neighbour.definition.file.size())));
+    members.emplace_back("module",
+                         Document(std::string(neighbour.definition.module.data(),
+                                              neighbour.definition.module.size())));
+    members.emplace_back("range", range_json(neighbour.definition.range));
+    members.emplace_back("signature",
+                         Document(std::string(neighbour.definition.signature.data(),
+                                              neighbour.definition.signature.size())));
+    members.emplace_back("builtin", json::Value(neighbour.definition.builtin));
+    members.emplace_back("native", json::Value(neighbour.definition.native));
+    members.emplace_back("depth", json::Value(neighbour.depth));
+    members.emplace_back("cycle", json::Value(neighbour.cycle));
+    members.emplace_back("sites", Document(std::move(sites)));
+    return Document(std::move(members));
+}
+
+// one edge of the call graph as a document: the scope that holds the call and the definition it
+// calls, in that order whatever the direction of the query
+json::Value edge_json(String const& from, String const& to, int depth, bool cycle) {
+    json::Object members;
+    members.emplace_back("from", name_json(from));
+    members.emplace_back("to", name_json(to));
+    members.emplace_back("depth", json::Value(depth));
+    members.emplace_back("cycle", json::Value(cycle));
+    return Document(std::move(members));
+}
+
+// the answer of the graph queries (`callers` / `callees`), read out of one traversal per definition
+// the query named.
+//
+// The bound is one, `max_results`, and it counts the **edges**: a group holds its call sites, an
+// edge is one of them, so `total` is the number of call sites the traversal read, `shown` the ones
+// the answer holds and `truncated` says whether the answer stopped before it had read them all.
+// The groups are the ones the edges were read from, so a group is reported only when it holds an
+// edge the answer holds: the groups and the edges cannot disagree.
 //
 // `asked` is the name the query was asked about: an edge reads from the scope that holds the call
-// and points at `asked`
+// and points at `asked` when the query reads the callers, and the other way round for the callees.
 struct GraphAnswer {
     json::Array groups;
     json::Array edges;
@@ -869,47 +976,22 @@ struct GraphAnswer {
     bool cut   = false;
 };
 
-// one end of an edge as a document
-json::Value name_json(String const& name) {
-    return Document(std::string(name.data(), name.size()));
-}
-
 GraphAnswer graph_answer(SourceIndex const& index, Array<Definition> const& targets,
                          String const& asked, int depth, int limit, bool reverse) {
     GraphAnswer answer;
     Set<Node const*> seen_edges;
 
     for (Definition const& target: targets) {
-        Walk walk = traverse(index, target, depth, reverse);
+        Walk walk = traverse(index, target, depth, reverse, limit);
         for (String const& note: walk.notes) {
             answer.notes.push_back(note);
         }
+        answer.cut = answer.cut || walk.cut;
         for (Neighbour const& neighbour: walk.neighbours) {
             // the scope the traversal reached is a definition of the call graph: a name it could
             // not resolve (`inner` of a nested function, a parameter) is a note, never a caller
             if (!neighbour.definition.resolved()) {
                 continue;
-            }
-            for (CallSite const& site: neighbour.sites) {
-                if (!seen_edges.insert(site.site.node).second) {
-                    continue;
-                }
-                answer.total += 1;
-                if (int(answer.edges.size()) >= limit) {
-                    // the edges are bounded: the answer is truncated
-                    answer.cut = true;
-                    continue;
-                }
-                json::Object members;
-                members.emplace_back("from",
-                                     reverse ? name_json(site.site.enclosing)
-                                             : name_json(asked));
-                members.emplace_back("to",
-                                     reverse ? name_json(asked)
-                                             : name_json(neighbour.definition.name));
-                members.emplace_back("depth", json::Value(neighbour.depth));
-                members.emplace_back("cycle", json::Value(neighbour.cycle));
-                answer.edges.push_back(Document(std::move(members)));
             }
             // the definition the traversal reached is the one the query is about: it is not a
             // caller of itself unless it calls itself (the cycle of `rec`, which the traversal
@@ -918,33 +1000,44 @@ GraphAnswer graph_answer(SourceIndex const& index, Array<Definition> const& targ
             if (neighbour.definition.node == target.node && !neighbour.cycle) {
                 continue;
             }
-            if (int(answer.groups.size()) >= limit) {
-                // the groups are bounded too
-                answer.cut = true;
+            // the edges of the group, in the order the traversal read them
+            Array<CallSite> sites;
+            for (CallSite const& site: neighbour.sites) {
+                if (!seen_edges.insert(site.site.node).second) {
+                    continue;
+                }
+                sites.push_back(site);
+            }
+            if (sites.empty()) {
                 continue;
             }
-            answer.shown += 1;
-            json::Object members;
-            members.emplace_back("name",
-                                 Document(std::string(neighbour.definition.name.data(),
-                                                      neighbour.definition.name.size())));
-            members.emplace_back("file",
-                                 Document(std::string(neighbour.definition.file.data(),
-                                                      neighbour.definition.file.size())));
-            members.emplace_back("module",
-                                 Document(std::string(neighbour.definition.module.data(),
-                                                      neighbour.definition.module.size())));
-            members.emplace_back("depth", json::Value(neighbour.depth));
-            members.emplace_back("cycle", json::Value(neighbour.cycle));
-            json::Array sites;
-            for (CallSite const& site: neighbour.sites) {
-                if (int(sites.size()) < limit) {
-                    sites.push_back(site_json(site));
-                }
+            // the bound: the edges the answer does not hold are counted, they are not reported
+            int const room = limit - answer.shown;
+            int const take = std::min(int(sites.size()), room);
+            for (int i = 0; i < take; ++i) {
+                CallSite const& site = sites[i];
+                answer.edges.push_back(edge_json(
+                    reverse ? site.site.enclosing : asked,
+                    reverse ? asked : neighbour.definition.name,
+                    neighbour.depth, neighbour.cycle));
             }
-            members.emplace_back("sites", Document(std::move(sites)));
-            answer.cut = answer.cut || int(sites.size()) < int(neighbour.sites.size());
-            answer.groups.push_back(Document(std::move(members)));
+            answer.total += int(sites.size());
+            answer.shown += take;
+            if (take < int(sites.size())) {
+                // the answer stopped before it had read every edge of the group
+                answer.cut = true;
+            }
+            if (take == 0) {
+                // the bound is reached: no group is reported without an edge of its own
+                continue;
+            }
+            // the group holds the edges the answer reports, in the order they were read
+            json::Array held;
+            for (int i = 0; i < take; ++i) {
+                held.push_back(site_json(sites[i]));
+            }
+            String qualified = reverse ? String() : qualified_name_of(index, neighbour.definition);
+            answer.groups.push_back(neighbour_json(neighbour, held, qualified));
         }
     }
     return answer;
@@ -1082,8 +1175,10 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
     int const total = int(kept.size());
     int const limit = clamp_results(max_results);
     json::Array use_docs;
-    for (Use const& use: kept) {
-        use_docs.push_back(use_json(use));
+    // the bound: the answer holds at most `max_results` uses, `total` counts every one there is
+    // and `truncated` says the answer stopped before it had read them all
+    for (std::size_t i = 0; i < kept.size() && int(use_docs.size()) < limit; ++i) {
+        use_docs.push_back(use_json(kept[i]));
     }
 
     json::Object members;
@@ -1091,9 +1186,8 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
     members.emplace_back("kind", Document(std::string(kind.data(), kind.size())));
     members.emplace_back("definitions", Document(std::move(definition_docs)));
     members.emplace_back("uses", Document(std::move(use_docs)));
-    // every use of the name is reported: the bound a caller asked for is the one of `max_results`,
-    // and `total` counts every use there is
-    return result(std::move(members), total, int(use_docs.size()), limit, notes);
+    return result(std::move(members), total, int(use_docs.size()), limit, notes,
+                  total > int(use_docs.size()));
 }
 
 json::Value callers(SourceIndex const& index, String const& function, int depth, int max_results) {
@@ -1125,10 +1219,10 @@ json::Value callers(SourceIndex const& index, String const& function, int depth,
     members.emplace_back("depth", json::Value(level));
     members.emplace_back("callers", Document(std::move(answer.groups)));
     members.emplace_back("edges", Document(std::move(answer.edges)));
-    // `total` counts the callers, `shown` the ones the answer holds: the edges are read from the
-    // callers, so the answer is truncated when a caller was cut
-    return result(std::move(members), int(answer.groups.size()) + (answer.cut ? 1 : 0),
-                  int(answer.groups.size()), limit, notes, answer.cut);
+    // `total` counts the edges the traversal read and `shown` the ones the answer holds: the bound
+    // is the one of `max_results`, and `truncated` says whether the answer stopped before it had
+    // read every edge of the call graph
+    return result(std::move(members), answer.total, answer.shown, limit, notes, answer.cut);
 }
 
 json::Value callees(SourceIndex const& index, String const& function, int depth, int max_results) {
@@ -1150,92 +1244,19 @@ json::Value callees(SourceIndex const& index, String const& function, int depth,
     // query named is the one they are read from
     add_unresolved_names(named_source(index, function), notes);
 
-    json::Array callee_docs;
-    json::Array edge_docs;
-    int         total = 0;
-    int         shown = 0;
-    bool        cut   = false;
-    Set<Node const*> seen_edges;
-
-    for (Definition const& target: found) {
-        Walk walk = traverse(index, target, level, false);
-        for (String const& note: walk.notes) {
-            notes.push_back(note);
-        }
-        for (Neighbour const& neighbour: walk.neighbours) {
-            // the definition the traversal reached is the one the query is about: the scopes of a
-            // call graph are the definitions of the symbol table, and a scope the walk read from
-            // another module (`getattr(mod, "f")()` of `late` reaches the `late` of the module) is
-            // not a neighbour of it. The definition the query is about is not one either: a call
-            // of a body the index read from nowhere is not an edge of it. A name the index could
-            // not resolve is a note, never a callee
-            if (neighbour.definition.node == target.node ||
-                !neighbour.definition.resolved()) {
-                continue;
-            }
-            for (CallSite const& site: neighbour.sites) {
-                if (!seen_edges.insert(site.site.node).second) {
-                    continue;
-                }
-                total += 1;
-                if (int(edge_docs.size()) >= limit) {
-                    // the edges are bounded: the answer is truncated
-                    cut = true;
-                    continue;
-                }
-                json::Object members;
-                members.emplace_back("from", name_json(function));
-                members.emplace_back("to", name_json(neighbour.definition.name));
-                members.emplace_back("depth", json::Value(neighbour.depth));
-                members.emplace_back("cycle", json::Value(neighbour.cycle));
-                edge_docs.push_back(Document(std::move(members)));
-            }
-            if (int(callee_docs.size()) >= limit) {
-                cut = true;
-                continue;
-            }
-            shown += 1;
-            String qualified = qualified_name_of(index, neighbour.definition);
-            json::Object members;
-            members.emplace_back("name",
-                                 Document(std::string(neighbour.definition.name.data(),
-                                                      neighbour.definition.name.size())));
-            members.emplace_back("qualified_name",
-                                 Document(std::string(qualified.data(), qualified.size())));
-            members.emplace_back("kind",
-                                 Document(std::string(kind_name(neighbour.definition.kind).c_str())));
-            members.emplace_back("file",
-                                 Document(std::string(neighbour.definition.file.data(),
-                                                      neighbour.definition.file.size())));
-            members.emplace_back("module",
-                                 Document(std::string(neighbour.definition.module.data(),
-                                                      neighbour.definition.module.size())));
-            members.emplace_back("range", range_json(neighbour.definition.range));
-            members.emplace_back("signature",
-                                 Document(std::string(neighbour.definition.signature.data(),
-                                                      neighbour.definition.signature.size())));
-            members.emplace_back("builtin", json::Value(neighbour.definition.builtin));
-            members.emplace_back("native", json::Value(neighbour.definition.native));
-            members.emplace_back("depth", json::Value(neighbour.depth));
-            members.emplace_back("cycle", json::Value(neighbour.cycle));
-            json::Array sites;
-            for (CallSite const& site: neighbour.sites) {
-                if (int(sites.size()) < limit) {
-                    sites.push_back(site_json(site));
-                }
-            }
-            members.emplace_back("sites", Document(std::move(sites)));
-            cut = cut || int(sites.size()) < int(neighbour.sites.size());
-            callee_docs.push_back(Document(std::move(members)));
-        }
+    // the same bound and the same tail as `callers`: the edges of the call graph, bounded by
+    // `max_results`, `total` counting every edge the traversal read
+    GraphAnswer answer = graph_answer(index, found, function, level, limit, false);
+    for (String const& note: answer.notes) {
+        notes.push_back(note);
     }
 
     json::Object members;
     members.emplace_back("function", Document(std::string(function.data(), function.size())));
     members.emplace_back("depth", json::Value(level));
-    members.emplace_back("callees", Document(std::move(callee_docs)));
-    members.emplace_back("edges", Document(std::move(edge_docs)));
-    return result(std::move(members), total, shown, limit, notes, cut);
+    members.emplace_back("callees", Document(std::move(answer.groups)));
+    members.emplace_back("edges", Document(std::move(answer.edges)));
+    return result(std::move(members), answer.total, answer.shown, limit, notes, answer.cut);
 }
 
 json::Value call_paths(SourceIndex const& index, String const& from, String const& to,
@@ -1367,6 +1388,7 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
     // unused
     json::Array function_docs, class_docs, method_docs, import_docs, variable_docs;
     int         total = 0;
+    int         shown = 0;
     bool        cut   = false;
 
     if (source != nullptr) {
@@ -1426,8 +1448,15 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
                 } else if (definition.kind == TargetKind::Import) {
                     bucket = &import_docs;
                 }
-                // every unused definition of the module is reported: the bound is the one a
-                // caller asked for, and the answer says how many there are (`total`)
+                // the bound: the answer holds at most `max_results` of them, `total` counts every
+                // unused definition of the module and `truncated` says the answer stopped before
+                // it had read them all
+                if (int(shown) >= limit) {
+                    // the bound is reached: the answer is truncated
+                    cut = true;
+                    continue;
+                }
+                shown += 1;
                 json::Object members;
                 members.emplace_back("name", Document(std::string(last_segment(name).c_str())));
                 members.emplace_back("definition", definition_json(definition));
@@ -1443,9 +1472,7 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
     members.emplace_back("methods", Document(std::move(method_docs)));
     members.emplace_back("imports", Document(std::move(import_docs)));
     members.emplace_back("variables", Document(std::move(variable_docs)));
-    // `total` counts every unused definition of the module and the answer holds all of them
-    int shown = int(function_docs.size() + class_docs.size() + method_docs.size() +
-                    import_docs.size() + variable_docs.size());
+    // `total` counts every unused definition of the module, `shown` the ones the answer holds
     return result(std::move(members), total, shown, limit, notes, cut);
 }
 

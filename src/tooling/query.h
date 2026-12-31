@@ -19,7 +19,9 @@
 // resolved is listed under `unresolved` (with the notes of the index), never dropped silently.
 //
 // The bounds are the ones of the plan: `max_results` defaults to 50 and is capped at 500, `depth`
-// is 1..5, the call paths are bounded by `max_results` and by a node budget.
+// is 1..5, the call paths are bounded by `max_results` and by a node budget. Every answer holds at
+// most `max_results` entries: `total` counts every entry the query found and `truncated` says
+// whether the answer stopped before it had read them all.
 //
 // See docs/tooling.rst.
 //
