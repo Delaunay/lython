@@ -8,4 +8,11 @@ other = hi("lython")
 import greeter
 
 print(greeter.shout("again"))
-print(greeter.shout("again"))
+print(undefined_name)
+
+
+def main():
+    print(greet("main"))
+
+
+main()

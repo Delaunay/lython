@@ -8,12 +8,18 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "os/files.h"
 #include "sema/importlib.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <vector>
 
 namespace lython {
 
@@ -196,6 +202,71 @@ std::string DocumentStore::module_file(String const& name) const {
     // the file the importer read the module from: the same file its diagnostics are reported at,
     // and the file the ranges of its AST are about
     return imports->module_file(name);
+}
+
+std::string DocumentStore::lookup_module_file(String const& name) const {
+    namespace fs = std::filesystem;
+    // a module of the runtime (the modules of the register VM, its frozen modules): the file the
+    // host gives it, when the host gives one
+    if (imports->is_runtime_module(name)) {
+        return module_file(name);
+    }
+    // the directories a module is looked up in: the working directory of the process first (the
+    // importer looks there first too, ImportLib::lookup_module), then the import paths of the
+    // store, in the order they were added
+    std::vector<std::string> directories;
+    std::error_code          err;
+    std::string cwd;
+    if (files::getcwd(cwd) == 0 && !cwd.empty()) {
+        directories.push_back(cwd);
+    }
+    for (String const& path: imports->paths()) {
+        std::string const directory = std_string(path);
+        if (!directory.empty() &&
+            std::find(directories.begin(), directories.end(), directory) == directories.end()) {
+            directories.push_back(directory);
+        }
+    }
+    for (String const& path: import_paths()) {
+        std::string const directory = std_string(path);
+        if (!directory.empty() &&
+            std::find(directories.begin(), directories.end(), directory) == directories.end()) {
+            directories.push_back(directory);
+        }
+    }
+    // the module is a dotted path: `a.b` is `a/b.py` or `a/b/__init__.py`
+    std::vector<std::string> fragments;
+    std::string const        dotted = std_string(name);
+    std::size_t              begin  = 0;
+    while (true) {
+        std::size_t const dot = dotted.find('.', begin);
+        fragments.push_back(dot == std::string::npos ? dotted.substr(begin)
+                                                    : dotted.substr(begin, dot - begin));
+        if (dot == std::string::npos) {
+            break;
+        }
+        begin = dot + 1;
+    }
+    if (fragments.empty()) {
+        return std::string();
+    }
+    for (std::string const& directory: directories) {
+        fs::path candidate = fs::path(directory);
+        for (std::string const& fragment: fragments) {
+            candidate /= fragment;
+        }
+        fs::path source = candidate;
+        source += ".py";
+        if (fs::is_regular_file(source, err)) {
+            return source.string();
+        }
+        fs::path package = candidate;
+        package /= "__init__.py";
+        if (fs::is_regular_file(package, err)) {
+            return package.string();
+        }
+    }
+    return std::string();
 }
 
 void DocumentStore::set_runtime_module(std::function<bool(std::string const&)> provides) {
