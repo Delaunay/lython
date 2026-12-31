@@ -3739,10 +3739,84 @@ static void collect_target_names(ExprNode* target, Array<StringRef>& out) {
     }
 }
 
+// The targets the statements of a body bind: the target expressions of an assignment, an
+// annotated assignment, an augmented assignment, a `for`, the `as` names of a `with` and of an
+// `except`, the nested blocks of a `if` / `while` / `try` / `match`. The bodies of the functions
+// and of the classes of the body are not walked: the names they bind are their own
+static void collect_binding_targets(Array<StmtNode*> const& body, Array<ExprNode*>& out) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::Assign:
+            for (ExprNode* target: cast<Assign>(stmt)->targets) {
+                out.push_back(target);
+            }
+            break;
+        case NodeKind::AnnAssign:
+            out.push_back(cast<AnnAssign>(stmt)->target);
+            break;
+        case NodeKind::AugAssign:
+            out.push_back(cast<AugAssign>(stmt)->target);
+            break;
+        case NodeKind::For: {
+            For* loop = cast<For>(stmt);
+            out.push_back(loop->target);
+            collect_binding_targets(loop->body, out);
+            collect_binding_targets(loop->orelse, out);
+            break;
+        }
+        case NodeKind::While:
+            collect_binding_targets(cast<While>(stmt)->body, out);
+            collect_binding_targets(cast<While>(stmt)->orelse, out);
+            break;
+        case NodeKind::If: {
+            If* cond = cast<If>(stmt);
+            collect_binding_targets(cond->body, out);
+            for (Array<StmtNode*> const& branch: cond->bodies) {
+                collect_binding_targets(branch, out);
+            }
+            collect_binding_targets(cond->orelse, out);
+            break;
+        }
+        case NodeKind::With: {
+            With* with = cast<With>(stmt);
+            for (WithItem const& item: with->items) {
+                if (item.optional_vars.has_value()) {
+                    out.push_back(item.optional_vars.value());
+                }
+            }
+            collect_binding_targets(with->body, out);
+            break;
+        }
+        case NodeKind::Try: {
+            Try* block = cast<Try>(stmt);
+            collect_binding_targets(block->body, out);
+            for (ExceptHandler const& handler: block->handlers) {
+                // the name of an `except E as e` is unbound at the end of the handler: it is not
+                // a binding of the scope the class body records (trystmt)
+                collect_binding_targets(handler.body, out);
+            }
+            collect_binding_targets(block->orelse, out);
+            collect_binding_targets(block->finalbody, out);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                collect_binding_targets(branch.body, out);
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
 // The names bound by statements; `scope` is false inside the functions and classes of the
 // module, only their `global` declarations bind module names there
 static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& out, bool scope,
-                                Array<StringRef>& globals) {
+                                Array<StringRef>& globals,
+                                Array<StringRef>* for_targets = nullptr) {
     for (StmtNode* stmt: body) {
         if (stmt == nullptr) {
             continue;
@@ -3817,8 +3891,12 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
             if (scope) {
                 collect_target_names(loop->target, out);
             }
-            collect_bound_names(loop->body, out, scope, globals);
-            collect_bound_names(loop->orelse, out, scope, globals);
+            // the names bound by the target of the loop: a binding that does not fix their type
+            if (for_targets != nullptr) {
+                collect_target_names(loop->target, *for_targets);
+            }
+            collect_bound_names(loop->body, out, scope, globals, for_targets);
+            collect_bound_names(loop->orelse, out, scope, globals, for_targets);
             break;
         }
         case NodeKind::While:
@@ -5039,16 +5117,90 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
         }
 
         // the other statements run in the class body (docstrings, loops, conditions, imports,
-        // type aliases, ...): the names they bind are attributes of the class (unknown types)
+        // type aliases, ...): the names they bind are attributes of the class. The type of an
+        // attribute is the type the binding of the name carries (the value of an assignment, the
+        // result of `__enter__`, the type of an imported name); a binding that carries no type
+        // sema knows (the target of a `for`, an unknown import) leaves the attribute unknown
         default: {
             exec(stmt, depth);
             Array<StringRef> names;
             Array<StringRef> globals;
             collect_bound_names(Array<StmtNode*>{stmt}, names, true, globals);
-            for (StringRef bound: names) {
-                if (!contains(globals, bound) && n->get_attribute(bound) == -1) {
-                    n->insert_attribute(bound, stmt, nullptr);
+
+            // the targets of the statement: the binding entries of their names hold the type
+            // sema deduced for them (the last binding of a name in the body)
+            Array<ExprNode*> targets;
+            collect_binding_targets(Array<StmtNode*>{stmt}, targets);
+
+            // the names bound by the target of a `for` of the statement: that binding does not
+            // fix the type of the name (see below)
+            Array<StringRef> open_targets;
+            collect_bound_names(Array<StmtNode*>{stmt}, names, true, globals, &open_targets);
+
+            // the target of the binding of each name of the statement, looked up by name
+            Dict<StringRef, ExprNode*> by_name;
+            for (ExprNode* candidate: targets) {
+                if (Name* name = cast<Name>(candidate); name != nullptr) {
+                    by_name[name->id] = name;
                 }
+            }
+            // the names bound by the target of a `for`: their binding does not fix their type
+            Set<StringRef> open_names;
+            for (StringRef open: open_targets) {
+                open_names.insert(open);
+            }
+
+            for (StringRef bound: names) {
+                // `global x`: the name is the module variable, not an attribute of the class
+                if (contains(globals, bound)) {
+                    continue;
+                }
+
+                // the target of the binding of the name in the statement (nullptr: the name is
+                // bound by an import, whose value is a node of the module read)
+                ExprNode* target = nullptr;
+                if (auto found = by_name.find(bound); found != by_name.end()) {
+                    target = found->second;
+                }
+
+                TypeExpr* type = nullptr;
+                if (BindingEntry const* entry = bindings.find(bound); entry != nullptr &&
+                    !entry->type_param) {
+                    type = entry->type;
+                }
+                // the target of a `for` is a binding of the name that does not fix its type (the
+                // loop binds it again at every step, see add_name): like the parameter of a
+                // function without annotation, the attribute of the name stays unknown until a
+                // binding of it carries a type sema knows
+                if (type != nullptr && open_names.count(bound) != 0) {
+                    type = nullptr;
+                }
+
+                // one name, one type: the attribute keeps the type of its first binding in the
+                // class body, a later binding of another type is an error (see above)
+                if (type != nullptr) {
+                    check_one_attribute_type(n, bound, target, type, false, target);
+                }
+
+                if (n->get_attribute(bound) == -1) {
+                    n->insert_attribute(bound, stmt, type);
+                    // the target of the statement that gave the attribute its type: the related
+                    // location of the report of the rule when the attribute is bound again
+                    if (type != nullptr) {
+                        mark_first_declaration(
+                            bound, target != nullptr ? static_cast<Node*>(target) : static_cast<Node*>(stmt));
+                    }
+                } else {
+                    // the attribute is already there: it keeps its type, the type of the binding
+                    // of this statement is what the rest of the body sees
+                    int id = n->get_attribute(bound);
+                    if (type != nullptr && n->attributes[id].type != nullptr) {
+                        type = n->attributes[id].type;
+                    }
+                }
+
+                // the next statements of the class body see it (not the methods)
+                bindings.add(bound, target, type);
             }
             continue;
         }
@@ -5056,17 +5208,38 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
 
         auto* name = cast<Name>(target);
 
-        // Not a variable (a, b = ...; x.y = ...): it still runs, the names are attributes
+        // Not a variable (a, b = ...; x.y = ...): it still runs, the names are attributes. The
+        // type of an attribute is the type the unpacking gives it (a, b = 1, "s": a is an i32)
         if (name == nullptr) {
+            TypeExpr* value_t = nullptr;
             if (value != nullptr) {
-                bind_target(target, value, exec(value, depth), depth);
+                value_t = exec(value, depth);
+                bind_target(target, value, value_t, depth);
             }
             Array<StringRef> names;
             collect_target_names(target, names);
             for (StringRef bound: names) {
-                if (n->get_attribute(bound) == -1) {
-                    n->insert_attribute(bound, stmt, nullptr);
+                TypeExpr* bound_t = nullptr;
+                // the binding entry of the name: the type bind_target deduced for it
+                if (BindingEntry const* entry = bindings.find(bound); entry != nullptr &&
+                    !entry->type_param) {
+                    bound_t = entry->type;
                 }
+                // the body of a class with a metaclass: the values are unknown
+                if (has_metaclass(n)) {
+                    bound_t = nullptr;
+                }
+                if (bound_t != nullptr) {
+                    check_one_attribute_type(n, bound, nullptr, bound_t, false, nullptr);
+                }
+                if (n->get_attribute(bound) == -1) {
+                    n->insert_attribute(bound, stmt, bound_t);
+                    if (bound_t != nullptr) {
+                        mark_first_declaration(bound, stmt);
+                    }
+                }
+                // the next statements of the class body see it
+                bindings.add(bound, nullptr, bound_t);
             }
             continue;
         }

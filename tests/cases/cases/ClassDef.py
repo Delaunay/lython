@@ -194,6 +194,45 @@ w = 2j * 3
 # <<
 
 
+# > the names a `with` or an unpacking binds in a class body are attributes of the type their binding carries
+# >> code
+class Ctx:
+    def __enter__(self):
+        return 5
+
+    def __exit__(self, *args):
+        return False
+
+
+class D:
+    with Ctx() as cm:
+        got = cm
+    a, b = 1, "s"
+    use = cm + 1
+    both = a, b
+# <<
+
+# > the "one name, one type" rule holds for the names a `with` or an unpacking binds
+# >> code
+class Ctx:
+    def __enter__(self):
+        return 5
+
+    def __exit__(self, *args):
+        return False
+
+
+class D:
+    with Ctx() as cm:
+        pass
+    cm = "s"
+    a, b = 1, 2
+    b = "s"
+# <<
+
+# >> error:: TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both
+# >> error:: TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both
+
 # > the type of an attribute set from `*args` in __init__ (it outlives the analysis of __init__)
 # >> code
 class Checks:
