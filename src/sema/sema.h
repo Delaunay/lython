@@ -825,9 +825,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<StringRef> stored_attributes;
     bool             dynamic_attributes = false;
     // the attributes stored on a class of the module (`C.x = 1`, `setattr(C, "x", 1)`, where the
-    // `class C:` statement is the one binding of `C` in the module). They are read on C and on its
-    // subclasses, not on the other classes of the module. `stored_attributes` keeps the names of
-    // the other stores (`self.x = 1`, `it.x = 1`: the class of the owner is not known)
+    // undecorated `class C:` statement is the one binding of `C` in the module; every class of the
+    // module is a key). They exist on the classes related to C by inheritance, not on the other
+    // classes. `stored_attributes` keeps the names of the other stores (`self.x = 1`, `it.x = 1`)
     Dict<ClassDef*, Array<StringRef>> stored_on_class;
     // the functions whose defaults or code object the module reassigns (`f.__defaults__ = ()`,
     // `f.__code__ = ...`): the checks of the missing arguments are relaxed for them only
@@ -874,12 +874,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
-    // does the attribute `name` of an instance of `cls` (an instance of the class or of one of
+    // does the attribute `name` of a value typed `cls` (an instance of the class or of one of
     // its subclasses) exist? `cls == nullptr` asks about a value of unknown type: only the
     // module wide rules answer then
     bool             attribute_may_exist(ClassDef* cls, StringRef name);
-    // the class of the object an attribute is read from, when sema can name it
-    ClassDef*        receiver_class(ExprNode* value);
     // does the module reassign the defaults of the function `def` (`f.__defaults__ = ()`,
     // `f.__code__ = ...`)? A missing argument might have one at runtime then
     bool             defaults_reassigned(FunctionDef* def) const;
