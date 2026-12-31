@@ -21,12 +21,6 @@
 // come. `applied` is false when the program has no line of that shape, not when lython did not
 // report the error -- that is the test's job.
 //
-// The engine is written against the current `mutate()` API and is merged in either order with
-// the ticket that fixes it (the debug prints and the garbage `bound_before` target of
-// `delete_definition`): what tests/fuzz_test.cpp needs from it is `Mutation`, `Mutant`,
-// `read_case`, `mutate` and `mutation_name`, and the tests read the line of a record from the
-// record itself, never from `Mutant::line`.
-//
 #include "diagnostics.h"
 #include "dtypes.h"
 #include "fuzz_harness.h"
@@ -55,8 +49,8 @@ struct Mutant {
     // the mutation the mutant was made with
     Mutation mutation = Mutation::DeleteDefinition;
     // the line the mutation touched, 1-based, in the mutated program, or `-1` when the mutation
-    // cannot know the line of the record (`delete_definition`: the record is the use the
-    // analysis reports first, and the text does not say which one that is)
+    // cannot know the line of the record (`delete_definition`: the record is the use the analysis
+    // reports first, and the text does not say which one that is)
     int line = -1;
     // the mutation was applied: false when the program has no line of the shape the mutation
     // needs (the caller reports the skip, it does not check a diagnostic that cannot come)
@@ -69,8 +63,9 @@ struct Mutant {
     String fragment;
     // the name the mutation defined or used, "" when the mutation has none
     String name;
-    // the line the mutation was made on in the program it came from (1-based), -1 when the
-    // mutant is not applied
+    // the line the mutation touched in the program it came from (1-based): a mutation that
+    // drops a line shifts every line after it, so `line` (of the mutant) and `source_line` (of
+    // the program) differ by one on those. -1 when the mutant is not applied
     int source_line = -1;
     // the line the mutation was made on ("i0: int = 1", "def f(a: int) -> int:"), trimmed
     String source_text;

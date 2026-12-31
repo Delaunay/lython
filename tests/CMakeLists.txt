@@ -31,6 +31,7 @@ SET(TEST_LIBRARIES
 # generate-then-break tests link it too), the `fuzzer` command line alone in its own file
 ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/fuzz_harness.cpp
+  fuzzer/fuzz_mutate.cpp
   fuzzer/gr_expression.cpp
   fuzzer/gr_statement.cpp
   fuzzer/gr_pattern.cpp
@@ -66,6 +67,17 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
 SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
+
+# FUZZ_mutations_strict_cli runs the mutants of the mutation engine through the CLI contract
+# (`rvm::VM` with `strict_sema`), so it can be run by itself
+# (`ctest -R "^fuzz\.mutations\.strict_cli$"`) while `fuzz` keeps the whole binary. The case is
+# named one ctest each, the way TEST_PARTS names them: a run that asks for several cases at once
+# selects nothing in this Catch2
+ADD_TEST(
+  NAME fuzz.mutations.strict_cli
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_strict_cli)
+SET_TESTS_PROPERTIES(fuzz.mutations.strict_cli PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp

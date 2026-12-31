@@ -525,7 +525,7 @@ Program read_program(String const& file) {
             // was generated with and its decision path. A file that carries none of them (a
             // checked-in case written by hand) keeps the defaults of `Program`
             if (line.rfind("# rule: ", 0) == 0) {
-                std::istringstream head(line.substr(8));
+                std::istringstream head(line.substr(7));
                 std::string        rule;
                 unsigned int       seed = 0;
                 head >> rule;

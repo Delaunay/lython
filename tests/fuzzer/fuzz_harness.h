@@ -52,7 +52,7 @@ struct Outcome {
     String output;
     // the diagnostics of the parser and of sema, in source order. The allocator of the project
     // (`Array`): the helpers of `src/diagnostics.h` (`has_blocking`, `count_blocking`) take it
-    std::vector<Diagnostic, lython::Allocator<Diagnostic, lython::device::CPU>> diagnostics;
+    Array<Diagnostic> diagnostics;
     // the formatted failure of the VM: the traceback, or the SyntaxError of the compiler
     // (`return` outside a function, ...) which stops the program before it starts
     String error;
