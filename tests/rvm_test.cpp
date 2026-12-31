@@ -316,15 +316,54 @@ TEST_CASE("RVM_compile_errors") {
     REQUIRE(error("lambda: 1 = 1\n") == "SyntaxError: cannot assign to lambda (line 1)\n");
     REQUIRE(error("(a if b else c) = 1 = 2\n") ==
             "SyntaxError: cannot assign to conditional expression (line 1)\n");
-    // a lambda is not an operand as a target; as a value it is one, parenthesized or not
-    REQUIRE(error("f() = lambda: 1\n") ==
-            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // a lambda is not an operand as a target nor as a value: the value only has to *start* with
+    // one (`f() = (lambda: 1)`, `f() = (x := 1)`, `f() = (yield)` are groups, so atoms)
+    REQUIRE(error("f() = lambda: 1\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = lambda: 1, 2\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = lambda: 1 if c else 2\n") ==
+            "SyntaxError: cannot assign to function call (line 1)\n");
     REQUIRE(error("f() = (lambda: 1)\n") ==
             "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
     REQUIRE(error("f() = (x := 1)\n") ==
             "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
-    // an unparenthesized `not` is not an operand as a value either
+    // an unparenthesized `not`, `*a` and a yield are not operands as a value either
     REQUIRE(error("f() = not x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = not a and b\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = *a\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    // the value of a tuple is tested by its first element
+    REQUIRE(error("f() = not a, b\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = *a, b\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("def f():\n    f() = yield\n") ==
+            "SyntaxError: cannot assign to function call (line 2)\n");
+    REQUIRE(error("def f():\n    f() = yield x\n") ==
+            "SyntaxError: cannot assign to function call (line 2)\n");
+    REQUIRE(error("def f():\n    f() = yield from x\n") ==
+            "SyntaxError: cannot assign to function call (line 2)\n");
+    REQUIRE(error("def f():\n    f() = (yield)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 2)\n");
+    // a value that only starts with an operand: the comparison, the boolop and the ifexp are
+    // recursed into, the tuple value is tested by its first element
+    REQUIRE(error("f() = a < b\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = a and b\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = a if b else c, d\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = (not x)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // `None`, `True` and `False` are atoms: `f() = None` gets the suggestion, `(None) = 1` too
+    REQUIRE(error("f() = None\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(None) = 1\n") ==
+            "SyntaxError: cannot assign to None here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("None = 1\n") == "SyntaxError: cannot assign to None (line 1)\n");
+    // a generator expression is never an operand: `(x for x in y)` is a group, `((x for x in y))`
+    // is one
+    REQUIRE(error("(x for x in y) = 1\n") == "SyntaxError: cannot assign to generator expression (line 1)\n");
+    REQUIRE(error("((x for x in y)) = 1\n") ==
+            "SyntaxError: cannot assign to generator expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("[x for x in y] = 1\n") ==
+            "SyntaxError: cannot assign to list comprehension here. Maybe you meant '==' instead of '='? (line 1)\n");
     // the parentheses of a target list are not in the AST: `(f(), g()) = x` and `f(), g() = x`
     // are both a single target, only the last one gets the suggestion
     REQUIRE(error("(f(), g()) = x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
