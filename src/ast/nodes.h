@@ -154,6 +154,12 @@ struct ExprNode: public CommonAttributes, public Node {
     NodeFamily family() const override { return NodeFamily::Expression; }
 
     bool is_leaf() override { return false; }
+
+    // the whole expression was written between parentheses: `(a if b else c)`, `(a < b)`,
+    // `(a and b)`, `(lambda: 1)`, `(x := 1)`. python's parser treats them as an atom
+    // (`bitwise_or`), an unparenthesized one is not: `a if b else c = 1` gets no "Maybe you
+    // meant '==' instead of '='" (see SemanticAnalyser::check_target)
+    bool parenthesized = false;
 };
 
 enum class ConversionKind : int8_t
@@ -820,8 +826,6 @@ struct Subscript: public ExprNode {
 struct Starred: public ExprNode {
     ExprNode*   value = nullptr;
     ExprContext ctx;
-    // `(*a)`: the whole starred expression was written between parentheses
-    bool parenthesized = false;
 
     Starred(): ExprNode(NodeKind::Starred) {}
 };

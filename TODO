@@ -84,10 +84,13 @@ for: only the intentional runtime errors and the annotation violations (python i
       a FunctionDef, ...) are not covered
 * [ ] Compile time SyntaxErrors are sema's (the lowering and the register VM compiler assert
       them, EXPECT_VALID in src/rvm/compiler.cpp). Gap: the "here. Maybe you meant '==' instead
-      of '='?" of an invalid target still approximates python's parser rule: the AST keeps the
-      parentheses of a yield and of a starred expression, not the ones of the target list, so
-      `(f(), g()) = x` gets no suggestion (python does) and `(a, f()) = x` gets one (python does
-      not); `(a if b else c) = 1` gets it as python does
+      of '='?" of an invalid target still approximates python's parser rule, which follows the
+      parentheses: the AST keeps the ones of an expression (`(a if b else c) = 1` gets the
+      suggestion, as python does), not the ones of a target list, so `f(), g() = x` gets none
+      (python does) and `(a, f()) = x` gets one (python does not). Also: `(*a) = 1` is
+      "cannot use starred expression here" in python, "starred assignment target must be in a
+      list or tuple" here, and `f() = lambda: 1` gets the suggestion here (python: a lambda is
+      not a `bitwise_or`)
 * [ ] builtins.pyi: modeled: `tuple[T, ...]` (a tuple of any length), the object types of the stub
       (range, generator[T], coroutine[T], dict_keys / dict_values / dict_items, ellipsis: not
       bound as names, types in the annotations), `Callable[..., R]` (the arguments are not known)
