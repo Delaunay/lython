@@ -220,6 +220,26 @@ std::string module_file_of(DocumentStore& store, Module* module) {
                              : store.module_file(String(std_string(module->name)));
 }
 
+// the uri of the document a module is: the uri the client opened it under when the server holds
+// it as one of its documents (the uri of a document is the one the client sent, not a path of the
+// workspace), the file the importer read it from when the module is one it read
+std::string module_uri(DocumentStore& store, Module* module, std::string const& opened_uri) {
+    if (module == nullptr) {
+        return std::string();
+    }
+    for (String const& uri: store.opened_uris()) {
+        Document const* document = store.document(uri);
+        if (document != nullptr && document->mod.get() == module) {
+            return std::string(uri.data(), uri.size());
+        }
+    }
+    std::string const file = module_file_of(store, module);
+    if (!file.empty()) {
+        return file_uri(String(file.c_str()));
+    }
+    return opened_uri;
+}
+
 // the text of a module the store's importer read: the file it was read from. An imported module
 // is not a document of the client, so its text is not the text of the opened document: the ranges
 // of its AST are about that file, and they are converted with it
@@ -274,12 +294,7 @@ bool location_of(DocumentStore& store, Node* definition, Document const* documen
     std::string const text = document->mod.get() == foreign
                                  ? document->text
                                  : read_module_text(store, foreign);
-    std::string location_file = module_file_of(store, foreign);
-    if (location_file.empty()) {
-        location_file = std_string(foreign->name);
-    }
-    std::string location_uri =
-        foreign == document->mod.get() ? uri : file_uri(String(location_file.c_str()));
+    std::string location_uri = module_uri(store, foreign, uri);
     if (location_uri.empty()) {
         return false;
     }
@@ -373,8 +388,9 @@ Array<std::pair<Document const*, String>> readers(DocumentStore& store, Module* 
             continue;
         }
         if (document->mod.get() == module) {
-            // the document of the module: the uri is the file the module was read from
-            documents.emplace_back(document, file_uri(module->name));
+            // the document of the module itself: it is answered under the uri the client opened it
+            // under, not under a path of the workspace
+            documents.emplace_back(document, std::string(uri.data(), uri.size()));
             continue;
         }
         for (BindingEntry const& binding: document->sema->bindings.bindings) {
@@ -515,7 +531,6 @@ jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params) {
             name = named;
         }
     }
-    std::string const module_uri = file_uri(module->name);
 
     for (auto const& reader: readers(store, module)) {
         Document const* other = reader.first;

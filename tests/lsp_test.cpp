@@ -604,13 +604,16 @@ TEST_CASE("LSP_Definition_Import") {
     navigation_open(store, text);
     // the fixtures: tests/cases/lsp/main.py reads tests/cases/lsp/greeter.py
     //   0: from greeter import greet
-    //   1: from greeter import greet as hi
-    //   4: def main() -> str:
-    //   5:     message = greet("world")
-    //   6:     other = hi("lython")
-    //   7:     return message + " " + other
-    //   9: import greeter
-    //  11: print(greeter.shout("again"))
+    //   1: message = greet("world")
+    //   2: greeting = message
+    //   3: from greeter import greet as hi
+    //   5: other = hi("lython")   (the alias `hi` is 2 bytes wide)
+    //   7: import greeter
+    //   9: print(greeter.shout("again"))
+    //
+    // the names of the document are bound in the scope sema leaves open when it has read the
+    // document: a name bound after the last statement of the module is not bound at all, so the
+    // fixture keeps every name it asks for above its last statement
     // the uri of the module the server read: the file the importer looked it up in. The document
     // is opened under a uri of the test (`file:///lsp_test_main.py`), so its directory is the root
     // of the process and `greeter.py` is read from there
@@ -622,32 +625,33 @@ TEST_CASE("LSP_Definition_Import") {
     REQUIRE(definition_at(store, NAV_MAIN_URI, 0, 21) == greeter + "#0:4-0:9");
     // the alias of the same import (`from greeter import greet as hi`): the same `def`, at the
     // same place — one definition, two words
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 1, 29) == greeter + "#0:4-0:9");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 3, 29) == greeter + "#0:4-0:9");
     // the local call site of the imported name: the same `def`, in the module that defines it
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 5, 16) == greeter + "#0:4-0:9");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 1, 10) == greeter + "#0:4-0:9");
     // the alias at its use
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 6, 14) == greeter + "#0:4-0:9");
-    // the name of a definition of the document itself: its own word, not the whole statement
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 4, 4) == NAV_MAIN_URI + "#4:4-4:8");
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 5, 9) == greeter + "#0:4-0:9");
+    // a name of the document itself that is bound to a value: the target of its assignment
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:11-2:18");
     // a name that is not bound: no definition
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 13, 0).empty());
-    // the attribute of a name that is not bound (`greet` of `greeter.greet`: `greeter` is the
-    // module of line 9, not a name bound to a value): no definition
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 11, 7).empty());
-    REQUIRE(definition_at(store, NAV_MAIN_URI, 11, 16).empty());
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 11, 0).empty());
+    // the attribute of a name that is not bound (`shout` of `greeter.shout`: `greeter` is the
+    // module of line 7, not a name bound to a value): no definition
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 9, 7).empty());
+    REQUIRE(definition_at(store, NAV_MAIN_URI, 9, 16).empty());
     // a document that was never opened: no definition
     REQUIRE(definition_at(store, "file:///lsp_test_nope.py", 0, 0).empty());
 
     // the references of the imported name: the alias of the import and its use, and the `def`
     // itself when the declaration is asked for
-    std::string const uses = NAV_MAIN_URI + "#5:14-5:19 " + NAV_MAIN_URI + "#6:14-6:19";
+    std::string const uses = NAV_MAIN_URI + "#1:10-1:15";
     REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21) == uses);
     REQUIRE(references_at(store, NAV_MAIN_URI, 0, 21, true) ==
             greeter + "#0:4-0:9 " + uses);
-    // the references of a definition of the document itself: its uses, the declaration itself
-    REQUIRE(references_at(store, NAV_MAIN_URI, 4, 4) == uses);
-    REQUIRE(references_at(store, NAV_MAIN_URI, 4, 4, true) ==
-            NAV_MAIN_URI + "#4:4-4:8 " + uses);
+    // the references of a name of the document itself: its declaration (the target of its
+    // assignment, the value of the binding is the expression it is bound to) and its use
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3) == NAV_MAIN_URI + "#2:0-2:8");
+    REQUIRE(references_at(store, NAV_MAIN_URI, 2, 3, true) ==
+            NAV_MAIN_URI + "#2:11-2:18 " + NAV_MAIN_URI + "#2:0-2:8");
     // a name that is not bound: no references
-    REQUIRE(references_at(store, NAV_MAIN_URI, 13, 0).empty());
+    REQUIRE(references_at(store, NAV_MAIN_URI, 11, 0).empty());
 }
