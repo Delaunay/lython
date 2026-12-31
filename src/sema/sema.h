@@ -824,6 +824,14 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `__dict__`, `vars(o)`), the attributes of its classes are not checked at all
     Array<StringRef> stored_attributes;
     bool             dynamic_attributes = false;
+    // the attributes stored on a class of the module: `self.x = 1` in a method of C, `C.x = 1`,
+    // `setattr(C, "x", 1)`. They are read on C and on its subclasses, not on the other classes of
+    // the module. `stored_attributes` keeps the names of the stores whose owner sema cannot name
+    // (a variable: the class of `it` in `it.x = 1` is not known before the analysis)
+    Dict<ClassDef*, Array<StringRef>> stored_on_class;
+    // the functions whose defaults or code object the module reassigns (`f.__defaults__ = ()`,
+    // `f.__code__ = ...`): the checks of the missing arguments are relaxed for them only
+    Dict<FunctionDef*, bool> reassigned_defaults;
     // the module binds names sema cannot see (exec, globals()[...] = v, builtins.x = v,
     // `from m import *` of a module sema cannot read): an unknown name is not a NameError
     bool             dynamic_names = false;
@@ -862,7 +870,13 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
-    bool             attribute_may_exist(StringRef name) const;
+    // does the attribute `name` of an instance of `cls` (an instance of the class or of one of
+    // its subclasses) exist? `cls == nullptr` asks about a value of unknown type: only the
+    // module wide rules answer then
+    bool             attribute_may_exist(ClassDef* cls, StringRef name);
+    // does the module reassign the defaults of the function `def` (`f.__defaults__ = ()`,
+    // `f.__code__ = ...`)? A missing argument might have one at runtime then
+    bool             defaults_reassigned(FunctionDef* def) const;
     // an exception class of builtins.pyi (BaseException and its subclasses)
     bool             builtin_exception(ClassDef* cls, int depth = 0);
     Array<StringRef> global_names;  // the names of the `global` declarations of the module

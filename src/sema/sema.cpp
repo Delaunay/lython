@@ -3033,6 +3033,75 @@ static String literal_string(ExprNode* expr) {
     return String();
 }
 
+// the declaration a name of the module refers to (`C` of `C.x = 1`, `f` of `f.__defaults__ = ()`),
+// walking the compound statements (the definitions of an `if` are module level too)
+static StmtNode* find_definition(StmtNode* stmt, StringRef const& name, int depth = 0) {
+    if (stmt == nullptr || depth > 32) {
+        return nullptr;
+    }
+    switch (stmt->kind) {
+    case NodeKind::ClassDef:
+        return cast<ClassDef>(stmt)->name == name ? stmt : nullptr;
+    case NodeKind::FunctionDef:
+        return cast<FunctionDef>(stmt)->name == name ? stmt : nullptr;
+    case NodeKind::Assign: {
+        ExprNode* target = cast<Assign>(stmt)->targets.empty() ? nullptr : cast<Assign>(stmt)->targets[0];
+        return target != nullptr && cast<Name>(target) != nullptr && cast<Name>(target)->id == name ? stmt
+                                                                                                     : nullptr;
+    }
+    case NodeKind::AnnAssign: {
+        ExprNode* target = cast<AnnAssign>(stmt)->target;
+        return target != nullptr && cast<Name>(target) != nullptr && cast<Name>(target)->id == name ? stmt
+                                                                                                     : nullptr;
+    }
+    case NodeKind::If: {
+        auto* branch = cast<If>(stmt);
+        for (StmtNode* stmt: branch->body) {
+            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
+                return found;
+            }
+        }
+        for (StmtNode* stmt: branch->orelse) {
+            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+    case NodeKind::For: {
+        for (StmtNode* stmt: cast<For>(stmt)->body) {
+            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+    case NodeKind::While: {
+        for (StmtNode* stmt: cast<While>(stmt)->body) {
+            if (StmtNode* found = find_definition(stmt, name, depth + 1)) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+    default:
+        return nullptr;
+    }
+}
+
+// the declaration a name of the module body refers to (`C` of `C.x = 1`, `f` of `f.__defaults__ = ()`)
+static StmtNode* find_module_definition(Module* mod, StringRef const& name) {
+    if (mod == nullptr) {
+        return nullptr;
+    }
+    for (StmtNode* stmt: mod->body) {
+        if (StmtNode* found = find_definition(stmt, name)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 // __debug__ is a constant: no statement nor expression can bind it (python's forbidden_name)
 void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
     int  bound  = 0;
@@ -3157,6 +3226,41 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
     StringRef const debug("__debug__");
     // an explicit stack: the nesting of a program is not bounded by the C++ stack
     Array<Node*> stack{root};
+    // the frames the walk is inside of (the children of a node are visited before the node
+    // itself, the stack is not the tree order): the class of the node and the class its `self`
+    // belongs to (the attributes stored on an instance belong to that class)
+    struct Frame {
+        Node*     node = nullptr;
+        ClassDef* cls  = nullptr;  // the class the frame defines
+        ClassDef* self = nullptr;  // the class the `self` of the frame belongs to
+    };
+    Array<Frame> frames;
+    // the functions whose defaults the module reassigns (`f.__defaults__ = ()`): the lowering
+    // writes them as __builtin_setattr calls, they are resolved from the module body
+    Dict<FunctionDef*, bool> defaults;
+    // the class the name refers to, resolved from the module body
+    auto class_of = [&](Name* owner) -> ClassDef* {
+        if (owner == nullptr || root == nullptr || root->kind != NodeKind::Module) {
+            return nullptr;
+        }
+        StmtNode* decl = find_module_definition(cast<Module>(root), owner->id);
+        return decl != nullptr ? cast<ClassDef>(decl) : nullptr;
+    };
+    // f.__defaults__ = (), f.__kwdefaults__ = {...}, f.__code__ = ...
+    auto note_defaults = [&](Name* owner, StringRef name) {
+        String stored_name = str(name);
+        if (stored_name != "__defaults__" && stored_name != "__kwdefaults__" && stored_name != "__code__") {
+            return;
+        }
+        if (root == nullptr || root->kind != NodeKind::Module || owner == nullptr) {
+            return;
+        }
+        if (StmtNode* decl = find_module_definition(cast<Module>(root), owner->id)) {
+            if (decl->kind == NodeKind::FunctionDef) {
+                defaults[cast<FunctionDef>(decl)] = true;
+            }
+        }
+    };
     while (!stack.empty()) {
         Node* node = stack.back();
         stack.pop_back();
@@ -3167,6 +3271,21 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
         if (!stub_mode) {
             check_debug_binding(node, debug);
         }
+        // the frame of the node: the class it defines, and the class of its `self` (the class
+        // it is defined in, the class of the enclosing frame for a nested function)
+        ClassDef* cls  = nullptr;
+        ClassDef* self = nullptr;
+        if (node->kind == NodeKind::ClassDef) {
+            cls = cast<ClassDef>(node);
+        } else if (node->kind == NodeKind::FunctionDef) {
+            for (int i = int(frames.size()) - 1; i >= 0; i--) {
+                if (frames[i].cls != nullptr) {
+                    self = frames[i].cls;
+                    break;
+                }
+            }
+        }
+        frames.push_back({node, cls, self});
         // the targets of the assignments, deletions, loops and with statements
         Array<ExprNode*> targets;
         switch (node->kind) {
@@ -3201,8 +3320,27 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (Starred* star = cast<Starred>(target)) {
                 targets.push_back(star->value);
             } else if (Attribute* attr = cast<Attribute>(target)) {
-                if (!contains(stored_attributes, attr->attr)) {
-                    stored_attributes.push_back(attr->attr);
+                // the class the store is written on: `self.x = 1` in a method of C, `C.x = 1`.
+                // A store through a variable (`it.x = 1`) keeps the module wide rule: the class
+                // of `it` is not known before the analysis
+                ClassDef* stored_on = nullptr;
+                if (Name* owner = cast<Name>(attr->value)) {
+                    // `self.x = 1` in a method of C; `obj.self = 1` binds a name, it is not a
+                    // store on an instance
+                    stored_on = str(owner->id) == "self" ? self : class_of(owner);
+                }
+                if (stored_on != nullptr) {
+                    // the attribute belongs to the class: it exists on it and on its subclasses
+                    Array<StringRef>& names = stored_on_class[stored_on];
+                    if (!contains(names, attr->attr)) {
+                        names.push_back(attr->attr);
+                    }
+                } else {
+                    // the owner is not a class of the module (a variable, a call, a module): the
+                    // name keeps the module wide rule
+                    if (!contains(stored_attributes, attr->attr)) {
+                        stored_attributes.push_back(attr->attr);
+                    }
                 }
                 // builtins.x = v: every module sees x
                 if (Name* owner = cast<Name>(attr->value)) {
@@ -3219,6 +3357,8 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 if (name == "__getattr__" || name == "__getattribute__" || name == "__class__") {
                     dynamic_attributes = true;
                 }
+                // f.__defaults__ = (): the missing arguments of f might have one at runtime
+                note_defaults(cast<Name>(attr->value), attr->attr);
             }
         }
 
@@ -3274,15 +3414,28 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             if (func == "setattr" || func == "delattr" || func == "__setattr__" || func == "__delattr__" ||
                 func == "__builtin_setattr" || func == "__builtin_delattr") {
                 bool named = false;
-                for (ExprNode* arg: call->args) {
-                    String lit = literal_string(arg);
-                    if (!lit.empty()) {
-                        StringRef ref(lit);
-                        if (!contains(stored_attributes, ref)) {
-                            stored_attributes.push_back(ref);
+                // setattr(C, "x", v): the attribute belongs to the class named by the owner
+                ClassDef* stored_on = nullptr;
+                // the name is the second argument (the first one is the object)
+                String name = call->args.size() >= 2 ? literal_string(call->args[1]) : String();
+                if (!call->args.empty()) {
+                    Name* owner = cast<Name>(call->args[0]);
+                    stored_on   = class_of(owner);
+                    note_defaults(owner, name);
+                }
+                if (!name.empty()) {
+                    StringRef ref(name);
+                    if (stored_on != nullptr) {
+                        Array<StringRef>& names = stored_on_class[stored_on];
+                        if (!contains(names, ref)) {
+                            names.push_back(ref);
                         }
-                        named = true;
+                    } else if (!contains(stored_attributes, ref)) {
+                        // the object is not a class of the module: the name keeps the module
+                        // wide rule
+                        stored_attributes.push_back(ref);
                     }
+                    named = true;
                 }
                 if (!named) {
                     dynamic_attributes = true;
@@ -3290,6 +3443,7 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (func == "vars" && !call->args.empty()) {
                 dynamic_attributes = true;
             } else if (func == "vars" || func == "globals" || func == "exec") {
+                // the code binds names sema cannot see: an unknown name is not a NameError
                 dynamic_names = true;
             }
             // the lazily evaluated value of a type alias, bound of a type parameter
@@ -3314,7 +3468,11 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
                 stack.push_back(sub);
             }
         }
+        if (!frames.empty() && frames.back().node == node) {
+            frames.pop_back();
+        }
     }
+    reassigned_defaults = defaults;
 }
 
 bool SemanticAnalyser::unknown_name_is_error(ExprNode*) {
@@ -3362,13 +3520,48 @@ bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
     return false;
 }
 
-bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
+bool SemanticAnalyser::attribute_may_exist(ClassDef* cls, StringRef name) {
     // __annotations__: an instance reads the one of the first class of its mro that has
     // annotations (python creates it for the annotated classes)
     if (str(name) == "__annotations__") {
         return true;
     }
-    return dynamic_attributes || contains(stored_attributes, name);
+    if (dynamic_attributes) {
+        return true;
+    }
+    // the module stores the attribute on a value whose class sema cannot name (`it.x = 1`,
+    // `setattr(it, "x", 1)`): the attribute may exist on any object of the module
+    if (contains(stored_attributes, name)) {
+        return true;
+    }
+    // the class is known: the attributes stored on it (and on its bases) exist. The stores on
+    // the other classes of the module do not say anything about it
+    if (cls == nullptr) {
+        return false;
+    }
+    Array<ClassDef*> todo{cls};
+    for (std::size_t i = 0; i < todo.size() && i < 64; i++) {
+        auto found = stored_on_class.find(todo[i]);
+        if (found != stored_on_class.end() && contains(found->second, name)) {
+            return true;
+        }
+        // the bases are walked directly: a store on a base is a store on the instance too
+        for (ExprNode* base: todo[i]->bases) {
+            ClassDef* base_cls = find_class(base);
+            if (base_cls != nullptr && base_cls != todo[i]) {
+                todo.push_back(base_cls);
+            }
+        }
+    }
+    return false;
+}
+
+bool SemanticAnalyser::defaults_reassigned(FunctionDef* def) const {
+    if (def == nullptr) {
+        return false;
+    }
+    auto found = reassigned_defaults.find(def);
+    return found != reassigned_defaults.end();
 }
 
 TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
@@ -3463,7 +3656,7 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
         // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
-        if (!open_class(class_t) && !attribute_may_exist(n->attr) && !builtin_exception(class_t)) {
+        if (!open_class(class_t) && !attribute_may_exist(class_t, n->attr) && !builtin_exception(class_t)) {
             SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
@@ -3682,7 +3875,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         if (cls != nullptr && setter == nullptr) {
             // class Registry(dict): the __setitem__ of the builtin base
             if (builtin_base(cls) != nullptr || open_class(cls) ||
-                attribute_may_exist(StringRef("__setitem__"))) {
+                attribute_may_exist(cls, StringRef("__setitem__"))) {
                 return nullptr;
             }
             return immutable(str(cls->name));
@@ -5796,7 +5989,8 @@ TypeExpr* SemanticAnalyser::with(With* n, int depth) {
             ClassDef*    owner = nullptr;
             std::tie(owner, enter) = find_method(type, enter_name, depth);
             std::tie(owner, exit)  = find_method(type, exit_name, depth);
-            bool stored = attribute_may_exist(StringRef(enter_name)) || attribute_may_exist(StringRef(exit_name));
+            bool stored = attribute_may_exist(ctx_cls, StringRef(enter_name)) ||
+                          attribute_may_exist(ctx_cls, StringRef(exit_name));
 
             if ((enter == nullptr || exit == nullptr) && !stored) {
                 SEMA_ERROR(n,
@@ -6615,7 +6809,7 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
     Array<StringRef> names;
     // a class sema cannot see through (a decorator like @dataclass adds __match_args__, a
     // metaclass, unknown bases) or whose __match_args__ is stored later: not checked
-    bool known = cls != nullptr && !open_class(cls) && !attribute_may_exist(StringRef("__match_args__")) &&
+    bool known = cls != nullptr && !open_class(cls) && !attribute_may_exist(cls, StringRef("__match_args__")) &&
                  match_args(cls, names);
 
     if (known && n->patterns.size() > names.size()) {
@@ -6805,7 +6999,10 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         ~RestoreForward() { self.forward_names = saved; }
     } restore_forward{*this, forward_names};
 
-    struct RestoreAttributes {
+    // the soundness rules of the module are collected before its body is analysed (a store or
+    // an `exec` later in the module is already known where it is used); they are restored when
+    // the module is left, so an imported module does not open the names of this one
+    struct RestoreSoundness {
         SemanticAnalyser& self;
         Array<StringRef>  stored;
         bool              dynamic;
@@ -6813,21 +7010,28 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         Array<StringRef>  namespaces;
         bool              imports;
         Array<StringRef>  lazy;
-        ~RestoreAttributes() {
-            self.lazy_functions     = lazy;
-            self.dynamic_imports    = imports;
-            self.stored_attributes  = stored;
-            self.dynamic_attributes = dynamic;
-            self.dynamic_names      = names;
-            self.namespace_dicts    = namespaces;
+        Dict<ClassDef*, Array<StringRef>> classes;
+        Dict<FunctionDef*, bool>          defaults;
+        ~RestoreSoundness() {
+            self.lazy_functions      = lazy;
+            self.dynamic_imports     = imports;
+            self.stored_attributes   = stored;
+            self.dynamic_attributes  = dynamic;
+            self.dynamic_names       = names;
+            self.namespace_dicts     = namespaces;
+            self.stored_on_class     = classes;
+            self.reassigned_defaults = defaults;
         }
-    } restore_attributes{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts, dynamic_imports, lazy_functions};
-    dynamic_imports = false;
+    } restore_soundness{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts,
+                         dynamic_imports, lazy_functions, stored_on_class, reassigned_defaults};
+    dynamic_imports  = false;
     lazy_functions.clear();
     stored_attributes.clear();
     namespace_dicts.clear();
     dynamic_attributes = false;
     dynamic_names      = false;
+    stored_on_class.clear();
+    reassigned_defaults.clear();
     collect_stored_attributes(stmt);
 
     // the names reported unresolved by the analysis of a nested module (an import) are not the

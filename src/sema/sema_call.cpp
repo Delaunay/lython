@@ -767,11 +767,13 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
         }
     }
     // f.__defaults__ = (...), f.__kwdefaults__ = {...}, f.__code__ = ...: the program changes
-    // the defaults of its functions, a missing argument might have one at runtime
-    bool redefaults = !sig.builtin && (contains(stored_attributes, StringRef("__defaults__")) ||
-                                       contains(stored_attributes, StringRef("__code__")));
-    bool rekwdefaults = !sig.builtin && (contains(stored_attributes, StringRef("__kwdefaults__")) ||
-                                         contains(stored_attributes, StringRef("__code__")));
+    // the defaults of a function, a missing argument might have one at runtime. The module
+    // relaxes the checks of that function only (a call sema could not resolve keeps the rule)
+    bool unknown_callee = sig.decl == nullptr;
+    bool redefaults     = !sig.builtin && (unknown_callee || defaults_reassigned(sig.decl) ||
+                                          contains(stored_attributes, StringRef("__code__")));
+    bool rekwdefaults   = !sig.builtin && (unknown_callee || defaults_reassigned(sig.decl) ||
+                                          contains(stored_attributes, StringRef("__code__")));
     if (!missing_pos.empty() && !redefaults) {
         if (sig.builtin) {
             arity(n,
@@ -1045,6 +1047,7 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     }
     String    name = fmtstr("{}.{}", str(cls->name), is_new ? "__new__" : "__init__");
     Signature sig  = user_signature(ctor, name, true);
+    sig.decl       = ctor;
 
     TypeParams          subst;
     Array<MatchProblem> problems;
@@ -1235,6 +1238,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         }
         // properties are not called (their value is)
         Signature           sig = user_signature(def, display, method);
+        sig.decl                   = def;
         TypeParams          subst;
         Array<MatchProblem> problems;
         bool                arity_ok = true;
