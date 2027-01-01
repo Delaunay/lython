@@ -72,3 +72,24 @@ def fun():
 # <<
 
 # >> error:: SyntaxError: 'yield' outside function
+
+# > sema: the value of a return in a generator is not the yielded type
+# >> code
+def gen() -> i32:
+    yield 1
+    return "s"
+
+def main():
+    r = yield from gen()
+    yield r
+
+print(list(main()))
+# <<
+
+# > sema: a lambda whose body yields is a generator
+# >> code
+f = lambda: (yield 1)
+print(list(f()))
+g = lambda x: (yield x * 2)
+print(list(g(3)))
+# <<

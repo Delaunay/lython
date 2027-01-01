@@ -1883,6 +1883,9 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     PopGuard blocks(code_blocks, block);
     auto* type       = exec(n->body, depth);
     funtype->returns = get_context().yield ? nullptr : type;
+    // a lambda whose body yields is a generator function: a call of it is `generator[T]`
+    n->generator = get_context().yield;
+    n->type      = funtype;
     return funtype;
 }
 TypeExpr* SemanticAnalyser::ifexp(IfExp* n, int depth) {
@@ -5398,8 +5401,11 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     Arrow* fun_t = function_types[function_types.size() - 1];
 
     // the value must be what the annotation says (an i32 can be returned as a f64, not the reverse)
+    //
+    // In a generator the annotation says what the function *yields* (`-> T` means "yields T"):
+    // the value of a `return` is the value of the StopIteration, nothing is known about it
     if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr &&
-        !compatible(fun_t->returns, return_t)) {
+        !get_context().yield && !compatible(fun_t->returns, return_t)) {
         SEMA_ERROR(n->value.fold(nullptr), TypeError, n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
     }
 
