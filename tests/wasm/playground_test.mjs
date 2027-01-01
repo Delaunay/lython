@@ -68,10 +68,18 @@ check("format", r.ok && r.output.startsWith("x = [1, 2, 3]"), r);
 r = await handle(ly, { op: "format", code: "x = (\n" });
 check("format_error", !r.ok && r.output.startsWith("SyntaxError"), r);
 
-for (const op of ["tokens", "lowered", "sema", "disassemble"]) {
+for (const op of ["tokens", "lowered", "sema", "ast", "disassemble"]) {
     r = await handle(ly, { op, code: "a = 1\nprint(a + 2)\n" });
     check(op, r.ok && r.output.length > 0, r);
 }
+
+// `ast` answers the document of the AST (the worker reads `output`, the text of the document)
+r = await handle(ly, { op: "ast", code: "a = 1\n" });
+check("ast_document", r.ok && r.output.startsWith('{"id": 1, "kind": "Module"'), r);
+check("ast_document_parses", r.ok && typeof JSON.parse(r.output).fields.body[0].kind === "string",
+      r.output.slice(0, 200));
+r = await handle(ly, { op: "ast", code: "a = = 1\n" });
+check("ast_error", !r.ok && r.status === 1 && r.output.startsWith("SyntaxError"), r);
 
 r = await handle(ly, { op: "sema", code: "x = 1\nprint(undefined)\n" });
 check("sema_error", !r.ok && r.status === 1 && r.output.includes("NameError: name 'undefined' is not defined"), r);

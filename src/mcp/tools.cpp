@@ -7,6 +7,7 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "ast_json.h"
 #include "diagnostics_json.h"
 #include "jsonrpc/jsonrpc.h"
 #include "lexer/buffer.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -97,6 +99,49 @@ std::string summary_of(Array<Diagnostic> const& diagnostics) {
     char text[128];
     std::snprintf(text, sizeof(text), "%zu error(s), %zu warning(s)", errors, warnings);
     return std::string(text);
+}
+
+// the nodes of a document of `ast_json`: the size of the AST a tool is given. The document is
+// read, not the tree it was written from: the GC tree of a module holds the nodes the passes made
+// (the type expressions of sema, the temporaries of the lowering) as well as the ones the export
+// writes, so counting the children of a node counts more than the document does. The document is a
+// tree (the export never writes a node twice), so the walk visits every node once
+std::size_t count_nodes(json::Value const& document) {
+    if (!document.is_object()) {
+        return 0;
+    }
+    std::size_t count = 1;
+    json::Value const* fields = document.find("fields");
+    if (fields == nullptr || !fields->is_object()) {
+        return count;
+    }
+    // a field holds one node, an array of them, or a value that is not a node (a name, a number):
+    // only the objects that hold a `kind` are nodes
+    std::function<void(json::Value const&)> walk = [&](json::Value const& value) {
+        if (value.is_object()) {
+            if (value.find("kind") != nullptr) {
+                count += 1;
+                json::Value const* sub = value.find("fields");
+                if (sub != nullptr && sub->is_object()) {
+                    for (auto const& member: sub->as_object()) {
+                        walk(member.second);
+                    }
+                }
+                return;
+            }
+            // not a node: an object of plain values (a range, a position)
+            return;
+        }
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                walk(item);
+            }
+        }
+    };
+    for (auto const& member: fields->as_object()) {
+        walk(member.second);
+    }
+    return count;
 }
 
 // the records of one file of the workspace, with the summary of them
@@ -1025,6 +1070,16 @@ json::Array tool_descriptions() {
                                    std::move(properties),
                                    json::Array()));
 
+    properties.clear();
+    properties.emplace_back("file",
+                            property("string", "the file whose AST is written, relative to the workspace"));
+    out.push_back(tool_description("ast",
+                                   "the AST of one file of the workspace as a JSON document: every "
+                                   "node with its stable id, its kind, its range, the type sema "
+                                   "gave it and its fields",
+                                   std::move(properties),
+                                   json::Array{"file"}));
+
     return out;
 }
 
@@ -1190,6 +1245,53 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
     }
 }
 
+// `ast(file)`: the AST of one file of the workspace as the JSON document of `ast_json`
+// (src/ast_json.h), what the tools of TIDE and the playground read.
+//
+// The document is the one of the module the workspace parsed and analysed: its ids are the ids of
+// that analysis, so the ids the document holds are the ones `type_of` and `outline` name. A file
+// that did not parse is an isError result (sema never ran on it, the document would hold half built
+// nodes); a file it cannot read is the error of the workspace.
+ToolResult tool_ast(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        if (!get_string(arguments, "file", file)) {
+            throw ToolError("parameter 'file' is required");
+        }
+
+        FileAnalysis const& analysis = workspace.file(file);
+        if (!analysis.ok()) {
+            throw ToolError(analysis.error);
+        }
+        if (!analysis.parsed) {
+            // sema assumes a syntactically correct AST: it never ran on this module, so its tree is
+            // the half built one of a parse that failed. The first record of the parser says why
+            std::string message = "the file has syntax errors, its AST is not written";
+            if (!analysis.diagnostics.empty()) {
+                message += ": " + std::string(analysis.diagnostics[0].message.data(),
+                                              analysis.diagnostics[0].message.size());
+            }
+            throw ToolError(message);
+        }
+
+        json::Value const document = ast_json(analysis.mod);
+        json::Object  members;
+        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("parsed", json::Value(true));
+        members.emplace_back("ast", document);
+
+        char text[64];
+        std::snprintf(text, sizeof(text), "%zu node(s)", count_nodes(document));
+        return ToolResult{json::Value(std::move(members)), std::string(text), false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
 json::Value tool_call(Workspace& workspace, json::Value const& params) {
     json::Value const& call = tool_params(params);
 
@@ -1215,6 +1317,8 @@ json::Value tool_call(Workspace& workspace, json::Value const& params) {
         result = tool_show(workspace, given);
     } else if (name == "type_of") {
         result = tool_type_of(workspace, given);
+    } else if (name == "ast") {
+        result = tool_ast(workspace, given);
     } else {
         result = error_result("unknown tool: " + name);
     }
