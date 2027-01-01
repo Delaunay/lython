@@ -113,6 +113,9 @@ bool is_protocol_type(String const& name);
 bool is_open_class(String const& name);
 // generator[param], coroutine[param]: a value of an object type of builtins.pyi
 TypeExpr* make_object_type(const char* name, TypeExpr* param, Node* parent);
+// `Any`: the marker of builtins.pyi, the parameter of an object type whose element is unknown
+// (a generator lambda yields values of an unknown type)
+TypeExpr* make_any(Node* parent);
 // the parameter of Iterable[T] / Iterator[T]
 TypeExpr* protocol_param(TypeExpr* type);
 

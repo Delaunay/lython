@@ -86,6 +86,17 @@ def main():
 print(list(main()))
 # <<
 
+# > sema: a `return` before the first `yield` is a return of a generator too
+# >> code
+def gen(flag: bool) -> i32:
+    if flag:
+        return "s"
+    yield 1
+
+def main():
+    yield from gen(False)
+# <<
+
 # > sema: a lambda whose body yields is a generator
 # >> code
 f = lambda: (yield 1)
@@ -93,3 +104,27 @@ print(list(f()))
 g = lambda x: (yield x * 2)
 print(list(g(3)))
 # <<
+
+# > sema: a call of a generator function gives generator[T], the elements are what it yields
+# >> code
+def gen() -> i32:
+    yield 1
+g: str = gen()
+print(list(gen()))
+# <<
+
+# >> error:: TypeError: expression `g` of type `str` is not compatible with expression `gen()` of type `generator[i32]`
+
+# > sema: a directly called lambda keeps the checks of a call of a function value
+# >> code
+y = (lambda x: x + 1)(1, 2)
+# <<
+
+# >> error:: TypeError: lambda x: x + 1() takes 1 positional argument but 2 were given
+
+# > sema: a directly called lambda gives the type of its body
+# >> code
+z: str = (lambda: 1)()
+# <<
+
+# >> error:: TypeError: expression `z` of type `str` is not compatible with expression `(lambda: 1)()` of type `i32`

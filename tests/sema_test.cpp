@@ -2257,16 +2257,42 @@ TEST_CASE("SEMA_Soundness") {
          "print(list(f()), type(f()).__name__)\n",
          {}},
         // the value of a `return` in a generator is the value of the StopIteration: the
-        // annotation says nothing about it
+        // annotation says nothing about it, whatever the body does (a `return` before the first
+        // `yield` is one too)
         {"generator_return_value",
          "def gen() -> int:\n"
          "    yield 1\n"
          "    return 's'\n"
+         "def early(flag: bool) -> int:\n"
+         "    if flag:\n"
+         "        return 's'\n"
+         "    yield 1\n"
          "def main():\n"
          "    r = yield from gen()\n"
          "    yield r\n"
+         "    yield from early(False)\n"
          "print(list(main()))\n",
          {}},
+        // a directly called lambda is a function value: its arguments are checked, and the call
+        // gives the type of its body (a generator lambda gives generator[Any])
+        {"lambda_call",
+         "f = lambda: (yield 1)\n"
+         "print(list(f()))\n"
+         "y = (lambda x: x + 1)(1, 2)\n"
+         "z: str = (lambda: 1)()\n",
+         {"TypeError: lambda x: x + 1() takes 1 positional argument but 2 were given",
+          "TypeError: expression `z` of type `str` is not compatible with expression `(lambda: 1)()` of type `i32`"}},
+        // the call of a generator function is generator[T] (`T` what it yields), the call of a
+        // generator lambda generator[Any]: the first binding of an annotated name is checked
+        // against it
+        {"generator_annotation",
+         "f = lambda: (yield 1)\n"
+         "print(list(f()))\n"
+         "def gen() -> int:\n"
+         "    yield 1\n"
+         "g: str = gen()\n"
+         "print(list(gen()))\n",
+         {"TypeError: expression `g` of type `str` is not compatible with expression `gen()` of type `generator[int]`"}},
         // async functions return coroutines, await gives what they return
         {"coroutines",
          "async def inner() -> str:\n"
