@@ -18,6 +18,11 @@ namespace lython {
 
 namespace {
 
+// the greatest number of dots of a relative import the import reads: `from . import a` holds
+// level 1, `from ...p import q` level 3. A document that holds more is not a program the parser
+// makes, and the printer would write that many dots
+constexpr int64 max_import_level = 1000;
+
 // the node as the printer writes it
 json::Value printed(Node const* node) {
     std::stringstream ss;
@@ -1311,7 +1316,9 @@ TypeParam::Kind type_param_kind(std::string const& name) {
     X(Nonlocal, read)                   \
     X(TypeAlias, read)                  \
     X(Match, read)                      \
-    X(Inline, read)
+    X(Inline, read)                     \
+    X(Break, read)                      \
+    X(Continue, read)
 
 // the kinds the import reads that are not in LYTHON_IMPORT_KINDS: the patterns of a `match`, read
 // by the member that holds one (read_pattern). A document that holds a pattern where no pattern is
@@ -1366,6 +1373,13 @@ void read_helper_location(CommonAttributes& attributes, Reader& reader);
 // `what` as the node that holds it: an unread member of a helper is an error of the fields of that
 // node
 Reader helper_reader(Reader& reader, json::Value const& value, std::string const& kind) {
+    // a helper is an object of its members: an array or a scalar there is not a helper, and the
+    // reader of the helper would read the members of an object that is none (std::bad_variant_access
+    // escapes from it). The check is here, so every helper is covered by it
+    if (!value.is_object()) {
+        throw AstJsonError(fmtstr("{}: a {} is an object and not {}", reader.kind, kind,
+                                 type_name(value.data)));
+    }
     return Reader(reader.root, value, reader.options, kind, reader.what);
 }
 
@@ -1454,7 +1468,9 @@ WithItem read_with_item(Reader& reader, json::Value const& value) {
 Decorator read_decorator(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "Decorator");
     Decorator decorator;
-    decorator.expr = fields.node("expr");
+    // the parser always sets the expression of a decorator: a missing or a null one there would
+    // be a decorator with no expression, which the printer and ast::equal then dereference
+    decorator.expr = fields.required_node("expr");
     decorator.comment = fields.comment_node("comment");
     fields.finish();
     return decorator;
@@ -1706,6 +1722,8 @@ void read(Reader& reader, Return* n) {
     reader.finish();
 }
 void read(Reader& reader, Pass* n) { reader.finish(); }
+void read(Reader& reader, Break* n) { reader.finish(); }
+void read(Reader& reader, Continue* n) { reader.finish(); }
 void read(Reader& reader, Delete* n) {
     n->targets = reader.expr_nodes("targets");
     if (n->targets.empty()) {
@@ -2009,9 +2027,12 @@ void read(Reader& reader, ImportFrom* n) {
                                       reader.kind, type_name(level->data)));
         }
         int64 number = level->as_int();
-        if (number < std::numeric_limits<int>::min()
-            || number > std::numeric_limits<int>::max()) {
-            throw AstJsonError(fmtstr("{}: the member `level` is out of range", reader.kind));
+        // a relative import holds the number of its dots: a negative level is not one, and a
+        // huge one would make the printer write that many dots
+        if (number < 0 || number > max_import_level) {
+            throw AstJsonError(fmtstr("{}: the member `level` is {} and not a level of an "
+                                      "import between 0 and {}",
+                                      reader.kind, type_name(level->data), max_import_level));
         }
         n->level = Optional<int>(int(number));
     }
@@ -2057,10 +2078,18 @@ void read(Reader& reader, MatchValue* n) {
     reader.finish();
 }
 void read(Reader& reader, MatchSingleton* n) {
-    // the value of the codec: the same encoding as the one of a Constant. MatchSingleton has no
-    // set_value (its destructor frees the value through its own `deleter`, which the parser never
-    // sets), so the value is only assigned here
-    n->value = value_from_json(reader.required("value", "a value"), reader.kind);
+    // the parser makes a MatchSingleton for None, True and False only (Parser::parse_pattern_1):
+    // the value is a value of the stack, never an allocated one. MatchSingleton frees its value
+    // through its own `deleter`, which the parser never sets, so an allocated value read here
+    // (a str, a bytes, a BigInt) would never be freed: the three the parser makes are the only
+    // ones the import reads
+    json::Value const& value = reader.required("value", "a value");
+    if (!value.is_null() && !value.is_bool()) {
+        throw AstJsonError(fmtstr(
+            "{}: the member `value` is {} and not None, True or False", reader.kind,
+            type_name(value.data)));
+    }
+    n->value = value.is_null() ? make_value<_None>() : make_value<bool>(value.as_bool());
     reader.finish();
 }
 void read(Reader& reader, MatchSequence* n) {
@@ -2478,9 +2507,17 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
     return import_node<T>(root, value, options, 0, "");
 }
 
-// the same for the eight patterns of a `match`: the kinds the import reads on their own (a
-// pattern is read by the member that holds one, read_pattern, when the document is a module)
-template MatchSequence* import_node<MatchSequence>(Node*, json::Value const&, ImportOptions const&);
-template MatchStar*     import_node<MatchStar>(Node*, json::Value const&, ImportOptions const&);
+// every kind the import reads is instantiated here, so a tool that names one of them links: the
+// header says a tool names the kind it reads (import_node<MatchSequence>), and a kind that is
+// declared and not instantiated would be a link error. The two lists are the ones the readers are
+// generated from, so the kinds of the two lists are exactly the ones the import reads
+#define LYTHON_INSTANTIATE(node_kind, _) \
+    template node_kind* import_node<node_kind>(Node*, json::Value const&, ImportOptions const&);
+LYTHON_IMPORT_KINDS(LYTHON_INSTANTIATE)
+#undef LYTHON_INSTANTIATE
+#define LYTHON_INSTANTIATE_PATTERN(node_kind) \
+    template node_kind* import_node<node_kind>(Node*, json::Value const&, ImportOptions const&);
+LYTHON_IMPORT_PATTERNS(LYTHON_INSTANTIATE_PATTERN)
+#undef LYTHON_INSTANTIATE_PATTERN
 
 }  // namespace lython

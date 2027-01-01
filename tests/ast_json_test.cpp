@@ -643,8 +643,8 @@ bool invalid_statement(Node* node) {
 // The programs of tests/cases and tests/rvm read back as the same tree: the document of every
 // program is imported and the imported tree is equal to the parsed one and re-exports as the same
 // document. A program is skipped only when the import does not read a kind it does not read (the
-// type expressions sema makes) or when the document nests deeper than the recursion limit;
-// anything else is a failure
+// type expressions sema makes, the modules of an interactive session, the kinds of the VM) or when
+// the document nests deeper than the recursion limit; anything else is a failure
 TEST_CASE("AstJson_Corpus") {
     std::filesystem::path root = std::filesystem::path(_SOURCE_DIRECTORY);
     std::vector<std::filesystem::path> programs;
@@ -655,6 +655,34 @@ TEST_CASE("AstJson_Corpus") {
         }
     }
     REQUIRE(programs.size() > 100);
+
+    // the kinds the import does not read: the type expressions sema makes, the modules of an
+    // interactive session and the kinds the VM makes. A program is skipped only for one of them,
+    // never for a pattern or a statement in the wrong slot (that is a different message, see
+    // import_any)
+    auto refused = [](std::string const& message) {
+        static std::vector<std::string> const kinds = {
+            "DictType", "ArrayType", "SetType",  "TupleType", "Arrow",
+            "ClassType", "BuiltinType", "TypeVarType", "Interactive", "Expression",
+            "FunctionType", "CondJump", "Jump", "VMStmt", "VMNativeFunction",
+        };
+        std::string const marker = "the import does not read the kind `";
+        std::string::size_type at = message.find(marker);
+        if (at == std::string::npos) {
+            return false;
+        }
+        std::string::size_type end = message.find('`', at + marker.size());
+        if (end == std::string::npos) {
+            return false;
+        }
+        std::string kind = message.substr(at + marker.size(), end - at - marker.size());
+        for (std::string const& name: kinds) {
+            if (kind == name) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     int  read = 0;
     int  skipped = 0;
@@ -674,14 +702,7 @@ TEST_CASE("AstJson_Corpus") {
             imported = import_module(document, ImportOptions());
         } catch (AstJsonError const& error) {
             std::string const message = error.what();
-            if (message.find("the import does not read the kind") != std::string::npos) {
-                ++skipped;
-                continue;
-            }
-            // a case file of the corpus is not a program: it holds the cases of the test runner
-            // (`# > case: ...`, `# >> code`), so the parser reports the errors of its text and the
-            // document of such a file is not read. The corpus is the programs of it that are
-            if (parser.has_errors()) {
+            if (refused(message)) {
                 ++skipped;
                 continue;
             }
@@ -716,6 +737,11 @@ TEST_CASE("AstJson_Corpus") {
     INFO("read " << read << ", skipped " << skipped << ", too deep " << too_deep
                  << ", case files " << invalid);
     CHECK(read > 100);
+    // no program of the corpus holds a kind the import does not read: the import reads every
+    // statement the parser makes, every pattern of a `match` and every expression of a parsed
+    // module. A program that is skipped here is a kind the import dropped, and that must not go
+    // unnoticed
+    CHECK(skipped == 0);
 }
 
 // The document of a program reads back as the same tree: every node of the imported tree is equal
@@ -789,6 +815,9 @@ try:
 except* (ValueError | TypeError):
     pass
 assert x, "msg"
+def outer():
+    global a, b
+    nonlocal c
 import a.b as c
 from . import d
 from ..e import f as g  # noqa
@@ -816,6 +845,16 @@ match x:
     case Point(x=1, y=2):
         pass
     case _:
+        pass
+    case None:
+        pass
+    case True | False:
+        pass
+    case -1:
+        pass
+    case 3.5:
+        pass
+    case x.y:
         pass
 <tag attr='1'/>
 a; b
