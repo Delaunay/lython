@@ -112,13 +112,20 @@ Node* import_node(Node* root, json::Value const& value, ImportOptions const& opt
 // caller owns it and deletes it (its children go with it). A document the import does not read
 // throws and the module it made is freed with the partial tree under it: nothing leaks
 //
-// `into` is a module of the tree the document is read into: the module the document is read into
-// is that one, and the module the caller gets is that one. It is for the documents that hold a
-// reference to a node of a tree (the `def` of a ClassType and of a TypeVarType is the name and the
-// id of the definition the type belongs to): the import looks the definition up in the tree of
-// `into`, so the type holds the definition of that tree and not a copy of it. Null: the module of
-// the document is made under the root and numbered, and a reference to a definition the document
-// holds no node of is an AstJsonError
+// `into` is a module of the tree the document is read into: the document is read into that module
+// and the module the caller gets is that one. It is for the documents that hold a reference to a
+// node of a tree (the `def` of a ClassType and of a TypeVarType is the name and the id of the
+// definition the type belongs to): the import looks the definition up in the tree of `into`, so
+// the type holds the definition of that tree and not a copy of it. Null: the module of the
+// document is made under the root and numbered, and a reference to a definition the document
+// holds no node of is an AstJsonError.
+//
+// The import takes no ownership of `into`: the caller owns that module and deletes it, as it owns
+// every tree. The unique_ptr the function hands back holds that module as it is, so a caller that
+// keeps it in one frees the tree twice: the pointer is the one to take (`.release()`, or compare
+// with `.get()` and let the unique_ptr go out of scope without deleting). The nodes the document
+// makes are read into it (its `body` is the body of the document), so the old body of `into` goes
+// with the tree when the caller deletes it
 std::unique_ptr<Module> import_module(json::Value const& value,
                                      ImportOptions const& options = {},
                                      Module* into = nullptr);
