@@ -48,6 +48,7 @@
 
 #include "ast/nodes.h"
 #include "json/json.h"
+#include "tooling/module.h"
 
 namespace lython {
 namespace mcp {
@@ -168,6 +169,21 @@ json::Value const& tool_params(json::Value const& params);
 // the tools of the server: `tools/call` dispatches on the name of `params`
 json::Value tool_call(Workspace& workspace, json::Value const& params);
 
+// the parameters of one usage tracing tool, and the index of the file they read: built once per
+// call (`Workspace::index`, one per request, never cached) and freed with the call. `max_results`
+// is read out of the parameters (1..HARD_CAP, MAX_RESULTS when the call gives none)
+struct QueryCall {
+    json::Value const& arguments;
+    std::unique_ptr<tooling::SourceIndex> index;
+
+    QueryCall(json::Value const& arguments, std::unique_ptr<tooling::SourceIndex> built);
+
+    int max_results() const;
+
+  private:
+    QueryCall(QueryCall const&) = delete;
+};
+
 // `diagnostics`: the records of one file (`file`) or of every file of the root
 ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params);
 
@@ -179,6 +195,28 @@ ToolResult tool_show(Workspace& workspace, json::Value const& params);
 
 // `type_of`: the type of the name at a position of a file, or of one of its symbols
 ToolResult tool_type_of(Workspace& workspace, json::Value const& params);
+
+// the usage tracing tools: every one of them reads one file of the workspace, builds the index of
+// it (`Workspace::index`, one per request) and answers the document of one query of
+// src/tooling/query.h, with its `line` and its `arguments` bounded to 200 characters
+
+// `find_definition`: the definition of a symbol, or the definition of the node at a position
+ToolResult tool_find_definition(Workspace& workspace, json::Value const& params);
+
+// `find_references`: every use of a symbol, filtered by kind
+ToolResult tool_find_references(Workspace& workspace, json::Value const& params);
+
+// `callers`: the functions that call one function, up to a depth
+ToolResult tool_callers(Workspace& workspace, json::Value const& params);
+
+// `callees`: the functions one function calls, up to a depth
+ToolResult tool_callees(Workspace& workspace, json::Value const& params);
+
+// `call_paths`: the call chains that reach one function from another one
+ToolResult tool_call_paths(Workspace& workspace, json::Value const& params);
+
+// `unused`: the definitions of one file nothing refers to
+ToolResult tool_unused(Workspace& workspace, json::Value const& params);
 
 // `ast`: the AST of one file as the JSON document of `ast_json` (src/ast_json.h)
 ToolResult tool_ast(Workspace& workspace, json::Value const& params);
