@@ -149,9 +149,7 @@ Diagnostic SemaException::diagnostic(String const& file) const {
     return diag;
 }
 
-// the indentation of a line: the number of spaces it starts with (a tab counts as one). The
-// examples of a docstring are written indented, their columns are the ones of the snippet they
-// were read from: the printer shifts them by this to underline the line of the file
+// the indentation of a line: the number of spaces it starts with (a tab counts as one)
 int indent_of(String const& line) {
     int n = 0;
     for (char c: line) {
@@ -161,6 +159,28 @@ int indent_of(String const& line) {
         n += 1;
     }
     return n;
+}
+
+// the length of the prompt of the line a diagnostic was remapped to: `>>> ` or `... ` (the
+// example was read with its prompts stripped, so its columns start where the prompt ends), or 0
+// for any other line
+int prompt_of(String const& line) {
+    std::size_t k = 0;
+    while (k < line.size() && line[k] == ' ') {
+        k += 1;
+    }
+    // `>>>` and `...`: the prompt is the three characters and the spaces after them
+    if (k + 3 > line.size() || line[k + 0] != line[k + 1] || line[k + 1] != line[k + 2]) {
+        return 0;
+    }
+    if ((line[k] != '>' && line[k] != '.') || k + 3 < line.size()) {
+        return 0;
+    }
+    std::size_t end = k + 3;
+    while (end < line.size() && line[end] == ' ') {
+        end += 1;
+    }
+    return int(end - k);
 }
 
 // the text printer of a diagnostic: the source line the lexer kept (its columns refer to it),
@@ -199,11 +219,12 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
         if (remapped) {
             // the text of the line the diagnostic is reported at (the runner gives it: the
             // example was compiled as a snippet of its own). The columns of the record are the
-            // ones of that snippet: they are shifted by the indentation of the `>>>` of the
-            // example, so the `^` lands under the expression of the line of the file
+            // ones of that snippet: they are shifted by the indentation of the line and by the
+            // `>>> ` / `... ` prompt of the example, so the `^` lands under the expression of the
+            // line of the file and not under its prompt
             current_line = diag.line_text;
             written      = true;
-            shift        = indent_of(diag.line_text);
+            shift        = indent_of(diag.line_text) + prompt_of(diag.line_text);
         } else {
             // the line of the expression, the one of its statement otherwise (an expression
             // statement has no line of its own)
@@ -227,9 +248,11 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
         noline.flush();
 
         // the `^` under the expression the error is about: an error that points at a statement
-        // alone (`import nope`) has none
-        if (written && diag.anchor != nullptr &&
-            (remapped || diag.anchor->family() == NodeFamily::Expression)) {
+        // alone (`import nope`) has none. A record that was remapped has no anchor (its node is
+        // gone with the snippet it was analysed from): the line it is printed on is the one of
+        // the example, so the range of the record is underlined on it
+        if (written && (remapped || (diag.anchor != nullptr &&
+                                     diag.anchor->family() == NodeFamily::Expression))) {
             DiagnosticRange range = diag.range;
             if (remapped) {
                 range.col_offset     = diag.range.col_offset + shift;

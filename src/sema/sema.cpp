@@ -4630,12 +4630,7 @@ bool is_classmethod(FunctionDef* def) {
            name == "__class_getitem__";
 }
 
-void SemanticAnalyser::add_arguments(Arguments& args,
-                                     Arrow* arrow,
-                                     ClassDef* def,
-                                     int depth,
-                                     bool first_is_class,
-                                     FunctionDef* owner) {
+void SemanticAnalyser::add_arguments(Arguments& args, Arrow* arrow, ClassDef* def, int depth, bool first_is_class) {
     int i = 0;
     TypeExpr* class_t = nullptr;
     if (def != nullptr) {
@@ -4736,11 +4731,6 @@ void SemanticAnalyser::add_arguments(Arguments& args,
         }
 
         if (arrow != nullptr) {
-            // the declaration keeps the name of every parameter of its signature: the messages
-            // of a call name the parameters of the declaration, not the ones of a call
-            if (owner != nullptr) {
-                parameter_names[owner].push_back(iter.arg.arg);
-            }
             arrow->names.push_back(iter.arg.arg);
             // the arguments of the signature that are given by keyword only (the ones that
             // take any argument, `*` and `**`, are not part of the signature)
@@ -4811,7 +4801,7 @@ Arrow* SemanticAnalyser::functiondef_arrow(FunctionDef* n, StmtNode* class_t, in
             // __new__ is a static method whose first argument is the class
             first_cls = true;
         }
-        add_arguments(n->args, type, cls, depth, first_cls, n);
+        add_arguments(n->args, type, cls, depth, first_cls);
         // the private parameters of a method are mangled (def f(self, __a): _A__a=1)
         if (ClassDef* owner = cast<ClassDef>(class_t)) {
             method_classes[n] = str(owner->name);

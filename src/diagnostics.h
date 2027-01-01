@@ -97,7 +97,9 @@ struct Diagnostic {
     Array<RelatedLocation> related;
     // the AST node it points at (not owned, nullptr when the diagnostic has no node): the text
     // printer prints its statement when the lexer has no source line, an in process consumer
-    // (TIDE) asks the definition of the name through it
+    // (TIDE) asks the definition of the name through it. A record that was remapped (line_file /
+    // line below) has none: its node belongs to the snippet it was analysed from, which is gone
+    // by the time the record is printed
     Node const* anchor = nullptr;
     // the file and the line the diagnostic is reported at when they are not the ones of its
     // node: a doctest example is analysed as its own snippet, so the node it points at is on the
@@ -106,8 +108,10 @@ struct Diagnostic {
     String line_file;
     int    line = DIAGNOSTIC_UNKNOWN;
     // the text of `line` in `line_file`: the printer prints it as its source line and underlines
-    // the range of the diagnostic on it (the columns are the ones of the node). Empty: the
-    // printer asks its lexer for the line
+    // the range of the diagnostic on it. The columns of the range are the ones of the snippet the
+    // node was analysed from: the printer shifts them by the indentation of `line_text` and by
+    // the `>>> ` / `... ` prompt of the line, so the `^` lands under the expression of the line
+    // of the file. Empty: the printer asks its lexer for the line
     String line_text;
 };
 

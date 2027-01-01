@@ -981,13 +981,6 @@ Signature SemanticAnalyser::user_signature(FunctionDef* def, String const& name,
     def->args.visit([&](ArgumentIter<false> const& iter) {
         StubParam param;
         param.name     = iter.arg.arg;
-        // the parameters of the declaration keep their name: the arrow of a function whose
-        // parameters are rebound (`def add(a, b, a)`) does not know them any more
-        if (Array<StringRef> const* names = arrow_parameter_names(def)) {
-            if (names->size() == def->args.size()) {
-                param.name = (*names)[k];
-            }
-        }
         String arg     = str(iter.arg.arg);
         if (!owner.empty() && arg.size() > 2 && arg.rfind("__", 0) == 0 &&
             !(arg.size() >= 4 && arg.substr(arg.size() - 2) == "__")) {

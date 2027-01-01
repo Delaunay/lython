@@ -384,13 +384,9 @@ struct TestFile {
     bool        broken = false;
     std::string error;
     // the bindings of the module sema analysed it with: the examples of its docstrings are
-    // checked against them (check_examples). The analyser is gone by the time they are checked,
-    // its bindings are not
+    // checked against them (check_examples). The examples are checked while the module is still
+    // there (analyse_file): the values the bindings point into belong to it
     Bindings bindings;
-    // the name of every parameter of the declarations of the module, in order: the messages of
-    // the calls of the examples name the parameters of the declarations of the module, the
-    // analyser of an example is a new one and does not know them (SemanticAnalyser::parameter_names)
-    Dict<FunctionDef*, Array<StringRef>> parameter_names;
 };
 
 // the doctests of a file: one test item per docstring / text block, run in the VM of the file
@@ -534,9 +530,10 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     file.diagnostic_json = diagnostics_array(diagnostics);
 
     // the bindings of the module are kept: the analyser is gone by the time the reports are
-    // printed, its bindings and the names of the parameters of its declarations are not
+    // printed, its bindings are not. The values they point into are the ones of `mod`, freed at
+    // the end of the function: the examples are checked above, while the module is still there,
+    // and the records they made hold text, not nodes
     file.bindings = sema.bindings;
-    file.parameter_names = std::move(sema.parameter_names);
 
     // the diagnostics of the examples of its docstrings, checked by sema against the bindings of
     // the module it was analysed with (check_examples): every example is analysed in its own
@@ -623,7 +620,7 @@ Array<Diagnostic> check_examples(TestFile const& file, String const& text) {
     Lexer        lex(reader);
     for (DoctestBlock const& block: doctest_blocks(file.path)) {
         for (Diagnostic const& diagnostic:
-             check_doctest_block(block, file.bindings, &lex, &file.parameter_names)) {
+             check_doctest_block(block, file.bindings, &lex)) {
             diagnostics.push_back(diagnostic);
         }
     }
@@ -1273,13 +1270,16 @@ void split_id(std::string const& id, std::string& file, std::string& klass, std:
 json::Object report_json(int exit_code, std::size_t collected, std::size_t passed, std::size_t failed,
                          std::size_t errors, std::vector<TestResult> const& results,
                          std::vector<TestFile> const& files) {
-    json::Array tests;
-    for (TestResult const& result: results) {
-        std::string file, klass, name;
-        split_id(result.id, file, klass, name);
-        // the diagnostics of the file the test comes from: what sema said of it, and what it said
-        // of the examples of its docstrings (the records of the examples carry the file and the
-        // line of their `>>>`: Diagnostic::line_file / line)
+    // the diagnostics of the file a test comes from: what sema said of it, and what it said of
+    // the examples of its docstrings (the records of the examples carry the file and the line of
+    // their `>>>`: Diagnostic::line_file / line). Made once per file, not once per test: the
+    // records hold text, so they are copied into the document of each test that reads them
+    Dict<std::string, json::Array> diagnostics_of;
+    auto file_diagnostics = [&](std::string const& file) -> json::Array const& {
+        auto found = diagnostics_of.find(file);
+        if (found != diagnostics_of.end()) {
+            return found->second;
+        }
         json::Array diagnostics;
         for (TestFile const& collected_file: files) {
             if (collected_file.path == file) {
@@ -1290,6 +1290,14 @@ json::Object report_json(int exit_code, std::size_t collected, std::size_t passe
                 break;
             }
         }
+        return diagnostics_of.emplace(file, std::move(diagnostics)).first->second;
+    };
+
+    json::Array tests;
+    for (TestResult const& result: results) {
+        std::string file, klass, name;
+        split_id(result.id, file, klass, name);
+        json::Array const& diagnostics = file_diagnostics(file);
         json::Object test;
         test.emplace_back("id", json::Value(result.id));
         test.emplace_back("file", json::Value(file));
