@@ -21,12 +21,19 @@
 //      --check         parse, analyse (sema) and run each sample instead of printing it:
 //                      print `ok` or the first diagnostic of each program and write the
 //                      failures to -o (the manual triage of the generator, see docs/fuzzing.rst)
+//      --mutations     the generate-then-break sweep of tests/fuzz_test.cpp (FUZZ_mutations)
+//                      from the command line: break each sample one way at a time and print
+//                      the diagnostic of each mutant. `--list` names the mutations a sample has
+//                      the shape of instead of applying them, which is how the seeds of the
+//                      sweep are chosen (`--list` walks the seeds -n names, from -s)
 //
 //  Examples:
 //      fuzzer module -n 100 -o out/       # 100 random python files
 //      fuzzer expr -n 10 -s 42            # 10 reproducible expressions
 //      fuzzer module -n 100 -s 1 --check  # 100 programs, what lython does with them
+//      fuzzer typed_program --mutations --list -n 40   # which seed has which mutation
 //
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -35,6 +42,7 @@
 #include <sstream>
 
 #include "fuzz_harness.h"
+#include "fuzz_mutate.h"
 
 // the grammar is named one by one: its `Array` / `Str` aliases and its `String`, `Keyword`,
 // `Optional` nodes clash with the ones of the AST the diagnostics of the harness come from
@@ -103,7 +111,80 @@ static std::vector<int> parse_path(Str const& arg, bool* is_file = nullptr) {
 static void usage(const char* prog) {
     std::cerr << "Usage: " << prog
               << " [rule...] [-n count] [-s seed] [-d depth] [-b budget] [-o dir] [-r path]"
-                 " [-p] [-l] [--check]\n";
+                 " [-p] [-l] [--check] [--mutations] [--list] [--seeds]\n";
+}
+
+// the generate-then-break sweep from the command line: each sample is broken one way at a time
+// and the diagnostic of every mutant is printed. `--list` only names the mutations a sample has
+// the shape of, which is how the seeds of FUZZ_mutations are chosen. Returns 0 when every
+// mutant of every sample gave the diagnostic it names, 1 otherwise
+static int mutate(Str const& rule, unsigned seed, int max_depth, int budget,
+                  bool list_only) {
+    Program program = fuzz::generate_program(String(rule), seed, max_depth, budget);
+
+    if (list_only) {
+        // the shape of the sample: which mutations it has the shape of, and whether it is a
+        // base to break at all (a sample that is not clean is skipped by the sweep)
+        Outcome clean = fuzz::analyse(program);
+        std::cout << rule << " #" << seed << (clean.diagnostics.empty() ? " clean" : " NOT CLEAN")
+                  << ":";
+        for (Mutant const& mutant: fuzz::mutate(program)) {
+            std::cout << (mutant.applied ? " +" : " -")
+                      << String(mutant.kind.data(), mutant.kind.size());
+        }
+        std::cout << "\n";
+        return 0;
+    }
+
+    Outcome clean = fuzz::analyse(program);
+    if (!clean.diagnostics.empty()) {
+        // a base that is not clean is not a base to break: the sweep checks it first
+        std::cout << "SKIP " << rule << " #" << seed << " the base is not clean: "
+                  << clean.code << " line " << clean.lineno << ": " << clean.message << "\n";
+        return 0;
+    }
+
+    int bad = 0;
+    for (Mutant const& mutant: fuzz::mutate(program)) {
+        if (!mutant.applied) {
+            // the sample has no line of the shape the mutation needs
+            continue;
+        }
+
+        Outcome o = fuzz::analyse_text(mutant.code);
+        bool    ok = (!o.parsed || !o.diagnostics.empty()) && o.code == mutant.code_expected;
+        if (ok && !fuzz::parser_record(mutant.code_expected)) {
+            if (mutant.line > 0) {
+                // the record is on the line the mutation touched, in the mutated program
+                ok = o.lineno == mutant.line;
+            } else {
+                // the mutation cannot know the line of the record (`delete_definition`): the
+                // record is a line of the mutant that names the name the definition left
+                // undefined
+                std::string mutant_text(mutant.code.data(), mutant.code.size());
+                int lines =
+                    1 + int(std::count(mutant_text.begin(), mutant_text.end(), '\n'));
+                std::string text(o.message.data(), o.message.size());
+                std::string want = std::string("name '")
+                                 + std::string(mutant.name.data(), mutant.name.size()) + "'";
+                ok = o.lineno > 0 && o.lineno <= lines && text.find(want) != std::string::npos;
+            }
+        }
+        if (ok && mutant.fragment.size() > 0) {
+            std::string text(o.message.data(), o.message.size());
+            std::string want(mutant.fragment.data(), mutant.fragment.size());
+            ok = text.find(want) != std::string::npos;
+        }
+        std::cout << (ok ? "ok   " : "FAIL ") << rule << " #" << seed << " "
+                  << String(mutant.kind.data(), mutant.kind.size()) << " "
+                  << String(mutant.code_expected.data(), mutant.code_expected.size()) << " line "
+                  << mutant.line << " -> " << (o.parsed ? "sema " : "parse ") << o.code << " line "
+                  << o.lineno << ": " << o.message << "\n";
+        if (!ok) {
+            bad++;
+        }
+    }
+    return bad;
 }
 
 // parse + sema + run one program, print what lython did with it, save the failures.
@@ -160,6 +241,8 @@ int main(int argc, const char* argv[]) {
     Str                  output_dir   = "";
     bool                 replay       = false;
     bool                 do_check     = false;
+    bool                 do_mutate    = false;
+    bool                 list_only    = false;
     // one decision path per `-r`, matched to the rules in order. The generation limits of each
     // entry are resolved after the argument loop: `-d` / `-b` override the limits of a saved
     // program wherever they are on the command line, before or after its `-r`
@@ -186,6 +269,10 @@ int main(int argc, const char* argv[]) {
             return 0;
         } else if (arg == "--check") {
             do_check = true;
+        } else if (arg == "--mutations") {
+            do_mutate = true;
+        } else if (arg == "--list") {
+            list_only = true;
         } else if (arg == "-n" && has_value) {
             count = std::atoi(argv[++i]);
         } else if (arg == "-s" && has_value) {
@@ -235,6 +322,28 @@ int main(int argc, const char* argv[]) {
         for (Str const& name: rule_names()) {
             selected.push_back(name);
         }
+    }
+
+    if (do_mutate) {
+        // the same, one rule at a time
+        if (replay) {
+            std::cerr << "--mutations does not replay: give it the rule and the seed of the "
+                         "sample\n";
+            return 1;
+        }
+        int bad = 0;
+        int walked = 0;
+        for (Str const& rule: selected) {
+            for (int i = 0; i < count; i++) {
+                bad += mutate(rule, seed + unsigned(i), max_depth, budget, list_only);
+                walked++;
+            }
+        }
+        if (!list_only) {
+            std::cout << walked << " sample(s) walked\n";
+        }
+        std::cout << bad << " mutant(s) did not give the diagnostic they name\n";
+        return bad > 0 ? 1 : 0;
     }
 
     if (do_check) {

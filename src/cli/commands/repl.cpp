@@ -277,6 +277,10 @@ int ReplCmd::main(argparse::ArgumentParser const& args) {
     outlog().disable_all();
 
     Repl repl;
+    // -O / -OO: the asserts are left out and __debug__ is false (VM::set_optimize)
+    if (args.get<bool>("-O") || args.get<bool>("-OO")) {
+        repl.vm.set_optimize(args.get<bool>("-OO") ? 2 : 1);
+    }
     if (args.get<bool>("--no-stdlib")) {
         repl.vm.set_library("");
     } else if (!args.get<std::string>("--stdlib").empty()) {

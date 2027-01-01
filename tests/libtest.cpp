@@ -497,6 +497,48 @@ Array<PipelineInput> pipeline_inputs() {
     return inputs;
 }
 
+namespace {
+
+// The sections the running test case opened (require_section), and the names it opened: the
+// message of a `-c` that names no section says what the test case does have
+std::size_t              sections_ran = 0;
+std::vector<std::string> sections_opened;
+
+}  // namespace
+
+void require_section(std::string const& name) {
+    sections_ran += 1;
+    sections_opened.push_back(name);
+}
+
+void require_a_section_ran() {
+    std::size_t              ran    = sections_ran;
+    std::vector<std::string> opened = sections_opened;
+    sections_ran                    = 0;
+    sections_opened.clear();
+
+    if (ran > 0) {
+        return;
+    }
+
+    std::vector<std::string> const& filters =
+        Catch::getCurrentContext().getConfig()->getSectionsToRun();
+    if (filters.empty()) {
+        // no `-c`: the sections that ran are the ones the test case chose itself
+        return;
+    }
+
+    std::string known;
+    if (!opened.empty()) {
+        known = ", the sections of this test case are";
+        for (std::size_t i = 0; i < opened.size(); i++) {
+            known += (i == 0 ? " " : ", ") + opened[i];
+        }
+    }
+    FAIL("no section of " << Catch::getCurrentContext().getResultCapture()->getCurrentTestName()
+                          << " ran: -c names none of them" << known);
+}
+
 Array<VMTestCase> get_test_cases(String const& folder, String const& name, Array<VMTestCase> const& maybe_cases) {
     return transition(folder, name, maybe_cases);
 }

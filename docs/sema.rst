@@ -259,6 +259,20 @@ a class binds inside its body (a nested function, a method) are not names of the
 local of the enclosing function bound after it is a ``NameError``: python accepts it (the closure
 cell is filled before the call), lython reports a ``NameError``.
 
+The names a ``global`` statement of a function declares are module variables of the module even
+when no statement at module level binds them: they are bound before the module body is analysed,
+like the forward references, so every function of the module sees the same binding. The type of
+one of them is the type of its first binding (the first function that assigns it), the other
+functions use that type (``global counter`` + ``counter = 0`` in one function makes ``counter`` an
+``i32`` in the others), and the "one name, one type" rule reports a later binding of another type
+where that binding is. A name the module binds with a ``def`` or a ``class`` keeps that binding.
+A module level assignment of one of them is a binding like any other: the first binding in
+analysis order gives the name its type (the bodies of the functions are analysed after the module
+body, so a function that assigns it first types it) and a later binding of another type is
+reported where it is (``def k(): global x; x = 1`` then a module level ``x = "s"`` reports the
+module level one). The variable of a comprehension is its own name: ``[x for x in ...]`` inside a
+function that declares ``global x`` binds the comprehension variable, not the module one.
+
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are
 declared as classes of the stub too, but are not bound as names: they type the values
@@ -286,17 +300,32 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   an ``Enum``), an annotation ``C[X]`` of a class defining ``__class_getitem__`` is unknown
   (``InitVar[int]``), a ``__new__`` that does not say it returns its class gives an unknown value
   (the classes of ``lib/itertools.py``) and ``from typing import Any`` is the marker ``Any``
-* an attribute stored anywhere in the module (``o.x = v``, ``setattr(o, "x", v)``) may exist on
-  any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__`` assigned
-  later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has
-  every attribute
+* an attribute stored on a class of the module (``C.x = v``, ``setattr(C, "x", v)``, where an
+  undecorated ``class C:`` statement is the only binding of ``C`` in the module: no parameter,
+  local, lambda, walrus or comprehension variable named ``C``) exists on the classes related to
+  ``C`` by inheritance (its subclasses, and the bases it may be read through), not on the other
+  classes of the module; any other store (``self.x = v``, ``o.x = v``, ``setattr(o, "x", v)``)
+  may exist on any object; ``__dict__``, ``vars(o)``, a non literal setattr or a ``__getattr__``
+  assigned later make every attribute possible; a class with ``__getattr__`` / ``__getattribute__`` has every attribute
 * ``exec``, ``globals()``, ``vars()``, ``builtins.x = v`` or ``from m import *`` of an unknown
   module make every name possible; the names of a class body with a ``metaclass=`` too
-  (``__prepare__``)
+  (``__prepare__``). They stay module wide: the code ``exec`` runs may bind a name another
+  function of the module reads
 * ``sys.modules``, ``sys.meta_path``, ``sys.path`` or ``builtins.__import__ = hook`` make every
   import possible; so does ``if TYPE_CHECKING:``
-* the type parameters (``def f[T]``, ``class C[T]``) are unknown types (the generics are erased)
+* the type parameters (``def f[T]``, ``class C[T]``) are type variables (``TypeVarType``): the
+  annotation ``x: T`` resolves to the variable of the parameter, one node per definition (the
+  ``T`` of ``def f[T]`` and the ``T`` of ``def g[T]`` are two types). Their content is not known
+  (it is bound at the call): any value is compatible with one, an operation on one is not checked
+* a subscript of a generic class of the program keeps its arguments in an annotation
+  (``b: Box[int]``) and in a call (``Box[int](1)``); read as a value it is the class. Its
+  arguments are not checked: ``Box(1)`` is a ``Box``, compatible with ``Box[int]``
 * an unknown operand gives an unknown result
+* ``f.__defaults__ = ()``, ``f.__kwdefaults__ = {...}`` or ``f.__code__ = ...``, where an
+  undecorated ``def f`` is the only binding of ``f`` in the module, relax the checks of the
+  missing arguments for ``f`` only: the other functions of the module keep them. A store through
+  another value (``g = f``, ``def set(fn): fn.__defaults__ = ()``, ``C.m.__defaults__ = ()``)
+  relaxes them for every user function of the module, and so does a call sema could not resolve
 
 Differences from python
 -----------------------
@@ -348,6 +377,42 @@ binding of another type is an error. This is stricter than python, which rebinds
   the class: the first binding of the name fixes its type, a later one of another type is an
   error. ``self.x`` of a method and the ``x`` of the class body are two names of the class,
   checked apart; the attributes a subclass redefines are its own names
+* every statement of a class body binds its names as attributes of the class, not only the
+  assignments: the target of a ``for``, the ``as`` name of a ``with``, the elements of an
+  unpacking (``a, b = 1, "s"``), the names an ``import`` or a ``from ... import`` binds and the
+  captures of a ``match``. An attribute keeps the type its binding carries (the value of an
+  assignment, what ``__enter__`` returns, the type of an imported name) and a later binding of
+  another type is the error above; a binding that carries no type sema knows (the target of a
+  ``for``, a module sema does not read) leaves the attribute unknown, and so does the body of a
+  class with a metaclass. The name is deleted at the end of an ``except`` handler (python does
+  it), so it is not an attribute of the class, and ``del`` unbinds the attribute of the name at
+  any depth of the body (python has no block scope): the next binding of it is its first one
+  sema knows
+
+  .. code-block:: python
+
+     class Ctx:
+         def __enter__(self):
+             return 5
+
+         def __exit__(self, *args):
+             return False
+
+     class D:
+         with Ctx() as cm:
+             pass
+         cm = "s"       # TypeError: 'cm' is i32, it cannot be a str
+         for i in range(3):
+             pass
+         i = "s"        # ok: the target of a `for` does not fix the type of `i`
+         import math
+         math = 1       # TypeError: 'math' is Module, it cannot be a i32
+
+     The rule holds in the other order too: the attribute keeps the type of its *first* binding,
+     so ``cm = 1`` then ``with Ctx() as cm`` (what ``__enter__`` returns is a str) is the same
+     error. A ``def`` or a ``class`` of a block of the body is a member of the class (the
+     conditional method definition), not a name of the body
+
 * the report is the only diagnostic of the name: the uses of it after the second binding are not
   reported again. A name is reported once per scope: the same name of two functions is two names
   of the rule. A binding that reads the name keeps the rule: ``seed = 0`` then
@@ -415,7 +480,20 @@ value written with it and the variable keeps the annotated type, so ``x: i32 = "
 ``AttributeError`` of the ``int``.
 
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
-its files (not in the standard library, nor in the code given to exec / eval / compile).
+its files (not in the standard library, nor in the code given to exec / eval / compile). An import
+of a module the VM cannot import is such an error (``ModuleNotFoundError``,
+``E-import-module-not-found``) even though the content of the module it does find stays unknown:
+the VM answers the imports with what its own loaders can load (the modules already in ``sys.modules``,
+the native modules, the frozen ones, the library directory and the loaders of the directories of
+``sys.path`` -- ``VM::search_path``, the list ``prepare_sys`` builds: ``VM::path``, ``LYTHONPATH``,
+the library directory and ``"."``), so the modules of the program are found and the rest is
+reported. Sema reads ``sys.path`` once the program filled it: a module the program imports at run
+time is compiled after it ran, so its own imports are judged against the list the program built
+(a ``sys.path.append`` of the program, then a module of that directory, then an import inside it).
+The directories ``VM::path`` holds before the
+first run are not on ``sys.path`` yet, so a module only they have is reported. A program that
+touches ``sys.path`` / ``sys.modules`` / ``__import__`` makes every import possible and is not
+reported (the soundness rule above).
 
 Measuring
 ---------
@@ -441,8 +519,11 @@ related locations that explain it.
 module without printing them; ``diagnostics_to_json`` (``src/diagnostics_json.h``) serializes them
 through ``src/json`` for the language server, the MCP server and the wasm bundle
 (``lython lint --json`` prints them, ``ly.sema(code).diagnostics`` in the playground returns the
-document of the module). The related locations of a record (the line of the first declaration of a
-name the "one name, one type" rule reports, ``"first declared here"``) are in the JSON record
+document of the module). ``diagnostics_array`` (the same header) is the one that serializes a list
+of records: ``lython mcp`` ships it through its ``diagnostics`` tool, the language server through
+its ``textDocument/publishDiagnostics`` notification and the wasm bundle through
+``ly.sema(code).diagnostics``. The related locations of a record (the line of the first declaration
+of a name the "one name, one type" rule reports, ``"first declared here"``) are in the JSON record
 only: the text printers print the message, which carries that line too.
 ``SemaErrorPrinter`` and ``ParsingErrorPrinter`` print the records,
 ``lython lint`` and ``lython rvm --strict`` fail on the errors only (``is_blocking`` /

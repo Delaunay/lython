@@ -803,11 +803,12 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
         }
     }
     // f.__defaults__ = (...), f.__kwdefaults__ = {...}, f.__code__ = ...: the program changes
-    // the defaults of its functions, a missing argument might have one at runtime
-    bool redefaults = !sig.builtin && (contains(stored_attributes, StringRef("__defaults__")) ||
-                                       contains(stored_attributes, StringRef("__code__")));
-    bool rekwdefaults = !sig.builtin && (contains(stored_attributes, StringRef("__kwdefaults__")) ||
-                                         contains(stored_attributes, StringRef("__code__")));
+    // the defaults of a function, a missing argument might have one at runtime. The relaxation is
+    // for the function the store names, for every user function when the module stores them
+    // through a value sema cannot name (an alias, a parameter), and for a call sema did not
+    // resolve (no check is lost)
+    bool redefaults   = !sig.builtin && (sig.decl == nullptr || defaults_reassigned(sig.decl));
+    bool rekwdefaults = redefaults;
     if (!missing_pos.empty() && !redefaults) {
         if (sig.builtin) {
             arity(n,
@@ -1096,6 +1097,7 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     }
     String    name = fmtstr("{}.{}", str(cls->name), is_new ? "__new__" : "__init__");
     Signature sig  = user_signature(ctor, name, true);
+    sig.decl       = ctor;
 
     TypeParams          subst;
     Array<MatchProblem> problems;
@@ -1238,6 +1240,14 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         ClassDef* cls = nullptr;
         if (entry != nullptr) {
             cls = cast<ClassDef>(entry->value);
+        } else if (Subscript* sub = cast<Subscript>(n->func)) {
+            // Box[int](2): the class subscripted builds the instance, which keeps the arguments
+            cls = find_class(sub);
+            if (cls != nullptr) {
+                TypeExpr* instance = class_call(n, cls, args, depth);
+                Subscript* typed   = cast<Subscript>(resolve_type(sub, depth));
+                return typed != nullptr ? typed : instance;
+            }
         }
         if (cls != nullptr) {
             return class_call(n, cls, args, depth);
@@ -1286,6 +1296,7 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         }
         // properties are not called (their value is)
         Signature           sig = user_signature(def, display, method);
+        sig.decl                   = def;
         TypeParams          subst;
         Array<MatchProblem> problems;
         bool                arity_ok = true;

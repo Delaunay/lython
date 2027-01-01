@@ -9193,7 +9193,7 @@ void VM::init_builtins() {
 
     ellipsis = obj(alloc_permanent<Ellipsis>());
     builtins->table.set(str("Ellipsis"), ellipsis);
-    builtins->table.set(str("__debug__"), TValue::boolean(true));  // no -O mode
+    builtins->table.set(str("__debug__"), TValue::boolean(optimize == 0));  // VM::set_optimize
 
     // returned by the binary / comparison dunders that do not handle the other operand
     Instance* not_impl    = alloc_permanent<Instance>();

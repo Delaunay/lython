@@ -351,6 +351,17 @@ struct Scopes: comptime::Walk {
     }
 };
 
+Set<Node const*> local_names(Module* mod) {
+    Set<Node const*> locals;
+    Scopes const     scopes(mod);
+    for (auto const& [node, scope]: scopes.of) {
+        if (!scopes.module_level(static_cast<Name const*>(node))) {
+            locals.insert(node);
+        }
+    }
+    return locals;
+}
+
 // the walk that records the uses of the names and the call sites of one module. It is a
 // comptime::Walk (src/comptime/walk.h): it recurses into every node by default, and it tells a
 // target (an assignment, a `for`, a walrus: UseKind::Write) from an expression (UseKind::Read).
@@ -393,8 +404,12 @@ struct Indexer: comptime::Walk {
         } else if (ClassDef* def = cast<ClassDef>(node)) {
             enclosing = prefix + str(def->name);
         }
+        // the scope of the body of `node`: the one it is enclosed by, "<module>" at the top level
+        // of a module. A nested definition has no key of its own in the symbol table, the queries
+        // group its sites under the scope that holds them
+        index.scope_of_node[node] = enclosing;
     }
-    void scope_end(Node*) override {
+    void scope_end(Node* node) override {
         enclosing = outer.back().first;
         outer.pop_back();
     }
@@ -570,6 +585,24 @@ struct Indexer: comptime::Walk {
     // the arguments of a call as written (see `call_arguments`)
     String arguments_of(Call* call) { return call_arguments(source, call); }
 
+    // the source text of the range of a node, empty when it could not be read
+    String text_of(Node const* node) {
+        if (node == nullptr) {
+            return String();
+        }
+        Location const range = Location::of(node);
+        if (range.lineno < 1 || range.lineno > int(source->lines.size())) {
+            return String();
+        }
+        String const& text = source->lines[range.lineno - 1];
+        int           from = range.col_offset < 0 ? 0 : range.col_offset;
+        int           to   = range.end_col_offset < 0 ? int(text.size()) : range.end_col_offset;
+        if (from >= int(text.size()) || to <= from) {
+            return String();
+        }
+        return text.substr(from, to - from);
+    }
+
     void expr(ExprNode*& slot) override {
         if (slot == nullptr) {
             return;
@@ -583,7 +616,23 @@ struct Indexer: comptime::Walk {
                              std::any_of(call->keywords.begin(),
                                          call->keywords.end(),
                                          [](Keyword const& kw) { return !bool(kw.arg); });
+            // the text the callee was written with: the name of a Name, the attribute of an
+            // Attribute, the text of the source line for anything else (`getattr(m, "f")`)
+            if (Name const* callee_name = cast<Name>(call->func)) {
+                site.callee_text = str(callee_name->id);
+            } else if (Attribute const* callee_attr = cast<Attribute>(call->func)) {
+                site.callee_text = str(callee_attr->attr);
+            } else if (call->func != nullptr) {
+                site.callee_text = text_of(call->func);
+            }
+
             index.calls_.push_back(site);
+            if (site.callee.node == nullptr) {
+                // the call the index could not resolve to a definition: `obj.method()`,
+                // `getattr(m, "f")()`, a call of a parameter. It is a note of the queries that
+                // read the call graph, it is never dropped silently
+                index.unresolved_calls_.push_back(site);
+            }
 
             callees.push_back(call->func);
             ExprNode* func = call->func;
@@ -742,6 +791,63 @@ struct Indexer: comptime::Walk {
 
 };
 
+// the last name a message quotes: "NameError: name 'x' is not defined" quotes `x`,
+// "AttributeError: 'C' has no attribute 'method'" quotes `method` -- the name the error is about,
+// empty when the message quotes none
+static String last_quoted_name(String const& message) {
+    String found;
+    std::size_t at = 0;
+    while (at < message.size()) {
+        std::size_t open = message.find('\'', at);
+        if (open == String::npos) {
+            break;
+        }
+        std::size_t close = message.find('\'', open + 1);
+        if (close == String::npos) {
+            break;
+        }
+        if (close > open + 1) {
+            found = message.substr(open + 1, close - open - 1);
+        }
+        at = close + 1;
+    }
+    return found;
+}
+
+// the text of every line of the file: `Use::line` and `CallSite::arguments` read it without
+// lexing the file again, and the arguments as written are the source text of the call (the
+// analyser fills in the defaults of the call it checked). The lexer keeps only the lines it
+// consumed, so the source is read once more here, the way the lexer reads it (the same file: one
+// that could not be read here could not be parsed either). The analysis of a module reads the
+// name of the errors it left out of these lines, so they are read before it
+static void read_source_lines(ModuleSource& source, String const& file) {
+    String code;
+    {
+        std::FILE* f = std::fopen(file.c_str(), "rb");
+        if (f != nullptr) {
+            char        buffer[4096];
+            std::size_t got = 0;
+            while ((got = std::fread(buffer, 1, sizeof(buffer), f)) > 0) {
+                code.append(buffer, got);
+            }
+            std::fclose(f);
+        }
+    }
+    source.text = universal_newlines(code);
+    String      line;
+    for (std::size_t i = 0; i < source.text.size(); i++) {
+        if (source.text[i] == '\n') {
+            source.lines.push_back(line);
+            line.clear();
+        } else {
+            line.push_back(source.text[i]);
+        }
+    }
+    if (!line.empty()) {
+        source.lines.push_back(line);
+    }
+}
+
 Location Location::of(CommonAttributes const* node) {
     Location        location;
     DiagnosticRange range = DiagnosticRange::of(node);
@@ -795,11 +901,42 @@ ModuleSource* SourceIndex::load(String file, String name) {
         diagnostics_.push_back(diagnostic);
     }
     source->error = source->mod == nullptr || !parser.get_errors().empty();
+    // the text of every line of the file, read before the analysis: `Use::line` and
+    // `CallSite::arguments` read it without lexing the file again, the arguments as written are the
+    // source text of the call, and the name of a name the analysis could not resolve is read out of
+    // the line it is on
+    read_source_lines(*source, file);
 
     if (source->mod != nullptr) {
         source->sema = new SemanticAnalyser(imports.get());
         try {
             source->sema->exec(source->mod, 0);
+            // the flags of the analysis of the module: sema clears `dynamic_names` /
+            // `dynamic_attributes` / `dynamic_imports` when it leaves the module (an imported
+            // module must not mark the module that imported it), so the index reads the copy the
+            // analyser kept (`SemanticAnalyser::module_flags`). A module that writes a name or an
+            // attribute the analysis cannot see (`exec`, `vars(o)`, `setattr(o, name, v)`,
+            // `builtins.x = v`, `from m import *`, ...) is one the index cannot report unused
+            // names of, and the rule is sema's own -- it is not written again here
+            source->dynamic_names      = source->sema->module_flags.dynamic_names;
+            source->dynamic_attributes = source->sema->module_flags.dynamic_attributes;
+            source->dynamic_imports    = source->sema->module_flags.dynamic_imports;
+            // the names the analysis of the module could not resolve: the attribute of an object
+            // (`obj.method()`) is a call the index cannot resolve either, and the queries that
+            // read the call graph report it instead of dropping it silently. It is the name of
+            // the AttributeError sema reported for the module: the last quoted name of its
+            // message (the attribute of the error, not the class of the receiver)
+            for (Diagnostic const& diagnostic: source->sema->diagnostics(source->lex)) {
+                if (diagnostic.code != "E-attr-undefined" ||
+                    diagnostic.range.lineno == DIAGNOSTIC_UNKNOWN) {
+                    continue;
+                }
+                String quoted = last_quoted_name(diagnostic.message);
+                if (quoted.empty()) {
+                    continue;
+                }
+                source->unresolved.insert(quoted);
+            }
         } catch (...) {
             // a module nested too deeply, an internal error: the index of it stays partial
             source->error = true;
@@ -811,36 +948,6 @@ ModuleSource* SourceIndex::load(String file, String name) {
             source->error = true;
         }
 
-        // the text of every line of the file: `Use::line` and `CallSite::arguments` read it
-        // without lexing the file again, and the arguments as written are the source text of the
-        // call (the analyser fills in the defaults of the call it checked). The lexer keeps only
-        // the lines it consumed, so the source is read once more here, the way the lexer reads it
-        // (the same file: one that could not be read here could not be parsed either)
-        String code;
-        {
-            std::FILE* f = std::fopen(file.c_str(), "rb");
-            if (f != nullptr) {
-                char         buffer[4096];
-                std::size_t  got = 0;
-                while ((got = std::fread(buffer, 1, sizeof(buffer), f)) > 0) {
-                    code.append(buffer, got);
-                }
-                std::fclose(f);
-            }
-        }
-        source->text = universal_newlines(code);
-        String       line;
-        for (std::size_t i = 0; i < source->text.size(); i++) {
-            if (source->text[i] == '\n') {
-                source->lines.push_back(line);
-                line.clear();
-            } else {
-                line.push_back(source->text[i]);
-            }
-        }
-        if (!line.empty()) {
-            source->lines.push_back(line);
-        }
     }
 
     modules_.push_back(source);
@@ -1233,6 +1340,8 @@ void SourceIndex::collect_methods(ModuleSource* source, Array<StmtNode*> const& 
 void SourceIndex::collect() {
     uses_.clear();
     calls_.clear();
+    unresolved_calls_.clear();
+    scope_of_node.clear();
 
     for (ModuleSource* source: modules_) {
         if (source->mod == nullptr) {
