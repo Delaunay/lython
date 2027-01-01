@@ -59,7 +59,7 @@ enum ExitStatus
 {
     Passed  = 0,  // every test passed
     Failed  = 1,  // a test failed or errored
-    Usage   = 2,  // a path could not be read, or a file could not be collected
+    Usage   = 2,  // a path could not be read, an option is wrong
     NoTests = 5,  // no test was found
 };
 
@@ -380,6 +380,9 @@ struct DoctestRun {
     // a document (.rst / .md) is not a module: its examples run in an empty namespace, the ones
     // of a source file in the globals of the module the file binds
     bool document = false;
+    // the file could not be read or collected: its items error, the other files still run
+    bool        broken = false;
+    std::string error;
 };
 
 // the blocks of a file the -k substrings selected: the ones of `wanted`, in the order of the
@@ -1437,15 +1440,6 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         collected.push_back(file);
     }
 
-    // the files that could not be collected are reported, they are not run
-    std::size_t broken = 0;
-    for (TestFile const& file: collected) {
-        if (file.broken) {
-            broken += 1;
-            std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
-        }
-    }
-
     // the doctests of every file that holds them, one item per docstring / text block. A file
     // that is also a test file runs them in the VM of its tests, the others in a VM of their own
     std::vector<DoctestRun> doctests;
@@ -1458,6 +1452,17 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         // ones of a source file in the globals of the module the file binds
         run.document = fs::path(path).extension().string() != ".py" &&
                        fs::path(path).extension().string() != ".ly";
+        // a file that holds doctests only is a module like any other: it is read and analysed
+        // here, so --strict reports a file sema rejects instead of running its examples against
+        // names that are not there
+        if (!run.document) {
+            TestFile file;
+            file.path   = path;
+            file.module = vm_module_name(path);
+            analyse_file(file, options);
+            run.broken = file.broken;
+            run.error  = file.error;
+        }
         bool       runs = false;
         for (DoctestBlock const& block: run.blocks) {
             bool runnable = false;
@@ -1482,7 +1487,28 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     // so the report holds the files of all of them merged by line and by branch
     auto measured = options.coverage_measure ? std::make_shared<rvm::Coverage>() : nullptr;
     for (TestFile& file: collected) {
+        // a file that could not be collected errors: every test of it and every example of it
+        // reports the error, the other files still run
         if (file.broken) {
+            TestResult result;
+            result.id      = file.path;
+            result.outcome = Outcome::Errored;
+            result.message = file.error;
+            results.push_back(result);
+            reports.push_back(report_text(result));
+            for (DoctestRun const& run: doctests) {
+                if (run.path != file.path) {
+                    continue;
+                }
+                for (std::string const& id: run.ids) {
+                    TestResult doctest;
+                    doctest.id      = id;
+                    doctest.outcome = Outcome::Errored;
+                    doctest.message = file.error;
+                    results.push_back(doctest);
+                    reports.push_back(report_text(doctest));
+                }
+            }
             continue;
         }
         std::vector<FoundTest> tests;
@@ -1570,18 +1596,21 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
             skip_only.push_back(run.path);
             continue;
         }
+        // a file that could not be collected: its examples error, the other files still run
+        if (run.broken) {
+            for (std::size_t k: wanted) {
+                TestResult result;
+                result.id      = run.ids[k];
+                result.outcome = Outcome::Errored;
+                result.message = run.error;
+                results.push_back(result);
+                reports.push_back(report_text(result));
+            }
+            continue;
+        }
         TestFile file;
         file.path   = run.path;
         file.module = vm_module_name(run.path);
-        // a file that holds doctests only is a module like any other: it is read, parsed and
-        // analysed, so --strict reports a file sema rejects instead of running its examples
-        // against names that are not there
-        analyse_file(file, options);
-        if (file.broken) {
-            broken += 1;
-            std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
-            continue;
-        }
         run_file(file, options, results, reports, stop, measured, select_blocks(run, wanted));
     }
 
@@ -1601,14 +1630,16 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     }
 
     // the exit status of the run: like pytest, 0 every test passed, 1 a test failed or errored,
-    // 2 a path could not be read or a file could not be collected, 5 no test was found
+    // 2 a path could not be read or an option is wrong, 5 no test was found. A file that could
+    // not be collected is an errored test of its own (status 1): the other files of the run
+    // still ran
     int status;
     if (results.empty()) {
-        status = broken > 0 ? ExitStatus::Usage : ExitStatus::NoTests;
+        status = ExitStatus::NoTests;
     } else if (failed > 0) {
         status = ExitStatus::Failed;
     } else {
-        status = broken > 0 ? ExitStatus::Usage : ExitStatus::Passed;
+        status = ExitStatus::Passed;
     }
 
     // the JSON report goes to its file, stdout keeps the summary

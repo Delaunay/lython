@@ -1213,11 +1213,11 @@ SET_TESTS_PROPERTIES(lython_tests_doctest_stdlib PROPERTIES
   FAIL_REGULAR_EXPRESSION "doctest")
 
 # --strict: a file sema rejects is reported and not run (its tests are not collected), the exit
-# status is 2; the other files still run
+# status is 1 (the file is an errored test of its own); the other files still run
 LYTHON_TESTS(strict --strict)
 SET_TESTS_PROPERTIES(lython_tests_strict PROPERTIES
-  PASS_REGULAR_EXPRESSION "lython tests: .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 error.*no tests found.*status=2"
-  FAIL_REGULAR_EXPRESSION "did not pass")
+  PASS_REGULAR_EXPRESSION "E   .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 of 1 test\\(s\\) did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "no tests found|status=2|status=5")
 
 # the alias of the command: `lython test` is `lython tests`
 ADD_TEST(
