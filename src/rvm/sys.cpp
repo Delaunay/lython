@@ -1083,11 +1083,15 @@ void VM::init_sys() {
         g->table.set(str(name), obj(value));
     };
     TValue zero = TValue::integer(0);
+    // `optimize` follows the optimize level of the VM (VM::set_optimize); the structseq is made
+    // here, its fields are read when the program runs. `debug` is the -d parser flag of CPython
+    // and has nothing to do with -O: it stays 0
+    TValue const optimize_flag = TValue::integer(optimize);
     structseq("flags",
               {{"debug", zero},
                {"inspect", zero},
                {"interactive", zero},
-               {"optimize", zero},
+               {"optimize", optimize_flag},
                {"dont_write_bytecode", TValue::integer(1)},
                {"no_user_site", TValue::integer(1)},
                {"no_site", TValue::integer(1)},
@@ -1142,6 +1146,26 @@ void VM::init_sys() {
 
     modules->table.set(str("sys"), obj(sys));
     modules->table.set(str("builtins"), obj(builtins_module));
+}
+
+// The optimize level of the code the VM compiles (python's -O / -OO): the asserts are stripped
+// by the lowering (ANormalForm::optimize, set by compile_code from CompileOptions::optimize)
+// and `__debug__` is false, so an `if __debug__:` block is gone from the compiled code too.
+// The runtime values follow: builtins.__debug__ and the debug / optimize fields of sys.flags.
+void VM::set_optimize(int level) {
+    optimize = level < 0 ? 0 : level;
+    if (builtins != nullptr) {
+        builtins->table.set(str("__debug__"), TValue::boolean(optimize == 0));
+    }
+    if (sys_module != nullptr) {
+        if (TValue* flags = sys_module->globals->table.find(str("flags"))) {
+            if (flags->is<Tuple>()) {
+                Tuple* value = flags->as<Tuple>();
+                // the fields are in the order init_sys gives them: optimize is the fourth
+                value->items[3] = TValue::integer(optimize);
+            }
+        }
+    }
 }
 
 // the directories the importer searches, in order. Once prepare_sys filled sys.path the live

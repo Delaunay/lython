@@ -78,6 +78,10 @@ struct CompileOptions {
     bool register_source = true;
     // fold the constant expressions (comptime/fold.h) when the VM does (VM::fold_constants)
     bool fold = true;
+    // the optimize level of the code (python's compile(optimize=)): 0 the default, 1 strips the
+    // asserts and makes __debug__ false, 2 leaves room for -OO. -1: the level of the VM
+    // (VM::optimize), which is what every module of a program compiled by the VM gets
+    int optimize = -1;
     // the folding resolves the names of the builtins, the Final constants and the pure functions
     // of the code: false for the code that can run with globals given when it runs (exec, eval,
     // compile(), a reloaded module: `exec("len(x)", {"len": f})`)

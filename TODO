@@ -501,7 +501,7 @@ Register VM (src/rvm)
 * [ ] compile / exec / eval (rvm/exec.cpp): the locals of exec / eval must be a dict or a dict
       subclass (python: any mapping); the `__builtins__` of the globals is not used (the builtins
       are the VM's: `exec(code, {'__builtins__': {}})` does not restrict them); compile() ignores
-      its flags (no ast output, no __future__ / PyCF_* flags), dont_inherit and optimize; exec's
+      its flags (no ast output, no __future__ / PyCF_* flags) and dont_inherit; exec's
       closure= is not supported; the code objects only have co_name, co_qualname, co_filename and
       co_firstlineno (no co_varnames, co_code, replace(), ...) and can not be compared by value;
       the messages and offsets of the SyntaxErrors come from the lython parser ("Expected an

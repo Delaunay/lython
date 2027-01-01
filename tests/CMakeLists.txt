@@ -627,6 +627,50 @@ SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES
   PASS_REGULAR_EXPRESSION "^hello.120.read: # the.status=0")
 SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "stopped:")
+# python's -O (`lython rvm -O`): the asserts are left out, neither their test nor their message is
+# evaluated, and __debug__ is false so the `if __debug__:` block is gone from the code
+ADD_TEST(
+  NAME lython_rvm_optimize
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize PROPERTIES
+  PASS_REGULAR_EXPRESSION "^side effect ran\nstatus=1")
+SET_TESTS_PROPERTIES(lython_rvm_optimize PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "debug block")
+ADD_TEST(
+  NAME lython_rvm_optimize_O
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm -O --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_O PROPERTIES
+  PASS_REGULAR_EXPRESSION "^False 1 0\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
+# -OO is the second level: the same code, sys.flags.optimize is 2
+ADD_TEST(
+  NAME lython_rvm_optimize_OO
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm -OO --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_OO PROPERTIES
+  PASS_REGULAR_EXPRESSION "^False 2 0\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
+# the code the lowering made shows the asserts gone and no `if __debug__:` left: the module holds
+# the definition of side_effect and the last print, nothing else
+ADD_TEST(
+  NAME lython_rvm_optimize_dis
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --dis -O --file \"$1\" 2>/dev/null"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_dis PROPERTIES
+  # the module holds the definition of side_effect and the last print only: no assertion, no
+  # `if __debug__:` (without -O the same file disassembles to RAISE instructions)
+  PASS_REGULAR_EXPRESSION "^function <<module>>"
+  FAIL_REGULAR_EXPRESSION "AssertionError|__debug__|RAISE|debug block")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
@@ -1004,6 +1048,19 @@ LYTHON_TESTS(failure)
 SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
   FAIL_REGULAR_EXPRESSION "KeyError")
+# -O is refused by the runner: a test suite compiled with it tests nothing (the asserts are gone).
+# The flags are read by argparse, which reaches them after a positional too (`nargs(any)`)
+ADD_TEST(
+  NAME lython_tests_optimize_refused
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests -O \"$1\" 2>&1; echo status=$?; \"$0\" tests \"$1\" -O 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/tests/failure
+)
+SET_TESTS_PROPERTIES(lython_tests_optimize_refused PROPERTIES
+  # the runner refuses -O before it collects anything: no test ran, nothing passed. Both the flag
+  # before the path and the one after it are refused, each with the usage status
+  PASS_REGULAR_EXPRESSION "-O is refused.*status=2.*-O is refused.*status=2"
+  FAIL_REGULAR_EXPRESSION "PASSED|all tests passed|::test_")
 
 # an assert without a message reports the values of the comparison (`assert 1 == 2`), not the
 # operands of a chained one (they are kept only for a single comparison). The expectations are
