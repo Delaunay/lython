@@ -39,8 +39,19 @@ struct RecursionDepthError: public std::exception {
     }
 };
 
-// throws RecursionDepthError when the stack is exhausted or depth is beyond max_ast_depth
+// The AST depth a VM limits its program to (rvm/vm.h, VM::max_ast_depth): 0 keeps
+// max_ast_depth. The recursive passes read it through here, so the VM does not have to be
+// linked in (the passes run on the thread of the VM that set it): `ast_depth_limit_hook` is the
+// accessor the VM installs (a thread_local of rvm/vm.cpp), null by default
+extern int (*ast_depth_limit_hook)();
+int ast_depth_limit();
+
+// throws RecursionDepthError when the stack is exhausted or depth is beyond ast_depth_allowed()
 void check_recursion(int depth = 0);
+
+// The nesting limit of the AST visitors when the stack allows more: the limit of the VM of this
+// thread when it set one (ast_depth_limit()), else the constant above
+int ast_depth_allowed();
 
 // The recursive functions without a depth argument (the compiler, the lowering) hold one for
 // their duration: it counts the nesting of all of them on the current thread and calls
