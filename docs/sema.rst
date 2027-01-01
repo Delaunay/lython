@@ -260,11 +260,14 @@ function body still makes the function a generator (python's compiler sees it), 
 yielded and not checked.
 
 A lambda is a function: a lambda whose body yields is a generator function and a call of it is
-``generator[Any]`` (a lambda has no annotation, the elements it yields are unknown). An ``async def``
+``generator[Any]`` (a lambda has no annotation, the elements it yields are unknown), whether it is
+called directly, ``(lambda: (yield 1))()``, or through the name it was bound to,
+``f = lambda: (yield 1); f()``. Its arguments are checked like the ones of any function value
+(arity, keyword arguments, the types). An ``async def``
 function is a coroutine function: a call of it is ``coroutine[R]``, ``R`` what it returns, and
-``await`` of a ``coroutine[T]`` is ``T``. A lambda called directly, ``(lambda x: x)(1)``, is a
-function value like any other: its arguments are checked (arity, keyword arguments, the types)
-and the call gives the type of its body.
+``await`` of a ``coroutine[T]`` is ``T``. A lambda that does not yield, called directly,
+``(lambda x: x)(1)``, is a function value like any other: its arguments are checked and the call
+gives the type of its body.
 
 Forward references
 ------------------

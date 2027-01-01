@@ -2279,12 +2279,25 @@ TEST_CASE("SEMA_Soundness") {
          "f = lambda: (yield 1)\n"
          "print(list(f()))\n"
          "y = (lambda x: x + 1)(1, 2)\n"
-         "z: str = (lambda: 1)()\n",
+         "z: str = (lambda: 1)()\n"
+         "a = (lambda: (yield 1))(5)\n",
          {"TypeError: lambda x: x + 1() takes 1 positional argument but 2 were given",
-          "TypeError: expression `z` of type `str` is not compatible with expression `(lambda: 1)()` of type `i32`"}},
+          "TypeError: expression `z` of type `str` is not compatible with expression `(lambda: 1)()` of type `i32`",
+          "TypeError: lambda: (yield 1)() takes 0 positional arguments but 1 was given"}},
+        // a generator lambda called through a name is a generator function too: the call gives
+        // generator[Any], not the type of its body
+        {"generator_lambda_name",
+         "f = lambda: (yield 7)\n"
+         "print(list(f()))\n"
+         "q: int = f()\n"
+         "def use() -> int:\n"
+         "    r: int = f()\n"
+         "    return 0\n"
+         "print(use())\n",
+         {"TypeError: expression `q` of type `int` is not compatible with expression `f()` of type `generator[Any]`",
+          "TypeError: expression `r` of type `int` is not compatible with expression `f()` of type `generator[Any]`"}},
         // the call of a generator function is generator[T] (`T` what it yields), the call of a
-        // generator lambda generator[Any]: the first binding of an annotated name is checked
-        // against it
+        // generator lambda generator[Any]
         {"generator_annotation",
          "f = lambda: (yield 1)\n"
          "print(list(f()))\n"

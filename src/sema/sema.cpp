@@ -164,13 +164,6 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // later binding of another type is an error (`Any` opts out, see check_one_type). The
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
-        //
-        // the first binding of the name is the declaration of it: a plain assignment of a value
-        // of another type is checked against it right away (`x: int = f()` of a generator, the
-        // call is a generator[T]; `x: str = 1`)
-        if (previous == nullptr && annotated && type != nullptr && value != nullptr) {
-            typecheck(expr, type, value, type, LOC);
-        }
         if (previous != nullptr) {
             // the declaration of a name is not a binding of its own: the type of the name is the
             // one of its first binding in the scope it is declared for, the declaration is not a
@@ -1917,6 +1910,7 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     PopGuard stars(except_star_depth, 0);
 
     auto* funtype = n->new_object<Arrow>();
+    funtype->lambda = n;
     PopGuard funtypes(function_types, funtype);
     check_unique_arguments(n->args, n);
     add_arguments(n->args, funtype, nullptr, depth);

@@ -168,8 +168,9 @@ for: only the intentional runtime errors and the annotation violations (python i
       types every `yield` (and the elements of a `yield from`) against the annotation, a generator
       body is exempt from "missing return" and from the return inference and its `return value` is
       not checked against the yielded type (it is the StopIteration value), a generator function,
-      a generator lambda and a GeneratorExp give `generator[T]` (`Iterator[T]` for an async
-      generator function, unknown for an async GeneratorExp), an `async def` call `coroutine[R]`.
+      a generator lambda (called directly or through its name) and a GeneratorExp give
+      `generator[T]` (`Iterator[T]` for an async generator function, unknown for an async
+      GeneratorExp), an `async def` call `coroutine[R]`.
       Left: the async generators have no object type (`aiter` / `anext` answer `Any`)
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked

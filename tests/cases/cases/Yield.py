@@ -128,3 +128,24 @@ z: str = (lambda: 1)()
 # <<
 
 # >> error:: TypeError: expression `z` of type `str` is not compatible with expression `(lambda: 1)()` of type `i32`
+
+# > sema: a generator lambda keeps the checks of a call of a function value
+# >> code
+a = (lambda: (yield 1))(5)
+# <<
+
+# >> error:: TypeError: lambda: (yield 1)() takes 0 positional arguments but 1 was given
+
+# > sema: a generator lambda called through a name is a generator function too
+# >> code
+gl = lambda: (yield 7)
+print(list(gl()))
+# <<
+
+# > sema: the same inside a function (SEMA_Soundness generator_lambda_name)
+# >> code
+gl = lambda: (yield 7)
+def use() -> i32:
+    return 0
+print(use())
+# <<
