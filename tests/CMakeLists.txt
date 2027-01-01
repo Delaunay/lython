@@ -227,7 +227,12 @@ ADD_TEST(NAME rvm_coverage.concurrent WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_coverage_test RVM_coverage_concurrent)
 SET_TESTS_PROPERTIES(rvm_coverage.concurrent PROPERTIES LABELS threads)
 TEST_MACRO(rvm_capabilities .)
-TEST_MACRO(rvm_sandbox .)
+# the thread cases of the sandbox (tagged [threads]) are a ctest of their own, labelled threads,
+# so the tsan job (ctest -L threads) runs them
+TEST_MACRO(rvm_sandbox . "~[threads]")
+ADD_TEST(NAME rvm_sandbox.threads WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_sandbox_test "[threads]")
+SET_TESTS_PROPERTIES(rvm_sandbox.threads PROPERTIES LABELS threads)
 # the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
 # (src/mcp/tools). LY_MCP_FIXTURE is the source tree, so the test reads the same fixture
 # (tests/mcp/proj) as the `lython_mcp` ctest

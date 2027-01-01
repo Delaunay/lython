@@ -1176,6 +1176,7 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
     if (src.is<Dict>() || src.is<MappingProxy>()) {
         HashTable& table = src.is<Dict>() ? src.as<Dict>()->table : src.as<MappingProxy>()->table();
         for (auto& e: table.entries) {
+            vm.step();
             if (e.alive) {
                 dict->table.set(e.key, e.value);
             }
@@ -1188,6 +1189,7 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
         std::vector<TValue> items = vm.to_vector(keys[0]);
         PinVector           pin(vm, items);
         for (TValue const& k: items) {
+            vm.step();
             Pin    held(vm, {vm.getitem(src, k)});
             TValue value = held[0];
             dict->table.set(k, value);
@@ -1199,6 +1201,7 @@ static void dict_update(VM& vm, Dict* dict, TValue src) {
     TValue  item;
     int64_t index = 0;
     while (vm.next(it[0], item)) {
+        vm.step();
         it[1]                    = item;
         std::vector<TValue> pair = vm.to_vector(item);
         PinVector           pin_pair(vm, pair);  // a user __hash__ may collect (DunderGC)
@@ -1438,6 +1441,8 @@ static TValue fn_input(VM& vm, TValue, CallArgs const& args) {
         TValue file = vm.sys_attr("stdout");
         if (file.same(vm.sys_stdout)) {
             std::string text = vm.to_str(a[0]);
+            // the output limit is checked before the write (VM::may_write)
+            vm.may_write(text.size());
             *vm.out << text;
             vm.count_output(text.size());
             vm.out->flush();
@@ -1519,6 +1524,9 @@ static TValue fn_print(VM& vm, TValue, CallArgs const& args) {
         }
         line += end;
         std::ostream& stream = file.same(vm.sys_stdout) ? *vm.out : *vm.err;
+        // the output limit is checked before the write: a `print("x" * 10 ** 8)` of a sandbox
+        // does not write its 100 MB before the limit is reported (VM::may_write)
+        vm.may_write(line.size());
         stream << line;
         vm.count_output(line.size());
         if (flush) {
@@ -2072,6 +2080,7 @@ static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool rev
     if (has_key) {
         keys.reserve(items.size());
         for (TValue const& v: items) {
+            vm.step();  // a long sort does not return to a safe point (VM::step)
             TValue k = vm.call_rooted(key, {v});
             keys.push_back(k);
         }
@@ -2084,6 +2093,7 @@ static void sort_values(VM& vm, std::vector<TValue>& items, TValue key, bool rev
     std::iota(order.begin(), order.end(), 0);
     DunderGC dunder_gc(vm);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        vm.step();
         return reverse ? vm.less(keys[y], keys[x]) : vm.less(keys[x], keys[y]);
     });
 
@@ -3640,6 +3650,7 @@ METHOD(str_join) {
     bool               first = true;
     std::size_t        index = 0;
     for (TValue const& item: vm.to_vector(p[0])) {
+        vm.step();  // "".join(generator): the items are made one by one, no safe point between
         if (!item.is<String>()) {
             vm.raise(vm.b.TypeError, "sequence item " + std::to_string(index) + ": expected str instance, " +
                                          vm.type_name(item) + " found");
@@ -4687,7 +4698,12 @@ METHOD(complex_conjugate) {
 METHOD(list_append) {
     Params p(vm, bound, args, "append");
     p.count(1, 1);
-    p.self.as<List>()->items.push_back(p[0]);
+    List*       list   = p.self.as<List>();
+    std::size_t before = VM::obj_size(list);
+    list->items.push_back(p[0]);
+    // growing a list in place allocates no object (VM::alloc never sees it): the bytes it grew by
+    // are charged to the heap of the sandbox (VM::count_grown)
+    vm.count_grown(list, before);
     return TValue::none();
 }
 
@@ -4695,8 +4711,14 @@ METHOD(list_extend) {
     Params p(vm, bound, args, "extend");
     p.count(1, 1);
     std::vector<TValue> items = vm.to_vector(p[0]);
-    auto&               dest  = p.self.as<List>()->items;
+    List*               list  = p.self.as<List>();
+    auto&               dest  = list->items;
+    std::size_t         before = VM::obj_size(list);
     dest.insert(dest.end(), items.begin(), items.end());
+    // `l.extend(l)` doubles the heap of the list without allocating an object: the bytes are
+    // charged to the heap of the sandbox here (VM::count_grown), so a program that grows a list in
+    // place is stopped by the cap of its host
+    vm.count_grown(list, before);
     return TValue::none();
 }
 
@@ -4729,7 +4751,9 @@ METHOD(list_insert) {
         i = std::max<int64_t>(0, i + n);
     }
     i = std::min(i, n);
+    std::size_t before = VM::obj_size(p.self.as<List>());
     items.insert(items.begin() + i, p[1]);
+    vm.count_grown(p.self.as<List>(), before);
     return TValue::none();
 }
 
@@ -5209,12 +5233,15 @@ METHOD(set_init) {
 METHOD(dict_update) {
     Params p(vm, bound, args, "update");
     Dict*  d = dict_self(vm, p);
+    std::size_t before = VM::obj_size(d);
     if (p.size() > 0) {
         dict_update(vm, d, p[0]);
     }
     for (int i = 0; i < args.nkw; i++) {
         d->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
+    // the dict grew in place: its table is charged to the heap (VM::count_grown)
+    vm.count_grown(d, before);
     return TValue::none();
 }
 
@@ -5252,7 +5279,11 @@ static Set* set_self(VM& vm, Params& p) {
 METHOD(set_add) {
     Params p(vm, bound, args, "add");
     p.count(1, 1);
-    set_self(vm, p)->table.set(p[0], TValue::none());
+    Set*        s      = set_self(vm, p);
+    std::size_t before = VM::obj_size(s);
+    s->table.set(p[0], TValue::none());
+    // a set that grows in place allocates no object: its table is charged to the heap (VM::count_grown)
+    vm.count_grown(s, before);
     return TValue::none();
 }
 
@@ -5304,9 +5335,12 @@ METHOD(set_copy) {
 METHOD(set_update) {
     Params p(vm, bound, args, "update");
     Set*   s = set_self(vm, p);
+    std::size_t before = VM::obj_size(s);
     for (int i = 0; i < p.size(); i++) {
         vm.update_set(s, p[i]);
     }
+    // the set grew in place: its table is charged to the heap (VM::count_grown)
+    vm.count_grown(s, before);
     return TValue::none();
 }
 

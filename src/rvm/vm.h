@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <initializer_list>
 #include <iosfwd>
@@ -61,6 +62,16 @@ struct RunResult {
     StopReason  reason = StopReason::Finished;
     // the bytes written to the output of the VM (stdout + stderr)
     std::size_t output_bytes = 0;
+    // the limit that stopped the run (limits.h, StopReason::Budget / Memory / Time / Output /
+    // Depth), Finished when none did. `reason` holds the same value; `limit` is the one a thread
+    // of the program ran into when the program joined it (threads.cpp): the join throws the limit
+    // of the thread, and the host sees which one it was
+    StopReason  limit = StopReason::Finished;
+    std::string limit_message;
+    // the message of the step budget of the program (the words of VM::budget_exhausted): the
+    // threads of a program share its budget, so the join of a thread that ran out of steps reports
+    // it even when the thread itself was stopped by another limit (threads.cpp)
+    static std::string const& step_budget_message();
     // the prototypes the run made (VM::protos holds them): the coverage snapshots them once the
     // run is over (VM::snapshot_coverage)
     std::vector<Proto*> protos;
@@ -356,11 +367,13 @@ struct VM {
     // the bytes written to the output of the VM since the last run (run_source / run_module):
     // the output of a run is counted from here, a VM whose host writes to VM::out is counted too
     std::size_t output_written = 0;
-    // counts `bytes` written to the output of the VM (print(), the prompt of input()); the
-    // writes of a stream (sys.stdout.write, os.write) are counted by the output limit
-    void count_output(std::size_t bytes) {
-        output_written += bytes;
-    }
+    // counts `bytes` written to the output of the VM (print(), the prompt of input(), the
+    // writes of a stream) and stops the run over max_output (VM::count_output)
+    void count_output(std::size_t bytes);
+    // refuses the write before it happens: a sandbox with max_output gets at most max_output
+    // bytes, a `print("x" * 10 ** 8)` does not write its 100 MB and then report the limit.
+    // Returns false when the run must stop (StopReason::Output), true when `bytes` may be written
+    bool may_write(std::size_t bytes) const;
 
     // Configuration
     // -------------
@@ -423,11 +436,32 @@ struct VM {
     // run the functions of __main__ in a new VM, which imports this code as __mp_main__
     std::string              main_source;
     std::string              main_file;
-    // released first when the VM is destroyed: the threads it started are joined there
+    // released first when the VM is destroyed: the resources the host gave the VM (the loops, the
+    // handles). The threads of the program are not here: they are joined when the thread that
+    // started them is over (threads.cpp, join_pending_threads), the VM of a thread may be
+    // destroyed while one of its threads joins one of them
     std::vector<std::shared_ptr<void>> host_resources;
     // the file descriptors opened by os.open (rvm/os.cpp): closed with the VM
     std::shared_ptr<struct OpenFiles> open_files;
     int                      max_depth = 1000;
+    // the AST depth the sandbox allows (0: the default of utilities/recursion.h, max_ast_depth);
+    // VM::sandbox sets it on the thread of the VM, the recursive passes read it
+    // (check_recursion / RecursionScope)
+    int                      max_ast_depth = 0;
+    // holds the thread_local override of the AST depth above, while the sandbox VM lives
+    // (vm.cpp): null when the VM does not limit the depth
+    std::unique_ptr<struct ASTDepthOverride> ast_depth;
+    // the AST of the program is walked with the depth the VM allows (utilities/recursion.h,
+    // ast_depth_allowed): a sandbox that limits the depth of its program limits the nesting of
+    // its AST too, so a program of 200 nested parentheses does not compile under `--max-depth=3`
+    // and run. The passes run on the thread of this VM; `less` is the number of levels the pass
+    // holds above the expressions it walks (the module scope of the compiler is one)
+    struct ASTDepthScope {
+        ASTDepthScope(VM& vm, int less = 0);
+        ~ASTDepthScope();
+    };
+    // the scope above, made for `vm`: null when the VM does not limit the depth of its AST
+    static std::unique_ptr<ASTDepthScope> ast_depth_of(VM& vm, int less = 0);
     // Limits of the compile time VMs (comptime/fold.h), off by default
     //  max_object_size  the largest str / bytes (bytes), tuple / list (items), int (bits / 8) or
     //                   range (items) a native builds: a MemoryError above it (0: no limit).
@@ -457,6 +491,18 @@ struct VM {
     // warnings module: an evaluation at compile time that warns is left to the program
     bool                     warnings_raise  = false;
     bool                     step_limited    = false;
+    // the budget of the sandbox (SandboxOptions::limits.steps): the steps of a run are spent from
+    // here (run_module), so a VM run twice does not get the budget twice
+    int64_t                  step_budget_total = 0;
+    // the budget of the sandbox is counted in the counter the threads of the program share
+    // (steps_left, VM::steps_left): the budget is the one of the program, so a thread of it
+    // spends the steps the program has left and not a budget of its own. The VM of a sandbox
+    // holds it (VM::sandbox): the counter is the one of that program, and the runs of that VM
+    // spend the budget of the sandbox, not a budget of their own
+    bool                     shared_steps = false;
+    // the steps left: the budget of the run (run_module), less the work the natives did. A thread
+    // of the program starts from the steps its VM had left (ThreadJob), so the threads of a
+    // program share the budget of the program that started them
     int64_t                  step_budget     = 0;
     // the limits the evaluation ran into (the step budget, max_object_size, max_depth): counted
     // even when the evaluated code catches the exception, the evaluation is not used then
@@ -464,6 +510,13 @@ struct VM {
     // a MemoryError when `size` is above max_object_size
     void check_size(std::size_t size) {
         if (max_object_size != 0 && size > max_object_size) {
+            size_exceeded();
+        }
+        // the heap of a sandbox is bounded too: an object that would need more than the heap of
+        // the run is a python MemoryError the guest may catch, and the run is marked so the next
+        // safe point stops it with StopReason::Memory (VM::check_limits, VM::memory_overflow)
+        if (heap_check != 0 && size > heap_check) {
+            memory_overflow = true;
             size_exceeded();
         }
     }
@@ -484,13 +537,8 @@ struct VM {
     void tick_native(std::size_t n = 1) {
         if (step_limited) {
             int64_t units = int64_t(n) >> native_work_shift;
-            if (units == 0) {
-                units = 1;
-            }
-            step_budget -= units;
-            if (step_budget < 0) {
-                budget_exhausted();
-            }
+            // VM::work: the counter the threads of a sandbox share, else step_budget
+            work(units == 0 ? 1 : units);
         }
     }
     // one step per 256 bytes of input: the charge of a native whose cost is proportional to its
@@ -517,8 +565,148 @@ struct VM {
     // TValue, that no python `except` clause can catch. The unwinder passes it through every
     // frame; run_module records its `reason` and returns ok = false with one line of error
     [[noreturn]] void limit_hit(StopReason reason, std::string message);
+
+    // The hard limits of a sandboxed run (VM::sandbox, rvm/limits.h): every one is off by
+    // default (0 / false). The first four stop the run with a LimitError the guest cannot catch;
+    // max_object_size and max_depth keep raising the python MemoryError / RecursionError, which
+    // the guest may catch, and are recorded in limits_hit (and in the reasons below) anyway.
+    //
+    //  time_limit    the wall time of the run in seconds; checked at the safe points, in
+    //                VM::step() and in the blocking waits (time.sleep, the event loop)
+    //  memory_cap    the bytes of the VM heap (VM::memory_used, estimated); the heap is measured
+    //                at the safe points and by collect()
+    //  max_output    the bytes written to the output of the VM (VM::count_output)
+    double     time_limit = 0;
+    std::size_t memory_cap = 0;
+    std::size_t max_output = 0;
+
+    // the deadline of the run (VM::time_exceeded), 0 when there is no time limit: the wall time
+    // the run started at plus time_limit. Set by run_module (the entry point of a run)
+    std::chrono::steady_clock::time_point run_deadline;
+    // the steps of the run (step_budget), shared with the threads it started (ThreadJob): the
+    // threads of a program spend the budget of that program, they do not get one of their own.
+    // The counter is made by VM::sandbox and by the threads of a program (ThreadJob), never by
+    // the VM of the constant folding (comptime/fold.cpp), whose steps are its own
+    std::shared_ptr<std::atomic<int64_t>> steps_left;
+    // the steps of the run left in the counter above, kept here between the safe points: the
+    // counter is written by the threads too, so reading it at every step would cost an atomic
+    // load on a machine with several threads. Spent from the safe points only (VM::step), the
+    // natives charge the counter directly (VM::work)
+    int64_t steps_cache     = 0;
+    // the steps the run spent since the counter was last read into steps_cache
+    std::atomic<int64_t> steps_spent{0};
+    // the steps left, read through the counter above (VM::steps_remaining): the natives that
+    // bound their own work (the regex matcher, rvm/re.cpp) charge it to the budget
+    int64_t steps_remaining() const;
+    // the steps of the run left in the counter the threads share (VM::steps_left): the budget of
+    // the run less what every thread of it spent. The steps of the safe points are read from
+    // steps_cache, not from here: they are written back to the counter at the next sync (VM::step)
+    int64_t steps_left_count() const;
+    // the deadline of the blocking waits: the deadline of the run that is running now. A VM run
+    // twice does not wait until the deadline of the run before it (VM::wait_deadline)
+    std::chrono::steady_clock::time_point waits_deadline;
+    // the bound of a blocking wait of a run with no wall time limit (VM::wait_bound): a thread
+    // that never finishes does not hang the program that waits for it (threads.cpp, join)
+    static constexpr double wait_bound_seconds = 30;
+    // the bound of a blocking wait of a run with no wall time limit: the wall time of the run
+    // when it has one, else the bound above (wait_bound_seconds). The wait is never unbounded,
+    // a thread that never finishes does not hang the program that joins it
+    double wait_bound() const;
+    // the bound of a blocking wait of a thread a program started (threads.cpp): the wall time of
+    // that thread, else the steps it has left (VM::steps_left_count) read as seconds, else
+    // VM::wait_bound. A thread that spends its whole budget is joined by its program, and the
+    // join of the program is not the only way that thread ends
+    double wait_bound(int64_t steps) const;
+    // true when max_depth was set by a limit (VM::sandbox): its RecursionError is then also
+    // recorded as StopReason::Depth, the host sees it even when the guest catches it
+    bool     depth_limited = false;
+    // the reasons of the limits this VM ran into (Budget, Memory, Time, Output, Depth): counted
+    // even when the guest caught the exception, so the host can see them (VM::limits_hit). The
+    // vector is bounded: the first 64 reasons, then only the counter
+    std::vector<StopReason> limits_reasons;
+    // the RecursionErrors of the run (the depth of the frames): counted in limits_reasons while
+    // it stays below the bound above
+    std::size_t             depth_errors = 0;
+
+    // the wall time is over: LimitError{StopReason::Time}
+    [[noreturn]] void time_exceeded();
+    // the heap is over memory_cap: LimitError{StopReason::Memory}
+    [[noreturn]] void memory_exceeded();
+    // one step of the budget, without the clock: the natives that do not return to a safe point
+    // (sorted, str.join, the repetition, the BigInt paths, re) call it from their loops
+    void step();
+    // the steps of the run are read from the counter the threads share (steps_left) when it was
+    // made: VM::step spends from steps_cache and writes the difference back, so a thread of the
+    // program sees the steps its parent spent and the parent sees the ones the thread spent
+    void sync_steps();
+    // `n` steps at once: the natives whose work is not a loop of operations (the BigInt `**` and
+    // `<<`, a regex match) estimate it (bits / 8, n) and charge it to the budget
+    void work(int64_t n);
+    // the checks of the safe points and of VM::step: the step budget and the wall time
+    void check_limits();
+    // the deadline of a wait (the blocking waits: time.sleep, the event loop): the deadline of
+    // the run when the VM has a wall time limit, the epoch (no deadline) otherwise
+    std::chrono::steady_clock::time_point wait_deadline() const;
+    // the deadline passed (a wait ended after it): LimitError{StopReason::Time}
+    void check_deadline(std::chrono::steady_clock::time_point deadline) const;
+    // a wait of `deadline` ended without the condition it waited for: the run is over when the
+    // wall time of its run is over (LimitError{StopReason::Time}), the wait ends otherwise
+    // (the caller raises its own error)
+    void check_wait(std::chrono::steady_clock::time_point deadline) const;
+    // the bytes the VM holds now (VM::memory_used): the objects of the heap, sizeof(T) plus the
+    // containers they hold, estimated (the string table, the frames and the pins are not counted)
+    std::size_t memory_used() const;
+    // the bytes `obj` holds: sizeof(T) plus the containers it holds (VM::memory_used)
+    static std::size_t obj_size(GCObject* obj);
+    // the bytes a native added to `obj` in place since it measured `before` = obj_size(obj)
+    // (VM::count_grown): a list, a dict or a set grows without allocating an object, so
+    // VM::alloc never sees it. The heap is measured again when it grew by memory_step
+    void count_grown(GCObject* obj, std::size_t before);
+    // re-estimates the heap and stops the run over memory_cap
+    void check_memory();
+    // the heap is measured every `memory_check` bytes (VM::memory_cap: the containers of the
+    // objects grow without allocating one, a list of 10 ** 10 items included). The interval
+    // scales with the heap measured last (VM::memory_step), so the walk of the heap is a handful
+    // of times per doubling of the heap and not once per 4 KiB of it (that was O(heap^2))
+    std::size_t memory_step = 1 << 16;
+    // the heap a sandbox may hold (VM::heap_cap): the cap of the host, else max_object_size
+    std::size_t heap_cap() const;
+    // the heap the run may grow to (run_module: what the VM holds when the run starts, plus the
+    // room the cap leaves): VM::check_limits stops the run above it
+    std::size_t heap_limit = 0;
+    // the heap a native may build an object in (VM::check_size): heap_limit of the run when the
+    // host set a cap, 0 when it did not (then only max_object_size bounds the object)
+    std::size_t heap_check = 0;
+    // the bytes the objects allocated since the heap was last measured (VM::alloc): the heap is
+    // measured again when it grew by memory_check, not at every allocation and not at every safe
+    // point (a full walk of the heap at a safe point is what made a sandbox 50x slower). Reset by
+    // VM::check_memory, so a program that only allocates small objects is never walked
+    std::size_t heap_allocated = 0;
+    // the bytes the collector freed since the heap was last measured (VM::collect): the heap is
+    // measured again when it shrank by that much, so a program that frees its objects is measured
+    std::size_t heap_freed = 0;
+    // a limit stopped the run and the host is done with it (VM::shutdown, ~VM): the finalizers
+    // and the atexit functions of a program that used its whole budget are not limited
+    bool limits_off = false;
+    // the phase of the end of the program (VM::shutdown): the atexit functions and the finalizers
+    // run under a small budget and a short deadline of their own, so a `__del__` that loops for
+    // ever does not hang the host. 0 when the phase is not running (or when the VM has no step
+    // limit at all, then the finalizers are the python of a program that ran to its end)
+    int64_t shutdown_budget = 0;
+    std::chrono::steady_clock::time_point shutdown_deadline;
+    // the steps the finalizers of a program may take, and the seconds they may take (VM::shutdown)
+    static constexpr int64_t finalizer_steps  = 100000;
+    static constexpr double  finalizer_seconds = 2.0;
+    // an object above the heap of the sandbox asked for more than the cap allows: the python
+    // MemoryError it raised may be caught by the guest, the next safe point stops the run anyway
+    // (VM::check_limits)
+    bool memory_overflow = false;
     // the nesting of the recursive natives (NativeRecursion)
     int                      native_depth = 0;
+    // the recursion depth of this thread (the frames of the run and the natives that call back
+    // into python): the RecursionError of push_frame counts it, so the vector of the reasons
+    // above stays bounded
+    int                      recursion_depth = 0;
     bool                     trace     = false;  // print executed instructions
     // > 0: collect at the first safe point after every `gc_stress` allocations (1: as often as
     // possible), to find the objects that are not rooted. Set from the LYTHON_GC_STRESS
@@ -542,6 +730,17 @@ struct VM {
         obj->gcnext = gc_objects;
         gc_objects  = obj;
         gc_count += 1;
+        // the heap of a sandboxed VM is capped: the estimate is the one of VM::memory_used. The
+        // bytes of the new object are charged to the heap, and the heap is measured again only
+        // when it grew by memory_check (a container grows without allocating an object: a list of
+        // 10 ** 10 items included, so the size of the object asked for is charged at once)
+        if (memory_cap != 0) {
+            std::size_t size = obj_size(obj);
+            heap_allocated += size;
+            if (size > memory_cap || heap_allocated >= memory_step) {
+                check_memory();
+            }
+        }
         if (gc_count >= gc_threshold && gc_enabled) {
             gc_requested = true;
         }
@@ -983,6 +1182,7 @@ struct VM {
         std::size_t fold_evaluations = 0;  // evaluations in a compile time VM
         std::size_t fold_vms         = 0;  // compile time VMs made
         double      fold_seconds     = 0;
+        std::size_t heap_measures    = 0;  // the walks of the heap of a sandbox (VM::check_memory)
     } stats;
 
     std::size_t object_count() const { return gc_count; }
@@ -1161,4 +1361,5 @@ struct PinVector {
 };
 
 }  // namespace rvm
+
 }  // namespace lython
