@@ -37,6 +37,7 @@ std::unique_ptr<Module> parse(String const& code, bool analyse, bool numbered = 
     REQUIRE(!parser.has_errors());
     if (analyse) {
         SemanticAnalyser sema;
+        sema.options.mode = Mode::Lython;  // the `.ly` cases
         sema.exec(mod.get(), 0);
         REQUIRE(!sema.has_errors());
     }

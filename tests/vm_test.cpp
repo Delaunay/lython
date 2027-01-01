@@ -419,6 +419,9 @@ TEST_CASE("NativeModule_Attributes") {
             REQUIRE(!parser.has_errors());
 
             SemanticAnalyser* sema = new SemanticAnalyser(imported);
+            // the cases are the cases of a `.ly` file: lython mode, the one that reports every
+            // diagnostic (docs/mode.rst)
+            sema->options.mode = Mode::Lython;
             sema->exec(reader, 0);
 
             Array<String> reported;

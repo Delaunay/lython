@@ -42,7 +42,7 @@ bool mode_by_name(String const& name, Mode& mode);
 Mode mode_of_path(String const& path);
 
 // the set of features a file uses (`AnalysisOptions::features`): the bits of the features the
-// file names, the ones of its mode to begin with (src/features.h holds the registry)
+// file names, the ones of its mode to begin with (src/lython_features.h holds the registry)
 struct FeatureSet {
     uint32_t bits = 0;
 
@@ -54,10 +54,11 @@ struct FeatureSet {
 };
 
 struct AnalysisOptions {
-    // the mode of the analysis (the default is the behaviour of a `.ly` file)
-    Mode mode = Mode::Lython;
+    // the mode of the analysis (the default is python's own; a `.ly` file is lython's,
+    // Mode::mode_of_path, and the pragma and pyproject.toml may say otherwise)
+    Mode mode = Mode::Python;
     // the features the file uses (`--feature`, the `features` key of pyproject.toml, the
-    // `features=` of the pragma): the registry of the names is src/features.h
+    // `features=` of the pragma): the registry of the names is src/lython_features.h
     FeatureSet features;
     // the codes the command line enabled whatever the mode is (`--enable-code`)
     Array<String> enabled_codes;
@@ -72,7 +73,7 @@ struct AnalysisOptions {
 
 }  // namespace lython
 
-// The registry of the feature names lives in src/features.h. It is *not* included here: the
+// The registry of the feature names lives in src/lython_features.h. It is *not* included here: the
 // project puts `-I src/.` on every command line, so a header of src/ shadows the C library's
 // `<features.h>`, and including it from here -- which `<cstdint>` pulls in, transitively, from
 // glibc's own headers -- would shadow that one too. The .cpp files that name a feature include

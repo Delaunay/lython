@@ -43,6 +43,7 @@ SET(ADD_HEADERS
     diagnostics_json.h
     # the dial: the codes and their level, the modes
     diagnostic_codes.h
+    lython_features.h
     mode.h
     ast_json.h
 

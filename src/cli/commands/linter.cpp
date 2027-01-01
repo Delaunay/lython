@@ -2,8 +2,10 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "ast_json.h"
 #include "cli/mode_options.h"
 #include "diagnostics_json.h"
+#include "json/json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "logging/logging.h"
@@ -23,10 +25,24 @@ namespace lython {
 static ModeOptions command_mode_options(std::vector<std::string> const& argv,
                                         argparse::ArgumentParser const& args) {
     // a copy: the options are erased from the copy the parser was not given, the command's own
+    // argv keeps them (cli.cpp). `default_mode` is what the command asks for when the command
+    // line names no mode: `lython lint` reports every diagnostic unless it is asked for one
+    // (docs/mode.rst), a consumer that knows nothing of the dial gets the behaviour of master
+    return read_command_mode(argv, args, "lython");
+}
+
+ModeOptions read_command_mode(std::vector<std::string> const& argv,
+                              argparse::ArgumentParser const& args,
+                              String const& default_mode) {
+    // a copy: the options are erased from the copy the parser was not given, the command's own
     // argv keeps them (cli.cpp)
     std::vector<std::string> options_argv(argv.begin(), argv.end());
     ModeOptions              options;
     try {
+        if (!args.is_used("--mode")) {
+            options_argv.insert(options_argv.begin(),
+                                std::string("--mode=") + std::string(default_mode.data(), default_mode.size()));
+        }
         options = read_mode_options(options_argv);
         merge_mode_args(args, options);
     } catch (std::invalid_argument const& error) {
@@ -77,6 +93,17 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    p->add_argument("--ast-json")  //
+        .help("print the AST of the file as a JSON document (one object per node: its stable id, "
+              "its kind, its range, the type sema gave it, its fields) and nothing else")
+        .default_value(false)
+        .implicit_value(true);
+
+    p->add_argument("--ast-json-pretty")  //
+        .help("the same, indented (implies --ast-json)")
+        .default_value(false)
+        .implicit_value(true);
+
     p->add_argument("--strict")  //
         .help("fail on the warnings too (an error already fails)")
         .default_value(false)
@@ -98,12 +125,24 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         outlog().disable_all();
     }
 
+    // --ast-json writes the document and nothing else on stdout, so the diagnostics of --json have
+    // nowhere to go: the two flags together are a mistake, and the run fails rather than answering
+    // with one of them and not the other
+    bool ast_json = args.get<bool>("--ast-json") || args.get<bool>("--ast-json-pretty");
+    if (ast_json && args.get<bool>("--json")) {
+        std::cerr << "lython lint: --ast-json and --json are mutually exclusive: --ast-json writes"
+                  << " the AST and nothing else, --json the diagnostics\n";
+        return 2;
+    }
+
     std::string file = args.get<std::string>("file");
 
     // the dial of the analysis (docs/mode.rst): the extension of the file, the pyproject.toml of
-    // its project, the `# lython:` pragma of the file and the command line on top
+    // its project, the `# lython:` pragma of the file and the command line on top. The command
+    // line asks for a mode only when it is asked for: with no --mode the linter reports every
+    // diagnostic, the behaviour it has always had
     ModeOptions command_line = command_mode_options(argv, args);
-    AnalysisOptions options   = resolve_options(String(file.c_str()), command_line, true);
+    AnalysisOptions options = resolve_options(String(file.c_str()), command_line, true);
 
     FileBuffer reader(String(file.c_str()));
     Lexer      lex(reader);
@@ -121,6 +160,15 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     // the diagnostics of the parser and of sema are one list of records
     Array<Diagnostic> diagnostics = parser.filtered_diagnostics();
+
+    // --ast-json: the document of the module is the whole output, so a file that did not parse has
+    // no document: the error of the parser goes to stderr and the run fails (sema assumes a
+    // syntactically correct AST, it never runs on a half built module)
+    if (ast_json && parser.has_errors()) {
+        parser.show_diagnostics(std::cerr);
+        delete mod;
+        return 1;
+    }
 
     std::string path = args.get<std::string>("--path");
 
@@ -167,7 +215,13 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     });
     bool failed = blocking > 0 || (strict && warned);
 
-    if (json) {
+    if (ast_json) {
+        json::Format format = json::Format();
+        if (args.get<bool>("--ast-json-pretty")) {
+            format = json::Format::indented("    ");
+        }
+        std::cout << ast_to_json(mod, format) << "\n";
+    } else if (json) {
         std::cout << diagnostics_to_json(diagnostics, json::Format::indented("    ")) << "\n";
     } else if (!diagnostics.empty()) {
         if (quiet) {
@@ -195,7 +249,7 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         }
     }
 
-    if (args.get<bool>("--ast")) {
+    if (args.get<bool>("--ast") && !ast_json) {
         std::cout << str(mod) << "\n";
     }
 

@@ -395,7 +395,9 @@ the functions of the module that can run (pure functions, factories), the names 
 not compile (a ``SyntaxError`` at the splice, with the reason); ``splice`` itself is never
 called (``late = [ct.splice]; late[0](x)`` raises a ``RuntimeError``). The names of the
 ``comptime`` module are recognized by the imports at module level, bound once (``import
-comptime``, ``import comptime as ct``, ``from comptime import splice``).
+comptime``, ``import comptime as ct``, ``from comptime import splice``). Sema reads the same
+imports to know that a class body holding a ``splice`` gets members it does not see
+(``SemanticAnalyser::open_class``): a ``splice`` the program defines itself is not one.
 
 Hygiene: the names of the code are the names of the place it goes (``Name("self")`` is the
 ``self`` of the method it is spliced in), like the code written there. ``gensym(prefix)`` makes

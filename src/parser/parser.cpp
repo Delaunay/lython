@@ -282,6 +282,9 @@ Module* Parser::parse_module() {
     }
 
     parse_to_module(module);
+    // the statements of the body that hold the leading comments: the pragma of the file is read
+    // off them here (parse_body moves the comments it read into the body)
+    module_leading_comments = module->body;
     // the pragma of the docstring (a comment before the docstring was read above): the mode it
     // names wins over the one of the leading comments
     ::lython::Mode doc_pragma;
@@ -312,29 +315,45 @@ bool Parser::pragma_line(String const& text, String& key, String& value) {
     };
 
     at = spaces(0);
-    if (at < text.size() && text[at] == '#') {
-        at = spaces(at + 1);
-    }
-    // the marker: `lython:` (the comment of a docstring may be any text)
+    // the marker: `# lython:`. The comment as the lexer keeps it has its `#` taken off and the
+    // spaces after it kept (`Comment::comment` is the text of the token, which starts after the
+    // `#`), so the marker is looked for at both places
     if (text.compare(at, 7, "lython:") != 0) {
-        return false;
+        std::size_t const hash = text.find('#', at);
+        if (hash == String::npos || text.compare(spaces(hash + 1), 7, "lython:") != 0) {
+            return false;
+        }
+        at = spaces(hash + 1);
     }
     at = spaces(at + 7);
-    // the key: the word up to the `=`
+    // the key: the word up to the `=`, the value the rest of the line. The spaces of both ends
+    // are dropped (the text of a comment keeps the spaces after its `#`)
     std::size_t const equal = text.find('=', at);
     if (equal == String::npos) {
         return false;
     }
-    key   = text.substr(at, equal - at);
-    value = text.substr(equal + 1);
-    // the spaces of both ends are dropped
-    std::size_t const key_end = key.find_last_not_of(" \t");
-    key = key_end != String::npos ? key.substr(0, key_end + 1) : String();
-    std::size_t const value_begin = spaces(0);
-    std::size_t const value_end   = value.find_last_not_of(" \t\r");
-    value = value_begin < value.size() && value_end != String::npos
-                ? value.substr(value_begin, value_end + 1 - value_begin)
-                : String();
+    key = text.substr(at, equal - at);
+    String const raw_value = text.substr(equal + 1);
+
+    std::size_t key_end = key.size();
+    while (key_end > 0 && (key[key_end - 1] == ' ' || key[key_end - 1] == '\t')) {
+        key_end -= 1;
+    }
+    key = key.substr(0, key_end);
+    // the spaces of the value are dropped one by one: `String::find_last_not_of` of a string of
+    // this project drops one character only, not the set of them
+    std::size_t value_begin = 0;
+    while (value_begin < raw_value.size() && (raw_value[value_begin] == ' ' ||
+                                              raw_value[value_begin] == '\t')) {
+        value_begin += 1;
+    }
+    std::size_t value_end = raw_value.size();
+    while (value_end > value_begin &&
+           (raw_value[value_end - 1] == ' ' || raw_value[value_end - 1] == '\t' ||
+            raw_value[value_end - 1] == '\r')) {
+        value_end -= 1;
+    }
+    value = raw_value.substr(value_begin, value_end - value_begin);
     return !key.empty();
 }
 
@@ -373,8 +392,38 @@ String Parser::leading_comments() {
         text += line;
     };
 
+    // a comment of the parser is a statement whose value is the Comment node of it
+    // (Parser::parse_comment_stmt); the comment of the statement itself is the inline one
+    auto add_statement = [&](StmtNode* stmt) {
+        if (stmt == nullptr) {
+            return;
+        }
+        Expr* expr = stmt->kind == NodeKind::Expr ? cast<Expr>(stmt) : nullptr;
+        if (expr != nullptr && expr->value != nullptr) {
+            if (Comment* comment = cast<Comment>(expr->value)) {
+                add(comment);
+            }
+        }
+    };
+
     for (StmtNode* stmt: _pending_comments) {
-        add(stmt->comment);
+        add_statement(stmt);
+    }
+    // the leading comments of the file: the head of the body of the module, the ones read before
+    // the parse of it (parse_body moves them into the body)
+    // the head of the body of the module, up to the first statement that is not a comment: a
+    // pragma after the first statement of the module is not the pragma of the file
+    bool seen_statement = false;
+    for (StmtNode* stmt: module_leading_comments) {
+        if (seen_statement) {
+            break;
+        }
+        Expr* expr = stmt->kind == NodeKind::Expr ? cast<Expr>(stmt) : nullptr;
+        if (expr != nullptr && expr->value != nullptr && cast<Comment>(expr->value) != nullptr) {
+            add_statement(stmt);
+            continue;
+        }
+        seen_statement = true;
     }
     return text;
 }

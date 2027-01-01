@@ -69,6 +69,7 @@ TEST_CASE("SEMA_Builtin_Stub") {
 
     // the exceptions are classes of the programs, the protocols and builtin types are not
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     REQUIRE(cast<ClassDef>(sema.bindings.find(StringRef("ValueError"))->value) != nullptr);
     REQUIRE(sema.bindings.find(StringRef("Iterable")) == nullptr);
     REQUIRE(sema.bindings.find(StringRef("list")) == nullptr);
@@ -108,6 +109,7 @@ TEST_CASE("SEMA_Future_Annotations") {
     REQUIRE(!parser.has_errors());
 
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     sema.exec(mod, 0);
     for (auto& err: sema.errors) {
         INFO(err->what());
@@ -127,6 +129,7 @@ TEST_CASE("SEMA_Show_Diagnostic") {
     StringStream ss;
     {
         SemanticAnalyser sema;
+        sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
         sema.exec(mod, 0);
         REQUIRE(sema.errors.size() == 1);
         sema.show_diagnostic(ss, &lex);
@@ -153,6 +156,7 @@ TEST_CASE("SEMA_Diagnostic_Records") {
     REQUIRE(!parser.has_errors());
 
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     sema.exec(mod, 0);
 
     Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
@@ -191,6 +195,84 @@ TEST_CASE("SEMA_Diagnostic_Records") {
     delete mod;
 }
 
+// the dial (docs/mode.rst): a module with a name redeclared by an annotation and a call with the
+// wrong arity. Lython reports both, python neither, gradual the arity only
+TEST_CASE("SEMA_Mode_Python_Drops_Lython_Rules") {
+    String  code(String("def f(a, b):\n    return a\n\n"
+                        "f(1)\n\n"
+                        "x: int = 1\n"
+                        "x: str = \"s\"\n"));
+    namespace fs = std::filesystem;
+    fs::path directory = fs::temp_directory_path() / "lython_sema_mode_test";
+    fs::create_directories(directory);
+    fs::path file_path = directory / "snippet.py";
+    {
+        std::ofstream out(file_path.c_str(), std::ios::binary);
+        out.write(code.data(), std::streamsize(code.size()));
+    }
+    String file = file_path.generic_string().c_str();
+
+    auto analyse = [&](Mode mode) {
+        String  source(code);
+        StringBuffer reader(source, String(file));
+        Lexer    lex(reader);
+        Parser   parser(lex);
+        Module*  mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+
+        SemanticAnalyser sema;
+        sema.options.mode = mode;
+        sema.exec(mod, 0);
+
+        Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+        Array<String>     codes;
+        for (Diagnostic const& diagnostic: diagnostics) {
+            codes.push_back(diagnostic.code);
+        }
+        delete mod;
+        return codes;
+    };
+
+    // lython: the arity of the call and the "one name, one type" rule
+    Array<String> lython = analyse(Mode::Lython);
+    for (String const& kept: lython) { INFO(kept); }
+    REQUIRE(lython.size() == 2);
+    REQUIRE(lython[0] == "E-type-arity");
+    REQUIRE(lython[1] == "E-lython-redeclared");
+
+    // gradual: the type diagnostics, not the lython rules
+    Array<String> gradual = analyse(Mode::Gradual);
+    REQUIRE(gradual.size() == 1);
+    REQUIRE(gradual[0] == "E-type-arity");
+
+    // python: neither
+    REQUIRE(analyse(Mode::Python).empty());
+}
+
+// the same module in lython mode gives the records it gives today: the default of the analyser is
+// the behaviour of a `.ly` file, nothing is dropped by it
+TEST_CASE("SEMA_Mode_Lython_Unchanged") {
+    String  code(String("x = 1\nprint(undefined_name)\ny: int = \"text\"\n"));
+    StringBuffer reader(code, String("snippet.ly"));
+    Lexer    lex(reader);
+    Parser   parser(lex);
+    Module*  mod = parser.parse_module();
+    REQUIRE(!parser.has_errors());
+
+    SemanticAnalyser sema;
+    // the default of the options: a module analysed with no option set is analysed as lython
+    // used to be (the `.ly` behaviour, docs/mode.rst)
+    sema.options.mode = Mode::Lython;
+    sema.exec(mod, 0);
+
+    Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
+    REQUIRE(diagnostics.size() == 2);
+    REQUIRE(diagnostics[0].code == "E-name-undefined");
+    REQUIRE(diagnostics[1].code == "E-type-incompatible");
+    REQUIRE(count_blocking(diagnostics) == 2);
+    delete mod;
+}
+
 // the records of a module are the JSON document the language server, the MCP server and the wasm
 // bundle ship: every member is written, an unknown location is null
 TEST_CASE("SEMA_Diagnostic_Json") {
@@ -202,6 +284,7 @@ TEST_CASE("SEMA_Diagnostic_Json") {
     REQUIRE(!parser.has_errors());
 
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     sema.exec(mod, 0);
 
     std::string text = diagnostics_to_json(sema.diagnostics(&lex), json::Format::indented("  "));
@@ -271,6 +354,7 @@ TEST_CASE("SEMA_Diagnostic_Severity") {
     REQUIRE(!call_parser.has_errors());
 
     SemanticAnalyser call_sema;
+    call_sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     call_sema.exec(call_mod, 0);
     Array<String> codes;
     for (Diagnostic const& diagnostic: call_sema.diagnostics(&call_lex)) {
@@ -385,6 +469,7 @@ TEST_CASE("SEMA_Diagnostic_Printer") {
     REQUIRE(!parser.has_errors());
 
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     sema.exec(mod, 0);
     Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
     REQUIRE(diagnostics.size() == 2);
@@ -901,6 +986,7 @@ TEST_CASE("SEMA_Ownership_Cache_Module") {
         REQUIRE(!parser.has_errors());
 
         SemanticAnalyser bad_sema;
+        bad_sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
         bad_sema.exec(bad, 0);
         Array<Diagnostic> diagnostics = bad_sema.diagnostics(&lex);
         CHECK(!diagnostics.empty());
@@ -1127,6 +1213,7 @@ void write_fuzz_file(String const& name, String const& code) {
 // The sema errors of a lowered module (SEMA -> LOWERING -> SEMA)
 static Array<String> lowered_sema_errors(Module* lowered, Array<StringRef> const* open_names = nullptr) {
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
     sema.rewrite_calls = false;
     // the names of the lowering pass (its temporaries) are open: the "one name, one type" rule
     // does not hold on the lowered tree
@@ -1153,6 +1240,7 @@ static Array<String> printed_sema_errors(Module* mod) {
         errors.push_back("the printed program does not parse");
     } else {
         SemanticAnalyser sema;
+        sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
         sema.rewrite_calls = false;
         sema.exec(printed, 0);
         for (auto& err: sema.errors) {
@@ -1186,6 +1274,10 @@ inline Tuple<TypeExpr*, Array<String>> sema_it(String code, String call, Module*
     ImportLib::instance()->add_to_path(test_modules_path());
 
     SemanticAnalyser sema;
+    // the cases of the corpus are the cases of a `.ly` file: they are analysed in lython mode,
+    // the mode that reports every diagnostic (docs/mode.rst). The dial is a setting of the
+    // analysis, not a change of what the corpus expects
+    sema.options.mode = Mode::Lython;
     sema.exec(mod, 0);
 
     // Without a call: type of the last binding
@@ -1453,6 +1545,7 @@ TEST_CASE("SEMA_RVM_Library_Modules") {
         Module*         mod = parser.parse_module();
         REQUIRE(!parser.has_errors());
         SemanticAnalyser sema;
+        sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
         sema.rewrite_calls = false;
         sema.exec(mod, 0);
         std::vector<std::string> errors;
@@ -1654,8 +1747,11 @@ TEST_CASE("SEMA_Lint_Import_Lib") {
         std::string main = (dir / "lint_path_main.py").string();
         std::string path = dir.string();
 
-        // found: the call is checked against the helper (one error: h takes 1 argument)
-        std::vector<std::string> argv{"lint", "--quiet", "--path", path, main};
+        // found: the call is checked against the helper (one error: h takes 1 argument). The
+        // file is a `.py` one and the arity of a call is a type diagnostic (docs/mode.rst), so
+        // the lint runs in lython mode: the case is about the import path, not about the dial
+        std::vector<std::string> argv{"lint", "--quiet", "--mode", "lython", "--path", path,
+                                      main};
         LinterCmd                cmd;
         cmd.parser();
         cmd.args->parse_args(argv);
@@ -1785,6 +1881,7 @@ TEST_CASE("SEMA_rvm_programs") {
             std::vector<std::string> stub_before = stub_snapshot();
             REQUIRE(stub_before.size() > 1000);  // the nodes of the stub are its children
             SemanticAnalyser sema;
+            sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
             sema.rewrite_calls = false;
             sema.exec(mod, 0);
 
@@ -1905,6 +2002,9 @@ static std::vector<std::string> sema_errors_of(const char* code, bool& lowered_o
     REQUIRE(!parser.has_errors());
 
     SemanticAnalyser sema;
+    // the cases are the cases of a `.ly` file: lython mode, the one that reports every
+    // diagnostic (docs/mode.rst)
+    sema.options.mode = Mode::Lython;
     sema.rewrite_calls = false;
     sema.exec(mod, 0);
 
@@ -1983,6 +2083,7 @@ TEST_CASE("SEMA_Import_Shared") {
                 }
 
                 SemanticAnalyser sema;
+                sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
                 sema.exec(mod, 0);
                 for (auto& err: sema.errors) {
                     errors[t].push_back(err->what());
@@ -2027,6 +2128,7 @@ TEST_CASE("SEMA_Import_Shared") {
         REQUIRE(!parser.has_errors());
 
         SemanticAnalyser sema;
+        sema.options.mode = Mode::Lython;  // the cases are `.ly` cases
         sema.exec(mod, 0);
         Array<String> errors;
         for (auto& err: sema.errors) {
@@ -3135,12 +3237,14 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         REQUIRE(!parser.has_errors());
 
         SemanticAnalyser sema;
+        // the rule is lython's own: lython mode reports it (docs/mode.rst)
+        sema.options.mode = Mode::Lython;
         sema.exec(mod, 0);
         Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
         INFO(diagnostics.size());
         REQUIRE(diagnostics.size() == 1);
         Diagnostic const& diagnostic = diagnostics[0];
-        CHECK(diagnostic.code == "E-type-redeclared");
+        CHECK(diagnostic.code == "E-lython-redeclared");
         REQUIRE(diagnostic.related.size() == 1);
         CHECK(std::string(diagnostic.related[0].message.data(),
                           diagnostic.related[0].message.size()) == "first declared here");
@@ -3159,6 +3263,7 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         REQUIRE(!parser2.has_errors());
 
         SemanticAnalyser sema2;
+        sema2.options.mode = Mode::Lython;
         sema2.exec(mod2, 0);
         Array<Diagnostic> diagnostics2 = sema2.diagnostics(&lex2);
         INFO(diagnostics2.size());
@@ -3182,6 +3287,7 @@ TEST_CASE("SEMA_One_Name_One_Type") {
         REQUIRE(!parser3.has_errors());
 
         SemanticAnalyser sema3;
+        sema3.options.mode = Mode::Lython;
         sema3.exec(mod3, 0);
         Array<Diagnostic> diagnostics3 = sema3.diagnostics(&lex3);
         INFO(diagnostics3.size());

@@ -11,8 +11,10 @@
 // the epic.
 //
 // The file is named `lython_features.h`, not `features.h`: the project puts `-I src/.` on every
-// command line, so a header of src/ named `features.h` shadows the C library's `<features.h>`
-// and breaks every translation unit that includes it (glibc's own headers do).
+// command line (src/CMakeLists.txt), so a header of src/ named `features.h` shadows the C
+// library's `<features.h>` and breaks every translation unit that includes it (glibc's own
+// headers do). The same goes for `src/mode.h`: it does not include this one, its translation
+// units do (src/mode.cpp, src/lython_features.cpp, src/pyproject.cpp, src/cli/mode_options.cpp).
 //
 
 #include "dtypes.h"
@@ -21,8 +23,9 @@ namespace lython {
 
 // X-macro: one line per feature, `X(name, "the name on the command line", the mode that has it)`.
 // `lython` is the whole set: it names every feature and the lython sema rules
-#define LYTHON_FEATURES(X)                        \
-    X(annotations, "annotations", Mode::Lython)   \
+#define LYTHON_FEATURES(X)                             \
+    X(python, "python", Mode::Python)                  \
+    X(annotations, "annotations", Mode::Lython)        \
     X(xml, "xml", Mode::Lython)                   \
     X(ifexp, "ifexp", Mode::Lython)               \
     X(lython, "lython", Mode::Lython)

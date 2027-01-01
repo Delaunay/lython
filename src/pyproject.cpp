@@ -76,12 +76,19 @@ Array<String> list_items(String const& text) {
 // the line is the key of the table (`key = ...`): the rest of the line, `found` false otherwise
 String table_rest(String const& line, String const& key, bool& found) {
     found = false;
-    if (line.compare(0, key.size() + 1, key + " =") != 0 &&
-        line.compare(0, key.size() + 1, key + "=") != 0) {
+    // the key of the line, then the `=` of it: `key = value`, `key=value`
+    if (line.size() <= key.size() || line.compare(0, key.size(), key) != 0) {
+        return String();
+    }
+    std::size_t at = key.size();
+    while (at < line.size() && (line[at] == ' ' || line[at] == '\t')) {
+        at += 1;
+    }
+    if (at >= line.size() || line[at] != '=') {
         return String();
     }
     found = true;
-    return trim(line.substr(key.size() + 1));
+    return trim(line.substr(at + 1));
 }
 
 // `key = "value"` or `key = value`: the value, quotes taken off
@@ -158,7 +165,8 @@ PyProjectOptions read_pyproject(String const& path) {
     }
 
     // the nearest pyproject.toml wins: the directory of the file, then the parent of it, up to
-    // the root of the filesystem
+    // the root of the filesystem. The walk stops at the root: `parent_path` of `/` is `/`, and a
+    // loop that walks it never ends
     std::error_code error;
     fs::path        start(path.c_str());
     if (!fs::is_directory(start, error)) {
@@ -174,11 +182,19 @@ PyProjectOptions read_pyproject(String const& path) {
         fs::path candidate = directory / "pyproject.toml";
         String   text      = read_text(candidate.generic_string().c_str());
         if (text.empty()) {
+            // no pyproject.toml here: the parent of the directory, unless the directory is the
+            // root of the filesystem (its parent is itself)
+            if (directory.parent_path() == directory) {
+                break;
+            }
             continue;
         }
         PyProjectOptions found = parse_pyproject(candidate.generic_string().c_str(), text);
         if (found.found) {
             return found;
+        }
+        if (directory.parent_path() == directory) {
+            break;
         }
     }
     return options;

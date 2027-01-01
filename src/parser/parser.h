@@ -94,6 +94,11 @@ class Parser {
 
     bool has_errors() const { return errors.size() > 0; }
 
+    // the statements the parser read before the parse of the module started: the leading
+    // comments of the file, the ones the `# lython:` pragma of the file is read from
+    // (Parser::leading_comments). They are the statements at the head of the body
+    Array<StmtNode*> module_leading_comments;
+
     void parse_to_module(Module* module) {
         // lookup the module
 
@@ -207,7 +212,7 @@ class Parser {
     // statements that follow (parse_module read the leading ones before the parse)
     void read_pragma(Module* module);
     // the comment lines at the beginning of the module (the pragma of the file)
-    String leading_comments();
+    String leading_comments();  // public: the tests read it
     ExprNode*  parse_string_atom(Node* parent, int depth);
     ExprNode*  parse_joined_string(Node* parent, int depth);
     ExprNode*  parse_formatted_value_string(Node* parent, int depth);

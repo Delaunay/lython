@@ -45,6 +45,14 @@ struct ModeOptions {
 // the options of the dial argparse can parse: every command that carries the dial registers them
 void add_mode_arguments(argparse::ArgumentParser* parser);
 
+// the options of the dial of one command: the `=` spellings and the tokens argparse has no option
+// for are read off `argv` (Command::argv), the ones argparse parsed are merged into them.
+// `default_mode` is what the command asks for when the command line names no mode (an empty
+// string: no mode is asked for, the mode of the file decides)
+ModeOptions read_command_mode(std::vector<std::string> const& argv,
+                              argparse::ArgumentParser const& args,
+                              String const& default_mode = String());
+
 // the dial options of `argv`, the tokens they take out of it erased. Throws
 // std::invalid_argument for an option with no value or an unknown mode
 ModeOptions read_mode_options(std::vector<std::string>& argv);

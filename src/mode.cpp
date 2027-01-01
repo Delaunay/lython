@@ -63,8 +63,8 @@ void FeatureSet::enable(String const& name) { enable(feature_index(name)); }
 
 FeatureSet FeatureSet::of(Mode mode) {
     FeatureSet features;
-#define FEATURE_OF(name, text, mode_name)      \
-    if (mode_name == mode) {                   \
+#define FEATURE_OF(name, text, feature_mode)   \
+    if (feature_mode == mode) {                \
         features.enable(feature_index(#name)); \
     }
     LYTHON_FEATURES(FEATURE_OF)
