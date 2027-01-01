@@ -488,7 +488,15 @@ constexpr int MUTATION_SEEDS[] = {0, 1, 2, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17,
 // `--seed-base`), with `--count N` the N seeds `base .. base + N - 1` -- the long sweep walks
 // 2000 of them, not the sixteen the mutation sweep was chosen on
 std::vector<unsigned> mutation_seeds() {
-    return sweep_seeds(g_seed_base, sweep_count(int(sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0]))));
+    if (g_count <= 0) {
+        std::vector<unsigned> curated;
+        curated.reserve(sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0]));
+        for (int seed: MUTATION_SEEDS) {
+            curated.push_back(g_seed_base + unsigned(seed));
+        }
+        return curated;
+    }
+    return sweep_seeds(g_seed_base, g_count);
 }
 
 // what the CLI contract checks: the mutant is refused by `rvm::VM` with `strict_sema` and a
@@ -601,7 +609,10 @@ void info_mutant(Mutant const& mutant, Program const& base, String const& note) 
     saved.seed      = base.seed;
     saved.max_depth = base.max_depth;
     saved.budget    = base.budget;
-    fuzz::save_failure(String(dir.c_str()), name, saved, note);
+    // the note is folded onto one line here too: `mutation_note` ends with `first_diagnostic`,
+    // which is multi-line for a diagnostic that prints a source line, and `save_failure` writes
+    // the note as it is -- an unfolded one would leave a line of it uncommented
+    fuzz::save_failure(String(dir.c_str()), name, saved, one_line(note));
     // the note is reported here: the program of a mutant is not the program of a seed, and the
     // file below holds it
     INFO("mutant:");
