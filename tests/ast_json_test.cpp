@@ -625,6 +625,47 @@ TEST_CASE("AstJson_Programs") {
     }
 }
 
+// The deepest nesting of a document: the number of containers (arrays and objects) over one
+// another. Measured with an explicit stack, not with recursion: a program of the corpus nests
+// deeper than the stack of a debug build allows (tests/rvm/long_chains.py), and a recursive walk
+// over it would run out of stack in the test itself
+size_t document_depth(json::Value const& value) {
+    struct Frame {
+        json::Value const* value;
+        size_t             index;
+    };
+    std::vector<Frame> stack;
+    size_t             depth = 0;
+    stack.push_back({&value, 0});
+    while (!stack.empty()) {
+        Frame& top = stack.back();
+        json::Value const& current = *top.value;
+        if (current.is_array()) {
+            json::Array const& items = current.as_array();
+            if (top.index < items.size()) {
+                depth = std::max(depth, stack.size());
+                stack.push_back({&items[top.index++], 0});
+                continue;
+            }
+        } else if (current.is_object()) {
+            json::Object const& members = current.as_object();
+            if (top.index < members.size()) {
+                depth = std::max(depth, stack.size());
+                stack.push_back({&members[top.index++].second, 0});
+                continue;
+            }
+        }
+        stack.pop_back();
+    }
+    return depth;
+}
+
+// the depth of a document the comparisons of the corpus are allowed to walk: the stack of the
+// test is 8 MB by default (the CI and ctest do not raise it), the passes over a document recurse
+// once per level of nesting, so a document deeper than this is counted as too deep instead of
+// being compared
+constexpr size_t max_compare_depth = 10000;
+
 // every node of the tree of one of the kinds the parser makes when it could not read a statement
 bool invalid_statement(Node* node) {
     if (node->kind == NodeKind::InvalidStatement) {
@@ -717,6 +758,13 @@ TEST_CASE("AstJson_Corpus") {
             FAIL("the import of the program failed: " << message);
         } catch (json::ParseError const&) {
             FAIL("the document of the program is not a document");
+        }
+        // the comparisons below recurse once per level of nesting of the document: a program
+        // nested deeper than the stack allows (long_chains.py) is counted as too deep instead of
+        // overflowing the stack of the test
+        if (document_depth(document) > max_compare_depth) {
+            ++too_deep;
+            continue;
         }
         ++read;
         // a case file of the corpus is not a program: the parser could not read some of the
