@@ -85,6 +85,48 @@ check("api_sema_syntax_diagnostics",
 const dis = ly.disassemble("print(1 + 2)\n");
 check("api_disassemble", dis.ok && dis.output.length > 0, JSON.stringify(dis));
 
+// the AST as a JSON document (src/ast_json.h): `output` the text, `ast` the document itself
+let tree = ly.ast("x: int = 1\nprint(x)\n");
+check("api_ast", tree.ok && tree.error === "", JSON.stringify(tree).slice(0, 400));
+check("api_ast_text", tree.output.startsWith('{"id": 1, "kind": "Module"'), tree.output.slice(0, 200));
+let document = JSON.parse(tree.output);
+check("api_ast_module",
+      document.id === 1 && document.kind === "Module" &&
+          document.range.lineno === 1 && document.range.col_offset === 0,
+      JSON.stringify(document.range));
+// one object per node, the ids unique and from 1, every node with a kind and a range
+let ids = new Set();
+let kinds = new Set();
+(function walk(node) {
+    if (node === null || typeof node !== "object") {
+        return;
+    }
+    check("api_ast_node", typeof node.id === "number" && node.id > 0 && typeof node.kind === "string",
+          JSON.stringify(node).slice(0, 200));
+    ids.add(node.id);
+    kinds.add(node.kind);
+    if (node.range !== null) {
+        check("api_ast_range", typeof node.range.lineno === "number",
+              JSON.stringify(node.range));
+    }
+    for (const value of Object.values(node.fields ?? {})) {
+        walk(value);
+    }
+})(document);
+check("api_ast_ids_unique", ids.size === 8, [...ids].join(","));
+check("api_ast_kinds", kinds.has("AnnAssign") && kinds.has("Name") && kinds.has("Call"),
+      [...kinds].join(","));
+// the document is the one of an analysed module: the type sema gave the names is in it
+check("api_ast_type", JSON.stringify(document).includes('"type": "i32"'), tree.output.slice(0, 400));
+// `ast` is the same document as `output` (the page reads it without parsing the text again)
+check("api_ast_value", tree.ast.kind === "Module" && tree.ast.id === 1 &&
+      tree.ast.fields.body.length === 2, JSON.stringify(tree.ast).slice(0, 200));
+
+// a program that does not parse has no document: the error of the parser, `ast` null
+tree = ly.ast("def f(:\n");
+check("api_ast_syntax_error", !tree.ok && tree.ast === null && tree.error.startsWith("SyntaxError"),
+      JSON.stringify(tree).slice(0, 300));
+
 const s = new ly.Session();
 s.addFile("helper.py", "def double(x):\n    return 2 * x\n");
 let r = await s.run("import helper\nprint(helper.double(21))\n", "main.py");

@@ -901,6 +901,66 @@ SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
   # the same reason: one line per field, in order, the fields of the object indented
   PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
 
+# the AST of a file as a JSON document (`lython lint --ast-json`, src/ast_json.h): one object per
+# node with its stable id, its kind, its range, the type sema gave it and its fields, and nothing
+# else on stdout (the diagnostics are not printed with it)
+ADD_TEST(
+  NAME lython_lint_ast_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_ast_json.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES
+  # the module is the node of id 1, the def of id 6 the module holds, and the types sema gave are
+  # in the document (the arrow of the def, the `int` of the name it returns); no diagnostic is
+  # printed with it. The markers are checked on their own line, one pattern per SET_TESTS_PROPERTIES
+  # below: ctest matches a PASS_REGULAR_EXPRESSION against the whole output of the test, and a `.`
+  # of a pattern does not cross a newline
+  PASS_REGULAR_EXPRESSION "^{\"id\": 1, \"kind\": \"Module\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "\"kind\": \"FunctionDef\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "\"type\": \"\(int\) -> int\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=0")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "SyntaxError|NameError|def f")
+
+# --ast-json-pretty: the same document, indented
+ADD_TEST(
+  NAME lython_lint_ast_json_pretty
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json-pretty \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_ast_json.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES
+  PASS_REGULAR_EXPRESSION "^{\n    \"id\": 1,")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "    \"kind\": \"Module\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=0")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "SyntaxError|NameError|def f")
+
+# a file that does not parse has no AST document: the error of the parser goes to stderr (the
+# document is the whole output on stdout) and the run fails
+ADD_TEST(
+  NAME lython_lint_ast_json_syntax_error
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES
+  # the error of the parser (stderr) and the status of the run, no document. The two markers are
+  # checked on their own line: ctest matches a PASS_REGULAR_EXPRESSION against the whole output of
+  # the test, and a `.` of a pattern does not cross a newline
+  PASS_REGULAR_EXPRESSION "^SyntaxError")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=1")
+# the document is the whole output on stdout: nothing of it is written for a file that did not parse
+SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Module")
+
 # the cyclomatic complexity of the functions of a file (src/ast/complexity.h)
 ADD_TEST(
   NAME lython_complexity

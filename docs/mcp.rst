@@ -45,7 +45,7 @@ the base protocol answers ``null``).
 The tools
 ---------
 
-``tools/list`` writes the table of the four tools, each with the JSON schema of its parameters.
+``tools/list`` writes the table of the six tools, each with the JSON schema of its parameters.
 ``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers with a result object::
 
    {"content":[{"type":"text","text":<the summary>}],
@@ -140,6 +140,33 @@ A type sema does not know is ``"unknown"``. A file that did not parse is an ``is
 naming the first record of the parser: sema never ran on it, so its names have no type. A ``file``
 given without a position and without a ``symbol`` is an ``isError`` result asking for
 ``'line'/'col' or 'symbol'``.
+
+``ast``
+~~~~~~~
+
+``{"file": "clean.py"}`` gives the AST of one file as the JSON document of :doc:`ast`
+(``ast_json``, ``src/ast_json.h``): one object per node, with the stable id of the node, its kind,
+its range, the type sema gave it and its fields. The result holds ``file``, ``parsed`` and ``ast``,
+and its summary is the number of nodes of the document::
+
+    {"file":"clean.py","parsed":true,"ast":{"id":1,"kind":"Module",
+      "range":{"lineno":null,"col_offset":null,"end_lineno":null,"end_col_offset":null},
+      "fields":{"body":[{"id":2,"kind":"Assign","range":{"lineno":2,"col_offset":0,
+      "end_lineno":2,"end_col_offset":9},"fields":{"targets":[{"id":3,"kind":"Name",
+      "range":{"lineno":2,"col_offset":0,"end_lineno":2,"end_col_offset":5},"type":"i32",
+      "fields":{"id":"VALUE","ctx":"Store"}}],"value":{"id":4,"kind":"Constant",
+      "range":{"lineno":2,"col_offset":8,"end_lineno":2,"end_col_offset":9},
+      "fields":{"value":1,"kind":null,"source":"1"}}}}]}}}
+
+The document is the one of the module the workspace parsed and analysed, so the ids it holds are the
+ids of that analysis: the ones ``outline`` and ``type_of`` name are the ids of the same nodes, and
+the ids of a file are the same on every call while its file does not change (they are numbered from
+1 in the order the parser makes the nodes, see :doc:`ast`).
+
+A file that did not parse is an ``isError`` result naming the first record of the parser: sema never
+ran on it, so its tree is the half built one of a parse that failed and there is no document to
+write. A path the workspace refuses is the error of the workspace (``path is outside the
+workspace: ...``).
 
 The error codes
 ---------------
