@@ -45,6 +45,9 @@ class BigInt {
 
     // number of bits of the magnitude (python's int.bit_length())
     uint64_t bit_length() const;
+    // number of 32 bit limbs of the magnitude: the size of the value a native converts
+    // (BigInt::to_string) or shifts, so that it can charge its work before it does it
+    std::size_t limb_count() const { return mag.size(); }
 
     // equal values hash the same as the equal double when the double is exact
     uint64_t hash() const;

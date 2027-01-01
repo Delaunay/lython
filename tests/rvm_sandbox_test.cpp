@@ -384,4 +384,40 @@ TEST_CASE("RVM_sandbox_limits") {
     INFO(depth.error);
     REQUIRE(depth.ok);
     REQUIRE(depth.error.empty());
+
+    // a native that runs long is interrupted too: str.count on a large string is quadratic, the
+    // sandbox stops it in the middle of the native (a VM without a step budget runs it whole)
+    rvm::SandboxOptions       bounded;
+    bounded.caps              = Capabilities::comptime();
+    bounded.limits.steps      = 1000;
+    bounded.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  slow = rvm::VM::sandbox(bounded);
+    rvm::RunResult            native = slow->run_source("x = ('a' * 1000000).count('a')\nprint('done')\n");
+    INFO(native.error);
+    REQUIRE(!native.ok);
+    REQUIRE(slow->limits_hit > 0);
+    // the native charge comes off the same budget the interpreter counts: a native called again
+    // and again spends it once, it does not get an allowance of `steps` between two safe points
+    rvm::SandboxOptions       repeated;
+    repeated.caps             = Capabilities::comptime();
+    repeated.limits.steps     = 100000;
+    repeated.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  many = rvm::VM::sandbox(repeated);
+    rvm::RunResult            over = many->run_source("s = 'a' * 90000\n"
+                                                      "n = 0\n"
+                                                      "for i in range(30000):\n"
+                                                      "    n += s.count('a')\n"
+                                                      "print(n)\n");
+    INFO(over.error);
+    REQUIRE(!over.ok);
+    REQUIRE(many->limits_hit > 0);
+
+    rvm::SandboxOptions       free_running;
+    free_running.caps                 = Capabilities::comptime();
+    free_running.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  whole = rvm::VM::sandbox(free_running);
+    rvm::RunResult            same  = whole->run_source("x = ('a' * 1000000).count('a')\nprint('done')\n");
+    INFO(same.error);
+    REQUIRE(same.ok);
+    REQUIRE(whole->limits_hit == 0);
 }
