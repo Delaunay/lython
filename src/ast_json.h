@@ -22,10 +22,12 @@
 //
 // The kinds the import reads are the kinds a program of one module holds: the expressions, every
 // statement the parser makes (a def, a class, a loop, a `with`, a `try`, an `import`, a `match`,
-// an inline `a; b`, a `type X[T] = ...`), the patterns of a `match` and the helpers (an Arg, a
+// an inline `a; b`, a `type X[T] = ...`), the patterns of a `match`, the helpers (an Arg, a
 // Keyword, an Alias, a WithItem, an ExceptHandler, a MatchCase, a Decorator, a Docstring, a
-// TypeParam). The kinds that are left raise an AstJsonError naming the kind: the type expressions
-// sema makes, the modules of an interactive session and the kinds the VM make.
+// TypeParam), the type expressions sema makes (a DictType, an ArrayType, a SetType, a TupleType,
+// an Arrow, a ClassType, a BuiltinType, a TypeVarType) and the modules of an interactive session
+// (Interactive, Expression, FunctionType). The kinds that are left raise an AstJsonError naming
+// the kind: the kinds the VM makes.
 //
 // The patterns are read by the member that holds one (read_pattern): a document that holds a
 // pattern where no pattern is read is an AstJsonError naming the kind. import_node<T> makes the
@@ -93,21 +95,49 @@ struct ImportOptions {
 // The template above is the node of a kind the caller names (`import_node<MatchSequence>`): a
 // pattern is not read through the entry point below (a pattern is read by the member that holds
 // one, read_pattern), so a tool that reads a fragment of a document names the kind it reads
+//
+// `into` is the tree the document is read into, for the documents that hold a reference to a node
+// of a tree (the `def` of a ClassType and of a TypeVarType is the name and the id of the
+// definition the type belongs to): the import looks the definition up in the tree of `into`, so
+// the type holds the definition of that tree and not a copy of it. Null: a reference the document
+// holds is an AstJsonError, a fragment of a document holds no definition to refer to
 template <typename T>
-T* import_node(Node* root, json::Value const& value, ImportOptions const& options = {});
+T* import_node(Node* root, json::Value const& value, ImportOptions const& options = {},
+               Node* into = nullptr);
 
-Node* import_node(Node* root, json::Value const& value, ImportOptions const& options = {});
+Node* import_node(Node* root, json::Value const& value, ImportOptions const& options = {},
+                  Node* into = nullptr);
 
-// the module of the document, made with `new` like the module of Parser::parse_module: the
-// caller owns it and deletes it (its children go with it). A document the import does not read
-// throws and the module it made is freed with the partial tree under it: nothing leaks
+// the module of the document, made with `new` like the module of Parser::parse_module: the caller
+// owns it and deletes it (its children go with it). A document the import does not read throws and
+// the module it made is freed with the partial tree under it: nothing leaks
+//
+// The module is made under the root the import owns, so the unique_ptr is the module itself and
+// deleting it frees the tree. To read a document into a module the caller already owns, use
+// import_module_into below: that one returns no unique_ptr
 std::unique_ptr<Module> import_module(json::Value const& value,
                                      ImportOptions const& options = {});
+
+// the same, the document is read into a module of the tree the caller already owns: the module
+// `into` is the module of the document (its `body` is the body of the document) and the import
+// takes no ownership of it -- the caller keeps owning that module and deletes it, as it owns every
+// tree. The nodes the document makes are read into it, so the old body of `into` goes with the
+// tree when the caller deletes it.
+//
+// It is for the documents that hold a reference to a node of a tree (the `def` of a ClassType and
+// of a TypeVarType is the name and the id of the definition the type belongs to): the import looks
+// the definition up in the tree of `into`, so the type holds the definition of that tree and not a
+// copy of it. The pointer the function returns is `into`: it is not owned by the import and no
+// unique_ptr is handed back, so there is nothing to release and nothing to delete twice
+Module* import_module_into(json::Value const& value, Module* into,
+                           ImportOptions const& options = {});
 
 // the same, the document is the JSON text of it
 Node*                   import_json(Node* root, std::string_view text,
                                     ImportOptions const& options = {});
 std::unique_ptr<Module> import_module_json(std::string_view text,
                                            ImportOptions const& options = {});
+Module*                 import_module_into_json(std::string_view text, Module* into,
+                                                ImportOptions const& options = {});
 
 }  // namespace lython

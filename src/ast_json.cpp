@@ -8,7 +8,6 @@
 #include <unordered_set>
 
 #include "ast/ops.h"
-#include <iostream>
 #include "diagnostics_json.h"
 #include "lexer/literals.h"
 #include "utilities/bigint.h"
@@ -558,14 +557,72 @@ void fields(Fields& f, XML const* n) {
 void fields(Fields& f, DictType const* n) { f("key", n->key)("value", n->value); }
 void fields(Fields& f, ArrayType const* n) { f("value", n->value); }
 void fields(Fields& f, SetType const* n) { f("value", n->value); }
-void fields(Fields& f, TupleType const* n) { f("types", n->types); }
-void fields(Fields& f, Arrow const* n) { f("args", n->args)("returns", n->returns); }
+// `tuple[T, ...]`: a tuple of any length, every element is types[0] (the number of elements is not
+// known: unpacking and indexing do not check it)
+void fields(Fields& f, TupleType const* n) {
+    f("types", n->types)("variadic", n->variadic);
+}
+// `Callable[..., R]`: any number of arguments of any type, the arguments are not known. The
+// arguments are the types of its arguments (an array of node documents, the inverse of what the
+// import reads). The arguments of an arrow sema built (`names`, `defaults`, `kwonly`) are not
+// written: they are the members only sema uses (docs/ast.rst)
+void fields(Fields& f, Arrow const* n) {
+    f("args", n->args)("returns", n->returns)("variadic", n->variadic);
+}
+// the definition a type belongs to, as a reference: the id of the definition and the name the
+// document holds for it. The document holds the definition itself nowhere: a class type of a self
+// referential class (`Node.nxt: Node`) would otherwise repeat the whole class in every type that
+// names it, and the import would read a second copy of it under the tree
+json::Value definition_json(ClassDef const* definition) {
+    json::Object members;
+    members.emplace_back("name", json::Value(std::string(str(definition->name))));
+    members.emplace_back("id", json::Value(int64_t(definition->id)));
+    return json::Value(std::move(members));
+}
+json::Value definition_json(FunctionDef const* definition) {
+    json::Object members;
+    members.emplace_back("name", json::Value(std::string(str(definition->name))));
+    members.emplace_back("id", json::Value(int64_t(definition->id)));
+    return json::Value(std::move(members));
+}
+json::Value definition_json(TypeAlias const* definition) {
+    json::Object members;
+    members.emplace_back("name", json::Value(std::string(str(definition->name))));
+    members.emplace_back("id", json::Value(int64_t(definition->id)));
+    return json::Value(std::move(members));
+}
+// the kinds a reference may name, as the error of the import writes them
+std::string kinds_text(Array<NodeKind> const& kinds) {
+    std::string out;
+    for (NodeKind kind: kinds) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += str(kind).data();
+    }
+    return out;
+}
 void fields(Fields& f, ClassType const* n) {
-    f("name", n->def != nullptr ? n->def->name : StringRef());
+    // the class of the type: a reference to it (its name and its id), not the class itself
+    f("def", definition_json(n->def));
 }
 void fields(Fields& f, BuiltinType const* n) { f("name", n->name); }
 // a type variable (PEP 695): sema makes it, the parser does not
-void fields(Fields& f, TypeVarType const* n) { f("name", n->name); }
+// the definition the parameter belongs to: `def` is a reference to the FunctionDef / ClassDef /
+// TypeAlias that declared it (its name and its id), and equal() tells two type variables of the
+// same name apart by that pointer
+void fields(Fields& f, TypeVarType const* n) {
+    // the definition the parameter belongs to, as a reference to it: one of the three that declare
+    // a type variable (a def, a class, a `type X = ...`), the kinds the reader accepts there
+    switch (n->def == nullptr ? NodeKind::Invalid : n->def->kind) {
+    case NodeKind::ClassDef: f("name", n->name)("def", definition_json((ClassDef*)n->def)); break;
+    case NodeKind::FunctionDef:
+        f("name", n->name)("def", definition_json((FunctionDef*)n->def));
+        break;
+    case NodeKind::TypeAlias: f("name", n->name)("def", definition_json((TypeAlias*)n->def)); break;
+    default: f("name", n->name); break;
+    }
+}
 void fields(Fields&, Exported const*) {}
 
 void fields(Fields&, InvalidStatement const*) {}
@@ -770,7 +827,7 @@ ImportOptions const& empty_options();
 
 // the node of the document, of the kind its "kind" member names (the definition is below)
 Node* import_any(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-                 char const* where);
+                 char const* where, std::map<uint32, Node*>* definitions);
 
 // the name of a kind, as the document writes it (the definition is below, next to
 // LYTHON_IMPORT_KINDS): the name of the enumerator, `Name`, `BinOp`, `JoinedStr`
@@ -781,12 +838,12 @@ char const* kind_name();
 // definition is below)
 template <typename T>
 T* import_node(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-               char const* where);
+               char const* where, std::map<uint32, Node*>* definitions);
 
 // the node of the document, made under `root` or read into `existing`
 template <typename T>
 T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions const& options,
-               int depth, char const* where);
+               int depth, char const* where, std::map<uint32, Node*>* definitions);
 
 struct Reader {
     // the reader of a node: the object of the node, the tree the nodes are made under and the
@@ -876,7 +933,7 @@ struct Reader {
     // a comment of a container or of a statement: the slot holds a Comment* and nothing else
     Comment* comment_node(char const* name) {
         json::Value const* value = optional(name);
-        if (value == nullptr) {
+        if (value == nullptr || value->is_null()) {
             return nullptr;
         }
         Comment* comment = node_of_kind<Comment>(name, "a comment");
@@ -892,9 +949,65 @@ struct Reader {
         if (value == nullptr) {
             return nullptr;
         }
-        Node* child = import_any(root, *value, options, depth + 1, name);
+        Node* child = import_any(root, *value, options, depth + 1, name, definitions);
         check_family(child, NodeFamily::Expression, name);
         return static_cast<ExprNode*>(child);
+    }
+
+    // the definition a type belongs to, read from the reference the export writes for it: an
+    // object of the name and the id of the definition. The document holds the definition itself
+    // nowhere (a class type of a self referential class would otherwise repeat the whole class in
+    // every type that names it), so the import looks it up in the tree it is importing
+    // (Reader::definitions) and hands back the node of that tree: two type variables of the same
+    // name of the same `def f[T]` are the same pointer in the imported tree, as they are in the
+    // parsed one, and equal() tells them apart by it
+    StmtNode* definition_ref(char const* name, std::string const& where,
+                             Array<NodeKind> const& kinds) {
+        json::Value const& reference = required(name, "object");
+        Reader fields(reference, kind, where);
+        fields.depth = depth;
+        std::string const named = std::string(fields.text("name").data());
+        int const         number = fields.integer("id");
+        fields.finish();
+        if (number <= 0) {
+            throw AstJsonError(fmtstr("{}: `{}` names a definition with no id", kind, name));
+        }
+        // the reader of a plain object (a helper, a range) makes no node: it has no tree to look a
+        // definition up in, and the lookup below is the one that reports it
+        std::map<uint32, Node*> const empty;
+        std::map<uint32, Node*> const& found = definitions == nullptr ? empty : *definitions;
+        auto const                     found_at = found.find(uint32(number));
+        if (found_at == found.end()) {
+            throw AstJsonError(fmtstr("{}: `{}` names the definition `{}`, which the document "
+                                      "holds no node of",
+                                      kind, name, named));
+        }
+        Node* definition = found_at->second;
+        bool known = false;
+        for (NodeKind one: kinds) {
+            known = known || one == definition->kind;
+        }
+        if (!known) {
+            throw AstJsonError(fmtstr("{}: `{}` holds {} and not {}", kind, name,
+                                      str(definition->kind), kinds_text(kinds)));
+        }
+        // the name of the reference is checked against the name of the node it resolved to: an id
+        // that is not the one of the definition the document names (a stale id, an id of another
+        // tree) would otherwise resolve to whatever node holds that number, and the type would
+        // silently belong to another definition
+        String found_name;
+        switch (definition->kind) {
+        case NodeKind::ClassDef: found_name = str(((ClassDef*)definition)->name); break;
+        case NodeKind::FunctionDef: found_name = str(((FunctionDef*)definition)->name); break;
+        case NodeKind::TypeAlias: found_name = str(((TypeAlias*)definition)->name); break;
+        default: break;
+        }
+        if (found_name.empty() || std::string(found_name.begin(), found_name.end()) != named) {
+            throw AstJsonError(fmtstr(
+                "{}: `{}` names the definition `{}` and the node with that id is `{}`",
+                kind, name, named, str(definition->kind).data()));
+        }
+        return static_cast<StmtNode*>(definition);
     }
 
     // a node a slot that holds one expression requires: the export always writes it, and a node
@@ -964,7 +1077,7 @@ struct Reader {
             }
             // the family of the slot is checked before the node is made: a node of another family
             // there is an error, and the tree keeps no node the passes would dereference
-            Node* child = import_any(root, item, options, depth + 1, name);
+            Node* child = import_any(root, item, options, depth + 1, name, definitions);
             check_family(child, family_of<T>(), name);
             // a slot of one kind (the comments inside brackets are Comment nodes): an expression of
             // another kind there would be read as a Comment
@@ -1064,7 +1177,7 @@ struct Reader {
             throw AstJsonError(fmtstr("{}: `{}` holds a {}, not `{}`", std::string(this->kind),
                                       name, kind_name<T>(), named));
         }
-        return import_node<T>(root, *value, options, depth + 1, where);
+        return import_node<T>(root, *value, options, depth + 1, where, definitions);
     }
 
     // the member named name was read (a member read through another reader: the range of a node)
@@ -1103,8 +1216,13 @@ struct Reader {
     // that holds it, and check_recursion counts it (a document nested deeper than the recursion
     // limit is an AstJsonError, on every platform: WebAssembly has no measurable JS stack)
     int                  depth = 0;
+    // the nodes of the tree being imported by id (Node::id): a reference to a node the export
+    // writes as a name and an id (the `def` of a ClassType and of a TypeVarType) is looked up here,
+    // so the imported tree holds the node of the tree and not a copy of it. Null when the import
+    // numbers no node (ImportOptions::assign_ids false): a reference is then an error
+    std::map<uint32, Node*>* definitions = nullptr;
 
-    private:
+  private:
     std::unordered_set<std::string> read;
 };
 
@@ -1254,9 +1372,10 @@ TypeParam::Kind type_param_kind(std::string const& name) {
 }
 
 // the kinds the import reads: one line per kind, the `read` of the kind next to the `fields` of
-// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError: the type
-// expressions sema makes (DictType, ArrayType, ...), the modules of an interactive session, the
-// kinds the VM makes and the patterns (LYTHON_IMPORT_PATTERNS, read by read_pattern).
+// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError: the kinds the VM
+// makes and the patterns (LYTHON_IMPORT_PATTERNS, read by read_pattern). The type expressions sema
+// makes (DictType, ArrayType, ...), the modules of an interactive session and the type variables
+// are read: a tool that reads the document of an analysed module reads the tree it is given.
 //
 // The list is the one the readers are generated from (LYTHON_FORWARD_READ below) and the one
 // import_any dispatches on: a kind that is here and not read is a kind the import drops.
@@ -1318,7 +1437,18 @@ TypeParam::Kind type_param_kind(std::string const& name) {
     X(Match, read)                      \
     X(Inline, read)                     \
     X(Break, read)                      \
-    X(Continue, read)
+    X(Continue, read)                   \
+    X(DictType, read)                   \
+    X(ArrayType, read)                  \
+    X(SetType, read)                    \
+    X(TupleType, read)                  \
+    X(Arrow, read)                      \
+    X(ClassType, read)                  \
+    X(BuiltinType, read)                \
+    X(TypeVarType, read)                \
+    X(Interactive, read)                \
+    X(Expression, read)                 \
+    X(FunctionType, read)
 
 // the kinds the import reads that are not in LYTHON_IMPORT_KINDS: the patterns of a `match`, read
 // by the member that holds one (read_pattern). A document that holds a pattern where no pattern is
@@ -1352,6 +1482,12 @@ NodeKind node_of_kind(std::string const& name) {
 Pattern*  read_pattern(Reader& reader, json::Value const& value);
 Arg       read_arg(Reader& reader, json::Value const& value);
 Arguments read_arguments(Reader& reader, json::Value const& value);
+// the arguments of a type: the `argtypes` of a FunctionType and the `args` of an Arrow are the
+// types of the arguments, an array of node documents. An argument of a type may be null: the
+// argument of an arrow sema built holds the type of each parameter and none for a parameter it has
+// no type of (a parameter of a generic def whose annotation is a type variable of another module)
+Array<ExprNode*> read_type_arguments(Reader& reader, json::Value const& value,
+                                     std::string const& kind);
 Keyword   read_keyword(Reader& reader, json::Value const& value);
 Alias     read_alias(Reader& reader, json::Value const& value);
 Comprehension read_comprehension(Reader& reader, json::Value const& value);
@@ -1421,6 +1557,35 @@ Arguments read_arguments(Reader& reader, json::Value const& value) {
     args.comments = fields.comments("comments");
     fields.finish();
     return args;
+}
+
+// the arguments of a type: the `argtypes` of a FunctionType and the `args` of an Arrow hold the
+// types of the arguments and not the arguments themselves, so the document holds an array of node
+// documents and the import reads one node per argument, exactly as the export writes them.
+//
+// An element may be null: sema builds an arrow whose argument is the type of a parameter and none
+// for a parameter it has no type of (an unannotated parameter of a generic def, a parameter whose
+// annotation is a type variable of a module that was not analysed), and the export writes that
+// argument as null. The imported arrow holds a null there, as the one sema built does
+Array<ExprNode*> read_type_arguments(Reader& reader, json::Value const& value,
+                                     std::string const& kind) {
+    Array<ExprNode*> types;
+    for (json::Value const& item: value.as_array()) {
+        if (item.is_null()) {
+            types.push_back(nullptr);
+            continue;
+        }
+        if (!item.is_object()) {
+            throw AstJsonError(fmtstr("{}: an argument of a type is an object", kind));
+        }
+        // the type of an argument of a type is an expression: import_any makes the node of the
+        // kind the document names and the family of the member is checked here
+        Node* child = import_any(reader.root, item, reader.options, reader.depth + 1,
+                                 "an argument of a type", reader.definitions);
+        reader.check_family(child, NodeFamily::Expression, "an argument of a type");
+        types.push_back(static_cast<ExprNode*>(child));
+    }
+    return types;
 }
 
 Keyword read_keyword(Reader& reader, json::Value const& value) {
@@ -1583,7 +1748,7 @@ Pattern* read_pattern(Reader& reader, json::Value const& value) {
 #define CASE(node_kind) \
     if (name == #node_kind) { \
         return import_node<node_kind>(reader.root, value, reader.options, reader.depth + 1, \
-                                      reader.kind.c_str()); \
+                                      reader.kind.c_str(), reader.definitions); \
     }
     LYTHON_IMPORT_PATTERNS(CASE)
 #undef CASE
@@ -1739,7 +1904,10 @@ void read(Reader& reader, Attribute* n) {
 }
 void read(Reader& reader, Subscript* n) {
     n->value = reader.required_node("value");
-    n->slice = reader.required_node("slice");
+    // the slice may be null: sema builds a subscript whose slice is the type of an argument it has
+    // no type of (`Iterable[<no type>]` of an unannotated parameter of a generic def), and the
+    // export writes that slice as null
+    n->slice = reader.node("slice");
     n->ctx = optional_expr_context(reader, "ctx");
     reader.finish();
 }
@@ -1874,7 +2042,8 @@ void read(Reader& reader, XML* n) {
     }
     n->children = reader.expr_nodes("children");
     n->self_closing = reader.boolean("self_closing");
-    reader.finish();}
+    reader.finish();
+}
 void read(Reader& reader, Comment* n) {
     n->comment = reader.text("comment");
     n->element = reader.integer("element");
@@ -2071,6 +2240,94 @@ void read(Reader& reader, Inline* n) {
     n->body = reader.stmt_nodes("body");
     reader.finish();
 }
+void read(Reader& reader, FunctionType* n) {
+    // the arguments of a type: the types of its arguments, an array of node documents
+    n->argtypes = read_type_arguments(reader, reader.array_of("argtypes"), "FunctionType");
+    n->returns = reader.node("returns");
+    reader.finish();
+}
+
+// the type expressions: sema makes them and the parser does not, so a document of a module that
+// was only parsed holds none of them. They are read here all the same: a tool that reads the
+// document of an analysed module (a hover over an annotation, a definition that crosses a module)
+// reads the tree it is given, and a kind the import refuses there is a kind it drops.
+//
+// The slots below are read as the ones sema fills: a type of an element of a container is null for
+// an empty literal (`x = []` is an ArrayType with no value, `{}` a DictType with no key and no
+// value), the tuple type of an empty tuple holds no element, and an argument of an arrow is null
+// for a parameter sema has no type of. The import reads those as null, as the tree sema made them
+void read(Reader& reader, DictType* n) {
+    n->key = reader.node("key");
+    n->value = reader.node("value");
+    reader.finish();
+}
+void read(Reader& reader, ArrayType* n) {
+    n->value = reader.node("value");
+    reader.finish();
+}
+void read(Reader& reader, SetType* n) {
+    n->value = reader.node("value");
+    reader.finish();
+}
+void read(Reader& reader, TupleType* n) {
+    // the types of the elements: null for an element of a type sema does not know, and no element
+    // at all for the type of an empty tuple (`()`), which is a tuple type of no element
+    n->types = reader.nullable_nodes<ExprNode>("types");
+    n->variadic = reader.boolean("variadic");
+    reader.finish();
+}
+void read(Reader& reader, Arrow* n) {
+    // the arguments of a type are the types of its arguments (the arguments of an arrow sema built
+    // -- names, defaults, kwonly -- are not in the document). An argument is null for a parameter
+    // sema has no type of
+    n->args = read_type_arguments(reader, reader.array_of("args"), "Arrow");
+    n->returns = reader.node("returns");
+    n->variadic = reader.boolean("variadic");
+    reader.finish();
+}
+void read(Reader& reader, ClassType* n) {
+    // the class of the type: a reference to it (its name and its id), looked up in the tree the
+    // import is making, so the type holds the class of that tree and not a copy of it
+    n->def = (ClassDef*)reader.definition_ref("def", "the definition of a class type",
+                                             {NodeKind::ClassDef});
+    reader.finish();
+}
+void read(Reader& reader, BuiltinType* n) {
+    n->name = reader.identifier("name");
+    // the native macro of a builtin type is a function pointer: the document holds the name of the
+    // type and nothing else, so the imported type is the lookup of that name and not the one sema
+    // built (docs/ast.rst)
+    reader.finish();
+}
+void read(Reader& reader, TypeVarType* n) {
+    n->name = reader.identifier("name");
+    // the definition the parameter belongs to: two `def f[T]` hold two different T, and equal()
+    // tells them apart by that pointer. It is a reference to the definition, looked up in the tree
+    // the import is making, and only a definition declares a type variable.
+    //
+    // Null when the document holds none: sema copies a type across modules without its def
+    // (LY_COPY_TYPE, src/sema/sema.cpp), so a type variable of a definition of another module has
+    // no def and the export writes no `def` for it. The imported type variable holds none too
+    // (docs/ast.rst)
+    json::Value const* reference = reader.optional("def");
+    if (reference != nullptr && !reference->is_null()) {
+        n->def = reader.definition_ref("def", "the definition of a type variable",
+                                       {NodeKind::FunctionDef, NodeKind::ClassDef,
+                                        NodeKind::TypeAlias});
+    }
+    reader.finish();
+}
+
+// the modules of an interactive session and of a compile: the parser makes them (parse_interactive,
+// parse_expression) and a tool that reads the document of one of them reads it here
+void read(Reader& reader, Interactive* n) {
+    n->body = reader.stmt_nodes("body");
+    reader.finish();
+}
+void read(Reader& reader, Expression* n) {
+    n->body = reader.required_node("body");
+    reader.finish();
+}
 
 // the patterns of a `match`: one `read` per pattern, next to the `fields` of the same pattern
 void read(Reader& reader, MatchValue* n) {
@@ -2165,8 +2422,7 @@ void read(Reader& reader, MatchOr* n) {
     reader.finish();
 }
 
-// the kinds the import does not read: the statements with a body, the patterns, the type
-// expressions sema makes, the modules of an interactive session (see docs/ast.rst)
+// the kinds the import does not read: the kinds the VM makes (see docs/ast.rst)
 [[noreturn]] void import_unsupported(json::Value const& value) {
     json::Value const* kind = value.find("kind");
     throw AstJsonError(fmtstr("the import does not read the kind `{}`",
@@ -2238,14 +2494,19 @@ void read_location(T* node, Reader& reader) {
 
 // the `type` member of a node: a Name node holding the printed type (ImportOptions::import_types).
 // Lossy: a printed type is not a type expression, the sema types of the imported tree are not
-// filled in, and only the type of a Name can hold one (a FunctionDef holds an Arrow)
+// filled in, and only the type of a Name can hold one (the type of a FunctionDef is an Arrow and
+// the type of a ClassDef a ClassType: the text of the type of a def is read back nowhere)
 void read_type(Node* node, Reader& reader) {
     json::Value const* type = reader.optional("type");
     if (!reader.options.import_types || type == nullptr || !type->is_string()) {
         return;
     }
+    String const printed(type->as_string().data(), type->as_string().size());
+    // an empty printed type is no type: a Name of no name would print as `0`
+    if (printed.empty()) {
+        return;
+    }
     if (Name* name_node = cast<Name>(node)) {
-        String printed(type->as_string().data(), type->as_string().size());
         // the type of a Name is a Name holding the printed text: the node is made under the tree
         // (new_object), like every node of the import, and it holds the text as its name
         Name* text = node->new_object<Name>();
@@ -2275,8 +2536,9 @@ char const* kind_name() {
 // (import_any dispatches on it), the readers are the `read` of LYTHON_IMPORT_KINDS
 template <typename T>
 T* import_node(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-               char const* where) {
-    return import_into<T>(root, static_cast<T*>(nullptr), value, options, depth, where);
+               char const* where, std::map<uint32, Node*>* definitions) {
+    return import_into<T>(root, static_cast<T*>(nullptr), value, options, depth, where,
+                          definitions);
 }
 
 // the node of the document of a kind. `existing` is null: the node is made under `root`
@@ -2285,7 +2547,7 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
 // the module would hold the body of the document while the module the caller gets keeps none
 template <typename T>
 T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions const& options,
-                int depth, char const* where) {
+                int depth, char const* where, std::map<uint32, Node*>* definitions) {
     check_recursion(depth);
     if (!value.is_object()) {
         throw AstJsonError(fmtstr("a node is an object ({} of {} holds {})",
@@ -2295,6 +2557,7 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
     }
     Reader reader(root, value, options, "the node");
     reader.depth = depth;
+    reader.definitions = definitions;
     json::Value const* kind = reader.optional("kind");
     if (kind == nullptr || !kind->is_string()) {
         throw AstJsonError("a node has a kind");
@@ -2306,11 +2569,6 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
         throw AstJsonError(fmtstr("{}: the document says `{}`, not `{}`", where, name, expected));
     }
 
-    // the node is made under `root` (new_object), or it is the one the caller holds, and its id
-    // is the one the document names: the export writes the id of a node before the ones of its
-    // children, so the ids of the document are not the ones NodeIds::next() hands the nodes of an
-    // import that reads them in the order of the document. The member is read here (a member of a
-    // node is read once)
     T* node = existing == nullptr ? root->new_object<T>() : existing;
     // the id is read whether the import numbers the nodes or not: a document with `assign_ids`
     // false holds no id (the export writes them and the reader gives them back), so the member is
@@ -2327,14 +2585,23 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
         }
         if (number > 0) {
             node->Node::id = uint32(number);
+            // the node is in the tree by the id the document names: a reference the document holds
+            // for another node (the `def` of a ClassType) is looked up in this table
+            if (reader.definitions != nullptr) {
+                (*reader.definitions)[node->Node::id] = node;
+            }
         }
     }
     read_location(node, reader);
     read_type(node, reader);
     // the members of the node: the reader of the kind reads them, the members it never read are
     // an error (Reader::finish)
-    Reader fields(root, reader.object_of("fields"), options, name);
+    Reader fields(root, reader.object_of("fields"), options, name, name);
     fields.depth = depth;
+    // the table of the nodes of the tree by id: the fields reader is the one the readers of the
+    // members are made with, and a member that holds a reference to a node of that tree (the `def`
+    // of a ClassType) looks it up in it
+    fields.definitions = reader.definitions;
     // the comment at the end of the line of a statement: the export writes it as a member of the
     // fields of every statement, so the reader of the fields reads it whatever the kind is. It is
     // read before read_dispatch so that the finish() inside each read() does not report it as
@@ -2342,15 +2609,19 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
     // (the export writes one for every statement), so it is read here and not by the reader of a
     // member: the member of a statement holds one node, and that node is a Comment
     json::Value const* comment = fields.optional("comment");
-    if (comment != nullptr && !comment->is_null()) {
+    if (comment != nullptr && !comment->is_null() && node->Node::kind != NodeKind::Comment) {
         // the export writes the comment of a statement as a member of its fields whatever the kind
         // of the statement is, and the import reads it whatever the kind is too. A comment the
         // document holds as null is no comment (the export writes the ones a statement has not as
         // null), and a statement of another family (an expression of the body of a module) holds
         // no comment
+        Comment* text = fields.node_of_kind<Comment>("comment", "a comment");
         if (node->family() == NodeFamily::Statement) {
-            Comment* text = fields.node_of_kind<Comment>("comment", "a comment");
             ((StmtNode*)node)->comment = text;
+        } else {
+            // a node of another family (a Comment is an expression): the member is read and the
+            // node keeps no comment of its own
+            (void)text;
         }
     }
     fields.mark("comment");
@@ -2364,13 +2635,14 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
 // the node of the document, of the kind it names: the entry point of the readers, the one
 // import_node and import_module use
 Node* import_any(Node* root, json::Value const& value, ImportOptions const& options, int depth,
-                 char const* where) {
+                 char const* where, std::map<uint32, Node*>* definitions) {
     check_recursion(depth);
     if (!value.is_object()) {
         throw AstJsonError("a node is an object");
     }
     Reader reader(root, value, options, "the node");
     reader.depth = depth;
+    reader.definitions = definitions;
     json::Value const* kind = reader.optional("kind");
     if (kind == nullptr || !kind->is_string()) {
         throw AstJsonError("a node has a kind");
@@ -2378,15 +2650,14 @@ Node* import_any(Node* root, json::Value const& value, ImportOptions const& opti
     std::string const name = kind->as_string();
     reader.kind = name;
     NodeKind const found = node_of_kind(name);
-    // the kinds the import does not read: the type expressions sema makes, the modules of an
-    // interactive session and the kinds the VM makes (docs/ast.rst). They are not in
+    // the kinds the import does not read: the kinds the VM makes (docs/ast.rst). They are not in
     // LYTHON_IMPORT_KINDS and not in LYTHON_IMPORT_PATTERNS, so the message names the kind
     if (found == NodeKind::Invalid) {
         throw AstJsonError(fmtstr("the import does not read the kind `{}`", name));
     }
 #define CASE(node_kind, read) \
     if (found == NodeKind::node_kind) { \
-        return import_node<node_kind>(root, value, options, depth, where); \
+        return import_node<node_kind>(root, value, options, depth, where, definitions); \
     }
     LYTHON_IMPORT_KINDS(CASE)
 #undef CASE
@@ -2448,26 +2719,79 @@ auto import_guarded(Fun&& fun) -> decltype(fun()) {
     }
 }
 
-Node* import_node(Node* root, json::Value const& value, ImportOptions const& options) {
+// every node of the tree under `root`, in the order the tree walk visits them: the nodes of a
+// tree the import reads a document into, so a reference the document holds for a definition of
+// that tree (the `def` of a ClassType and of a TypeVarType) is looked up by its id
+Array<Node*> tree_nodes(Node* root) {
+    Array<Node*> nodes;
+    if (root == nullptr) {
+        return nodes;
+    }
+    nodes.push_back(root);
+    for (size_t index = 0; index < nodes.size(); ++index) {
+        Node* node = nodes[index];
+        for (GCObject* child: node->get_children()) {
+            if (Node* sub = dynamic_cast<Node*>(child)) {
+                nodes.push_back(sub);
+            }
+        }
+    }
+    return nodes;
+}
+
+Node* import_node(Node* root, json::Value const& value, ImportOptions const& options, Node* into) {
     if (root == nullptr) {
         throw AstJsonError("the import needs the node the tree belongs to");
     }
-    return import_guarded([&] { return import_any(root, value, options, 0, ""); });
-}
-
-std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions const& options) {
-    // the module is made with `new`, like the one of Parser::parse_module: the caller owns it
-    if (options.assign_ids) {
-        NodeIds::begin();
-    }
-    struct CloseIds {
-        bool        opened;
-        ~CloseIds() {
-            if (opened) {
-                NodeIds::end();
+    // the nodes the document numbers are looked up by id when a reference names one (the `def` of a
+    // ClassType and of a TypeVarType): the nodes of the tree the document is read into, or an empty
+    // table when the document is read on its own -- a document of a fragment holds no definition to
+    // refer to, so a reference there is an error
+    std::map<uint32, Node*> definitions;
+    if (into != nullptr) {
+        for (Node* node: tree_nodes(into)) {
+            if (node->id != 0) {
+                definitions[node->id] = node;
             }
         }
-    } close_ids{options.assign_ids};
+    }
+    return import_guarded(
+        [&] { return import_any(root, value, options, 0, "", &definitions); });
+}
+
+// the nodes of the tree `root`, by the id the document gives them: a reference the document holds
+// for a definition of that tree (the `def` of a ClassType and of a TypeVarType) is looked up by
+// that number
+std::map<uint32, Node*> definition_ids(Node* root) {
+    std::map<uint32, Node*> definitions;
+    for (Node* node: tree_nodes(root)) {
+        if (node->id != 0) {
+            definitions[node->id] = node;
+        }
+    }
+    return definitions;
+}
+
+// the ids of the document are the ids of the nodes: the sequence of NodeIds is opened for the time
+// the document is read (as Parser::parse_module does) and closed when it is read
+struct IdsOfTheDocument {
+    bool opened;
+    IdsOfTheDocument(ImportOptions const& options): opened(options.assign_ids) {
+        if (opened) {
+            NodeIds::begin();
+        }
+    }
+    ~IdsOfTheDocument() {
+        if (opened) {
+            NodeIds::end();
+        }
+    }
+};
+
+// the module of the document, made with `new` like the module of Parser::parse_module: the caller
+// owns it and deletes it (its children go with it)
+std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions const& options) {
+    IdsOfTheDocument const ids(options);
 
     uint32 id = 0;
     if (options.assign_ids) {
@@ -2480,10 +2804,19 @@ std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions co
     std::unique_ptr<Module> module(new Module(id));
     module->class_id = meta::type_id<Module>();
 
+    // the nodes the document numbers, by the id the document gives them: a reference the document
+    // holds for a definition (the `def` of a ClassType and of a TypeVarType) is looked up here, so
+    // the imported tree holds the definition of that tree and not a copy of it
+    std::map<uint32, Node*> definitions;
+    if (options.assign_ids) {
+        definitions[module->Node::id] = module.get();
+    }
+
     // the module is the root and the node the document is read into: every other node of the
     // document is made under it, and no second module is made under it (a module under the module
     // would hold the body of the document while this one keeps none)
-    import_guarded([&] { import_into<Module>(module.get(), module.get(), value, options, 0, ""); });
+    import_guarded(
+        [&] { import_into<Module>(module.get(), module.get(), value, options, 0, "", &definitions); });
     return module;
 }
 
@@ -2495,6 +2828,26 @@ std::unique_ptr<Module> import_module_json(std::string_view text, ImportOptions 
     return import_module(json::parse(text), options);
 }
 
+// the document is read into a module of the tree the caller already owns: the import takes no
+// ownership of it and returns that same module
+Module* import_module_into(json::Value const& value, Module* into, ImportOptions const& options) {
+    if (into == nullptr) {
+        throw AstJsonError("the import needs the module the document is read into");
+    }
+    IdsOfTheDocument const ids(options);
+    // the nodes of the tree by the id the document gives them: a reference the document holds for
+    // a definition of that tree is looked up here, so the type holds the definition of that tree
+    // and not a copy of it
+    std::map<uint32, Node*> definitions = definition_ids(into);
+    import_guarded([&] { import_into<Module>(into, into, value, options, 0, "", &definitions); });
+    return into;
+}
+
+Module* import_module_into_json(std::string_view text, Module* into,
+                                ImportOptions const& options) {
+    return import_module_into(json::parse(text), into, options);
+}
+
 }  // namespace lython
 
 // the node of the document of a kind the caller names: the definition of the template above (it
@@ -2503,8 +2856,20 @@ std::unique_ptr<Module> import_module_json(std::string_view text, ImportOptions 
 namespace lython {
 
 template <typename T>
-T* import_node(Node* root, json::Value const& value, ImportOptions const& options) {
-    return import_node<T>(root, value, options, 0, "");
+T* import_node(Node* root, json::Value const& value, ImportOptions const& options, Node* into) {
+    // the nodes of the tree the document is read into, by the id the document gives them: a
+    // reference the document holds for a definition of that tree (the `def` of a ClassType and of
+    // a TypeVarType) is looked up here. Null: the table is empty, a document of a fragment holds
+    // no definition to refer to, so a reference the document holds is an error
+    std::map<uint32, Node*> definitions;
+    if (into != nullptr) {
+        for (Node* node: tree_nodes(into)) {
+            if (node->id != 0) {
+                definitions[node->id] = node;
+            }
+        }
+    }
+    return import_node<T>(root, value, options, 0, "", &definitions);
 }
 
 // every kind the import reads is instantiated here, so a tool that names one of them links: the
@@ -2512,11 +2877,13 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
 // declared and not instantiated would be a link error. The two lists are the ones the readers are
 // generated from, so the kinds of the two lists are exactly the ones the import reads
 #define LYTHON_INSTANTIATE(node_kind, _) \
-    template node_kind* import_node<node_kind>(Node*, json::Value const&, ImportOptions const&);
+    template node_kind* import_node<node_kind>(Node*, json::Value const&, ImportOptions const&, \
+                                              Node*);
 LYTHON_IMPORT_KINDS(LYTHON_INSTANTIATE)
 #undef LYTHON_INSTANTIATE
 #define LYTHON_INSTANTIATE_PATTERN(node_kind) \
-    template node_kind* import_node<node_kind>(Node*, json::Value const&, ImportOptions const&);
+    template node_kind* import_node<node_kind>(Node*, json::Value const&, ImportOptions const&, \
+                                              Node*);
 LYTHON_IMPORT_PATTERNS(LYTHON_INSTANTIATE_PATTERN)
 #undef LYTHON_INSTANTIATE_PATTERN
 

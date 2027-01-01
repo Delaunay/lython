@@ -195,7 +195,9 @@ A definition of another module is answered from that module. The AST of an impor
 owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
 text of the file the module was read from (``ImportLib::module_file``), never with the text of the
 client. The uri of a module is the uri the client opened it under when the server holds it as one
-of its documents, and the file the importer read it from otherwise.
+of its documents, and the file the importer read it from otherwise, which is not always the same
+string for one file: a location the server builds from the file the importer read is written with a
+slash of its own (see the limits below).
 
 The references
 --------------
@@ -227,6 +229,11 @@ and whatever ``includeDeclaration`` says: the declaration is only the definition
 when the client asked for it. The alias ``y`` is a reference only under its own word (see the
 limits below).
 
+A definition that is used nowhere has no reference: the answer is ``null``, not an empty array
+(``references``, ``src/lsp/navigation.cpp``). ``context.includeDeclaration`` does not change that:
+the declaration of a name that is used nowhere is answered only when the client asked for it, and
+then it is the one location of the answer.
+
 A ``Name`` that is not the module level binding of its word is a local: it is not a reference of
 the module name it shadows, and its definition is not answered. The scopes are the ones of the code
 query library (``tooling::local_names``, ``src/tooling/module.h``, python's LEGB rule): a ``def``,
@@ -241,6 +248,13 @@ Known limits of the navigation
 * a module the server did not read from a file (a module of the runtime, a module that was not
   found) has no definition location: its ranges are not about a source the client can open. Its
   references are still answered, from the documents that hold it;
+* the uri of a location the importer builds is written with a doubled slash: the file is made
+  absolute and prefixed with ``file://``, so on posix it is ``file:////tmp/x.py`` where the uri the
+  client opened the same file under is ``file:///tmp/x.py``. Measured in the flow of
+  ``tests/cli/lsp_document_flow.py``: the two references of the imported name are
+  ``file:////…/main.py``, while the definition of that use and the declaration of the references
+  are ``file:///…/pkg/greeter.py``. The two strings name one file, so a client compares a uri as a
+  path until this is fixed (b7b7f8818417);
 * the type parameters of ``def f[T]()`` are read as names of the scope around the ``def``;
 * a definition of another module is answered from the file the importer read: an unsaved change
   of that module in the client moves no range;

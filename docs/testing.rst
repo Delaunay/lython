@@ -38,6 +38,13 @@ the same order)::
 A program sema rejects on purpose (it tests the runtime errors) is listed in
 ``tests/sema/rvm_failures.txt``.
 
+Each of those ctests runs one program: ``rvm_test RVM_programs -c <name>`` selects the section
+named after the program. Catch2 runs *no* section when ``-c`` names none of them and the test case
+still passes, so a filter with a typo would go unnoticed; the program test cases record the
+sections they open (``require_section`` / ``require_a_section_ran``, ``tests/libtest.h``) and fail
+when a ``-c`` filter matched nothing. ``rvm_test.unknown_section`` runs
+``rvm_test RVM_programs -c lython_no_such_program`` with ``WILL_FAIL`` to keep that guard honest.
+
 The optimize level
 ------------------
 

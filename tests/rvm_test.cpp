@@ -1,6 +1,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "logging/logging.h"
+#include "libtest.h"
 #include "revision_data.h"
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
@@ -76,6 +77,7 @@ TEST_CASE("RVM_programs") {
 
     for (auto const& program: programs) {
         SECTION(program.stem().string()) {
+            require_section(program.stem().string());
             std::filesystem::path expected_path = program;
             expected_path.replace_extension(".out");
 
@@ -85,6 +87,7 @@ TEST_CASE("RVM_programs") {
             REQUIRE(exec.output == read(expected_path.string()));
         }
     }
+    require_a_section_ran();
 }
 
 // The programs again, collecting very often: an object the VM holds without rooting it
@@ -102,6 +105,7 @@ TEST_CASE("RVM_programs_gc_stress") {
 
     for (auto const& program: programs) {
         SECTION(program.stem().string()) {
+            require_section(program.stem().string());
             std::filesystem::path expected_path = program;
             expected_path.replace_extension(".out");
 
@@ -116,6 +120,7 @@ TEST_CASE("RVM_programs_gc_stress") {
             REQUIRE(exec.output == read(expected_path.string()));
         }
     }
+    require_a_section_ran();
 }
 
 // The programs again without the constant folding (comptime/fold.h): the folded and the
@@ -133,6 +138,7 @@ TEST_CASE("RVM_programs_no_fold") {
 
     for (auto const& program: programs) {
         SECTION(program.stem().string()) {
+            require_section(program.stem().string());
             std::filesystem::path expected_path = program;
             expected_path.replace_extension(".out");
 
@@ -142,6 +148,7 @@ TEST_CASE("RVM_programs_no_fold") {
             REQUIRE(exec.output == read(expected_path.string()));
         }
     }
+    require_a_section_ran();
 }
 
 // A callback loop inside native code (sorted(key=f), map(f, ...), any(generator)) collects:
@@ -175,6 +182,7 @@ TEST_CASE("RVM_gc_in_native_callbacks", "[parts]") {
     REQUIRE(programs.size() == 3 * per_part);  // the parts tests/CMakeLists.txt runs
     for (std::size_t part = 0; part < 3; part++) {
         SECTION("part" + std::to_string(part)) {
+            require_section("part" + std::to_string(part));
             for (std::size_t i = part * per_part; i < (part + 1) * per_part; i++) {
                 std::string const& code = programs[i];
                 INFO(code);
@@ -192,6 +200,7 @@ TEST_CASE("RVM_gc_in_native_callbacks", "[parts]") {
             }
         }
     }
+    require_a_section_ran();
 }
 
 TEST_CASE("RVM_uncaught_exception") {
@@ -1313,6 +1322,7 @@ TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
          {"asyncio_module", "asyncio_wait_timeout", "asyncio_channels", "threads_asyncio",
           "asyncio_streams"}) {
         SECTION(name) {
+            require_section(name);
             std::filesystem::path program =
                 std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm" / name;
             program.replace_extension(".py");
@@ -1350,6 +1360,7 @@ TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
     }
 
     SECTION("errors") {
+        require_section("errors");
         // the sockets need libuv: the portable backend has no I/O
         {
             std::stringstream out;
@@ -1380,6 +1391,7 @@ TEST_CASE("RVM_asyncio_loop_backends", "[parts]") {
                     std::string::npos);
         }
     }
+    require_a_section_ran();
 }
 
 // the "host" backend (rvm/loop.h): the host of a VM does its waits (the JSPI bundle of wasm
