@@ -273,7 +273,7 @@ nothing else. With no argument ``fuzz_test`` is the CI set:
   ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern`` (60 programs)
 * ``FUZZ_mutations``, ``FUZZ_mutations_strict_cli`` — the 16 seeds 0, 1, 2, 4, 5, 6, 7, 8, 9,
   12, 13, 15, 16, 17, 18, 19 of ``typed_program``: not every seed of 0..19, seeds 3, 10, 11 and
-  14 are left out of the curated list (see `The seeds, the ctests and the long sweep`_)
+  14 are left out of the curated list (see below)
 * ``FUZZ_mutations_corpus`` — the checked-in corpus, no seed at all
 
 Four ctests run them, all with the label ``fuzz``: ``fuzz`` runs the whole binary, and
@@ -330,12 +330,25 @@ list and not 0..15: seeds 3, 10, 11 and 14 are left out because the mutation eng
 a mutation to the programs those seeds generate (``delete_definition`` on them picks a name that
 is assigned again later, so the mutant is a valid program and the case fails although lython is
 right). A long sweep walks every seed and is red on what the curated list never reached, so
-``make fuzz-long`` is red today and exits non-zero: the ``delete_definition`` mutants of the
-seeds 100006 and 100007 are accepted by lython, and of the 200 seeds 500000..500199 that
-``FUZZ_COUNT=200 FUZZ_SEED_BASE=500000`` walks, nine (500068, 500071, 500074, 500106, 500123,
-500131, 500137, 500170, 500171) are. Every one is written to ``fuzz_failures/`` with its
-decision path -- that is the program a ticket about them carries. The gap is the mutation
-engine's and not the sweep's, and it is a ticket of its own. A sweep that found nothing at all
+``make fuzz-long`` is red today and exits non-zero.
+
+What it walks into, measured on this tree (Debug, ``--seed-base 100000 --count 2000``, 3m57s,
+11790 assertions, 95 failed -- every one of them ``FUZZ_module_parses``):
+
+* the ``module`` rule writes python that does not parse on 43 of the 2000 seeds (2.2%), from
+  ``await`` in a position python forbids it -- ``def b(kwargs, /, cls: await "".kwargs)`` and
+  ``def k[b: ( await "hello"), ...]``. That is a bug of the *generator*, not of lython: the
+  parser is right to refuse both lines. The CI set (``module`` seeds 0..7) is clean; over
+  ``--count 200`` it is 21 of 200 (10.5%), and over the 50 seeds 500000..500049 that
+  ``FUZZ_COUNT=50 FUZZ_SEED_BASE=500000`` walks, 8 of 50 (16%). The rate is not uniform, so a
+  short sweep is not a small sample of the long one.
+* ``FUZZ_module_parses`` checks that with a fatal ``REQUIRE`` and one ``DYNAMIC_SECTION`` per
+  seed, and a fatal assertion aborts the process: the sweep dies on the first bad seed (100012
+  here) with ``SIGABRT`` and never reaches the ones after it. The 95 above are what Catch2 had
+  reported when it died, not a count of bad seeds.
+
+Every failure is written to ``fuzz_failures/`` with its decision path -- that is the program a
+ticket about it carries. Both gaps are tickets of their own. A sweep that found nothing at all
 would be a sweep that checked nothing, and the cases say so (``FUZZ_mutations`` fails when every
 mutant of its seeds was skipped).
 
