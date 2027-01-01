@@ -31,6 +31,7 @@ SET(TEST_LIBRARIES
 # generate-then-break tests link it too), the `fuzzer` command line alone in its own file
 ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/fuzz_harness.cpp
+  fuzzer/fuzz_mutate.cpp
   fuzzer/gr_expression.cpp
   fuzzer/gr_statement.cpp
   fuzzer/gr_pattern.cpp
@@ -55,6 +56,11 @@ TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
 # (two printer bugs the grammar writes hit on most seeds, reported to the project); it is tagged
 # `[!shouldfail]` in the source, so the binary exits 0 while it fails and this ctest turns red the
 # moment the printer is fixed -- that is when the tag comes off.
+#
+# The eight seeds of `module` round trip since the constants of a tree are compared by
+# Value::operator== (src/ast/values/value.cpp, src/ast/ops/equality.cpp): `equal` reads the values
+# of the types it did not know, and the two printer bugs above were the only difference left. The
+# tag is off in the source, as the note above says it would be.
 ADD_EXECUTABLE(fuzz_test main.cpp fuzz_test.cpp ${TEST_HEADERS})
 TARGET_LINK_LIBRARIES(fuzz_test liblythonfuzz ${TEST_LIBRARIES})
 ADD_DEPENDENCIES(fuzz_test liblython liblogging liblythonfuzz)
@@ -66,6 +72,29 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
 SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
+
+# the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program,
+# FUZZ_mutations_strict_cli runs the same mutants through the CLI contract and
+# FUZZ_mutations_corpus pins them on tests/fuzz/cases/mutation_base.py, so one of them can be
+# run by itself while `fuzz` keeps the whole binary. One ctest per case, so a failure names the
+# case that broke; a run that wants all three asks for them in one comma-separated case spec
+# (`fuzz_test "FUZZ_mutations,FUZZ_mutations_strict_cli,FUZZ_mutations_corpus"`), Catch2's `-c`
+# being the section filter, not the case selector
+ADD_TEST(
+  NAME fuzz.mutations
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations)
+SET_TESTS_PROPERTIES(fuzz.mutations PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.strict_cli
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_strict_cli)
+SET_TESTS_PROPERTIES(fuzz.mutations.strict_cli PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.corpus
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_corpus)
+SET_TESTS_PROPERTIES(fuzz.mutations.corpus PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
@@ -97,8 +126,9 @@ ENDMACRO(TEST_MACRO)
 
 # the slow test cases (tagged [parts], excluded from the ctest of their file) are split in Catch2
 # sections: one ctest per section, <name>.<case>.<section>, keeps each well under the 60s
-# per-test timeout of CI (and the sanitized builds fast enough). `-c <section>` of an unknown
-# section passes: the cases with numbered parts check that they have exactly these
+# per-test timeout of CI (and the sanitized builds fast enough). A `-c <section>` that names no
+# section fails the test case (require_section / require_a_section_ran of tests/libtest.h): the
+# parts of a case are also checked by the case itself (the numbered parts REQUIRE their count)
 MACRO(TEST_PARTS NAME CASE)
   FOREACH(PART ${ARGN})
     ADD_TEST(
@@ -175,10 +205,27 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
       rvm_no_fold.${RVM_PROGRAM_NAME} rvm_core.${RVM_PROGRAM_NAME} APPEND PROPERTY LABELS threads)
   ENDIF()
 ENDFOREACH()
+# a `-c` that names no section fails the test case: Catch2 runs no section of the test case and
+# the run would exit 0 (a typo in a hand written filter went unnoticed). The ctests above are
+# generated from the glob of tests/rvm/*.py, so they cannot name a program that is not there; this
+# one is the hand written filter, run on purpose with a name that is not a program. WILL_FAIL:
+# ctest passes only while the binary exits non-zero, i.e. only while the guard works
+ADD_TEST(
+  NAME rvm_test.unknown_section
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs" -c lython_no_such_program)
+SET_TESTS_PROPERTIES(rvm_test.unknown_section PROPERTIES WILL_FAIL TRUE)
 TEST_MACRO(rvm_library . "~RVM_programs_without_library")
 TEST_MACRO(rvm_threads . "~[parts]")
 TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
 TEST_PARTS(rvm_threads RVM_concurrent_vms_gc_stress part0 part1 part2 part3 part4)
+# the line and branch coverage of the register VM (src/rvm/coverage.h): the programs are under
+# tests/coverage/, not under tests/rvm/ (every tests/rvm/*.py is compared against CPython and
+# spawns five ctests)
+TEST_MACRO(rvm_coverage . "~RVM_coverage_concurrent")
+ADD_TEST(NAME rvm_coverage.concurrent WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_coverage_test RVM_coverage_concurrent)
+SET_TESTS_PROPERTIES(rvm_coverage.concurrent PROPERTIES LABELS threads)
 TEST_MACRO(rvm_capabilities .)
 TEST_MACRO(rvm_sandbox .)
 # the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
@@ -249,6 +296,15 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage jsonrpc_test)
 ENDIF()
 ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
+
+# The tooling queries: they need the index, the analyser that built it and the JSON of the
+# results the MCP tools return.
+ADD_EXECUTABLE(tooling_query_test tooling_query_test.cpp)
+TARGET_LINK_LIBRARIES(tooling_query_test liblythontooling liblogging Catch2::Catch2WithMain)
+add_test(NAME tooling_query COMMAND tooling_query_test)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage tooling_query_test)
+ENDIF()
 
 # the code query library alone (src/tooling): the modules, the symbol table, the call graph
 TEST_MACRO(tooling .)
@@ -457,6 +513,21 @@ SET_TESTS_PROPERTIES(lython_lsp_document_flow PROPERTIES
   # CMake, which would match any capital E of the output
   FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
 
+# the same flow over two documents of a package: the package is written in a temporary directory,
+# the two documents are opened, the hover of the name one imports from the other, the change of the
+# importing document and its hover, the close of it. The client is a script of its own
+ADD_TEST(
+  NAME lython_lsp_cross_document
+  WORKING_DIRECTORY .
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_cross_document.py ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp_cross_document PROPERTIES
+  TIMEOUT 30
+  PASS_REGULAR_EXPRESSION "lsp cross document flow: ok"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
+
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
   NAME lython_rvm_syntax_error
@@ -479,6 +550,19 @@ SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+# --strict and the imports: a module the VM cannot import (no loader, no directory of the search
+# path, no native or frozen module has it) is a ModuleNotFoundError, reported even though its
+# content stays unknown; without --strict the program catches it and runs
+ADD_TEST(
+  NAME lython_rvm_strict_import
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\"; \"$0\" rvm --strict --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict_import.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES
+  PASS_REGULAR_EXPRESSION "^caught\n[^\n]*strict_import.ly:2: ModuleNotFoundError: No module named 'no_such_module_xyz'\n1 error")
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "caught\n[^\n]*caught")
 # the sandbox flags (rvm/limits.h): --sandbox refuses the modules that touch the OS and captures
 # the output, --allow grants exactly the capabilities it names, --deny takes names out of the whole
 # set, an unknown name is an error. One test per run: ctest matches a PASS_REGULAR_EXPRESSION
@@ -554,6 +638,50 @@ SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES
   PASS_REGULAR_EXPRESSION "^hello.120.read: # the.status=0")
 SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "stopped:")
+# python's -O (`lython rvm -O`): the asserts are left out, neither their test nor their message is
+# evaluated, and __debug__ is false so the `if __debug__:` block is gone from the code
+ADD_TEST(
+  NAME lython_rvm_optimize
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize PROPERTIES
+  PASS_REGULAR_EXPRESSION "^side effect ran\nstatus=1")
+SET_TESTS_PROPERTIES(lython_rvm_optimize PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "debug block")
+ADD_TEST(
+  NAME lython_rvm_optimize_O
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm -O --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_O PROPERTIES
+  PASS_REGULAR_EXPRESSION "^False 1 0\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
+# -OO is the second level: the same code, sys.flags.optimize is 2
+ADD_TEST(
+  NAME lython_rvm_optimize_OO
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm -OO --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_OO PROPERTIES
+  PASS_REGULAR_EXPRESSION "^False 2 0\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
+# the code the lowering made shows the asserts gone and no `if __debug__:` left: the module holds
+# the definition of side_effect and the last print, nothing else
+ADD_TEST(
+  NAME lython_rvm_optimize_dis
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --dis -O --file \"$1\" 2>/dev/null"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_dis PROPERTIES
+  # the module holds the definition of side_effect and the last print only: no assertion, no
+  # `if __debug__:` (without -O the same file disassembles to RAISE instructions)
+  PASS_REGULAR_EXPRESSION "^function <<module>>"
+  FAIL_REGULAR_EXPRESSION "AssertionError|__debug__|RAISE|debug block")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
@@ -572,6 +700,51 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_rvm_sys_exit PROPERTIES
   PASS_REGULAR_EXPRESSION "argv \\['3', 'x', '-y'\\]\nfinally\nstatus=3"
   FAIL_REGULAR_EXPRESSION "not reached")
+# the coverage of `lython rvm` (src/rvm/coverage.h): the programs are under tests/coverage/ (the
+# rvm_coverage ctest compares their reports), run here through the command line. `--coverage=lcov`
+# is the spelling of the ticket: argparse has no option with an `=` value, the command reads it
+# off the command line of the process (src/cli/coverage_options.cpp)
+ADD_TEST(
+  NAME lython_rvm_coverage
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage=lcov --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES
+  PASS_REGULAR_EXPRESSION "SF:[^\n]*tests/coverage/if_else.py\nDA:4,1\nDA:7,1\nDA:8,1\nDA:9,0\nDA:10,1\nDA:15,1\nBRDA:8,8,0,0\nBRDA:8,8,1,1\nLF:6\nLH:5\nBRF:2\nBRH:1\nend_of_record\nstatus=0")
+SET_TESTS_PROPERTIES(lython_rvm_coverage PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Name .*Stmts")
+# --cov-omit takes a file out of the report: nothing to report, only the output of the program
+# and the status of the run (the shell echoes the command line, which holds the glob)
+ADD_TEST(
+  NAME lython_rvm_coverage_omit
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\" --cov-omit if_else.py 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES
+  PASS_REGULAR_EXPRESSION "^not positive\nstatus=0")
+SET_TESTS_PROPERTIES(lython_rvm_coverage_omit PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Stmts")
+ADD_TEST(
+  NAME lython_rvm_coverage_include
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\" --cov-include 'tests/coverage/if_else.py' --cov-omit 'lib/*'; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/if_else.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage_include PROPERTIES
+  PASS_REGULAR_EXPRESSION "Name .*Stmts.*Miss.*Branch.*Partial.*Cover")
+# the report of a run that starts a thread holds the lines of both VMs (src/rvm/threads.cpp: the
+# job carries the Coverage of the parent, the child snapshots into it when it is over)
+ADD_TEST(
+  NAME lython_rvm_coverage_threads
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --coverage --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/coverage/threads_merge.py
+)
+SET_TESTS_PROPERTIES(lython_rvm_coverage_threads PROPERTIES
+  PASS_REGULAR_EXPRESSION "tests/coverage/threads_merge.py *[0-9]+ *[0-9]+ *[0-9]+ *[0-9]+ *[0-9]+%")
+SET_TESTS_PROPERTIES(lython_rvm_coverage_threads PROPERTIES LABELS threads)
 # print(file=sys.stderr) and sys.stderr.write write to stderr
 ADD_TEST(
   NAME lython_rvm_sys_stderr
@@ -703,6 +876,19 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
+
+# the help of the MCP server: its two options, --root (the directory the tools read, the cwd by
+# default) and --path (an extra import path)
+ADD_TEST(
+  NAME lython_mcp_help
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython mcp -h
+)
+SET_TESTS_PROPERTIES(lython_mcp_help PROPERTIES
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  PASS_REGULAR_EXPRESSION "--root[^\n]*the directory the server works in"
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
 # the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
 # severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
@@ -845,11 +1031,47 @@ SET_TESTS_PROPERTIES(lython_tests_all_pass PROPERTIES
   PASS_REGULAR_EXPRESSION "::test_passes PASSED.*::test_setup_module_once PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*::TestStuff::test_class_teardown_runs PASSED.*all tests passed.*status=0"
   FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|did not pass")
 
+# the coverage of `lython tests` (src/rvm/coverage.h): every test file runs in its own VM and
+# they share one Coverage, so the report of the run holds the files of all of them. One test per
+# run: ctest matches a PASS_REGULAR_EXPRESSION against the whole output of the test
+ADD_TEST(
+  NAME lython_tests_coverage
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/all_pass\" --coverage; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_coverage PROPERTIES
+  PASS_REGULAR_EXPRESSION "all tests passed.*Name .*Stmts.*Miss.*Branch.*Partial.*Cover.*TOTAL.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+# the same run as an LCOV tracefile: one record per test file
+ADD_TEST(
+  NAME lython_tests_coverage_lcov
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/all_pass\" --coverage=lcov; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_coverage_lcov PROPERTIES
+  # one record per test file: the lines of the file and the summary of the record
+  PASS_REGULAR_EXPRESSION "SF:[^\n]*test_all_pass.py\nDA:6,0\nDA:7,0\nDA:10,0\nDA:11,0\nDA:14,0\nDA:15,0\nDA:18,0\nDA:19,0\nDA:22,0\nDA:24,0\nDA:27,0\nDA:29,0\nDA:32,0\nDA:33,0\nDA:34,0\nDA:36,0\nDA:37,0\nDA:39,0\nDA:40,0\nDA:42,0\nDA:43,0\nDA:45,0\nDA:47,0\nDA:50,0\nDA:51,0\nDA:52,0\nLF:26\nLH:0\nBRF:0\nBRH:0\nend_of_record\nstatus=0")
+
 # a failing test: FAILED, the assertion, the exception and the exit status 1
 LYTHON_TESTS(failure)
 SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
   FAIL_REGULAR_EXPRESSION "KeyError")
+# -O is refused by the runner: a test suite compiled with it tests nothing (the asserts are gone).
+# The flags are read by argparse, which reaches them after a positional too (`nargs(any)`)
+ADD_TEST(
+  NAME lython_tests_optimize_refused
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests -O \"$1\" 2>&1; echo status=$?; \"$0\" tests \"$1\" -O 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/tests/failure
+)
+SET_TESTS_PROPERTIES(lython_tests_optimize_refused PROPERTIES
+  # the runner refuses -O before it collects anything: no test ran, nothing passed. Both the flag
+  # before the path and the one after it are refused, each with the usage status
+  PASS_REGULAR_EXPRESSION "-O is refused.*status=2.*-O is refused.*status=2"
+  FAIL_REGULAR_EXPRESSION "PASSED|all tests passed|::test_")
 
 # an assert without a message reports the values of the comparison (`assert 1 == 2`), not the
 # operands of a chained one (they are kept only for a single comparison). The expectations are
@@ -1039,3 +1261,4 @@ SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm_threads.RVM_concurrent_vms_gc_stress.part2 rvm_threads.RVM_concurrent_vms_gc_stress.part3
   rvm_threads.RVM_concurrent_vms_gc_stress.part4
   APPEND PROPERTY LABELS threads)
+

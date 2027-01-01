@@ -2110,6 +2110,11 @@ VM::Status VM::run(std::size_t base) {
             for (;;) {
                 Instruction i = code[frame->pc++];
                 int         a = get_A(i);
+                // the coverage (coverage.h): the line of the instruction ran, marked before it
+                // runs: an instruction that raises ran its line too
+                if (coverage != nullptr) {
+                    p->cov.mark(frame->pc - 1);
+                }
 
                 if (trace) {
                     std::cerr << p->name << ":" << (frame->pc - 1) << " " << opcode_name(get_op(i)) << " " << a
@@ -2485,7 +2490,16 @@ VM::Status VM::run(std::size_t base) {
                 case OpCode::TEST: {
                     TValue v      = R[a];
                     bool   truth  = v.type == VType::Bool ? v.b : truthy(v);
-                    if (truth != (get_C(i) != 0)) {
+                    if (coverage != nullptr) {
+                        // the side that ran (coverage.h): the jump skips the instruction after the
+                        // test, the fallthrough runs it
+                        if (truth != (get_C(i) != 0)) {
+                            frame->pc += 1;
+                            p->cov.mark_branch(frame->pc - 2, true);
+                        } else {
+                            p->cov.mark_branch(frame->pc - 1, false);
+                        }
+                    } else if (truth != (get_C(i) != 0)) {
                         frame->pc += 1;
                     }
                     break;
@@ -2800,6 +2814,13 @@ VM::Status VM::run(std::size_t base) {
                     if (has) {
                         R[get_B(i)] = value;
                         frame->pc += 1;  // skip the exit jump
+                        if (coverage != nullptr) {
+                            // the body ran: the test jumps to the exit, the fallthrough to the body
+                            p->cov.mark_branch(frame->pc - 2, true);
+                        }
+                    } else if (coverage != nullptr) {
+                        // the loop is over: the jump ran, the body never did
+                        p->cov.mark_branch(frame->pc - 1, false);
                     }
                     break;
                 }
@@ -2815,6 +2836,11 @@ VM::Status VM::run(std::size_t base) {
                     R[a]           = value;
                     if (yielded) {
                         frame->pc += 1;  // skip the exit jump
+                        if (coverage != nullptr) {
+                            p->cov.mark_branch(frame->pc - 2, true);
+                        }
+                    } else if (coverage != nullptr) {
+                        p->cov.mark_branch(frame->pc - 1, false);
                     }
                     break;
                 }
@@ -3350,6 +3376,8 @@ std::string VM::format_uncaught(TValue exc) {
 RunResult VM::run_module(Proto* proto, Module* module) {
     ActiveVM active(this);
     RunResult result;
+    // the prototypes of the run, for the coverage (coverage.h)
+    result.protos = protos;
 
     protos.push_back(proto);
     modules->table.set(str(module->name), TValue::object(module));
@@ -3404,6 +3432,9 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         traceback_frame = nullptr;
         last_exception  = TValue::undef();
     }
+
+    // the prototypes of the run, whatever stopped it (the coverage snapshots them: coverage.h)
+    result.protos = protos;
 
     // should not happen, but keep the stack consistent
     while (frames.size() > depth) {
@@ -3575,6 +3606,55 @@ static void print_expressions(lython::Module* mod, Array<StmtNode*>& body) {
     }
 }
 
+// the modules the VM can import (the same sources as VM::import): the modules already in
+// sys.modules, the native modules, the frozen ones, the loaders of the standard library and the
+// loaders of the directories the importer searches (VM::search_path: sys.path once prepare_sys
+// filled it, else the list prepare_sys builds -- VM::path, LYTHONPATH, the library, "."). Sema
+// asks it through ImportLib::runtime_module to know which imports name a module whose content it
+// does not read: an import of a module none of them provides is a ModuleNotFoundError, reported by
+// `lython rvm --strict` like any other diagnostic. The dotted names (`os.path`) and the namespace
+// packages are handled by sema itself (sema_import.cpp `runtime_module`).
+static bool vm_provides_module(VM& vm, std::string const& name) {
+    // a module already imported is there whatever the loaders say (VM::import checks it first)
+    if (vm.modules != nullptr && vm.modules->table.find(vm.str(name)) != nullptr) {
+        return true;
+    }
+    // the native modules: the factory of the module in the builtins dict, like VM::import (a host
+    // can add one that is not in rvm::native_module_names)
+    if (vm.builtins != nullptr && vm.builtins->table.find(vm.str("__native_module_" + name)) != nullptr) {
+        return true;
+    }
+    if (find_frozen(name) != nullptr) {
+        return true;
+    }
+    // the loaders whose capability the VM was not granted never run (VM::import)
+    auto usable = [&](Loader const& loader) { return (loader.required() & ~vm.capabilities.bits) == 0; };
+    std::vector<std::string> dirs = vm.search_path();
+    ModuleSource             source;
+    for (auto const& loader: vm.loaders) {
+        if (!usable(*loader)) {
+            continue;
+        }
+        // the library loaders (FrozenLoader, LibraryLoader) are asked whatever the search path is
+        if (VM::is_library_loader(*loader)) {
+            if (loader->find(name, {}, source)) {
+                return true;
+            }
+            continue;
+        }
+        if (loader->find(name, dirs, source)) {
+            return true;
+        }
+        // a namespace package (PEP 420): a directory without __init__.py is a module too
+        std::vector<std::string> portions;
+        loader->namespace_portions(name, dirs, portions);
+        if (!portions.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::unique_ptr<lython::Module>
 analyse_code(VM& vm, std::string const& code, CompileOptions const& options, SyntaxErrorInfo& error) {
     std::string const& filename = options.filename;
@@ -3618,6 +3698,16 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         error.msg       = "maximum recursion depth exceeded during compilation";
         error.formatted = "RecursionError: " + error.msg;
     };
+
+    // the coverage (coverage.h): the branches of the source and the `# pragma: no cover` ranges
+    // are read before the constant folding, the branches the folding removes are then known (they
+    // are reported as folded, never as missed). The scan itself runs at the end of the compilation
+    // (compile_code), when the compiled branches are known
+    if (vm.coverage != nullptr) {
+        rvm::CoverageSource source;
+        rvm::scan_coverage_source(vm, filename, mod.get(), source);
+        vm.coverage_sources[filename] = std::move(source);
+    }
 
     // `lython rvm --strict`: the diagnostics of sema stop the compilation of the program
     // files (not the standard library, whose modules are dynamic on purpose, nor the code
@@ -3675,12 +3765,16 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
     // sema is the only pass that checks them, the lowering and the compiler assume valid code.
     // The other diagnostics (NameError, TypeError, AttributeError, ...) are runtime errors in
     // python, the program still runs (a `try` can expect them): `lython lint` shows them.
-    // The imports are not followed: every module is analysed when it is compiled.
+    // The imports are not followed: every module is analysed when it is compiled. Sema still
+    // knows which of them name a module the VM cannot import at all (vm_provides_module), so that
+    // `--strict` reports the missing ones.
     {
         ImportLib imports;
         imports.read_files     = false;
         imports.read_host_source = false;
-        imports.runtime_module = [](lython::String const&) { return true; };
+        imports.runtime_module = [&](lython::String const& name) {
+            return vm_provides_module(vm, std::string(name.data(), name.size()));
+        };
 
         // what sema makes from the shared builtin types belongs to this module
         lython::GCObject* previous_owner = lython::GCObject::shared_owner();
@@ -3780,6 +3874,13 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         fold_options.names          = options.fold_names;
         fold_options.constants      = vm.fold_constants;
         fold_options.factories      = vm.fold_constants;
+        // the coverage (coverage.h): the calls of the pure user functions are **not** evaluated at
+        // compile time while the VM measures the coverage. The evaluation replaces the call by a
+        // constant and its body is never compiled: the lines and the branches of that body would
+        // be reported as missed although the program runs them. The other foldings stay on: a
+        // branch whose test is a constant is gone from the code and is reported as folded, not as
+        // missed
+        fold_options.user_functions = vm.coverage == nullptr;
         comptime::FoldStats folding = comptime::fold_module(mod.get(), fold_options, &vm);
         vm.stats.folded += std::size_t(folding.folded);
         vm.stats.fold_evaluations += std::size_t(folding.evaluations);
@@ -3798,7 +3899,9 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
             ImportLib imports;
             imports.read_files     = false;
             imports.read_host_source = false;
-            imports.runtime_module = [](lython::String const&) { return true; };
+            imports.runtime_module = [&](lython::String const& name) {
+                return vm_provides_module(vm, std::string(name.data(), name.size()));
+            };
 
             lython::GCObject* previous_owner = lython::GCObject::shared_owner();
             lython::GCObject::shared_owner() = mod.get();
@@ -3858,6 +3961,10 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
     };
 
     ANormalForm                     anf;
+    // the optimize level of the code: CompileOptions::optimize, the level of the VM when it is
+    // -1 (the default). The asserts are stripped and `__debug__` is false at this level
+    // (ANormalForm::optimize)
+    anf.optimize = options.optimize >= 0 ? options.optimize : vm.optimize;
     std::unique_ptr<lython::Module> lowered;
     try {
         lowered.reset(cast<lython::Module>(anf.module(mod.get(), 0)));
@@ -3893,6 +4000,17 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
             }
         }
     }
+    // the branches of the source of the file the folding removed are recorded now, the compiled
+    // code is over: the snapshot of the run folds the ones the compiled code has none of into the
+    // record (coverage.h). The entry is erased: the source of a file is read once, a second
+    // compilation of it does not add the same branches twice
+    if (vm.coverage != nullptr) {
+        auto found = vm.coverage_sources.find(filename);
+        if (found != vm.coverage_sources.end()) {
+            rvm::record_coverage_source(vm, filename, found->second);
+            vm.coverage_sources.erase(found);
+        }
+    }
     return proto;
 }
 
@@ -3917,6 +4035,12 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
         path.push_back(dirname(filename));
     }
 
+    // the main module is in sys.modules before its source is compiled (python does the same):
+    // the sema of `--strict` asks the VM what it can import (vm_provides_module) while the
+    // source is compiled, so `import __main__` finds it in the table already
+    Module* module = new_module("__main__");
+    modules->table.set(str("__main__"), TValue::object(module));
+
     std::string error;
     Proto*      proto = compile_source(*this, code, filename, error);
     if (proto == nullptr) {
@@ -3936,7 +4060,6 @@ RunResult VM::run_source(std::string const& code, std::string const& given_filen
     }
 
     // the globals of python's __main__ (__loader__ is None, python's is a SourceFileLoader)
-    Module* module = new_module("__main__");
     pins.push_back(TValue::object(module));
     Dict* g = module->globals;
     g->table.set(TValue::object(names.__package__), TValue::none());

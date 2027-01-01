@@ -23,6 +23,7 @@
 //
 
 #include "rvm/capabilities.h"
+#include "rvm/coverage.h"
 #include "rvm/limits.h"
 #include "rvm/loader.h"
 #include "rvm/loop.h"
@@ -59,6 +60,9 @@ struct RunResult {
     StopReason  reason = StopReason::Finished;
     // the bytes written to the output of the VM (stdout + stderr)
     std::size_t output_bytes = 0;
+    // the prototypes the run made (VM::protos holds them): the coverage snapshots them once the
+    // run is over (VM::snapshot_coverage)
+    std::vector<Proto*> protos;
 };
 
 // Interned names used by the runtime
@@ -376,6 +380,17 @@ struct VM {
     std::string captured_stdout() const;
     std::string captured_stderr() const;
 
+    // the line and branch coverage of the run (coverage.h): set before the first run_source, the
+    // compiler then records the branches of the prototypes it makes and the dispatch loop marks
+    // the instructions they run. The reports read it once the program is over
+    std::shared_ptr<Coverage> coverage;
+    // the prototypes of the file `file` this VM holds (VM::protos), and the ones of the runs the
+    // caller passes (`RunResult::protos`: the prototypes of a run that is over are not in
+    // VM::protos any more), are snapshotted into its coverage record by line and by branch: the
+    // record never keeps a Proto*, the prototypes belong to this VM and may be gone when the
+    // report is printed
+    void snapshot_coverage(std::string const& file, std::vector<Proto*> const& made = {});
+
     // Capabilities (capabilities.h): granted when the VM is made
     Capabilities const capabilities;
     bool allowed(Capability cap) const { return capabilities.has(cap); }
@@ -397,6 +412,10 @@ struct VM {
     // the initial sys.path (the importer then uses sys.path), run_source adds the directory
     // of the script; "." is added after them
     std::vector<std::string> path;
+    // the directories the importer searches, in order: the live sys.path once prepare_sys filled
+    // it (the program may have changed it), else the list prepare_sys will build (VM::path,
+    // LYTHONPATH with the Environment capability, the library directory, ".")
+    std::vector<std::string> search_path();
     // sys.argv, run_source makes it [filename] when it is empty
     std::vector<std::string> argv;
     // the source and the file of the main module (the first run_source): the threads (threads.cpp)
@@ -418,6 +437,10 @@ struct VM {
     //                   after that): the evaluation is bounded and deterministic
     // fold the constants of the code it compiles (comptime/fold.h), `lython rvm --no-fold`
     bool                     fold_constants  = true;
+    // the optimize level of the code it compiles (python's -O): 0 the default, 1 strips the
+    // asserts and makes __debug__ false (`lython rvm -O`), 2 leaves room for -OO (the docstrings
+    // are not dropped yet). See VM::set_optimize and ANormalForm::optimize
+    int                      optimize         = 0;
     // the diagnostics of sema (NameError, TypeError, ... that python raises at runtime) stop
     // the compilation of the modules of the program, `lython rvm --strict`
     bool                     strict_sema     = false;
@@ -455,6 +478,11 @@ struct VM {
         gc_stress    = every;
         gc_threshold = every > 0 ? gc_count + every : std::max<std::size_t>(1 << 16, gc_count * 2);
     }
+    // the optimize level of the code this VM compiles (python's -O / -OO): the asserts are
+    // stripped by the lowering (ANormalForm::optimize) and __debug__ is false, so the
+    // `if __debug__:` blocks go away too. Sets the level, the builtins `__debug__` and the
+    // `debug` / `optimize` fields of sys.flags; call it before the first compilation
+    void set_optimize(int level);
 
     // Allocation
     // ----------
@@ -692,6 +720,11 @@ struct VM {
     // with FileRead, the memory file systems...
     bool read_source(std::string const& file, std::string& out);
     std::unordered_map<std::string, std::string> sources;
+    // the coverage of the source of each file read before the constant folding (coverage.h):
+    // its branches and the ranges of its `# pragma: no cover` comments, recorded once the code is
+    // compiled (the branches the folding removed are then known) and erased: the source of a file
+    // is read once, a second compilation of it does not add the same branches twice
+    std::unordered_map<std::string, rvm::CoverageSource> coverage_sources;
     // the attributes of an exception that are not in its __dict__ (made when first used)
     ExcState&           exc_state(Instance* exc);
     // exc.args (a tuple) of an exception instance

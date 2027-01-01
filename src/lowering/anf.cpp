@@ -910,6 +910,14 @@ ExprRet ANF::compare(Compare_t* n, int depth) {
 // a name: the type sema found for it (Name::type) is not copied, it is not code (the copy
 // would lower it as an expression) and the lowered code is analysed again
 ExprRet ANF::name(Name_t* n, int depth) {
+    // `__debug__` is false under -O (python folds it at compile time): the constant is made here
+    // and not by the fold pass, which is off under `lython rvm --no-fold`
+    if (optimize > 0 && n->ctx == ExprContext::Load && text(n->id) == "__debug__") {
+        Constant*    cst = const_bool(false);
+        cst->lineno     = n->lineno;
+        cst->col_offset = n->col_offset;
+        return cst;
+    }
     Name_st cpy = new_from(n, depth);
     cpy->id     = n->id;
     cpy->ctx    = n->ctx;
@@ -2008,7 +2016,13 @@ StmtRet ANF::raise(Raise_t* n, int depth) {
 // the atoms the test compares, so nothing is evaluated twice: `assert next(it) == 1` calls next
 // once. A chained comparison, and every other shape, keeps the message of the assertion as it was.
 //
+// Under -O the statement is gone (ANormalForm::optimize): nothing is emitted and neither the test
+// nor the message is evaluated, like CPython's.
+//
 StmtRet ANF::assertstmt(Assert_t* n, int depth) {
+    if (optimize > 0) {
+        return nullptr;
+    }
     Compare* comparison = n->msg.has_value() ? nullptr : cast<Compare>(n->test);
     if (comparison != nullptr && (comparison->ops.size() != 1 || comparison->comparators.size() != 1)) {
         comparison = nullptr;
@@ -2337,7 +2351,7 @@ void ANF::lower_if_chain(If_t* n, int i, int depth) {
                     emit(stmt);
                 }
 
-                If* nested = make_if(elif_test);
+                If* nested = located(make_if(elif_test), n->tests[k]);
                 emit(nested);
                 lower_body(nested->body, n->bodies[k], depth);
 
@@ -2407,7 +2421,7 @@ StmtRet ANF::whilestmt(While_t* n, int depth) {
             emit(stmt);
         }
 
-        If* exit = make_if(make_not(test));
+        If* exit = located(make_if(make_not(test)), n->test);
         emit(exit);
 
         with_body(exit->body, [&]() {
